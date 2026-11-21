@@ -1,0 +1,622 @@
+/*
+ * The soundboard (design 2026-11-18 soundboard.md section 6): the call bar's panel (a popover on
+ * a desktop, a bottom sheet on a phone), its tiles in every state, the playing chip above the
+ * call bar, the voice settings' Soundboard group, Space settings > Sounds and the upload
+ * dialog's trim strip. Tokens only; each look's radius, edges and type come from its own tokens,
+ * and styles/skins/soundboard.css adds what a look draws differently. Imported into hub.features
+ * by styles/imports/p5.css.
+ */
+
+/* -- The panel ------------------------------------------------------------------------------ */
+
+.soundboard-panel {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+}
+
+.soundboard-panel[data-mobile] {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  padding: 0 var(--hub-space-3) var(--hub-space-3);
+}
+
+.soundboard-head {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+.soundboard-volume {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.soundboard-tab-body {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding-block-start: var(--hub-space-2);
+}
+
+.soundboard-no-match {
+  margin: 0;
+  padding-block: var(--hub-space-3);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-align: center;
+}
+
+.soundboard-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--hub-space-2);
+  /* The popover's own room (`--hub-available-height`) less its header, the controls and the tabs. */
+  max-block-size: max(120px, min(420px, calc(var(--hub-available-height, 100vh) - 200px)));
+  overflow-y: auto;
+  padding: var(--hub-focus-width);
+}
+
+.soundboard-panel[data-mobile] .soundboard-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-block-size: none;
+  overflow: visible;
+}
+
+/* -- A tile ---------------------------------------------------------------------------------- */
+
+.soundboard-tile {
+  position: relative;
+  min-inline-size: 0;
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-raised);
+  color: var(--hub-text-primary);
+  transition: background var(--hub-motion-micro) var(--hub-ease-standard),
+    border-color var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.soundboard-tile:hover {
+  border-color: var(--hub-line-default);
+}
+
+.soundboard-tile-main {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: var(--hub-space-1);
+  inline-size: 100%;
+  min-block-size: 96px;
+  padding: var(--hub-space-3) var(--hub-space-1) var(--hub-space-2);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.soundboard-tile-main:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+.soundboard-tile-main[aria-disabled="true"] {
+  cursor: default;
+}
+
+.soundboard-tile-emoji {
+  display: grid;
+  place-items: center;
+  block-size: 32px;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.soundboard-tile-name {
+  display: -webkit-box;
+  max-inline-size: 100%;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+}
+
+.soundboard-tile-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 16px;
+  max-inline-size: 100%;
+  overflow: hidden;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.soundboard-tile-star,
+.soundboard-tile-preview {
+  position: absolute;
+  inset-block-start: var(--hub-space-1);
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--hub-radius-pill);
+  background: transparent;
+  color: var(--hub-text-tertiary);
+  cursor: pointer;
+}
+
+.soundboard-tile-star {
+  inset-inline-start: var(--hub-space-1);
+}
+
+.soundboard-tile-preview {
+  inset-inline-end: var(--hub-space-1);
+}
+
+.soundboard-tile-star:hover,
+.soundboard-tile-preview:hover {
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-primary);
+}
+
+.soundboard-tile-star:disabled,
+.soundboard-tile-preview:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.soundboard-tile-star[aria-pressed="true"] {
+  color: var(--hub-accent);
+}
+
+.soundboard-tile-star[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+.soundboard-tile[data-state="ready"]:hover,
+.soundboard-tile[data-state="playing"] {
+  background: var(--hub-surface-selected);
+}
+
+.soundboard-tile[data-state="playing"] {
+  border-color: var(--hub-accent);
+}
+
+.soundboard-tile:is([data-state="comingSoon"], [data-state="unavailable"]) .soundboard-tile-main > :not(.soundboard-tile-meta) {
+  opacity: 0.5;
+}
+
+.soundboard-tile[data-state="remote"] .soundboard-tile-meta {
+  gap: var(--hub-space-1);
+}
+
+.soundboard-tile[data-state="cooldown"] {
+  opacity: 0.7;
+}
+
+/* The cooldown ring on the tile that was refused while the wait runs. */
+.soundboard-tile[data-state="cooldown"][data-wait] {
+  opacity: 1;
+  border-color: var(--hub-warning-ink);
+  border-style: dashed;
+}
+
+.soundboard-eq {
+  position: absolute;
+  inset-block-end: var(--hub-space-1);
+  inset-inline-end: var(--hub-space-2);
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  block-size: 12px;
+}
+
+.soundboard-eq i {
+  inline-size: 3px;
+  block-size: 100%;
+  border-radius: 1px;
+  background: var(--hub-accent);
+  transform-origin: bottom;
+  animation: soundboard-eq 0.9s var(--hub-ease-standard) infinite alternate;
+}
+
+.soundboard-eq i:nth-child(2) {
+  animation-delay: -0.3s;
+}
+
+.soundboard-eq i:nth-child(3) {
+  animation-delay: -0.6s;
+}
+
+@keyframes soundboard-eq {
+  from { transform: scaleY(0.3); }
+  to { transform: scaleY(1); }
+}
+
+/* -- Credits --------------------------------------------------------------------------------- */
+
+.soundboard-credits {
+  display: grid;
+  gap: var(--hub-space-2);
+  justify-items: start;
+}
+
+.soundboard-credits ul {
+  display: grid;
+  gap: var(--hub-space-1);
+  inline-size: 100%;
+  max-block-size: min(52vh, 420px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.soundboard-credits li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: var(--hub-space-2);
+  align-items: center;
+  min-block-size: var(--hub-control-md);
+}
+
+.soundboard-credit-emoji {
+  grid-row: span 2;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.soundboard-credit-name {
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-stretch: var(--hub-type-body-stretch);
+  letter-spacing: var(--hub-type-body-tracking);
+}
+
+.soundboard-credit-line {
+  overflow-wrap: anywhere;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+}
+
+/* -- The playing chip ------------------------------------------------------------------------ */
+
+/* The stage bar places itself already. Floating over the picture, the chip stands above it;
+ * under the strip, where the bar is a row of its own below the tiles, it sits at the row's end
+ * beside the centred controls. The phone's strip holds the chip under it. */
+
+.call-strip {
+  position: relative;
+}
+
+.soundboard-chip-slot {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: calc(100% + var(--hub-space-2));
+  z-index: var(--hub-layer-local-overlay);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.hub-scope-call-stage.hub-part-bar:not([data-floating]) .soundboard-chip-slot {
+  inset-block: 0 var(--hub-space-2);
+  inset-inline: auto var(--hub-space-3);
+  align-items: center;
+}
+
+/* Too narrow for a row's end: under the bar, over the chat. */
+@media (max-width: 720px) {
+  .hub-scope-call-stage.hub-part-bar:not([data-floating]) .soundboard-chip-slot {
+    inset-block: 100% auto;
+    inset-inline: 0;
+  }
+}
+
+.call-strip .soundboard-chip-slot {
+  inset-block: calc(100% + var(--hub-space-1)) auto;
+}
+
+.soundboard-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  max-inline-size: min(100%, 420px);
+  min-block-size: var(--hub-control-sm);
+  padding-inline: var(--hub-space-3);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-reading-solid);
+  box-shadow: var(--hub-shadow-raised);
+  color: var(--hub-text-primary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  pointer-events: auto;
+  animation: soundboard-chip-in var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.soundboard-chip > svg {
+  flex: none;
+  color: var(--hub-accent);
+}
+
+.soundboard-chip-text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.soundboard-chip-muted {
+  flex: none;
+  color: var(--hub-text-secondary);
+}
+
+@keyframes soundboard-chip-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* -- Voice settings: the Soundboard group ---------------------------------------------------- */
+
+.soundboard-settings {
+  display: grid;
+  gap: var(--hub-space-3);
+  padding-block-start: var(--hub-space-3);
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+.soundboard-settings-title,
+.soundboard-settings-label {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-section-label);
+  font-stretch: var(--hub-type-section-label-stretch);
+  letter-spacing: var(--hub-type-section-label-tracking);
+  text-transform: var(--hub-type-section-label-case);
+}
+
+.soundboard-settings-people {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.soundboard-settings-person {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(96px, 1.2fr);
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-block-size: var(--hub-control-md);
+}
+
+.soundboard-settings-name {
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-stretch: var(--hub-type-body-stretch);
+  letter-spacing: var(--hub-type-body-tracking);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* -- Space settings > Sounds ----------------------------------------------------------------- */
+
+.space-sounds {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.space-sounds-head,
+.space-sounds-row {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+}
+
+.space-sounds-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-inline-size: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+}
+
+.space-sounds-text b {
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-weight: var(--hub-type-strong-weight);
+  font-stretch: var(--hub-type-body-stretch);
+  letter-spacing: var(--hub-type-body-tracking);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.space-sounds-list {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.space-sounds-row {
+  min-block-size: var(--hub-layout-row-h, var(--hub-control-md));
+  padding-inline: var(--hub-space-2);
+  border-radius: var(--hub-radius-row, var(--hub-radius-md));
+}
+
+.space-sounds-row:hover {
+  background: var(--hub-surface-sunken);
+}
+
+.space-sounds-emoji {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-sunken);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.space-sounds-actions {
+  display: flex;
+  flex: none;
+  gap: var(--hub-space-1);
+}
+
+/* -- The upload dialog ------------------------------------------------------------------------ */
+
+.sound-upload {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.sound-upload-file {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+}
+
+.sound-upload-emoji {
+  max-inline-size: 8ch;
+}
+
+.sound-trim {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.sound-trim-strip {
+  position: relative;
+  block-size: 56px;
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-sunken);
+  touch-action: none;
+}
+
+.sound-trim-bars {
+  position: absolute;
+  inset: var(--hub-space-1) var(--hub-space-1);
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.sound-trim-bars i {
+  flex: 1;
+  min-block-size: 2px;
+  border-radius: 1px;
+  background: var(--hub-text-tertiary);
+}
+
+.sound-trim-window {
+  position: absolute;
+  inset-block: 0;
+  border-block: 2px solid var(--hub-accent);
+  background: color-mix(in srgb, var(--hub-accent) 18%, transparent);
+  pointer-events: none;
+}
+
+.sound-trim-handle {
+  position: absolute;
+  inset-block: -4px;
+  inline-size: 14px;
+  margin-inline-start: -7px;
+  border-radius: var(--hub-radius-xs, 2px);
+  background: var(--hub-accent);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.sound-trim-handle:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+.sound-trim-handle[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.sound-trim-readout {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  font-variant-numeric: tabular-nums;
+}
+
+/* -- Motion and contrast --------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .soundboard-eq i,
+  .soundboard-chip {
+    animation: none;
+  }
+
+  .soundboard-eq i:nth-child(1) { transform: scaleY(0.5); }
+  .soundboard-eq i:nth-child(3) { transform: scaleY(0.7); }
+}
+
+@media (forced-colors: active) {
+  .soundboard-tile,
+  .soundboard-chip,
+  .sound-trim-strip {
+    border-color: CanvasText;
+  }
+
+  .soundboard-tile[data-state="playing"] {
+    border-color: Highlight;
+  }
+
+  .soundboard-tile-star,
+  .soundboard-tile-preview {
+    color: ButtonText;
+  }
+
+  .soundboard-tile-star[aria-pressed="true"] {
+    color: Highlight;
+  }
+
+  .soundboard-eq i,
+  .sound-trim-handle {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .sound-trim-window {
+    border-color: Highlight;
+  }
+}

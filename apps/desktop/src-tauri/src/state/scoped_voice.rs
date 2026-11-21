@@ -46,6 +46,8 @@
 //! devices and tune its microphone, so they belong to it rather than to the
 //! account's preferences. The last two tune the capture chain of every voice
 //! media -- a voice channel's and a DM call's -- while it runs (`media_hub.rs`).
+//! The soundboard's settings persist there too, and the account's favourite
+//! sounds beside it (`soundboard.rs`).
 //!
 //! ## Volumes
 //!
@@ -99,11 +101,17 @@ use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, parse_ac
 mod device_keeper;
 mod media_hub;
 mod mic_test;
+mod soundboard;
+mod soundboard_play;
 
 pub(super) use device_keeper::{DeviceState, KeptDevices};
 use media_hub::{MediaHub, VolumeError};
 use mic_test::MicTest;
 pub use mic_test::{ScopedVoiceLevel, ScopedVoiceMicTestResponse};
+use soundboard::DesktopSoundboard;
+pub(super) use soundboard::SOUNDBOARD_FAVOURITES_FILE;
+pub use soundboard::{SoundRefDto, SoundboardSettings};
+pub use soundboard_play::{SoundboardPlayedEvent, SoundboardPreviewDto};
 
 /// Where the voice settings persist, in the data directory.
 const VOICE_SETTINGS_FILE: &str = "voice-settings.json";
@@ -127,6 +135,7 @@ struct VoiceSettings {
     push_to_talk: bool,
     ai_noise_suppression: bool,
     input_sensitivity: u8,
+    soundboard: SoundboardSettings,
 }
 
 impl Default for VoiceSettings {
@@ -137,6 +146,7 @@ impl Default for VoiceSettings {
             push_to_talk: false,
             ai_noise_suppression: tuning.ai_noise_suppression,
             input_sensitivity: tuning.gate_sensitivity,
+            soundboard: SoundboardSettings::default(),
         }
     }
 }
@@ -165,6 +175,10 @@ pub(super) struct DesktopVoice {
     media_hub: MediaHub,
     /// The microphone test.
     mic_test: MicTest,
+    /// The soundboard's settings and the account's favourite sounds.
+    soundboard: DesktopSoundboard,
+    /// A soundboard preview playing outside a call, until it ends or stops.
+    sound_preview: std::sync::Mutex<Option<Box<dyn crate::voice_audio::SoundPreviewStreams>>>,
 }
 
 struct VoiceMedia {
@@ -246,7 +260,8 @@ impl DesktopVoice {
         let gate = Arc::new(VoiceTransmitGate::default());
         gate.set_push_to_talk(settings.push_to_talk);
         let media_hub = MediaHub::open(app.store().data_dir(), settings.tuning());
-        Arc::new(Self {
+        let soundboard = DesktopSoundboard::open(app.store().data_dir(), settings.soundboard);
+        let voice = Arc::new(Self {
             app,
             settings_path,
             backend: Mutex::new(platform_voice_audio()),
@@ -261,11 +276,15 @@ impl DesktopVoice {
             changes: watch::Sender::new(0),
             media_hub,
             mic_test: MicTest::new(),
-        })
+            soundboard,
+            sound_preview: std::sync::Mutex::new(None),
+        });
+        voice.apply_soundboard();
+        voice
     }
 
     /// Imports a salvaged settings file through this owner's typed reader and writer; whether it
-    /// did. The gate, tuning and selected devices change with it.
+    /// did. The gate, tuning, selected devices and soundboard settings change with it.
     pub(super) async fn import_salvaged(&self, from: &Path) -> bool {
         let Ok(Some(settings)) = read_settings_file::<VoiceSettings>(from) else {
             return false;
@@ -275,6 +294,9 @@ impl DesktopVoice {
         }
         self.gate.set_push_to_talk(settings.push_to_talk);
         self.media_hub.set_tuning(settings.tuning());
+        self.soundboard
+            .replace_settings(settings.soundboard.normalised());
+        self.apply_soundboard();
         self.media.lock().await.devices = settings.devices;
         true
     }
@@ -282,6 +304,12 @@ impl DesktopVoice {
     /// Imports the salvaged per-person volumes through the media hub's typed reader and writer.
     pub(super) fn import_peer_volumes_salvaged(&self, from: &Path) -> bool {
         self.media_hub.import_salvaged(from)
+    }
+
+    /// Imports the salvaged soundboard favourites through the soundboard's typed reader and
+    /// writer.
+    pub(super) fn import_soundboard_favourites_salvaged(&self, from: &Path) -> bool {
+        self.soundboard.import_favourites_salvaged(from)
     }
 
     #[cfg(any(test, feature = "swarm-hooks"))]
@@ -298,7 +326,8 @@ impl DesktopVoice {
             .send_modify(|changes| *changes = changes.wrapping_add(1));
     }
 
-    /// Persists `devices` and `push_to_talk`, with the tuning as it is.
+    /// Persists `devices` and `push_to_talk`, with the tuning and the
+    /// soundboard's settings as they are.
     fn save(
         &self,
         devices: &VoiceDeviceSelection,
@@ -310,6 +339,7 @@ impl DesktopVoice {
             push_to_talk,
             ai_noise_suppression: tuning.ai_noise_suppression,
             input_sensitivity: tuning.gate_sensitivity,
+            soundboard: self.soundboard.settings(),
         };
         write_settings(&self.settings_path, &settings)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))

@@ -38,6 +38,7 @@ import { spaceHandlers } from "./scoped-spaces.mjs";
 import { wordFilterHandlers } from "./scoped-word-filter.mjs";
 import { voiceBackend } from "./scoped-voice.mjs";
 import { shortCodeHandlers } from "./short-code-backend.mjs";
+import { soundboardHandlers } from "./scoped-soundboard.mjs";
 import { pushSettingsHandlers } from "./push-settings.mjs";
 
 /**
@@ -68,6 +69,7 @@ export function createScopedBackend(world, host) {
     ...linkPreviewHandlers(context),
     ...governanceHandlers(context),
     ...voice.commands,
+    ...soundboardHandlers(context),
     ...screenShare.commands,
     ...presenceHandlers(context),
     ...mailboxHandlers(context),

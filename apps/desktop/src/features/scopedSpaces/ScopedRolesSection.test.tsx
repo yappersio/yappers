@@ -95,6 +95,7 @@ describe("spaceSettingsSections", () => {
       "expressions",
       "roles",
       "moderation",
+      "sounds",
       "members",
     ]);
   });

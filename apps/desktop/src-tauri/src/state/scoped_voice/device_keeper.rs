@@ -92,7 +92,8 @@ enum Command {
 impl KeptDevices {
     /// Opens `devices` on `handle` and keeps them open until shut down or
     /// until the media stops. Answers once the first attempt is done;
-    /// `changed` runs at every change of [`Self::state`] from then on.
+    /// `changed` runs at every change of [`Self::state`] from then on. The
+    /// media's soundboard plays are followed for as long as it runs.
     pub(in crate::state) async fn open(
         voice: &Arc<DesktopVoice>,
         devices: VoiceDeviceSelection,
@@ -100,6 +101,7 @@ impl KeptDevices {
         purpose: VoiceAudioPurpose,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        voice.follow_soundboard(&handle);
         let (state, receiver) = watch::channel(DeviceState::Ready);
         let session_key = next_audio_session();
         let mut keeper = Keeper {

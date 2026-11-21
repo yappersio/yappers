@@ -16,6 +16,11 @@
 //! forwarder speaker by speaker, and, while it forwards itself, sends each of
 //! its listeners the loudest speakers it hears (`voice_forwarding`). A link
 //! the plan does not name stays a mesh link.
+//!
+//! The session also plays the call's soundboard (`soundboard`): a play its
+//! media handle asks for goes to every mesh link and forwarder, one that
+//! arrives is checked and played, and a forwarder relays each play it
+//! admitted to its listeners, unchanged.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -31,6 +36,7 @@ use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
     audio_session::AudioReceiverReport,
     ids::{AccountId, DeviceId},
+    soundboard::{SoundPackRef, SoundRef, SoundboardPlay, SoundboardRunId, SoundboardScope},
     voice_bundle::{VoiceBundleEntry, VoiceFrameFlags},
     voice_state::VoiceJoinId,
 };
@@ -47,13 +53,16 @@ use super::{
     media_settings::VoiceMediaSettings,
     runtime_time_ms,
     screen_share::StreamAudioOutput,
+    soundboard::{
+        Admitted, SoundSender, Soundboard, SoundboardPlayError, SoundboardRequest, SoundboardSetup,
+    },
     space_link::{SpaceIncoming, SpaceLink, SpaceLinkSetup},
     transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
     voice_activity::VoiceActivity,
     voice_engine::{LinkReceiveMetrics, VoiceEngine, VoiceLinkKind, VoiceSpeaker},
     voice_forwarding::{
         forwarder::{ForwardingState, entry_datagram},
-        plan::ForwardingPlan,
+        plan::{ForwardingPlan, LinkRole},
     },
 };
 use crate::{HubApp, StateInvalidation, StateInvalidationScope};
@@ -118,6 +127,12 @@ pub(super) enum LinkCommand {
     /// P-VOICE-FORWARDERS: the large call's plan from now on; `None` for a
     /// mesh.
     Forwarding { plan: Option<Box<ForwardingPlan>> },
+    /// The soundboard's call from now on: the voice channel and join this
+    /// device moved to, while its media stays attached.
+    Soundboard {
+        scope: SoundboardScope,
+        run_id: SoundboardRunId,
+    },
 }
 
 /// Joins and leaves links on a running [`VoiceSession`]. Once every clone
@@ -161,6 +176,19 @@ impl VoiceSessionLinks {
             .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)
     }
 
+    /// Moves the session's soundboard to the voice channel and join this
+    /// device switched to without detaching its media.
+    pub(crate) async fn set_soundboard_scope(
+        &self,
+        scope: SoundboardScope,
+        run_id: SoundboardRunId,
+    ) -> Result<(), LiveAudioTransportError> {
+        self.commands
+            .send(LinkCommand::Soundboard { scope, run_id })
+            .await
+            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)
+    }
+
     /// Removes a link as its peer leaves; the other links are undisturbed.
     pub async fn remove(&self, link: VoiceLinkId) -> Result<(), LiveAudioTransportError> {
         let (reply, response) = oneshot::channel();
@@ -186,12 +214,14 @@ pub struct VoiceSessionReport {
 }
 
 /// Starts a voice session for `local_device` on `media` at the default
-/// 24 kbps profile, refused while the device already has one. Links join
-/// and leave through the returned [`VoiceSessionLinks`].
-pub fn start_voice_session(
+/// 24 kbps profile, playing the soundboard as `soundboard` says, refused
+/// while the device already has one. Links join and leave through the
+/// returned [`VoiceSessionLinks`].
+pub(crate) fn start_voice_session(
     app: &HubApp,
     local_device: DeviceId,
     media: LiveAudioMediaIo,
+    soundboard: SoundboardSetup,
 ) -> Result<(VoiceSession, VoiceSessionLinks), LiveAudioTransportError> {
     let (commands, receiver) = mpsc::channel(LINK_COMMAND_CAPACITY);
     let device = local_device
@@ -211,6 +241,7 @@ pub fn start_voice_session(
         local_device,
         media,
         VoiceBitrate::default(),
+        soundboard,
         Some(receiver),
     )?;
     Ok((session, VoiceSessionLinks { commands }))
@@ -226,6 +257,8 @@ pub struct VoiceSession {
     /// own volume.
     stream_audio: Arc<StreamAudioOutput>,
     commands: Option<mpsc::Receiver<LinkCommand>>,
+    /// The media handle's soundboard plays and previews; `None` once closed.
+    soundboard: Option<mpsc::Receiver<SoundboardRequest>>,
     events: mpsc::Receiver<LinkEvent>,
     /// The app's state changes, which wake an authority recheck; `None` once closed.
     invalidations: Option<broadcast::Receiver<StateInvalidation>>,
@@ -236,6 +269,7 @@ pub struct VoiceSession {
 #[allow(clippy::large_enum_variant)]
 enum VoiceWork {
     Command(Option<LinkCommand>),
+    Soundboard(Option<SoundboardRequest>),
     Capture(AudioCaptureFrame),
     Event(Option<LinkEvent>),
     Playout,
@@ -268,6 +302,8 @@ struct SessionCore {
     forwarding: Option<ForwardingState>,
     /// The origin of the milliseconds the data plane counts in.
     started: Instant,
+    /// The call's soundboard: its player, buckets and sender runs.
+    soundboard: Soundboard,
 }
 
 /// One link of a voice session: a DIRECT call or a Space voice link.
@@ -437,8 +473,9 @@ impl VoiceSession {
     pub(super) fn new(
         app: &HubApp,
         local_device: DeviceId,
-        media: LiveAudioMediaIo,
+        mut media: LiveAudioMediaIo,
         bitrate: VoiceBitrate,
+        soundboard: SoundboardSetup,
         commands: Option<mpsc::Receiver<LinkCommand>>,
     ) -> Result<Self, LiveAudioTransportError> {
         let claim = app.voice_devices.claim(local_device)?;
@@ -452,6 +489,13 @@ impl VoiceSession {
             bitrate,
         )?;
         engine.set_tuning(tuning)?;
+        engine.set_sound_master_volume(settings.soundboard_master());
+        let soundboard = Soundboard::new(
+            soundboard,
+            media.soundboard_counters(),
+            media.soundboard_played(),
+            runtime_time_ms()?,
+        );
         let (event_sender, events) = mpsc::channel(LINK_EVENT_CAPACITY);
         Ok(Self {
             core: SessionCore {
@@ -468,7 +512,9 @@ impl VoiceSession {
                 next_link: 1,
                 forwarding: None,
                 started: Instant::now(),
+                soundboard,
             },
+            soundboard: media.take_soundboard_requests(),
             media,
             settings,
             stream_audio: app.screen_share_runtime.stream_audio(),
@@ -548,6 +594,7 @@ impl VoiceSession {
                     _=playout_tick.tick()=>VoiceWork::Playout,
                     input=async {tokio::select! {
                         command=next_command(&mut commands)=>VoiceWork::Command(command),
+                        request=next_request(&mut self.soundboard)=>VoiceWork::Soundboard(request),
                         capture=self.media.next_capture()=>VoiceWork::Capture(capture),
                         event=self.events.recv()=>VoiceWork::Event(event),
                         ()=self.settings.volumes_changed()=>VoiceWork::Volumes,
@@ -556,6 +603,13 @@ impl VoiceSession {
                 VoiceWork::Command(command)=> {
                     let Some(command)=command else{commands=None;continue;};
                     if let Err(error)=self.core.handle_command(command){break Err(error);}
+                }
+                VoiceWork::Soundboard(request) => {
+                    let Some(request) = request else {
+                        self.soundboard = None;
+                        continue;
+                    };
+                    self.core.handle_soundboard(request);
                 }
                 VoiceWork::Capture(capture) => {
                     if self.media.stop_token().is_cancelled() {
@@ -624,7 +678,7 @@ impl VoiceSession {
                     // Taken every tick, deafened or not, so the stream's
                     // sound keeps its place and never piles up.
                     let stream = self.stream_audio.next_frame();
-                    match self.core.engine.playout(stream.as_deref()) {
+                    match self.core.playout(stream.as_deref()) {
                         Ok(Some(pcm)) => {
                             mix_sequence = mix_sequence.saturating_add(1);
                             let _ = self
@@ -751,6 +805,138 @@ impl SessionCore {
             self.engine
                 .set_account_volume(*account_id, self.settings.peer_volume(*account_id));
         }
+        self.engine
+            .set_sound_master_volume(self.settings.soundboard_master());
+        let playing: Vec<VoiceSpeaker> = self.soundboard.playing_speakers().collect();
+        for speaker in playing {
+            self.engine.set_sound_volume(
+                SoundSender::Speaker(speaker),
+                self.settings.soundboard_peer_volume(speaker.account_id),
+            );
+        }
+    }
+
+    /// Plays one 20 ms tick, this tick's soundboard frames with it; every
+    /// clip advances, deafened or not.
+    fn playout(&mut self, stream: Option<&[i16]>) -> Result<Option<Vec<i16>>, VoiceMediaError> {
+        let sounds = self.soundboard.next_frames();
+        self.engine.playout(stream, &sounds)
+    }
+
+    /// Answers one request of the media handle's.
+    fn handle_soundboard(&mut self, request: SoundboardRequest) {
+        match request {
+            SoundboardRequest::Play { pack, sound, reply } => {
+                let played = match runtime_time_ms() {
+                    Ok(now_ms) => self.play_sound(pack, sound, now_ms),
+                    Err(_) => Err(SoundboardPlayError::Unavailable),
+                };
+                let _ = reply.send(played);
+            }
+            SoundboardRequest::Preview { clip } => self.soundboard.preview(clip),
+            SoundboardRequest::StopPreview => self.soundboard.stop_preview(),
+        }
+    }
+
+    /// Plays `sound` of `pack` here at once and writes it to every link
+    /// that carries it (see [`Self::play_links`]); with none, it plays here
+    /// only and answers [`SoundboardPlayError::Alone`].
+    fn play_sound(
+        &mut self,
+        pack: SoundPackRef,
+        sound: SoundRef,
+        now_ms: u64,
+    ) -> Result<(), SoundboardPlayError> {
+        let play = self.start_play(pack, sound, now_ms)?;
+        let links = self.play_links();
+        if links.is_empty() {
+            return Err(SoundboardPlayError::Alone);
+        }
+        self.send_play(&links, &play);
+        Ok(())
+    }
+
+    /// Signs this device's play (see `Soundboard::sign_own`) and starts it
+    /// on its own player, at the master volume alone.
+    fn start_play(
+        &mut self,
+        pack: SoundPackRef,
+        sound: SoundRef,
+        now_ms: u64,
+    ) -> Result<SoundboardPlay, SoundboardPlayError> {
+        let (play, clip) = self.soundboard.sign_own(pack, sound, now_ms)?;
+        let muted = self.settings.soundboard_master().factor() == 0.0;
+        self.soundboard.start_own(&play, clip, muted);
+        Ok(play)
+    }
+
+    /// The links this device's own play goes on: every mesh link, every
+    /// forwarder, and the listeners it forwards to itself. A listener of
+    /// another forwarder hears it from that forwarder.
+    fn play_links(&self) -> Vec<VoiceLinkId> {
+        self.links
+            .keys()
+            .copied()
+            .filter(
+                |link| match self.forwarding.as_ref().and_then(|state| state.role(*link)) {
+                    None | Some(LinkRole::Forwarder { .. } | LinkRole::Listener { .. }) => true,
+                    Some(LinkRole::Passive | LinkRole::ShareOnly) => false,
+                },
+            )
+            .collect()
+    }
+
+    /// Writes `play` unchanged to each of `links`.
+    fn send_play(&self, links: &[VoiceLinkId], play: &SoundboardPlay) {
+        for link in links {
+            match self.links.get(link) {
+                Some(SessionLink::Direct(direct)) => direct.send_soundboard(play),
+                Some(SessionLink::Space(space)) => space.send_soundboard(play),
+                None => {}
+            }
+        }
+    }
+
+    /// Takes a play that arrived on `link`: once admitted, a forwarder
+    /// relays it to every listener it feeds but `link`, and it plays here.
+    /// Returns the links it was relayed on.
+    fn receive_play(
+        &mut self,
+        link: VoiceLinkId,
+        play: &SoundboardPlay,
+        now_ms: u64,
+    ) -> Vec<VoiceLinkId> {
+        let direct = match self.links.get(&link) {
+            Some(SessionLink::Direct(direct)) => Some(direct.soundboard_origin()),
+            Some(SessionLink::Space(_)) | None => None,
+        };
+        let Some(admitted) = self.soundboard.admit(play, direct, now_ms) else {
+            return Vec::new();
+        };
+        let relayed: Vec<VoiceLinkId> = self
+            .forwarding
+            .as_ref()
+            .map(ForwardingState::listener_links)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|listener| *listener != link)
+            .collect();
+        self.send_play(&relayed, play);
+        self.play_admitted(admitted);
+        relayed
+    }
+
+    /// Plays an admitted play at its sender's soundboard volume, which the
+    /// sender's voice volume never touches.
+    fn play_admitted(&mut self, admitted: Admitted) {
+        let volume = self
+            .settings
+            .soundboard_peer_volume(admitted.sender.account_id);
+        let muted = volume.factor() == 0.0 || self.settings.soundboard_master().factor() == 0.0;
+        if self.soundboard.play_admitted(admitted, muted) {
+            self.engine
+                .set_sound_volume(SoundSender::Speaker(admitted.sender), volume);
+        }
     }
 
     fn handle_command(&mut self, command: LinkCommand) -> Result<(), LiveAudioTransportError> {
@@ -768,6 +954,7 @@ impl SessionCore {
                 let _ = reply.send(outcome);
             }
             LinkCommand::Forwarding { plan } => self.set_forwarding(plan.map(|plan| *plan)),
+            LinkCommand::Soundboard { scope, run_id } => self.soundboard.rescope(scope, run_id),
         }
         Ok(())
     }
@@ -970,6 +1157,10 @@ impl SessionCore {
                 }
             }
             LinkEventKind::MediaKeyGrant(grant) => entry.accept_key_grant(&grant, now_ms),
+            LinkEventKind::Soundboard(play) => {
+                self.receive_play(link, &play, now_ms);
+                Ok(())
+            }
             LinkEventKind::Failed(error) => Err(error),
         };
         match outcome {
@@ -1102,6 +1293,16 @@ impl SessionCore {
     }
 }
 
+/// The media handle's next soundboard request; pending forever once closed.
+async fn next_request(
+    requests: &mut Option<mpsc::Receiver<SoundboardRequest>>,
+) -> Option<SoundboardRequest> {
+    match requests {
+        Some(requests) => requests.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn next_command(commands: &mut Option<mpsc::Receiver<LinkCommand>>) -> Option<LinkCommand> {
     match commands {
         Some(commands) => commands.recv().await,
@@ -1202,5 +1403,7 @@ fn elapsed_us(started: Instant) -> u64 {
         .saturating_add(1)
 }
 
+#[cfg(test)]
+mod soundboard_tests;
 #[cfg(test)]
 mod tests;

@@ -1,6 +1,7 @@
 //! What a voice session takes from beside its media handle (test round 1,
 //! T12, T17 and T27): how the capture chain is tuned, how loud each person
-//! plays on this device, and the input level the session reports. The
+//! and each person's soundboard sounds play on this device, and the input
+//! level the session reports. The
 //! handle's owner -- the desktop -- sets the first two while the session
 //! runs and reads the last; the session reads and reports, so a change needs
 //! no restart, and a person's volume set before their link comes up is there
@@ -33,11 +34,20 @@ pub struct VoiceMediaSettings {
 struct SettingsInner {
     tuning: SharedTuning,
     volumes: Mutex<BTreeMap<AccountId, PeerVolume>>,
+    /// How loud the soundboard plays (design 4.4), apart from any voice.
+    soundboard: Mutex<SoundboardVolumes>,
     /// Wakes the session when a volume changed.
     volumes_changed: Notify,
     meter: CaptureMeter,
     voice_activity: AtomicU64,
     stop: CancellationToken,
+}
+
+/// The soundboard's master volume and each sender's, by account.
+#[derive(Default)]
+struct SoundboardVolumes {
+    soundboard_master: PeerVolume,
+    soundboard_peers: BTreeMap<AccountId, PeerVolume>,
 }
 
 impl VoiceMediaSettings {
@@ -50,6 +60,7 @@ impl VoiceMediaSettings {
                     gate_sensitivity: 0,
                 }),
                 volumes: Mutex::new(BTreeMap::new()),
+                soundboard: Mutex::new(SoundboardVolumes::default()),
                 volumes_changed: Notify::new(),
                 meter: CaptureMeter::new(),
                 voice_activity: AtomicU64::new(0),
@@ -98,6 +109,49 @@ impl VoiceMediaSettings {
             .filter(|(_, volume)| *volume != PeerVolume::default())
             .collect();
         self.inner.volumes_changed.notify_one();
+    }
+
+    fn soundboard(&self) -> std::sync::MutexGuard<'_, SoundboardVolumes> {
+        self.inner
+            .soundboard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Plays every soundboard sound at `volume` on this device: muted, a
+    /// clip keeps its place and plays on when unmuted.
+    pub fn set_soundboard_master(&self, volume: PeerVolume) {
+        self.soundboard().soundboard_master = volume;
+        self.inner.volumes_changed.notify_one();
+    }
+
+    #[must_use]
+    pub fn soundboard_master(&self) -> PeerVolume {
+        self.soundboard().soundboard_master
+    }
+
+    /// Replaces every sender's soundboard volume: those not named play at
+    /// the master volume. A person's voice volume never touches their
+    /// sounds, nor this theirs.
+    pub fn set_soundboard_peer_volumes(
+        &self,
+        volumes: impl IntoIterator<Item = (AccountId, PeerVolume)>,
+    ) {
+        self.soundboard().soundboard_peers = volumes
+            .into_iter()
+            .filter(|(_, volume)| *volume != PeerVolume::default())
+            .collect();
+        self.inner.volumes_changed.notify_one();
+    }
+
+    /// How loud `account_id`'s sounds play now, before the master volume.
+    #[must_use]
+    pub fn soundboard_peer_volume(&self, account_id: AccountId) -> PeerVolume {
+        self.soundboard()
+            .soundboard_peers
+            .get(&account_id)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// What the capture level was since the last look; one reader (see

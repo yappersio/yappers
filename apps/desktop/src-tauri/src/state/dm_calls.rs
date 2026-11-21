@@ -713,6 +713,17 @@ fn parse_call_id(value: &str) -> Result<DmCallId, DesktopStateError> {
 }
 
 impl DesktopState {
+    /// The running DM call's media, for a soundboard play or preview.
+    pub(super) async fn dm_call_media_handle(&self) -> Option<Arc<LiveAudioMediaHandle>> {
+        self.dm_calls
+            .media
+            .lock()
+            .await
+            .as_ref()
+            .filter(|media| !media.handle.is_stopped())
+            .map(|media| Arc::clone(&media.handle))
+    }
+
     #[cfg(target_os = "android")]
     pub(super) async fn android_direct_audio_action(&self, key: u64, action: u8, reset: u64) {
         let mut media = self.dm_calls.media.lock().await;

@@ -49,6 +49,10 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     } else if rank == 39 {
         // The owner, the fresh joiner and five bots chatting through the backfill.
         7
+    } else if rank == 49 {
+        // A, B and C, and eight listeners that tip the call past the mesh
+        // (`VOICE_MESH_MAX` = 10) for the forwarder repeat.
+        11
     } else if matches!(rank, 32 | 34) {
         3
     } else if rank == 19 && base.activity_ms > 150_000 {
@@ -275,6 +279,24 @@ mod isolation_tests {
                     .unwrap();
             assert_eq!(args.coverage, [*rank]);
         }
+    }
+
+    #[test]
+    fn the_soundboard_name_is_rank_forty_nine_with_eleven_single_device_accounts() {
+        use clap::Parser;
+        let args =
+            crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", "soundboard"]).unwrap();
+        assert_eq!(args.coverage, [49]);
+        assert!(crate::orch::coverage::implements(49));
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let plan = fixture_plan(&base, 49);
+        assert_eq!(plan.accounts.len(), 11);
+        assert!(
+            plan.accounts
+                .iter()
+                .all(|account| account.devices.len() == 1)
+        );
+        assert_eq!(plan.friendships.len(), 10);
     }
 
     #[test]

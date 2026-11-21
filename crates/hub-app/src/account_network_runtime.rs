@@ -275,6 +275,8 @@ pub struct AccountNetworkRuntime {
     cached_mirrors: Option<crate::scoped_room::CachedMirrorRuntime>,
     /// Retries the Space files that wait for a holder, while content runs.
     attachment_retries: Option<crate::scoped_room::AttachmentRetryRuntime>,
+    /// Loads the soundboard clips a call asked for, while content runs.
+    sound_clip_loader: Option<crate::account_attachment_fetcher::SoundClipLoader>,
     relationship_publication: RelationshipPublicationRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
@@ -584,6 +586,20 @@ impl AccountNetworkRuntime {
                 Arc::clone(app.background_transfers()),
             )
         });
+        // Through this runtime's own fetcher too, sharing its per-content guards.
+        let sound_clip_loader = content.as_ref().map(|content| {
+            crate::account_attachment_fetcher::SoundClipLoader::spawn(
+                AccountAttachmentFetcher::new(
+                    Arc::clone(&app),
+                    server.endpoint().clone(),
+                    Some(content.blobs.clone()),
+                    ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
+                    Arc::clone(&scoped_attachment_fetch_guards),
+                    server.signing_device(),
+                    server.identity().account_id(),
+                ),
+            )
+        });
         let sibling_wake = crate::sibling_wake::SiblingWakeRuntime::spawn(
             crate::push_registration::PushNetwork {
                 app: Arc::clone(&app),
@@ -649,6 +665,7 @@ impl AccountNetworkRuntime {
             dm_history_share,
             cached_mirrors,
             attachment_retries,
+            sound_clip_loader,
             recovery_discovery: backgrounds.recovery_discovery,
             relationship_publication,
             content,
@@ -1598,6 +1615,7 @@ impl AccountNetworkRuntime {
             dm_history_share,
             cached_mirrors,
             attachment_retries,
+            sound_clip_loader,
             relationship_publication,
             recovery_discovery,
             content,
@@ -1614,6 +1632,7 @@ impl AccountNetworkRuntime {
         space_waker.shutdown().await;
         message_clock.shutdown().await;
         drop(route_reconcile);
+        drop(sound_clip_loader);
         let mut first_failed = ChildShutdowns::default();
         first_failed
             .stop(

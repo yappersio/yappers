@@ -93,8 +93,22 @@ impl DesktopAudioStreams {
     /// input is its microphone ([`default_microphone`]), and without one the streams open with
     /// playback alone, so the call is heard and this device stays silent.
     pub fn open(selection: &AudioDeviceSelection) -> Result<Self, AudioPlatformError> {
+        Self::open_with(selection, true)
+    }
+
+    /// Opens the selected output alone, never a microphone: a local sound
+    /// preview outside a call plays here (soundboard design 4.6).
+    pub fn open_playback(selection: &AudioDeviceSelection) -> Result<Self, AudioPlatformError> {
+        Self::open_with(selection, false)
+    }
+
+    fn open_with(
+        selection: &AudioDeviceSelection,
+        capture: bool,
+    ) -> Result<Self, AudioPlatformError> {
         let host = cpal::default_host();
         let input_device = match selection.input_device_id.as_deref() {
+            _ if !capture => None,
             Some(id) => Some(device_by_id(&host, id)?),
             None => default_microphone(&host),
         };

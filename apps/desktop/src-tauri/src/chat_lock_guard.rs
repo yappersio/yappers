@@ -321,6 +321,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "Space settings, roles, access or membership metadata only; no message content.",
     ),
     (
+        "scoped_add_space_sound",
+        "Space sound pack metadata and clips only; no message content.",
+    ),
+    (
         "scoped_appoint_admin",
         "Space settings, roles, access or membership metadata only; no message content.",
     ),
@@ -417,6 +421,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "profile or Space image metadata only; no message content.",
     ),
     (
+        "scoped_fetch_space_sound",
+        "Space sound pack metadata and clips only; no message content.",
+    ),
+    (
         "scoped_grant_channel_access",
         "Space settings, roles, access or membership metadata only; no message content.",
     ),
@@ -475,6 +483,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
         "scoped_remove_admin",
         "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_remove_space_sound",
+        "Space sound pack metadata and clips only; no message content.",
     ),
     (
         "scoped_remove_syncing_space",
@@ -605,6 +617,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "Space settings, roles, access or membership metadata only; no message content.",
     ),
     (
+        "scoped_space_sounds",
+        "Space sound pack metadata and clips only; no message content.",
+    ),
+    (
         "scoped_sync_channel_permissions",
         "Space settings, roles, access or membership metadata only; no message content.",
     ),
@@ -627,6 +643,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
         "scoped_update_role",
         "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_update_space_sound",
+        "Space sound pack metadata and clips only; no message content.",
     ),
     (
         "scoped_voice_participants",
@@ -878,6 +898,7 @@ pub(crate) const FREE: &[&str] = &[
     "save_logs",
     "save_recovery_words",
     "scoped_accept_ownership",
+    "scoped_add_space_sound",
     "scoped_appoint_admin",
     "scoped_approve_join_request",
     "scoped_archive_category",
@@ -904,6 +925,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_delete_role",
     "scoped_deny_join_request",
     "scoped_fetch_space_avatar",
+    "scoped_fetch_space_sound",
     "scoped_grant_channel_access",
     "scoped_history_policy",
     "scoped_join_guard",
@@ -926,6 +948,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_redeem_invite_link",
     "scoped_redeem_join_link",
     "scoped_remove_admin",
+    "scoped_remove_space_sound",
     "scoped_remove_syncing_space",
     "scoped_rename_category",
     "scoped_rename_space",
@@ -963,6 +986,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_space_relay_status",
     "scoped_space_relays",
     "scoped_space_roles",
+    "scoped_space_sounds",
     "scoped_spaces_dashboard",
     "scoped_sync_channel_permissions",
     "scoped_targeted_invites",
@@ -971,6 +995,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_update_channel",
     "scoped_update_role",
     "scoped_update_session_priorities",
+    "scoped_update_space_sound",
     "scoped_voice_devices",
     "scoped_voice_mic_test",
     "scoped_voice_participants",
@@ -1022,6 +1047,15 @@ pub(crate) const FREE: &[&str] = &[
     "set_tray_locale",
     "show_pairing_code",
     "skip_restore_backup_search",
+    "soundboard_default_pack",
+    "soundboard_favourites",
+    "soundboard_play",
+    "soundboard_preview",
+    "soundboard_preview_source",
+    "soundboard_set_favourites",
+    "soundboard_set_settings",
+    "soundboard_settings",
+    "soundboard_stop_preview",
     "space_join_link_code",
     "space_short_codes",
     "stage_restore_account_backup",

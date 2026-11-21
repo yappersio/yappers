@@ -12,10 +12,11 @@ use hub_core::{
     audio_session::{AudioReceiverReport, AudioSessionParameters, AudioSessionShapeError},
     codec::CanonicalWireError,
     ids::{AccountId, DeviceId},
+    soundboard::{SoundboardPlay, SoundboardRunId},
     video_media::{StreamPeer, derive_call_video_session_id},
-    wire::WireVersion,
+    wire::{Ed25519PublicKey, WireVersion},
 };
-use hub_crypto::OsEntropy;
+use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{
     FrameIoError, HubBiStream, HubRecvStream, HubSendStream, HubTransportPath,
     live_audio::LiveAudioSession,
@@ -27,9 +28,10 @@ use iroh::endpoint::{ConnectionError, SendDatagramError, VarInt};
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 
 use super::{
-    AudioAuthorityError, AudioMediaCipher, AudioMediaCipherError, HubAudioAuthority,
-    LiveAudioMediaIo, MediaPeer, derive_media_scope, runtime_time_ms,
+    AudioAuthorityError, AudioMediaCipher, AudioMediaCipherError, AudioRuntimeError,
+    HubAudioAuthority, LiveAudioMediaIo, MediaPeer, derive_media_scope, runtime_time_ms,
     screen_share::{CarrierPeer, DirectCarrier, ShareScope, ShareScopeKey, StreamInbox},
+    soundboard::{DirectOrigin, SoundboardSetup},
     voice_engine::LinkReceiveMetrics,
     voice_session::VoiceSession,
 };
@@ -82,14 +84,25 @@ pub async fn run_live_audio_session(
         .initiator_hello
         .parameters;
     let authority = session.authorization();
-    let local_device = authority.local_device().device_id();
+    let device = authority.local_device();
+    let local_device = device.device_id();
     let app = Arc::clone(&authority.app);
     let bitrate = VoiceBitrate {
         initial_bps: parameters.selected_bitrate_bps,
         min_bps: parameters.context.min_bitrate_bps,
         max_bps: parameters.context.max_bitrate_bps,
     };
-    let mut voice = VoiceSession::new(&app, local_device, media, bitrate, None)?;
+    // One random soundboard run for the call: its plays count from 1.
+    let mut run = [0_u8; 16];
+    OsEntropy.fill(&mut run).map_err(AudioRuntimeError::from)?;
+    let soundboard = SoundboardSetup::direct(
+        parameters.context.session_id,
+        SoundboardRunId::from_bytes(run),
+        authority.local_account_id(),
+        device,
+        app.soundboard_clips(),
+    );
+    let mut voice = VoiceSession::new(&app, local_device, media, bitrate, soundboard, None)?;
     let link = voice.add_direct_link(session)?;
     let report = voice.run().await?;
     report
@@ -111,6 +124,10 @@ pub(super) struct DirectLink {
     parameters: AudioSessionParameters,
     peer_account_id: AccountId,
     peer_device_id: DeviceId,
+    /// The peer device's generation and signing key, the only origin its
+    /// soundboard plays may have.
+    peer_device_generation: u32,
+    peer_signing_public_key: Ed25519PublicKey,
     binding: MediaBinding,
     cipher: AudioMediaCipher,
     control_tx: mpsc::Sender<MediaControlMessage>,
@@ -226,6 +243,8 @@ impl DirectLink {
             parameters,
             peer_account_id,
             peer_device_id: peer.device_id,
+            peer_device_generation: peer.device_generation,
+            peer_signing_public_key: peer.signing_public_key,
             binding: MediaBinding {
                 session_id: *parameters.context.session_id.as_bytes(),
                 transport_epoch: parameters.transport_epoch,
@@ -254,6 +273,29 @@ impl DirectLink {
     /// The device on the other end of the call.
     pub(super) const fn peer_device_id(&self) -> DeviceId {
         self.peer_device_id
+    }
+
+    /// The peer device as a soundboard play's origin.
+    pub(super) const fn soundboard_origin(&self) -> DirectOrigin {
+        DirectOrigin {
+            account_id: self.peer_account_id,
+            device_id: self.peer_device_id,
+            device_generation: self.peer_device_generation,
+            signing_key: self.peer_signing_public_key,
+        }
+    }
+
+    /// Sends this device's soundboard play on the control stream. A play is
+    /// best effort: one that finds the control queue full is dropped, never
+    /// the call.
+    pub(super) fn send_soundboard(&self, play: &SoundboardPlay) {
+        if self
+            .control_tx
+            .try_send(MediaControlMessage::Soundboard(play.clone()))
+            .is_err()
+        {
+            tracing::debug!("live audio: a soundboard play found the control queue full");
+        }
     }
 
     /// Seals one frame under this link's key and sends it as a datagram.
@@ -466,6 +508,8 @@ pub(super) enum LinkEventKind {
     /// feedback: its link checked the report's order and bounds.
     Feedback(ReceiverReport),
     MediaKeyGrant(SignedMediaKeyGrant),
+    /// A soundboard play, its origin still to be checked by the session.
+    Soundboard(SoundboardPlay),
     Failed(LiveAudioTransportError),
 }
 
@@ -623,9 +667,7 @@ async fn run_control_reader(
                             }
                             continue;
                         }
-                        // A soundboard play reaches the call's play path in
-                        // the slice that consumes plays; this carrier skips it.
-                        MediaControlMessage::Soundboard(_play) => continue,
+                        MediaControlMessage::Soundboard(play) => LinkEventKind::Soundboard(play),
                         // Taken by the first arm.
                         MediaControlMessage::Unknown { .. } => continue,
                     }

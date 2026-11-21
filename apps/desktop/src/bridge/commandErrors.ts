@@ -22,7 +22,7 @@ export function commandErrorCode(error: unknown): string {
   return "backend_unavailable";
 }
 
-export function commandErrorNumber(error: unknown, field: "entry" | "retryAtMs"): number | null {
+export function commandErrorNumber(error: unknown, field: "entry" | "retryAtMs" | "retryAfterMs"): number | null {
   if (typeof error !== "object" || error === null) return null;
   try {
     const descriptor = Object.getOwnPropertyDescriptor(error, field);

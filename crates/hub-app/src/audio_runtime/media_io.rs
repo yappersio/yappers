@@ -6,11 +6,24 @@ use std::{
     },
 };
 
-use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, ReceiverReport};
-use tokio::{sync::Notify, time::Instant};
+use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, ReceiverReport, SoundClip};
+use hub_core::soundboard::{SoundPackRef, SoundRef};
+use tokio::{
+    sync::{Notify, broadcast, mpsc, oneshot},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
-use super::{media_settings::VoiceMediaSettings, voice_activity::VoiceActivity};
+use super::{
+    media_settings::VoiceMediaSettings,
+    soundboard::{
+        PLAYED_EVENTS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed, SoundboardRequest,
+    },
+    voice_activity::VoiceActivity,
+};
+
+/// Soundboard requests waiting for the voice session.
+const SOUNDBOARD_REQUESTS: usize = 4;
 
 const MEDIA_QUEUE_FRAMES: usize = 8;
 
@@ -150,6 +163,10 @@ pub struct LiveAudioMediaHandle {
     activity: Arc<VoiceActivity>,
     receive: Arc<Mutex<VoiceReceiveTotals>>,
     settings: VoiceMediaSettings,
+    /// Soundboard plays and previews for the voice session.
+    soundboard: mpsc::Sender<SoundboardRequest>,
+    soundboard_counters: Arc<Mutex<SoundboardCounters>>,
+    soundboard_played: broadcast::Sender<SoundboardPlayed>,
     stop: CancellationToken,
 }
 
@@ -167,6 +184,10 @@ pub struct LiveAudioMediaIo {
     activity: Arc<VoiceActivity>,
     receive: Arc<Mutex<VoiceReceiveTotals>>,
     settings: VoiceMediaSettings,
+    /// The handle's soundboard requests, until the voice session takes them.
+    soundboard: Option<mpsc::Receiver<SoundboardRequest>>,
+    soundboard_counters: Arc<Mutex<SoundboardCounters>>,
+    soundboard_played: broadcast::Sender<SoundboardPlayed>,
     stop: CancellationToken,
 }
 
@@ -196,6 +217,9 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
     let transmit_gate = Arc::new(Mutex::new(()));
     let activity = Arc::new(VoiceActivity::default());
     let receive = Arc::new(Mutex::new(VoiceReceiveTotals::default()));
+    let (soundboard, soundboard_requests) = mpsc::channel(SOUNDBOARD_REQUESTS);
+    let soundboard_counters = Arc::new(Mutex::new(SoundboardCounters::default()));
+    let (soundboard_played, _) = broadcast::channel(PLAYED_EVENTS);
     let stop = CancellationToken::new();
     let settings = VoiceMediaSettings::new(stop.clone());
     (
@@ -209,6 +233,9 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
             activity: Arc::clone(&activity),
             receive: Arc::clone(&receive),
             settings: settings.clone(),
+            soundboard,
+            soundboard_counters: Arc::clone(&soundboard_counters),
+            soundboard_played: soundboard_played.clone(),
             stop: stop.clone(),
         },
         LiveAudioMediaIo {
@@ -221,6 +248,9 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
             activity,
             receive,
             settings,
+            soundboard: Some(soundboard_requests),
+            soundboard_counters,
+            soundboard_played,
             stop,
         },
     )
@@ -313,6 +343,56 @@ impl LiveAudioMediaHandle {
     #[must_use]
     pub fn receive_totals(&self) -> VoiceReceiveTotals {
         *self.receive.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Plays `sound` of `pack` in the call this media feeds (2026-11-18
+    /// design, section 1.3): this device hears it at once, and everyone
+    /// linked hears it unless the call refuses it; see
+    /// [`SoundboardPlayError`] for each refusal. A call with nobody else in
+    /// it plays here only and answers [`SoundboardPlayError::Alone`].
+    pub async fn play_sound(
+        &self,
+        pack: SoundPackRef,
+        sound: SoundRef,
+    ) -> Result<(), SoundboardPlayError> {
+        let (reply, answer) = oneshot::channel();
+        self.soundboard
+            .send(SoundboardRequest::Play { pack, sound, reply })
+            .await
+            .map_err(|_| SoundboardPlayError::Unavailable)?;
+        answer.await.map_err(|_| SoundboardPlayError::Unavailable)?
+    }
+
+    /// Plays `clip` on this device only, at the soundboard's master volume
+    /// (design 4.6): nothing is signed or sent, and no play is spent.
+    pub fn preview_sound(&self, clip: Arc<SoundClip>) -> Result<(), SoundboardPlayError> {
+        self.soundboard
+            .try_send(SoundboardRequest::Preview { clip })
+            .map_err(|_| SoundboardPlayError::Unavailable)
+    }
+
+    /// Stops this device's soundboard preview; nothing is sent.
+    pub fn stop_sound_preview(&self) -> Result<(), SoundboardPlayError> {
+        self.soundboard
+            .try_send(SoundboardRequest::StopPreview)
+            .map_err(|_| SoundboardPlayError::Unavailable)
+    }
+
+    /// How the voice session's soundboard plays went so far (see
+    /// [`SoundboardCounters`]).
+    #[must_use]
+    pub fn soundboard_counters(&self) -> SoundboardCounters {
+        *self
+            .soundboard_counters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Follows every play this device sends or hears, for the call's sound
+    /// chip; a reader that falls behind loses the oldest.
+    #[must_use]
+    pub fn subscribe_soundboard(&self) -> broadcast::Receiver<SoundboardPlayed> {
+        self.soundboard_played.subscribe()
     }
 
     /// How the voice session's capture chain is tuned, how loud each person
@@ -420,6 +500,21 @@ impl LiveAudioMediaIo {
     /// Where the voice session sums what its receivers take.
     pub(crate) fn receive_totals(&self) -> Arc<Mutex<VoiceReceiveTotals>> {
         Arc::clone(&self.receive)
+    }
+
+    /// The handle's soundboard requests, which only the voice session takes.
+    pub(crate) fn take_soundboard_requests(&mut self) -> Option<mpsc::Receiver<SoundboardRequest>> {
+        self.soundboard.take()
+    }
+
+    /// Where the voice session counts its soundboard plays.
+    pub(crate) fn soundboard_counters(&self) -> Arc<Mutex<SoundboardCounters>> {
+        Arc::clone(&self.soundboard_counters)
+    }
+
+    /// Where the voice session tells each play it sends or hears.
+    pub(crate) fn soundboard_played(&self) -> broadcast::Sender<SoundboardPlayed> {
+        self.soundboard_played.clone()
     }
 
     /// What the voice session reads from beside its media handle.

@@ -33,7 +33,7 @@ pub use scoped_space::{
     LaneSegment, LaneStanding, LaneVerdict, PermissionLayer, PermissionOverrideLayer,
     PermissionOverrideLoss, ScopedAuthorization, ScopedChainCutoffs, ScopedChannelHistory,
     ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole,
+    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
     ScopedVoiceStanding, StatementReading, StatementTip, content_fingerprint, lane_holds_at,
     lane_losses, lane_profile, lane_role_holds_at, lane_standing_at,
 };

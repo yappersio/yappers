@@ -201,7 +201,9 @@
 //!     may send on a channel it reads is kept, for a few minutes and this
 //!     session only, as the attachments the peer holds
 //!     ([`attachment_holders::SessionHolders`]); a fetch asks such peers
-//!     first.
+//!     first. A `SoundHave` a member peer sends on the Space's topic is kept
+//!     the same way for the Space sound clips it names, and the session
+//!     starts with this device's own.
 //! 14. **Join requests (6e E1, R-SPACE-3):** when both accounts hold
 //!     `invite`, the session starts with this device's pending join requests
 //!     sent to the peer, and a `JoinRequestRelay` the peer sends is kept
@@ -2235,6 +2237,8 @@ async fn run_scoped_sync_loop_body(
     // P-PRESENCE-SCALE D2 and D4: the channel this device views, and the
     // mention notices waiting for this peer.
     viewing.tell(queue);
+    // Soundboard: the Space sound clips this device holds.
+    holders.tell_sounds(queue);
     mention_notice::session_started(app, room_id, peer_account_id, queue)?;
     join_request_relay::session_started(app, room_id, peer_account_id, queue);
     super::reporting::session_changed(app, room_id, peer_account_id, queue, true);
@@ -3360,9 +3364,12 @@ async fn handle_inbound_frame(
             holders.received(topic, objects.into_inner());
             Ok(LoopControl::Continue)
         }
-        // A sound-holder notice is a hint for the sound pack fetch, which
-        // arrives with the soundboard slice; the session continues.
-        RoomScopedFrameKind::SoundHave { .. } => Ok(LoopControl::Continue),
+        // Soundboard: a Space sound holder notice (see the module doc's step
+        // 13).
+        RoomScopedFrameKind::SoundHave { topic, sounds } => {
+            holders.received_sounds(topic, sounds.into_inner());
+            Ok(LoopControl::Continue)
+        }
         // P-KEY-BUNDLE: the parts this device holds of a bundle, as its
         // sealer or a custodian; a part not held is not sent.
         RoomScopedFrameKind::KeyBundleFetch { hash, parts } => {

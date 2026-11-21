@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use hub_audio::{SoundClip, SoundClipError, decode_sound_clip};
 use hub_core::ids::{
     AccountId, CiphertextBlobHash, ContentId, DeliveryId, RoomChannelId, RoomId, RoomOperationId,
 };
@@ -33,14 +34,18 @@ use crate::scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, current_reference,
     discard_partial_ciphertext, fetch_scoped_attachment_ciphertext,
-    fetch_scoped_member_photo_ciphertext, fetch_scoped_space_avatar_ciphertext, wake_projection,
+    fetch_scoped_member_photo_ciphertext, fetch_scoped_space_avatar_ciphertext,
+    fetch_space_sound_clip, wake_projection,
 };
 use crate::scoped_room::{
     MirrorFetchFailure, MirrorFetchFuture, MirrorFetched, MirrorFileRequest, MirrorFileSource,
     RetryFetchFuture, RetryOutcome, RetryRequest, RetrySource, ScopedRoomSessionClient,
     WaitAdmission, WaitProgress, fetched_elsewhere, interrupted, waits_for_holder,
 };
-use crate::{AttachmentFetchIntent, AttachmentFetchMetadata, AttachmentFetchPurpose, HubApp};
+use crate::{
+    AttachmentFetchIntent, AttachmentFetchMetadata, AttachmentFetchPurpose, HubApp,
+    ScopedRoomError, content_blocking::BlockingContentTask,
+};
 
 /// See the module doc.
 #[derive(Clone)]
@@ -275,6 +280,156 @@ impl AccountAttachmentFetcher {
         .await
     }
 
+    /// Soundboard: downloads the clip of live sound `sound_id` of `room_id`
+    /// (`crate::scoped_attachment_fetch`'s Space sound fetch), so
+    /// [`crate::ScopedRoomUseCases::space_sound_clip`] reads it. Needs no
+    /// signing device: the clip's hash comes from the sound's record.
+    pub async fn fetch_space_sound(
+        &self,
+        room_id: RoomId,
+        sound_id: RoomOperationId,
+    ) -> Result<(), ScopedSpaceAvatarFetchError> {
+        let _foreground = self.guards.foreground.begin();
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or(ScopedSpaceAvatarFetchError::ContentUnavailable)?;
+        fetch_space_sound_clip(
+            Arc::clone(&self.app),
+            &self.endpoint,
+            blobs,
+            &self.sessions,
+            &self.guards,
+            room_id,
+            sound_id,
+        )
+        .await
+    }
+
+    /// Soundboard (2026-11-18 design, 2.5): as a call in `room_id` opens,
+    /// fetches the playable pack's clips this device lacks, a bounded few
+    /// per call (`crate::scoped_room`'s sound prefetch plan), one after
+    /// another, then decodes every playable clip held here that the call
+    /// cannot play from yet. A clip no holder serves now is skipped and
+    /// fetched when played. Returns how many clips it fetched.
+    pub async fn prefetch_space_sounds(
+        &self,
+        room_id: RoomId,
+    ) -> Result<usize, ScopedSpaceAvatarFetchError> {
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or(ScopedSpaceAvatarFetchError::ContentUnavailable)?;
+        let plan =
+            crate::run_store_work(|| self.app.scoped_rooms().space_sound_prefetch_plan(room_id))?;
+        let mut fetched = 0;
+        for reference in plan {
+            match fetch_space_sound_clip(
+                Arc::clone(&self.app),
+                &self.endpoint,
+                blobs,
+                &self.sessions,
+                &self.guards,
+                room_id,
+                reference.sound_id,
+            )
+            .await
+            {
+                Ok(()) => fetched += 1,
+                Err(ScopedSpaceAvatarFetchError::AlreadyAvailable) => {}
+                Err(error) => {
+                    tracing::debug!(?error, "space sound prefetch: a clip did not come");
+                }
+            }
+        }
+        let clips = self.app.soundboard_clips();
+        let rooms = self.app.scoped_rooms();
+        let held = crate::run_store_work(|| rooms.space_sounds(room_id))?;
+        for sound in held.into_iter().filter(|sound| sound.available) {
+            let Some(reference) =
+                crate::run_store_work(|| rooms.space_sound_reference(room_id, sound.sound_id))?
+            else {
+                continue;
+            };
+            if clips.decoded(reference.blob_hash.as_bytes()).is_none()
+                && let Err(error) = self
+                    .decode_space_sound(blobs, room_id, sound.sound_id)
+                    .await
+            {
+                tracing::debug!(?error, "space sound prefetch: a clip did not decode");
+            }
+        }
+        Ok(fetched)
+    }
+
+    /// Soundboard: makes live sound `sound_id` of `room_id` playable in a
+    /// call here: its clip fetched when this device lacks it, then decoded
+    /// into the app's clips.
+    async fn load_space_sound(
+        &self,
+        room_id: RoomId,
+        sound_id: RoomOperationId,
+    ) -> Result<(), ScopedSpaceAvatarFetchError> {
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or(ScopedSpaceAvatarFetchError::ContentUnavailable)?;
+        match fetch_space_sound_clip(
+            Arc::clone(&self.app),
+            &self.endpoint,
+            blobs,
+            &self.sessions,
+            &self.guards,
+            room_id,
+            sound_id,
+        )
+        .await
+        {
+            Ok(()) | Err(ScopedSpaceAvatarFetchError::AlreadyAvailable) => {}
+            Err(error) => return Err(error),
+        }
+        self.decode_space_sound(blobs, room_id, sound_id).await
+    }
+
+    /// Decodes the held clip of `sound_id` of `room_id`, off the executor,
+    /// into the app's clips, keyed by its blob hash.
+    async fn decode_space_sound(
+        &self,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        sound_id: RoomOperationId,
+    ) -> Result<(), ScopedSpaceAvatarFetchError> {
+        let bytes = self
+            .app
+            .scoped_rooms()
+            .space_sound_clip(blobs, room_id, sound_id)
+            .await?
+            .ok_or(ScopedSpaceAvatarFetchError::NoSound { room_id, sound_id })?;
+        let hash = *blake3::hash(&bytes).as_bytes();
+        let task: BlockingContentTask<SoundClip, SoundClipError> =
+            BlockingContentTask::spawn(move |_cancelled| decode_sound_clip(&bytes));
+        let clip = task
+            .wait()
+            .await
+            .map_err(ScopedRoomError::from)?
+            .map_err(ScopedRoomError::from)?;
+        self.app.soundboard_clips().insert(hash, Arc::new(clip));
+        Ok(())
+    }
+
+    /// Soundboard: loads each Space clip a call asked for and could not
+    /// play (`crate::audio_runtime`'s soundboard), one at a time, until
+    /// stopped. Not a foreground fetch: nobody waits on it.
+    async fn run_sound_clip_loader(self) {
+        let clips = self.app.soundboard_clips();
+        loop {
+            let (room_id, sound_id) = clips.next_wanted().await;
+            if let Err(error) = self.load_space_sound(room_id, sound_id).await {
+                tracing::debug!(?error, "soundboard: a clip a call asked for did not load");
+            }
+        }
+    }
+
     /// Test round 1, T29h: downloads one file of a DM this device holds no
     /// copy of -- `content_id` of the DM archived under `delivery_id` in the
     /// conversation with `peer_account_id`, received or sent by this account
@@ -397,6 +552,21 @@ impl AccountAttachmentFetcher {
                 RetryOutcome::Failed
             }
         }
+    }
+}
+
+/// Runs an account fetcher's soundboard clip loader until dropped.
+pub(crate) struct SoundClipLoader(tokio::task::JoinHandle<()>);
+
+impl SoundClipLoader {
+    pub(crate) fn spawn(fetcher: AccountAttachmentFetcher) -> Self {
+        Self(tokio::spawn(fetcher.run_sound_clip_loader()))
+    }
+}
+
+impl Drop for SoundClipLoader {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

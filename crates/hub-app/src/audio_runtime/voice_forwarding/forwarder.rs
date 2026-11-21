@@ -163,6 +163,11 @@ impl ForwardingState {
             .collect()
     }
 
+    /// Every listener this device forwards to.
+    pub(crate) fn listener_links(&self) -> Vec<VoiceLinkId> {
+        self.listeners.keys().copied().collect()
+    }
+
     fn home(&self) -> Option<VoiceLinkId> {
         self.plan
             .roles
