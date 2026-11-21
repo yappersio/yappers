@@ -778,9 +778,12 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "group_call" => Ok(to_json(
             &bot.state.scoped_group_call(a.str("groupId")?).await?,
         )?),
-        "group_call_join" => Ok(to_json(
-            &bot.state.scoped_join_group_call(a.str("groupId")?).await?,
-        )?),
+        "group_call_join" => {
+            let group = a.str("groupId")?;
+            let joined = to_json(&bot.state.scoped_join_group_call(group.clone()).await?)?;
+            swarm_hooks::prefetch_space_sounds(&bot.state, &group);
+            Ok(joined)
+        }
         "group_call_decline" => {
             bot.state
                 .scoped_decline_group_call(a.str("groupId")?)
@@ -1730,11 +1733,15 @@ async fn members(bot: &Bot, space: &str) -> CmdResult {
 /// Joins a voice channel as the UI's join does, and refuses a join that
 /// left the device in the channel without media (`mediaError`).
 async fn voice_join(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
     let joined = to_json(
         &bot.state
-            .scoped_voice_join(a.str("spaceId")?, a.str("channelId")?)
+            .scoped_voice_join(space.clone(), a.str("channelId")?)
             .await?,
     )?;
+    // As the join command does: the pack's clips load for the call (real-network rank 49: a
+    // fetched clip was never decoded, so the first play was dropped as missing).
+    swarm_hooks::prefetch_space_sounds(&bot.state, &space);
     if let Some(error) = joined["mediaError"].as_str() {
         return Err(CmdError::new("voice_media_error", error));
     }
