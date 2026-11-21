@@ -1,10 +1,11 @@
 import { flushSync } from "react-dom";
 import { Link2 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 
 import {
   answerPairingWords,
   approvePairing,
+  cancelPairingApproval,
   cancelPairingCode,
   commandErrorCode,
   showPairingCode,
@@ -14,7 +15,6 @@ import {
 } from "../../bridge/backend";
 import { ComparisonWords } from "../../shared/ui/pairing/ComparisonWords";
 import { PairingCodeDisplay } from "../../shared/ui/pairing/PairingCodeDisplay";
-import { canScanQr } from "../../shared/platform/canScanQr";
 import { useRootPassword } from "../lock/useRootPassword";
 import { useI18n } from "../../i18n/I18nProvider";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
@@ -28,6 +28,7 @@ import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 import { classifyScannedQr } from "../../mobile/qrScanModel";
 import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { pickedWords, pickReady, togglePick } from "./wordPickModel";
 
 /**
  * Pairing's progress and result, on the shared status layout (#184): the look's large
@@ -48,6 +49,7 @@ export function PairDeviceStatus({
   onAnswerWords,
   error = null,
   reverse = false,
+  onCancel,
 }: {
   approved: boolean;
   busy: boolean;
@@ -61,7 +63,9 @@ export function PairDeviceStatus({
   comparison?: PairingApprovalSnapshot | null;
   accountId?: string;
   accountDisplayName?: string | null;
-  onAnswerWords?(sessionId: string, matches: boolean): void;
+  onAnswerWords?(sessionId: string, matches: boolean, picked?: readonly string[]): void;
+  /** UX-4: cancels the approval while it connects; absent for a static specimen. */
+  onCancel?(): void;
 }) {
   const { messages } = useI18n();
   const words = comparison ?? null;
@@ -86,20 +90,20 @@ export function PairDeviceStatus({
           : messages.devices.pairingConnecting}
       result={approved ? messages.devices.pairingApprovedDetail : error}
       stageContent={words !== null && accountId !== undefined ? (
-        reverse ? (
+        words.candidates !== null ? (
           <ApproverWordPick
             sessionId={words.sessionId}
-            words={words.words}
-            decoys={words.decoys}
+            candidates={words.candidates}
             confirmed={words.confirmed}
             step={words.confirmed
               ? messages.devices.comparisonApproverConfirmed
               : messages.devices.comparisonApproverStepReverse}
+            warning={messages.devices.comparisonWhyBodyReverse}
             primary={messages.devices.comparisonMatch}
             secondary={messages.devices.comparisonMismatch}
-            onAnswer={(matches) => onAnswerWords?.(words.sessionId, matches)}
+            onAnswer={(matches, picked) => onAnswerWords?.(words.sessionId, matches, picked)}
           />
-        ) : (
+        ) : words.words !== null ? (
           <ComparisonWords
             words={words.words}
             accountLabel={messages.devices.comparisonApproverAccount}
@@ -114,20 +118,18 @@ export function PairDeviceStatus({
             secondary={messages.devices.comparisonMismatch}
             onAnswer={(matches) => onAnswerWords?.(words.sessionId, matches)}
           />
-        )
+        ) : undefined
       ) : undefined}
       tip={approved ? undefined : words !== null ? {
         label: messages.devices.comparisonWhy,
         children: (
-          <p>{reverse
-            ? messages.devices.comparisonWhyBodyReverse
-            : messages.devices.comparisonWhyBody}</p>
+          <p>{messages.devices.comparisonWhyBody}</p>
         ),
       } : {
         label: messages.common.details,
         children: messages.devices.pairingAuthorityExplanation,
       }}
-      dismissLocked={busy}
+      dismissLocked={busy && onCancel === undefined}
       busy={busy}
       footer={words !== null
         ? undefined
@@ -136,13 +138,12 @@ export function PairDeviceStatus({
           : approved || error !== null
             ? <HubButton type="button" onClick={onClose}>{messages.common.close}</HubButton>
             : <>
-              {!mobile && (
-                <div data-scope="dialog" data-part="footer-secondary"
-                  className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
-                >
-                  <HubButton type="button" variant="secondary" disabled>{messages.common.cancel}</HubButton>
-                </div>
-              )}
+              <div data-scope="dialog" data-part="footer-secondary"
+                className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+              >
+                <HubButton type="button" variant="secondary" disabled={onCancel === undefined}
+                  onClick={onCancel}>{messages.common.cancel}</HubButton>
+              </div>
               <HubButton type="button" variant="primary" busy icon={<Link2 aria-hidden="true" size={16} />}>
                 {messages.devices.pair}
               </HubButton>
@@ -151,42 +152,32 @@ export function PairDeviceStatus({
   );
 }
 
-/** D2: the approver picks the four words shown on the new device from a short list. */
+/**
+ * D2: the approver picks the four words shown on the new device from seven host-shuffled
+ * candidates. Match turns on after any four picks; the host judges them, and a wrong set ends
+ * the pairing (HUNT-pairing-1). Picks are positions, so a repeated word is pickable twice.
+ */
 function ApproverWordPick({
   sessionId,
-  words,
-  decoys,
+  candidates,
   confirmed,
   step,
+  warning,
   primary,
   secondary,
   onAnswer,
 }: {
   sessionId: string;
-  words: [string, string, string, string];
-  decoys: [string, string, string] | null;
+  candidates: readonly string[];
   confirmed: boolean;
   step: string;
+  warning: string;
   primary: string;
   secondary: string;
-  onAnswer(matches: boolean): void;
+  onAnswer(matches: boolean, picked?: readonly string[]): void;
 }) {
-  const wordKey = words.join("\u0000");
-  const decoyKey = (decoys ?? []).join("\u0000");
-  const candidates = useMemo(() => {
-    // The host draws the three decoys from the same 2048-word list; the order is fresh for
-    // this session, from the OS randomness source (never a hash of the session id).
-    const all = [...words, ...(decoys ?? [])];
-    const random = new Uint32Array(1);
-    for (let index = all.length - 1; index > 0; index -= 1) {
-      crypto.getRandomValues(random);
-      const swap = random[0] % (index + 1);
-      [all[index], all[swap]] = [all[swap], all[index]];
-    }
-    return all;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, wordKey, decoyKey]);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [picks, setPicks] = useState<{ sessionId: string; selected: number[] }>({ sessionId, selected: [] });
+  const selected = picks.sessionId === sessionId ? picks.selected : [];
   if (confirmed) {
     return <p data-type="caption">{step}</p>;
   }
@@ -196,18 +187,17 @@ function ApproverWordPick({
     >
       <p data-type="body">{step}</p>
       <ul>
-        {candidates.map((word) => {
-          const chosen = selected.includes(word);
+        {candidates.map((word, index) => {
+          const chosen = selected.includes(index);
           return (
-            <li key={word}>
+            <li key={`${index}-${word}`}>
               <HubButton
                 type="button"
                 size="compact"
                 variant={chosen ? "primary" : "secondary"}
+                aria-pressed={chosen}
                 data-selected={chosen ? "" : undefined}
-                onClick={() => setSelected((current) => current.includes(word)
-                  ? current.filter((item) => item !== word)
-                  : current.length < 4 ? [...current, word] : current)}
+                onClick={() => setPicks({ sessionId, selected: togglePick(selected, index) })}
               >
                 {word}
               </HubButton>
@@ -215,11 +205,12 @@ function ApproverWordPick({
           );
         })}
       </ul>
+      <p data-type="caption" data-part="word-pick-warning">{warning}</p>
       <HubButton
         type="button"
         variant="primary"
-        disabled={[...selected].sort().join("\u0000") !== [...words].sort().join("\u0000")}
-        onClick={() => onAnswer(true)}
+        disabled={!pickReady(selected)}
+        onClick={() => onAnswer(true, pickedWords(candidates, selected))}
       >
         {primary}
       </HubButton>
@@ -295,12 +286,6 @@ export function PairDeviceModal({
     setShowingCode(false);
   }
 
-  useEffect(() => {
-    if (!canScanQr() && pairingInvitation === null && !showingCode) void showCode();
-    // The default is evaluated once at open; a later snapshot is the code itself.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   function close() {
     if (busy) return;
     if (invitationActive) void cancelCode();
@@ -361,7 +346,7 @@ export function PairDeviceModal({
   }
 
   const codeField = (
-    <HubField label={messages.devices.pairingCode}>
+    <HubField label={messages.devices.pairingCode} hint={messages.devices.pairingCodeHint}>
       <HubTextArea
         ref={fieldRef}
         value={payload}
@@ -385,8 +370,8 @@ export function PairDeviceModal({
 
   // The approval running, or its result: one shared status surface, never an inline spinner or a
   // second result block under the form.
-  function answerWords(wordsSession: string, matches: boolean) {
-    void answerPairingWords(wordsSession, matches)
+  function answerWords(wordsSession: string, matches: boolean, picked?: readonly string[]) {
+    void answerPairingWords(wordsSession, matches, picked)
       .then(onSnapshot)
       .catch((error: unknown) => setErrorCode(commandErrorCode(error)));
   }
@@ -413,6 +398,7 @@ export function PairDeviceModal({
         <p data-type="caption">{messages.devices.keepCodePrivateBody}</p>
         <PairingCodeDisplay
           code={pairingInvitation.pairingCode}
+          shortCode={pairingInvitation.shortCode}
           expiresAtMs={pairingInvitation.expiresAtMs}
           newCode={messages.devices.newCode}
           onNewCode={() => void showCode()}
@@ -438,9 +424,16 @@ export function PairDeviceModal({
       onAnswerWords={answerWords} />;
   }
 
+  function cancelApproval() {
+    void cancelPairingApproval()
+      .then(onSnapshot)
+      .catch((error: unknown) => setErrorCode(commandErrorCode(error)));
+  }
+
   if (busy || approved) {
     return <PairDeviceStatus approved={approved} busy={busy} mobile={mobile}
       onClose={approved ? onClose : close} portal={portal}
+      onCancel={approved ? undefined : cancelApproval}
       comparison={pairingApproval}
       accountId={accountId}
       accountDisplayName={accountDisplayName}

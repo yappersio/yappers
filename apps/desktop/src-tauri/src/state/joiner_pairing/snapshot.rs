@@ -58,7 +58,12 @@ impl JoinerPairingState {
                         .pairing_code
                         .as_ref()
                         .expect("waiting pairing retains its code")
+                        .long
                         .clone(),
+                    short_code: active
+                        .pairing_code
+                        .as_ref()
+                        .and_then(|code| code.short.clone()),
                     expires_at_ms: active.expires_at_ms,
                     replaced_previous_session: active.replaced_previous_session,
                 },
@@ -127,6 +132,8 @@ pub(crate) enum JoinerPairingSnapshot {
         session_id: String,
         #[serde(serialize_with = "serialize_pairing_code")]
         pairing_code: Zeroizing<String>,
+        /// UX-2: the `XXXXX-XXXXX` short code standing for `pairing_code`, or null.
+        short_code: Option<String>,
         expires_at_ms: u64,
         /// UI notice only; this is never part of signed pairing authority.
         replaced_previous_session: bool,

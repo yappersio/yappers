@@ -2,6 +2,8 @@ use super::*;
 use std::path::PathBuf;
 
 #[cfg(windows)]
+mod hunt_pairing;
+#[cfg(windows)]
 mod reverse_pairing;
 
 /// F2: every snapshot a command returns runs through `snapshot_for`, which
@@ -70,8 +72,16 @@ async fn approve_pairing_on_both(
                 .map(|active| active.session_id);
             if let Some(session) = session {
                 let session = encode_id(session.as_bytes());
-                let _ = watcher_joiner.answer_pairing_words(session.clone(), true);
-                let _ = watcher_approver.answer_pairing_words(session, true);
+                let _ = watcher_joiner.answer_pairing_words(
+                    session.clone(),
+                    true,
+                    watcher_joiner.right_picked_words_for_test(),
+                );
+                let _ = watcher_approver.answer_pairing_words(
+                    session,
+                    true,
+                    watcher_approver.right_picked_words_for_test(),
+                );
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -88,11 +98,15 @@ fn answer_pairing_words_for_an_unknown_session_is_pairing_not_active() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
     assert!(matches!(
-        state.answer_pairing_words("11".repeat(16), true),
+        state.answer_pairing_words("11".repeat(16), true, state.right_picked_words_for_test()),
         Err(DesktopStateError::PairingNotActive)
     ));
     assert!(matches!(
-        state.answer_pairing_words("not-a-session".to_owned(), true),
+        state.answer_pairing_words(
+            "not-a-session".to_owned(),
+            true,
+            state.right_picked_words_for_test()
+        ),
         Err(DesktopStateError::PairingNotActive)
     ));
 }
@@ -116,10 +130,14 @@ async fn answer_pairing_words_routes_to_the_approver() {
         expires_at_ms: 0,
         confirmed: false,
         answer: Some(answer),
-        decoys: None,
+        candidates: None,
     });
     state
-        .answer_pairing_words(encode_id(session.as_bytes()), true)
+        .answer_pairing_words(
+            encode_id(session.as_bytes()),
+            true,
+            state.right_picked_words_for_test(),
+        )
         .unwrap();
     assert_eq!(
         decision.await.unwrap(),
@@ -133,6 +151,135 @@ async fn answer_pairing_words_routes_to_the_approver() {
             .as_ref()
             .unwrap()
             .confirmed
+    );
+}
+
+fn picker_comparison(
+    state: &DesktopState,
+    session: hub_core::ids::PairingSessionId,
+    words: [&'static str; 4],
+) -> tokio::sync::oneshot::Receiver<hub_app::PairingComparisonDecision> {
+    let (answer, decision) = tokio::sync::oneshot::channel();
+    let candidates = super::shuffled_word_candidates(
+        &words,
+        ["acoustic", "across", "action"],
+        &mut hub_crypto::OsEntropy,
+    )
+    .unwrap();
+    *state.approver_comparison.lock().unwrap() = Some(ApproverComparison {
+        session_id: session,
+        prompt: hub_app::PairingComparisonPrompt {
+            session_id: session,
+            words,
+            account_id: hub_core::ids::AccountId::from_bytes([9; 32]),
+            display_name: None,
+            expires_in: std::time::Duration::from_secs(120),
+        },
+        expires_at_ms: 0,
+        confirmed: false,
+        answer: Some(answer),
+        candidates: Some(candidates),
+    });
+    decision
+}
+
+/// HUNT-pairing-1: in the picker the host judges the four tapped words. A wrong set pressed
+/// as "They match" is a mismatch that ends the pairing, and the snapshot never carries the
+/// four words apart from the shuffled candidates.
+#[tokio::test]
+async fn hunt_pairing_1_a_wrong_pick_is_a_mismatch_and_the_snapshot_hides_the_right_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let session = hub_core::ids::PairingSessionId::from_bytes([12; 16]);
+    let decision = picker_comparison(&state, session, ["merge", "live", "lumber", "hard"]);
+    let shown = state.approver_comparison_snapshot().unwrap();
+    assert!(
+        shown.words.is_none(),
+        "the picker must not learn the right set"
+    );
+    let mut candidates = shown.candidates.clone().unwrap().to_vec();
+    candidates.sort();
+    assert_eq!(
+        candidates,
+        [
+            "acoustic", "across", "action", "hard", "live", "lumber", "merge"
+        ]
+    );
+    let wrong = ["merge", "live", "lumber", "action"]
+        .map(str::to_owned)
+        .to_vec();
+    state
+        .answer_pairing_words(encode_id(session.as_bytes()), true, Some(wrong))
+        .unwrap();
+    assert_eq!(
+        decision.await.unwrap(),
+        hub_app::PairingComparisonDecision::Mismatch
+    );
+    assert!(
+        !state
+            .approver_comparison
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .confirmed
+    );
+
+    // A "match" without the picked words is a mismatch too.
+    let decision = picker_comparison(&state, session, ["merge", "live", "lumber", "hard"]);
+    state
+        .answer_pairing_words(encode_id(session.as_bytes()), true, None)
+        .unwrap();
+    assert_eq!(
+        decision.await.unwrap(),
+        hub_app::PairingComparisonDecision::Mismatch
+    );
+
+    // The right set, in any order, matches.
+    let decision = picker_comparison(&state, session, ["merge", "live", "lumber", "hard"]);
+    let right = ["hard", "merge", "lumber", "live"]
+        .map(str::to_owned)
+        .to_vec();
+    state
+        .answer_pairing_words(encode_id(session.as_bytes()), true, Some(right))
+        .unwrap();
+    assert_eq!(
+        decision.await.unwrap(),
+        hub_app::PairingComparisonDecision::Match
+    );
+}
+
+/// HUNT-pairing-2: the four words can repeat (comparison secret seed 171 gives "multiply
+/// multiply convince repair"); the picker shows the repeated word twice and the host counts it
+/// twice, so the right pick still matches and a single copy does not.
+#[tokio::test]
+async fn hunt_pairing_2_a_repeated_word_is_picked_and_counted_by_position() {
+    let words = ["multiply", "multiply", "convince", "repair"];
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let session = hub_core::ids::PairingSessionId::from_bytes([13; 16]);
+    let decision = picker_comparison(&state, session, words);
+    let shown = state.approver_comparison_snapshot().unwrap();
+    let candidates = shown.candidates.unwrap();
+    assert_eq!(
+        candidates.iter().filter(|word| *word == "multiply").count(),
+        2,
+        "a repeated word is offered once per position"
+    );
+    assert!(!super::picked_words_match(
+        &words,
+        &["multiply", "convince", "repair", "acoustic"].map(str::to_owned)
+    ));
+    state
+        .answer_pairing_words(
+            encode_id(session.as_bytes()),
+            true,
+            Some(words.map(str::to_owned).to_vec()),
+        )
+        .unwrap();
+    assert_eq!(
+        decision.await.unwrap(),
+        hub_app::PairingComparisonDecision::Match
     );
 }
 
@@ -156,13 +303,17 @@ async fn answer_pairing_words_does_not_wait_for_the_network_lock() {
         expires_at_ms: 0,
         confirmed: false,
         answer: Some(answer),
-        decoys: None,
+        candidates: None,
     });
     let _network = state.network.lock().await;
     let answering = std::sync::Arc::clone(&state);
     tokio::time::timeout(std::time::Duration::from_secs(2), async move {
         answering
-            .answer_pairing_words(encode_id(session.as_bytes()), true)
+            .answer_pairing_words(
+                encode_id(session.as_bytes()),
+                true,
+                answering.right_picked_words_for_test(),
+            )
             .unwrap();
     })
     .await

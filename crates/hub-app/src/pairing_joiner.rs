@@ -246,6 +246,8 @@ pub struct PendingDevicePairing {
     session_id: PairingSessionId,
     expires_at_ms: u64,
     pairing_code: Option<Zeroizing<String>>,
+    /// UX-2: the short code standing for `pairing_code`, retired when the attempt ends.
+    short_code: Option<crate::PublishedPairingShortCode>,
     /// #79: the X0 this attempt must deliver before the approver dials it.
     invitation: Option<InvitationDelivery>,
     /// The code's relay, trusted toward the code's approver for this attempt only.
@@ -331,6 +333,15 @@ impl PendingDevicePairing {
                 <= now
             {
                 return Err(DevicePairingError::InvitationExpired);
+            }
+            // The code's expiry is the other device's clock plus the code's life. Further ahead
+            // than that plus the allowed skew, this device's clock is behind by more than it.
+            if invitation.expires_at_ms
+                > now
+                    .saturating_add(PAIRING_SESSION_CONTROL_TTL_MS)
+                    .saturating_add(ALLOWED_CLOCK_SKEW_MS)
+            {
+                return Err(DevicePairingError::ClockSkew);
             }
         }
 
@@ -456,6 +467,37 @@ impl PendingDevicePairing {
         }
         // The device's own endpoint key serves only pairing until it joins; the router
         // declines the rest as not served now, never refuses them as lacking (D7).
+        // UX-2: a forward code gets a short code beside it, through the chosen registry or the
+        // operator's pkarr relay over this endpoint; never from a local-only device without a
+        // chosen registry. A slow or failed publish leaves the long code alone.
+        let short_code = match pairing_code.as_ref() {
+            Some(code) => {
+                let registry: Option<Arc<dyn hub_net::short_code_registry::ShortCodeRegistry>> =
+                    match app.short_codes().chosen_registry() {
+                        Some(registry) => Some(registry),
+                        None if mode == EndpointMode::LocalOnly => None,
+                        None => {
+                            hub_net::short_code_registry::PkarrShortCodeRegistry::new(&endpoint)
+                                .ok()
+                                .map(|registry| {
+                                    Arc::new(registry)
+                                        as Arc<dyn hub_net::short_code_registry::ShortCodeRegistry>
+                                })
+                        }
+                    };
+                match registry {
+                    Some(registry) => tokio::time::timeout(
+                        crate::PAIRING_SHORT_CODE_PUBLISH_WAIT,
+                        crate::publish_pairing_short_code(registry, code.as_str(), expires_at_ms),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
+                    None => None,
+                }
+            }
+            None => None,
+        };
         let router = HubRouterBuilder::new(endpoint)
             .accept_handler(HubProtocol::Pairing, PairingHandler::new(service))?
             .decline_unserved_protocols()
@@ -474,6 +516,7 @@ impl PendingDevicePairing {
             session_id,
             expires_at_ms,
             pairing_code,
+            short_code,
             invitation: invitation_delivery,
             _invitation_relay_trust: invitation_relay_trust,
             started,
@@ -521,6 +564,15 @@ impl PendingDevicePairing {
         self.expires_at_ms
     }
 
+    /// UX-2: the `XXXXX-XXXXX` short code standing for [`Self::pairing_code`], when one was
+    /// published.
+    #[must_use]
+    pub fn short_code(&self) -> Option<String> {
+        self.short_code
+            .as_ref()
+            .map(crate::PublishedPairingShortCode::display)
+    }
+
     #[must_use]
     pub const fn session_id(&self) -> PairingSessionId {
         self.session_id
@@ -564,6 +616,7 @@ impl PendingDevicePairing {
         if let Some(code) = self.pairing_code.as_mut() {
             code.zeroize();
         }
+        let short_code = self.short_code.take();
         tokio::pin!(cancel);
         let store = self.app.shared_store();
         let session_id = self.session_id;
@@ -602,6 +655,10 @@ impl PendingDevicePairing {
                 | DevicePairingError::InvitationEnded
                 | DevicePairingError::InvitationUnreachable)
         );
+        // UX-2: the short code is single use; retire it while this endpoint can still write.
+        if let Some(short) = short_code {
+            let _ = tokio::time::timeout(Duration::from_secs(3), short.retire()).await;
+        }
         self.app
             .mailbox_resources
             .close_from(self.router.endpoint().id());
@@ -1307,6 +1364,8 @@ pub enum DevicePairingError {
     InvitationEnded,
     #[error("the shown pairing code expired")]
     InvitationExpired,
+    #[error("this device's clock is more than the allowed skew away from the other device's")]
+    ClockSkew,
     #[error("the device that showed the code could not be reached")]
     InvitationUnreachable,
     #[error("pairing router failed to shut down")]
@@ -1514,6 +1573,41 @@ mod start_route_tests {
             )
             .await,
             Err(DevicePairingError::InvitationExpired)
+        ));
+    }
+
+    /// UX-3: a code whose expiry lies further ahead than its life plus the allowed skew means
+    /// this device's clock is behind; the join says so before it starts any network work.
+    #[tokio::test]
+    async fn joiner_far_behind_the_codes_clock_fails_as_clock_skew() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let invitation = PairingInvitation {
+            version: WireVersion::new(),
+            mode: PairingMode::INVITATION,
+            session_id: PairingSessionId::from_bytes([9; 16]),
+            expires_at_ms: wall_time_ms().unwrap()
+                + PAIRING_SESSION_CONTROL_TTL_MS
+                + ALLOWED_CLOCK_SKEW_MS
+                + 60_000,
+            approver_endpoint_id: IrohEndpointId::from_bytes([0x51; 32]),
+            direct_addresses: PairingDirectAddresses::new(vec![
+                BoundedString::new("127.0.0.1:4046".to_owned()).unwrap(),
+            ])
+            .unwrap(),
+            relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+            session_secret: PairingSessionSecret::from_bytes([0x52; 32]),
+            ext: Default::default(),
+        };
+        assert!(matches!(
+            PendingDevicePairing::start_from_invitation(
+                app,
+                EndpointMode::LocalOnly,
+                &RelayChoice::Default,
+                invitation,
+            )
+            .await,
+            Err(DevicePairingError::ClockSkew)
         ));
     }
 }

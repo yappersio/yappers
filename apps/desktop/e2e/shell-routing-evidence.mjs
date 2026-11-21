@@ -593,6 +593,7 @@ async function capturePairingStages(browser, url, artifacts) {
         session_id: "1",
         state: "waiting",
         pairing_code: "mock-pairing-code",
+        short_code: null,
         replaced_previous_session: false,
         expires_at_ms: Date.now() + 300_000,
       },

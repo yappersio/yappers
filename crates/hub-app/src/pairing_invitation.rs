@@ -33,6 +33,8 @@ pub enum PairingInvitationEnd {
     Expired,
     Rejected,
     Replaced,
+    /// The new device's clock is more than the allowed skew away from this device's.
+    ClockSkew,
 }
 
 /// Which kind of code started an approval.
@@ -548,15 +550,26 @@ impl PairingInvitationRegistry {
                 <= now_wall_ms
                     .saturating_add(PAIRING_SESSION_CONTROL_TTL_MS)
                     .saturating_add(ALLOWED_CLOCK_SKEW_MS);
-        let valid = peer_endpoint_id == offer.offer.initiator_endpoint_id
+        let valid_apart_from_clock = peer_endpoint_id == offer.offer.initiator_endpoint_id
             && offer.offer.initiator_endpoint_id != self.local_endpoint_id
             && offer.offer.mode == PairingMode::INVITATION
             && offer.validate_shape().is_ok()
-            && within_offer_window
             && (self.mode != EndpointMode::RelayOnly
                 || offer.offer.relay_urls.is_empty()
                 || offer.offer.relay_urls == live.invitation.relay_urls);
-        if !valid {
+        // The code itself is live, so an offer stamped outside the window comes from a device
+        // whose clock is more than the allowed skew away: retrying cannot help, so the code
+        // ends and says why.
+        if valid_apart_from_clock && !within_offer_window {
+            Self::end_owned(
+                &mut inner,
+                live,
+                PairingInvitationEnd::ClockSkew,
+                now_monotonic_ms,
+            );
+            return Err(PairingInvitationServiceFailure::Ended);
+        }
+        if !valid_apart_from_clock {
             live.failed_offers = live.failed_offers.saturating_add(1);
             if live.failed_offers >= PAIRING_INVITATION_OFFER_ATTEMPTS {
                 Self::end_owned(
@@ -1237,6 +1250,30 @@ mod tests {
         assert_eq!(opened.handle.ended().await, PairingInvitationEnd::Rejected);
     }
 
+    /// UX-3: an offer from a device whose clock is more than the allowed skew away ends the
+    /// live code as `ClockSkew` at once, in either direction, so the approver can say so.
+    #[tokio::test]
+    async fn an_offer_outside_the_clock_skew_ends_the_code_as_clock_skew() {
+        for expires_at_ms in [
+            1_000,
+            1_000 + PAIRING_SESSION_CONTROL_TTL_MS + ALLOWED_CLOCK_SKEW_MS + 1,
+        ] {
+            let (registry, _clock) = registry(EndpointMode::LocalOnly);
+            let mut opened_invitation = invitation(None);
+            opened_invitation.expires_at_ms = 1_000 + PAIRING_SESSION_CONTROL_TTL_MS;
+            let opened = registry
+                .open(opened_invitation, Zeroizing::new("hubjoin:test".to_owned()))
+                .unwrap();
+            let mut skewed = offer(PEER[0], 1, PairingMode::INVITATION, None);
+            skewed.offer.expires_at_ms = expires_at_ms;
+            assert_eq!(
+                registry.deliver_offer_at(IrohEndpointId::from_bytes(PEER), skewed, 1_000, 0),
+                Err(PairingInvitationServiceFailure::Ended)
+            );
+            assert_eq!(opened.handle.ended().await, PairingInvitationEnd::ClockSkew);
+        }
+    }
+
     #[test]
     fn unknown_session_offer_changes_nothing() {
         let (registry, _clock) = registry(EndpointMode::LocalOnly);
@@ -1306,6 +1343,7 @@ mod tests {
             PairingInvitationEnd::Expired,
             PairingInvitationEnd::Rejected,
             PairingInvitationEnd::Replaced,
+            PairingInvitationEnd::ClockSkew,
         ] {
             let (registry, clock) = registry(EndpointMode::LocalOnly);
             let opened = open(&registry, None);
@@ -1336,6 +1374,16 @@ mod tests {
                     let _ = registry
                         .open(next, Zeroizing::new("hubjoin:test2".to_owned()))
                         .unwrap();
+                }
+                PairingInvitationEnd::ClockSkew => {
+                    let mut skewed = offer(PEER[0], 1, PairingMode::INVITATION, None);
+                    skewed.offer.expires_at_ms = 1_000;
+                    let _ = registry.deliver_offer_at(
+                        IrohEndpointId::from_bytes(PEER),
+                        skewed,
+                        1_000,
+                        0,
+                    );
                 }
             }
             assert_eq!(opened.handle.ended().await, end);

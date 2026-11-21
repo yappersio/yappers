@@ -127,7 +127,9 @@ export const deviceMessages = {
   pairingAuthorityExplanation:
     "The new device gets full access to your account.",
   pairingEnterCode: "Enter code instead",
-  showCodeStep: "On your new device, choose \"Pair with another device\" and scan this code.",
+  showCodeStep: "On your new device, choose \"Pair with another device\". A phone scans this QR; a computer types the short code.",
+  shortCodeLabel: "Short code",
+  longCodeToggle: "Show the long code",
   enterCodeInstead: "Enter a code instead",
   showCodeInstead: "Show a code instead",
   codeExpired: "This code expired.",
@@ -136,7 +138,7 @@ export const deviceMessages = {
     "Only scan it with your own device. Don't show it in a screen share or a photo.",
   reachingNewDevice: "Connecting…",
   comparisonApproverStepReverse:
-    "Your new device shows four words. Continue only if they are the same there.",
+    "Tap the four words your new device shows, then choose \"They match\".",
   comparisonWhyBodyReverse:
     "No words on your new device? Someone else used this code. Choose \"They don't match\".",
   pairingApproved: "Device approved",
@@ -179,6 +181,7 @@ export const deviceMessages = {
   pairNewDevice: "Pair new device",
 
   pairingCode: "Pairing code",
+  pairingCodeHint: "The new device's short code (XXXXX-XXXXX) or its long code.",
   pairingConnecting: "Connecting…",
   pairingCodeInvalid: "That isn't a pairing code. Copy the whole code from the new device.",
   pair: "Pair",

@@ -1003,6 +1003,14 @@ impl DesktopNetwork {
         opened.map_err(Into::into)
     }
 
+    /// UX-2: where this account's pairing short codes go; see
+    /// [`hub_app::AccountNetworkSupervisor::pairing_short_code_registry`].
+    pub fn pairing_short_code_registry(
+        &mut self,
+    ) -> Option<Arc<dyn hub_net::short_code_registry::ShortCodeRegistry>> {
+        self.full_supervisor_mut()?.pairing_short_code_registry()
+    }
+
     /// Prepares one pairing approval through C1 and the words. The caller drops the network and
     /// transition locks before it waits for the person.
     pub async fn begin_pairing_approval(

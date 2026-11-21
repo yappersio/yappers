@@ -1490,8 +1490,9 @@ impl<'app> ShortCodes<'app> {
                 ScopedJoinLink::parse(&text).map_err(|_| ShortCodeUseError::TicketMalformed)?;
                 Ok(ResolvedShortCode::SpaceJoin { link_text: text })
             }
-            // The lookup reads a retirement as no record already.
-            ShortTicketKind::Retired => Err(ShortCodeUseError::NotFound),
+            // The lookup reads a retirement as no record already. A pairing code is redeemed
+            // only where a device is paired (`crate::pairing_short_code`), never here.
+            ShortTicketKind::Retired | ShortTicketKind::Pairing => Err(ShortCodeUseError::NotFound),
         }
     }
 
@@ -1814,7 +1815,7 @@ fn member_code(publisher: &ShortCodePublisher, friend: &FriendCodes) -> Option<P
 /// Publishes `chunks` as the records `seed_of` names, side by side: at most
 /// [`SHORT_CODE_MAX_CHUNKS`], so a silent relay's timeout is not paid once per chunk
 /// (R3-A-01). The first failure ends the publish, as before.
-async fn publish_chunks(
+pub(crate) async fn publish_chunks(
     registry: &dyn ShortCodeRegistry,
     seed_of: impl Fn(u8) -> Zeroizing<[u8; 32]>,
     chunks: &[Vec<u8>],
@@ -1988,13 +1989,15 @@ const fn space_short_code(kept: &KeptSpaceCode) -> SpaceShortCode {
             ShortTicketKind::SpaceInvite => Some(kept.operation_id),
             ShortTicketKind::FriendInvite
             | ShortTicketKind::SpaceJoin
-            | ShortTicketKind::Retired => None,
+            | ShortTicketKind::Retired
+            | ShortTicketKind::Pairing => None,
         },
         join_link_operation_id: match kept.kind {
             ShortTicketKind::SpaceJoin => Some(kept.operation_id),
             ShortTicketKind::FriendInvite
             | ShortTicketKind::SpaceInvite
-            | ShortTicketKind::Retired => None,
+            | ShortTicketKind::Retired
+            | ShortTicketKind::Pairing => None,
         },
         expires_at_ms: kept.expires_at_ms,
     }
