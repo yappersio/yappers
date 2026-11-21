@@ -129,7 +129,10 @@ pub(super) fn snapshot(generation: u64) -> Result<String, String> {
 pub unsafe extern "C" fn hub_ios_webxdc_snapshot_result(generation: u64, value: *const c_char) {
     // SAFETY: the caller's contract.
     let value = unsafe { read(value) }.unwrap_or_else(|| "null".to_owned());
-    let pending = SNAPSHOT.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let pending = SNAPSHOT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
     if let Some((asked, sender)) = pending
         && asked == generation
     {

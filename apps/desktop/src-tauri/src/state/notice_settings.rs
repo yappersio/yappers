@@ -43,6 +43,7 @@ pub(crate) enum NoticeLanguage {
 }
 
 impl NoticeLanguage {
+    #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
     pub(crate) const fn incoming_call(self) -> &'static str {
         match self {
             Self::En => "Incoming call",
@@ -50,6 +51,7 @@ impl NoticeLanguage {
         }
     }
 
+    #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
     pub(crate) const fn incoming_video_call(self) -> &'static str {
         match self {
             Self::En => "Incoming video call",
@@ -57,6 +59,7 @@ impl NoticeLanguage {
         }
     }
 
+    #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
     /// A notice whose content is off says only that there is a new message.
     pub(crate) const fn new_message(self) -> &'static str {
         match self {
@@ -92,11 +95,13 @@ impl Default for AccountNoticeSettings {
 }
 
 impl AccountNoticeSettings {
+    #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
     /// Whether this policy raises notices at all.
     pub(crate) fn notifies(&self) -> bool {
         self.policy == NoticePolicy::Direct
     }
 
+    #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
     /// Whether `chat` (`dm:<peer>` or `group:<id>`) is muted at `now_ms`.
     pub(crate) fn chat_muted(&self, chat: &str, now_ms: u64) -> bool {
         self.muted_until
@@ -104,6 +109,7 @@ impl AccountNoticeSettings {
             .is_some_and(|until| *until > now_ms)
     }
 
+    #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
     /// The account's own language, else the system's.
     pub(crate) fn language(&self) -> NoticeLanguage {
         self.language.unwrap_or_else(system_language)
@@ -151,11 +157,13 @@ pub(crate) fn update(
     write_settings_file(&data_dir.join(NOTICE_SETTINGS_FILE), &settings.bounded())
 }
 
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 /// The system's UI language, resolved to a shipped catalog.
 pub(crate) fn system_language() -> NoticeLanguage {
     platform_language().unwrap_or(NoticeLanguage::En)
 }
 
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 fn language_from_name(name: &str) -> NoticeLanguage {
     let language = name
         .split(['-', '_'])
@@ -185,7 +193,10 @@ fn platform_language() -> Option<NoticeLanguage> {
     Some(language_from_name(&name))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(
+    not(target_os = "windows"),
+    any(not(any(target_os = "android", target_os = "ios")), test)
+))]
 fn platform_language() -> Option<NoticeLanguage> {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()

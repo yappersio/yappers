@@ -1254,6 +1254,9 @@ fn register_appimage_deep_links(app: &tauri::App) {
 /// account at the moment they act and do nothing when there is none.
 fn start_app_services(app: &AppHandle) {
     heap_trim::start();
+    // Android has no app-wide service that needs the handle.
+    #[cfg(target_os = "android")]
+    let _ = app;
     #[cfg(target_os = "ios")]
     ios_callkit::listen_app_lock(app);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

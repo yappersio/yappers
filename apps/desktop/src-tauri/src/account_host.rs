@@ -73,11 +73,11 @@ pub(crate) struct AccountHost {
     /// process restarts, or the wipe failed and the app keeps running.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     inactive_suspended: AtomicBool,
-    #[cfg(test)]
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
     light_fake: AtomicBool,
-    #[cfg(test)]
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
     light_network_disabled: AtomicBool,
-    #[cfg(test)]
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
     light_blocked: Mutex<std::collections::HashSet<SlotId>>,
     #[cfg(test)]
     sync_open: AtomicBool,
@@ -280,7 +280,7 @@ const INACTIVE_START_STAGGER: std::time::Duration = std::time::Duration::from_se
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const INACTIVE_ELIGIBILITY_TICK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 /// How long the host test's store-holding fake takes to stop.
-#[cfg(test)]
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 const HELD_STORE_STOP: std::time::Duration = std::time::Duration::from_millis(400);
 /// The bound on each inactive runtime's stop; every stop runs at once.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -399,11 +399,11 @@ impl AccountHost {
             inactive_removing: Mutex::new(std::collections::HashSet::new()),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             inactive_suspended: AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
             light_fake: AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
             light_network_disabled: AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
             light_blocked: Mutex::new(std::collections::HashSet::new()),
             #[cfg(test)]
             sync_open: AtomicBool::new(false),
@@ -1062,20 +1062,13 @@ impl AccountHost {
         }
     }
 
-    /// Stops every inactive runtime within one bound, for the quit deadline. A reconcile that
-    /// holds the runtimes' lock across a stop cannot delay the exit forever.
+    /// Stops every inactive runtime within one bound, for the desktop's quit deadline. A
+    /// reconcile that holds the runtimes' lock across a stop cannot delay the exit forever.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) async fn stop_all_inactive_runtimes_within(&self, timeout: Duration) -> bool {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            tokio::time::timeout(timeout, self.stop_all_inactive_runtimes())
-                .await
-                .is_ok()
-        }
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            let _ = timeout;
-            true
-        }
+        tokio::time::timeout(timeout, self.stop_all_inactive_runtimes())
+            .await
+            .is_ok()
     }
 
     /// Stops every inactive runtime at once, each within its own bound: app quit or a wipe.
@@ -2828,23 +2821,23 @@ impl AccountHost {
         self.sync_open.store(true, Ordering::Release);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
     pub(crate) fn use_fake_light_for_test(&self) {
         self.light_fake.store(true, Ordering::Release);
     }
 
     /// The host test's deterministic stand-in for `HUB_NETWORK_DISABLED=1`.
-    #[cfg(test)]
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
     pub(crate) fn set_light_network_disabled_for_test(&self) {
         self.light_network_disabled.store(true, Ordering::Release);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
     pub(crate) fn block_light_for_test(&self, slot: &SlotId) {
         self.light_blocked.lock_unpoisoned().insert(slot.clone());
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
     pub(crate) fn unblock_light_for_test(&self, slot: &SlotId) {
         self.light_blocked.lock_unpoisoned().remove(slot);
     }
@@ -3716,6 +3709,7 @@ mod tests {
         names
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Whether any WebView profile storage is left below `directory`.
     fn has_webview_storage(directory: &Path) -> bool {
         let Ok(entries) = std::fs::read_dir(directory) else {
@@ -4196,6 +4190,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(400));
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn the_ios_drain_timeout_fails_the_new_slot_and_retry_opens_it() {
         let (_root, host, _a, b) = two_slots();
@@ -4686,6 +4681,7 @@ mod tests {
         assert!(host.active().is_ok());
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// The light runtime of the target slot is still alive when the registry write fails. The
     /// old account must reopen and bind beside it, not stay failed on its store's lock.
     #[test]
@@ -4745,6 +4741,7 @@ mod tests {
         assert_eq!(fresh.entries().unwrap().len(), 1);
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Finding 1: a kill after the root marker and before the active slot's marker leaves
     /// the shared WebView profile behind. The next start stages it before any window, and
     /// the finished wipe takes it.
@@ -4826,6 +4823,7 @@ mod tests {
         assert_eq!(fresh.entries().unwrap().len(), 1);
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// A whole-device marker on a root with no slot yet stages the profile into the root
     /// itself; the finished wipe deletes that staged folder before it opens a fresh slot.
     #[test]
@@ -5069,6 +5067,7 @@ mod tests {
         assert!(!directory.exists());
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Multi-account Seeder: a removal never wipes a slot an inactive runtime holds. The runtime
     /// stops before the wipe, and no reconcile starts one while the removal runs.
     #[test]
@@ -5440,11 +5439,13 @@ mod tests {
         false
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Marks a slot as a ready account without opening its store, for the lifecycle tests.
     fn ready_entry(host: &AccountHost, slot: &SlotId) {
         host.record_for_test(slot, Some(&"22".repeat(32)), None, None);
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn a_light_runtime_starts_only_for_each_eligible_inactive_slot() {
         let (_root, host, active, other) = two_slots();
@@ -5466,6 +5467,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn a_password_held_slot_and_a_switched_off_mode_stay_push_only() {
         let (_root, host, _active, other) = two_slots();
@@ -5489,6 +5491,7 @@ mod tests {
         ));
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Multi-account Seeder: a mode change stops the slot's runtime and starts it again in the
     /// new mode; a slot that stops being eligible stops at the next reconcile.
     #[test]
@@ -5528,6 +5531,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Multi-account Seeder: a start runs outside the swap lock, so a swap into that slot issued
     /// meanwhile waits for the start to land, then stops it before the full open.
     #[test]
@@ -5577,6 +5581,7 @@ mod tests {
         ));
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Holds the next fake inactive start open until `release` fires, starts a reconcile and
     /// waits until `slot`'s start is under way (its fake already holds the slot's store).
     async fn reconcile_with_held_start(
@@ -5604,6 +5609,7 @@ mod tests {
         (reconcile, release)
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Lets a held start land a moment after the caller begins to wait for it.
     fn release_soon(release: tokio::sync::oneshot::Sender<()>) {
         tokio::spawn(async move {
@@ -5612,6 +5618,7 @@ mod tests {
         });
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Review HIGH-1: a swap into a slot whose inactive start is in flight makes the slot
     /// unwanted (the registry names it first), so the landed start is stopped; the full open
     /// must wait until that stop let the store go. Both legs, A to B and back to A.
@@ -5651,6 +5658,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Review HIGH-1: a removal during the slot's inactive start wipes only after the landed
     /// start let the store go.
     #[test]
@@ -5673,6 +5681,7 @@ mod tests {
         assert!(host.entry_for_test(&b).is_none());
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Review MEDIUM-1: the quit or wipe stop of every inactive runtime also waits for a start in
     /// flight, which then never runs on.
     #[test]
@@ -5699,6 +5708,7 @@ mod tests {
         ));
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Review MEDIUM-2: a mode chosen while the slot's start is in flight runs once it lands.
     #[test]
     fn a_mode_change_during_a_start_applies_when_the_start_lands() {
@@ -5720,6 +5730,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Multi-account Seeder: the quit stop of 8 seeders, each taking most of a second, runs them
     /// all at once and ends within one bound, not eight.
     #[test]
@@ -5737,6 +5748,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn a_network_disabled_process_starts_no_light_runtime() {
         let (_root, host, _active, other) = two_slots();
@@ -5750,6 +5762,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn a_pending_whole_device_wipe_starts_no_light_runtime() {
         let (_root, host, _active, other) = two_slots();
@@ -5763,6 +5776,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn a_suspended_reconcile_starts_no_light_runtime_until_it_resumes() {
         let (_root, host, _active, other) = two_slots();
@@ -5782,6 +5796,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn switching_into_a_slot_stops_its_light_runtime_before_the_full_open() {
         let (_root, host, _active, other) = two_slots();
@@ -5803,6 +5818,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn app_quit_stops_every_light_runtime() {
         let (_root, host, _active, other) = two_slots();
@@ -5819,6 +5835,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn the_quit_stop_is_bounded_and_stops_every_light_runtime() {
         let (_root, host, _active, other) = two_slots();
@@ -5834,6 +5851,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn the_light_notice_names_the_local_label_and_no_account_hides_content() {
         let root = tempfile::tempdir().unwrap();

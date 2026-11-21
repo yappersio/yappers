@@ -61,13 +61,12 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             event: tauri::WindowEvent::Resumed,
             ..
         }
-    ) {
-        if let Some(state) = crate::account_host::current(app.app_handle()) {
-            let generation = state.network_change_generation();
-            crate::crash_capture::spawn_logged(async move {
-                state.notify_network_change(generation).await;
-            });
-        }
+    ) && let Some(state) = crate::account_host::current(app.app_handle())
+    {
+        let generation = state.network_change_generation();
+        crate::crash_capture::spawn_logged(async move {
+            state.notify_network_change(generation).await;
+        });
     }
     // While the window is away the webview is paused and Rust tells of news (#3).
     #[cfg(target_os = "android")]
