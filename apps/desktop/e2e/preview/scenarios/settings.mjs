@@ -48,6 +48,15 @@ export const SETTINGS_SCENARIOS = [
   { id: "settings-mailbox", world: "default", route: "/settings/mailbox" },
   { id: "settings-devices", world: "default", route: "/settings/devices" },
   { id: "settings-about", world: "default", route: "/settings/about" },
+  // Settings > Help: the topics closed, then three answers open (one each from Devices, Backup
+  // and Spaces) to show the answer text in every look.
+  { id: "settings-help", world: "default", route: "/settings/help" },
+  { id: "settings-help-open", world: "default", route: "/settings/help", steps: [
+    { kind: "click", role: "button", nameKey: "help.topics.devices.entries.wordsDiffer.q" },
+    { kind: "click", role: "button", nameKey: "help.topics.backup.entries.replaceEarlier.q" },
+    { kind: "click", role: "button", nameKey: "help.topics.spaces.entries.afterRemoval.q" },
+    { kind: "scroll", role: "button", nameKey: "help.topics.backup.entries.replaceEarlier.q" },
+  ] },
   // The Relays settings with a self-hosted server (custom relays from 2026-10-18): in use, with
   // its pkarr relay; down, its mailbox not answering; and the question when its relays go.
   { id: "settings-network", world: "default", route: "/settings/network" },
