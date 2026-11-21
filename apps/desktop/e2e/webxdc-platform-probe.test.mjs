@@ -48,6 +48,11 @@ async function runProbe() {
         return JSON.stringify(JSON.stringify({ listenerReady: true, done: true }));
       case "webxdc_e2e_updates":
         return [];
+      // The popup check counts the process's native windows; this fake has none to count.
+      case "webxdc_e2e_native_windows":
+        return null;
+      case "webxdc_e2e_deliver_update":
+        return { open: true };
       case "webxdc_e2e_probe_proxy":
         return 2;
       case "webxdc_close":
