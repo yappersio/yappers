@@ -924,19 +924,13 @@ impl AccountSyncUseCases {
                 Ok(sync) => {
                     failures.succeeded(key);
                     if sync.applied_changes > 0 {
-                        let reconciled = crate::run_store_work(|| {
-                            crate::relationship_publication::reconcile_peer_retirement(
+                        crate::run_store_work(|| {
+                            crate::relationship_publication::reconcile_peer_retirement_after_write(
                                 &self.app,
                                 identity.account_id(),
                                 peer,
-                            )
-                        });
-                        if let Err(error) = reconciled {
-                            tracing::warn!(
-                                ?error,
-                                "account sync: a re-friended peer's retirement was not reconciled"
                             );
-                        }
+                        });
                     }
                     sync
                 }

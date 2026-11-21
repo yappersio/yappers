@@ -725,6 +725,24 @@ pub(crate) fn reconcile_peer_retirement(
     Ok(())
 }
 
+/// [`reconcile_peer_retirement`] after a write that already committed (a local request or
+/// acceptance, a synced relationship document): a failure is logged and left for the pair's
+/// next relationship write, never returned over a commit that stands. Until it runs, the pair
+/// stays retired here and out of this device's catalog, so its siblings never fetch the new
+/// friendship.
+pub(crate) fn reconcile_peer_retirement_after_write(
+    app: &crate::HubApp,
+    account: AccountId,
+    peer: AccountId,
+) {
+    if let Err(error) = reconcile_peer_retirement(app, account, peer) {
+        tracing::warn!(
+            ?error,
+            "relationship: a re-friended peer's retirement was not reconciled"
+        );
+    }
+}
+
 fn reconstruct_current_lane(
     store: &Store,
     candidate: &StagedRelationshipPublication,
