@@ -820,6 +820,33 @@ mod tests {
         }
     }
 
+    /// HUNT-pairing-2: the four words are four independent 11-bit draws, so about one pairing
+    /// in 340 shows a repeated word. The reverse-pairing word picker (`ApproverWordPick` in
+    /// `apps/desktop/src/features/devices/PairingFlow.tsx`) keeps a set of picked words, so it
+    /// can never select a repeated word twice and "They match" never turns on.
+    #[test]
+    #[ignore = "HUNT-pairing-2: comparison words can repeat, which the reverse word picker cannot match"]
+    fn hunt_pairing_2_comparison_words_never_repeat_a_word() {
+        let mut repeated = None;
+        for seed in 0_u32..4_096 {
+            let mut bytes = [0_u8; 32];
+            bytes[..4].copy_from_slice(&seed.to_be_bytes());
+            let words = PairingComparisonSecret(bytes).words();
+            let distinct = words
+                .iter()
+                .enumerate()
+                .all(|(index, word)| !words[..index].contains(word));
+            if !distinct {
+                repeated = Some((seed, words));
+                break;
+            }
+        }
+        assert_eq!(
+            repeated, None,
+            "a comparison secret produced a repeated word"
+        );
+    }
+
     #[test]
     fn comparison_secret_debug_is_redacted() {
         let transcript = transcript();
