@@ -8,8 +8,9 @@
 //! store keeps it; a clear keeps tombstones.
 //!
 //! An edit or delete whose DM has not arrived waits as a pending row naming its author, at most
-//! [`MAX_PENDING_CHANGES_PER_CONVERSATION`] per conversation (the oldest goes first), and when the
-//! DM is admitted it applies or is dropped. An edit's text is sealed with this device's key as
+//! [`MAX_PENDING_CHANGES_PER_CONVERSATION`] per conversation (the oldest goes first; a delete that
+//! goes leaves its tombstone, so its DM never shows), and when the DM is admitted it applies or
+//! is dropped. An edit's text is sealed with this device's key as
 //! it arrives, bound to the edit's own delivery, packet and time
 //! ([`super::model::EDIT_BINDING_SEQ`]), so the same sealed text moves from a pending row to the
 //! overlay unopened: applying a change never runs message crypto.
@@ -981,7 +982,7 @@ fn pending_order_key(
 }
 
 /// Writes `pending` for `target` in both key spaces, then drops the conversation's oldest rows
-/// past [`MAX_PENDING_CHANGES_PER_CONVERSATION`].
+/// past [`MAX_PENDING_CHANGES_PER_CONVERSATION`]; a dropped delete leaves its tombstone.
 fn insert_pending_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
@@ -1043,6 +1044,7 @@ fn insert_pending_in_write(
     let excess = rows
         .len()
         .saturating_sub(MAX_PENDING_CHANGES_PER_CONVERSATION);
+    let mut deleted = Vec::new();
     for (key, value) in rows.into_iter().take(excess) {
         table.remove(key.as_slice())?;
         let (Ok(evicted), Ok(source)) = (
@@ -1051,14 +1053,31 @@ fn insert_pending_in_write(
         ) else {
             continue;
         };
-        table.remove(
-            pending_target_key(
-                account_id,
-                DeliveryId::from_bytes(evicted),
-                DeliveryId::from_bytes(source),
-            )
-            .as_slice(),
-        )?;
+        let evicted = DeliveryId::from_bytes(evicted);
+        let target_key = pending_target_key(account_id, evicted, DeliveryId::from_bytes(source));
+        if let Some(stored) = table.remove(target_key.as_slice())?
+            && let Ok(PendingChange::Delete(change)) =
+                decode_pending(account_id, evicted, stored.value())
+        {
+            deleted.push(change);
+        }
+    }
+    drop(table);
+    // HUNT-sync: a delete leaving the bound is never lost -- a late original would show again
+    // -- so it becomes the tombstone it would leave once applied, which refuses the original.
+    for change in deleted {
+        if tombstone_in_write(write, change.account_id, change.target)?.is_none() {
+            write_tombstone_in_write(
+                write,
+                change.account_id,
+                change.target,
+                Tombstone {
+                    peer_account_id: change.peer_account_id,
+                    author_account_id: change.author_account_id,
+                    deleted_at_ms: change.deleted_at_ms,
+                },
+            )?;
+        }
     }
     Ok(())
 }
