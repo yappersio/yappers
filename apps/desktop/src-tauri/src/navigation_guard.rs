@@ -196,11 +196,18 @@ mod tests {
         ] {
             assert!(!guards(label), "{label}");
         }
-        // The runner is not a Tauri webview at all: it is built with wry directly.
-        let runner = include_str!("webxdc/runner/mod.rs");
-        assert!(runner.contains("WebViewBuilder"));
-        assert!(!runner.contains("WebviewWindowBuilder"));
-        assert!(!runner.contains("tauri::WebviewBuilder"));
+        // The runner is not a Tauri webview at all: on desktop it is built with wry directly,
+        // and on phones it is a native platform view.
+        let desktop = include_str!("webxdc/runner/desktop.rs");
+        assert!(desktop.contains("WebViewBuilder"));
+        for source in [
+            include_str!("webxdc/runner/mod.rs"),
+            desktop,
+            include_str!("webxdc/runner/mobile.rs"),
+        ] {
+            assert!(!source.contains("WebviewWindowBuilder"));
+            assert!(!source.contains("tauri::WebviewBuilder"));
+        }
     }
 
     #[test]
