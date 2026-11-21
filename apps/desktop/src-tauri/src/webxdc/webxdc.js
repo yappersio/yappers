@@ -287,12 +287,37 @@
     return bytes;
   }
 
+  // The channel's `joined` (a Yappers addition) settles once the host
+  // answered the join: it resolves when the channel is live, and rejects
+  // with a `RealtimeRefused` error whose `reason` says why not --
+  // "unsupported" (a group text channel's app has no live session),
+  // "busy" (this device is in a call), "full" (the live session is at its
+  // capacity) or "unavailable" (no network, a locked chat). A refused
+  // channel is left; joining again may be tried later.
+  var REALTIME_REASONS = ["unsupported", "busy", "full", "unavailable"];
+  var realtimeSettle = null;
+
   function joinRealtimeChannel() {
     if (realtimeChannel !== null) {
       throw new Error("webxdc realtime channel is already joined");
     }
     var left = false;
+    var settle = null;
+    var joined = new Promise(function (resolve, reject) {
+      settle = { resolve: resolve, reject: reject };
+    });
+    // An app that never awaits `joined` must not see an unhandled rejection.
+    joined.catch(function () {});
+    function leaveChannel() {
+      left = true;
+      if (realtimeChannel === channel) {
+        realtimeChannel = null;
+        realtimeListener = null;
+        realtimeSettle = null;
+      }
+    }
     var channel = {
+      joined: joined,
       setListener: function (listener) {
         if (left) return;
         realtimeListener = typeof listener === "function" ? listener : null;
@@ -309,15 +334,33 @@
       },
       leave: function () {
         if (left) return;
-        left = true;
-        realtimeChannel = null;
-        realtimeListener = null;
+        leaveChannel();
         post({ type: "realtime-leave" });
       }
     };
-    realtimeChannel = Object.freeze(channel);
+    channel = Object.freeze(channel);
+    realtimeChannel = channel;
+    realtimeSettle = function (reason) {
+      realtimeSettle = null;
+      if (reason === null) {
+        settle.resolve();
+        return;
+      }
+      leaveChannel();
+      var error = new Error("webxdc realtime channel refused: " + reason);
+      error.name = "RealtimeRefused";
+      error.reason = reason;
+      settle.reject(error);
+    };
     post({ type: "realtime-join" });
-    return realtimeChannel;
+    return channel;
+  }
+
+  // The host's answer to the join: null when live, else a refusal reason.
+  function realtimeJoined(reason) {
+    if (realtimeSettle === null) return;
+    var known = reason === null || REALTIME_REASONS.indexOf(reason) >= 0;
+    realtimeSettle(known ? reason : "unavailable");
   }
 
   function receiveRealtime(data) {
@@ -358,6 +401,16 @@
     });
   } catch (_) {
     window.webxdc = Object.freeze(api);
+  }
+
+  try {
+    Object.defineProperty(window, "__webxdcRealtimeJoined", {
+      configurable: false,
+      enumerable: false,
+      value: realtimeJoined
+    });
+  } catch (_) {
+    window.__webxdcRealtimeJoined = realtimeJoined;
   }
 
   try {

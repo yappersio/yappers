@@ -100,7 +100,22 @@ pub(crate) enum RealtimeRefusal {
     Busy,
     /// The live session is past its capacity.
     Full,
+    /// A group text channel's app: no live session in 0.0.2 (only DMs and
+    /// app rooms have one).
+    Unsupported,
     Unavailable,
+}
+
+impl RealtimeRefusal {
+    /// The reason the app's `joined` promise rejects with.
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::Full => "full",
+            Self::Unsupported => "unsupported",
+            Self::Unavailable => "unavailable",
+        }
+    }
 }
 
 impl DesktopState {
@@ -172,7 +187,7 @@ impl DesktopState {
                     Err(_) => Err(RealtimeRefusal::Unavailable),
                 }
             }
-            hub_store::WebxdcPlace::Channel { .. } => Err(RealtimeRefusal::Unavailable),
+            hub_store::WebxdcPlace::Channel { .. } => Err(RealtimeRefusal::Unsupported),
         }
     }
 

@@ -30,6 +30,28 @@ joins it plays with; a join that arrives later is a spectator.
 The apps also honor the Yappers `webxdc.yappers.canWrite` flag: a read-only member gets a read-only
 list or board.
 
+## Realtime in a Yappers host
+
+`webxdc.joinRealtimeChannel()` returns the standard channel (`send`, `setListener`, `leave`), plus
+`joined`: a promise that resolves once the channel is live and rejects with an `Error` named
+`RealtimeRefused` whose `reason` is one of:
+
+- `"unsupported"`: the app runs in a group text channel; only DMs and app rooms have a live
+  session in Yappers 0.0.2;
+- `"busy"`: this device is in a voice or DM call;
+- `"full"`: the app room's live session is at its capacity;
+- `"unavailable"`: no network, a locked chat, or the app was closed.
+
+A refused channel is left; the app may call `joinRealtimeChannel()` again later. A standard host has
+no `joined`, so check for it before awaiting:
+
+```js
+const channel = webxdc.joinRealtimeChannel();
+channel.joined?.catch((error) => showOffline(error.reason));
+```
+
+The persistent state (`sendUpdate`) keeps working whatever the realtime answer is.
+
 ## Preview and pack
 
 Open an app through the included static server (ES modules do not load from `file://`):

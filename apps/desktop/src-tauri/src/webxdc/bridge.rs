@@ -519,9 +519,17 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             Applied::Nothing
         }
         BridgeMessage::RealtimeJoin => {
-            // Under the chat lock nothing is joined (note 33, S7).
+            // Under the chat lock nothing is joined (note 33, S7); the app
+            // learns it as "unavailable", never which chat is locked.
             if scope.state.chat_lock_blocks(scope.lock) {
                 bridge.drop_message("chat-locked");
+                if let Some(app) = scope.app.as_ref() {
+                    realtime::refuse_now(
+                        app,
+                        &scope.instance,
+                        crate::state::webxdc::RealtimeRefusal::Unavailable,
+                    );
+                }
                 return Applied::Nothing;
             }
             drop(bridge);

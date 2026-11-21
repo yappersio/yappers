@@ -546,9 +546,10 @@ pub async fn webxdc_room_realtime_join(
         }
         Err(crate::state::webxdc::RealtimeRefusal::Busy) => Ok("busy"),
         Err(crate::state::webxdc::RealtimeRefusal::Full) => Ok("full"),
-        Err(crate::state::webxdc::RealtimeRefusal::Unavailable) => {
-            Err(DesktopStateError::Webxdc("webxdc_unavailable"))
-        }
+        Err(
+            crate::state::webxdc::RealtimeRefusal::Unavailable
+            | crate::state::webxdc::RealtimeRefusal::Unsupported,
+        ) => Err(DesktopStateError::Webxdc("webxdc_unavailable")),
     }
 }
 

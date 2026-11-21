@@ -228,6 +228,11 @@ mod tests {
             "type: \"realtime-join\"",
             "type: \"realtime-leave\"",
             "__webxdcReceiveRealtime",
+            // S7r3: the join is answered, and a refusal is a rejected promise.
+            "joined: joined",
+            "__webxdcRealtimeJoined",
+            "error.name = \"RealtimeRefused\"",
+            "[\"unsupported\", \"busy\", \"full\", \"unavailable\"]",
         ] {
             assert!(WEBXDC_JS.contains(token), "the API must expose {token}");
         }

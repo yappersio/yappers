@@ -134,56 +134,62 @@ impl RealtimeLink {
         let spawner = Arc::clone(&runtime);
         runtime.spawn("webxdc-realtime-join", async move {
             let joined = state.webxdc_realtime_join(account, instance).await;
-            let mut channel = link.lock();
-            let still_wanted = matches!(*channel, Channel::Joining);
-            let joined = match joined {
-                Ok(joined) if still_wanted => joined,
-                Ok(joined) => {
-                    drop(channel);
-                    state.webxdc_realtime_leave(account, instance, joined.room);
-                    return;
-                }
-                Err(refusal) => {
-                    if still_wanted {
-                        *channel = Channel::Idle;
+            // The guard never lives across an await: settle under it, answer after.
+            let answer = {
+                let mut channel = link.lock();
+                let still_wanted = matches!(*channel, Channel::Joining);
+                match joined {
+                    Ok(joined) if still_wanted => {
+                        let (outgoing, queued) = mpsc::channel::<Vec<u8>>(OUTGOING_FRAMES);
+                        spawner.spawn(
+                            "webxdc-realtime-send",
+                            send_worker(Arc::clone(&state), account, instance, joined.room, queued),
+                        );
+                        spawner.spawn(
+                            "webxdc-realtime-receive",
+                            receive_pump(
+                                Arc::clone(&link),
+                                app.clone(),
+                                instance_hex.clone(),
+                                joined.frames,
+                            ),
+                        );
+                        *channel = Channel::Live(Box::new(Live {
+                            account,
+                            instance,
+                            instance_hex: instance_hex.clone(),
+                            state: Arc::clone(&state),
+                            app: Some(app.clone()),
+                            room: joined.room,
+                            outgoing,
+                        }));
+                        Ok(())
                     }
-                    drop(channel);
-                    let refused = match refusal {
-                        RealtimeRefusal::Busy => Some("busy"),
-                        RealtimeRefusal::Full => Some("full"),
-                        RealtimeRefusal::Unavailable => None,
-                    };
-                    if refused.is_some() {
-                        announce(&app, &state, &instance_hex, false, refused);
+                    Ok(joined) => {
+                        drop(channel);
+                        state.webxdc_realtime_leave(account, instance, joined.room);
+                        return;
                     }
-                    return;
+                    Err(refusal) => {
+                        if still_wanted {
+                            *channel = Channel::Idle;
+                        }
+                        Err(refusal)
+                    }
                 }
             };
-            let (outgoing, queued) = mpsc::channel::<Vec<u8>>(OUTGOING_FRAMES);
-            spawner.spawn(
-                "webxdc-realtime-send",
-                send_worker(Arc::clone(&state), account, instance, joined.room, queued),
-            );
-            spawner.spawn(
-                "webxdc-realtime-receive",
-                receive_pump(
-                    Arc::clone(&link),
-                    app.clone(),
-                    instance_hex.clone(),
-                    joined.frames,
-                ),
-            );
-            *channel = Channel::Live(Box::new(Live {
-                account,
-                instance,
-                instance_hex: instance_hex.clone(),
-                state: Arc::clone(&state),
-                app: Some(app.clone()),
-                room: joined.room,
-                outgoing,
-            }));
-            drop(channel);
-            announce(&app, &state, &instance_hex, true, None);
+            match answer {
+                Ok(()) => {
+                    announce(&app, &state, &instance_hex, true, None);
+                    tell_view(&app, &instance_hex, None).await;
+                }
+                Err(refusal) => {
+                    if matches!(refusal, RealtimeRefusal::Busy | RealtimeRefusal::Full) {
+                        announce(&app, &state, &instance_hex, false, Some(refusal.reason()));
+                    }
+                    tell_view(&app, &instance_hex, Some(refusal.reason())).await;
+                }
+            }
         });
         Ok(())
     }
@@ -227,6 +233,37 @@ impl RealtimeLink {
             announce(app, &live.state, &live.instance_hex, false, None);
         }
     }
+}
+
+/// Answers the app's `joined` promise: `None` resolves it, a reason rejects
+/// it (`webxdc.js`'s `__webxdcRealtimeJoined`).
+async fn tell_view(app: &AppHandle, instance_hex: &str, reason: Option<&'static str>) {
+    if super::runner::evaluate_in_view(app, instance_hex.to_owned(), joined_script(reason))
+        .await
+        .is_err()
+    {
+        tracing::debug!("a mini app realtime answer had no view");
+    }
+}
+
+/// Rejects the app's `joined` promise from a bridge message, in a task of
+/// the account's runtime; with no runtime there is no view to tell.
+pub(crate) fn refuse_now(app: &AppHandle, instance_hex: &str, refusal: RealtimeRefusal) {
+    let Some(runtime) = account_host::current_runtime(app) else {
+        return;
+    };
+    let app = app.clone();
+    let instance_hex = instance_hex.to_owned();
+    runtime.spawn("webxdc-realtime-refuse", async move {
+        tell_view(&app, &instance_hex, Some(refusal.reason())).await;
+    });
+}
+
+/// The script that answers the app's join; the reason is one of four fixed
+/// words, so it is written as a plain string literal.
+fn joined_script(reason: Option<&'static str>) -> String {
+    let argument = reason.map_or_else(|| "null".to_owned(), |reason| format!("\"{reason}\""));
+    format!("window.__webxdcRealtimeJoined && window.__webxdcRealtimeJoined({argument});")
 }
 
 /// Sends what the view hands over, one frame at a time, on the channel's
@@ -335,6 +372,26 @@ mod tests {
             RealtimeLink::default().send(vec![0; 128_001]),
             Err(RealtimeDrop::TooLarge)
         );
+    }
+
+    #[test]
+    fn the_join_answer_is_null_or_one_fixed_reason() {
+        assert_eq!(
+            joined_script(None),
+            "window.__webxdcRealtimeJoined && window.__webxdcRealtimeJoined(null);"
+        );
+        assert!(
+            joined_script(Some(RealtimeRefusal::Unsupported.reason()))
+                .ends_with("__webxdcRealtimeJoined(\"unsupported\");")
+        );
+        for refusal in [
+            RealtimeRefusal::Busy,
+            RealtimeRefusal::Full,
+            RealtimeRefusal::Unsupported,
+            RealtimeRefusal::Unavailable,
+        ] {
+            assert!(refusal.reason().chars().all(|c| c.is_ascii_lowercase()));
+        }
     }
 
     #[test]
