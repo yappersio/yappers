@@ -129,10 +129,21 @@ const fn platform_frame() -> Frame {
     }
 }
 
-/// The guard as a plugin, so it covers every webview the app creates.
+/// Whether the guard decides for the Tauri webview labelled `label`: only the main app view.
+/// The mini-app runner and its self-test are raw wry views on the `xdc` scheme with their own
+/// navigation and popup refusal (`webxdc/runner`); Tauri's plugin hooks never see them, and any
+/// other labelled webview keeps its own handler.
+pub(crate) fn guards(label: &str) -> bool {
+    label == crate::window_lifecycle::MAIN_WINDOW_LABEL
+}
+
+/// The guard as a plugin, scoped to the main app webview ([`guards`]).
 pub(crate) fn plugin<R: Runtime>(policy: NavigationPolicy) -> TauriPlugin<R> {
     tauri::plugin::Builder::<R>::new("navigation-guard")
         .on_navigation(move |webview: &Webview<R>, url: &Url| {
+            if !guards(webview.label()) {
+                return true;
+            }
             match policy.decide(url, platform_frame()) {
                 Decision::Allow => true,
                 Decision::Refuse => {
@@ -170,6 +181,26 @@ mod tests {
 
     fn url(text: &str) -> Url {
         Url::parse(text).expect("a test URL")
+    }
+
+    #[test]
+    fn the_guard_decides_only_for_the_main_app_webview() {
+        assert!(guards(crate::window_lifecycle::MAIN_WINDOW_LABEL));
+        for label in [
+            "webxdc",
+            "xdc",
+            "webxdc-self-test",
+            "link-video",
+            "panic",
+            "",
+        ] {
+            assert!(!guards(label), "{label}");
+        }
+        // The runner is not a Tauri webview at all: it is built with wry directly.
+        let runner = include_str!("webxdc/runner/mod.rs");
+        assert!(runner.contains("WebViewBuilder"));
+        assert!(!runner.contains("WebviewWindowBuilder"));
+        assert!(!runner.contains("tauri::WebviewBuilder"));
     }
 
     #[test]
