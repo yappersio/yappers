@@ -177,27 +177,26 @@ async fn start_empty_never_replaces_a_trusted_friends_richer_copy() {
     service.shutdown().await;
 }
 
-/// HUNT-recovery-1: a restored, still empty device ends its own hold-back with one export of
-/// its own (a file export runs while the search is open), because sealing records the
-/// device's own copy as `adopted_floor`. Its later backups then name its own empty chain as
-/// `based_on`, and once that chain's counter passes the friend's copy, `may_replace` (an
-/// ordering, not an ancestry check) lets the empty account replace the friend's richer copy.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "HUNT-recovery-1: an empty restored device's own export chain overtakes and replaces a friend's richer backup copy"]
-async fn hunt_recovery_1_empty_restored_chain_never_replaces_the_richer_copy() {
-    let service = CurrentService::new(None).await;
-    let fixture = bounded(start_empty_restore(&service)).await;
-    let (owner, restored, owner_account) = (&fixture.owner, &fixture.restored, fixture.account);
-    let (friend, _friend_dir) = account();
-    let friend_account = friend
+/// A trusted friend of `owner_account` holding the old device's newest backup, sealed after a
+/// few earlier ones (counter 3).
+struct FriendWithCopy {
+    friend: Arc<HubApp>,
+    _dir: tempfile::TempDir,
+    account: AccountId,
+    full: Vec<u8>,
+}
+
+fn friend_with_copy(owner: &Arc<HubApp>, owner_account: AccountId) -> FriendWithCopy {
+    let (friend, dir) = account();
+    let account = friend
         .store()
         .local_identity()
         .unwrap()
         .unwrap()
         .account_id();
     for (signer, grantor, grantee) in [
-        (root(owner), owner_account, friend_account),
-        (root(&friend), friend_account, owner_account),
+        (root(owner), owner_account, account),
+        (root(&friend), account, owner_account),
     ] {
         let statement = signer
             .root()
@@ -213,87 +212,133 @@ async fn hunt_recovery_1_empty_restored_chain_never_replaces_the_richer_copy() {
         friend
             .store()
             .backup_buddies()
-            .record_trust(friend_account, &statement)
+            .record_trust(account, &statement)
             .unwrap();
     }
-    // The old device has backed up a few times: its newest copy has counter 3.
-    let mut full = None;
+    let mut full = Vec::new();
     for _ in 0..3 {
-        full = Some(
-            owner
-                .export_account_state(Some(&root(owner)), preferences(), &mut OsEntropy)
-                .unwrap(),
-        );
+        full = owner
+            .export_account_state(Some(&root(owner)), preferences(), &mut OsEntropy)
+            .unwrap()
+            .bytes()
+            .to_vec();
     }
-    let full = full.unwrap();
     friend
         .store()
         .backup_buddies()
-        .hold(friend_account, owner_account, full.bytes(), now_ms())
+        .hold(account, owner_account, &full, now_ms())
         .unwrap();
+    FriendWithCopy {
+        friend,
+        _dir: dir,
+        account,
+        full,
+    }
+}
 
-    assert!(restored.backups_held_back_for_restore());
-    // One export of the empty account (the person saves a backup file).
-    let mut empty = vec![
-        restored
-            .export_account_state(Some(&root(restored)), preferences(), &mut OsEntropy)
-            .unwrap(),
-    ];
-    let held_back_after_one_export = restored.backups_held_back_for_restore();
-    eprintln!("held back after one own export: {held_back_after_one_export}");
-    // Later scheduled backups (or the same after the 7-day window): each is offered.
-    for _ in 0..5 {
-        empty.push(
-            restored
-                .export_account_state(Some(&root(restored)), preferences(), &mut OsEntropy)
-                .unwrap(),
-        );
-    }
-    for copy in &empty {
-        let _ = friend.store().backup_buddies().hold(
-            friend_account,
-            owner_account,
-            copy.bytes(),
-            now_ms(),
-        );
-    }
-    assert_eq!(
-        friend
+impl FriendWithCopy {
+    /// Offers each of `copies` as the restored device would, then returns what the friend holds.
+    fn offer_all(&self, owner_account: AccountId, copies: &[Vec<u8>]) -> Vec<u8> {
+        for copy in copies {
+            let _ = self.friend.store().backup_buddies().hold(
+                self.account,
+                owner_account,
+                copy,
+                now_ms(),
+            );
+        }
+        self.friend
             .store()
             .backup_buddies()
             .held_file(owner_account)
             .unwrap()
             .unwrap()
-            .1,
-        full.bytes(),
-        "the empty restored account's backup replaced the friend's richer copy"
-    );
+            .1
+    }
+}
+
+fn seal(app: &HubApp) -> Vec<u8> {
+    app.export_account_state(Some(&root(app)), preferences(), &mut OsEntropy)
+        .unwrap()
+        .bytes()
+        .to_vec()
+}
+
+/// HUNT-recovery-1: a restored, still empty device's own seals (a backup file saved while the
+/// search is open, or scheduled backups after it) make no lineage: one own export does not end
+/// the hold-back, and however far its counter runs, none of its copies replaces the richer copy
+/// a trusted friend holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hunt_recovery_1_empty_restored_chain_never_replaces_the_richer_copy() {
+    let service = CurrentService::new(None).await;
+    let fixture = bounded(start_empty_restore(&service)).await;
+    let (owner, restored, owner_account) = (&fixture.owner, &fixture.restored, fixture.account);
+    let holder = friend_with_copy(owner, owner_account);
+
+    assert!(restored.backups_held_back_for_restore());
+    let mut empty = vec![seal(restored)];
     assert!(
-        held_back_after_one_export,
+        restored.backups_held_back_for_restore(),
         "one own export ended the hold-back of a still empty restored device"
     );
+    for _ in 0..5 {
+        empty.push(seal(restored));
+    }
+    assert!(
+        holder.offer_all(owner_account, &empty) == holder.full,
+        "the empty restored account's backup replaced the friend's richer copy"
+    );
+    assert!(restored.backup_buddies_status().unwrap().old_backups_kept);
     service.shutdown().await;
 }
 
-/// HUNT-recovery-3: the hold-back of a still empty restored device rests only on the side file
-/// `restore-backup-search.bin` (written outside the store, its write failure only logged). A
-/// lost or unreadable file reads as a closed search, so the empty account's backups go out
-/// at once and, through HUNT-recovery-1, end up replacing the friends' richer copies.
+/// HUNT-recovery-1 exit: "Start empty" can still back itself up. Only the person's explicit
+/// choice to replace the earlier backup makes its copies a fresh start that a friend takes; it
+/// also ends the search and the hold-back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "HUNT-recovery-3: an unreadable restore-backup-search.bin ends the empty restored device's backup hold-back"]
+async fn start_empty_replaces_the_old_copy_only_when_the_person_chooses() {
+    let service = CurrentService::new(None).await;
+    let fixture = bounded(start_empty_restore(&service)).await;
+    let (owner, restored, owner_account) = (&fixture.owner, &fixture.restored, fixture.account);
+    let holder = friend_with_copy(owner, owner_account);
+
+    assert!(restored.replace_old_backups_with_fresh_start());
+    assert!(!restored.backups_held_back_for_restore());
+    assert!(!restored.backup_buddies_status().unwrap().old_backups_kept);
+    assert!(matches!(
+        restored.restore_backup_search_status(),
+        Some(crate::RestoreBackupSearchStatus::Ended { installed: false })
+    ));
+    let first = seal(restored);
+    let verified =
+        hub_crypto::account_backup::verify_account_backup(&first, owner_account).unwrap();
+    assert!(verified.envelope().unsigned.ext.fresh_start.is_some());
+    // The fresh start is the lineage now: the next copy builds on it.
+    let second = seal(restored);
+    assert_eq!(
+        holder.offer_all(owner_account, &[first, second.clone()]),
+        second
+    );
+    // The account's origin device has no earlier backup to replace.
+    assert!(!owner.replace_old_backups_with_fresh_start());
+    service.shutdown().await;
+}
+
+/// HUNT-recovery-3: the hold-back of a still empty restored device does not rest on a readable
+/// search window: a torn window row keeps the backups held back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hunt_recovery_3_unreadable_search_file_keeps_backups_held_back() {
     let service = CurrentService::new(None).await;
     let fixture = bounded(start_empty_restore(&service)).await;
     let restored = &fixture.restored;
     assert!(restored.backups_held_back_for_restore());
-    let search = restored
+    restored
         .store()
-        .data_dir()
-        .join("restore-backup-search.bin");
-    std::fs::write(&search, b"torn").unwrap();
+        .write_raw_restore_backup_search_window(b"torn")
+        .unwrap();
     assert!(
         restored.backups_held_back_for_restore(),
-        "an unreadable search file let the empty restored account hand out backups"
+        "an unreadable search window let the empty restored account hand out backups"
     );
     service.shutdown().await;
 }

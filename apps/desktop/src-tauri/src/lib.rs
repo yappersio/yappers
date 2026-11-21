@@ -770,6 +770,7 @@ pub fn run() {
             account_backup_commands::back_up_to_buddies,
             account_backup_commands::persist_backup_preferences,
             account_backup_commands::set_backup_friends_enabled,
+            account_backup_commands::replace_old_backups,
             group_commands::scoped_group_approvals,
             group_commands::scoped_approve_group_request,
             group_commands::scoped_create_group_link,

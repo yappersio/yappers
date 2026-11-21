@@ -12,7 +12,7 @@ function buddy(facts: Partial<BackupBuddyStatus> = {}): BackupBuddyStatus {
 function status(buddies: BackupBuddyStatus[], enabled = true): AccountBackupStatus {
   return { enabled, buddies, ownBackup: { createdAtMs: now - 15 * 86400_000, bytes: 1000,
     versionCounter: "2" }, waitingForUnlock: false, unverified: true, heldForOthers: 0,
-    heldBytes: 0, importPending: false };
+    heldBytes: 0, importPending: false, oldBackupsKept: false };
 }
 
 it("derives one trust state from both directions and the verification", () => {
