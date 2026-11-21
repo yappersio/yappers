@@ -74,6 +74,7 @@ mod log_capture;
 mod log_redaction;
 mod mailbox_commands;
 mod mobile_audio_commands;
+mod navigation_guard;
 mod network;
 mod notice_settings_commands;
 mod notification_gate_log;
@@ -399,7 +400,21 @@ pub fn run() {
             }
         }
     }
-    let builder = tauri::Builder::default();
+    // Only the app's own page loads in its webviews; the embed players' frames are the CSP's
+    // `frame-src` list (`navigation_guard.rs`).
+    let navigation_policy = {
+        let config = context.config();
+        let frame_src = config
+            .app
+            .security
+            .csp
+            .as_ref()
+            .map(|csp| navigation_guard::frame_src(&csp.to_string()))
+            .unwrap_or_default();
+        let dev_url = config.build.dev_url.as_ref().filter(|_| tauri::is_dev());
+        navigation_guard::NavigationPolicy::new(&frame_src, dev_url)
+    };
+    let builder = tauri::Builder::default().plugin(navigation_guard::plugin(navigation_policy));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
