@@ -1,5 +1,7 @@
-//! Account-private device notification interests and wake suppression receipts.
-//! These are account-core records, never Space operations or mailbox payloads.
+//! Account-private device notification interests and Space read positions.
+//! These are account-core records, never Space operations. The read positions also travel as
+//! the own-account DM history row [`crate::dm_history::DmHistoryEntryKind::SPACE_READS`], so a
+//! sibling that is rarely online with its author still gets them from the account's mailbox.
 use crate::{
     bounded::BoundedVec,
     codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, extensions, private},

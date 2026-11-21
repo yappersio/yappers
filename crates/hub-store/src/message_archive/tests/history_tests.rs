@@ -50,7 +50,8 @@ fn logged(store: &Store, account: AccountId) -> Vec<(u64, u64)> {
             | MessageArchiveHistoryEntry::PollVote { .. }
             | MessageArchiveHistoryEntry::PollEnd { .. }
             | MessageArchiveHistoryEntry::ShareDecision { .. }
-            | MessageArchiveHistoryEntry::AppUpdate { .. } => None,
+            | MessageArchiveHistoryEntry::AppUpdate { .. }
+            | MessageArchiveHistoryEntry::SpaceReads { .. } => None,
         })
         .collect()
 }

@@ -1654,11 +1654,12 @@ async fn objects_pull_on_widening() {
             },
             RoomChannelAccessMode::READ_WRITE,
             Some(RoomHistoryEntitlement::FROM_GRANT),
-            3_000,
+            // Past the clock-skew margin after the earlier messages (HUNT-sync-3/4).
+            403_000,
         )
         .expect("grant the member access from the grant on");
     rooms
-        .send_text(&owner.device, room_id, secret, "after the grant", 3_100)
+        .send_text(&owner.device, room_id, secret, "after the grant", 403_100)
         .expect("the owner sends after the grant");
     let topic = channel_topic(room_id, secret);
     let listed = || {
@@ -1686,7 +1687,7 @@ async fn objects_pull_on_widening() {
     assert!(!has_message_text(&member, room_id, secret, &last_early));
 
     rooms
-        .appoint_admin(&owner.device, room_id, member.account_id(), 3_200)
+        .appoint_admin(&owner.device, room_id, member.account_id(), 403_200)
         .expect("appoint the member an Admin");
     assert!(
         until(|| listed() == 0, &sessions).await,
@@ -1736,11 +1737,12 @@ async fn a_pre_anchor_publication_is_stored_without_its_object_until_the_history
             },
             RoomChannelAccessMode::READ_WRITE,
             Some(RoomHistoryEntitlement::FROM_GRANT),
-            1_600,
+            // Past the clock-skew margin after the early message (HUNT-sync-3/4).
+            401_600,
         )
         .expect("grant the member access from the grant on");
     rooms
-        .send_text(&owner.device, room_id, secret, "after the grant", 1_700)
+        .send_text(&owner.device, room_id, secret, "after the grant", 401_700)
         .expect("the owner sends after the grant");
     let lane = lane_scope(&owner, room_id, secret, owner.account_id());
     let lane_id = derive_room_scope_id(&lane).expect("the owner's lane");
@@ -1782,7 +1784,7 @@ async fn a_pre_anchor_publication_is_stored_without_its_object_until_the_history
     ));
 
     rooms
-        .appoint_admin(&owner.device, room_id, member.account_id(), 1_800)
+        .appoint_admin(&owner.device, room_id, member.account_id(), 401_800)
         .expect("appoint the member an Admin");
     assert!(
         until(
@@ -1902,7 +1904,7 @@ async fn a_want_ops_answer_carries_no_object_from_before_a_from_grant_readers_an
     let (room_id, secret) = private_channel_read_from_its_grant(&owner, &member);
     let rooms = owner.app.scoped_rooms();
     rooms
-        .send_text(&owner.device, room_id, secret, "after the grant", 1_700)
+        .send_text(&owner.device, room_id, secret, "after the grant", 401_700)
         .expect("the owner sends after the grant");
     let lane = lane_scope(&owner, room_id, secret, owner.account_id());
     let publications: Vec<SignedRoomScopedOperation> =
@@ -1915,7 +1917,7 @@ async fn a_want_ops_answer_carries_no_object_from_before_a_from_grant_readers_an
             .collect();
     let (before, after): (Vec<_>, Vec<_>) = publications
         .iter()
-        .partition(|operation| operation.unsigned.id_body.created_at_ms < 1_600);
+        .partition(|operation| operation.unsigned.id_body.created_at_ms < 401_600);
     assert_eq!((before.len(), after.len()), (1, 1));
     let object_id = |operation: &SignedRoomScopedOperation| {
         let publication =
@@ -2019,14 +2021,15 @@ async fn a_pre_anchor_publication_admitted_live_reaches_a_from_grant_reader_with
             },
             RoomChannelAccessMode::READ_WRITE,
             Some(RoomHistoryEntitlement::FROM_GRANT),
-            1_600,
+            // Past the clock-skew margin after the early message (HUNT-sync-3/4).
+            401_600,
         )
         .expect("grant the member access from the grant on");
     rooms
-        .ensure_writer_lane(&owner.device, room_id, secret, 1_650)
+        .ensure_writer_lane(&owner.device, room_id, secret, 401_650)
         .expect("open the owner's lane");
     rooms
-        .send_text(&owner.device, room_id, secret, "after the grant", 1_700)
+        .send_text(&owner.device, room_id, secret, "after the grant", 401_700)
         .expect("the owner sends after the grant");
 
     let network = MemoryNetwork::new();
@@ -2196,7 +2199,8 @@ fn private_channel_read_from_its_grant(
             },
             RoomChannelAccessMode::READ_WRITE,
             Some(RoomHistoryEntitlement::FROM_GRANT),
-            1_600,
+            // Past the clock-skew margin after the early message (HUNT-sync-3/4).
+            401_600,
         )
         .expect("grant the member access from the grant on");
     (room_id, secret)

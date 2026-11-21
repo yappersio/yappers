@@ -213,12 +213,14 @@ impl AccountProtocolServer {
     }
 
     /// The recovery service's context from the device vault's derived material (SEC-2), and the
-    /// restore rendezvous grants due this session, signed only when the root is already open in
-    /// memory. The start itself never opens the root.
+    /// restore rendezvous grants due this session: signed with the root the app password already
+    /// opened, or else, off a local-only network, with a keystore-sealed root opened for them
+    /// alone while one is due ([`Self::keystore_root_grants`]).
     async fn load_recovery_context(
         app: &Arc<HubApp>,
         account_id: AccountId,
         recovery: Option<&hub_crypto::DeviceRecoveryMaterial>,
+        mode: EndpointMode,
     ) -> Result<
         (
             AccountRecoveryContext,
@@ -233,8 +235,6 @@ impl AccountProtocolServer {
         }
         app.signal_mailbox_work(account_id);
         let material = recovery.recovery_material();
-        // Grant signing is a root operation: it runs when the root is open anyway, never by
-        // opening it here.
         let grants = match app
             .app_password_open_root(account_id)
             .map_err(AccountProtocolServerError::AppPassword)?
@@ -245,7 +245,10 @@ impl AccountProtocolServer {
                 root.lock();
                 grants
             }
-            None => None,
+            // A local-only network hands no grant out (no friend recovery runs there), so it
+            // opens no root for them.
+            None if mode == EndpointMode::LocalOnly => None,
+            None => Self::keystore_root_grants(app, account_id, recovery).await,
         };
         // #32: the open backup search's locator secrets, never the root itself.
         let search = app
@@ -263,6 +266,46 @@ impl AccountProtocolServer {
             })
             .map(|_| Arc::new(recovery.restore_rendezvous()));
         Ok((AccountRecoveryContext::load(app, material)?, grants, search))
+    }
+
+    /// The grants due on a device whose root the OS keystore seals (no app password), signed
+    /// with the root opened for them alone: a friend accepted since the last root operation
+    /// would otherwise never get one on a passwordless device. Nothing is opened when no grant
+    /// is due, for a password-sealed root (its password entry signs them) or for an inactive
+    /// account's serving-only runtime, which authors nothing.
+    pub(crate) async fn keystore_root_grants(
+        app: &Arc<HubApp>,
+        account_id: AccountId,
+        recovery: &hub_crypto::DeviceRecoveryMaterial,
+    ) -> Option<crate::account_restore::friends::GrantIssuer> {
+        if app.serving_only() {
+            return None;
+        }
+        let locator_key = recovery.restore_rendezvous().locator_key();
+        if !crate::account_restore::friends::GrantIssuer::due(app, account_id, locator_key) {
+            return None;
+        }
+        let key = hub_store::VaultKey::new(account_id, hub_crypto::VaultRecordKind::Root);
+        if app.store().vault().load(key).ok()?.protector_kind()
+            == hub_crypto::VaultProtectorKind::PasswordArgon2id
+        {
+            return None;
+        }
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_platform_user(key)
+            .await
+            .inspect_err(|error| {
+                tracing::debug!(
+                    ?error,
+                    "account network: the restore grants wait for the root"
+                );
+            })
+            .ok()?;
+        let grants = crate::account_restore::friends::GrantIssuer::prepare(app, account_id, &root);
+        root.lock();
+        grants
     }
 
     async fn start_inner(
@@ -299,6 +342,7 @@ impl AccountProtocolServer {
                     &app,
                     node.identity().account_id(),
                     recovery_material.as_ref(),
+                    mode,
                 )
                 .await
                 {

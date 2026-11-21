@@ -7,8 +7,11 @@
 //! - Grants. A device that holds the account root hands each accepted, unblocked contact this
 //!   account's restore rendezvous grant, signed by the root, through the friend packet lane,
 //!   whose outbox retry and mailbox copy carry it to a friend that is offline ([`GrantIssuer`]).
-//!   The grants are signed at the network's start, while the root is open for the recovery
-//!   service anyway; nothing opens the root in the background. The store records the locator key
+//!   The grants due are signed at the network's start: with the root the app password already
+//!   opened, or, on a device whose root the OS keystore seals, with the root opened for them
+//!   alone and only while one is due ([`GrantIssuer::due`]); a password-sealed root is never
+//!   opened there (the password entry signs them), and nothing opens the root in the
+//!   background. The store records the locator key
 //!   each contact was sent, so a grant goes once per friendship and again only after the contact
 //!   is forgotten and accepted anew. A grant this account holds goes once its owner is no longer
 //!   an accepted, unblocked contact ([`prune_held_grants`]).
@@ -515,6 +518,35 @@ pub(crate) fn accepted_contacts(
     Some(view.accepted_contacts().collect())
 }
 
+/// The accepted, unblocked contacts of `local` not yet sent a grant under `locator_key`; it
+/// forgets the sent rows of contacts no longer accepted.
+fn due_holders(
+    app: &crate::HubApp,
+    local: AccountId,
+    locator_key: [u8; 32],
+) -> Option<Vec<AccountId>> {
+    let accepted = accepted_contacts(app, local)?;
+    let sent = app.store().restore_rendezvous_grants_sent().ok()?;
+    let stale = sent
+        .keys()
+        .filter(|peer| !accepted.contains(peer))
+        .copied()
+        .collect::<Vec<_>>();
+    if !stale.is_empty() {
+        let _ = app.store().forget_restore_rendezvous_grants_sent(&stale);
+    }
+    Some(
+        accepted
+            .into_iter()
+            .filter(|peer| sent.get(peer) != Some(&locator_key))
+            .filter(|peer| {
+                app.account_block(local, *peer)
+                    .is_ok_and(|block| block.is_none())
+            })
+            .collect(),
+    )
+}
+
 /// Whether `peer` is an accepted, unblocked contact of `local`.
 fn is_accepted_friend(app: &crate::HubApp, local: AccountId, peer: AccountId) -> bool {
     app.current_view(local).is_ok_and(|view| {
@@ -791,25 +823,10 @@ impl GrantIssuer {
         if root.root().account_id() != local {
             return None;
         }
-        let accepted = accepted_contacts(app, local)?;
-        let sent = app.store().restore_rendezvous_grants_sent().ok()?;
-        let stale = sent
-            .keys()
-            .filter(|peer| !accepted.contains(peer))
-            .copied()
-            .collect::<Vec<_>>();
-        if !stale.is_empty() {
-            let _ = app.store().forget_restore_rendezvous_grants_sent(&stale);
-        }
         let secrets = root.restore_rendezvous().ok()?;
         let locator_key = secrets.locator_key();
-        let pending = accepted
+        let pending = due_holders(app, local, locator_key)?
             .into_iter()
-            .filter(|peer| sent.get(peer) != Some(&locator_key))
-            .filter(|peer| {
-                app.account_block(local, *peer)
-                    .is_ok_and(|block| block.is_none())
-            })
             .filter_map(|peer| secrets.grant_for(peer).ok())
             .filter_map(|grant| root.root().sign_restore_rendezvous_grant(grant).ok())
             .collect::<Vec<_>>();
@@ -817,6 +834,12 @@ impl GrantIssuer {
             locator_key,
             pending,
         })
+    }
+
+    /// Whether an accepted, unblocked contact of `local` is still owed its grant under
+    /// `locator_key`, read without the root, so a start opens the root only when one is.
+    pub(crate) fn due(app: &crate::HubApp, local: AccountId, locator_key: [u8; 32]) -> bool {
+        due_holders(app, local, locator_key).is_some_and(|holders| !holders.is_empty())
     }
 
     /// Whether every grant went.

@@ -10,6 +10,8 @@ mod account_state_export;
 #[doc(hidden)]
 pub mod friend_test_support;
 #[cfg(test)]
+mod hunt_sync_tests;
+#[cfg(test)]
 mod service_test_support;
 pub use account_state_export::{
     AccountStateExportError, AccountStateExportSaveOutcome, PendingAccountStateExport,
@@ -106,6 +108,7 @@ mod lock_settings;
 mod own_devices;
 mod runtime_actor;
 pub mod sibling_wake;
+pub use sibling_wake::ReadElsewhere;
 mod space_waker;
 mod sticker_image;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};

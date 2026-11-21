@@ -22,8 +22,9 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
     if !expected.contains(&json!(bid)) {
         return Err("backup fixture friendship missing".into());
     }
-    // Restore grants are signed only at network start for contacts already
-    // accepted then. A freshly befriended fixture must restart before loss.
+    // Restore grants are signed at network start for contacts already accepted
+    // then (this passwordless bot's keystore root opens for the due ones). A
+    // freshly befriended fixture must restart before loss.
     online(exec, &a, false).await?;
     online(exec, &a, true).await?;
     poll(exec, buddy, "dm_activity", json!({}), |v| {

@@ -92,17 +92,24 @@ impl Store {
     }
 
     /// Startup only; the observer runs synchronously before the store is shared.
+    ///
+    /// HUNT-sync-5: redb panics on some damaged files (an allocator bitmap read out of range)
+    /// instead of reporting them; such a panic during the open is the file's damage, so it
+    /// fails as [`crate::StoreError::Corrupt`] and the startup screen offers Start fresh.
     pub fn open_with_compaction(
         data_dir: Option<&Path>,
         progress: Option<&dyn Fn(bool)>,
     ) -> StoreResult<Self> {
         let data_dir = DataDir::resolve(data_dir)?;
         let instance_lock = data_dir.lock()?;
-        let database = crate::database_handle::DatabaseHandle::open(
-            data_dir.path().join(DATABASE_FILE),
-            progress,
-        )?;
-        Self::finish_open(data_dir, database, instance_lock)
+        let path = data_dir.path().join(DATABASE_FILE);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let database = crate::database_handle::DatabaseHandle::open(path, progress)?;
+            Self::finish_open(data_dir, database, instance_lock)
+        }))
+        .unwrap_or(Err(crate::StoreError::Corrupt(
+            "the database panicked while it opened",
+        )))
     }
 
     /// Test-only: [`Self::open`], every database write failing as on a full

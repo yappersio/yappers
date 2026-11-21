@@ -24,6 +24,8 @@
 //! (P-SIBLING-MAILBOX-CARRIER): one [`DmSiblingCopy`] in an own-addressed
 //! packet of content type [`DM_SIBLING_COPY_CONTENT_TYPE`], through the
 //! account's own mailbox inbox, to the siblings that did not take it live.
+//! The account's own Space read positions ride the same log as one latest-state row
+//! ([`DmHistoryEntryKind::SPACE_READS`]) that names the account itself as its `peer`.
 
 use crate::codec::canonical_body;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -289,9 +291,13 @@ impl DmHistoryEntryKind {
     pub const POLL_VOTE: Self = Self(14);
     /// Polls: a DM poll end. Even, so an older sibling skips it.
     pub const POLL_END: Self = Self(16);
+    /// The account's own newest Space read positions (owner decision 2026-11-21), latest-state:
+    /// a [`crate::sibling_wake::SiblingWakeReads`] whose row names the account itself as its
+    /// `peer`, since it is about no conversation. Even, so an older sibling skips it.
+    pub const SPACE_READS: Self = Self(18);
     /// Note 33, S3: one mini app state update. Even, so an older sibling keeps
     /// the row's payload as received and moves its cursor past it.
-    pub const APP_UPDATE: Self = Self(18);
+    pub const APP_UPDATE: Self = Self(20);
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -301,7 +307,7 @@ impl DmHistoryEntryKind {
     /// Whether this build knows the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=3 | 5 | 6 | 8 | 10 | 12 | 14 | 16 | 18)
+        matches!(self.0, 1..=3 | 5 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20)
     }
 }
 
@@ -367,6 +373,10 @@ impl DmHistoryEntry {
             DecodedDmHistoryEntry::PollEnd(body) => {
                 (DmHistoryEntryKind::POLL_END, encode_canonical_body(body)?)
             }
+            DecodedDmHistoryEntry::SpaceReads(body) => (
+                DmHistoryEntryKind::SPACE_READS,
+                encode_canonical_body(body)?,
+            ),
             DecodedDmHistoryEntry::AppUpdate(body) => {
                 (DmHistoryEntryKind::APP_UPDATE, encode_canonical_body(body)?)
             }
@@ -419,6 +429,9 @@ impl DmHistoryEntry {
             DmHistoryEntryKind::POLL_END => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::PollEnd)
             }
+            DmHistoryEntryKind::SPACE_READS => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::SpaceReads)
+            }
             DmHistoryEntryKind::APP_UPDATE => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::AppUpdate)
             }
@@ -458,6 +471,8 @@ pub enum DecodedDmHistoryEntry {
     AppUpdate(crate::webxdc::DirectMessageAppUpdate),
     /// #182: a friend device's local share decision, never sent to the requester.
     ShareDecision(DmHistoryShareDecision),
+    /// The account's own newest Space read positions; the row's `peer` is the account.
+    SpaceReads(crate::sibling_wake::SiblingWakeReads),
 }
 
 /// One account's add/removal of one emoji. Conversation/actor authority,

@@ -104,7 +104,8 @@ fn matches_subject(source: &crate::MessageArchiveHistoryEntry, semantic: Deliver
         // log sequence is the source binding; do not invent a message identity.
         MessageArchiveHistoryEntry::Read { .. }
         | MessageArchiveHistoryEntry::ShareDecision { .. }
-        | MessageArchiveHistoryEntry::AppUpdate { .. } => true,
+        | MessageArchiveHistoryEntry::AppUpdate { .. }
+        | MessageArchiveHistoryEntry::SpaceReads { .. } => true,
         MessageArchiveHistoryEntry::Pin { target, .. } => *target == semantic,
     }
 }

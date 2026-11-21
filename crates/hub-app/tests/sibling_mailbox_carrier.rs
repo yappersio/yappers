@@ -36,12 +36,13 @@ mod webxdc;
 
 use hub_app::{
     AccountNetworkSupervisor, ConversationHistoryPage, HubApp, InitialVaultProtector,
-    PendingDevicePairing, ScopedInviteTicket, StateInvalidation, StateInvalidationScope,
-    UnlockedLocalDevice, enqueue_friend_packet_for_retry,
+    PendingDevicePairing, ScopedInviteTicket, ScopedMessageCursor, ScopedMessagePageRequest,
+    StateInvalidation, StateInvalidationScope, UnlockedLocalDevice,
+    enqueue_friend_packet_for_retry,
 };
 use hub_core::{
     friend::FriendDisplayName,
-    ids::{AccountId, DeliveryId, DeviceId, RoomId},
+    ids::{AccountId, DeliveryId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     pairing_code::decode_pairing_qr,
     wire::ContactState,
 };
@@ -349,6 +350,40 @@ impl Device {
             .iter()
             .find(|contact| contact.peer_account == peer)
             .map(|contact| contact.state)
+    }
+
+    /// Whether this device holds the channel message created by `operation`.
+    fn holds_space_message(
+        &self,
+        room: RoomId,
+        channel: RoomChannelId,
+        operation: RoomOperationId,
+    ) -> bool {
+        self.app
+            .scoped_rooms()
+            .messages(
+                self.keys(),
+                room,
+                channel,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit: 50,
+                },
+            )
+            .is_ok_and(|page| {
+                page.messages
+                    .iter()
+                    .any(|message| message.create_operation_id == operation)
+            })
+    }
+
+    /// This device's read position in the channel.
+    fn read_marker(&self, room: RoomId, channel: RoomChannelId) -> Option<ScopedMessageCursor> {
+        self.app
+            .scoped_rooms()
+            .channel_read_marker(room, channel)
+            .ok()
+            .flatten()
     }
 
     /// Whether the Space list shows `room` joined, as the desktop's list does.
@@ -1194,6 +1229,130 @@ async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away(
     })
     .await
     .expect("a returning sibling's Space catch-up must not hang");
+}
+
+/// Owner decision 2026-11-21: a phone and a desktop rarely online together. d1 reads a Space
+/// channel while d2 is away, then goes away itself; d2 comes back alone and shows the channel
+/// read, from the account's own mailbox alone: no sibling was online to sync it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_returning_sibling_shows_a_space_read_its_offline_sibling_made() {
+    init_tracing();
+    let _serial = SERIAL.lock().await;
+    tokio::time::timeout(Duration::from_secs(360), async {
+        let mailbox = Mailbox::start().await;
+        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
+        let account = d1.account();
+        let friend_account = friend.account();
+
+        // The friend's Space, joined by the account, with a message every device holds.
+        let room = friend
+            .app
+            .scoped_rooms()
+            .create_space(friend.keys(), "Read on one device", now_ms())
+            .unwrap()
+            .room_id;
+        let ticket = friend
+            .app
+            .scoped_rooms()
+            .invite(friend.keys(), room, account, now_ms())
+            .unwrap();
+        let hint = friend.network().scoped_endpoint_hint().unwrap().unwrap();
+        d1.network()
+            .redeem_scoped_invite(ScopedInviteTicket {
+                issuer_endpoint_hint: Some(hint),
+                ..ticket
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let rooms = friend.app.scoped_rooms();
+        let channel = rooms
+            .create_channel(friend.keys(), room, "general", now_ms())
+            .unwrap();
+        rooms
+            .ensure_writer_lane(friend.keys(), room, channel, now_ms())
+            .unwrap();
+        // A first message every device holds: a device that synced the Space reads the
+        // backlog its first catch-up found, so only a message after it counts as unread.
+        let mut message = None;
+        for text in ["backlog before the catch-up", "read me on one device"] {
+            let sent = rooms
+                .send_text(friend.keys(), room, channel, text, now_ms())
+                .unwrap()
+                .operation_id;
+            until(
+                &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+                friend_account,
+                "the friend's channel message on every sibling",
+                Duration::from_secs(60),
+                |devices| {
+                    devices[..3]
+                        .iter()
+                        .all(|device| device.holds_space_message(room, channel, sent))
+                },
+            )
+            .await;
+            message = Some(sent);
+        }
+        let message = message.unwrap();
+        let d2_before = d2.read_marker(room, channel);
+
+        // d2 and d3 go away; d1 reads the message and its copy settles in the mailbox.
+        d2.stop().await;
+        d3.stop().await;
+        let read = d1
+            .app
+            .scoped_rooms()
+            .mark_channel_read(room, channel, message)
+            .unwrap();
+        assert_eq!(d1.read_marker(room, channel), Some(read));
+        assert_ne!(d2_before, Some(read), "d2 had not read it");
+        // The read record is signed within the read spacing; its copy then waits out the
+        // author's grace and goes to the mailbox.
+        until(
+            &mut [&mut d1, &mut friend],
+            friend_account,
+            "d1 owes its siblings the Space reads copy",
+            SIBLING_BOUND,
+            |devices| own_work_pending(devices[0], account),
+        )
+        .await;
+        until(
+            &mut [&mut d1, &mut friend],
+            friend_account,
+            "d1's Space reads copy settled in the mailbox",
+            Duration::from_secs(30),
+            |devices| !own_work_pending(devices[0], account),
+        )
+        .await;
+        d1.stop().await;
+
+        // d2 returns alone: only the mailbox holds d1's read.
+        d2.start(&mailbox).await;
+        until(
+            &mut [&mut d2, &mut friend],
+            friend_account,
+            "d1's Space read on d2 from the mailbox",
+            SIBLING_BOUND,
+            |devices| devices[0].read_marker(room, channel) == Some(read),
+        )
+        .await;
+        assert!(d1.network.is_none() && d3.network.is_none());
+        let unread = d2
+            .app
+            .scoped_rooms()
+            .channels(room)
+            .unwrap()
+            .into_iter()
+            .find(|summary| summary.channel_id == channel)
+            .unwrap()
+            .unread_count;
+        assert_eq!(unread, 0, "d2 shows the channel read");
+
+        shut_down([d1, d2, d3, friend], mailbox).await;
+    })
+    .await
+    .expect("a Space read carried by the mailbox must not hang");
 }
 
 async fn accept_on_a_different_sibling(mailbox_down: bool) {

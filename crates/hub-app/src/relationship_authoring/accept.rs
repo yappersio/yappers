@@ -230,6 +230,13 @@ impl FriendRequestAuthoring<'_> {
                 delivery.envelope.delivery_id,
             )?;
         }
+        // A re-made friendship supersedes the pair's retirement: lift it here, or this device
+        // keeps the pair out of its catalog and its siblings never fetch the acceptance.
+        crate::relationship_publication::reconcile_peer_retirement_after_write(
+            self.app,
+            local_account,
+            peer_account,
+        );
         self.app.notify_account_state_changed(local_account);
         // #200: the request's name is the newest display data until the friend's own card
         // arrives, so keep it on this device and ask for that card now instead of on the

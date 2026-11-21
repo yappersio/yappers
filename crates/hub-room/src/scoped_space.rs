@@ -173,16 +173,17 @@ pub enum ScopedChannelHistory {
 
 impl ScopedChannelHistory {
     /// Whether channel content signed at `created_at_ms` shows: always for
-    /// `AllRetained`, from the anchor's own creation time on for
-    /// `FromAnchor`. A content operation names no operation outside its own
-    /// writer lane, so no causal fact places it against a join or a grant,
-    /// and the signed times decide; an author misstating its clock only moves
-    /// its own content, which it could hand on anyway.
+    /// `AllRetained`, from the anchor's floor on for `FromAnchor`
+    /// ([`ScopedHistoryAnchor::floor_ms`]). A content operation names no
+    /// operation outside its own writer lane, so no causal fact places it
+    /// against a join or a grant, and the signed times decide; an author
+    /// misstating its clock only moves its own content, which it could hand
+    /// on anyway.
     #[must_use]
     pub fn shows(&self, created_at_ms: u64) -> bool {
         match self {
             Self::AllRetained => true,
-            Self::FromAnchor(anchor) => created_at_ms >= anchor.created_at_ms,
+            Self::FromAnchor(anchor) => created_at_ms >= anchor.floor_ms(),
         }
     }
 }
@@ -195,6 +196,21 @@ impl ScopedChannelHistory {
 pub struct ScopedHistoryAnchor {
     pub created_at_ms: u64,
     pub operation_id: RoomOperationId,
+}
+
+impl ScopedHistoryAnchor {
+    /// The earliest signed content time this anchor shows: its own signed
+    /// time less [`hub_core::limits::ALLOWED_CLOCK_SKEW_MS`] (HUNT-sync-3 and
+    /// -4). The anchor's time is the joiner's or granter's clock and a
+    /// message's time its author's, so without the margin a joiner whose
+    /// clock runs ahead, or a writer whose clock runs behind, hides messages
+    /// written after the join for good. The margin shows at most that much
+    /// history signed before the anchor.
+    #[must_use]
+    pub const fn floor_ms(&self) -> u64 {
+        self.created_at_ms
+            .saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+    }
 }
 
 /// One admitted channel key epoch (ADR 0055 owner decision 20): no key

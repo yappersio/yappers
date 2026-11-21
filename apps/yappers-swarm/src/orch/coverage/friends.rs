@@ -33,6 +33,24 @@ pub(super) async fn wait_contact(
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
+/// Waits until `device` holds no contact row for `peer`, as after an unblock: lifting a block
+/// restores no friendship (`FriendPrivateDecisionAuthoring::unblock`).
+pub(super) async fn wait_no_contact(exec: &Exec, device: &str, peer: &str) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let row = contact(exec, device, peer).await?;
+        let Some(row) = row else {
+            return Ok(());
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "contact still shows {} after the unblock",
+                row["state"]
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
 pub(super) async fn friends(exec: &Exec) -> Result<(), String> {
     let mut failures = Vec::new();
     for (index, kind) in ["short", "permanent", "invite", "invite"]

@@ -424,6 +424,13 @@ pub enum MessageArchiveHistoryEntry {
         peer_account_id: AccountId,
         update: ArchivedAppUpdate,
     },
+    /// The account's own newest Space read positions (owner decision 2026-11-21), read from
+    /// the read-marker table when the row is served: latest-state, never a log of reads.
+    SpaceReads {
+        history_seq: u64,
+        account_id: AccountId,
+        reads: hub_core::sibling_wake::SiblingWakeReads,
+    },
 }
 
 /// One stored mini app update row a history page names, still sealed with the device's
@@ -498,7 +505,8 @@ impl MessageArchiveHistoryEntry {
             | Self::Poll { history_seq, .. }
             | Self::PollVote { history_seq, .. }
             | Self::PollEnd { history_seq, .. }
-            | Self::AppUpdate { history_seq, .. } => *history_seq,
+            | Self::AppUpdate { history_seq, .. }
+            | Self::SpaceReads { history_seq, .. } => *history_seq,
         }
     }
 }

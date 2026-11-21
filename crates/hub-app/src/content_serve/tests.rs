@@ -1028,6 +1028,11 @@ struct AdmittedMember {
 }
 
 fn admit_member(fixture: &ScopedAttachmentFixture) -> AdmittedMember {
+    admit_member_at(fixture, 1_140)
+}
+
+/// [`admit_member`], invited at `invited_at_ms` and joining 10 ms later.
+fn admit_member_at(fixture: &ScopedAttachmentFixture, invited_at_ms: u64) -> AdmittedMember {
     let member_dir = tempfile::tempdir().unwrap();
     let member_app = Arc::new(HubApp::open(Some(member_dir.path())).unwrap());
     let member_password = hub_crypto::VaultPassword::new("s23c1-content-serve-member");
@@ -1047,15 +1052,17 @@ fn admit_member(fixture: &ScopedAttachmentFixture) -> AdmittedMember {
     owner.register_account_authority(member.local_account_authority(room_id).unwrap());
     member.register_account_authority(owner.local_account_authority(room_id).unwrap());
     let ticket = owner
-        .invite(fixture.device(), room_id, member_account_id, 1_140)
+        .invite(fixture.device(), room_id, member_account_id, invited_at_ms)
         .unwrap();
     let space_operations = space_scope_operations_for_tests(fixture.app.store(), room_id).unwrap();
     member
         .import_operations(room_id, space_operations, Vec::new())
         .unwrap();
-    let request = member.request_join(member_device, &ticket, 1_150).unwrap();
+    let request = member
+        .request_join(member_device, &ticket, invited_at_ms + 10)
+        .unwrap();
     let acceptance = member
-        .accept_join(member_device, &ticket, request, 1_150)
+        .accept_join(member_device, &ticket, request, invited_at_ms + 10)
         .unwrap();
     let report = owner
         .import_operations(room_id, vec![acceptance.clone()], Vec::new())
@@ -1456,7 +1463,12 @@ async fn scoped_attachment_get_rejects_an_old_reference_hidden_by_from_grant() {
             1130,
         )
         .unwrap();
-    let member = admit_member(&fixture);
+    // The join lies past the clock-skew margin after the attachment (HUNT-sync-3/4), so the
+    // reference is below the member's history floor.
+    let member = admit_member_at(
+        &fixture,
+        1_140 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1_000,
+    );
     // Simulate a permit issued by an older provider implementation. GET
     // revalidation must reject it even though the old reference is live,
     // its ciphertext is custodied, and both readers still share its epoch.

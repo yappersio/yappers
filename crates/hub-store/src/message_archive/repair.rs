@@ -1132,6 +1132,8 @@ fn subject_held(
             .open_table(schema::WEBXDC_UPDATES)?
             .get(crate::webxdc_state::update_key(account_id, &instance, local_serial).as_slice())?
             .is_some(),
+        // The Space reads row is read from the read-marker table when served; it stands alone.
+        LogSubject::SpaceReads { .. } => true,
     })
 }
 

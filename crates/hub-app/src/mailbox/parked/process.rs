@@ -98,6 +98,35 @@ pub(super) fn issue(error: &MailboxError) -> ReplayIssue {
         _ => ReplayIssue::Invalid,
     }
 }
+/// What a committed own-history copy asks of this device beyond its archive (owner decision
+/// 2026-11-21): a sibling's DM read dismisses that conversation's notices here, and a sibling's
+/// Space read positions are adopted as account sync's are. An adoption fault leaves them to
+/// account sync, which carries them too.
+pub(crate) fn own_reads(
+    app: &crate::HubApp,
+    account: AccountId,
+    result: &hub_store::mailbox::own_history::OwnHistoryCommit,
+) {
+    if result.read
+        && let Some(peer) = result.peer
+    {
+        app.read_elsewhere(
+            account,
+            crate::ReadElsewhere::Direct {
+                peer_account_id: peer,
+            },
+        );
+    }
+    if let Some(reads) = &result.space_reads
+        && let Err(error) = crate::scoped_room::adopt_sibling_reads(
+            app,
+            &crate::sibling_wake::read_positions(reads),
+        )
+    {
+        tracing::debug!(?error, "own carrier: Space reads adoption deferred");
+    }
+}
+
 pub(crate) fn notify(
     app: &crate::HubApp,
     account: AccountId,

@@ -176,19 +176,32 @@ fn moderation_log_uses_original_creation_time_not_later_tombstone_time_for_histo
             1200,
         )
         .unwrap();
-    join(&owner, &member, room, 1300);
-    role(&owner, &member, room, RoomPermissions::KICK, 1400);
-    let new = send(&writer, room, channel, "after membership", 1500);
+    // Past the clock-skew margin after the old message (HUNT-sync-3/4).
+    join(&owner, &member, room, 401_300);
+    role(&owner, &member, room, RoomPermissions::KICK, 401_400);
+    let new = send(&writer, room, channel, "after membership", 401_500);
     import_lanes_of(&writer, &owner, room, channel, writer.account_id());
     let old_delete = owner
         .app
         .scoped_rooms()
-        .delete_message(owner.device(), room, channel, old.create_operation_id, 1600)
+        .delete_message(
+            owner.device(),
+            room,
+            channel,
+            old.create_operation_id,
+            401_600,
+        )
         .unwrap();
     let new_delete = owner
         .app
         .scoped_rooms()
-        .delete_message(owner.device(), room, channel, new.create_operation_id, 1610)
+        .delete_message(
+            owner.device(),
+            room,
+            channel,
+            new.create_operation_id,
+            401_610,
+        )
         .unwrap();
     import_governance(&owner, &member, room, channel);
     import_lanes_of(&owner, &member, room, channel, owner.account_id());

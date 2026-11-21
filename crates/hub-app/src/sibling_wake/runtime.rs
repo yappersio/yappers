@@ -23,6 +23,8 @@ impl SiblingWakeRuntime {
 struct Snapshot {
     interests: BTreeMap<Device, SiblingWakeState>,
     reads: ReadPositions,
+    /// Whether the manifest lists another active device than this one.
+    siblings: bool,
 }
 fn states(network: &PushNetwork) -> Snapshot {
     let Ok(authority) = network.app.current_manifest_authority(network.account_id) else {
@@ -35,6 +37,12 @@ fn states(network: &PushNetwork) -> Snapshot {
     ) else {
         return Snapshot::default();
     };
+    // A removed device leaves the manifest: it is no longer a reason to sign a read record.
+    let siblings = crate::dm_history::has_other_active_device(
+        authority.manifest(),
+        network.device.device_id(),
+        network.device.generation(),
+    );
     let mut latest = BTreeMap::<Device, (u64, SiblingWakeState)>::new();
     for op in &prepared.base.domain().decoded {
         let DecodedDomainBody::SiblingWakeState(state) = op.body() else {
@@ -65,6 +73,35 @@ fn states(network: &PushNetwork) -> Snapshot {
             .map(|(key, (_, state))| (key, state))
             .collect(),
         reads: observed_reads(&prepared.base.domain().decoded),
+        siblings,
+    }
+}
+/// Adopts every read position of `snapshot` newer than the one `adopted` last settled, and
+/// records what settled. Only changed channels reach the store, so an account sync that
+/// brings one read record costs one point read per channel it names. Returns whether some
+/// position is left for a later pass (its Space's evidence moved, or the store failed).
+fn adopt_reads(app: &Arc<HubApp>, snapshot: &Snapshot, adopted: &mut ReadPositions) -> bool {
+    let fresh: ReadPositions = snapshot
+        .reads
+        .iter()
+        .filter(|(key, position)| adopted.get(key).is_none_or(|seen| seen < position))
+        .map(|(key, position)| (*key, *position))
+        .collect();
+    if fresh.is_empty() {
+        return false;
+    }
+    match crate::run_store_work(|| crate::scoped_room::adopt_sibling_reads(app, &fresh)) {
+        Ok(settled) => {
+            let left = fresh.len() > settled.len();
+            for key in settled {
+                adopted.insert(key, fresh[&key]);
+            }
+            left
+        }
+        Err(error) => {
+            tracing::debug!(?error, "sibling read adoption deferred");
+            true
+        }
     }
 }
 /// The account-core fold, reused while the account view's evidence revision stays the same.
@@ -74,7 +111,8 @@ struct SnapshotCache {
     snapshot: Snapshot,
 }
 impl SnapshotCache {
-    fn refresh(&mut self, network: &PushNetwork) {
+    /// Refolds when the evidence revision moved; returns whether it did.
+    fn refresh(&mut self, network: &PushNetwork) -> bool {
         let revision = network
             .app
             .store()
@@ -84,7 +122,9 @@ impl SnapshotCache {
         if revision.is_none() || revision != self.revision {
             self.snapshot = states(network);
             self.revision = revision;
+            return true;
         }
+        false
     }
 }
 /// Only another active device's enabled interests make any per-event work worthwhile.
@@ -108,9 +148,12 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     let mut cache = SnapshotCache::default();
     let mut read_gate = ReadPublication::default();
     let mut read_wait = None;
+    let mut adopted = ReadPositions::new();
     crate::run_store_work(|| cache.refresh(&network));
     app.sibling_wake
         .set_sibling_interests(!sibling_interests(&cache.snapshot, own.0).is_empty());
+    app.sibling_wake.set_siblings(cache.snapshot.siblings);
+    let mut adoption_left = adopt_reads(&app, &cache.snapshot, &mut adopted);
     // The last own interests this device signed, compared in memory instead of refolding.
     let mut published = cache.snapshot.interests.get(&own).cloned();
     if let Some(state) = &published {
@@ -120,7 +163,7 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert_with(|| (network.account_id, state.clone()));
     }
-    // Replay unsynced durable markers after a restart, once a sibling wants them; this hint
+    // Replay unsynced durable markers after a restart, once a sibling exists; this hint
     // contains no private IDs.
     app.sibling_wake
         .reads_dirty
@@ -160,11 +203,17 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 ),
             }
         }
-        crate::run_store_work(|| cache.refresh(&network));
+        let refolded = crate::run_store_work(|| cache.refresh(&network));
         let siblings = sibling_interests(&cache.snapshot, own.0);
         app.sibling_wake.set_sibling_interests(!siblings.is_empty());
+        app.sibling_wake.set_siblings(cache.snapshot.siblings);
+        // A sibling's read record arrives by account sync, whose AccountProjection wakes this
+        // loop and moves the evidence revision; a message admission refolds nothing.
+        if refolded || adoption_left {
+            adoption_left = adopt_reads(&app, &cache.snapshot, &mut adopted);
+        }
         read_wait = None;
-        if !siblings.is_empty()
+        if cache.snapshot.siblings
             && app
                 .sibling_wake
                 .reads_dirty
@@ -177,10 +226,21 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                         .reads_dirty
                         .store(false, std::sync::atomic::Ordering::Release);
                     let published_reads = crate::run_store_work(|| {
-                        app.account_checkpoints().publish_sibling_wake_reads(
-                            &network.device,
-                            crate::push_registration::transport::wall_ms(),
-                        )
+                        let now = crate::push_registration::transport::wall_ms();
+                        let more = app
+                            .account_checkpoints()
+                            .publish_sibling_wake_reads(&network.device, now)?;
+                        // The same newest positions ride the DM history log, whose carrier
+                        // reaches a sibling that is never online with this one: one
+                        // latest-state row and intent per account, replaced by the next.
+                        if let Err(error) = app.store().message_archive().note_space_reads(
+                            network.account_id,
+                            crate::dm_history::carries_to_siblings(&app, network.account_id),
+                            now,
+                        ) {
+                            tracing::debug!(?error, "Space reads carrier note deferred");
+                        }
+                        Ok::<_, crate::account_checkpoint::AccountCheckpointError>(more)
                     });
                     // Remaining work or a failure waits for the next chunk's turn, not a poll.
                     if !matches!(published_reads, Ok(false)) {

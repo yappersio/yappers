@@ -292,6 +292,10 @@ fn prepare_copied_history_with(
                 key: hub_crypto::WebxdcStorageKey::for_device(device),
             }
         }
+        // The account's own Space read positions are adopted by the application, never here.
+        DecodedDmHistoryEntry::SpaceReads(_) => {
+            return Err(MessageArchiveStoreError::InvalidHistoryRequest);
+        }
     };
     Ok(PreparedCopiedHistory { source, effect })
 }
@@ -311,6 +315,12 @@ impl PreparedCopiedHistory {
             Effect::AppUpdate { update, .. } => Some(update.instance),
             _ => None,
         }
+    }
+
+    /// Whether this is a read marker: once it moved the marker, the conversation's notices on
+    /// this device are dismissed, as a read here dismisses them.
+    pub(crate) const fn is_read(&self) -> bool {
+        matches!(self.effect, Effect::Read(_))
     }
 }
 

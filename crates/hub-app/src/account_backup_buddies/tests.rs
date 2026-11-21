@@ -639,6 +639,7 @@ async fn an_offer_waits_for_the_holders_work_permits() {
 
 mod blocks;
 mod merge;
+mod refriend;
 mod removal_cutoffs;
 mod restore;
 mod start_empty;

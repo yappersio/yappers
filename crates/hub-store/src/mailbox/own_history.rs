@@ -24,6 +24,9 @@ pub struct PreparedOwnHistory {
 
 enum Effect {
     History(Box<crate::message_archive::PreparedCopiedHistory>),
+    /// The account's own Space read positions: no archive change; the application adopts them
+    /// after the commit (owner decision 2026-11-21).
+    SpaceReads(Box<hub_core::sibling_wake::SiblingWakeReads>),
     Park(crate::ParkedUnknown),
     NotAddressed,
 }
@@ -39,7 +42,7 @@ impl PreparedOwnHistory {
 }
 
 /// Atomic durable result used only after the receive writer committed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnHistoryCommit {
     /// Authenticated own-history transport identity, separate from its semantic item.
     pub logical_id: DeliveryId,
@@ -55,6 +58,10 @@ pub struct OwnHistoryCommit {
     pub catchup_pending: bool,
     /// Note 33, S3: the mini app instance an applied update moved.
     pub app_update: Option<hub_core::webxdc::WebxdcInstanceId>,
+    /// A sibling's read marker moved this conversation's: its notices here are dismissed.
+    pub read: bool,
+    /// A sibling's Space read positions, for the application to adopt.
+    pub space_reads: Option<Box<hub_core::sibling_wake::SiblingWakeReads>>,
 }
 
 #[cfg(test)]

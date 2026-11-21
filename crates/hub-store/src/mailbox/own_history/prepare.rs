@@ -7,7 +7,9 @@ use super::super::{
 use super::{Effect, PreparedOwnHistory};
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
-    dm_history::{DM_SIBLING_COPY_CONTENT_TYPE, DecodedDmHistoryEntry, DmSiblingCopy},
+    dm_history::{
+        DM_SIBLING_COPY_CONTENT_TYPE, DecodedDmHistoryEntry, DmHistoryEntryKind, DmSiblingCopy,
+    },
     mailbox::{
         copy::InnerKind, inbox::AckDisposition, storage_types::client_receive::ClientHeldIdentity,
     },
@@ -148,6 +150,20 @@ impl MailboxRepository<'_> {
             match decode_canonical_body::<DmSiblingCopy>(opened.plaintext()) {
                 Err(CanonicalWireError::Unknown(_)) => park(&input, packet.packet_id)?,
                 Err(error) => return Err(error.into()),
+                Ok(copy) if copy.entry.kind == DmHistoryEntryKind::SPACE_READS => {
+                    // The account's own Space read positions name the account itself.
+                    if copy.entry.peer != input.account {
+                        return Err(MailboxError::InvalidInput("own-history space reads peer"));
+                    }
+                    match copy.entry.decode() {
+                        Err(CanonicalWireError::Unknown(_)) => park(&input, packet.packet_id)?,
+                        Err(error) => return Err(error.into()),
+                        Ok(DecodedDmHistoryEntry::SpaceReads(reads)) => {
+                            Effect::SpaceReads(Box::new(reads))
+                        }
+                        Ok(_) => return Err(MailboxError::InvalidInput("own-history kind")),
+                    }
+                }
                 Ok(copy) => {
                     if copy.entry.peer == input.account {
                         return Err(MailboxError::InvalidInput("own-history peer"));

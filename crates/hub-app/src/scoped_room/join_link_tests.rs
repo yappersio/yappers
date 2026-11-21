@@ -1455,7 +1455,8 @@ async fn group_link_invite_only_redemption_history_and_presence_priority() {
 
 #[tokio::test(start_paused = true)]
 async fn group_link_from_join_history_does_not_show_old_text() {
-    let base = test_now_ms();
+    // The old text lies past the clock-skew margin before the join (HUNT-sync-3/4).
+    let base = test_now_ms() - hub_core::limits::ALLOWED_CLOCK_SKEW_MS - 60_000;
     let owner = TestAccount::create("group-link-from-owner").await;
     let member = TestAccount::create("group-link-from-member").await;
     let group = owner

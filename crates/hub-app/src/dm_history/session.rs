@@ -283,7 +283,10 @@ pub(super) async fn run(
                 // atomic pending/group settlement must succeed before the cursor can advance.
                 let mut parked = Vec::new();
                 for entry in page.entries.as_slice() {
-                    let refused = if entry.peer == identity.account_id() {
+                    // Only the Space reads row is about the own account, and it always is.
+                    let own_row =
+                        entry.kind == hub_core::dm_history::DmHistoryEntryKind::SPACE_READS;
+                    let refused = if (entry.peer == identity.account_id()) != own_row {
                         Some(DmHistoryError::InvalidPage("entry about the own account"))
                     } else {
                         // Admission refuses a reaction by an outsider itself.

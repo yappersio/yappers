@@ -304,7 +304,7 @@ async fn sibling_wake_reads_of_a_left_space_leave_the_rotated_core_and_are_not_r
 }
 
 #[tokio::test]
-async fn sibling_wake_interests_and_reads_sync_without_changing_ui_read_marks() {
+async fn sibling_wake_interests_and_reads_sync_and_the_read_moves_the_siblings_ui_marker() {
     let seed = fresh_seed();
     let a = Device::open("wake-a", Some(&seed)).await;
     let b = Device::open("wake-b", Some(&seed)).await;
@@ -399,7 +399,20 @@ async fn sibling_wake_interests_and_reads_sync_without_changing_ui_read_marks() 
             .channel_read_marker(room, channel)
             .unwrap(),
         b_before,
-        "wake receipts do not overwrite UI state"
+        "a synced record moves nothing until it is adopted"
+    );
+    assert_eq!(
+        crate::scoped_room::adopt_sibling_reads(&b.app, &reads).unwrap(),
+        vec![(room, channel)]
+    );
+    assert_eq!(
+        b.app
+            .scoped_rooms()
+            .channel_read_marker(room, channel)
+            .unwrap()
+            .map(|marker| (marker.created_at_ms(), marker.operation_id())),
+        Some((message.created_at_ms, message.create_operation_id)),
+        "read state syncs across the account's own devices"
     );
     assert!(
         a.app

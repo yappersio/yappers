@@ -1513,8 +1513,9 @@ fn a_from_grant_reader_queues_nothing_before_its_anchor() {
         .expect("create channel");
     let before = send(&owner, room_id, channel_id, LONG_TEXT, 1_100);
     react(&owner, before, THUMBS_UP, true, 1_110);
-    join(&owner, &member, room_id, 1_200);
-    let after = send(&owner, room_id, channel_id, LONG_TEXT, 1_300);
+    // Past the clock-skew margin after the earlier message (HUNT-sync-3/4).
+    join(&owner, &member, room_id, 401_200);
+    let after = send(&owner, room_id, channel_id, LONG_TEXT, 401_300);
     catch_up(&owner, &member, room_id, channel_id);
 
     assert_eq!(
