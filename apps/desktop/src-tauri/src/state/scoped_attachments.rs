@@ -2423,6 +2423,12 @@ mod tests {
             let state = Arc::new(state);
             let (space_id, channel_id) = create_space_channel(&state).await;
             let blobs = state.content_blobs.lock().await.clone().unwrap();
+            // The live reconciliation worker names a committed origin's missing pin on its own
+            // pages, so it could name the second pin while the send is parked, before the
+            // conflicting pin is planted. Stop it: only the maintenance pass below may repair.
+            if let Some(runtime) = state.content_reconciliation.lock().await.take() {
+                runtime.shutdown().await.unwrap();
+            }
             let source_directory = tempfile::tempdir().unwrap();
 
             let first_path = source_directory.path().join("first.txt");
