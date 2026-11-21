@@ -217,12 +217,19 @@ impl StartingPairing {
     }
 }
 
+/// The code a waiting new device shows: the long `hubpair:` text and, UX-2, the short code
+/// standing for it when one was published.
+pub(super) struct ShownCode {
+    pub(super) long: Zeroizing<String>,
+    pub(super) short: Option<String>,
+}
+
 pub(super) struct ActivePairing {
     replaced_previous_session: bool,
     attempt_id: u64,
     session_id: PairingSessionId,
     stage: ActivePairingStage,
-    pairing_code: Option<Zeroizing<String>>,
+    pairing_code: Option<ShownCode>,
     expires_at_ms: u64,
     cancel: Option<oneshot::Sender<()>>,
     comparison: Option<hub_app::PairingComparisonHandle>,
@@ -306,9 +313,10 @@ impl DesktopState {
         match start_result {
             Ok(pending) => {
                 let session_id = pending.session_id();
-                let pairing_code = pending
-                    .pairing_code()
-                    .map(|code| Zeroizing::new(code.to_owned()));
+                let pairing_code = pending.pairing_code().map(|code| ShownCode {
+                    long: Zeroizing::new(code.to_owned()),
+                    short: pending.short_code(),
+                });
                 let expires_at_ms = pending.expires_at_ms();
                 let comparison = pending.comparison();
                 let attempt = JoinerPairingAttempt::Fresh(pending);
@@ -348,9 +356,22 @@ impl DesktopState {
         &self,
         pairing_code: String,
     ) -> Result<StartedJoinerPairing, DesktopStateError> {
-        let pairing_code = Zeroizing::new(pairing_code);
+        let mut pairing_code = Zeroizing::new(pairing_code);
         if pairing_code.len() > super::MAX_PAIRING_CODE_INPUT_BYTES {
             return Err(DesktopStateError::PairingCodeTooLong);
+        }
+        // UX-2: a typed short code redeems to the long code it stands for, which then pairs
+        // as if pasted; the four words stay mandatory.
+        if hub_app::is_pairing_short_code_text(&pairing_code) {
+            pairing_code = hub_app::resolve_pairing_short_code_for_new_device(
+                &self.app,
+                self.connection_privacy.mode(),
+                &pairing_code,
+            )
+            .await
+            .map_err(|error| {
+                super::short_code_pairing_error(&error, DesktopStateError::PairingInvitationExpired)
+            })?;
         }
         let decoded =
             hub_core::pairing_code::decode_pairing_code(pairing_code.trim()).map_err(|error| {
@@ -660,7 +681,7 @@ impl DesktopState {
         attempt: JoinerPairingAttempt,
         session_id: PairingSessionId,
         stage: ActivePairingStage,
-        pairing_code: Option<Zeroizing<String>>,
+        pairing_code: Option<ShownCode>,
         expires_at_ms: u64,
         replaced: bool,
         comparison: Option<hub_app::PairingComparisonHandle>,
@@ -721,7 +742,7 @@ impl DesktopState {
         attempt_id: u64,
         session_id: PairingSessionId,
         stage: ActivePairingStage,
-        pairing_code: Option<Zeroizing<String>>,
+        pairing_code: Option<ShownCode>,
         expires_at_ms: u64,
         replaced: bool,
         comparison: Option<hub_app::PairingComparisonHandle>,
@@ -883,7 +904,7 @@ impl DesktopState {
         &self,
         account: StartupAccount,
         attempt: JoinerPairingAttempt,
-        pairing_code: Option<Zeroizing<String>>,
+        pairing_code: Option<ShownCode>,
         expires_at_ms: u64,
         stage: ActivePairingStage,
     ) -> Result<StartedJoinerPairing, DesktopStateError> {
@@ -924,7 +945,7 @@ impl DesktopState {
         attempt_id: u64,
         session_id: PairingSessionId,
         stage: ActivePairingStage,
-        pairing_code: Option<Zeroizing<String>>,
+        pairing_code: Option<ShownCode>,
         expires_at_ms: u64,
         replaced: bool,
         comparison: Option<hub_app::PairingComparisonHandle>,
@@ -1204,6 +1225,8 @@ fn task_running(done: &mut tokio::sync::oneshot::Receiver<()>) -> bool {
 fn pairing_start_error(error: &DevicePairingError) -> DesktopStateError {
     match error {
         DevicePairingError::NetworkNotReady => DesktopStateError::PairingNetworkNotReady,
+        DevicePairingError::InvitationExpired => DesktopStateError::PairingInvitationExpired,
+        DevicePairingError::ClockSkew => DesktopStateError::PairingClockSkew,
         _ => DesktopStateError::PairingStart,
     }
 }

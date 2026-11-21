@@ -635,6 +635,7 @@ pub fn run() {
             commands::cancel_device_pairing,
             commands::approve_pairing,
             commands::answer_pairing_words,
+            commands::cancel_pairing_approval,
             commands::cancel_pairing_code,
             commands::show_pairing_code,
             commands::start_device_pairing_from_code,

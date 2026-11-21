@@ -71,7 +71,10 @@ async fn expired_unbound_pairing_completion_retires_the_fence_for_retry() {
             attempt_id: 1,
             session_id: session,
             stage: super::ActivePairingStage::Waiting,
-            pairing_code: Some(zeroize::Zeroizing::new("expired".to_owned())),
+            pairing_code: Some(super::ShownCode {
+                long: zeroize::Zeroizing::new("expired".to_owned()),
+                short: None,
+            }),
             expires_at_ms: 0,
             cancel: None,
             comparison: None,

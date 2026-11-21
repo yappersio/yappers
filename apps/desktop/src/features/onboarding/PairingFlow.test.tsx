@@ -84,19 +84,22 @@ describe("pairing progress", () => {
     const html = render({
       session_id: "s",
       state: "waiting",
-      replaced_previous_session: false, pairing_code: "7F3K-9QRT-XM2P",
+      replaced_previous_session: false, pairing_code: "hubpair:ybndrfg8ejkm", short_code: "4XH2K-9MQ7R",
       expires_at_ms: Date.now() + 4 * 60_000 + 32_000,
     });
     expect(html).toContain('role="img" aria-label="Device pairing QR code"');
     expect(html).toMatch(/Expires in 4:3\d/);
     expect(html).toContain('data-scope="copy-field"');
+    // UX-2: the short code leads; the long code waits behind its disclosure.
+    expect(html).toContain("4XH2K-9MQ7R");
+    expect(html).toContain("Show the long code");
   });
 
   it("says an expired code expired and offers no copy", () => {
     const html = render({
       session_id: "s",
       state: "waiting",
-      replaced_previous_session: false, pairing_code: "7F3K-9QRT-XM2P",
+      replaced_previous_session: false, pairing_code: "hubpair:ybndrfg8ejkm", short_code: "4XH2K-9MQ7R",
       expires_at_ms: Date.now() - 1_000,
     });
     expect(html).toContain("This code expired");

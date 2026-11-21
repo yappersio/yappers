@@ -201,6 +201,13 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
             DesktopStateError::PairingApproval => "pairing_approval_failed",
+            DesktopStateError::PairingCodeExpired => "pairing_code_expired",
+            DesktopStateError::PairingDeviceUnreachable => "pairing_device_unreachable",
+            DesktopStateError::PairingClockSkew => "pairing_clock_skew",
+            DesktopStateError::PairingInvitationExpired => "pairing_invitation_expired",
+            DesktopStateError::PairingCancelled => "pairing_cancelled",
+            DesktopStateError::PairingShortCodeNotFound => "pairing_short_code_not_found",
+            DesktopStateError::PairingShortCodeRateLimited => "pairing_short_code_rate_limited",
             DesktopStateError::PairingWordsMismatch => "pairing_words_mismatch",
             DesktopStateError::PairingWordsRejected => "pairing_words_rejected",
             DesktopStateError::PairingWordsTimedOut => "pairing_words_timed_out",
@@ -1447,14 +1454,30 @@ pub async fn start_device_pairing_from_code(
 pub async fn answer_pairing_words(
     session_id: String,
     matches: bool,
+    picked_words: Option<Vec<String>>,
     app: AppHandle,
     state: Active,
 ) -> Result<AppSnapshot, CommandError> {
+    if picked_words
+        .as_ref()
+        .is_some_and(|words| words.len() > 4 || words.iter().any(|word| word.len() > 16))
+    {
+        return Err(DesktopStateError::PairingNotActive.into());
+    }
     emit_snapshot_result(
         &app,
         &state,
-        state.answer_pairing_words(session_id, matches),
+        state.answer_pairing_words(session_id, matches, picked_words),
     )
+}
+
+/// UX-4: cancels this device's running pairing approval.
+#[tauri::command]
+pub async fn cancel_pairing_approval(
+    app: AppHandle,
+    state: Active,
+) -> Result<AppSnapshot, CommandError> {
+    emit_snapshot_result(&app, &state, state.cancel_pairing_approval())
 }
 
 #[tauri::command]

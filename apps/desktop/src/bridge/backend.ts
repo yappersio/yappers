@@ -107,9 +107,13 @@ export interface MailboxRecovery {
 
 export interface PairingApprovalSnapshot {
   sessionId: string;
-  words: [string, string, string, string];
-  /** D2: three same-list decoys for a code this device showed; null for a scanned code. */
-  decoys: [string, string, string] | null;
+  /** The four words to read, for a scanned code; null while the person picks instead. */
+  words: [string, string, string, string] | null;
+  /**
+   * D2/HUNT-pairing-1: for a code this device showed, the four words and three decoys in the
+   * host's shuffled order; null for a scanned code. The host alone knows which four are right.
+   */
+  candidates: [string, string, string, string, string, string, string] | null;
   accountId: string;
   displayName: string | null;
   expiresAtMs: number;
@@ -121,6 +125,8 @@ export interface PairingInvitationSnapshot {
   sessionId: string;
   state: "shown" | "connecting" | "approved" | "failed";
   pairingCode: string | null;
+  /** UX-2: the `XXXXX-XXXXX` short code standing for `pairingCode` while it is shown, or null. */
+  shortCode: string | null;
   expiresAtMs: number;
   errorCode: string | null;
 }
@@ -160,6 +166,8 @@ export type JoinerPairingSnapshot = { session_id: string } & (
   | {
       state: "waiting";
       pairing_code: string;
+      /** UX-2: the `XXXXX-XXXXX` short code standing for `pairing_code`, or null. */
+      short_code: string | null;
       expires_at_ms: number;
       replaced_previous_session: boolean;
     }
@@ -746,8 +754,20 @@ export function cancelDevicePairing(sessionId: string): Promise<AppSnapshot> {
   return invoke<unknown>("cancel_device_pairing", { sessionId }).then(parseAppSnapshot);
 }
 
-export function answerPairingWords(sessionId: string, matches: boolean): Promise<AppSnapshot> {
-  return invoke<unknown>("answer_pairing_words", { sessionId, matches }).then(parseAppSnapshot);
+/** Answers the words; a picker sends the four words it picked for the host to compare. */
+export function answerPairingWords(
+  sessionId: string,
+  matches: boolean,
+  pickedWords?: readonly string[],
+): Promise<AppSnapshot> {
+  return invoke<unknown>("answer_pairing_words", {
+    sessionId, matches, pickedWords: pickedWords === undefined ? null : [...pickedWords],
+  }).then(parseAppSnapshot);
+}
+
+/** UX-4: cancels this device's running approval (while connecting, or at the words). */
+export function cancelPairingApproval(): Promise<AppSnapshot> {
+  return invoke<unknown>("cancel_pairing_approval").then(parseAppSnapshot);
 }
 
 export function enableDeviceAdmin(words: string, rootPassword?: string): Promise<AppSnapshot> {

@@ -121,8 +121,16 @@ async fn joiner_pairing_refresh_after_failed_approval_gets_a_new_code_and_pairs(
                     .map(|active| active.session_id);
                 if let Some(session) = session {
                     let session = super::encode_id(session.as_bytes());
-                    let _ = watcher_joiner.answer_pairing_words(session.clone(), true);
-                    let _ = watcher_approver.answer_pairing_words(session, true);
+                    let _ = watcher_joiner.answer_pairing_words(
+                        session.clone(),
+                        true,
+                        watcher_joiner.right_picked_words_for_test(),
+                    );
+                    let _ = watcher_approver.answer_pairing_words(
+                        session,
+                        true,
+                        watcher_approver.right_picked_words_for_test(),
+                    );
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

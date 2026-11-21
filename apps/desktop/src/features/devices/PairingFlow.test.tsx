@@ -38,4 +38,39 @@ describe("pairing status", () => {
     expect(hasPart(html, "status", "art")).toBe(true);
     expect(byRole(html, "button", "Close")).not.toBeNull();
   });
+
+  it("UX-4: offers Cancel while connecting once the approval can be cancelled", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <PairDeviceStatus approved={false} busy mobile={false} portal={false}
+          onClose={() => undefined} onCancel={() => undefined} />
+      </I18nProvider>,
+    );
+    const cancel = byRole(html, "button", "Cancel");
+    expect(cancel).not.toBeNull();
+    expect(cancel?.attrs.disabled).toBeUndefined();
+    expect(cancel?.attrs["aria-disabled"]).not.toBe("true");
+    expect(html).not.toMatch(/aria-label="Close"[^>]*aria-disabled="true"/);
+  });
+
+  it("HUNT-pairing-1, UX-6, UX-7: the picker shows seven candidates, the pick instruction and the stolen-code warning inline", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <PairDeviceStatus approved={false} busy={false} mobile={false} portal={false} reverse
+          onClose={() => undefined} accountId={"a".repeat(64)}
+          comparison={{ sessionId: "e".repeat(32), words: null,
+            candidates: ["hard", "across", "live", "acoustic", "merge", "action", "lumber"],
+            accountId: "a".repeat(64), displayName: null, expiresAtMs: 1, confirmed: false }} />
+      </I18nProvider>,
+    );
+    for (const word of ["hard", "across", "live", "acoustic", "merge", "action", "lumber"]) {
+      expect(byRole(html, "button", word)).not.toBeNull();
+    }
+    expect(html).toContain("Tap the four words your new device shows");
+    expect(html).toContain('data-part="word-pick-warning"');
+    expect(html).toContain("Someone else used this code");
+    // Nothing is picked yet, so Match waits for four picks.
+    const match = byRole(html, "button", "They match");
+    expect(match?.attrs.disabled !== undefined || match?.attrs["aria-disabled"] === "true").toBe(true);
+  });
 });

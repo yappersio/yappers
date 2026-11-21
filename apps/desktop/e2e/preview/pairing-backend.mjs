@@ -17,7 +17,7 @@
 // keep working before any account (and so any scoped context) exists.
 
 import { hexId } from "./ids.mjs";
-import { CODE_LIFETIME_MS, PAIRING_CODE, PAIRING_SCRIPT_NAMES, PAIRING_SCRIPTS, pairedAccount } from "./fixtures/pairing.mjs";
+import { CODE_LIFETIME_MS, PAIRING_CODE, PAIRING_SHORT_CODE, PAIRING_SCRIPT_NAMES, PAIRING_SCRIPTS, pairedAccount } from "./fixtures/pairing.mjs";
 
 export { PAIRING_SCRIPT_NAMES };
 
@@ -28,6 +28,7 @@ function stepFields(step, startedAtMs) {
       return {
         state: "waiting",
         pairing_code: PAIRING_CODE,
+        short_code: PAIRING_SHORT_CODE,
         replaced_previous_session: false,
         expires_at_ms: step.expired === true ? startedAtMs - 60_000 : startedAtMs + CODE_LIFETIME_MS,
       };
