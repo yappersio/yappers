@@ -80,6 +80,7 @@ mod notification_gate_log;
 mod presence;
 mod projection;
 pub mod push_commands;
+mod reads_elsewhere;
 mod received_file_safety;
 mod recovery_clipboard;
 mod relay_commands;
@@ -1272,8 +1273,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     ios_callkit::spawn(app.clone(), runtime);
     #[cfg(target_os = "android")]
     background_notify::spawn(runtime);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    system_notification::spawn_reads_elsewhere(app.clone(), runtime);
+    reads_elsewhere::spawn(app.clone(), runtime);
     relay_commands::spawn_events(app.clone(), runtime);
     relay_commands::spawn_last_resort_rebind(app.clone(), runtime);
     typing_events::spawn_events(app.clone(), runtime);
