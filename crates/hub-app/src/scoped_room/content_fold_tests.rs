@@ -765,8 +765,9 @@ fn an_unknown_publication_or_object_kind_does_not_stall_the_lane_or_paging(
         .to_vec();
     // The publication's version byte, then its kind: a number no build defines.
     unknown_body[1] = 99;
-    // The same message with only its object kind changed: object kind 5 is
-    // the next lane addition this build does not know yet.
+    // The same message with only its object kind changed: object kind 6 is
+    // the next lane addition this build does not know yet (5 is the mini
+    // app update).
     let mut unknown_object_body = before_operation
         .unsigned
         .id_body
@@ -777,7 +778,7 @@ fn an_unknown_publication_or_object_kind_does_not_stall_the_lane_or_paging(
         hub_core::codec::decode_canonical_body(&unknown_object_body)
             .expect("decode the publication");
     publication.commitment.identity.kind =
-        ChannelObjectKind::from_code(5).expect("object kind 5 is a live future code");
+        ChannelObjectKind::from_code(6).expect("object kind 6 is a live future code");
     unknown_object_body =
         postcard::to_allocvec(&publication).expect("encode the forged publication");
     // A canonical body leaves its empty extension region's zero byte off.
