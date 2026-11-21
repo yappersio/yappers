@@ -30,7 +30,8 @@ import {
   type RefObject,
 } from "react";
 
-import { boxFlip, easingCurve, morphOpacity } from "../motion/morphOrigin";
+import { boxFlip, easingCurve, bottomAnchored, endAnchored, morphOpacity } from "../motion/morphOrigin";
+import { contentLayers } from "../motion/contentLayers";
 import { curveKeyframes, sampleCurve } from "../motion/sampleCurve";
 import { hubFloatingPlatform } from "./floatingPlatform";
 
@@ -288,16 +289,19 @@ export function playFrameMorph(element: HTMLElement, from: DOMRect, direction: "
   };
   pin(element, "overflow", "hidden");
   pin(element, "transformOrigin", "0 0");
+  const lastWidth = to.width / zoom;
+  const lastHeight = to.height / zoom;
   const animations = [
     element.animate(curveKeyframes(values, (value) => ({ transform: flip.frame(value), opacity: morphOpacity(value) })), timing),
   ];
-  for (const child of Array.from(element.children)) {
-    if (!(child instanceof HTMLElement)) continue;
-    const box = child.getBoundingClientRect();
-    if (box.width === 0 && box.height === 0) continue;
+  for (const { node: child, box } of contentLayers(element)) {
     const offset = { x: (box.left - to.left) / zoom, y: (box.top - to.top) / zoom };
+    const x = endAnchored(box, to) ? "end" : "start";
+    const y = bottomAnchored(box, to) ? "end" : "start";
     pin(child, "transformOrigin", "0 0");
-    animations.push(child.animate(curveKeyframes(values, (value) => ({ transform: flip.carry(value, offset) })), timing));
+    animations.push(child.animate(curveKeyframes(values, (value) => ({
+      transform: flip.edge(value, offset, lastWidth, lastHeight, x, y),
+    })), timing));
   }
   void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
     for (const undo of restore) undo();
