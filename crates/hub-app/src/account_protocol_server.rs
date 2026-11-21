@@ -214,12 +214,13 @@ impl AccountProtocolServer {
 
     /// The recovery service's context from the device vault's derived material (SEC-2), and the
     /// restore rendezvous grants due this session: signed with the root the app password already
-    /// opened, or else with a keystore-sealed root opened for them alone while one is due
-    /// ([`Self::keystore_root_grants`]).
+    /// opened, or else, off a local-only network, with a keystore-sealed root opened for them
+    /// alone while one is due ([`Self::keystore_root_grants`]).
     async fn load_recovery_context(
         app: &Arc<HubApp>,
         account_id: AccountId,
         recovery: Option<&hub_crypto::DeviceRecoveryMaterial>,
+        mode: EndpointMode,
     ) -> Result<
         (
             AccountRecoveryContext,
@@ -244,6 +245,9 @@ impl AccountProtocolServer {
                 root.lock();
                 grants
             }
+            // A local-only network hands no grant out (no friend recovery runs there), so it
+            // opens no root for them.
+            None if mode == EndpointMode::LocalOnly => None,
             None => Self::keystore_root_grants(app, account_id, recovery).await,
         };
         // #32: the open backup search's locator secrets, never the root itself.
@@ -338,6 +342,7 @@ impl AccountProtocolServer {
                     &app,
                     node.identity().account_id(),
                     recovery_material.as_ref(),
+                    mode,
                 )
                 .await
                 {
