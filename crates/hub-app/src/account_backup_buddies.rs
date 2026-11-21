@@ -47,6 +47,10 @@ pub struct BackupBuddiesStatus {
     /// This account's newest backup, which this device hands out.
     pub own_backup: Option<HeldBackupMeta>,
     pub buddies: Vec<BackupBuddy>,
+    /// HUNT-recovery-1: this device was restored without its earlier backup and chose no fresh
+    /// start, so a friend who holds that earlier backup keeps it and refuses this device's
+    /// backups until the person replaces it ([`HubApp::replace_old_backups_with_fresh_start`]).
+    pub old_backups_kept: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -178,17 +182,18 @@ impl HubApp {
 
     /// Every friend with a backup trust statement either way, with what each holds.
     pub fn backup_buddies_status(&self) -> Result<BackupBuddiesStatus, BackupBuddyError> {
-        let local = self
+        let identity = self
             .store()
             .local_identity()?
-            .ok_or(BackupBuddyError::NoAccount)?
-            .account_id();
+            .ok_or(BackupBuddyError::NoAccount)?;
+        let local = identity.account_id();
         let buddies = self.store().backup_buddies();
         let checks = buddies.holder_checks()?;
         let held = buddies.held_copies()?;
         let mut status = BackupBuddiesStatus {
             own_backup: held.iter().find(|copy| copy.owner == local).copied(),
             buddies: Vec::new(),
+            old_backups_kept: self.restore_keeps_old_backups(identity),
         };
         for (account, standing) in buddies.standings(local)? {
             status.buddies.push(BackupBuddy {

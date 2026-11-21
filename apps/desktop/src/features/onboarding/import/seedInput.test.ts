@@ -8,6 +8,7 @@ import {
   resizeSeedWords,
   SEED_WORD_COUNTS,
   seedEntryFeedback,
+  foldSeedWord,
   splitSeedWords,
 } from "./seedInput";
 
@@ -113,6 +114,20 @@ describe("seed import input", () => {
     filled[12] = "able";
     expect(resizeSeedWords(filled, 12)).toBeNull();
     expect(resizeSeedWords(filled, 24)).toEqual(filled);
+  });
+});
+
+describe("Turkish keyboard words (HUNT-recovery-2)", () => {
+  it("folds İ, ı and i with a combining dot to i, typed or pasted", () => {
+    expect(foldSeedWord("WİNNER")).toBe("winner");
+    expect(foldSeedWord("wınner")).toBe("winner");
+    expect(foldSeedWord("wi̇nner")).toBe("winner");
+    expect(splitSeedWords("LEGAL WİNNER thınk")).toEqual(["legal", "winner", "think"]);
+    expect(analyzeSeedInput(splitSeedWords("WİNNER").join(" ")).structurallyValid).toBe(true);
+  });
+
+  it("keeps a dot on any other letter invalid", () => {
+    expect(foldSeedWord("lėgal")).toBe("lėgal");
   });
 });
 

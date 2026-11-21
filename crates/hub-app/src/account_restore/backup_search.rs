@@ -2,9 +2,11 @@
 //! keeps looking for the backup its trusted friends hold, installs the newest verified copy, and
 //! then stops.
 //!
-//! - **Open.** [`HubApp::open_restore_backup_search`] at Ready writes `restore-backup-search.bin`
-//!   (when it opened, until when it runs: [`SEARCH_WINDOW_MS`]). A missing or unreadable file
-//!   is a closed search: nothing is ever locked behind it. The UI holds the person on the
+//! - **Open.** [`HubApp::open_restore_backup_search`] at Ready writes the store's search window
+//!   (when it opened, until when it runs: [`SEARCH_WINDOW_MS`]). A missing or unreadable window
+//!   looks for nothing, but a restored device that adopted nothing keeps its backups held back
+//!   on it (HUNT-recovery-3); the person can always replace the old copies explicitly
+//!   ([`HubApp::replace_old_backups_with_fresh_start`]). The UI holds the person on the
 //!   restore step and offers [`HubApp::skip_restore_backup_search`] at any time.
 //! - **Look.** While open, the account network serves the restore rendezvous on its endpoint
 //!   (`AccountProtocolServer`) and keeps the restore locator live for the whole window: a
@@ -33,7 +35,6 @@
 //!   installs at once: the copy waits in memory with what it would add (`merge`) until the
 //!   person confirms the merge.
 use std::{
-    path::PathBuf,
     sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
@@ -71,9 +72,6 @@ pub(crate) const RENEW_EVERY: (Duration, Duration) =
     (Duration::from_secs(50 * 60), Duration::from_secs(70 * 60));
 const PUBLISH_RETRY: Duration = Duration::from_secs(5 * 60);
 const RETRIEVE_TIMEOUT: Duration = Duration::from_secs(30);
-const SEARCH_FILE: &str = "restore-backup-search.bin";
-const STAGED_SEARCH_FILE: &str = "restore-backup-search.bin.tmp";
-const SEARCH_MAGIC: &[u8; 8] = b"HUBRBS1\0";
 
 /// What the backup search is doing, for the restore step.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,66 +194,24 @@ impl SearchState {
     }
 }
 
-/// The search file: when it opened, until when it runs (0: closed), whether the person went
-/// on without a backup, and whether they chose "Start empty" (#179).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SearchWindow {
-    opened_ms: u64,
-    until_ms: u64,
-    skipped: bool,
-    started_empty: bool,
-}
+/// The search window: when it opened, until when it runs (0: closed), whether the person went
+/// on without a backup, and whether they chose "Start empty" (#179). Kept in the store.
+type SearchWindow = hub_store::RestoreBackupSearchWindow;
 
-/// The search file's flag bits.
-const SKIPPED: u8 = 1;
-const STARTED_EMPTY: u8 = 2;
-
-fn search_path(app: &HubApp) -> PathBuf {
-    app.store().data_dir().join(SEARCH_FILE)
-}
-
+/// The window, or `None` when there is none or it cannot be read.
 fn read_window(app: &HubApp) -> Option<SearchWindow> {
-    let bytes = std::fs::read(search_path(app)).ok()?;
-    let body = bytes.strip_prefix(SEARCH_MAGIC.as_slice())?;
-    let (times, flags) = match body.len() {
-        16 => (body, 0),
-        17 => (&body[..16], body[16]),
-        _ => return None,
-    };
-    if flags & !(SKIPPED | STARTED_EMPTY) != 0 {
-        return None;
-    }
-    Some(SearchWindow {
-        opened_ms: u64::from_be_bytes(times[..8].try_into().ok()?),
-        until_ms: u64::from_be_bytes(times[8..].try_into().ok()?),
-        skipped: flags & SKIPPED != 0,
-        started_empty: flags & STARTED_EMPTY != 0,
-    })
+    app.store().restore_backup_search_window().ok().flatten()
 }
 
-/// Replaces the file in one rename. A failure is logged: at worst the search ends early.
-fn write_window(app: &HubApp, window: SearchWindow) {
-    use std::io::Write as _;
-    let directory = app.store().data_dir();
-    let staged = directory.join(STAGED_SEARCH_FILE);
-    let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&staged)?;
-        file.write_all(SEARCH_MAGIC)?;
-        file.write_all(&window.opened_ms.to_be_bytes())?;
-        file.write_all(&window.until_ms.to_be_bytes())?;
-        let flags = if window.skipped { SKIPPED } else { 0 }
-            | if window.started_empty {
-                STARTED_EMPTY
-            } else {
-                0
-            };
-        file.write_all(&[flags])?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&staged, directory.join(SEARCH_FILE))
-    })();
-    if let Err(error) = result {
-        tracing::warn!(?error, "restore backup search state was not saved");
+/// Replaces the window in one durable write. A failure is logged and reported: a restored
+/// device that adopted nothing keeps its backups held back on a missing window.
+fn write_window(app: &HubApp, window: SearchWindow) -> bool {
+    match app.store().write_restore_backup_search_window(window) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(?error, "restore backup search state was not saved");
+            false
+        }
     }
 }
 
@@ -294,7 +250,7 @@ impl HubApp {
             return;
         }
         let started_empty = self.account_restore.start_empty.requested();
-        write_window(
+        let _ = write_window(
             self,
             SearchWindow {
                 opened_ms: now_ms,
@@ -352,7 +308,7 @@ impl HubApp {
         let Some(window) = open_window(self, unix_now_ms_saturating()) else {
             return;
         };
-        write_window(
+        let _ = write_window(
             self,
             SearchWindow {
                 skipped: true,
@@ -377,7 +333,7 @@ impl HubApp {
         if window.started_empty {
             return;
         }
-        write_window(
+        let _ = write_window(
             self,
             SearchWindow {
                 started_empty: true,
@@ -507,7 +463,7 @@ impl HubApp {
 
     fn close_restore_backup_search(&self, status: RestoreBackupSearchStatus) {
         if let Some(window) = read_window(self) {
-            write_window(
+            let _ = write_window(
                 self,
                 SearchWindow {
                     until_ms: 0,
@@ -562,9 +518,9 @@ impl HubApp {
 
     /// #58/#59/#179: whether this restored device still holds its own backups back: it adopted
     /// no copy yet, and its search is open or it entered before its restore reached Ready (a
-    /// local handoff, or "Start empty"). Its still empty account is never sealed for the
-    /// buddies, and no own copy raises the floor a friend's richer copy is measured against.
-    /// Once it adopted a copy, its backups build on that one.
+    /// local handoff, or "Start empty"), or its window is missing or unreadable. Its still empty
+    /// account is never sealed for the buddies. Once it adopted a copy, its backups build on
+    /// that one; once the person chose to replace the old copies, they go out as a fresh start.
     pub(crate) fn restore_holds_backups(&self, identity: LocalIdentity) -> bool {
         let account = identity.account_id();
         let restore_unfinished = || {
@@ -575,15 +531,73 @@ impl HubApp {
                 })
             })
         };
-        let nothing_adopted = || {
-            self.store()
-                .own_account_backup_versions()
-                .state(account)
-                .is_ok_and(|state| state.adopted_floor.is_none())
+        // HUNT-recovery-3: a window that is missing or cannot be read is no closed search; the
+        // backups stay held back until a copy is adopted or the person replaces the old ones.
+        let window_open = || match self.store().restore_backup_search_window() {
+            Ok(Some(window)) => window.until_ms > unix_now_ms_saturating(),
+            Ok(None) | Err(_) => true,
         };
         identity.kind() == hub_store::LocalIdentityKind::Restored
-            && nothing_adopted()
-            && (open_window(self, unix_now_ms_saturating()).is_some() || restore_unfinished())
+            && !self.restore_adopted_a_copy(account)
+            && (window_open() || restore_unfinished())
+    }
+
+    /// Whether this account's state builds on an adopted copy (or the person's fresh start):
+    /// a restored device's own seals never count (HUNT-recovery-1).
+    fn restore_adopted_a_copy(&self, account: AccountId) -> bool {
+        self.store()
+            .own_account_backup_versions()
+            .state(account)
+            .is_ok_and(|state| state.adopted_floor.is_some())
+    }
+
+    /// HUNT-recovery-1: a device restored from the words that adopted no copy and chose no
+    /// fresh start. Its backups build on nothing, so a friend who holds the earlier backup
+    /// keeps it and refuses them until the person replaces it
+    /// ([`Self::replace_old_backups_with_fresh_start`]). While a search still looks for the
+    /// copy in the foreground, it is not offered yet.
+    pub(crate) fn restore_keeps_old_backups(&self, identity: LocalIdentity) -> bool {
+        identity.kind() == hub_store::LocalIdentityKind::Restored
+            && !self.restore_adopted_a_copy(identity.account_id())
+            && !chose_fresh_start(self)
+            && read_window(self).is_none_or(|window| {
+                window.started_empty || window.until_ms <= unix_now_ms_saturating()
+            })
+    }
+
+    /// The person's explicit choice (the UI confirms it first): this restored device's backups
+    /// replace the earlier backup their friends hold (a fresh start). The search ends and the
+    /// backups are no longer held back. Only for a restored device that adopted no copy;
+    /// returns whether the choice was recorded.
+    pub fn replace_old_backups_with_fresh_start(&self) -> bool {
+        let Ok(Some(identity)) = self.store().local_identity() else {
+            return false;
+        };
+        if identity.kind() != hub_store::LocalIdentityKind::Restored
+            || self.restore_adopted_a_copy(identity.account_id())
+        {
+            return false;
+        }
+        let window = read_window(self).unwrap_or(SearchWindow {
+            opened_ms: unix_now_ms_saturating(),
+            until_ms: 0,
+            skipped: false,
+            started_empty: false,
+        });
+        if !write_window(
+            self,
+            SearchWindow {
+                until_ms: 0,
+                skipped: true,
+                ..window
+            },
+        ) {
+            return false;
+        }
+        self.close_restore_backup_search(RestoreBackupSearchStatus::Ended { installed: false });
+        self.backup_buddy_wake.notify_one();
+        self.notify_backup_buddies_changed(identity.account_id());
+        true
     }
 }
 
@@ -1611,14 +1625,13 @@ mod tests {
         );
     }
 
-    /// A lost or torn search file is a closed search, never a lock. Skipping keeps the search
-    /// open; the person's "no" closes it, stops its task and keeps when the restore happened.
+    /// The window opens once and is bounded. Skipping keeps the search open; the person's "no"
+    /// closes it, stops its task and keeps when the restore happened.
     #[test]
-    fn the_search_file_skips_declines_and_tolerates_damage() {
+    fn the_search_window_skips_and_declines() {
         let directory = tempfile::tempdir().unwrap();
         let app = HubApp::open(Some(directory.path())).unwrap();
         assert_eq!(app.restore_backup_search_status(), None);
-        std::fs::write(directory.path().join(SEARCH_FILE), b"HUBRBS1\x00torn").unwrap();
         assert_eq!(read_window(&app), None);
         let now = unix_now_ms_saturating();
         app.open_restore_backup_search(now);

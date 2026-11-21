@@ -204,13 +204,40 @@ fn concurrent_reservations_are_unique_and_committed_before_return() {
     );
 }
 
+/// HUNT-recovery-1 exit: a fresh start reserves at least its floor (the wall clock), and the
+/// chain continues above it; a lower floor never lowers the next counter.
+#[test]
+fn a_reservation_floor_only_raises_the_counter() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let write = crate::durable_write(&store.database()).unwrap();
+    assert_eq!(
+        reserve_in_write(&write, owner(), device(1), 0)
+            .unwrap()
+            .counter,
+        1
+    );
+    assert_eq!(
+        reserve_in_write(&write, owner(), device(1), 1_000)
+            .unwrap()
+            .counter,
+        1_000
+    );
+    assert_eq!(
+        reserve_in_write(&write, owner(), device(1), 5)
+            .unwrap()
+            .counter,
+        1_001
+    );
+}
+
 #[test]
 fn an_aborted_transaction_publishes_neither_reservation_nor_row() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
     {
         let write = crate::durable_write(&store.database()).unwrap();
-        reserve_in_write(&write, owner(), device(1)).unwrap();
+        reserve_in_write(&write, owner(), device(1), 0).unwrap();
         // Drop without commit simulates cancellation before publication.
     }
     assert_eq!(
@@ -422,7 +449,7 @@ fn exact_installed_identity_guard_prevents_reservation_floor_and_file_change() {
     assert!(
         store
             .own_account_backup_versions()
-            .reserve_export(&binding)
+            .reserve_export(&binding, 0)
             .is_err()
     );
     assert!(
@@ -471,7 +498,9 @@ fn changed_authority_frontier_with_unchanged_revision_never_reserves_or_promotes
         revision
     );
     assert!(matches!(
-        store.own_account_backup_versions().reserve_export(&binding),
+        store
+            .own_account_backup_versions()
+            .reserve_export(&binding, 0),
         Err(OwnAccountBackupVersionError::StaleSnapshot)
     ));
     assert!(matches!(

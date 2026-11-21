@@ -82,6 +82,13 @@ export const settingsMessages = {
   accountBackupNone: "No backup for your friends yet.",
   accountBackupJustNow: "just now",
   accountBackupUnverified: "No trusted friend has checked your backup in 14 days.",
+  accountBackupOldKept:
+    "This device was restored without all of your earlier backup. Your friends keep that backup and won't take this device's backups until you replace it.",
+  accountBackupReplaceOld: "Replace earlier backup",
+  accountBackupReplaceOldTitle: "Replace your earlier backup?",
+  accountBackupReplaceOldDescription:
+    "Your friends delete the earlier backup and keep this device's backups instead. Friends, Spaces and settings only in the earlier backup can't be restored after that.",
+  accountBackupReplaceOldConfirm: "Replace",
   accountBackupTitle: "Account backup",
   accountBackupWarning: "Not a guarantee. To be safe, export a copy or pair another device.",
   accountBackupPassword: "App password",

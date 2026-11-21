@@ -127,6 +127,7 @@ function backupStatus() {
     heldForOthers: backupBuddies.filter((buddy) => buddy.holdingBytes !== null).length,
     heldBytes: backupBuddies.reduce((total, buddy) => total + (buddy.holdingBytes ?? 0), 0),
     unverified: false,
+    oldBackupsKept: false,
   };
 }
 

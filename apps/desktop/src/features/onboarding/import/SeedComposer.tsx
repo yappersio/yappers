@@ -14,7 +14,7 @@ import { useRef, type ClipboardEvent, type KeyboardEvent } from "react";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubSecretField } from "../../../shared/ui/primitive/HubSecretField";
 import { HubSegmented } from "../../../shared/ui/primitive/HubSegmented";
-import { MAX_SEED_INPUT_BYTES, resizeSeedWords, SEED_WORD_COUNTS, splitSeedWords } from "./seedInput";
+import { foldSeedWord, MAX_SEED_INPUT_BYTES, resizeSeedWords, SEED_WORD_COUNTS, splitSeedWords } from "./seedInput";
 
 const SUPPORTED_SHORT_COUNT = 12;
 const SUPPORTED_LONG_COUNT = 24;
@@ -56,7 +56,7 @@ export function SeedComposer({
       return;
     }
     const next = [...words];
-    next[index] = boundedValue.trim().toLocaleLowerCase("en");
+    next[index] = foldSeedWord(boundedValue.trim());
     onWordsChange(next, index);
   }
 
