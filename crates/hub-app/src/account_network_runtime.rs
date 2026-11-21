@@ -1099,15 +1099,14 @@ impl AccountNetworkRuntime {
 
     /// ADR 0055 plan slice S17b: this runtime's own dialable address as a
     /// scoped invite ticket or join link carries it -- its endpoint id plus
-    /// the direct addresses and relay URLs its live endpoint reports right
-    /// now, read the way `prepare_friend_invite`'s own device route reads
-    /// them -- refused when the endpoint reports none (see
-    /// [`crate::ScopedEndpointHint::from_endpoint_addr`]), so a link is
-    /// never created with nothing a peer could dial without discovery.
+    /// the shareable part of what its live endpoint reports right now
+    /// ([`crate::ScopedEndpointHint::of_local_endpoint`]: in privacy mode the
+    /// relay alone) -- refused when that is nothing, so a link is never
+    /// created with nothing a peer could dial without discovery.
     pub fn scoped_endpoint_hint(
         &self,
     ) -> Result<crate::ScopedEndpointHint, crate::ScopedEndpointHintError> {
-        crate::ScopedEndpointHint::from_endpoint_addr(&self.endpoint_addr())
+        crate::ScopedEndpointHint::of_local_endpoint(self.endpoint())
     }
 
     /// R-DESK-2: the attachment fetcher this runtime hands out, a cheap clone

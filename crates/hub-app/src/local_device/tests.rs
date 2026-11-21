@@ -564,3 +564,17 @@ fn device_unlock_requires_initialized_account() {
         Err(LocalRootUnlockError::AccountNotInitialized)
     ));
 }
+
+/// A privacy-mode device's signed route, which friend invites, hub cards and codes carry to
+/// strangers, names no IP address: without a relay it names none, though the endpoint's
+/// full address would have put its LAN address in the route.
+#[tokio::test]
+async fn a_privacy_devices_route_names_no_ip_address() {
+    let endpoint = crate::privacy_test_endpoint::privacy_lan_endpoint(0x7e).await;
+    let (full, _) = route_addresses(&endpoint.addr()).unwrap();
+    assert!(!full.as_slice().is_empty());
+    let (direct, relays) = shared_route_addresses(&endpoint).unwrap();
+    assert!(direct.as_slice().is_empty());
+    assert!(relays.as_slice().is_empty());
+    endpoint.close().await;
+}

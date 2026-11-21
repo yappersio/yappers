@@ -1350,6 +1350,75 @@ async fn kicked_members_session_ends_and_is_never_redialed() {
     let _ = owner_runtime.shutdown().await;
 }
 
+/// How long a removed device may take to learn of its removal over its live
+/// session: well under the redial wait after a clean close
+/// (`session_runtime`'s `PEER_DONE_RETRY`, 30 s), so the removal notice a
+/// redial is served is not what tells it.
+const OWN_REMOVAL_BOUND: Duration = Duration::from_secs(10);
+
+/// A device whose account is kicked, or banned, learns of it over the live
+/// session the denying member ends for it -- the denial is the last thing
+/// that session serves it -- so its own state leaves the Space and its own
+/// runtime ends its sessions there, with no import by hand and no redial.
+async fn a_removed_device_learns_its_removal_over_its_session(ban: bool) {
+    let base = test_now_ms();
+    let owner = TestAccount::create("own-removal-owner").await;
+    let bob = TestAccount::create("own-removal-bob").await;
+    let bob_account = bob.account_id();
+    let (room_id, _channel_id) = room_with_members(&owner, &[&bob], base);
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    let bob_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&bob.app),
+        bob.identity,
+        Arc::clone(&bob.device),
+        network.dialer(bob.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(bob.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    wait_for_connected_peers(&owner_runtime, room_id, &[bob_account]).await;
+    wait_for_connected_peers(&bob_runtime, room_id, &[owner.account_id()]).await;
+
+    let rooms = owner.app.scoped_rooms();
+    if ban {
+        rooms
+            .ban_member(&owner.device, room_id, bob_account, None, test_now_ms())
+            .expect("owner bans bob");
+    } else {
+        rooms
+            .kick_member(&owner.device, room_id, bob_account, test_now_ms())
+            .expect("owner kicks bob");
+    }
+
+    tokio::time::timeout(
+        OWN_REMOVAL_BOUND,
+        wait_for(|| !space_state(&bob, room_id).is_member(bob_account)),
+    )
+    .await
+    .expect("bob's own device learns of its removal over its live session");
+    wait_for_connected_peers(&bob_runtime, room_id, &[]).await;
+    wait_for_connected_peers(&owner_runtime, room_id, &[]).await;
+
+    let _ = bob_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kicked_device_learns_its_kick_over_its_session() {
+    a_removed_device_learns_its_removal_over_its_session(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_banned_device_learns_its_ban_over_its_session() {
+    a_removed_device_learns_its_removal_over_its_session(true).await;
+}
+
 /// A kicked device that never learned of its kick -- no member serves a
 /// removed account anything -- still reads itself a member, yet redeeming a
 /// fresh invite runs the join exchange: its acceptance continues its own

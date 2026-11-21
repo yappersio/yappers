@@ -1,5 +1,9 @@
 use cpal::traits::{DeviceTrait, HostTrait};
 
+/// The one device the iPhone lists: its voice-processing route, which only a
+/// call or the microphone test opens (the app's own `ios_audio`).
+pub const IOS_VOICE_PROCESSING_DEVICE_ID: &str = "ios-voice-processing";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AudioDeviceInfo {
     pub id: String,
@@ -20,7 +24,7 @@ impl AudioDeviceCatalog {
     pub fn system_default() -> Result<Self, AudioDeviceCatalogError> {
         Ok(Self {
             devices: vec![AudioDeviceInfo {
-                id: "ios-voice-processing".to_owned(),
+                id: IOS_VOICE_PROCESSING_DEVICE_ID.to_owned(),
                 name: "iPhone audio".to_owned(),
                 supports_input: true,
                 supports_output: true,

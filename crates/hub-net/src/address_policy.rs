@@ -12,10 +12,15 @@
 //! relay is one its user chose ([`crate::relays::is_chosen_relay`]); otherwise the card waits for
 //! a click. A dial the user asked for still never goes to an address that is not public
 //! ([`without_private_addresses`]).
+//!
+//! [`shareable_addr`] is what a device hands out of itself, wherever it can be copied, shared
+//! or stored for strangers: links, codes, tickets, signed routes and hints. In privacy mode
+//! that is its id and relays alone; its private LAN addresses go only to peers it is
+//! connected to, in iroh's own exchange (`crate::endpoint`'s `private_lan`).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use iroh::{EndpointAddr, RelayUrl, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, RelayUrl, TransportAddr};
 
 /// Whether `address` is one a device may reach on a stranger's word: none that is
 /// unspecified, loopback, private, link-local, shared (100.64.0.0/10), documentation,
@@ -72,6 +77,27 @@ fn is_public_ipv6(address: Ipv6Addr) -> bool {
     !special
 }
 
+/// The address `endpoint` hands out of itself in a link, code, ticket, signed route or hint
+/// (see the module doc): while a bind of its id runs in privacy mode, its id and relay URLs
+/// alone; otherwise every address it reports.
+#[must_use]
+pub fn shareable_addr(endpoint: &Endpoint) -> EndpointAddr {
+    shareable(
+        endpoint.addr(),
+        crate::relays::trusted::runs_in_privacy_mode(endpoint.id()),
+    )
+}
+
+/// [`shareable_addr`] of `address`, for an endpoint in privacy mode or not.
+fn shareable(mut address: EndpointAddr, privacy: bool) -> EndpointAddr {
+    if privacy {
+        address
+            .addrs
+            .retain(|address| matches!(address, TransportAddr::Relay(_)));
+    }
+    address
+}
+
 /// M-06: whether `remote`, as a stranger named it, may be dialed with nobody asking: it names
 /// some address, every direct address is public ([`is_public_address`]) and every relay passes
 /// `relay_allowed`. A custom transport address never does.
@@ -107,6 +133,23 @@ mod tests {
 
     fn remote() -> EndpointAddr {
         EndpointAddr::new(SecretKey::from_bytes(&[0x51; 32]).public())
+    }
+
+    /// In privacy mode a shared address is the id and relays alone; otherwise every address.
+    #[test]
+    fn a_shared_address_in_privacy_mode_names_the_relay_alone() {
+        let full = remote()
+            .with_relay_url(relay("https://relay.example.org"))
+            .with_ip_addr(socket("192.168.1.20:4000"))
+            .with_ip_addr(socket("[fd00::1]:4000"));
+        let shared = shareable(full.clone(), true);
+        assert_eq!(shared.id, full.id);
+        assert_eq!(shared.ip_addrs().count(), 0);
+        assert_eq!(
+            shared.relay_urls().collect::<Vec<_>>(),
+            vec![&relay("https://relay.example.org")]
+        );
+        assert_eq!(shareable(full.clone(), false), full);
     }
 
     fn socket(text: &str) -> SocketAddr {

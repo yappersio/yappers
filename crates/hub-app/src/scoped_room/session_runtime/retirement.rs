@@ -109,6 +109,12 @@ impl RuntimeSession {
     pub(super) fn retire(self, revoked: bool, visit: Option<SessionKey>) -> bool {
         self.retirements.retire(self.inner, revoked, visit)
     }
+    /// Retires the session of a peer removed from the Space: `last`, the
+    /// denials that removed it, is the last thing written before its close.
+    pub(super) fn retire_removed(self, last: Vec<RoomScopedFrame>) -> bool {
+        self.inner.cut_for_removal(last);
+        self.retirements.retire(self.inner, false, None)
+    }
     pub(super) async fn stop(self) -> Result<(), ScopedSyncError> {
         self.inner.stop().await
     }

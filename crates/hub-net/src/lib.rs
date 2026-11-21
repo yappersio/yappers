@@ -64,7 +64,9 @@ pub type HubRouter = iroh::protocol::Router;
 pub type EndpointBindError = iroh::endpoint::BindError;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
-pub use address_policy::{is_public_address, may_dial_unasked, without_private_addresses};
+pub use address_policy::{
+    is_public_address, may_dial_unasked, shareable_addr, without_private_addresses,
+};
 pub use authenticated_peer::AuthenticatedTransportPeer;
 pub use blob_pool::{
     BLOB_POOL_IDLE, BLOB_POOL_MAX_CONNECTIONS, BlobConnectionPool, PooledBlobConnection,
@@ -94,9 +96,10 @@ pub use diagnostics::{
 };
 pub use endpoint::{
     ADDRESS_RECORD_REPUBLISH_EVERY, EndpointConfig, EndpointHintError, EndpointMode,
-    EndpointNotReachable, blob_fetch_transport_config, coarse_address_timestamps,
-    endpoint_addr_from_device_route, endpoint_addr_from_hints, endpoint_addr_from_id,
-    set_coarse_address_timestamps, wait_until_reachable, wait_until_reachable_or_last_resort,
+    EndpointNotReachable, LanBinding, PrivateLanWatch, blob_fetch_transport_config,
+    coarse_address_timestamps, endpoint_addr_from_device_route, endpoint_addr_from_hints,
+    endpoint_addr_from_id, is_private_lan_address, set_coarse_address_timestamps,
+    wait_until_reachable, wait_until_reachable_or_last_resort,
 };
 pub use frame_io::{
     AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError, OwnedFrame,

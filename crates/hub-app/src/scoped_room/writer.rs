@@ -87,9 +87,12 @@
 //! - A session ended for the peer's lost authority -- its account removed
 //!   from the Space, or its device revoked -- is cut ([`WriterCut`]): every
 //!   waiting frame is dropped, whatever its class, and the close is written
-//!   next, alone. It is the same `DONE` a clean stop sends, so the peer's
-//!   redial waits as after any stop, and a removed device is then served its
-//!   removal notice (`super::join`).
+//!   next. A removed account's session first writes the denials that removed
+//!   it ([`WriterCut::cut_after`]), withheld topic or not, so the device
+//!   learns of its removal promptly over the session it had. The close is the
+//!   same `DONE` a clean stop sends, so the peer's redial waits as after any
+//!   stop, and a removed device that could not admit the denials then is
+//!   served its removal notice (`super::join`).
 //!
 //! Either way, a frame the writer already took is finished first, so the
 //! stream is not left mid-frame.
@@ -360,6 +363,9 @@ struct QueueState {
     /// started; the queue was cut (module doc "Delivery evidence waits for
     /// the disk").
     store_reopened: bool,
+    /// What a cut serves its peer before the close, never withheld: a
+    /// removed peer's own removal (module doc "Authority loss").
+    last: VecDeque<QueuedFrame>,
 }
 
 impl QueueState {
@@ -495,6 +501,9 @@ impl QueueState {
                     .find(|class| !self.queues[class.index()].is_empty())
             };
             let Some(class) = class else {
+                if let Some(last) = self.last.pop_front() {
+                    return Some(last);
+                }
                 let close = self.close.take();
                 self.finished |= close.is_some();
                 return close;
@@ -617,8 +626,9 @@ impl QueueState {
     /// Drops every waiting frame, whatever its class, and queues `close`
     /// alone, in place of any close already waiting: the peer lost its
     /// authority (module doc "Authority loss"). Nothing once the writer took
-    /// the close.
-    fn cut(&mut self, close: QueuedFrame) {
+    /// the close. `last` is written right before the close, withheld topic
+    /// or not.
+    fn cut(&mut self, close: QueuedFrame, last: Vec<QueuedFrame>) {
         if self.finished {
             return;
         }
@@ -629,6 +639,10 @@ impl QueueState {
         }
         self.held.clear();
         self.live_congested = false;
+        for queued in &last {
+            self.outstanding[queued.class.index()] += queued.encoded_len;
+        }
+        self.last = last.into();
         self.close = Some(close);
     }
 
@@ -641,7 +655,7 @@ impl QueueState {
             return;
         }
         self.store_reopened = true;
-        self.cut(close_frame(RoomScopedCloseCode::DONE));
+        self.cut(close_frame(RoomScopedCloseCode::DONE), Vec::new());
     }
 }
 
@@ -979,13 +993,13 @@ impl QueueShared {
         self.ready.notify_one();
     }
 
-    /// Cuts the queue for the peer's lost authority, its `DONE` close next
-    /// (see [`QueueState::cut`]), and wakes the writer.
-    fn cut(&self) {
+    /// Cuts the queue for the peer's lost authority, `last` then its `DONE`
+    /// close next (see [`QueueState::cut`]), and wakes the writer.
+    fn cut(&self, last: Vec<QueuedFrame>) {
         self.reports.stop.cancel();
         {
             let mut state = self.state();
-            state.cut(close_frame(RoomScopedCloseCode::DONE));
+            state.cut(close_frame(RoomScopedCloseCode::DONE), last);
             #[cfg(test)]
             self.pump_for_test(&mut state);
         }
@@ -1358,7 +1372,21 @@ impl WriterCut {
     /// frame it is writing is finished first.
     pub(super) fn cut(&self) {
         if let Some(shared) = self.shared.upgrade() {
-            shared.cut();
+            shared.cut(Vec::new());
+        }
+    }
+
+    /// As [`Self::cut`], but the writer writes `last` before the close: a
+    /// removed peer is served its own removal as the last thing on its
+    /// session (module doc "Authority loss"). A frame that does not encode
+    /// is left out.
+    pub(super) fn cut_after(&self, last: Vec<RoomScopedFrame>) {
+        let last = last
+            .into_iter()
+            .filter_map(|frame| QueuedFrame::new(frame, FrameClass::Repair).ok())
+            .collect();
+        if let Some(shared) = self.shared.upgrade() {
+            shared.cut(last);
         }
     }
 }

@@ -62,34 +62,28 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// The routes a restore locator or holder hint names. Privacy mode (relays
-/// only) names no IP address.
+/// The routes a restore locator or holder hint names: those of `endpoint`'s shareable
+/// address ([`hub_net::shareable_addr`]), so privacy mode names no IP address.
 pub(crate) fn route_hints(
     endpoint: &IrohEndpoint,
-    mode: EndpointMode,
 ) -> (
     hub_core::manifest::DirectAddresses,
     hub_core::manifest::RelayUrls,
 ) {
-    hints_from_addr(&endpoint.addr(), mode)
+    hints_from_addr(&hub_net::shareable_addr(endpoint))
 }
 
-/// [`route_hints`] of the address `addr`: at most one IP address, none in relay-only mode, and
-/// at most one relay.
+/// [`route_hints`] of the address `addr`: at most one IP address and at most one relay.
 fn hints_from_addr(
     addr: &IrohEndpointAddr,
-    mode: EndpointMode,
 ) -> (
     hub_core::manifest::DirectAddresses,
     hub_core::manifest::RelayUrls,
 ) {
-    let mut ips = if mode == EndpointMode::RelayOnly {
-        Vec::new()
-    } else {
-        addr.ip_addrs()
-            .map(|address| address.to_string())
-            .collect::<Vec<_>>()
-    };
+    let mut ips = addr
+        .ip_addrs()
+        .map(|address| address.to_string())
+        .collect::<Vec<_>>();
     ips.sort();
     ips.dedup();
     let mut relays = addr
@@ -668,7 +662,6 @@ fn held_backup_owners(app: &crate::HubApp, local: AccountId) -> Vec<AccountId> {
 pub(crate) async fn probe(
     registry: Arc<dyn ShortCodeRegistry>,
     endpoint: IrohEndpoint,
-    mode: EndpointMode,
     grant: RestoreRendezvousGrant,
 ) -> Result<bool, ShortCodeRegistryError> {
     let Some(packet) = registry.resolve_packet(&grant.locator_key).await? else {
@@ -693,7 +686,7 @@ pub(crate) async fn probe(
         &grant,
         &locator,
         IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
-        route_hints(&endpoint, mode),
+        route_hints(&endpoint),
     );
     if send_hint(&endpoint, destination.clone(), &hint)
         .await
@@ -712,10 +705,9 @@ pub(crate) async fn probe_within(
     timeout: Duration,
     registry: Arc<dyn ShortCodeRegistry>,
     endpoint: IrohEndpoint,
-    mode: EndpointMode,
     grant: RestoreRendezvousGrant,
 ) -> Result<bool, ShortCodeRegistryError> {
-    tokio::time::timeout(timeout, probe(registry, endpoint, mode, grant))
+    tokio::time::timeout(timeout, probe(registry, endpoint, grant))
         .await
         .unwrap_or(Err(ShortCodeRegistryError::Unreachable))
 }
@@ -1008,13 +1000,8 @@ impl FriendRecoveryDiscovery {
                     let at = (tokio::time::Instant::now() + lookup_delay(range, &mut OsEntropy))
                         .max(next_slot);
                     next_slot = at + pacing.spacing;
-                    let lookup = probe_within(
-                        PROBE_TIMEOUT,
-                        Arc::clone(registry),
-                        endpoint.clone(),
-                        mode,
-                        grant,
-                    );
+                    let lookup =
+                        probe_within(PROBE_TIMEOUT, Arc::clone(registry), endpoint.clone(), grant);
                     active.spawn(async move {
                         tokio::time::sleep_until(at).await;
                         (peer, cause, lookup.await)

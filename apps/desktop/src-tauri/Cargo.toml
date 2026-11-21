@@ -1,6 +1,6 @@
 [package]
 name = "hub-desktop"
-version = "0.0.1"
+version = "0.0.2"
 publish = false
 edition.workspace = true
 license.workspace = true
@@ -280,3 +280,8 @@ hub-viewbase = { path = "../../../crates/hub-viewbase" }
 # `RootSigningKey::revoke_device`, which only this feature compiles.
 hub-crypto = { workspace = true, features = ["internal-test-hooks"] }
 tempfile = "=3.20.0"
+
+# The blob-store thread test (`state/light_tests.rs`) lists this process's threads by name:
+# Toolhelp's thread snapshot, a feature of the same crate, so nothing new is fetched.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Diagnostics_ToolHelp"] }

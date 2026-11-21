@@ -368,7 +368,7 @@ use reconcile_book::{RetryBook, RetryStore, RoomWork, ServingSessions};
 const CANDIDATE_EXAMINED_BUDGET: usize = 128;
 
 use hub_core::room_scoped_session::{
-    RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote, typed_join_link_text,
+    RoomScopedFrame, RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote, typed_join_link_text,
 };
 use hub_room::GovernanceState;
 use hub_store::{LocalIdentity, RoomAccountAuthorityStamp};
@@ -5660,9 +5660,11 @@ async fn reap_finished_sessions(
 /// (`hub_room::GovernanceState::has_joined`) and is no current member -- so a
 /// denied member stops receiving anything on the admission event for
 /// this device admitting its denial; [`reconcile_targets`] never dials it
-/// again. The stop is the session's own `DONE` close, written next after
-/// the frame being written: whatever else its writer still held for the
-/// peer is cut (test round 1, N2, [`super::ScopedSyncHandle::stop_revoked`]).
+/// again. The stop is the session's own `DONE` close, written after the
+/// frame being written and the denials that removed the peer
+/// (`super::join::removal_frames`), so its device learns of its own removal
+/// over this very session: whatever else its writer still held for the peer
+/// is cut (test round 1, N2, [`super::ScopedSyncHandle::stop_revoked`]).
 /// The pair gets no retry. Only a removal this device has admitted counts:
 /// a peer it has not seen join yet -- the issuer a freshly redeemed invite is still
 /// catching up from -- keeps its session. So does every session of a Space
@@ -5690,7 +5692,7 @@ async fn stop_removed_member_sessions(
             }
         }
     }
-    for key in removed {
+    for (key, last) in removed {
         if let Some(entry) = sessions.remove(&key) {
             tracing::info!(
                 account = ?local_account_id,
@@ -5709,7 +5711,7 @@ async fn stop_removed_member_sessions(
                 crate::lab_support::LabRotationSide::Local,
                 crate::lab_support::LabRotationReason::Other,
             );
-            entry.handle.retire(true, None);
+            entry.handle.retire_removed(last);
         }
     }
 }
@@ -5764,18 +5766,29 @@ fn removed_member_sessions(
     app: &Arc<HubApp>,
     room_id: RoomId,
     sessions: &BTreeMap<SessionSlot, SessionEntry>,
-) -> Result<Vec<SessionSlot>, ScopedRoomError> {
+) -> Result<Vec<(SessionSlot, Vec<RoomScopedFrame>)>, ScopedRoomError> {
     let state = governance::state(app, room_id)?;
-    Ok(sessions
-        .keys()
-        .filter(|slot| slot.0 == room_id)
-        .filter(|slot| {
-            slot.1
-                .member()
-                .is_some_and(|peer| !state.is_member(peer) && state.has_joined(peer))
-        })
-        .copied()
-        .collect())
+    let mut removed = Vec::new();
+    for slot in sessions.keys().filter(|slot| slot.0 == room_id) {
+        let Some(peer) = slot
+            .1
+            .member()
+            .filter(|peer| !state.is_member(*peer) && state.has_joined(*peer))
+        else {
+            continue;
+        };
+        let last = super::join::removal_frames(app, &state, room_id, peer).unwrap_or_else(|error| {
+            tracing::debug!(
+                room = ?room_id,
+                ?peer,
+                ?error,
+                "scoped session runtime: reading a removed peer's denials failed; ending its                  session without them"
+            );
+            Vec::new()
+        });
+        removed.push((*slot, last));
+    }
+    Ok(removed)
 }
 #[allow(clippy::too_many_arguments)]
 fn reconcile_targets_with_budget(

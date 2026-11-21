@@ -356,10 +356,8 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
         )
     };
     let holder_addr = holder_node.endpoint().addr();
-    let (direct_addresses, relay_urls) = crate::account_restore::friends::route_hints(
-        holder_node.endpoint(),
-        EndpointMode::LocalOnly,
-    );
+    let (direct_addresses, relay_urls) =
+        crate::account_restore::friends::route_hints(holder_node.endpoint());
     // An observed holder dial-back reaches the actual pending transport; its hint
     // grants no history authority. The following root-read must verify the closure.
     tokio::time::timeout(Duration::from_secs(90), async {
@@ -738,7 +736,6 @@ async fn a_friend_finds_the_restore_by_its_sealed_locator_for_the_whole_lifetime
         crate::account_restore::friends::probe(
             Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>,
             holder_node.endpoint().clone(),
-            EndpointMode::LocalOnly,
             stranger,
         )
         .await,
@@ -749,7 +746,6 @@ async fn a_friend_finds_the_restore_by_its_sealed_locator_for_the_whole_lifetime
         crate::account_restore::friends::probe(
             Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>,
             holder_node.endpoint().clone(),
-            EndpointMode::LocalOnly,
             grant,
         )
         .await,
@@ -1044,7 +1040,7 @@ async fn the_freshest_friend_history_wins_the_grace_window() {
             staged.endpoint_id,
             nonce,
             identity.iroh_endpoint_id(),
-            crate::account_restore::friends::route_hints(node.endpoint(), EndpointMode::LocalOnly),
+            crate::account_restore::friends::route_hints(node.endpoint()),
         )
     };
     // The friend with the older history answers first.
@@ -1256,10 +1252,8 @@ async fn joined_friend_restore_fixture_with(
             .await
             .unwrap();
     let holder_addr = holder_node.endpoint().addr();
-    let (direct_addresses, relay_urls) = crate::account_restore::friends::route_hints(
-        holder_node.endpoint(),
-        EndpointMode::LocalOnly,
-    );
+    let (direct_addresses, relay_urls) =
+        crate::account_restore::friends::route_hints(holder_node.endpoint());
     // An observed holder dial-back reaches the actual pending transport; its hint
     // grants no history authority. The following root-read must verify the closure.
     tokio::time::timeout(Duration::from_secs(90), async {
@@ -1569,7 +1563,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             identity.iroh_endpoint_id(),
             locator.nonce,
             fixture.holder_identity.iroh_endpoint_id(),
-            friends::route_hints(holder_node.endpoint(), EndpointMode::LocalOnly),
+            friends::route_hints(holder_node.endpoint()),
         );
         assert!(send_friend_hint_to(node.endpoint().addr(), holder_node.endpoint(), &hint).await);
         tokio::time::timeout(Duration::from_secs(90), async {

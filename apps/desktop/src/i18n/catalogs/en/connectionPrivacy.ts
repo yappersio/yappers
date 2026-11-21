@@ -10,6 +10,7 @@ export const connectionPrivacyMessages = {
   "private": "Private",
   "privateIp": "Our relay servers see your address, but never your messages",
   "privateRelay": "Through independent or Yappers-run relays",
+  "privateLan": "Devices on the same local network still connect directly; your public IP stays hidden.",
   "privateSpeed": "Calls and screen shares may lose quality and FPS",
   "privateFiles": "File transfers may be slower, depending on how far away and how fast the relay is.",
   "privateDefaults": "Previews and wake-up push start off",

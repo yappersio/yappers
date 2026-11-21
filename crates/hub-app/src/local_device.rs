@@ -356,11 +356,10 @@ impl HubApp {
             device_generation: identity.device_generation(),
         };
         let current = self.store().device_routes().state(selector)?;
-        let endpoint_addr = endpoint.addr();
-        if endpoint_addr.id.as_bytes() != identity.iroh_endpoint_id().as_bytes() {
+        if endpoint.id().as_bytes() != identity.iroh_endpoint_id().as_bytes() {
             return Err(LocalDeviceRouteEnvelopeError::EndpointIdentityMismatch);
         }
-        let (direct_addresses, relay_urls) = route_addresses(&endpoint_addr)?;
+        let (direct_addresses, relay_urls) = shared_route_addresses(endpoint)?;
         if let Some(current) = current.as_ref()
             && !current.expired()
             && current.conflict_digests().is_empty()
@@ -871,6 +870,14 @@ fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, Lim
     values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     values.dedup_by(|left, right| left.as_str() == right.as_str());
     RelayUrls::new(values)
+}
+
+/// [`route_addresses`] of `endpoint`'s shareable address ([`hub_net::shareable_addr`]): in
+/// privacy mode its relays alone, and no address at all without one, never its LAN address.
+fn shared_route_addresses(
+    endpoint: &IrohEndpoint,
+) -> Result<(DeviceRouteDirectAddresses, RelayUrls), LimitError> {
+    route_addresses(&hub_net::shareable_addr(endpoint))
 }
 
 /// The addresses a signed device route hands out (PRIV-2): its relay URLs

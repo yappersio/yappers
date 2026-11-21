@@ -184,6 +184,20 @@ pub(crate) fn spawn_last_resort_rebind(
     });
 }
 
+/// Starts the task that restarts a privacy-mode network once the device's private
+/// addresses change (`state/private_lan_rebind.rs`), with a revision after each restart.
+pub(crate) fn spawn_private_lan_rebind(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("private-lan-rebind", async move {
+        state
+            .run_private_lan_rebind(|revision| emit_revision(&app, &state, revision))
+            .await;
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use hub_net::{CustomRelays, RelayChoice, RelayRouteStatus};

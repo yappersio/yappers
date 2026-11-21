@@ -3375,6 +3375,33 @@ async fn a_withheld_topic_is_refused_until_released() {
     );
 }
 
+/// A removed peer's session ends with the frames that removed it, written
+/// right before the `DONE` close, though every topic of its Space is withheld
+/// from it by then.
+#[tokio::test(start_paused = true)]
+async fn a_removal_cut_writes_its_last_frames_before_the_close_withheld_or_not() {
+    let owner = TestAccount::create("removal-cut-owner").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[], 1_000);
+    let (message, objects) = authored(&owner, room_id, channel_id, "removal", 2_000);
+    let topic = channel_topic(room_id, channel_id);
+    let last = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: ops_push(vec![message], objects),
+    };
+
+    let (queue, mut written) = sync::WriterQueue::new_for_test();
+    queue.withhold_topics(&[topic, space_topic(room_id)]);
+    queue.cut_handle().cut_after(vec![last.clone()]);
+
+    let mut frames = Vec::new();
+    while let Ok(queued) = written.try_recv() {
+        frames.push(queued.frame.kind);
+    }
+    assert_eq!(frames.len(), 2, "the last frame and the close: {frames:?}");
+    assert_eq!(frames[0], last.kind, "the removal is written first");
+    assert!(closes_done(&frames[1]), "then the close: {:?}", frames[1]);
+}
+
 /// F1: the old session registered before the third member opened its lane.
 /// Its graft must get a GossipPush, not an OpsPush from a later repair.
 #[tokio::test(start_paused = true)]

@@ -31,6 +31,9 @@ iroh-gossip.workspace = true
 # The Mainline DHT, the discovery fallback (Wave R1): client mode, async API only.
 mainline = { version = "=8.0.1", default-features = false, features = ["async"] }
 n0-future.workspace = true
+# Privacy mode's private interface addresses and their changes (`src/endpoint/private_lan.rs`):
+# the version iroh already uses.
+netwatch = "=0.19.3"
 postcard.workspace = true
 rand_core.workspace = true
 redb.workspace = true

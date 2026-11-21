@@ -1459,6 +1459,13 @@ impl ScopedSyncHandle {
         }
         self.cancel.cancel();
     }
+    /// Cuts this session for its peer's removal from the Space, writing
+    /// `last` -- the denials that removed it -- before the close (see
+    /// [`super::writer::WriterCut::cut_after`]); [`Self::begin_stop`] or
+    /// [`Self::stop`] then ends the loop.
+    pub(super) fn cut_for_removal(&self, last: Vec<RoomScopedFrame>) {
+        self.writer.cut_after(last);
+    }
     pub(super) fn abort(self) {
         self.begin_stop(true);
         self.task.abort();

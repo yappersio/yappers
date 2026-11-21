@@ -53,8 +53,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         CFBundleDisplayName: Yappers
-        CFBundleShortVersionString: 0.1.0
-        CFBundleVersion: "0.1.0"
+        CFBundleShortVersionString: 0.0.2
+        CFBundleVersion: "4"
         CFBundleURLTypes:
           - CFBundleURLName: io.yappers.app
             CFBundleURLSchemes: [yappers, yapjoin1]

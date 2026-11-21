@@ -178,8 +178,8 @@ pub(crate) trait VoiceAudioBackend: Send + Sync {
     ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError>;
 
     /// Plays `frames` once on `selection`'s output, opening no microphone:
-    /// a soundboard preview outside a call (design 4.6). Only the desktops
-    /// have such a path; elsewhere it is `Unsupported`.
+    /// a soundboard preview outside a call (design 4.6), on the desktops and
+    /// the phones alike. A backend without an output is `Unsupported`.
     fn open_sound_preview(
         &self,
         _selection: &VoiceDeviceSelection,

@@ -208,7 +208,7 @@ use hub_crypto::{
     verify_join_link_request,
 };
 use hub_net::{GenericFrameIoError, ScopedLink, ScopedRecvStream, ScopedSendStream};
-use hub_room::ScopedRejectReason;
+use hub_room::{GovernanceState, ScopedRejectReason};
 use hub_store::Store;
 
 use crate::HubApp;
@@ -678,23 +678,10 @@ async fn serve_notice(
     opening: Option<RoomScopedFrame>,
 ) -> Result<NoticeEnd, ScopedJoinError> {
     let state = governance::state(app, room_id)?;
-    if state.is_member(peer_account_id) {
+    let denial_ids = removal_denials(&state, peer_account_id);
+    if denial_ids.is_empty() {
         return Ok(NoticeEnd::Served);
     }
-    let mut denials: Vec<(u64, RoomOperationId)> = state
-        .denials_of(peer_account_id)
-        .filter(|(_, denial)| !denial.ended.is_empty())
-        .map(|(operation_id, _)| (state.created_at(operation_id).unwrap_or(0), operation_id))
-        .collect();
-    if denials.is_empty() {
-        return Ok(NoticeEnd::Served);
-    }
-    denials.sort_by_key(|denial| std::cmp::Reverse(*denial));
-    denials.truncate(SCOPED_REMOVAL_NOTICE_DENIALS);
-    let denial_ids: Vec<RoomOperationId> = denials
-        .iter()
-        .map(|(_, operation_id)| *operation_id)
-        .collect();
     let space = authoring::space_scope(room_id);
     let store = app.store();
     let space_id = derive_room_scope_id(&space).map_err(ScopedRoomError::from)?;
@@ -801,6 +788,55 @@ async fn serve_notice(
         }
     }
     Ok(NoticeEnd::Served)
+}
+
+/// Up to [`SCOPED_REMOVAL_NOTICE_DENIALS`] denials of `account_id` that
+/// ended one of its membership incarnations, the newest first; none while it
+/// is a member.
+fn removal_denials(state: &GovernanceState, account_id: AccountId) -> Vec<RoomOperationId> {
+    if state.is_member(account_id) {
+        return Vec::new();
+    }
+    let mut denials: Vec<(u64, RoomOperationId)> = state
+        .denials_of(account_id)
+        .filter(|(_, denial)| !denial.ended.is_empty())
+        .map(|(operation_id, _)| (state.created_at(operation_id).unwrap_or(0), operation_id))
+        .collect();
+    denials.sort_by_key(|denial| std::cmp::Reverse(*denial));
+    denials.truncate(SCOPED_REMOVAL_NOTICE_DENIALS);
+    denials
+        .into_iter()
+        .map(|(_, operation_id)| operation_id)
+        .collect()
+}
+
+/// The frames a removed account's live session ends with
+/// (`super::writer`'s "Authority loss"): the denials that removed it from
+/// `room_id` ([`removal_denials`]), oldest first. The session ran up to the
+/// removal, so its device holds their causal past as a rule; what it lacks
+/// the removal notice serves on its next dial.
+pub(super) fn removal_frames(
+    app: &HubApp,
+    state: &GovernanceState,
+    room_id: RoomId,
+    account_id: AccountId,
+) -> Result<Vec<RoomScopedFrame>, ScopedJoinError> {
+    let space_id =
+        derive_room_scope_id(&authoring::space_scope(room_id)).map_err(ScopedRoomError::from)?;
+    let store = app.store();
+    let mut denials = Vec::new();
+    for operation_id in removal_denials(state, account_id).into_iter().rev() {
+        if let Some(operation) = store
+            .room_scoped_durable_operation(space_id, operation_id)
+            .map_err(ScopedRoomError::from)?
+        {
+            denials.push(operation);
+        }
+    }
+    if denials.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sync::ops_push_frames(store, denials)?)
 }
 
 /// Every operation of the Space scope `space_id` reachable from `roots`

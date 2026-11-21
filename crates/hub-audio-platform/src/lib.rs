@@ -14,7 +14,8 @@ mod streams;
 mod system_audio;
 
 pub use devices::{
-    AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, is_loopback_input,
+    AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, IOS_VOICE_PROCESSING_DEVICE_ID,
+    is_loopback_input,
 };
 pub use mic_test::{MicTestBridge, MicTestControls};
 pub use native_buffers::{NativeAudioBuffers, NativeBufferSlots};

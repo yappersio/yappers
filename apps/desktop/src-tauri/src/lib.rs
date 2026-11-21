@@ -1298,6 +1298,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     reads_elsewhere::spawn(app.clone(), runtime);
     relay_commands::spawn_events(app.clone(), runtime);
     relay_commands::spawn_last_resort_rebind(app.clone(), runtime);
+    relay_commands::spawn_private_lan_rebind(app.clone(), runtime);
     typing_events::spawn_events(app.clone(), runtime);
     state::mirror_spaces::spawn_revocation_events(app.clone(), runtime);
     screen_share_commands::spawn_events(app.clone(), runtime);
