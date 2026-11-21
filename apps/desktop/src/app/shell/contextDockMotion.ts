@@ -14,7 +14,7 @@ import {appliedAppearanceStore} from "../../shared/theme/applyAppearance";
 import {switchStatusStore} from "../../shared/theme/experienceSwitch";
 import {hubRevealAnimation} from "../../shared/ui/motion/motionConfig";
 import {contentLayers, paintsSurface} from "../../shared/ui/motion/contentLayers";
-import {boxFlip, easingCurve, morphOpacity, recentPress} from "../../shared/ui/motion/morphOrigin";
+import {boxFlip, bottomAnchored, easingCurve, endAnchored, morphOpacity, recentPress} from "../../shared/ui/motion/morphOrigin";
 import {curveKeyframes, sampleCurve} from "../../shared/ui/motion/sampleCurve";
 import {useHubMotion} from "../../shared/ui/motion/useHubMotion";
 import {useOverlayPresence, type OverlayExitAnimation} from "../../shared/ui/overlay/useHubFloating";
@@ -23,14 +23,7 @@ import {type DockMotion} from "./dockMotionContext";
 import {useContextColumn} from "./RegionSlots";
 
 export interface DockBox {left:number; top:number; width:number; height:number}
-/**
- * Whether a content layer at `box` is anchored to its region's end edge (at `region`): it sits past
- * the region's middle, as a header's tools and a composer's buttons do. Centred and start-anchored
- * content holds its place instead.
- */
-export function endAnchored(box:DockBox, region:DockBox): boolean {
-  return box.width < region.width*0.9 && box.left+box.width/2 > region.left+region.width/2+1;
-}
+export {endAnchored};
 export function dockFlip(first: DockBox, last: DockBox, zoom = 1): string {
   return `translate(${(first.left-last.left)/zoom}px, ${(first.top-last.top)/zoom}px) scale(${last.width > 0 ? first.width/last.width : 1}, ${last.height > 0 ? first.height/last.height : 1})`;
 }
@@ -357,12 +350,11 @@ export class ContextDockController {
         if (frameNode !== context.node) this.pin(run,context.node,"overflow","visible");
         const frame = this.animate(run,frameNode,curveKeyframes(values,(value) => ({transform:flip.frame(value),opacity:morphOpacity(value)})));
         run.morph = {animation:frame,values};
-        for (const child of Array.from(frameNode.children ?? [])) {
-          if (!(child instanceof HTMLElement)) continue;
-          const box = rect(child);
-          if (box.width === 0 && box.height === 0) continue;
+        for (const {node:child, box} of contentLayers(frameNode)) {
           const offset = {x:(box.left-frameBox.left)/run.zoom, y:(box.top-frameBox.top)/run.zoom};
-          this.animate(run,child,curveKeyframes(values,(value) => ({transform:flip.carry(value,offset)})));
+          const x = endAnchored(box,frameBox) ? "end" : "start";
+          const y = bottomAnchored(box,frameBox) ? "end" : "start";
+          this.animate(run,child,curveKeyframes(values,(value) => ({transform:flip.edge(value,offset,frameBox.width/run.zoom,frameBox.height/run.zoom,x,y)})));
         }
         run.contextTarget = open || !painted ? context.box : rect(control as HTMLElement);
         if (open && painted) this.back(context.node,run);

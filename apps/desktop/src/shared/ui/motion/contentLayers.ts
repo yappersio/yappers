@@ -55,7 +55,7 @@ export function contentLayers(region: HTMLElement): ContentLayer[] {
       const box = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
       if (box.width === 0 || box.height === 0) continue;
       const wide = box.width >= parentBox.width * 0.9;
-      const wrapper = child.childElementCount > 0 && child.childElementCount <= 3;
+      const wrapper = child.childElementCount > 0 && child.childElementCount <= 5;
       if (wide && depth < SURFACE_DEPTH && (paintsSurface(style) || wrapper || holdsSurfaces(child, box.width))) {
         visit(child, box, depth + 1);
       } else if (style.transform === "none") layers.push({ node: child, box });
