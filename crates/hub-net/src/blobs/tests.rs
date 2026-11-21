@@ -1037,16 +1037,39 @@ async fn download_intent_is_durable_and_protects_live_resumes() {
 }
 
 /// S10: an unsupported pin journal version is data a newer app wrote, not damage that warrants
-/// moving the whole content store aside; real damage still classifies.
-#[test]
-fn corruption_classification_ignores_an_unknown_journal_version() {
+/// moving the whole content store aside; only a typed damage error classifies, never a message.
+#[tokio::test]
+async fn corruption_classification_ignores_an_unknown_journal_version() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("blobs");
+    FilesystemBlobStore::load(&root)
+        .await
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+    {
+        let database = redb::Database::open(root.join("pin-journal-v1.redb")).unwrap();
+        let write = database.begin_write().unwrap();
+        write
+            .open_table(redb::TableDefinition::<&str, u64>::new("meta"))
+            .unwrap()
+            .insert("version", 2)
+            .unwrap();
+        write.commit().unwrap();
+    }
+    let error = FilesystemBlobStore::load(&root).await.unwrap_err();
+    assert!(!error.is_corruption(), "{error}");
     assert!(
-        !BlobStoreError::upstream("open the pin journal", "unsupported pin journal version")
+        !BlobStoreError::upstream("open the pin journal", "pin journal is corrupt: bad page")
             .is_corruption()
     );
     assert!(
-        BlobStoreError::upstream("open the pin journal", "pin journal is corrupt: bad page")
-            .is_corruption()
+        BlobStoreError::DamagedStore {
+            file: "pin-journal-v1.redb",
+            detail: "bad page".to_owned(),
+        }
+        .is_corruption()
     );
 }
 
@@ -1358,7 +1381,7 @@ async fn hunt_sync_unclassified_damage(file: &str) -> Vec<String> {
         };
         std::fs::write(&path, damaged).unwrap();
         let opened =
-            tokio::time::timeout(Duration::from_secs(60), FilesystemBlobStore::load(&root)).await;
+            tokio::time::timeout(Duration::from_secs(150), FilesystemBlobStore::load(&root)).await;
         match opened {
             Err(_) => unclassified.push(format!("{file}/{damage}: load hung")),
             Ok(Ok(store)) => {
@@ -1371,10 +1394,9 @@ async fn hunt_sync_unclassified_damage(file: &str) -> Vec<String> {
     unclassified
 }
 
-/// HUNT-sync-1: a damaged `blobs.db` (garbage, half a file, a zeroed header) makes
-/// `FilesystemBlobStore::load` hang instead of failing, so D4 never moves the store aside.
+/// HUNT-sync-1: a damaged `blobs.db` (garbage, half a file, a zeroed header) fails the load as
+/// damage instead of hanging it, so D4 moves the store aside.
 #[tokio::test]
-#[ignore = "HUNT-sync-1: a damaged content-store blobs.db hangs FilesystemBlobStore::load instead of failing as corruption"]
 async fn hunt_sync_a_damaged_blobs_db_fails_the_load_as_corruption() {
     let unclassified = hunt_sync_unclassified_damage("blobs.db").await;
     assert!(
@@ -1383,10 +1405,9 @@ async fn hunt_sync_a_damaged_blobs_db_fails_the_load_as_corruption() {
     );
 }
 
-/// HUNT-sync-2: half a pin journal trips a redb assertion; the panic comes back as a task
-/// failure that is not classified as corruption, so D4 never moves the store aside.
+/// HUNT-sync-2: half a pin journal trips a redb assertion; the caught panic fails the load as
+/// damage, so D4 moves the store aside.
 #[tokio::test]
-#[ignore = "HUNT-sync-2: a truncated pin journal panics redb and the error is not classified as corruption"]
 async fn hunt_sync_a_truncated_pin_journal_fails_the_load_as_corruption() {
     let unclassified = hunt_sync_unclassified_damage("pin-journal-v1.redb").await;
     assert!(

@@ -59,53 +59,57 @@ impl std::fmt::Debug for PinJournal {
     }
 }
 impl PinJournal {
+    /// Opens the journal under `root` (D4, [`super::damage::open_bounded`]): a damaged file, a
+    /// panic in redb and an open that outlives its deadline fail as damage.
     pub(super) async fn load(root: PathBuf) -> std::result::Result<Arc<Self>, BlobStoreError> {
-        tokio::task::spawn_blocking(move || -> Result<Arc<Self>> {
-            let path = root.join("pin-journal-v1.redb");
-            // A missing journal cannot certify an existing blob store. Open it as an
-            // unclean session so the background audit rebuilds its derived pin state.
-            let existing_blobs = root.join("blobs.db").exists();
-            // B14: redb's default page cache is 1 GiB; the journal is small and its reads are
-            // rare, so a few MiB hold all of it.
-            let database = Arc::new(
-                redb::Builder::new()
-                    .set_cache_size(PIN_JOURNAL_CACHE_BYTES)
-                    .create(path)?,
-            );
-            let write = database.begin_write()?;
-            let was_clean;
-            {
-                let mut meta = write.open_table(META)?;
-                let version = meta.get("version")?.map(|v| v.value());
-                if version.is_some_and(|v| v != 1) {
-                    return Err(std::io::Error::other("unsupported pin journal version").into());
+        super::damage::open_bounded(
+            "pin-journal-v1.redb",
+            "open pin journal",
+            move || -> Result<Arc<Self>> {
+                let path = root.join("pin-journal-v1.redb");
+                // A missing journal cannot certify an existing blob store. Open it as an
+                // unclean session so the background audit rebuilds its derived pin state.
+                let existing_blobs = root.join("blobs.db").exists();
+                // B14: redb's default page cache is 1 GiB; the journal is small and its reads are
+                // rare, so a few MiB hold all of it.
+                let database = Arc::new(
+                    redb::Builder::new()
+                        .set_cache_size(PIN_JOURNAL_CACHE_BYTES)
+                        .create(path)?,
+                );
+                let write = database.begin_write()?;
+                let was_clean;
+                {
+                    let mut meta = write.open_table(META)?;
+                    let version = meta.get("version")?.map(|v| v.value());
+                    if version.is_some_and(|v| v != 1) {
+                        return Err(std::io::Error::other("unsupported pin journal version").into());
+                    }
+                    was_clean = if version.is_none() {
+                        !existing_blobs
+                    } else {
+                        meta.get("clean")?.is_some_and(|v| v.value() == 1)
+                    };
+                    meta.insert("version", 1)?;
+                    meta.insert("clean", 0)?;
                 }
-                was_clean = if version.is_none() {
-                    !existing_blobs
-                } else {
-                    meta.get("clean")?.is_some_and(|v| v.value() == 1)
-                };
-                meta.insert("version", 1)?;
-                meta.insert("clean", 0)?;
-            }
-            write.open_table(PINS)?;
-            write.open_table(DIRTY)?;
-            write.open_table(HASHES)?;
-            write.open_table(BLOBS)?;
-            write.open_table(DOWNLOADS)?;
-            write.open_table(BAD_BLOBS)?;
-            write.commit()?;
-            Ok(Arc::new(Self {
-                database: Mutex::new(Some(database)),
-                was_clean,
-                unverified: Mutex::default(),
-                recent_leases: Mutex::default(),
-                lease_epoch: std::sync::atomic::AtomicU64::new(0),
-            }))
-        })
+                write.open_table(PINS)?;
+                write.open_table(DIRTY)?;
+                write.open_table(HASHES)?;
+                write.open_table(BLOBS)?;
+                write.open_table(DOWNLOADS)?;
+                write.open_table(BAD_BLOBS)?;
+                write.commit()?;
+                Ok(Arc::new(Self {
+                    database: Mutex::new(Some(database)),
+                    was_clean,
+                    unverified: Mutex::default(),
+                    recent_leases: Mutex::default(),
+                    lease_epoch: std::sync::atomic::AtomicU64::new(0),
+                }))
+            },
+        )
         .await
-        .map_err(|e| BlobStoreError::upstream("open pin journal task", e))?
-        .map_err(|e| BlobStoreError::upstream("open pin journal", e))
     }
     async fn work<T: Send + 'static>(
         &self,
