@@ -718,6 +718,9 @@ pub(super) fn action_kind(
         Action::NewMemberWaitSet(_) => "NewMemberWaitSet",
         Action::JoinLinkCreated(_) => "JoinLinkCreated",
         Action::JoinLinkRevoked(_) => "JoinLinkRevoked",
+        Action::SpaceSoundAdded(_) => "SpaceSoundAdded",
+        Action::SpaceSoundUpdated(_) => "SpaceSoundUpdated",
+        Action::SpaceSoundRemoved(_) => "SpaceSoundRemoved",
         Action::Unknown(_) => "Unknown",
     }
 }

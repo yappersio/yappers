@@ -37,7 +37,8 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         RoomChannelCreatedAction, RoomChannelType, RoomIconId, RoomRoleColor,
-        RoomScopedChainCutoffs, RoomScopedSpaceAvatar,
+        RoomScopedChainCutoffs, RoomScopedSpaceAvatar, RoomSoundClipRef, RoomSoundEmoji,
+        RoomSoundName,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -375,6 +376,21 @@ pub struct ScopedSpaceRole {
     pub hoist: bool,
 }
 
+/// One live sound of a Space's pack (soundboard design 2.3): its id, which
+/// is its `SPACE_SOUND_ADDED` operation's, the name and emoji its latest
+/// write gives it, its immutable clip, and the add's author and signed time.
+/// A removed sound is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceSound {
+    pub sound_id: RoomOperationId,
+    pub name: RoomSoundName,
+    pub emoji: Option<RoomSoundEmoji>,
+    pub clip: RoomSoundClipRef,
+    /// The add's author: no field of the record can disagree with it.
+    pub uploader: AccountId,
+    pub created_at_ms: u64,
+}
+
 /// The outcome of evaluating one scoped operation against admitted state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopedAuthorization {
@@ -682,6 +698,19 @@ pub enum ScopedRejectReason {
     JoinLinkUsedUp,
     #[error("the join link's creator lost the right to invite before the invite")]
     JoinLinkCreatorLostRight,
+    /// Soundboard design 3.3: adding, renaming or removing a sound of the
+    /// Space's pack needs `manage_sounds`, which `manage_space` does not
+    /// imply.
+    #[error("issuer lacks manage_sounds permission for the Space's sound pack")]
+    SoundPermissionDenied,
+    /// A sound update or removal names no `SPACE_SOUND_ADDED` its record had
+    /// seen.
+    #[error("the sound the record names is no sound its record had seen")]
+    UnknownSound,
+    /// A sound update or removal had seen a removal of the sound, which is
+    /// terminal.
+    #[error("the sound was removed")]
+    SoundRemoved,
     /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
     /// of it, or a subject it names is unknown to this build, which stores it
     /// without effect.
@@ -770,6 +799,7 @@ impl ScopedRejectReason {
                 | Self::SlowModePermissionDenied
                 | Self::InstallAppPermissionDenied
                 | Self::NewMemberWaitPermissionDenied
+                | Self::SoundPermissionDenied
         )
     }
 }

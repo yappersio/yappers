@@ -49,11 +49,13 @@ use hub_core::{
         RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
         RoomScopedChainCutoffs, RoomScopedControlAction, RoomScopedDenialAction,
         RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
-        RoomScopedSpaceAvatarKey, RoomSpaceArchivedAction, RoomSpaceAvatarSetAction,
-        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomSpaceHistoryPolicySetAction,
-        RoomSpaceJoinPolicySetAction, RoomSpaceUpdatedAction, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomScopedSpaceAvatarKey, RoomSoundClipRef, RoomSoundFormat, RoomSoundName,
+        RoomSpaceArchivedAction, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomSpaceHistoryPolicySetAction, RoomSpaceJoinPolicySetAction,
+        RoomSpaceSoundAddedAction, RoomSpaceSoundRemovedAction, RoomSpaceSoundUpdatedAction,
+        RoomSpaceUpdatedAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
@@ -72,9 +74,9 @@ use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
     ChainAnchors, ContentNeed, LanePosition, LaneVerdict, ScopedAttachmentOrigin,
     ScopedAuthorization, ScopedChannelHistory, ScopedHistoryAnchor, ScopedRejectReason,
-    ScopedSpaceError, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState, ScopedVoiceStanding,
-    authorize_scoped_operation, extend_scoped_space, lane_profile, reduce_scoped_space,
-    reduce_scoped_space_extensible,
+    ScopedSpaceError, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceSound, ScopedSpaceState,
+    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space, lane_profile,
+    reduce_scoped_space, reduce_scoped_space_extensible,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -7971,6 +7973,53 @@ fn admin_removed_control(appointment: RoomOperationId) -> RoomScopedControlActio
     .unwrap()
 }
 
+/// A sound clip reference naming the blob hash `[blob; 32]` (soundboard
+/// design 2.2).
+fn sound_clip(blob: u8) -> RoomSoundClipRef {
+    RoomSoundClipRef {
+        version: WireVersion::new(),
+        format: RoomSoundFormat::OGG_OPUS,
+        blob_hash: [blob; 32],
+        bytes: 4_096,
+        duration_ms: 1_500,
+    }
+}
+
+fn sound_name(name: &str) -> RoomSoundName {
+    RoomSoundName::new(name.to_string()).unwrap()
+}
+
+fn sound_added_control(name: &str, blob: u8) -> RoomScopedControlAction {
+    RoomScopedControlAction::space_sound_added(&RoomSpaceSoundAddedAction {
+        version: WireVersion::new(),
+        name: sound_name(name),
+        emoji: None,
+        clip: sound_clip(blob),
+        ext: Default::default(),
+    })
+    .unwrap()
+}
+
+fn sound_updated_control(sound_id: RoomOperationId, name: &str) -> RoomScopedControlAction {
+    RoomScopedControlAction::space_sound_updated(&RoomSpaceSoundUpdatedAction {
+        version: WireVersion::new(),
+        sound_id,
+        name: sound_name(name),
+        emoji: None,
+        ext: Default::default(),
+    })
+    .unwrap()
+}
+
+fn sound_removed_control(sound_id: RoomOperationId) -> RoomScopedControlAction {
+    RoomScopedControlAction::space_sound_removed(&RoomSpaceSoundRemovedAction {
+        version: WireVersion::new(),
+        sound_id,
+        ext: Default::default(),
+    })
+    .unwrap()
+}
+
 fn join_policy_control(policy: RoomScopedJoinPolicy) -> RoomScopedControlAction {
     RoomScopedControlAction::space_join_policy_set(&RoomSpaceJoinPolicySetAction {
         version: WireVersion::new(),
@@ -8135,6 +8184,100 @@ fn roles_give_their_mask_and_admins_every_assignable_bit() {
     assert!(state.is_effective(member_opens.unsigned.operation_id));
     assert!(state.is_effective(third_approves.unsigned.operation_id));
     assert_eq!(state.join_policy(), RoomScopedJoinPolicy::APPROVAL);
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+}
+
+/// A Space's sound pack (soundboard design 2.3, 3.3): MEMBER, holding
+/// `manage_sounds` through a role, adds a sound and renames it, which keeps
+/// its clip; THIRD, holding no such bit, cannot remove it; OWNER removes it,
+/// and MEMBER's later rename that had seen the removal has no effect, since
+/// a removal is terminal. The fold is the same whatever order it arrives in.
+#[test]
+fn a_sound_needs_manage_sounds_and_its_removal_is_terminal() {
+    let space = build_small_space(member_permissions(0));
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let define = space.define_role("Sound managers", RoomPermissions::MANAGE_SOUNDS);
+    let role_id = define.unsigned.operation_id;
+    let assign = space.owner_control(
+        &role_assigned_control(role_id, MEMBER, member_accept_id),
+        &define,
+        vec![],
+        1_065,
+    );
+    let add = space.member_control(
+        &sound_added_control("Airhorn", 7),
+        &space.member_accept_op,
+        vec![assign.unsigned.operation_id],
+        1_070,
+    );
+    let sound_id = add.unsigned.operation_id;
+    let rename = space.member_control(
+        &sound_updated_control(sound_id, "Horn"),
+        &add,
+        vec![],
+        1_075,
+    );
+    let third_removes = space.third_control(
+        &sound_removed_control(sound_id),
+        &space.third_accept_op,
+        vec![rename.unsigned.operation_id],
+        1_080,
+    );
+    let owner_removes = space.owner_control(
+        &sound_removed_control(sound_id),
+        &assign,
+        vec![rename.unsigned.operation_id],
+        1_085,
+    );
+    let late_rename = space.member_control(
+        &sound_updated_control(sound_id, "Late"),
+        &rename,
+        vec![owner_removes.unsigned.operation_id],
+        1_090,
+    );
+
+    let live = reduce_scoped_space(
+        space.room,
+        &space.with(&[&define, &assign, &add, &rename, &third_removes]),
+    )
+    .unwrap();
+    let sound = ScopedSpaceSound {
+        sound_id,
+        name: sound_name("Horn"),
+        emoji: None,
+        clip: sound_clip(7),
+        uploader: MEMBER,
+        created_at_ms: 1_070,
+    };
+    assert_eq!(live.space_sound(sound_id), Some(&sound));
+    assert_eq!(
+        live.playable_space_sounds().collect::<Vec<_>>(),
+        vec![&sound]
+    );
+    assert_eq!(
+        live.rejection_reason(third_removes.unsigned.operation_id),
+        Some(&ScopedRejectReason::SoundPermissionDenied)
+    );
+
+    let ops = space.with(&[
+        &define,
+        &assign,
+        &add,
+        &rename,
+        &third_removes,
+        &owner_removes,
+        &late_rename,
+    ]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(owner_removes.unsigned.operation_id));
+    assert_eq!(
+        state.ineffective_reason(late_rename.unsigned.operation_id),
+        Some(&ScopedRejectReason::SoundRemoved)
+    );
+    assert_eq!(state.space_sound(sound_id), None);
+    assert_eq!(state.space_sounds().count(), 0);
     let mut reversed = ops;
     reversed.reverse();
     assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);

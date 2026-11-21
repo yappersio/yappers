@@ -38,6 +38,8 @@
 //! | `NEW_MEMBER_WAIT_SET` | `SPACE_FIELD(new-member wait)` | -- |
 //! | `JOIN_LINK_CREATED` | `JOIN_LINK(own id)` | -- |
 //! | `JOIN_LINK_REVOKED` | `JOIN_LINK(link)` | -- |
+//! | `SPACE_SOUND_ADDED` | `SOUND(own id)` | -- |
+//! | `SPACE_SOUND_UPDATED` / `_REMOVED` | `SOUND(sound)` | -- |
 //!
 //! An invite minted through a join link (6e E1) writes the link's subject
 //! when the link has a use limit, so a later invite's clock shows every use
@@ -103,6 +105,8 @@ pub(super) enum SubjectId {
     JoinLink(RoomOperationId),
     /// ADR 0062 R3: the fixes of one removed device's past.
     DevicePast(AccountId, DeviceId, u32),
+    /// Soundboard design 2.3: one sound of the Space's pack.
+    Sound(RoomOperationId),
     Unknown(u16, UnknownSubjectBody),
 }
 
@@ -187,6 +191,7 @@ impl SubjectId {
                 target,
             } => Self::CategoryOverride(category_id, target),
             SubjectKey::JoinLink(link) => Self::JoinLink(link),
+            SubjectKey::Sound(sound_id) => Self::Sound(sound_id),
             SubjectKey::Unknown { tag, body } => Self::Unknown(tag, body),
         }
     }
@@ -280,9 +285,12 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous.into_iter().collect(),
         Action::TargetInviteCreated(invite) => invite.ext.link.into_iter().collect(),
         Action::JoinLinkRevoked(revocation) => vec![revocation.link_operation_id],
+        Action::SpaceSoundUpdated(update) => vec![update.sound_id],
+        Action::SpaceSoundRemoved(removal) => vec![removal.sound_id],
         Action::SpaceCreated(_)
         | Action::ChannelCreated(_)
         | Action::JoinLinkCreated(_)
+        | Action::SpaceSoundAdded(_)
         | Action::CategoryCreated(_)
         | Action::CategoryUpdated(_)
         | Action::CategoryArchived(_)
@@ -520,6 +528,9 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::JoinLinkRevoked(revocation) => {
             vec![SubjectKey::JoinLink(revocation.link_operation_id)]
         }
+        Action::SpaceSoundAdded(_) => vec![SubjectKey::Sound(operation.unsigned.operation_id)],
+        Action::SpaceSoundUpdated(update) => vec![SubjectKey::Sound(update.sound_id)],
+        Action::SpaceSoundRemoved(removal) => vec![SubjectKey::Sound(removal.sound_id)],
         Action::Unknown(_) => return None,
     };
     Some(writes)
@@ -996,6 +1007,7 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::ChannelAccessRevoked(_)
         | Action::MessageUnpinned(_)
         | Action::JoinLinkRevoked(_)
+        | Action::SpaceSoundRemoved(_)
         | Action::SpaceArchived(_)
         | Action::ChannelArchived(_)
         | Action::CategoryArchived(_) => 2,

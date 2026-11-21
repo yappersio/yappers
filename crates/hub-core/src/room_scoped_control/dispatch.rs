@@ -77,6 +77,9 @@ pub enum DecodedRoomScopedControlAction {
     NewMemberWaitSet(RoomNewMemberWaitSetAction),
     JoinLinkCreated(RoomJoinLinkCreatedAction),
     JoinLinkRevoked(RoomJoinLinkRevokedAction),
+    SpaceSoundAdded(RoomSpaceSoundAddedAction),
+    SpaceSoundUpdated(RoomSpaceSoundUpdatedAction),
+    SpaceSoundRemoved(RoomSpaceSoundRemovedAction),
     /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
     /// [`decode_room_scoped_control_action`] reports it, through
     /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
@@ -300,6 +303,19 @@ impl RoomScopedControlAction {
         body: &RoomSpaceInfrastructureSetAction,
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::SPACE_INFRASTRUCTURE_SET, body)
+    }
+    pub fn space_sound_added(body: &RoomSpaceSoundAddedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_SOUND_ADDED, body)
+    }
+    pub fn space_sound_updated(
+        body: &RoomSpaceSoundUpdatedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_SOUND_UPDATED, body)
+    }
+    pub fn space_sound_removed(
+        body: &RoomSpaceSoundRemovedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_SOUND_REMOVED, body)
     }
     pub fn role_defined(body: &RoomRoleDefinedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::ROLE_DEFINED, body)
@@ -570,6 +586,16 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::JoinLinkCreated),
             RoomScopedControlKind::JOIN_LINK_REVOKED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::JoinLinkRevoked),
+            RoomScopedControlKind::SPACE_SOUND_ADDED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::SpaceSoundAdded),
+            RoomScopedControlKind::SPACE_SOUND_UPDATED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceSoundUpdated)
+            }
+            RoomScopedControlKind::SPACE_SOUND_REMOVED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceSoundRemoved)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -666,6 +692,11 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::RoleUnassigned(_)
         | DecodedRoomScopedControlAction::AdminAppointed(_)
         | DecodedRoomScopedControlAction::AdminRemoved(_) => public,
+        // Soundboard (2026-11-18 design 2.1): a Space's sound pack is
+        // Space-wide governance, one record per sound like a role.
+        DecodedRoomScopedControlAction::SpaceSoundAdded(_)
+        | DecodedRoomScopedControlAction::SpaceSoundUpdated(_)
+        | DecodedRoomScopedControlAction::SpaceSoundRemoved(_) => public,
         // ADR 0055 plan slice S35: Space-wide governance, like the join
         // policy it sits beside.
         DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)

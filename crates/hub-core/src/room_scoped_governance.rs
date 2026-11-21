@@ -319,6 +319,11 @@ pub enum SubjectKey {
         device_id: DeviceId,
         device_generation: u32,
     },
+    /// `SOUND(sound id)` (soundboard, 2026-11-18 design 2.3): one sound of
+    /// the Space's pack, keyed by its `SPACE_SOUND_ADDED` operation id, which
+    /// founds it under that id. Its updates and removal write it. Tag 28,
+    /// even: a build that does not know it ignores the record.
+    Sound(RoomOperationId),
     /// A subject this build does not know, including unallocated20/22.
     Unknown {
         tag: u16,
@@ -375,9 +380,9 @@ impl SubjectKey {
                 Ok(())
             }
             Self::Member(account_id) => reject_zero_id(account_id.as_bytes()),
-            Self::Invite(invite_operation_id) | Self::JoinLink(invite_operation_id) => {
-                reject_zero_id(invite_operation_id.as_bytes())
-            }
+            Self::Invite(invite_operation_id)
+            | Self::JoinLink(invite_operation_id)
+            | Self::Sound(invite_operation_id) => reject_zero_id(invite_operation_id.as_bytes()),
             Self::Role(role_id) => reject_zero_id(role_id.as_bytes()),
             Self::Assign {
                 membership_operation_id,
@@ -454,7 +459,7 @@ impl SubjectKey {
                 Ok(())
             }
             Self::Unknown { tag, .. } => {
-                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23 | 24 | 25 | 27) {
+                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23 | 24 | 25 | 27 | 28) {
                     return Err(RoomScopedGovernanceShapeError::UnknownSubjectTag);
                 }
                 Ok(())
@@ -606,6 +611,10 @@ impl Serialize for SubjectKey {
             Self::JoinLink(link_operation_id) => {
                 tuple.serialize_element(&24_u16)?;
                 tuple.serialize_element(&RawBody(link_operation_id.as_bytes()))?;
+            }
+            Self::Sound(sound_id) => {
+                tuple.serialize_element(&28_u16)?;
+                tuple.serialize_element(&RawBody(sound_id.as_bytes()))?;
             }
             Self::DevicePast {
                 account_id,
@@ -780,6 +789,14 @@ impl<'de> Deserialize<'de> for SubjectKey {
                             de::Error::custom("join link subject body is not an id")
                         })?;
                         SubjectKey::JoinLink(RoomOperationId::from_bytes(bytes))
+                    }
+                    28 => {
+                        let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
+                        let bytes: [u8; 32] = body
+                            .as_slice()
+                            .try_into()
+                            .map_err(|_| de::Error::custom("sound subject body is not an id"))?;
+                        SubjectKey::Sound(RoomOperationId::from_bytes(bytes))
                     }
                     27 => {
                         let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);

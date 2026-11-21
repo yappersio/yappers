@@ -58,7 +58,8 @@ use super::{
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
     ScopedChainCutoffs, ScopedChannelKeyEpoch, ScopedRejectReason, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, SpaceModeration,
+    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
+    SpaceModeration,
     governance::{
         GovernanceVerdict,
         cuts::{Cuts, ownership_of},
@@ -189,6 +190,8 @@ enum Contribution {
     JoinLink(GovernanceJoinLink),
     JoinLinkRevoked(RoomOperationId),
     JoinLinkUse(RoomOperationId),
+    /// Soundboard design 2.3: a live sound, given by its add.
+    Sound(ScopedSpaceSound),
     Approval(RoomChannelId, RoomOperationId),
     Pin(RoomChannelId, RoomOperationId),
     Category(RoomCategoryId),
@@ -1196,6 +1199,10 @@ impl Book {
             Contribution::JoinLinkUse(link) => {
                 self.row_keys.insert(SpaceRowKey::JoinLink(*link));
                 count(&mut state.join_link_uses, *link, add);
+            }
+            Contribution::Sound(sound) => {
+                self.row_keys.insert(SpaceRowKey::Sound(id));
+                set(&mut state.space_sounds, id, sound.clone(), add);
             }
             Contribution::Approval(channel, revision) => state.approvals.update(
                 *channel,
@@ -2223,6 +2230,11 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 given.push(Contribution::Role(role));
             }
         }
+        (Action::SpaceSoundAdded(_), _) if effective => {
+            if let Some(sound) = space_sound_of(ctx, node) {
+                given.push(Contribution::Sound(sound));
+            }
+        }
         (Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_), _) if effective => {
             if let Some(version) = word_filter_version(ctx, node) {
                 given.push(Contribution::WordFilter(version));
@@ -2380,6 +2392,46 @@ fn role_of(ctx: &Ctx<'_>, role_id: RoomOperationId) -> Option<ScopedSpaceRole> {
         color,
         badge,
         hoist,
+    })
+}
+
+/// The sound the effective add `add` founds as it stands (soundboard design
+/// 2.3): its name and emoji from the current write of the two -- the add or
+/// an update -- and its clip, uploader and time from the add. `None` once a
+/// removal of it has effect: a removal is terminal, so no update, concurrent
+/// or later, brings the sound back.
+fn space_sound_of(ctx: &Ctx<'_>, add: NodeId) -> Option<ScopedSpaceSound> {
+    let graph = ctx.graph();
+    let record = &graph.nodes[add];
+    let Action::SpaceSoundAdded(added) = &record.action else {
+        return None;
+    };
+    let sound_id = record.id();
+    let subject = SubjectId::Sound(sound_id);
+    let removed = effective_of(ctx, subject)
+        .into_iter()
+        .any(|node| matches!(graph.nodes[node].action, Action::SpaceSoundRemoved(_)));
+    if removed {
+        return None;
+    }
+    let namer = current(ctx, subject, |action| {
+        matches!(
+            action,
+            Action::SpaceSoundAdded(_) | Action::SpaceSoundUpdated(_)
+        )
+    })?;
+    let (name, emoji) = match &graph.nodes[namer].action {
+        Action::SpaceSoundAdded(added) => (added.name.clone(), added.emoji.clone()),
+        Action::SpaceSoundUpdated(update) => (update.name.clone(), update.emoji.clone()),
+        _ => return None,
+    };
+    Some(ScopedSpaceSound {
+        sound_id,
+        name,
+        emoji,
+        clip: added.clip,
+        uploader: record.author(),
+        created_at_ms: record.body().created_at_ms,
     })
 }
 

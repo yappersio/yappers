@@ -2907,6 +2907,65 @@ impl<'a> Story<'a> {
         self.channel_record(author, channel, &control, parents)
     }
 
+    /// Soundboard design 2.3: `author`'s add of a sound named `name`, with
+    /// no emoji, whose clip names the blob hash `[blob; 32]`.
+    fn add_sound(
+        &mut self,
+        author: usize,
+        name: &str,
+        blob: u8,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = hub_core::room_scoped_control::RoomSpaceSoundAddedAction {
+            version: WireVersion::new(),
+            name: sound_name(name),
+            emoji: None,
+            clip: sound_clip(blob),
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::space_sound_added(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    /// `author`'s rename of `sound` to `name` with `emoji`.
+    fn update_sound(
+        &mut self,
+        author: usize,
+        sound: RoomOperationId,
+        name: &str,
+        emoji: Option<&str>,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = hub_core::room_scoped_control::RoomSpaceSoundUpdatedAction {
+            version: WireVersion::new(),
+            sound_id: sound,
+            name: sound_name(name),
+            emoji: emoji.map(sound_emoji),
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::space_sound_updated(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    /// `author`'s removal of `sound`.
+    fn remove_sound(
+        &mut self,
+        author: usize,
+        sound: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = hub_core::room_scoped_control::RoomSpaceSoundRemovedAction {
+            version: WireVersion::new(),
+            sound_id: sound,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::space_sound_removed(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
     /// [`Self::create_channel`] shown with `icon` (test round 1, T10).
     fn create_channel_with_icon(
         &mut self,
@@ -14006,4 +14065,328 @@ fn turning_ledger_mode_off_keeps_the_epoch() {
     assert_eq!(current, reset);
     assert!(!pin.ledger.is_ledger());
     assert_eq!(pin.state_epoch, 6);
+}
+
+// ---- Soundboard: the Space's sound pack (design 2.3, 3.3) -----------------
+
+/// A party popper, written as an escape so the source stays ASCII.
+const PARTY: &str = "\u{1f389}";
+
+fn sound_name(name: &str) -> hub_core::room_scoped_control::RoomSoundName {
+    hub_core::room_scoped_control::RoomSoundName::new(name.to_owned()).unwrap()
+}
+
+fn sound_emoji(emoji: &str) -> hub_core::room_scoped_control::RoomSoundEmoji {
+    hub_core::room_scoped_control::RoomSoundEmoji::new(emoji.to_owned()).unwrap()
+}
+
+/// A clip reference naming the blob hash `[blob; 32]`.
+fn sound_clip(blob: u8) -> hub_core::room_scoped_control::RoomSoundClipRef {
+    hub_core::room_scoped_control::RoomSoundClipRef {
+        version: WireVersion::new(),
+        format: hub_core::room_scoped_control::RoomSoundFormat::OGG_OPUS,
+        blob_hash: [blob; 32],
+        bytes: 4_096,
+        duration_ms: 1_500,
+    }
+}
+
+/// The Space checkpoint's sound rows of `state`.
+fn space_sound_rows(state: &crate::GovernanceState) -> Vec<Vec<u8>> {
+    state
+        .canonical_checkpoint_state_entries(None)
+        .into_iter()
+        .filter(|row| row.first() == Some(&45))
+        .collect()
+}
+
+/// The ids of the sounds `sounds` yields, in its order.
+fn sound_ids<'a>(
+    sounds: impl Iterator<Item = &'a crate::ScopedSpaceSound>,
+) -> Vec<RoomOperationId> {
+    sounds.map(|sound| sound.sound_id).collect()
+}
+
+/// Soundboard design 3.3: every sound record needs `manage_sounds`. A member
+/// without it is refused, and so is one holding `manage_space`, which does
+/// not imply it; a role granting it lets its holder add, rename and remove,
+/// and the owner holds it as every assignable bit. The fold agrees.
+#[test]
+fn sound_records_need_manage_sounds_which_manage_space_does_not_give() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_180, member_bits());
+    let (member, third) = join_both(&mut story);
+    let space_role = story.define_role(0, RoomPermissions::MANAGE_SPACE, vec![third]);
+    let space_assign = story.assign(0, space_role, THIRD, third, vec![space_role]);
+    let sound_role = story.define_role(0, RoomPermissions::MANAGE_SOUNDS, vec![space_assign]);
+    // MEMBER's second device, before the role reaches MEMBER.
+    let refused = story.add_sound(3, "Airhorn", 1, vec![sound_role]);
+    let assign = story.assign(0, sound_role, MEMBER, member, vec![sound_role]);
+    let space_refused = story.add_sound(4, "Drum", 2, vec![assign]);
+    let added = story.add_sound(2, "Cheer", 3, vec![assign]);
+    let renamed = story.update_sound(2, added, "Cheers", Some(PARTY), vec![added]);
+    let owner_added = story.add_sound(0, "Bell", 4, vec![assign]);
+    let owner_renamed = story.update_sound(0, owner_added, "Gong", None, vec![owner_added]);
+    let removed = story.remove_sound(2, owner_added, vec![owner_renamed, renamed]);
+    let evaluator = assert_order_independent(&story, 1_180);
+    let state = fold(&story);
+    let denied = GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+        ScopedRejectReason::SoundPermissionDenied,
+    ));
+    // The oracle judges a device's standing without its causal position, so
+    // the add written before the role reached MEMBER is checked against the
+    // production evaluator alone.
+    assert_eq!(verdict(&evaluator, refused), denied);
+    assert_verdict_matches_fold(&evaluator, &state, space_refused, denied);
+    for operation in [
+        space_role,
+        space_assign,
+        sound_role,
+        assign,
+        added,
+        renamed,
+        owner_added,
+        owner_renamed,
+        removed,
+    ] {
+        assert_verdict_matches_fold(&evaluator, &state, operation, GovernanceVerdict::Effective);
+    }
+    let governance = evaluator.state();
+    let third_mask = governance.permission_of(THIRD).expect("THIRD is a member");
+    assert!(third_mask.contains(RoomPermissions::MANAGE_SPACE));
+    assert!(!third_mask.contains(RoomPermissions::MANAGE_SOUNDS));
+    let sound = governance.space_sound(added).expect("the member's sound");
+    assert_eq!(sound.name.as_str(), "Cheers");
+    assert_eq!(
+        sound.emoji.as_ref().map(|emoji| emoji.as_str()),
+        Some(PARTY)
+    );
+    assert_eq!(sound.clip, sound_clip(3), "an update keeps the clip");
+    assert_eq!(sound.uploader, MEMBER);
+    assert_eq!(governance.space_sound(owner_added), None);
+    assert_eq!(sound_ids(governance.space_sounds()), vec![added]);
+    assert_eq!(
+        governance.space_sounds().collect::<Vec<_>>(),
+        state
+            .space_sounds()
+            .filter(|sound| sound.sound_id != refused)
+            .collect::<Vec<_>>(),
+        "the fold agrees on every record it judges causally"
+    );
+}
+
+/// Soundboard design 2.3: a removal is terminal. An update concurrent with
+/// it stands but brings nothing back, whichever of the two arrives first;
+/// an update that had seen it has no effect. The fold agrees.
+#[test]
+fn an_update_never_brings_a_removed_sound_back() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_181, member_bits());
+    let genesis = story.genesis;
+    let added = story.add_sound(0, "Horn", 1, vec![genesis]);
+    let removed = story.remove_sound(0, added, vec![added]);
+    let concurrent = story.update_sound(1, added, "Concurrent", None, vec![added]);
+    let after = story.update_sound(1, added, "After", None, vec![concurrent, removed]);
+    let evaluator = assert_order_independent(&story, 1_181);
+    let state = fold(&story);
+    for operation in [added, removed, concurrent] {
+        assert_verdict_matches_fold(&evaluator, &state, operation, GovernanceVerdict::Effective);
+    }
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        after,
+        no_effect(ScopedRejectReason::SoundRemoved),
+    );
+    let inputs = story.inputs();
+    let position = |id: RoomOperationId| {
+        inputs
+            .iter()
+            .position(|input| input.operation.unsigned.operation_id == id)
+            .expect("a story record")
+    };
+    let mut update_first = inputs.clone();
+    update_first.swap(position(removed), position(concurrent));
+    for order in [inputs, update_first] {
+        let mut evaluator = evaluate(&order);
+        assert_eq!(
+            verdict(&evaluator, concurrent),
+            GovernanceVerdict::Effective
+        );
+        let governance = evaluator.current_state();
+        assert_eq!(governance.space_sound(added), None);
+        assert_eq!(governance.space_sounds().count(), 0);
+    }
+    assert_eq!(state.space_sound(added), None);
+}
+
+/// Soundboard design 2.5, the pack bound as a reader rule: every permitted
+/// add stands, so a 49th is effective and kept; the playable pack is the 48
+/// live sounds of lowest id, and a removal of one of them promotes the 49th.
+/// No count is read at judgment, so a peer starting from a checkpoint keeps
+/// the same pack. The fold agrees.
+#[test]
+fn the_playable_pack_is_the_lowest_ids_and_a_removal_promotes_the_next() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_182, member_bits());
+    let mut last = story.genesis;
+    let mut sounds = Vec::new();
+    let pack = hub_core::limits::SPACE_SOUND_PACK_MAX;
+    for index in 0..=pack {
+        let blob = u8::try_from(index + 1).expect("a small pack");
+        last = story.add_sound(0, &format!("Sound {index}"), blob, vec![last]);
+        sounds.push(last);
+    }
+    sounds.sort_unstable();
+    let removed = story.remove_sound(0, sounds[0], vec![last]);
+    let inputs = story.inputs();
+    let mut before = evaluate(&inputs[..inputs.len() - 1]);
+    for sound in &sounds {
+        assert_eq!(verdict(&before, *sound), GovernanceVerdict::Effective);
+    }
+    let held = before.current_state();
+    assert_eq!(sound_ids(held.space_sounds()), sounds);
+    assert_eq!(
+        sound_ids(held.playable_space_sounds()),
+        sounds[..pack].to_vec(),
+        "the 48 lowest ids play"
+    );
+    let evaluator = assert_order_independent(&story, 1_182);
+    let state = fold(&story);
+    assert_verdict_matches_fold(&evaluator, &state, removed, GovernanceVerdict::Effective);
+    let governance = evaluator.state();
+    assert_eq!(sound_ids(governance.space_sounds()), sounds[1..].to_vec());
+    assert_eq!(
+        sound_ids(governance.playable_space_sounds()),
+        sounds[1..].to_vec(),
+        "the removal frees a slot and the 49th plays"
+    );
+    assert_eq!(
+        sound_ids(state.playable_space_sounds()),
+        sound_ids(governance.playable_space_sounds())
+    );
+}
+
+/// Soundboard design 2.3: a sound is one latest-state row of the Space
+/// checkpoint, carrying its id, uploader, time, name, emoji and clip; a
+/// rename rewrites the row, and a removal takes it out.
+#[test]
+fn a_sound_is_one_latest_state_row_in_the_space_checkpoint() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_183, member_bits());
+    let genesis = story.genesis;
+    let before = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[genesis])
+        .expect("a checkpoint digest over the genesis");
+    let added = story.add_sound(0, "Horn", 9, vec![genesis]);
+    let renamed = story.update_sound(0, added, "Fanfare", Some(PARTY), vec![added]);
+    let mut evaluator = evaluate(&story.inputs());
+    let after = evaluator
+        .checkpoint_digest_at(story.space(), &[renamed])
+        .expect("a checkpoint digest over the sound");
+    assert_eq!(after.state_rows, before.state_rows + 1);
+    assert_ne!(after.state_root, before.state_root);
+    let created_at_ms = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == added)
+        .expect("the add")
+        .unsigned
+        .id_body
+        .created_at_ms;
+    let sound_rows = space_sound_rows(&evaluator.current_state());
+    assert_eq!(sound_rows.len(), 1);
+    let mut expected = vec![45];
+    expected.extend_from_slice(added.as_bytes());
+    expected.extend_from_slice(OWNER.as_bytes());
+    expected.extend_from_slice(&created_at_ms.to_be_bytes());
+    expected.extend_from_slice(&7_u32.to_be_bytes());
+    expected.extend_from_slice(b"Fanfare");
+    expected.push(1);
+    expected.extend_from_slice(&(PARTY.len() as u32).to_be_bytes());
+    expected.extend_from_slice(PARTY.as_bytes());
+    let clip = sound_clip(9);
+    expected.extend_from_slice(&u32::from(clip.format.code()).to_be_bytes());
+    expected.extend_from_slice(&clip.blob_hash);
+    expected.extend_from_slice(&clip.bytes.to_be_bytes());
+    expected.extend_from_slice(&u32::from(clip.duration_ms).to_be_bytes());
+    assert_eq!(sound_rows[0].as_slice(), expected.as_slice());
+
+    let removed = story.remove_sound(0, added, vec![renamed]);
+    let mut evaluator = evaluate(&story.inputs());
+    let gone = evaluator
+        .checkpoint_digest_at(story.space(), &[removed])
+        .expect("a checkpoint digest over the removal");
+    assert_eq!(gone.state_rows, before.state_rows);
+    assert!(space_sound_rows(&evaluator.current_state()).is_empty());
+}
+
+/// Soundboard design 2.3: sound records are kept whole, never pruned to a
+/// stub, so a peer that pruned the Space's superseded settings and one that
+/// kept every record reach the same verdicts, the same pack and the same
+/// sound rows.
+#[test]
+fn a_pruned_peer_keeps_the_same_sounds_as_a_keeping_peer() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_184, member_bits());
+    let genesis = story.genesis;
+    let first_name = rename_space(&mut story, 0, "First", vec![genesis]);
+    let horn = story.add_sound(0, "Horn", 1, vec![first_name]);
+    let bell = story.add_sound(0, "Bell", 2, vec![horn]);
+    let second_name = rename_space(&mut story, 0, "Second", vec![bell]);
+    let renamed = story.update_sound(0, horn, "Fanfare", Some(PARTY), vec![second_name]);
+    let removed = story.remove_sound(1, bell, vec![bell]);
+    let concurrent = story.update_sound(0, bell, "Late", None, vec![renamed]);
+    let third_name = rename_space(&mut story, 0, "Third", vec![concurrent, removed]);
+    let inputs = story.inputs();
+    for sound_record in [horn, bell, renamed, removed, concurrent] {
+        let input = inputs
+            .iter()
+            .find(|input| input.operation.unsigned.operation_id == sound_record)
+            .expect("a sound record");
+        let action = decode_room_scoped_control_action(&input.operation).unwrap();
+        assert!(
+            !crate::governance::replaceable(&action),
+            "a sound record is kept whole"
+        );
+    }
+    let mut full = evaluate(&inputs);
+    let stubs: BTreeMap<RoomOperationId, crate::GovernanceStub> = [first_name, second_name]
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                full.stub(id).expect("a superseded rename is replaceable"),
+            )
+        })
+        .collect();
+    let kept: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| !stubs.contains_key(&input.operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    let kept_ids: Vec<RoomOperationId> = kept
+        .iter()
+        .map(|input| input.operation.unsigned.operation_id)
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(kept);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    for id in kept_ids {
+        assert_eq!(pruned.verdict(id), full.verdict(id), "{id:?}");
+    }
+    assert_eq!(verdict(&pruned, third_name), GovernanceVerdict::Effective);
+    let kept_state = full.current_state();
+    let pruned_state = pruned.current_state();
+    assert_eq!(
+        pruned_state.space_sounds().collect::<Vec<_>>(),
+        kept_state.space_sounds().collect::<Vec<_>>()
+    );
+    assert_eq!(sound_ids(pruned_state.space_sounds()), vec![horn]);
+    assert_eq!(
+        space_sound_rows(&pruned_state),
+        space_sound_rows(&kept_state)
+    );
+    assert_eq!(space_sound_rows(&kept_state).len(), 1);
 }
