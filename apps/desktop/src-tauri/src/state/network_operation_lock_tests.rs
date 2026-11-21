@@ -207,8 +207,16 @@ fn spawn_word_answers(
                 .map(|active| active.session_id);
             if let Some(session) = session {
                 let session = encode_id(session.as_bytes());
-                let _ = joiner.answer_pairing_words(session.clone(), true);
-                let _ = approver.answer_pairing_words(session, true);
+                let _ = joiner.answer_pairing_words(
+                    session.clone(),
+                    true,
+                    joiner.right_picked_words_for_test(),
+                );
+                let _ = approver.answer_pairing_words(
+                    session,
+                    true,
+                    approver.right_picked_words_for_test(),
+                );
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -491,11 +499,19 @@ async fn pairing_approval_releases_the_network_lock_while_the_words_are_shown() 
         assert!(!approval.is_finished());
         fixture
             .joiner
-            .answer_pairing_words(encode_id(session.as_bytes()), true)
+            .answer_pairing_words(
+                encode_id(session.as_bytes()),
+                true,
+                fixture.joiner.right_picked_words_for_test(),
+            )
             .unwrap();
         fixture
             .owner
-            .answer_pairing_words(encode_id(session.as_bytes()), true)
+            .answer_pairing_words(
+                encode_id(session.as_bytes()),
+                true,
+                fixture.owner.right_picked_words_for_test(),
+            )
             .unwrap();
         let approved = timeout(COMMAND_WAIT, approval)
             .await
@@ -538,7 +554,11 @@ async fn pairing_approval_holds_no_network_lock_while_the_joiner_has_not_answere
         let session = encode_id(session.as_bytes());
         fixture
             .owner
-            .answer_pairing_words(session.clone(), true)
+            .answer_pairing_words(
+                session.clone(),
+                true,
+                fixture.owner.right_picked_words_for_test(),
+            )
             .unwrap();
         timeout(Duration::from_secs(20), async {
             loop {
@@ -571,7 +591,7 @@ async fn pairing_approval_holds_no_network_lock_while_the_joiner_has_not_answere
             "the approving person's answer must be shown"
         );
         assert_eq!(shown.session_id, session);
-        assert_eq!(shown.words.len(), 4);
+        assert_eq!(shown.words.as_ref().map(|words| words.len()), Some(4));
         // The approving device is now polling X2; its own person has answered.
         tokio::time::sleep(Duration::from_millis(100)).await;
         timeout(SHORT_WAIT, fixture.owner.prepare_friend_invite())
@@ -579,7 +599,10 @@ async fn pairing_approval_holds_no_network_lock_while_the_joiner_has_not_answere
             .expect("a network command must not wait for the joining person")
             .expect("the friend invite must be prepared");
         assert!(!approval.is_finished());
-        fixture.joiner.answer_pairing_words(session, true).unwrap();
+        fixture
+            .joiner
+            .answer_pairing_words(session, true, fixture.joiner.right_picked_words_for_test())
+            .unwrap();
         let approved = timeout(COMMAND_WAIT, approval)
             .await
             .expect("the approval must finish after the joining person answers")

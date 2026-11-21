@@ -300,7 +300,8 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
           <section className="mobile-nav">
             <div className="mobile-drawer-heading"><span className="mobile-drawer-title" data-user-text={navLabel !== null && path.startsWith(`${productRoutePaths.spaces}/`) ? "" : undefined}>{navLabel ?? copy.menu}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>
             <div ref={navHeader} className="hub-scope-shell hub-part-nav-header-host" />
-            <div ref={nav} className="mobile-nav-body hub-scope-shell hub-part-nav-content-host" />
+            {/* The scroll box must keep a box of its own: the desktop host class is display:contents. */}
+            <div ref={nav} className="mobile-nav-body hub-scope-shell" />
             {!navLabel && <div className="mobile-nav-fallback">{controls.map(({ id, path: destination, label, Icon }) => <button key={id} type="button" onClick={() => go(destination)}><Icon size={22} />{label}</button>)}</div>}
             <div className="mobile-nav-footer"><NavFooter accountId={accountId} profile={profile} spaces={spaces} /></div>
           </section>

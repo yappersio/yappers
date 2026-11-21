@@ -28,7 +28,9 @@ export function useMobileDrawer(enabled = true) {
     if (!target) return;
     positions.current[which] = offset;
     target.dataset.dragging = moving ? "true" : "false";
-    target.dataset.exposed = moving || offset > 0 ? "true" : "false";
+    // While the release settles, the drawer stays exposed even at a momentary zero: only the
+    // settle's own completion hides it, so the content never blinks out and back.
+    target.dataset.exposed = moving || target.dataset.settling === "true" || offset > 0 ? "true" : "false";
     target.style.transform = `translate3d(${(which === "left" ? 1 : -1) * (offset - width)}px,0,0)`;
     if (scrimRef.current) {
       scrimRef.current.dataset.dragging = moving ? "true" : "false";

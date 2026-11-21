@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { HubDisclosure } from "../primitive/HubDisclosure";
+
 import { useI18n } from "../../../i18n/I18nProvider";
 import {
   formatPairingCountdown,
@@ -10,15 +12,21 @@ import { HubButton } from "../primitive/HubButton";
 import { HubCopyField } from "../primitive/HubCopyField";
 import { HubQrFrame } from "../primitive/HubQrFrame";
 
-/** The live code, its countdown, copy field and expiry state, shared by both pairing sides. */
+/**
+ * The live code, its countdown, copy field and expiry state, shared by both pairing sides.
+ * UX-2: with a short code, the ten characters lead (typeable on a computer) and the long code
+ * sits behind a disclosure as the paste fallback.
+ */
 export function PairingCodeDisplay({
   code,
+  shortCode = null,
   expiresAtMs,
   step,
   newCode,
   onNewCode,
 }: {
   code: string;
+  shortCode?: string | null;
   expiresAtMs: number;
   step?: string;
   newCode: string;
@@ -26,6 +34,7 @@ export function PairingCodeDisplay({
 }) {
   const { messages } = useI18n();
   const copy = messages.devices;
+  const [longOpen, setLongOpen] = useState(false);
   const secondsLeft = useSecondsLeft(expiresAtMs);
   const expired = secondsLeft === 0;
   const announcement = pairingExpiryAnnouncement(secondsLeft);
@@ -47,13 +56,34 @@ export function PairingCodeDisplay({
       >
         {messages.onboarding.expiresIn(formatPairingCountdown(secondsLeft))}
       </p>
-      <HubCopyField
-        value={code}
-        label={copy.pairingCode}
-        copyLabel={messages.onboarding.copyPairingCode}
-        copiedLabel={messages.onboarding.pairingCodeCopied}
-        failedLabel={messages.onboarding.pairingCodeCopyFailed}
-      />
+      {shortCode !== null ? (
+        <>
+          <HubCopyField
+            value={shortCode}
+            label={copy.shortCodeLabel}
+            copyLabel={messages.onboarding.copyPairingCode}
+            copiedLabel={messages.onboarding.pairingCodeCopied}
+            failedLabel={messages.onboarding.pairingCodeCopyFailed}
+          />
+          <HubDisclosure open={longOpen} onOpenChange={setLongOpen} trigger={copy.longCodeToggle}>
+            <HubCopyField
+              value={code}
+              label={copy.pairingCode}
+              copyLabel={messages.onboarding.copyPairingCode}
+              copiedLabel={messages.onboarding.pairingCodeCopied}
+              failedLabel={messages.onboarding.pairingCodeCopyFailed}
+            />
+          </HubDisclosure>
+        </>
+      ) : (
+        <HubCopyField
+          value={code}
+          label={copy.pairingCode}
+          copyLabel={messages.onboarding.copyPairingCode}
+          copiedLabel={messages.onboarding.pairingCodeCopied}
+          failedLabel={messages.onboarding.pairingCodeCopyFailed}
+        />
+      )}
       {step !== undefined && <p data-type="caption">{step}</p>}
       <p
         data-scope="pairing"

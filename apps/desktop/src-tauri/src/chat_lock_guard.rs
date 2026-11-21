@@ -770,6 +770,7 @@ pub(crate) const FREE: &[&str] = &[
     "biometric_unlock_enable",
     "block_contact",
     "cancel_device_pairing",
+    "cancel_pairing_approval",
     "cancel_pairing_code",
     "cancel_update",
     "chat_lock_close",

@@ -159,6 +159,7 @@ mod pairing_recovery_ingress;
 mod pairing_runtime;
 mod pairing_service;
 mod pairing_session;
+mod pairing_short_code;
 mod parked_replay;
 mod peer_governance;
 mod photo_metadata;
@@ -389,12 +390,13 @@ pub use device_management::{
 pub use dm_attachments::{
     DirectMessageAttachmentError, DirectMessageAttachmentExportOutcome,
     DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
-    DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment, StagedDirectMessageSticker,
-    direct_message_attachment, direct_message_sticker_bytes, export_direct_message_attachment,
-    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
-    preflight_direct_message_attachment_fetch, preview_direct_message_attachment,
-    release_direct_message_attachments, stage_direct_message_attachments,
-    stage_direct_message_sticker,
+    DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment,
+    DirectMessageStickerAttachment, StagedDirectMessageSticker, direct_message_attachment,
+    direct_message_sticker_attachment, direct_message_sticker_bytes,
+    export_direct_message_attachment, export_direct_message_attachment_with_protection,
+    inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
+    preview_direct_message_attachment, release_direct_message_attachments,
+    stage_direct_message_attachments, stage_direct_message_sticker,
 };
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,
@@ -515,6 +517,12 @@ pub use pairing_session::{
     MAX_ACTIVE_PAIRING_SESSIONS, MAX_PAIRING_ATTEMPTS, MAX_PAIRING_SESSION_RECORDS,
     PAIRING_PROVISIONAL_CLAIM_TTL_MS, PairingAttemptOutcome, PairingClaimReservation,
     PairingClaimToken, PairingSessionRegistry, PairingSessionRegistryError,
+};
+pub use pairing_short_code::{
+    PAIRING_SHORT_CODE_LOOKUP_BUDGET, PAIRING_SHORT_CODE_PUBLISH_WAIT, PairingShortCodeError,
+    PairingShortCodeLookups, PublishedPairingShortCode, is_pairing_short_code_text,
+    publish_pairing_short_code, resolve_pairing_short_code,
+    resolve_pairing_short_code_for_new_device,
 };
 pub use peer_governance::{
     PeerGovernanceError, PeerGovernanceIngress, PeerGovernanceRefreshResult, PeerGovernanceUseCases,

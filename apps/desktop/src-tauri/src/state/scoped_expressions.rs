@@ -22,6 +22,9 @@ use hub_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::attachment_safety::{
+    ReceivedAttachmentExpectedMetadata, ReceivedAttachmentFetchPurpose,
+};
 use super::scoped_spaces::{
     ScopedErrorKind, ScopedMessageSentResponse, decode_hex_32, map_scoped_projection_error,
     map_scoped_room_error, parse_scoped_channel_id, parse_scoped_operation_id,
@@ -227,7 +230,8 @@ impl DesktopState {
         })
     }
 
-    /// One Space pack item's canonical WebP for a picker tile.
+    /// One Space pack item's canonical WebP for a picker tile, fetched first
+    /// when this device does not hold it yet.
     pub async fn scoped_expressions_item_bytes(
         &self,
         space_id: String,
@@ -235,6 +239,15 @@ impl DesktopState {
     ) -> Result<Vec<u8>, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let pack_item = parse_scoped_operation_id(&pack_item)?;
+        let channel_id = self
+            .app
+            .scoped_rooms()
+            .expressions_channel(room_id)
+            .map_err(map_scoped_projection_error)?;
+        if let Some(channel_id) = channel_id {
+            self.fetch_missing_scoped_sticker(room_id, channel_id, pack_item)
+                .await?;
+        }
         let blobs = self
             .content_blobs
             .lock()
@@ -252,7 +265,57 @@ impl DesktopState {
             .map_err(map_scoped_room_error)
     }
 
-    /// One Space sticker message's canonical WebP (review H2): refused as
+    /// Fetches a sticker message's one file when this device does not hold
+    /// it yet, so a received sticker shows without anyone asking: it is
+    /// bounded by `STICKER_MAX_BYTES` and is the member's own content, never
+    /// a third party's, so no download setting or tap-to-load holds it back.
+    /// The read that follows still checks it against the marker; a message
+    /// that cannot be a sticker is left to that read's refusal.
+    async fn fetch_missing_scoped_sticker(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+        create_operation_id: hub_core::ids::RoomOperationId,
+    ) -> Result<(), DesktopStateError> {
+        let attachment = {
+            let device = self
+                .bind_device_for_read(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+                .await?;
+            self.app.scoped_rooms().sticker_message_attachment(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                create_operation_id,
+            )
+        };
+        let Ok((_, attachment)) = attachment else {
+            return Ok(());
+        };
+        if !matches!(
+            attachment.state,
+            hub_app::ScopedAttachmentState::NotDownloaded
+                | hub_app::ScopedAttachmentState::Waiting(_)
+        ) {
+            return Ok(());
+        }
+        self.scoped_fetch_attachment(
+            encode_id(room_id.as_bytes()),
+            encode_id(channel_id.as_bytes()),
+            encode_id(create_operation_id.as_bytes()),
+            encode_id(attachment.origin_operation_id.as_bytes()),
+            ReceivedAttachmentFetchPurpose::Automatic,
+            ReceivedAttachmentExpectedMetadata {
+                file_name: attachment.file_name,
+                media_type: attachment.media_type,
+                plaintext_bytes: attachment.plaintext_bytes,
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// One Space sticker message's canonical WebP (review H2), fetched first
+    /// when this device does not hold it yet; refused as
     /// `expressions_unavailable` unless its bytes hash to the marker's id,
     /// so the row falls back to the ordinary attachment card.
     pub async fn scoped_sticker_bytes(
@@ -264,6 +327,8 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        self.fetch_missing_scoped_sticker(room_id, channel_id, create_operation_id)
+            .await?;
         let blobs = self
             .content_blobs
             .lock()

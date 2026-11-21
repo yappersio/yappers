@@ -6,11 +6,18 @@
 
 import { BASE_TIME_MS, hexId } from "../ids.mjs";
 
-/** Shown in the QR code and as text; fixed, so every screenshot matches. */
-export const PAIRING_CODE = "7F3K-9QRT-XM2P";
+/**
+ * Shown in the QR code and as text; fixed, so every screenshot matches. A real `hubpair:`
+ * code is about 460 z-base-32 characters (the offer plus its 32-byte secret), so the preview
+ * shows one of that length, not a short typeable code it does not have.
+ */
+export const PAIRING_CODE = `hubpair:${"ybndrfg8ejkmcpqxot1uwisza345h769".repeat(15).slice(0, 460)}`;
 
-/** How long a fresh code stays valid. */
-export const CODE_LIFETIME_MS = 10 * 60_000;
+/** UX-2: the ten-character code standing for `PAIRING_CODE`, as a computer types it. */
+export const PAIRING_SHORT_CODE = "4XH2K-9MQ7R";
+
+/** How long a fresh code stays valid: `PAIRING_SESSION_CONTROL_TTL_MS`, five minutes. */
+export const CODE_LIFETIME_MS = 5 * 60_000;
 
 /**
  * Named scripts `resume_device_pairing` steps a session through, in order

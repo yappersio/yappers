@@ -442,8 +442,9 @@ pub(crate) struct ApproverComparison {
     pub(crate) expires_at_ms: u64,
     pub(crate) confirmed: bool,
     pub(crate) answer: Option<tokio::sync::oneshot::Sender<hub_app::PairingComparisonDecision>>,
-    /// D2: three same-list decoys, for a code this device showed only.
-    pub(crate) decoys: Option<[String; 3]>,
+    /// D2: the shuffled four words and three decoys the person picks from, for a code this
+    /// device showed only.
+    pub(crate) candidates: Option<[String; 7]>,
 }
 
 /// Fills the approver comparison snapshot and hands `answer_pairing_words` the decision.
@@ -452,8 +453,8 @@ pub(crate) struct DesktopComparisonGate {
     revision: Arc<AtomicU64>,
     app: Arc<HubApp>,
     account_id: hub_core::ids::AccountId,
-    /// D2: the decoys of this approval when it started from this device's own code.
-    decoys: Option<[String; 3]>,
+    /// D2: the picker's candidates when this approval started from this device's own code.
+    candidates: Option<[String; 7]>,
 }
 
 impl hub_app::PairingComparisonGate for DesktopComparisonGate {
@@ -471,7 +472,7 @@ impl hub_app::PairingComparisonGate for DesktopComparisonGate {
             expires_at_ms,
             confirmed: false,
             answer: Some(answer),
-            decoys: self.decoys.clone(),
+            candidates: self.candidates.clone(),
         });
         self.revision.fetch_add(1, Ordering::AcqRel);
         self.app.notify_account_state_changed(self.account_id);
@@ -480,6 +481,116 @@ impl hub_app::PairingComparisonGate for DesktopComparisonGate {
                 .await
                 .unwrap_or(hub_app::PairingComparisonDecision::Mismatch)
         })
+    }
+}
+
+/// D2: the four words and three decoys in a fresh random order (Fisher-Yates over the OS
+/// randomness source), so the picker's order says nothing about which four are right.
+pub(crate) fn shuffled_word_candidates<E: hub_crypto::EntropySource>(
+    words: &[&str; 4],
+    decoys: [&str; 3],
+    entropy: &mut E,
+) -> Result<[String; 7], CryptoError> {
+    let mut candidates: [String; 7] = std::array::from_fn(|index| {
+        if index < 4 {
+            words[index].to_owned()
+        } else {
+            decoys[index - 4].to_owned()
+        }
+    });
+    for index in (1..candidates.len()).rev() {
+        let mut bytes = [0_u8; 8];
+        entropy.fill(&mut bytes)?;
+        let bound = u64::try_from(index + 1).unwrap_or(u64::MAX);
+        let swap = usize::try_from(u64::from_be_bytes(bytes) % bound).unwrap_or(0);
+        candidates.swap(index, swap);
+    }
+    Ok(candidates)
+}
+
+/// HUNT-pairing-1/2: whether the person picked exactly the four words, counting a repeated
+/// word as often as it appears. Order does not matter; the picker shows no order.
+pub(crate) fn picked_words_match(words: &[&str; 4], picked: &[String]) -> bool {
+    if picked.len() != words.len() {
+        return false;
+    }
+    let mut expected: Vec<&str> = words.to_vec();
+    let mut chosen: Vec<&str> = picked.iter().map(String::as_str).collect();
+    expected.sort_unstable();
+    chosen.sort_unstable();
+    expected == chosen
+}
+
+/// Holds [`DesktopState::approval_running`] for one approval and clears it when dropped.
+struct ApprovalRunning(Arc<AtomicBool>);
+
+impl ApprovalRunning {
+    fn claim(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(Arc::clone(flag)))
+    }
+}
+
+impl Drop for ApprovalRunning {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// UX-2: what a short code that did not redeem means to the person; `expired` is the
+/// device's own wording of an expired code.
+pub(crate) fn short_code_pairing_error(
+    error: &hub_app::PairingShortCodeError,
+    expired: DesktopStateError,
+) -> DesktopStateError {
+    match error {
+        hub_app::PairingShortCodeError::NotFound => DesktopStateError::PairingShortCodeNotFound,
+        hub_app::PairingShortCodeError::RateLimited => {
+            DesktopStateError::PairingShortCodeRateLimited
+        }
+        hub_app::PairingShortCodeError::Expired => expired,
+        hub_app::PairingShortCodeError::Unreachable => DesktopStateError::PairingNetworkNotReady,
+        hub_app::PairingShortCodeError::Malformed | hub_app::PairingShortCodeError::Code(_) => {
+            DesktopStateError::InvalidPairingCode
+        }
+    }
+}
+
+/// UX-3: the approver's distinct outcomes the person can act on; the rest stay one coarse
+/// code, with the cause in the logs.
+pub(crate) fn approval_failure_error(error: &AccountPairingApprovalError) -> DesktopStateError {
+    use hub_app::PairingRuntimeError;
+    use hub_net::PairingClientError;
+    let unreachable = |error: &PairingClientError| {
+        matches!(
+            error,
+            PairingClientError::Connect(_) | PairingClientError::Timeout
+        )
+    };
+    match error {
+        AccountPairingApprovalError::PairingRuntime(PairingRuntimeError::ExpiredOffer) => {
+            DesktopStateError::PairingCodeExpired
+        }
+        AccountPairingApprovalError::PairingRuntime(PairingRuntimeError::ClockSkew)
+        | AccountPairingApprovalError::Invitation(hub_app::PairingInvitationEnd::ClockSkew) => {
+            DesktopStateError::PairingClockSkew
+        }
+        AccountPairingApprovalError::Invitation(hub_app::PairingInvitationEnd::Expired) => {
+            DesktopStateError::PairingCodeExpired
+        }
+        AccountPairingApprovalError::PairingClient(error) if unreachable(error) => {
+            DesktopStateError::PairingDeviceUnreachable
+        }
+        AccountPairingApprovalError::Approval(error)
+            if matches!(
+                **error,
+                hub_app::PairingApprovalError::Network(ref client) if unreachable(client)
+            ) =>
+        {
+            DesktopStateError::PairingDeviceUnreachable
+        }
+        _ => DesktopStateError::PairingApproval,
     }
 }
 
@@ -520,6 +631,12 @@ pub struct DesktopState {
     /// T49 approver-side comparison while `approve_pairing` waits for its person and the
     /// joining person, with neither network lock held.
     approver_comparison: Arc<Mutex<Option<ApproverComparison>>>,
+    /// UX-4: bumped by `cancel_pairing_approval`; a running approval watches it while it
+    /// connects, before any authority is used.
+    approval_cancel: tokio::sync::watch::Sender<u64>,
+    /// Item 8 (two new devices at once): set while one approval runs on this device. A second
+    /// one is refused as `PairingInProgress`; it would replace the first one's words.
+    approval_running: Arc<AtomicBool>,
     /// #79: the `hubjoin:` code this device shows and the state of its X0 claim.
     pairing_invitation: Mutex<Option<pairing_invitation::ShownPairingInvitation>>,
     pairing_invitation_task: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -941,6 +1058,20 @@ pub enum DesktopStateError {
     PairingCodeTooLong,
     PairingUnavailable,
     PairingApproval,
+    /// UX-3: the new device's code ran out before this device used it.
+    PairingCodeExpired,
+    /// UX-3: the new device could not be reached at the address its code names.
+    PairingDeviceUnreachable,
+    /// UX-3: the two devices' clocks are more than the allowed skew apart.
+    PairingClockSkew,
+    /// UX-3: the `hubjoin:` code this new device was given had already run out.
+    PairingInvitationExpired,
+    /// UX-4: the person cancelled the approval while it was connecting.
+    PairingCancelled,
+    /// UX-2: no pairing code stands under the typed short code.
+    PairingShortCodeNotFound,
+    /// UX-2: too many short codes were tried in the last minute.
+    PairingShortCodeRateLimited,
     /// T49: this device's person chose "They don't match".
     PairingWordsMismatch,
     /// T49: the other device ended the comparison, or a proof was invalid.
@@ -2139,6 +2270,8 @@ impl DesktopState {
             joiner_pairing: Mutex::new(joiner_pairing),
             joiner_pairing_task: Mutex::new(None),
             approver_comparison: Arc::new(Mutex::new(None)),
+            approval_cancel: tokio::sync::watch::channel(0).0,
+            approval_running: Arc::new(AtomicBool::new(false)),
             pairing_invitation: Mutex::new(None),
             pairing_invitation_task: Mutex::new(None),
             next_pairing_attempt: AtomicU64::new(0),
@@ -3570,18 +3703,22 @@ impl DesktopState {
     /// T49: answers the words on whichever side this session belongs to. It takes no
     /// `network`, `network_owner_transition` or `operations` lock: `approve_pairing` waits for
     /// this answer with neither network lock held.
+    /// Answers the words on either side. For a code this device showed, `picked` carries the
+    /// four words the person tapped: the host compares them, and a wrong set is a mismatch
+    /// that ends the pairing (HUNT-pairing-1), so trying sets reveals nothing.
     pub fn answer_pairing_words(
         &self,
         session_id: String,
         matches: bool,
+        picked: Option<Vec<String>>,
     ) -> Result<AppSnapshot, DesktopStateError> {
         let session_id = parse_pairing_session_id(&session_id)?;
-        let decision = if matches {
+        let stated = if matches {
             hub_app::PairingComparisonDecision::Match
         } else {
             hub_app::PairingComparisonDecision::Mismatch
         };
-        if self.answer_joiner_pairing_words(session_id, decision)? {
+        if self.answer_joiner_pairing_words(session_id, stated)? {
             self.revision.fetch_add(1, Ordering::AcqRel);
             return self.snapshot();
         }
@@ -3596,6 +3733,16 @@ impl DesktopState {
             if active.session_id != session_id {
                 return Err(DesktopStateError::PairingNotActive);
             }
+            let matches = matches
+                && (active.candidates.is_none()
+                    || picked
+                        .as_deref()
+                        .is_some_and(|picked| picked_words_match(&active.prompt.words, picked)));
+            let decision = if matches {
+                hub_app::PairingComparisonDecision::Match
+            } else {
+                hub_app::PairingComparisonDecision::Mismatch
+            };
             active.confirmed = matches;
             if let Some(answer) = active.answer.take() {
                 let _ = answer.send(decision);
@@ -3650,9 +3797,27 @@ impl DesktopState {
         pairing_code: String,
         root_password: Option<String>,
     ) -> Result<ApprovedPairingResponse, DesktopStateError> {
-        let pairing_code = Zeroizing::new(pairing_code);
+        let mut pairing_code = Zeroizing::new(pairing_code);
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
             return Err(DesktopStateError::PairingCodeTooLong);
+        }
+        // UX-2: a typed short code redeems to the new device's long code; the approval then
+        // runs unchanged, words included.
+        if hub_app::is_pairing_short_code_text(&pairing_code) {
+            let registry = self.network.lock().await.pairing_short_code_registry();
+            let Some(registry) = registry else {
+                return Err(DesktopStateError::PairingNetworkNotReady);
+            };
+            pairing_code = hub_app::resolve_pairing_short_code(
+                registry.as_ref(),
+                &pairing_code,
+                hub_core::time::unix_now_ms_saturating(),
+                &hub_app::PAIRING_SHORT_CODE_LOOKUP_BUDGET,
+            )
+            .await
+            .map_err(|error| {
+                short_code_pairing_error(&error, DesktopStateError::PairingCodeExpired)
+            })?;
         }
         let code =
             hub_core::pairing_code::decode_pairing_code(pairing_code.trim()).map_err(|error| {
@@ -3669,6 +3834,9 @@ impl DesktopState {
                 return Err(DesktopStateError::PairingCodeForNewDevice);
             }
         };
+        if self.approval_running.load(Ordering::Acquire) {
+            return Err(DesktopStateError::PairingInProgress);
+        }
         // A password-sealed root is opened for the approval through the UI's
         // existing app-password prompt; the guard drops it when approval ends.
         let root_opened = self.open_root_for_action(root_password).await?;
@@ -3688,6 +3856,8 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(self.pairing_context_unavailable("shutdown"));
         }
+        let _running = ApprovalRunning::claim(&self.approval_running)
+            .ok_or(DesktopStateError::PairingInProgress)?;
         // The shown code races the person's wait. Clone the handle before the origin moves
         // into the approval.
         let invitation = match &origin {
@@ -3747,9 +3917,19 @@ impl DesktopState {
                 );
                 return Err(self.pairing_context_unavailable("before_transport"));
             }
-            let result = network
-                .begin_pairing_approval(Arc::clone(&self.app), qr, origin)
-                .await;
+            // UX-4: the person may cancel while this connects. Dropping the begin future
+            // before the words leaves nothing behind: no authority was used yet, and the new
+            // device sees its connection end.
+            let mut cancel = self.approval_cancel.subscribe();
+            cancel.mark_unchanged();
+            let result = tokio::select! {
+                biased;
+                _ = cancel.changed() => {
+                    tracing::info!("pairing approval: cancelled while connecting");
+                    return Err(DesktopStateError::PairingCancelled);
+                }
+                result = network.begin_pairing_approval(Arc::clone(&self.app), qr, origin) => result,
+            };
             // A live comparison behind a transport the approval no longer owns would leave the
             // joiner waiting: end it before refusing.
             let result = match result {
@@ -3776,16 +3956,20 @@ impl DesktopState {
                     .await;
             }
         };
-        // D2: a code this device showed gets three fresh decoys from the same word list. A
+        // D2: a code this device showed gets three fresh decoys from the same word list,
+        // shuffled with the four words here, so the UI never learns which four are right. A
         // scanned code has no picker, so it needs none.
-        let decoys = match &invitation {
+        let candidates = match &invitation {
             Some(_) => {
                 let mut entropy = hub_crypto::OsEntropy;
                 match hub_crypto::pairing::pairing_comparison_decoys(
                     &begun.prompt().words,
                     &mut entropy,
-                ) {
-                    Ok(decoys) => Some(decoys.map(str::to_owned)),
+                )
+                .and_then(|decoys| {
+                    shuffled_word_candidates(&begun.prompt().words, decoys, &mut entropy)
+                }) {
+                    Ok(candidates) => Some(candidates),
                     Err(error) => {
                         self.clear_approver_comparison();
                         begun.abandon().await;
@@ -3813,7 +3997,7 @@ impl DesktopState {
                 revision: Arc::clone(&self.revision),
                 app: Arc::clone(&self.app),
                 account_id: context.identity.account_id(),
-                decoys,
+                candidates,
             };
             let waiting = tokio::time::timeout_at(
                 begun.deadline(),
@@ -3895,6 +4079,45 @@ impl DesktopState {
         };
         self.commit_pairing_approval(context, result, configured, running, failure)
             .await
+    }
+
+    /// UX-4: cancels this device's running approval. While it connects, the approval stops
+    /// with `PairingCancelled`; while the words are shown, it is the person's "They don't
+    /// match". Nothing to cancel is not an error.
+    pub fn cancel_pairing_approval(&self) -> Result<AppSnapshot, DesktopStateError> {
+        self.approval_cancel
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        if let Some(active) = self
+            .approver_comparison
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .as_mut()
+            && let Some(answer) = active.answer.take()
+        {
+            active.confirmed = false;
+            let _ = answer.send(hub_app::PairingComparisonDecision::Mismatch);
+        }
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        self.snapshot()
+    }
+
+    /// Test-only: the right four words of an approver picker, the way a person reading the
+    /// new device would pick them; `None` outside a picker.
+    #[cfg(test)]
+    pub(crate) fn right_picked_words_for_test(&self) -> Option<Vec<String>> {
+        self.approver_comparison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|active| active.candidates.is_some())
+            .map(|active| {
+                active
+                    .prompt
+                    .words
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect()
+            })
     }
 
     pub(crate) fn clear_approver_comparison(&self) {
@@ -4008,6 +4231,7 @@ impl DesktopState {
                     }
                     _ => DesktopStateError::PairingWordsRejected,
                 },
+                DesktopPairingNetworkError::Approval(error) => approval_failure_error(&error),
                 _ => DesktopStateError::PairingApproval,
             }
         })?;

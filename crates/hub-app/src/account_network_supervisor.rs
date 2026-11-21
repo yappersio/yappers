@@ -166,6 +166,19 @@ impl AccountNetworkSupervisor {
         Ok(registry)
     }
 
+    /// UX-2: the registry a pairing short code goes through: the one the app chose, else the
+    /// operator's pkarr relay. A local-only device without a chosen registry has none, so its
+    /// pairing shows the long code alone and never reaches a relay.
+    pub fn pairing_short_code_registry(&mut self) -> Option<Arc<dyn ShortCodeRegistry>> {
+        if let Some(registry) = self.app.short_codes().chosen_registry() {
+            return Some(registry);
+        }
+        if self.mode == EndpointMode::LocalOnly {
+            return None;
+        }
+        self.short_code_registry().ok()
+    }
+
     #[must_use]
     pub fn identity(&self) -> Option<LocalIdentity> {
         self.active_runtime()

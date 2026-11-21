@@ -36,6 +36,18 @@ pub(crate) struct ShownPairingInvitation {
     pub(super) state: PairingInvitationState,
     pub(super) error_code: Option<&'static str>,
     pub(super) handle: PairingInvitationHandle,
+    /// UX-2: the short code standing for `pairing_code`, retired once the code is claimed or
+    /// ends (single use).
+    pub(super) short_code: Option<hub_app::PublishedPairingShortCode>,
+}
+
+impl ShownPairingInvitation {
+    /// Retires the short code, once: the code is used or over.
+    fn retire_short_code(&mut self) {
+        if let Some(short) = self.short_code.take() {
+            short.retire_in_background();
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -44,6 +56,9 @@ pub struct PairingInvitationSnapshot {
     pub session_id: String,
     pub state: &'static str,
     pub pairing_code: Option<String>,
+    /// UX-2: the ten-character `XXXXX-XXXXX` standing for `pairing_code`, while it is shown
+    /// and a registry took it; null otherwise.
+    pub short_code: Option<String>,
     pub expires_at_ms: u64,
     pub error_code: Option<&'static str>,
 }
@@ -55,6 +70,7 @@ impl fmt::Debug for PairingInvitationSnapshot {
             .field("session_id", &"[REDACTED]")
             .field("state", &self.state)
             .field("pairing_code", &"[REDACTED]")
+            .field("short_code", &"[REDACTED]")
             .field("expires_at_ms", &self.expires_at_ms)
             .field("error_code", &self.error_code)
             .finish()
@@ -90,6 +106,11 @@ impl DesktopState {
                     .pairing_code
                     .as_ref()
                     .map(|code| code.as_str().to_owned()),
+                short_code: shown
+                    .pairing_code
+                    .as_ref()
+                    .and(shown.short_code.as_ref())
+                    .map(hub_app::PublishedPairingShortCode::display),
                 expires_at_ms: shown.expires_at_ms,
                 error_code: shown.error_code,
             })
@@ -157,15 +178,19 @@ impl DesktopState {
             }
             let result = network.open_pairing_invitation(Arc::clone(&self.app)).await;
             let failure = pairing_network_failure(result.as_ref().err());
+            let registry = result
+                .as_ref()
+                .ok()
+                .and_then(|_| network.pairing_short_code_registry());
             (
-                result,
+                result.map(|invitation| (invitation, registry)),
                 network.is_configured(),
                 network.is_running(),
                 failure,
             )
         };
-        let invitation = match result {
-            Ok(invitation) => invitation,
+        let (invitation, registry) = match result {
+            Ok(opened) => opened,
             Err(error) => {
                 self.set_runtime_network_status_for_generation(
                     context.network_generation,
@@ -175,6 +200,35 @@ impl DesktopState {
                 );
                 return Err(map_invitation_error(error));
             }
+        };
+        // UX-2: the short code is published outside the network lock and before the operation
+        // lock, bounded so a slow relay only leaves the long code shown alone.
+        let short_code = match registry {
+            Some(registry) => {
+                match tokio::time::timeout(
+                    hub_app::PAIRING_SHORT_CODE_PUBLISH_WAIT,
+                    hub_app::publish_pairing_short_code(
+                        registry,
+                        invitation.code(),
+                        invitation.expires_at_ms,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(published)) => Some(published),
+                    Ok(Err(error)) => {
+                        tracing::info!(%error, "pairing code: no short code; the long code stands");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::info!(
+                            "pairing code: the short code timed out; the long code stands"
+                        );
+                        None
+                    }
+                }
+            }
+            None => None,
         };
         let _operation = self.operations.write().await;
         self.set_runtime_network_status_for_generation(
@@ -198,6 +252,7 @@ impl DesktopState {
             state: PairingInvitationState::Shown,
             error_code: None,
             handle: handle.clone(),
+            short_code,
         });
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let snapshot = self.snapshot_for(StartupAccount::Ready(context.identity), revision)?;
@@ -216,6 +271,7 @@ impl DesktopState {
             return None;
         }
         current.pairing_code = None;
+        current.retire_short_code();
         current.state = PairingInvitationState::Connecting;
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
     }
@@ -231,6 +287,7 @@ impl DesktopState {
             return None;
         }
         current.pairing_code = None;
+        current.retire_short_code();
         match result {
             Ok(()) => {
                 current.state = PairingInvitationState::Approved;
@@ -260,7 +317,9 @@ impl DesktopState {
             return Err(DesktopStateError::PairingNotActive);
         }
         current.handle.cancel();
-        *shown = None;
+        if let Some(mut ended) = shown.take() {
+            ended.retire_short_code();
+        }
         drop(shown);
         let account = *self.account.lock_unpoisoned();
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -270,9 +329,10 @@ impl DesktopState {
     /// App lock and shutdown end a shown code and any approval using it.
     pub(super) fn cancel_open_pairing_invitation(&self) {
         if let Ok(mut shown) = self.pairing_invitation.lock()
-            && let Some(shown) = shown.take()
+            && let Some(mut shown) = shown.take()
         {
             shown.handle.cancel();
+            shown.retire_short_code();
         }
     }
 
@@ -348,6 +408,9 @@ pub(crate) fn invitation_failure_code(error: &DesktopStateError) -> &'static str
         DesktopStateError::PairingNetworkNotReady => "pairing_network_not_ready",
         DesktopStateError::PairingCodeUsed => "pairing_code_used",
         DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
+        DesktopStateError::PairingCodeExpired => "pairing_code_expired",
+        DesktopStateError::PairingDeviceUnreachable => "pairing_device_unreachable",
+        DesktopStateError::PairingClockSkew => "pairing_clock_skew",
         DesktopStateError::PairingWordsMismatch => "pairing_words_mismatch",
         DesktopStateError::PairingWordsRejected => "pairing_words_rejected",
         DesktopStateError::PairingWordsTimedOut => "pairing_words_timed_out",
@@ -380,6 +443,7 @@ impl super::DesktopState {
             PairingInvitationEnd::Rejected | PairingInvitationEnd::Replaced => {
                 "pairing_invitation_ended"
             }
+            PairingInvitationEnd::ClockSkew => "pairing_clock_skew",
         }
     }
 }

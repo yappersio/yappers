@@ -32,7 +32,9 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 use hub_net::FilesystemBlobStore;
 
-use super::projection::{ScopedMessageContent, ScopedStickerPackItem};
+use super::projection::{
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedStickerPackItem,
+};
 use super::{
     ScopedMessagePageRequest, ScopedMessageSent, ScopedProjectionError, ScopedRoomError,
     ScopedRoomUseCases, authoring, governance, index, require_text_channel,
@@ -237,6 +239,42 @@ impl ScopedRoomUseCases {
             .await
     }
 
+    /// The marker and the one attachment of the sticker message
+    /// `create_operation_id` of `channel_id`, for a fetch before its bytes
+    /// are read: a message with no valid marker, other than one attachment,
+    /// an invalid one or one over [`STICKER_MAX_BYTES`] is
+    /// [`ScopedRoomError::ExpressionsUnavailable`], so it is never fetched.
+    pub fn sticker_message_attachment(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+    ) -> Result<(StickerMarker, ScopedMessageAttachmentReference), ScopedRoomError> {
+        let view = self
+            .scoped_message_view(device, room_id, channel_id, create_operation_id)
+            .map_err(pack_projection_error)?
+            .ok_or(ScopedRoomError::ExpressionsUnavailable)?;
+        let ScopedMessageContent::Available {
+            sticker: Some(marker),
+            attachments,
+            ..
+        } = view.content
+        else {
+            return Err(ScopedRoomError::ExpressionsUnavailable);
+        };
+        let [attachment] = attachments.as_slice() else {
+            return Err(ScopedRoomError::ExpressionsUnavailable);
+        };
+        if marker.validate().is_err()
+            || attachment.state == super::ScopedAttachmentState::Invalid
+            || attachment.plaintext_bytes > STICKER_MAX_BYTES
+        {
+            return Err(ScopedRoomError::ExpressionsUnavailable);
+        }
+        Ok((*marker, attachment.clone()))
+    }
+
     /// The canonical WebP and marker of the sticker message
     /// `create_operation_id` of `channel_id`, only once its bytes hash to
     /// the marker's id and decode to the marker's dimensions (review H2:
@@ -251,25 +289,8 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
     ) -> Result<(Vec<u8>, StickerMarker), ScopedRoomError> {
-        let view = self
-            .scoped_message_view(device, room_id, channel_id, create_operation_id)
-            .map_err(pack_projection_error)?
-            .ok_or(ScopedRoomError::ExpressionsUnavailable)?;
-        let ScopedMessageContent::Available {
-            sticker: Some(marker),
-            attachments,
-            ..
-        } = &view.content
-        else {
-            return Err(ScopedRoomError::ExpressionsUnavailable);
-        };
-        if marker.validate().is_err() || attachments.len() != 1 {
-            return Err(ScopedRoomError::ExpressionsUnavailable);
-        }
-        let attachment = &attachments[0];
-        if attachment.state == super::ScopedAttachmentState::Invalid {
-            return Err(ScopedRoomError::ExpressionsUnavailable);
-        }
+        let (marker, attachment) =
+            self.sticker_message_attachment(device, room_id, channel_id, create_operation_id)?;
         let bytes = self
             .preview_scoped_attachment(
                 device,
@@ -288,7 +309,7 @@ impl ScopedRoomUseCases {
         if (width, height) != (marker.width, marker.height) {
             return Err(ScopedRoomError::ExpressionsUnavailable);
         }
-        Ok((bytes, marker.as_ref().clone()))
+        Ok((bytes, marker))
     }
 
     /// A live sticker message of `channel_id` the local account itself

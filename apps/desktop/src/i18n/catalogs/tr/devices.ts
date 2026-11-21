@@ -126,7 +126,9 @@ export const deviceMessages: MessageCatalog["devices"] = {
   pairingAuthorityExplanation:
     "Yeni cihaz hesabına tam erişim kazanır.",
   pairingEnterCode: "Bunun yerine kod gir",
-  showCodeStep: "Yeni cihazında \"Başka bir cihazla eşleştir\"i seç ve bu kodu tara.",
+  showCodeStep: "Yeni cihazında \"Başka bir cihazla eşleştir\"i seç. Telefon bu QR'ı tarar; bilgisayar kısa kodu yazar.",
+  shortCodeLabel: "Kısa kod",
+  longCodeToggle: "Uzun kodu göster",
   enterCodeInstead: "Bunun yerine kod gir",
   showCodeInstead: "Bunun yerine kod göster",
   codeExpired: "Bu kodun süresi doldu.",
@@ -135,7 +137,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     "Yalnızca kendi cihazınla tara. Ekran paylaşımında ya da fotoğrafta gösterme.",
   reachingNewDevice: "Bağlanıyor…",
   comparisonApproverStepReverse:
-    "Yeni cihazın dört kelime gösteriyor. Yalnızca orada da aynıysa devam et.",
+    "Yeni cihazının gösterdiği dört kelimeye dokun, sonra \"Aynı\"ya bas.",
   comparisonWhyBodyReverse:
     "Yeni cihazında kelime yok mu? Bu kodu başkası kullanmış. \"Farklı\"yı seç.",
   pairingApproved: "Cihaz onaylandı",
@@ -174,6 +176,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   pairNewDevice: "Cihaz eşleştir",
 
   pairingCode: "Eşleştirme kodu",
+  pairingCodeHint: "Yeni cihazın kısa kodu (XXXXX-XXXXX) ya da uzun kodu.",
   pairingConnecting: "Bağlanıyor…",
   pairingCodeInvalid: "Bu bir eşleştirme kodu değil. Yeni cihazdaki kodun tamamını kopyala.",
   pair: "Eşleştir",

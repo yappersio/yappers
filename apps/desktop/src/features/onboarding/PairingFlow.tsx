@@ -22,6 +22,8 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { PairingCodeDisplay } from "../../shared/ui/pairing/PairingCodeDisplay";
 import { classifyScannedQr } from "../../mobile/qrScanModel";
+import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
+import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { ComparisonWords } from "../../shared/ui/pairing/ComparisonWords";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { OnboardingCard } from "./OnboardingCard";
@@ -71,7 +73,9 @@ export function PairingFlow({
     case "waiting":
       return (
         <WaitingPairing
+          sessionId={pairing.session_id}
           code={pairing.pairing_code}
+          shortCode={pairing.short_code}
           expiresAtMs={pairing.expires_at_ms}
           error={error}
           cancel={cancel(pending)}
@@ -117,7 +121,7 @@ export function PairingFlow({
       return (
         <PairingProgress
           title={copy.reachingOtherDevice}
-          detail={copy.scanCodeStep}
+          detail={copy.codeConnectingStep}
           error={error}
           cancel={cancel(pending)}
         />
@@ -234,7 +238,9 @@ function ErrorLine({ error }: { error: string | null }) {
 }
 
 function WaitingPairing({
+  sessionId,
   code,
+  shortCode,
   expiresAtMs,
   error,
   cancel,
@@ -242,7 +248,9 @@ function WaitingPairing({
   onStartFromCode,
   onNewCode,
 }: {
+  sessionId: string;
   code: string;
+  shortCode: string | null;
   expiresAtMs: number;
   error: string | null;
   cancel: ReactNode;
@@ -267,16 +275,22 @@ function WaitingPairing({
     >
       <PairingCodeDisplay
         code={code}
+        shortCode={shortCode}
         expiresAtMs={expiresAtMs}
         newCode={copy.refreshPairing}
         onNewCode={onNewCode}
       />
+      {/* UX-1: a new phone scans the other device's QR instead of typing its code. */}
+      <MobileQrScanButton kind="join" targetKey={`join:${sessionId}`}
+        onValue={(value) => onStartFromCode(value)} />
+      <IOSQrScanButton kind="join" targetKey={`join:${sessionId}`}
+        onValue={(value) => onStartFromCode(value)} />
       <HubDisclosure
         open={otherCodeOpen}
         onOpenChange={setOtherCodeOpen}
         trigger={copy.enterOtherCode}
       >
-        <HubField label={copy.enterOtherCode}>
+        <HubField label={copy.enterOtherCode} hint={copy.enterOtherCodeHint}>
           <HubTextArea
             value={otherCode}
             rowsMin={2}

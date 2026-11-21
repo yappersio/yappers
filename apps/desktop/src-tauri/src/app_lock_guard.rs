@@ -196,6 +196,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "app_password_remove",
     "app_password_set",
     "answer_pairing_words",
+    "cancel_pairing_approval",
     "apply_server_link",
     "approve_pairing",
     "show_pairing_code",

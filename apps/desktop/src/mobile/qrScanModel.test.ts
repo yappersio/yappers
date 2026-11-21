@@ -11,6 +11,16 @@ describe("pairing code kind", () => {
     expect(classifyScannedQr("hubpair:ybndrfg8", "pair")).toBe("hubpair:ybndrfg8");
     expect(classifyScannedQr("hubpair:ybndrfg8", "join")).toBeNull();
   });
+
+  it("UX-2: takes a typed short code in either pairing box, as the backend normalizes it", () => {
+    for (const kind of ["pair", "join"] as const) {
+      expect(classifyScannedQr("4XH2K-9MQ7R", kind)).toBe("4XH2K-9MQ7R");
+      expect(classifyScannedQr(" 4xh2k 9mq7r ", kind)).toBe("4xh2k 9mq7r");
+      expect(classifyScannedQr("4XH2K9MQ7R", kind)).toBe("4XH2K9MQ7R");
+      expect(classifyScannedQr("4XH2K-9MQ7", kind)).toBeNull();
+      expect(classifyScannedQr("4XH2K-9MQ7U", kind)).toBeNull();
+    }
+  });
 });
 
 describe("QR destination isolation", () => {
