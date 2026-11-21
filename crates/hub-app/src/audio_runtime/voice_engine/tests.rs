@@ -281,7 +281,7 @@ fn link_removed_mid_session_stops_its_receiver_and_sending_without_disturbing_th
                 .ingest(*link, remote.frame(tick), timestamp(tick))
                 .unwrap();
         }
-        let mix = engine.playout(None).unwrap();
+        let mix = engine.playout(None, &[]).unwrap();
         assert_eq!(mix.is_some(), tick >= 2, "playback at tick {tick}");
         for (link, frame) in engine
             .encode_capture(&speech, timestamp(tick), false)
@@ -324,7 +324,7 @@ fn mute_sends_nothing_and_keeps_playing_then_marks_the_pause() {
         engine
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
-        let mix = engine.playout(None).unwrap();
+        let mix = engine.playout(None, &[]).unwrap();
         assert_eq!(mix.is_some(), tick >= 2, "playback at tick {tick}");
         let outgoing = engine
             .encode_capture(&speech, timestamp(tick), false)
@@ -357,7 +357,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
         engine
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
-        let mix = engine.playout(None).unwrap();
+        let mix = engine.playout(None, &[]).unwrap();
         assert_eq!(
             mix.is_some(),
             tick >= 2 && !deafened,
@@ -374,7 +374,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
     engine
         .ingest(link, remote.frame(30), timestamp(30))
         .unwrap();
-    assert!(engine.playout(None).unwrap().is_none());
+    assert!(engine.playout(None, &[]).unwrap().is_none());
     assert!(
         engine
             .encode_capture(&speech, timestamp(30), false)
@@ -565,7 +565,7 @@ fn heard_amplitudes(tune: impl FnOnce(&mut VoiceEngine, [AccountId; 2])) -> (f64
                 .ingest(*link, remote.frame(tick), timestamp(tick))
                 .unwrap();
         }
-        let mix = engine.playout(None).unwrap();
+        let mix = engine.playout(None, &[]).unwrap();
         if let Some(mix) = mix.filter(|_| tick >= 20) {
             first += tone_amplitude(&mix, 350);
             second += tone_amplitude(&mix, 400);
@@ -638,7 +638,7 @@ fn a_volume_for_a_speaker_that_left_or_never_was_is_dropped() {
         engine
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
-        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
+        if let Some(mix) = engine.playout(None, &[]).unwrap().filter(|_| tick >= 10) {
             heard += tone_amplitude(&mix, 350);
         }
     }
@@ -658,7 +658,7 @@ fn a_volume_for_a_speaker_that_left_or_never_was_is_dropped() {
         engine
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
-        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
+        if let Some(mix) = engine.playout(None, &[]).unwrap().filter(|_| tick >= 10) {
             heard += tone_amplitude(&mix, 350);
         }
     }
@@ -772,25 +772,31 @@ fn a_watched_streams_sound_plays_at_its_own_volume_and_deafen_silences_it() {
     let mut engine = engine();
     let sound = vec![3_000_i16; FRAME_SAMPLES_PER_CHANNEL];
     // Alone in the call, the stream's sound is what plays.
-    assert_eq!(engine.playout(Some(&sound)).unwrap(), Some(sound.clone()));
+    assert_eq!(
+        engine.playout(Some(&sound), &[]).unwrap(),
+        Some(sound.clone())
+    );
     // Muting the microphone never touches it.
     engine.set_muted(true);
-    assert_eq!(engine.playout(Some(&sound)).unwrap(), Some(sound.clone()));
+    assert_eq!(
+        engine.playout(Some(&sound), &[]).unwrap(),
+        Some(sound.clone())
+    );
 
     // The stream volume ramps over one frame, then holds.
     engine.set_stream_volume(PeerVolume {
         gain_percent: 50,
         muted: false,
     });
-    engine.playout(Some(&sound)).unwrap();
+    engine.playout(Some(&sound), &[]).unwrap();
     assert_eq!(
-        engine.playout(Some(&sound)).unwrap(),
+        engine.playout(Some(&sound), &[]).unwrap(),
         Some(vec![1_500; FRAME_SAMPLES_PER_CHANNEL])
     );
 
     // Deafened, nothing plays, the stream's sound neither.
     engine.set_deafened(true);
-    assert_eq!(engine.playout(Some(&sound)).unwrap(), None);
+    assert_eq!(engine.playout(Some(&sound), &[]).unwrap(), None);
 }
 
 /// P-VOICE-FORWARDERS: one speaker heard over two links, as while a call
@@ -825,7 +831,7 @@ fn receivers_are_keyed_by_speaker_across_a_mesh_link_and_a_forwarder_link() {
             assert_eq!(metrics.packet_frames, 28);
             assert_eq!(metrics.lost_frames, 0);
         }
-        if let Some(mix) = engine.playout(None).unwrap() {
+        if let Some(mix) = engine.playout(None, &[]).unwrap() {
             heard += 1;
             assert!(
                 tick < 10 || tone_amplitude(&mix, 350) > 1_000.0,
@@ -861,7 +867,7 @@ fn a_duplicate_sequence_from_the_other_path_is_dropped() {
         };
         engine.ingest(first, frame, timestamp(tick)).unwrap();
         engine.ingest(second, copy, timestamp(tick)).unwrap();
-        engine.playout(None).unwrap();
+        engine.playout(None, &[]).unwrap();
     }
     let reports = engine.take_receiver_reports();
     assert_eq!(reports.len(), 1, "one speaker, one report");
@@ -906,7 +912,7 @@ fn per_person_volume_follows_the_speaker_not_the_link() {
                 .ingest(*link, remote.frame(tick), timestamp(tick))
                 .unwrap();
         }
-        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
+        if let Some(mix) = engine.playout(None, &[]).unwrap().filter(|_| tick >= 10) {
             for (amplitude, marker) in amplitudes.iter_mut().zip(1_u32..) {
                 *amplitude += tone_amplitude(&mix, 300 + marker * 50);
             }
@@ -941,14 +947,14 @@ fn a_forwarded_speaker_plays_from_its_forwarder_and_leaves_when_idle() {
         engine
             .ingest_forwarded(forwarder, speaker(1), remote.frame(tick), timestamp(tick))
             .unwrap();
-        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
+        if let Some(mix) = engine.playout(None, &[]).unwrap().filter(|_| tick >= 10) {
             heard += tone_amplitude(&mix, 350);
         }
     }
     assert!(heard > 10_000.0, "the forwarded speaker plays: {heard}");
     assert!(engine.has_speaker(speaker(1)));
     for _ in 0..FORWARDED_IDLE_TICKS {
-        engine.playout(None).unwrap();
+        engine.playout(None, &[]).unwrap();
     }
     assert!(!engine.has_speaker(speaker(1)), "idle, it left");
     assert!(engine.has_speaker(speaker(9)), "the link's own peer stays");
@@ -1015,7 +1021,7 @@ fn a_refused_frame_is_dropped_and_the_link_plays_on() {
         engine
             .ingest_forwarded(forwarder, speaker(3), far.frame(tick), timestamp(tick))
             .unwrap();
-        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
+        if let Some(mix) = engine.playout(None, &[]).unwrap().filter(|_| tick >= 10) {
             heard += tone_amplitude(&mix, 350);
         }
     }

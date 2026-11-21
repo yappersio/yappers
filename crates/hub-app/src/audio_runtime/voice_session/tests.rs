@@ -229,7 +229,9 @@ async fn a_soundboard_control_flood_closes_only_the_space_link() {
     let remote_link = Arc::new(dialed.unwrap());
     let (forward_inbox, _forward_receiver) = super::super::forward_control::forward_control_inbox();
     let (ended, _ended) = mpsc::unbounded_channel();
-    let (events, _events) = mpsc::channel(8);
+    // The session takes each admitted play off the reader, as it would.
+    let (events, mut taken) = mpsc::channel(8);
+    let session = tokio::spawn(async move { while taken.recv().await.is_some() {} });
     let space = SpaceLink::start(
         SpaceLinkSetup {
             link: Arc::new(accepted.unwrap()),
@@ -281,6 +283,7 @@ async fn a_soundboard_control_flood_closes_only_the_space_link() {
     .await
     .expect("a soundboard flood closes the link");
     drop(space);
+    session.abort();
 }
 
 #[tokio::test(start_paused = true)]
@@ -371,7 +374,13 @@ async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_re
     let app = HubApp::open(Some(&data)).unwrap();
     let (handle, media) = live_audio_media_channel();
     let handle = Arc::new(handle);
-    let (mut session, links) = start_voice_session(&app, local.device.device_id(), media).unwrap();
+    let (mut session, links) = start_voice_session(
+        &app,
+        local.device.device_id(),
+        media,
+        test_soundboard(Arc::clone(&local.device)),
+    )
+    .unwrap();
     let events = session.core.event_sender.clone();
     let mut ids = Vec::new();
     let mut forward_receivers = Vec::new();
@@ -727,7 +736,7 @@ fn binding(marker: u8) -> MediaBinding {
     }
 }
 
-fn account(marker: u8) -> AccountId {
+pub(super) fn account(marker: u8) -> AccountId {
     AccountId::from_bytes([marker; 32])
 }
 
@@ -739,7 +748,7 @@ fn muted() -> PeerVolume {
 }
 
 /// A steady tone on a multiple of 50 Hz, a whole number of cycles in a frame.
-fn tone(frequency_hz: u32) -> Vec<i16> {
+pub(super) fn tone(frequency_hz: u32) -> Vec<i16> {
     (0..FRAME_SAMPLES_PER_CHANNEL)
         .map(|sample| {
             let phase = std::f32::consts::TAU * frequency_hz as f32 * sample as f32 / 48_000.0;
@@ -748,7 +757,7 @@ fn tone(frequency_hz: u32) -> Vec<i16> {
         .collect()
 }
 
-fn tone_amplitude(pcm: &[i16], frequency_hz: u32) -> f64 {
+pub(super) fn tone_amplitude(pcm: &[i16], frequency_hz: u32) -> f64 {
     let (mut real, mut imaginary) = (0.0_f64, 0.0_f64);
     for (index, sample) in pcm.iter().enumerate() {
         let phase = std::f64::consts::TAU * f64::from(frequency_hz) * index as f64 / 48_000.0;
@@ -759,7 +768,7 @@ fn tone_amplitude(pcm: &[i16], frequency_hz: u32) -> f64 {
 }
 
 /// The sender at the far end of one link, speaking a steady tone.
-struct Remote {
+pub(super) struct Remote {
     sender: VoiceSender,
     binding: MediaBinding,
     marker: u8,
@@ -799,8 +808,33 @@ impl Remote {
     }
 }
 
+/// A soundboard for a test session of `device`: a DIRECT call's, reading no
+/// Space, with no clip.
+fn test_soundboard(device: Arc<hub_crypto::DeviceKeyBundle>) -> SoundboardSetup {
+    SoundboardSetup::direct(
+        hub_core::ids::AudioSessionId::from_bytes([9; 16]),
+        hub_core::soundboard::SoundboardRunId::from_bytes([9; 16]),
+        account(1),
+        device,
+        Arc::default(),
+    )
+}
+
 /// A session core over `settings` with no link yet.
 fn core(settings: VoiceMediaSettings) -> SessionCore {
+    let device =
+        Arc::new(hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap());
+    let soundboard = Soundboard::new(
+        test_soundboard(device),
+        Arc::default(),
+        broadcast::channel(1).0,
+        1,
+    );
+    core_with(settings, soundboard)
+}
+
+/// A session core over `settings` playing `soundboard`, with no link yet.
+pub(super) fn core_with(settings: VoiceMediaSettings, soundboard: Soundboard) -> SessionCore {
     let plain = VoiceProcessingConfig {
         echo_cancellation: false,
         noise_suppression: None,
@@ -823,13 +857,18 @@ fn core(settings: VoiceMediaSettings) -> SessionCore {
         next_link: 1,
         forwarding: None,
         started: tokio::time::Instant::now(),
+        soundboard,
     }
 }
 
 /// Brings a link of `account`'s device `link` up in the core the way a
 /// session does: in the engine, tied to its account, and at the account
 /// volume.
-fn link_up(core: &mut SessionCore, link: u64, account_id: AccountId) -> (VoiceLinkId, Remote) {
+pub(super) fn link_up(
+    core: &mut SessionCore,
+    link: u64,
+    account_id: AccountId,
+) -> (VoiceLinkId, Remote) {
     let marker = link as u8;
     let link = VoiceLinkId::new(link);
     let speaker = VoiceSpeaker {
@@ -863,7 +902,7 @@ fn heard(
         }
         if let Some(mix) = core
             .engine
-            .playout(None)
+            .playout(None, &[])
             .unwrap()
             .filter(|_| tick >= measured_from)
         {
@@ -1019,7 +1058,7 @@ fn a_forwarded_speaker_that_rejoins_plays_its_new_joins_frames() {
                 .unwrap();
             if let Some(mix) = core
                 .engine
-                .playout(None)
+                .playout(None, &[])
                 .unwrap()
                 .filter(|_| tick >= measured_from)
             {

@@ -412,6 +412,13 @@ impl ScopedRoomUseCases {
     /// (`member_profiles::member_photo_permit`): to a current member, for a
     /// photo a current member shows in the Space, while this device holds
     /// it.
+    ///
+    /// Soundboard (design 2.4): an origin that names neither may name a live
+    /// Space sound, its `SPACE_SOUND_ADDED` operation
+    /// (`super::space_sounds`'s `resolve_space_sound_permit`): to a current
+    /// member while this device custodies the clip. A sound since removed is
+    /// [`RoomScopedAttachmentPermitRefusal::NOT_LIVE`], as a replaced avatar
+    /// is.
     fn resolve_scoped_space_avatar_permit(
         &self,
         room_id: RoomId,
@@ -439,17 +446,24 @@ impl ScopedRoomUseCases {
                     ciphertext_bytes: u64::from(photo.bytes),
                 });
             }
+            if let Some(sound) = state.space_sound(origin_operation_id) {
+                return self.resolve_space_sound_permit(room_id, peer_account_id, sound, state);
+            }
             let stored = authoring::find_scope_operation(
                 self.app.store(),
                 space_scope,
                 origin_operation_id,
             )?;
-            let was_ever_an_avatar_set = stored
+            let was_ever_live = stored
                 .and_then(|operation| decode_room_scoped_control_action(&operation).ok())
                 .is_some_and(|decoded| {
-                    matches!(decoded, DecodedRoomScopedControlAction::SpaceAvatarSet(_))
+                    matches!(
+                        decoded,
+                        DecodedRoomScopedControlAction::SpaceAvatarSet(_)
+                            | DecodedRoomScopedControlAction::SpaceSoundAdded(_)
+                    )
                 });
-            let refusal = if was_ever_an_avatar_set {
+            let refusal = if was_ever_live {
                 RoomScopedAttachmentPermitRefusal::NOT_LIVE
             } else {
                 RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT

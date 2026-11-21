@@ -1,0 +1,698 @@
+//! Soundboard plays in a call (2026-11-18 design, sections 1.3, 1.4, 2.6
+//! and 4.4 to 4.6): the sender-signed play control and what a voice session
+//! does with it, free of transport.
+//!
+//! - **Sending.** A play needs a pack every participant can resolve (the
+//!   default pack, or in a Space call that Space's pack), and in a Space
+//!   `USE_SOUNDBOARD` with voice standing. The sender's bucket
+//!   ([`SOUNDBOARD_BURST`] plays, one back every [`SOUNDBOARD_REFILL_MS`]) is
+//!   spent before the play is signed, and the sender starts the clip on its
+//!   own player at once.
+//! - **Receiving** ([`Soundboard::admit`]), in this order, each failure
+//!   dropped and counted: shape; the session's own scope; the sender's own
+//!   device (already played, so dropped uncounted); freshness; the origin
+//!   signature by the device its account's current manifest names (a
+//!   DIRECT call's peer device); standing; a sequence above the highest
+//!   held for the sender's run; the sender's bucket here; and a sound the
+//!   pack holds. A forwarder relays only a play it admitted.
+//! - **Playing.** An admitted clip plays from the decoded-clip cache
+//!   ([`SoundboardClips`]); one not there is dropped as missing, and its
+//!   clip is asked for once per session, in the background.
+//!
+//! Everything a session keeps is per call participant: the buckets and
+//! runs of the senders it heard, never anything per Space member.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    ops::RangeInclusive,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, SoundClip, SoundPlayer};
+use hub_core::{
+    codec::OpaqueExtensions,
+    ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
+    soundboard::{
+        SoundPackRef, SoundRef, SoundboardPlay, SoundboardPlayUnsigned, SoundboardRunId,
+        SoundboardScope,
+    },
+    wire::{Ed25519PublicKey, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, verify_soundboard_play_signature};
+use tokio::sync::{Notify, broadcast, oneshot};
+
+use super::voice_engine::VoiceSpeaker;
+
+/// Plays one sender may make at once, here and at every listener.
+pub(crate) const SOUNDBOARD_BURST: u32 = 3;
+/// How long one spent play takes to come back.
+pub(crate) const SOUNDBOARD_REFILL_MS: u64 = 2_000;
+/// The oldest play a listener still plays.
+pub(crate) const SOUNDBOARD_MAX_AGE_MS: u64 = 5_000;
+/// The default pack's sound ids, stable across builds.
+pub const DEFAULT_SOUND_IDS: RangeInclusive<u16> = 1..=14;
+/// The most decoded clips the app keeps.
+const DECODED_CLIPS: usize = 64;
+/// The most clips waiting to be fetched or decoded.
+const WANTED_CLIPS: usize = 16;
+/// How many play events wait for a slow reader before the oldest go.
+pub(super) const PLAYED_EVENTS: usize = 32;
+/// How long a run's highest sequence is kept after its last play: past it,
+/// every play of the run is stale anyway.
+const RUN_MEMORY_MS: u64 = ALLOWED_CLOCK_SKEW_MS + SOUNDBOARD_MAX_AGE_MS;
+
+/// Whose clip plays: a remote participant's device, this device's own play,
+/// or a preview only this device hears.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum SoundSender {
+    Speaker(VoiceSpeaker),
+    LocalSender,
+    LocalPreview,
+}
+
+/// Why a play this device asked for did not go out to the call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum SoundboardPlayError {
+    /// The sender's plays are spent; the next comes back in `retry_after_ms`.
+    #[error("soundboard plays are spent; the next one is in {retry_after_ms} ms")]
+    RateLimited { retry_after_ms: u64 },
+    /// Nobody else is linked: the sound played on this device only.
+    #[error("nobody else is in the call; the sound played here only")]
+    Alone,
+    /// The local account lacks `USE_SOUNDBOARD` or voice standing here.
+    #[error("the local account may not play sounds in this call")]
+    NotPermitted,
+    /// The pack is not one every participant of this call resolves.
+    #[error("the sound's pack is not available to everyone in this call")]
+    PackUnavailable,
+    /// The sound is not in its pack, or its clip is not on this device.
+    #[error("the sound is not available on this device")]
+    ClipUnavailable,
+    /// The call ended, or this device cannot play now.
+    #[error("the call cannot play sounds now")]
+    Unavailable,
+}
+
+/// How a session's plays went, readable from its media handle.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SoundboardCounters {
+    /// Plays this device sent.
+    pub played: u64,
+    /// Plays from others this device played.
+    pub heard: u64,
+    /// Plays admitted while the soundboard or their sender was muted here.
+    pub dropped_muted: u64,
+    /// Plays admitted whose clip this device does not have.
+    pub dropped_missing: u64,
+    /// Plays over a sender's bucket, this device's own included.
+    pub rate_limited: u64,
+    /// Plays refused as malformed, foreign, stale, forged, replayed or
+    /// naming a sound the pack does not hold.
+    pub dropped_invalid: u64,
+}
+
+/// One play this device sent or heard, for the call's sound chip.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SoundboardPlayed {
+    pub sender_account_id: AccountId,
+    pub pack: SoundPackRef,
+    pub sound: SoundRef,
+    /// This device sent it.
+    pub local: bool,
+    /// The local soundboard or the sender is muted here.
+    pub muted: bool,
+}
+
+/// What the media handle asks of its voice session.
+pub(crate) enum SoundboardRequest {
+    Play {
+        pack: SoundPackRef,
+        sound: SoundRef,
+        reply: oneshot::Sender<Result<(), SoundboardPlayError>>,
+    },
+    Preview {
+        clip: Arc<SoundClip>,
+    },
+}
+
+/// What a session reads of the call's authority for its plays: a Space's
+/// manifests, roles and pack. A DIRECT call reads none of it.
+pub(crate) trait SoundboardAuthority: Send + Sync {
+    /// The signing key `account_id`'s current manifest names for
+    /// `device_id` at `generation`.
+    fn device_key(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        device_id: DeviceId,
+        generation: u32,
+    ) -> Option<Ed25519PublicKey>;
+    /// `account_id` is a member with `USE_SOUNDBOARD` and voice standing in
+    /// `channel_id` now.
+    fn may_play(&self, room_id: RoomId, channel_id: RoomChannelId, account_id: AccountId) -> bool;
+    /// The blob hash of `sound_id`'s clip, when it is in `room_id`'s
+    /// playable pack.
+    fn playable_clip(&self, room_id: RoomId, sound_id: RoomOperationId) -> Option<[u8; 32]>;
+}
+
+/// A DIRECT call's authority: its plays are checked against the link's
+/// authenticated peer, never against a Space.
+struct DirectCall;
+
+impl SoundboardAuthority for DirectCall {
+    fn device_key(&self, _: RoomId, _: AccountId, _: DeviceId, _: u32) -> Option<Ed25519PublicKey> {
+        None
+    }
+
+    fn may_play(&self, _: RoomId, _: RoomChannelId, _: AccountId) -> bool {
+        false
+    }
+
+    fn playable_clip(&self, _: RoomId, _: RoomOperationId) -> Option<[u8; 32]> {
+        None
+    }
+}
+
+/// The app's soundboard clips: the default pack the host registers, the
+/// decoded Space clips (at most [`DECODED_CLIPS`], the least used going
+/// first) and the Space clips a session asked for.
+#[derive(Default)]
+pub(crate) struct SoundboardClips {
+    defaults: Mutex<BTreeMap<u16, Arc<SoundClip>>>,
+    decoded: Mutex<DecodedClips>,
+    /// Space clips to fetch or decode, at most [`WANTED_CLIPS`].
+    pub(super) wanted: Mutex<VecDeque<(RoomId, RoomOperationId)>>,
+    wanted_changed: Notify,
+}
+
+#[derive(Default)]
+struct DecodedClips {
+    clips: BTreeMap<[u8; 32], (Arc<SoundClip>, u64)>,
+    uses: u64,
+}
+
+impl SoundboardClips {
+    /// Replaces the default pack: ids outside [`DEFAULT_SOUND_IDS`] are
+    /// left out.
+    pub(crate) fn set_defaults(&self, clips: BTreeMap<u16, Arc<SoundClip>>) {
+        *self.defaults.lock().unwrap_or_else(PoisonError::into_inner) = clips
+            .into_iter()
+            .filter(|(id, _)| DEFAULT_SOUND_IDS.contains(id))
+            .collect();
+    }
+
+    pub(crate) fn default_clip(&self, id: u16) -> Option<Arc<SoundClip>> {
+        self.defaults
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .cloned()
+    }
+
+    /// The decoded clip of the blob `hash` names, if kept.
+    pub(crate) fn decoded(&self, hash: &[u8; 32]) -> Option<Arc<SoundClip>> {
+        let mut decoded = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
+        decoded.uses = decoded.uses.wrapping_add(1);
+        let uses = decoded.uses;
+        decoded.clips.get_mut(hash).map(|(clip, used)| {
+            *used = uses;
+            Arc::clone(clip)
+        })
+    }
+
+    /// Keeps `clip`, the decoded blob `hash` names, past the least used one.
+    pub(crate) fn insert(&self, hash: [u8; 32], clip: Arc<SoundClip>) {
+        let mut decoded = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
+        decoded.uses = decoded.uses.wrapping_add(1);
+        let uses = decoded.uses;
+        if decoded.clips.len() >= DECODED_CLIPS && !decoded.clips.contains_key(&hash) {
+            let least = decoded
+                .clips
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(hash, _)| *hash);
+            if let Some(least) = least {
+                decoded.clips.remove(&least);
+            }
+        }
+        decoded.clips.insert(hash, (clip, uses));
+    }
+
+    /// Asks for `sound_id`'s clip of `room_id` in the background; nothing
+    /// when it is asked for already or [`WANTED_CLIPS`] wait.
+    pub(crate) fn want(&self, room_id: RoomId, sound_id: RoomOperationId) {
+        let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        if wanted.len() >= WANTED_CLIPS || wanted.contains(&(room_id, sound_id)) {
+            return;
+        }
+        wanted.push_back((room_id, sound_id));
+        drop(wanted);
+        self.wanted_changed.notify_one();
+    }
+
+    /// The next clip asked for, waiting until there is one.
+    pub(crate) async fn next_wanted(&self) -> (RoomId, RoomOperationId) {
+        loop {
+            let changed = self.wanted_changed.notified();
+            if let Some(next) = self
+                .wanted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front()
+            {
+                return next;
+            }
+            changed.await;
+        }
+    }
+}
+
+/// What a voice session plays sounds as: its call's scope and this device's
+/// run in it, the signing device, and what it reads the call's authority
+/// and clips from.
+pub(crate) struct SoundboardSetup {
+    pub(crate) scope: SoundboardScope,
+    pub(crate) run_id: SoundboardRunId,
+    pub(crate) account_id: AccountId,
+    pub(crate) device: Arc<DeviceKeyBundle>,
+    pub(crate) authority: Arc<dyn SoundboardAuthority>,
+    pub(crate) clips: Arc<SoundboardClips>,
+}
+
+impl SoundboardSetup {
+    /// A DIRECT call's: its session id is the scope, `run_id` one random
+    /// id for the call.
+    pub(crate) fn direct(
+        session_id: AudioSessionId,
+        run_id: SoundboardRunId,
+        account_id: AccountId,
+        device: Arc<DeviceKeyBundle>,
+        clips: Arc<SoundboardClips>,
+    ) -> Self {
+        Self {
+            scope: SoundboardScope::direct(session_id),
+            run_id,
+            account_id,
+            device,
+            authority: Arc::new(DirectCall),
+            clips,
+        }
+    }
+}
+
+/// A DIRECT link's authenticated peer device, the only origin a DIRECT
+/// call's play may have.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DirectOrigin {
+    pub(super) account_id: AccountId,
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+    pub(super) signing_key: Ed25519PublicKey,
+}
+
+/// Where an admitted play's clip comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ClipSource {
+    Default(u16),
+    Space {
+        room_id: RoomId,
+        sound_id: RoomOperationId,
+        hash: [u8; 32],
+    },
+}
+
+/// A play [`Soundboard::admit`] took.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Admitted {
+    pub(super) sender: VoiceSpeaker,
+    pub(super) pack: SoundPackRef,
+    pub(super) sound: SoundRef,
+    pub(super) clip: ClipSource,
+}
+
+/// One sender's play bucket.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PlayBucket {
+    tokens: u32,
+    /// Since when the spent tokens refill.
+    at_ms: u64,
+}
+
+impl PlayBucket {
+    pub(super) const fn full(now_ms: u64) -> Self {
+        Self {
+            tokens: SOUNDBOARD_BURST,
+            at_ms: now_ms,
+        }
+    }
+
+    fn refill(&mut self, now_ms: u64) {
+        let regained = now_ms.saturating_sub(self.at_ms) / SOUNDBOARD_REFILL_MS;
+        if regained == 0 {
+            return;
+        }
+        let tokens = u64::from(self.tokens).saturating_add(regained);
+        if tokens >= u64::from(SOUNDBOARD_BURST) {
+            self.tokens = SOUNDBOARD_BURST;
+            self.at_ms = now_ms;
+        } else {
+            // Below the burst, so it fits.
+            self.tokens = tokens as u32;
+            self.at_ms += regained * SOUNDBOARD_REFILL_MS;
+        }
+    }
+
+    /// Takes one play at `now_ms`; when spent, how long until one is back.
+    pub(super) fn take(&mut self, now_ms: u64) -> Result<(), u64> {
+        self.refill(now_ms);
+        if self.tokens == SOUNDBOARD_BURST {
+            self.at_ms = now_ms;
+        }
+        if self.tokens == 0 {
+            return Err((self.at_ms + SOUNDBOARD_REFILL_MS)
+                .saturating_sub(now_ms)
+                .max(1));
+        }
+        self.tokens -= 1;
+        Ok(())
+    }
+
+    fn is_full(&mut self, now_ms: u64) -> bool {
+        self.refill(now_ms);
+        self.tokens == SOUNDBOARD_BURST
+    }
+}
+
+/// One voice session's soundboard (see the module doc).
+pub(super) struct Soundboard {
+    setup: SoundboardSetup,
+    player: SoundPlayer<SoundSender>,
+    bucket: PlayBucket,
+    /// The sequence of this device's last play in its run.
+    sequence: u64,
+    /// Each sender heard here's bucket; a full one is forgotten.
+    listeners: BTreeMap<AccountId, PlayBucket>,
+    /// Each sender run's highest sequence and when it was last heard.
+    runs: HashMap<(AccountId, SoundboardRunId), (u64, u64)>,
+    /// The Space sounds asked for this session, once each.
+    wanted: BTreeSet<RoomOperationId>,
+    counters: Arc<Mutex<SoundboardCounters>>,
+    events: broadcast::Sender<SoundboardPlayed>,
+}
+
+impl Soundboard {
+    pub(super) fn new(
+        setup: SoundboardSetup,
+        counters: Arc<Mutex<SoundboardCounters>>,
+        events: broadcast::Sender<SoundboardPlayed>,
+        now_ms: u64,
+    ) -> Self {
+        Self {
+            setup,
+            player: SoundPlayer::new(),
+            bucket: PlayBucket::full(now_ms),
+            sequence: 0,
+            listeners: BTreeMap::new(),
+            runs: HashMap::new(),
+            wanted: BTreeSet::new(),
+            counters,
+            events,
+        }
+    }
+
+    fn count(&self, counter: impl FnOnce(&mut SoundboardCounters) -> &mut u64) {
+        let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
+        let value = counter(&mut counters);
+        *value = value.saturating_add(1);
+    }
+
+    /// The clip this device plays `sound` of `pack` with, once the pack is
+    /// one the call resolves and the local account may play.
+    fn own_clip(
+        &self,
+        pack: SoundPackRef,
+        sound: SoundRef,
+    ) -> Result<Arc<SoundClip>, SoundboardPlayError> {
+        let resolvable = pack == SoundPackRef::DEFAULT
+            || matches!(
+                self.setup.scope,
+                SoundboardScope::Space { room_id, .. } if pack.room_id() == Some(room_id)
+            );
+        if !resolvable {
+            return Err(SoundboardPlayError::PackUnavailable);
+        }
+        if let SoundboardScope::Space {
+            room_id,
+            channel_id,
+        } = self.setup.scope
+            && !self
+                .setup
+                .authority
+                .may_play(room_id, channel_id, self.setup.account_id)
+        {
+            return Err(SoundboardPlayError::NotPermitted);
+        }
+        self.source(pack, sound)
+            .and_then(|source| self.clip(source))
+            .ok_or(SoundboardPlayError::ClipUnavailable)
+    }
+
+    fn clip(&self, source: ClipSource) -> Option<Arc<SoundClip>> {
+        match source {
+            ClipSource::Default(id) => self.setup.clips.default_clip(id),
+            ClipSource::Space { hash, .. } => self.setup.clips.decoded(&hash),
+        }
+    }
+
+    /// Signs this device's play of `sound` of `pack` at `now_ms` and returns
+    /// it with its clip: the pack checked, the local account's standing
+    /// checked and its bucket spent before anything is signed. A clip not on
+    /// this device is asked for and refused.
+    pub(super) fn sign_own(
+        &mut self,
+        pack: SoundPackRef,
+        sound: SoundRef,
+        now_ms: u64,
+    ) -> Result<(SoundboardPlay, Arc<SoundClip>), SoundboardPlayError> {
+        let clip = match self.own_clip(pack, sound) {
+            Ok(clip) => clip,
+            Err(SoundboardPlayError::ClipUnavailable) => {
+                if let (Some(room_id), Some(sound_id)) = (pack.room_id(), sound.space_id()) {
+                    self.ask_for(room_id, sound_id);
+                }
+                return Err(SoundboardPlayError::ClipUnavailable);
+            }
+            Err(error) => return Err(error),
+        };
+        if let Err(retry_after_ms) = self.bucket.take(now_ms) {
+            self.count(|counters| &mut counters.rate_limited);
+            return Err(SoundboardPlayError::RateLimited { retry_after_ms });
+        }
+        let sequence = self.sequence.saturating_add(1);
+        let play = self
+            .setup
+            .device
+            .sign_soundboard_play(SoundboardPlayUnsigned {
+                version: WireVersion::new(),
+                scope: self.setup.scope,
+                sender_account_id: self.setup.account_id,
+                sender_device_id: self.setup.device.device_id(),
+                sender_device_generation: self.setup.device.generation(),
+                run_id: self.setup.run_id,
+                sequence,
+                created_at_ms: now_ms,
+                pack,
+                sound,
+                ext: OpaqueExtensions::default(),
+            })
+            .map_err(|_| SoundboardPlayError::Unavailable)?;
+        self.sequence = sequence;
+        self.count(|counters| &mut counters.played);
+        Ok((play, clip))
+    }
+
+    /// Starts this device's own play on its player, at the master volume.
+    pub(super) fn start_own(&mut self, play: &SoundboardPlay, clip: Arc<SoundClip>, muted: bool) {
+        self.player.start(SoundSender::LocalSender, clip);
+        self.tell(SoundboardPlayed {
+            sender_account_id: self.setup.account_id,
+            pack: play.unsigned.pack,
+            sound: play.unsigned.sound,
+            local: true,
+            muted,
+        });
+    }
+
+    /// Plays `clip` on this device only.
+    pub(super) fn preview(&mut self, clip: Arc<SoundClip>) {
+        self.player.start(SoundSender::LocalPreview, clip);
+    }
+
+    /// Checks one play that arrived on a link (see the module doc's
+    /// order); `direct` is the link's peer on a DIRECT call. `None` for a
+    /// play dropped, counted unless it is this device's own.
+    pub(super) fn admit(
+        &mut self,
+        play: &SoundboardPlay,
+        direct: Option<DirectOrigin>,
+        now_ms: u64,
+    ) -> Option<Admitted> {
+        let unsigned = &play.unsigned;
+        if play.validate_shape().is_err() || unsigned.scope != self.setup.scope {
+            return self.invalid();
+        }
+        if unsigned.sender_device_id == self.setup.device.device_id() {
+            return None;
+        }
+        if now_ms.saturating_sub(unsigned.created_at_ms) > SOUNDBOARD_MAX_AGE_MS
+            || unsigned.created_at_ms > now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+        {
+            return self.invalid();
+        }
+        let account_id = unsigned.sender_account_id;
+        let key = match unsigned.scope {
+            SoundboardScope::Space { room_id, .. } => self.setup.authority.device_key(
+                room_id,
+                account_id,
+                unsigned.sender_device_id,
+                unsigned.sender_device_generation,
+            ),
+            SoundboardScope::Direct { .. } => direct
+                .filter(|origin| {
+                    origin.account_id == account_id
+                        && origin.device_id == unsigned.sender_device_id
+                        && origin.device_generation == unsigned.sender_device_generation
+                })
+                .map(|origin| origin.signing_key),
+            SoundboardScope::Unknown { .. } => None,
+        };
+        let Some(key) = key else {
+            return self.invalid();
+        };
+        if verify_soundboard_play_signature(key, play).is_err() {
+            return self.invalid();
+        }
+        if let SoundboardScope::Space {
+            room_id,
+            channel_id,
+        } = unsigned.scope
+            && !self
+                .setup
+                .authority
+                .may_play(room_id, channel_id, account_id)
+        {
+            return self.invalid();
+        }
+        self.runs
+            .retain(|_, (_, heard_ms)| now_ms.saturating_sub(*heard_ms) < RUN_MEMORY_MS);
+        let run = self
+            .runs
+            .entry((account_id, unsigned.run_id))
+            .or_insert((0, now_ms));
+        if unsigned.sequence <= run.0 {
+            return self.invalid();
+        }
+        *run = (unsigned.sequence, now_ms);
+        self.listeners.retain(|_, bucket| !bucket.is_full(now_ms));
+        if self
+            .listeners
+            .entry(account_id)
+            .or_insert(PlayBucket::full(now_ms))
+            .take(now_ms)
+            .is_err()
+        {
+            self.count(|counters| &mut counters.rate_limited);
+            return None;
+        }
+        let Some(clip) = self.source(unsigned.pack, unsigned.sound) else {
+            return self.invalid();
+        };
+        Some(Admitted {
+            sender: VoiceSpeaker {
+                account_id,
+                device_id: unsigned.sender_device_id,
+            },
+            pack: unsigned.pack,
+            sound: unsigned.sound,
+            clip,
+        })
+    }
+
+    /// Where `sound` of `pack` plays from: a default id the default pack
+    /// holds, or a sound of a Space's playable pack.
+    fn source(&self, pack: SoundPackRef, sound: SoundRef) -> Option<ClipSource> {
+        match (pack.room_id(), sound.default_id(), sound.space_id()) {
+            (None, Some(id), None) if pack == SoundPackRef::DEFAULT => DEFAULT_SOUND_IDS
+                .contains(&id)
+                .then_some(ClipSource::Default(id)),
+            (Some(room_id), None, Some(sound_id)) => Some(ClipSource::Space {
+                room_id,
+                sound_id,
+                hash: self.setup.authority.playable_clip(room_id, sound_id)?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn invalid(&self) -> Option<Admitted> {
+        self.count(|counters| &mut counters.dropped_invalid);
+        None
+    }
+
+    /// Plays an admitted play, muted here or not, so a clip keeps its
+    /// timeline when unmuted; one whose clip is not on this device is
+    /// dropped as missing and its Space clip asked for. Whether it started.
+    pub(super) fn play_admitted(&mut self, admitted: Admitted, muted: bool) -> bool {
+        let Some(clip) = self.clip(admitted.clip) else {
+            self.count(|counters| &mut counters.dropped_missing);
+            if let ClipSource::Space {
+                room_id, sound_id, ..
+            } = admitted.clip
+            {
+                self.ask_for(room_id, sound_id);
+            }
+            return false;
+        };
+        if muted {
+            self.count(|counters| &mut counters.dropped_muted);
+        } else {
+            self.count(|counters| &mut counters.heard);
+        }
+        self.player
+            .start(SoundSender::Speaker(admitted.sender), clip);
+        self.tell(SoundboardPlayed {
+            sender_account_id: admitted.sender.account_id,
+            pack: admitted.pack,
+            sound: admitted.sound,
+            local: false,
+            muted,
+        });
+        true
+    }
+
+    /// Asks for a Space clip once this session.
+    fn ask_for(&mut self, room_id: RoomId, sound_id: RoomOperationId) {
+        if self.wanted.insert(sound_id) {
+            self.setup.clips.want(room_id, sound_id);
+        }
+    }
+
+    fn tell(&self, played: SoundboardPlayed) {
+        // Nobody listening is fine: the event is only for a sound chip.
+        let _ = self.events.send(played);
+    }
+
+    /// One frame of every clip playing, each advanced by 20 ms.
+    pub(super) fn next_frames(&mut self) -> Vec<(SoundSender, [i16; FRAME_SAMPLES_PER_CHANNEL])> {
+        self.player.next_frame()
+    }
+
+    /// The remote senders whose clips play now.
+    pub(super) fn playing_speakers(&self) -> impl Iterator<Item = VoiceSpeaker> + '_ {
+        self.player.playing().filter_map(|sender| match sender {
+            SoundSender::Speaker(speaker) => Some(speaker),
+            SoundSender::LocalSender | SoundSender::LocalPreview => None,
+        })
+    }
+}

@@ -22,7 +22,9 @@
 //!
 //! The link's control reader hands a screen share's controls (T13) to the
 //! link's stream inbox, the call's share hub; the share runs its own video
-//! streams on the link beside the voice session.
+//! streams on the link beside the voice session. A soundboard play goes to
+//! the voice session, which checks its origin itself: on a forwarder link it
+//! may be another participant's.
 
 use std::sync::{
     Arc,
@@ -37,6 +39,7 @@ use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
     ids::{AccountId, AudioSessionId, DeviceId},
     limits::{AUDIO_JITTER_BUFFER_FRAMES, AUDIO_RECEIVER_REPORT_JITTER_US},
+    soundboard::SoundboardPlay,
     voice_bundle::{VoiceBundleEntry, decode_voice_bundle, encode_voice_bundle},
     voice_link::{ForwardControl, VoiceLinkCloseReason, VoiceLinkReceiverReport},
     voice_state::VoiceJoinId,
@@ -108,6 +111,7 @@ pub(crate) struct SpaceLinkEnded {
 enum SpaceControl {
     Grant(SignedMediaKeyGrant),
     Report(VoiceLinkReceiverReport),
+    Soundboard(SoundboardPlay),
 }
 
 /// One Space voice link as a link of a voice session (see the module doc).
@@ -353,6 +357,19 @@ impl SpaceLink {
         Ok(())
     }
 
+    /// Sends a soundboard play, this device's or one it relays, unchanged.
+    /// A play is best effort: one that finds the control queue full is
+    /// dropped, never the link.
+    pub(super) fn send_soundboard(&self, play: &SoundboardPlay) {
+        if self
+            .control_tx
+            .try_send(SpaceControl::Soundboard(play.clone()))
+            .is_err()
+        {
+            tracing::debug!("space voice link: a soundboard play found the control queue full");
+        }
+    }
+
     /// Installs the peer's media key grant, answering a new epoch with ours.
     pub(super) fn accept_key_grant(
         &mut self,
@@ -480,6 +497,7 @@ fn spawn_space_link_tasks(
                 let sent = match message {
                     SpaceControl::Grant(grant) => link.send_media_key_grant(grant).await,
                     SpaceControl::Report(report) => link.send_receiver_report(report).await,
+                    SpaceControl::Soundboard(play) => link.send_soundboard(play).await,
                 };
                 if let Err(error) = sent {
                     report_failure(&events, id, error).await;
@@ -550,18 +568,16 @@ fn spawn_space_link_tasks(
                         tracing::debug!(tag, "space voice link: the peer knows no such control");
                         continue;
                     }
-                    // A soundboard play is a call-wide control the voice
-                    // session takes: this carrier slice forwards nothing into
-                    // the media path, so it is skipped until the play path
-                    // consumes it. It shares the stream-control budget, so a
-                    // flood of valid plays closes only this link.
-                    Ok(VoiceLinkControl::Soundboard(_play)) => {
+                    // A soundboard play goes to the voice session, which checks
+                    // it. It shares the stream-control budget, so a flood of
+                    // valid plays closes only this link.
+                    Ok(VoiceLinkControl::Soundboard(play)) => {
                         if !stream_admission.admit(tokio::time::Instant::now()) {
                             link.close(hub_core::voice_link::VoiceLinkCloseReason::DONE)
                                 .await;
                             return;
                         }
-                        continue;
+                        LinkEventKind::Soundboard(play)
                     }
                     Err(error) => {
                         report_failure(&events, id, error).await;

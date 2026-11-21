@@ -324,7 +324,7 @@ pub use audio_runtime::{
     MediaQueuePush, MediaSpeaking, MeterReading, PeerVolume, PreparedAudioSession, VoiceLinkId,
     VoiceLinkKind, VoiceMediaSettings, VoiceReceiveTotals, VoiceSession, VoiceSessionLinks,
     VoiceSessionReport, VoiceTuning, incoming_audio_responder, live_audio_media_channel,
-    prepare_audio_session, run_live_audio_session, start_voice_session,
+    prepare_audio_session, run_live_audio_session,
 };
 pub use audio_runtime::{
     CameraEncoding, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
@@ -333,6 +333,9 @@ pub use audio_runtime::{
     ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer,
     StreamSettings, TrackKind, VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk,
     WatchEnd, WatchParent, WatchSession, WatchStatus, WatchTotals, camera_encodings,
+};
+pub use audio_runtime::{
+    DEFAULT_SOUND_IDS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed,
 };
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,
@@ -620,6 +623,7 @@ pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
     ScopedJoinPreviewStatus, ScopedJoinPreviewer, ScopedPreviewDial,
 };
+pub use scoped_room::{ScopedSpaceSoundAdded, ScopedSpaceSoundSummary};
 pub use scoped_room::{ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus};
 pub use scoped_room::{SpaceRelayTrust, canonical_space_relays};
 pub use scoped_session_priorities::{
@@ -843,6 +847,9 @@ pub struct HubApp {
     device_connection_observations:
         Arc<device_connection_observations::DeviceConnectionObservations>,
     voice_devices: audio_runtime::VoiceDeviceClaims,
+    /// Soundboard: the default pack the host registers and the decoded Space
+    /// clips every call plays from.
+    soundboard_clips: Arc<audio_runtime::SoundboardClips>,
     /// Plan slice V5b: this device's voice links and the media attached to
     /// its voice channel.
     scoped_voice_links: scoped_room::ScopedVoiceLinks,
@@ -1087,6 +1094,7 @@ impl HubApp {
                 device_connection_observations::DeviceConnectionObservations::default(),
             ),
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
+            soundboard_clips: Arc::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
             live_dm_rate: live_dm_rate::LiveDmRate::default(),
@@ -1645,6 +1653,25 @@ impl HubApp {
     #[must_use]
     pub fn account_sync(self: &Arc<Self>) -> AccountSyncUseCases {
         AccountSyncUseCases::new(Arc::clone(self))
+    }
+
+    /// Soundboard: replaces the default pack's decoded clips, which the host
+    /// reads from its own resources; ids outside [`DEFAULT_SOUND_IDS`] are
+    /// left out. Empty until the host registers it: a default sound then
+    /// plays nowhere here.
+    pub fn set_default_sound_clips(&self, clips: BTreeMap<u16, Arc<hub_audio::SoundClip>>) {
+        self.soundboard_clips.set_defaults(clips);
+    }
+
+    /// Soundboard: the default pack's clip `id`, when the host registered it.
+    #[must_use]
+    pub fn default_sound_clip(&self, id: u16) -> Option<Arc<hub_audio::SoundClip>> {
+        self.soundboard_clips.default_clip(id)
+    }
+
+    /// The clips every call of this app plays its sounds from.
+    pub(crate) fn soundboard_clips(&self) -> Arc<audio_runtime::SoundboardClips> {
+        Arc::clone(&self.soundboard_clips)
     }
 
     /// Scoped-room authoring and in-process admission use cases (ADR 0055
