@@ -1832,6 +1832,8 @@ fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
     if !lost.is_empty() {
         presence.drop_participations(room_id, &lost).apply(app);
     }
+    // A mini app's live session rides a participation too (note 33, S7r4).
+    super::app_realtime::end_on_lost_standing(app, room_id, &state);
 }
 
 /// Whether admitting `operation` may change anyone's voice standing: a

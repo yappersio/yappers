@@ -187,6 +187,13 @@ impl ScopedAppRealtime {
         self.lock().is_some()
     }
 
+    /// The Space and channel the live session runs in, if one runs.
+    pub(super) fn place(&self) -> Option<(RoomId, RoomChannelId, AccountId)> {
+        self.lock()
+            .as_ref()
+            .map(|session| (session.room_id, session.channel_id, session.account_id))
+    }
+
     /// Whether the live session runs in `channel_id` of `room_id`: this
     /// device's participation there is the session's, not a voice call.
     pub(super) fn holds(&self, room_id: RoomId, channel_id: RoomChannelId) -> bool {
@@ -416,7 +423,37 @@ fn send_on(targets: Vec<(Arc<VoiceLink>, Arc<AtomicUsize>)>, bytes: Arc<Vec<u8>>
     }
 }
 
+/// Ends the live session in `room_id` once this device's account lost its
+/// voice standing in the session's channel there -- a kick, ban, leave,
+/// revoke or role change -- the way the Space's voice participation ends
+/// (note 33, S7r4).
+pub(super) fn end_on_lost_standing(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    state: &hub_room::GovernanceState,
+) {
+    let Some((room, channel, account)) = app.scoped_app_realtime.place() else {
+        return;
+    };
+    if room == room_id
+        && state.voice_standing(account, channel).is_none()
+        && let Err(error) = app.scoped_rooms().leave_app_realtime()
+    {
+        tracing::debug!(?error, "app realtime: leaving after a lost standing failed");
+    }
+}
+
 impl ScopedRoomUseCases {
+    /// The Space a live session runs in, if one runs: hiding that Space on
+    /// this device ends it as it ends the voice call there.
+    #[must_use]
+    pub fn app_realtime_room(&self) -> Option<RoomId> {
+        self.app
+            .scoped_app_realtime
+            .place()
+            .map(|(room_id, _, _)| room_id)
+    }
+
     /// Joins the live session of the app room `channel_id` of `room_id` for
     /// its app `instance` (see the module doc's "Joining"). Joining again
     /// while joined to the same session hands a new channel and ends the

@@ -4946,6 +4946,18 @@ async fn stop_hidden_space_sessions(
             "scoped session runtime: leaving voice in a hidden Space failed"
         );
     }
+    // A mini app's live session there ends too (note 33, S7r4).
+    if let Some(room_id) = use_cases.app_realtime_room()
+        && space_hidden_here(app, local_account_id, room_id, directory)
+        && let Err(error) = use_cases.leave_app_realtime()
+    {
+        tracing::debug!(
+            account = ?local_account_id,
+            room = ?room_id,
+            ?error,
+            "scoped session runtime: leaving a mini app live session in a hidden Space failed"
+        );
+    }
     let rooms: BTreeSet<RoomId> = sessions.keys().map(|slot| slot.0).collect();
     let hidden: BTreeSet<RoomId> = rooms
         .into_iter()

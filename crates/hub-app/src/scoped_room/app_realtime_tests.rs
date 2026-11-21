@@ -633,6 +633,50 @@ async fn an_app_session_is_no_voice_call_and_a_voice_join_ends_it() {
     room.stop().await;
 }
 
+/// S7r4: a kick ends the kicked member's live session in that Space, as it
+/// ends a voice call there; nothing of it stays.
+#[tokio::test(start_paused = true)]
+async fn a_kick_ends_the_kicked_members_live_session() {
+    let _clock = TestClock::start();
+    let room = Room::new("ar-kick", 2, &[]).await;
+    let mut channel = room.join(1).expect("join the live session");
+    let member = &room.accounts[1];
+    assert!(member.app.scoped_rooms().app_realtime_joined());
+    room.accounts[0]
+        .app
+        .scoped_rooms()
+        .kick_member(
+            &room.accounts[0].device,
+            room.room_id,
+            member.account_id(),
+            9_000,
+        )
+        .expect("kick the member");
+    // The kick reaches the kicked device as any Space operation does (its
+    // session with the owner may already be gone): it imports the scope.
+    let space_ops = authoring::fetch_scope_operations(
+        room.accounts[0].app.store(),
+        authoring::space_scope(room.room_id),
+    )
+    .expect("read the owner's space scope");
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room.room_id, space_ops, Vec::new())
+        .expect("the kicked member imports the kick");
+    let ended = || !member.app.scoped_rooms().app_realtime_joined();
+    assert!(
+        eventually(LIVE_BOUND, &room.sessions, ended).await,
+        "the kicked member's live session never ended"
+    );
+    assert!(
+        next(&mut channel).await.is_none(),
+        "the app's channel ended"
+    );
+    assert!(test_support::join_id(&member.app).is_none());
+    room.stop().await;
+}
+
 /// The sender's own bucket drops a frame over budget before it leaves; a
 /// receiver drops what a modified sender pushes past the bucket, and a frame
 /// altered after signing, or signed by another device, is dropped.
