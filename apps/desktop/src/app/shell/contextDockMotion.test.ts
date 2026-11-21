@@ -2,7 +2,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {appliedAppearanceStore} from "../../shared/theme/applyAppearance";
 import {switchStatusStore} from "../../shared/theme/experienceSwitch";
 import {portalStore} from "../../shared/ui/portal/portalStore";
-import {dockExitStyle, dockFlip, dockPanePublished, ContextDockController, type DockBox} from "./contextDockMotion";
+import {dockExitStyle, dockFlip, dockPanePublished, endAnchored, ContextDockController, type DockBox} from "./contextDockMotion";
 
 class Effect { constructor(readonly target:Element) {} }
 class Matrix {
@@ -272,5 +272,17 @@ describe("Context dock cohort",()=>{
     expect(f.stage.animations[0].cancel).toHaveBeenCalled();
     f.controller.update(f.root as unknown as HTMLElement,"overlay",false,false);
     expect(f.controller.ownedExit()).toHaveLength(0);f.controller.dispose();
+  });
+});
+
+describe("End-anchored stage content",()=>{
+  const stage={left:304,top:72,width:854,height:816};
+  it("rides the end edge for a header's tools and a composer's buttons, not for the title or full-width content",()=>{
+    expect(endAnchored({left:798,top:85,width:348,height:34},stage)).toBe(true);
+    expect(endAnchored({left:1092,top:822,width:36,height:36},stage)).toBe(true);
+    expect(endAnchored({left:324,top:83,width:281,height:37},stage)).toBe(false);
+    expect(endAnchored({left:304,top:132,width:854,height:756},stage)).toBe(false);
+    // Centred content holds its place.
+    expect(endAnchored({left:631,top:400,width:200,height:80},stage)).toBe(false);
   });
 });
