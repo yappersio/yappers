@@ -96,11 +96,12 @@ use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 
 use super::{
     ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LanePosition, LaneVerdict,
-    ScopedAuthorization, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceReduction,
-    ScopedSpaceState, StatementReading, StatementTip, apply_admitted_operation,
-    apply_ineffective_operation, authorize_scoped_operation, canonical_operation_order,
-    content_fingerprint, extend_scoped_space, is_message_kind, lane_profile, lane_standing_at,
-    reduce_scoped_space, reduce_scoped_space_extensible, settle_unadmitted,
+    ScopedAuthorization, ScopedChainCutoffs, ScopedChannelHistory, ScopedHistoryAnchor,
+    ScopedRejectReason, ScopedSpaceReduction, ScopedSpaceState, StatementReading, StatementTip,
+    apply_admitted_operation, apply_ineffective_operation, authorize_scoped_operation,
+    canonical_operation_order, content_fingerprint, extend_scoped_space, is_message_kind,
+    lane_profile, lane_standing_at, reduce_scoped_space, reduce_scoped_space_extensible,
+    settle_unadmitted,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -3237,3 +3238,25 @@ fn equal_content_fingerprints_give_equal_lane_profiles() {
 /// reuse this module's history builders and the fold as their oracle.
 #[path = "governance/tests.rs"]
 mod subject_model;
+
+/// HUNT-sync-3/4: a `FROM_GRANT` reader is shown content from its anchor's signed time less
+/// `ALLOWED_CLOCK_SKEW_MS` on, and nothing below that floor; an anchor near the epoch floors
+/// at zero.
+#[test]
+fn a_history_anchor_shows_from_its_skew_floor() {
+    let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    let anchor = ScopedHistoryAnchor {
+        created_at_ms: 10 * skew,
+        operation_id: RoomOperationId::from_bytes([7; 32]),
+    };
+    let history = ScopedChannelHistory::FromAnchor(anchor);
+    assert_eq!(anchor.floor_ms(), 9 * skew);
+    assert!(history.shows(9 * skew));
+    assert!(!history.shows(9 * skew - 1));
+    assert!(ScopedChannelHistory::AllRetained.shows(0));
+    let early = ScopedHistoryAnchor {
+        created_at_ms: skew / 2,
+        ..anchor
+    };
+    assert_eq!(early.floor_ms(), 0);
+}

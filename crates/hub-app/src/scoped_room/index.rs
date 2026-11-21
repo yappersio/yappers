@@ -2133,7 +2133,7 @@ impl CounterBasis {
             marker: marker.map(|marker| (marker.created_at_ms, marker.operation_id)),
             history_floor: match history {
                 ScopedChannelHistory::AllRetained => 0,
-                ScopedChannelHistory::FromAnchor(anchor) => anchor.created_at_ms,
+                ScopedChannelHistory::FromAnchor(anchor) => anchor.floor_ms(),
             },
         }
     }
@@ -10125,7 +10125,7 @@ impl ScopedRoomUseCases {
             }
             ScopedChannelHistory::FromAnchor(anchor) => timeline_key(
                 topic,
-                anchor.created_at_ms,
+                anchor.floor_ms(),
                 RoomOperationId::from_bytes(ZERO_ID),
             ),
         };

@@ -409,7 +409,8 @@ fn a_member_joining_after_two_rotations_reads_every_epoch_by_default() {
 
 /// Under a `FROM_GRANT` history policy a member joining after a rotation is
 /// sealed the current epoch alone and is shown only what is sent after its
-/// join: an earlier message of that same epoch stays admitted with effect,
+/// join (less the clock-skew margin): an earlier message of that same epoch,
+/// signed more than `ALLOWED_CLOCK_SKEW_MS` before the join, stays admitted with effect,
 /// but is neither listed nor counted unread, while the owner reads all. The
 /// kick's rotation waits for the send path, so the message before the join is
 /// in the epoch after the rotation.
@@ -452,8 +453,8 @@ fn a_member_joining_under_from_grant_reads_only_from_its_join() {
         RoomHistoryEntitlement::FROM_GRANT
     );
 
-    let joined = join_through(&owner, &dave, room_id, 3_000);
-    send(&owner, room_id, channel_id, "after the join", 3_100);
+    let joined = join_through(&owner, &dave, room_id, 400_000);
+    send(&owner, room_id, channel_id, "after the join", 400_100);
     let state = space_state(&owner, room_id);
     assert_eq!(
         state.join_history(joined),
@@ -489,8 +490,10 @@ fn a_member_joining_under_from_grant_reads_only_from_its_join() {
     assert_eq!(readable_texts(&owner, room_id, channel_id), expected);
 }
 
+/// HUNT-sync-3/4: a `FROM_GRANT` reader is shown content from its anchor's floor on -- the
+/// anchor's signed time less `ALLOWED_CLOCK_SKEW_MS` -- and nothing a millisecond below it.
 #[test]
-fn a_signed_anchor_excludes_the_preceding_millisecond_on_each_read_path() {
+fn a_signed_anchor_excludes_the_millisecond_below_its_floor_on_each_read_path() {
     let owner = TestAccount::create("history-anchor-owner");
     let member = TestAccount::create("history-anchor-member");
     let (room, channel) = room_with_members(&owner, &[], 1_000);
@@ -504,13 +507,13 @@ fn a_signed_anchor_excludes_the_preceding_millisecond_on_each_read_path() {
             2_000,
         )
         .unwrap();
-    let before = send(&owner, room, channel, "preanchor", 5_019);
+    let before = send(&owner, room, channel, "preanchor", 100_019);
     let view = rooms
         .scoped_message_view(owner.device(), room, channel, before)
         .unwrap()
         .unwrap();
     rooms
-        .pin_message(owner.device(), room, channel, view.message_id, 5_019)
+        .pin_message(owner.device(), room, channel, view.message_id, 100_019)
         .unwrap();
     assert_eq!(
         rooms
@@ -520,22 +523,22 @@ fn a_signed_anchor_excludes_the_preceding_millisecond_on_each_read_path() {
             .len(),
         1
     );
-    let joined = join_through(&owner, &member, room, 5_000);
-    send(&owner, room, channel, "postanchor", 5_200);
+    let joined = join_through(&owner, &member, room, 400_000);
+    send(&owner, room, channel, "postanchor", 400_200);
     catch_up(&owner, &member, room, channel);
     let state = space_state(&member, room);
     assert_eq!(
         state.channel_history(member.account_id(), channel),
         Some(hub_room::ScopedChannelHistory::FromAnchor(
             hub_room::ScopedHistoryAnchor {
-                created_at_ms: 5_020,
+                created_at_ms: 400_020,
                 operation_id: joined,
             }
         ))
     );
     assert_eq!(
         index::history_position_time(owner.app.store(), before).unwrap(),
-        Some(5_019)
+        Some(100_019)
     );
     let reader = member.app.scoped_rooms();
     assert_eq!(readable_texts(&member, room, channel), ["postanchor"]);
@@ -568,7 +571,8 @@ fn a_signed_anchor_excludes_the_preceding_millisecond_on_each_read_path() {
 }
 
 /// A private channel's grant decides its grantee's history there: bob,
-/// granted `FROM_GRANT`, is shown only what follows his grant, while carol,
+/// granted `FROM_GRANT`, is shown only what follows his grant (less the
+/// clock-skew margin), while carol,
 /// granted `ALL_RETAINED`, reads the message sent before both grants too.
 #[test]
 fn a_private_channel_grant_decides_whether_earlier_messages_show() {
@@ -583,8 +587,8 @@ fn a_private_channel_grant_decides_whether_earlier_messages_show() {
     send(&owner, room_id, staff, "before the grants", 2_100);
     let state = space_state(&owner, room_id);
     for (member, history, now_ms) in [
-        (&bob, RoomHistoryEntitlement::FROM_GRANT, 2_200),
-        (&carol, RoomHistoryEntitlement::ALL_RETAINED, 2_300),
+        (&bob, RoomHistoryEntitlement::FROM_GRANT, 400_000),
+        (&carol, RoomHistoryEntitlement::ALL_RETAINED, 400_100),
     ] {
         let membership_operation_id = state
             .membership(member.account_id())
@@ -604,7 +608,7 @@ fn a_private_channel_grant_decides_whether_earlier_messages_show() {
             )
             .expect("grant the private channel");
     }
-    send(&owner, room_id, staff, "after the grants", 2_400);
+    send(&owner, room_id, staff, "after the grants", 400_200);
 
     for member in [&bob, &carol] {
         catch_up(&owner, member, room_id, staff);
@@ -713,7 +717,6 @@ fn an_epoch_the_issuer_cannot_open_is_sealed_by_a_channel_managers_next_send() {
 /// after the join (the "welcome!" replies) then sits below the anchor, and the joiner never
 /// lists it, although it was written after the join was admitted and sealed.
 #[test]
-#[ignore = "HUNT-sync-3: a FROM_GRANT joiner whose clock is ahead never sees messages sent right after its join"]
 fn hunt_sync_a_from_grant_joiner_with_a_fast_clock_misses_messages_sent_after_its_join() {
     let owner = TestAccount::create("hunt-skew-owner");
     let bob = TestAccount::create("hunt-skew-bob");
@@ -767,7 +770,6 @@ fn hunt_sync_a_from_grant_joiner_with_a_fast_clock_misses_messages_sent_after_it
 /// written after it caught up on the join and the seal, is signed below the joiner's anchor and
 /// never reaches the joiner.
 #[test]
-#[ignore = "HUNT-sync-4: a writer whose clock is a minute behind is never shown to a FROM_GRANT joiner after the join"]
 fn hunt_sync_a_slow_writer_reply_after_a_from_grant_join_never_reaches_the_joiner() {
     let owner = TestAccount::create("hunt-slow-owner");
     let bob = TestAccount::create("hunt-slow-bob");

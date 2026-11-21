@@ -265,8 +265,10 @@ async fn attachment_permit_requires_a_live_reference_in_the_requesters_history()
         .channel_current_epoch_id(room_id, channel_id)
         .unwrap();
     for (member, history, base) in [
-        (&from_grant, RoomHistoryEntitlement::FROM_GRANT, 1200),
-        (&retained, RoomHistoryEntitlement::ALL_RETAINED, 1300),
+        // Past the clock-skew margin after the attachment (HUNT-sync-3/4), so it lies below the
+        // FROM_GRANT joiner's history floor.
+        (&from_grant, RoomHistoryEntitlement::FROM_GRANT, 400_000),
+        (&retained, RoomHistoryEntitlement::ALL_RETAINED, 400_100),
     ] {
         let uses = owner.app.scoped_rooms();
         uses.set_history_policy(owner.device(), room_id, history, base)
@@ -362,7 +364,7 @@ async fn attachment_permit_requires_a_live_reference_in_the_requesters_history()
                 reference.origin_operation_id,
                 ranges.clone(),
                 owner.device(),
-                2000,
+                400_500,
             )
             .unwrap()
     };
@@ -393,7 +395,7 @@ async fn attachment_permit_requires_a_live_reference_in_the_requesters_history()
         "an old unsafe reservation cannot pass GET revalidation"
     );
     let (reshare, object) =
-        build_message_with_attachment_reference(&owner, room_id, channel_id, &reference, 1500);
+        build_message_with_attachment_reference(&owner, room_id, channel_id, &reference, 400_200);
     let visible_reference = reshare.unsigned.operation_id;
     owner
         .app
@@ -417,7 +419,13 @@ async fn attachment_permit_requires_a_live_reference_in_the_requesters_history()
     owner
         .app
         .scoped_rooms()
-        .delete_message(owner.device(), room_id, channel_id, visible_reference, 1600)
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            visible_reference,
+            400_600,
+        )
         .unwrap();
     assert!(
         !owner
