@@ -6,9 +6,10 @@
 //! position are literally the same coordinate, never two independent
 //! notions of "where am I".
 //!
-//! The table remains device-local and never overwrites a sibling's UI markers.
-//! Batch 15 derives signed account-private read receipts from these positions to suppress
-//! sibling wakes. Those receipts use existing own-account sync, never Space dissemination.
+//! Read state syncs across the account's own devices (owner decision 2026-11-21): signed
+//! account-private read receipts derived from these positions travel by own-account sync,
+//! never Space dissemination, and a sibling's newer position is adopted here through
+//! [`Store::adopt_room_scoped_read_markers_if_evidence_current`], max-merged like any read.
 //!
 //! `hub-app`'s `scoped_room::read_marker` module is the use-case layer on
 //! top of this table: it resolves a caller's target message to a position
@@ -114,7 +115,8 @@ impl Store {
     /// `local_account_id`'s current read-marker position for `room_id`'s
     /// `channel_id`, or `None` if this device has never marked anything
     /// read there.
-    /// Bounded restart replay for account-private wake suppression. A corrupt row is skipped.
+    /// Bounded replay for the account-private read receipts siblings adopt. A corrupt row is
+    /// skipped.
     pub fn room_scoped_read_markers(
         &self,
         account: AccountId,
@@ -188,7 +190,7 @@ impl Store {
             channel_id,
             candidate,
             None,
-            false,
+            LateClear::Keep,
         )?
         .ok_or(RoomScopedReadMarkerError::Corrupt)
     }
@@ -210,7 +212,7 @@ impl Store {
             channel_id,
             candidate,
             Some(evidence_revision),
-            false,
+            LateClear::Keep,
         )
     }
 
@@ -235,7 +237,7 @@ impl Store {
             channel_id,
             candidate,
             Some(evidence_revision),
-            true,
+            LateClear::Always,
         )
     }
 
@@ -256,7 +258,28 @@ impl Store {
             room_id,
             marks,
             Some(evidence_revision),
-            true,
+            LateClear::Always,
+        )
+    }
+
+    /// Adopts read positions a sibling device of the same account signed (owner decision
+    /// 2026-11-21): [`Self::mark_room_scoped_channels_read_if_evidence_current`], except that a
+    /// channel's late-unread rows are cleared only when the sibling's position moves this
+    /// device's marker. An older or equal position changes nothing: a sibling never un-reads,
+    /// and an echo of a position this device already holds never clears a later arrival.
+    pub fn adopt_room_scoped_read_markers_if_evidence_current(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        marks: &[(RoomChannelId, RoomScopedReadMarkerPosition)],
+        evidence_revision: RoomScopedReadHintEvidence,
+    ) -> Result<Option<Vec<RoomScopedChannelRead>>, RoomScopedReadMarkerError> {
+        self.mark_read_in_one_write(
+            local_account_id,
+            room_id,
+            marks,
+            Some(evidence_revision),
+            LateClear::WhenMoved,
         )
     }
 
@@ -267,7 +290,7 @@ impl Store {
         channel_id: RoomChannelId,
         candidate: RoomScopedReadMarkerPosition,
         evidence_revision: Option<RoomScopedReadHintEvidence>,
-        clear_late: bool,
+        clear_late: LateClear,
     ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
         Ok(self
             .mark_read_in_one_write(
@@ -286,7 +309,7 @@ impl Store {
         room_id: RoomId,
         marks: &[(RoomChannelId, RoomScopedReadMarkerPosition)],
         evidence_revision: Option<RoomScopedReadHintEvidence>,
-        clear_late: bool,
+        clear_late: LateClear,
     ) -> Result<Option<Vec<RoomScopedChannelRead>>, RoomScopedReadMarkerError> {
         for (_, candidate) in marks {
             validate_position(*candidate)?;
@@ -321,7 +344,7 @@ impl Store {
                 (selected, current != Some(selected))
             };
             let mut cleared = false;
-            if clear_late {
+            if clear_late == LateClear::Always || (clear_late == LateClear::WhenMoved && changed) {
                 let (start, end) = late_unread_range(local_account_id, room_id, channel_id);
                 let physical = RoomScopedIndexTable::LateUnread.physical();
                 let table = write.open_table(physical.definition())?;
@@ -361,6 +384,17 @@ impl Store {
         }
         Ok(Some(reads))
     }
+}
+
+/// Which late-unread rows (`room_scoped_late_unread`) a marker write also clears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LateClear {
+    /// None: a plain marker advance.
+    Keep,
+    /// Every row of the channel: a manual read on this device.
+    Always,
+    /// Every row of the channel, only when the write moved the marker: a sibling's read.
+    WhenMoved,
 }
 
 /// One channel's outcome in [`Store::mark_room_scoped_channels_read_if_evidence_current`].
@@ -721,6 +755,62 @@ mod tests {
             Some(position(1, 1))
         );
         assert_eq!(late_row(late.as_slice()), None);
+    }
+
+    /// A sibling's read (owner decision 2026-11-21) moves the marker and clears the channel's
+    /// late rows only when it is newer; an older or equal position leaves both, so a sibling
+    /// never un-reads and an echo never clears a later arrival.
+    #[test]
+    fn an_adopted_sibling_read_moves_forward_only_and_clears_late_rows_only_when_it_moves() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account, room, channel) = scope();
+        let late = crate::late_unread_key(account, room, channel, 1);
+        let put_late = || {
+            let mut rows = RoomScopedIndexDelta::for_room(room);
+            rows.put(RoomScopedIndexTable::LateUnread, &late, &[5; 32]);
+            store.commit_room_scoped_index(&rows).unwrap();
+        };
+        let late_held = || {
+            store
+                .room_scoped_index_get(RoomScopedIndexTable::LateUnread, late.as_slice())
+                .unwrap()
+                .is_some()
+        };
+        store
+            .advance_room_scoped_read_marker(account, room, channel, position(5, 5))
+            .unwrap();
+        put_late();
+        let evidence = store.room_scoped_read_hint_evidence(account).unwrap();
+        let adopt = |at: RoomScopedReadMarkerPosition| {
+            store
+                .adopt_room_scoped_read_markers_if_evidence_current(
+                    account,
+                    room,
+                    &[(channel, at)],
+                    evidence,
+                )
+                .unwrap()
+                .unwrap()[0]
+        };
+
+        for older in [position(3, 3), position(5, 5)] {
+            let read = adopt(older);
+            assert_eq!(read.position, position(5, 5), "never moves back");
+            assert!(!read.moved);
+            assert!(late_held(), "an older or equal read clears no late row");
+        }
+
+        let read = adopt(position(9, 9));
+        assert_eq!(read.position, position(9, 9));
+        assert!(read.moved);
+        assert!(!late_held(), "a newer read clears the channel's late rows");
+        assert_eq!(
+            store
+                .room_scoped_read_marker(account, room, channel)
+                .unwrap(),
+            Some(position(9, 9))
+        );
     }
 
     fn position(created_at_ms: u64, tag: u8) -> RoomScopedReadMarkerPosition {
