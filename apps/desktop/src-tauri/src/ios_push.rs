@@ -48,6 +48,19 @@ pub(crate) fn clear_delivered() {
     unsafe { hub_ios_clear_notifications() };
 }
 
+/// Removes the delivered notices of the conversation `tag` names: it was read here or on a
+/// sibling device (owner decision 2026-11-21). An account switch clears every notice, so the
+/// delivered ones are the open account's. A tag with a NUL byte names nothing.
+pub(crate) fn dismiss_conversation(tag: &str) {
+    unsafe extern "C" {
+        fn hub_ios_dismiss_conversation(tag: *const c_char);
+    }
+    let Ok(tag) = CString::new(tag) else {
+        return;
+    };
+    unsafe { hub_ios_dismiss_conversation(tag.as_ptr()) };
+}
+
 /// The app handle once setup installed it: a push that launched the app can arrive first.
 async fn installed_app() -> &'static AppHandle {
     loop {

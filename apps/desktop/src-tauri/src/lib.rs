@@ -1241,6 +1241,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     ios_callkit::spawn(app.clone(), runtime);
     #[cfg(target_os = "android")]
     background_notify::spawn(runtime);
+    system_notification::spawn_reads_elsewhere(app.clone(), runtime);
     relay_commands::spawn_events(app.clone(), runtime);
     relay_commands::spawn_last_resort_rebind(app.clone(), runtime);
     typing_events::spawn_events(app.clone(), runtime);

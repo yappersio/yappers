@@ -155,6 +155,15 @@ pub(crate) fn ring(
     );
 }
 
+/// Removes `account_id`'s notices of the conversation `tag` names: it was read here or on a
+/// sibling device (owner decision 2026-11-21).
+pub(crate) fn dismiss_conversation(account_id: &str, tag: &str) {
+    send(
+        "dismissConversation",
+        json!({ "accountId": account_id, "tag": tag }),
+    );
+}
+
 pub(crate) fn cancel_ring(call_id: String) {
     send("cancelRing", json!({ "callId": call_id }));
 }

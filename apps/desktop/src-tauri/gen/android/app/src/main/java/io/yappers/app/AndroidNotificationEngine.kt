@@ -220,6 +220,16 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     !closed && callId.matches(Regex("[0-9A-Za-z_.:-]{1,128}")) && post(accountId, title, body,
       target ?: "", false, callId, video, videoTitleHidden, caller)
 
+  /** Removes `accountId`'s notices of the conversation `tag` names, as `conversationTag` posts them. */
+  fun dismissConversation(accountId: String, tag: String) {
+    if (accountId.isEmpty() || tag.isEmpty() || tag.startsWith("ring:")) return
+    val receipts = readReceipts()
+    val read = receipts.filter { it.optString("tag") == tag && it.optString("accountId") == accountId }
+    if (read.isEmpty()) return
+    read.forEach { cancel(it) }
+    receipts.removeAll { it.optString("tag") == tag && it.optString("accountId") == accountId }
+    saveReceipts(receipts)
+  }
   fun cancelRing(callId: String) { manager.cancel("ring:$callId", RING_ID); LockedCallActivity.endFor(callId) }
 
   private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String,
