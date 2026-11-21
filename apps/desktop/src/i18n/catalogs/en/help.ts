@@ -133,6 +133,43 @@ export const helpMessages = {
         },
       },
     },
+    apps: {
+      title: "Mini apps",
+      entries: {
+        sealed: {
+          q: "What a mini app can reach",
+          a: "Mini apps run in a sealed view with no internet access. Never type your recovery words into one.",
+        },
+        appRoom: {
+          q: "What an app room is",
+          a: "A Space channel that runs one mini app for everyone in it. Someone who can install apps chooses it.",
+        },
+        appChange: {
+          q: "If the room's app changes",
+          a: "Update keeps everyone's data. Replace starts the app fresh, so what everyone did before is no longer shown.",
+        },
+        ledger: {
+          q: "If a room is a ledger",
+          a: "Every update is kept with who sent it and when. Nobody can remove past updates or start the app over.",
+        },
+        appArriving: {
+          q: "If a room's app is still on its way",
+          a: "Each device checks that the app file matches the one that was set, so everyone runs the same app. It arrives with the room.",
+        },
+        live: {
+          q: "Live sessions",
+          a: "Live sessions work in direct messages and app rooms. You can't join one while you're in a call, and a full session takes no one else.",
+        },
+        removeApp: {
+          q: "If you remove an app from a chat",
+          a: "The app and what it saved are deleted on this device only. The message stays, and the others keep their copy.",
+        },
+        lostAccess: {
+          q: "If someone is removed or loses a permission",
+          a: "They can't send new updates, but past ones stay, like messages. An update that crossed the change may stay on devices that already applied it. To clear a room, replace its app.",
+        },
+      },
+    },
     media: {
       title: "Calls, sounds and GIFs",
       entries: {

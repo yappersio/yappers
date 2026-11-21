@@ -129,6 +129,43 @@ export const helpMessages: MessageCatalog["help"] = {
         },
       },
     },
+    apps: {
+      title: "Mini uygulamalar",
+      entries: {
+        sealed: {
+          q: "Mini uygulama nelere ulaşabilir",
+          a: "Mini uygulamalar internete erişimi olmayan kapalı bir görünümde çalışır. Kurtarma kelimelerini asla birine yazma.",
+        },
+        appRoom: {
+          q: "Uygulama odası nedir",
+          a: "İçindeki herkes için tek bir mini uygulama çalıştıran bir Space kanalı. Uygulama yükleyebilen biri seçer.",
+        },
+        appChange: {
+          q: "Odanın uygulaması değişirse",
+          a: "Güncelleme herkesin verisini korur. Değiştirmek uygulamayı sıfırdan başlatır; herkesin önceden yaptıkları artık görünmez.",
+        },
+        ledger: {
+          q: "Oda bir defterse",
+          a: "Her güncelleme, kimin ne zaman gönderdiğiyle saklanır. Kimse geçmiş güncellemeleri silemez ya da uygulamayı baştan başlatamaz.",
+        },
+        appArriving: {
+          q: "Odanın uygulaması henüz gelmediyse",
+          a: "Her cihaz, uygulama dosyasının seçilenle aynı olduğunu kontrol eder; böylece herkes aynı uygulamayı çalıştırır. Dosya odayla birlikte gelir.",
+        },
+        live: {
+          q: "Canlı oturumlar",
+          a: "Canlı oturumlar özel mesajlarda ve uygulama odalarında çalışır. Aramadayken katılamazsın; dolu bir oturuma da kimse katılamaz.",
+        },
+        removeApp: {
+          q: "Bir uygulamayı sohbetten kaldırırsan",
+          a: "Uygulama ve kaydettikleri yalnızca bu cihazda silinir. Mesaj kalır, diğerleri kendi kopyasını tutar.",
+        },
+        lostAccess: {
+          q: "Biri çıkarılır ya da bir iznini kaybederse",
+          a: "Yeni güncelleme gönderemez, ama eskileri mesajlar gibi kalır. Değişiklikle kesişen bir güncelleme, onu zaten uygulamış cihazlarda kalabilir. Odayı temizlemek için uygulamasını değiştir.",
+        },
+      },
+    },
     media: {
       title: "Aramalar, sesler ve GIF'ler",
       entries: {
