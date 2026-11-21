@@ -160,13 +160,18 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   }, [phase]);
 
   // Note 33, S7: "Live" while the app's realtime channel is joined; a new app starts without it.
+  // S7r2: an app room's live session can refuse the join: this device is in a call, or it is full.
   const [live, setLive] = useState(false);
+  const [refused, setRefused] = useState<"busy" | "full" | null>(null);
   useEffect(() => {
     setLive(false);
+    setRefused(null);
     let stopped = false;
     let unlisten: (() => void) | null = null;
     void listenWebxdcRealtime((change) => {
-      if (change.instance === instance.instance) setLive(change.live);
+      if (change.instance !== instance.instance) return;
+      setLive(change.live);
+      setRefused(change.refused);
     }).then((stop) => {
       if (stopped) stop();
       else unlisten = stop;
@@ -199,11 +204,17 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             >
               {name}
             </h2>
-            {live && phase === "open" && (
-              <span data-scope="webxdc-pane" data-part="live"
+            {phase === "open" && (live || refused !== null) && (
+              <span data-scope="webxdc-pane" data-part="live" data-refused={refused ?? undefined}
                 className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-live"
               >
-                <HubBadge kind="label" tone="positive" size="xs" value={text.paneLive} />
+                {live ? (
+                  <HubBadge kind="label" tone="positive" size="xs" value={text.paneLive} />
+                ) : (
+                  <HubBadge kind="label" tone="warning" size="xs"
+                    value={refused === "full" ? text.paneLiveFull : text.paneLiveBusy}
+                  />
+                )}
               </span>
             )}
           </div>

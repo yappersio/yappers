@@ -86,19 +86,121 @@ pub(crate) enum WebxdcHostError {
     StateUnavailable,
 }
 
+/// Note 33, S7r2: a joined realtime channel: whether it is an app room's
+/// live session, and the frames it receives.
+pub(crate) struct RealtimeJoined {
+    pub(crate) room: bool,
+    pub(crate) frames: tokio::sync::mpsc::Receiver<Vec<u8>>,
+}
+
+/// Why a realtime channel was not joined, as the app is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RealtimeRefusal {
+    /// This device is in a voice or DM call.
+    Busy,
+    /// The live session is past its capacity.
+    Full,
+    Unavailable,
+}
+
 impl DesktopState {
-    /// Note 33, S7: join `instance`'s realtime channel for `account`, the
-    /// account this window serves. Refused under the app lock and the chat
-    /// lock, and for an instance without a live session here.
-    pub(crate) fn webxdc_realtime_join(
+    /// Note 33, S7/S7r2: join `instance`'s realtime channel for `account`,
+    /// the account this window serves: a DM's live link, or an app room's live
+    /// session (a voice session with silent media). Refused under the app
+    /// lock and the chat lock; an app room's session is refused busy while
+    /// this device is in a voice or DM call, and full past its capacity.
+    pub(crate) async fn webxdc_realtime_join(
         &self,
         account: AccountId,
         instance: hub_core::webxdc::WebxdcInstanceId,
-    ) -> Result<hub_app::WebxdcRealtimeChannel, DesktopStateError> {
-        self.require_app_unlocked()?;
+    ) -> Result<RealtimeJoined, RealtimeRefusal> {
+        self.require_app_unlocked()
+            .map_err(|_| RealtimeRefusal::Unavailable)?;
         if self.event_account_id() != Some(account) {
-            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+            return Err(RealtimeRefusal::Unavailable);
         }
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .ok()
+            .flatten()
+            .ok_or(RealtimeRefusal::Unavailable)?;
+        if self.chat_lock_blocks(webxdc_lock_target(&record)) {
+            return Err(RealtimeRefusal::Unavailable);
+        }
+        match record.place {
+            hub_store::WebxdcPlace::Dm { .. } => self
+                .app
+                .join_webxdc_realtime(account, instance)
+                .map(|channel| RealtimeJoined {
+                    room: false,
+                    frames: channel.frames,
+                })
+                .map_err(|_| RealtimeRefusal::Unavailable),
+            hub_store::WebxdcPlace::AppRoom {
+                room_id,
+                channel_id,
+                ..
+            } => {
+                let (device, binding) = self
+                    .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+                    .await
+                    .map_err(|_| RealtimeRefusal::Unavailable)?;
+                let _operation = self.operations.write().await;
+                if !self.device_binding_is_current(&binding, &device) {
+                    device.lock();
+                    return Err(RealtimeRefusal::Unavailable);
+                }
+                let device = device.into_shared_signing_device();
+                let joined = self
+                    .app
+                    .dm_calls()
+                    .join_space_voice(|| {
+                        self.app
+                            .scoped_rooms()
+                            .join_app_realtime(&device, room_id, channel_id, instance)
+                    })
+                    .map_err(|_| RealtimeRefusal::Busy)?;
+                match joined {
+                    Ok(channel) => Ok(RealtimeJoined {
+                        room: true,
+                        frames: channel.frames,
+                    }),
+                    Err(hub_app::ScopedAppRealtimeError::Busy) => Err(RealtimeRefusal::Busy),
+                    Err(hub_app::ScopedAppRealtimeError::Full) => Err(RealtimeRefusal::Full),
+                    Err(_) => Err(RealtimeRefusal::Unavailable),
+                }
+            }
+            hub_store::WebxdcPlace::Channel { .. } => Err(RealtimeRefusal::Unavailable),
+        }
+    }
+
+    /// Note 33, S7/S7r2: leave `instance`'s realtime channel; an app room's
+    /// live session leaves its voice session.
+    pub(crate) fn webxdc_realtime_leave(
+        &self,
+        account: AccountId,
+        instance: hub_core::webxdc::WebxdcInstanceId,
+        room: bool,
+    ) {
+        if room {
+            let _ = self.app.scoped_rooms().leave_app_realtime();
+        } else {
+            self.app.leave_webxdc_realtime(account, instance);
+        }
+    }
+
+    /// Note 33, S7r2: send one frame in the joined app room live session.
+    /// Refused under either lock; a frame over budget or without `SPEAK` is
+    /// dropped.
+    pub(crate) fn webxdc_room_realtime_send(
+        &self,
+        account: AccountId,
+        instance: hub_core::webxdc::WebxdcInstanceId,
+        frame: Vec<u8>,
+    ) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
         let record = self
             .app
             .webxdc()
@@ -106,20 +208,13 @@ impl DesktopState {
             .map_err(super::map_webxdc_error)?
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
         if self.chat_lock_blocks(webxdc_lock_target(&record)) {
+            let _ = self.app.scoped_rooms().leave_app_realtime();
             return Err(DesktopStateError::Webxdc("chat_locked"));
         }
         self.app
-            .join_webxdc_realtime(account, instance)
+            .scoped_rooms()
+            .send_app_realtime(frame)
             .map_err(|_| DesktopStateError::Webxdc("webxdc_unavailable"))
-    }
-
-    /// Note 33, S7: leave `instance`'s realtime channel.
-    pub(crate) fn webxdc_realtime_leave(
-        &self,
-        account: AccountId,
-        instance: hub_core::webxdc::WebxdcInstanceId,
-    ) {
-        self.app.leave_webxdc_realtime(account, instance);
     }
 
     /// Note 33, S7: send one realtime frame to the instance's peer over live

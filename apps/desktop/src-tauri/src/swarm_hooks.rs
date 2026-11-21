@@ -502,6 +502,94 @@ pub async fn webxdc_room_update(
         .await
 }
 
+/// Webxdc S7r2: one bot's joined app room live session: the channel still delivering, and
+/// every frame it delivered so far.
+type ProbeSession = (tokio::sync::mpsc::Receiver<Vec<u8>>, Vec<String>);
+type ProbeSessions = std::collections::BTreeMap<hub_core::ids::AccountId, ProbeSession>;
+
+/// The app room live sessions bots joined, by account.
+static ROOM_REALTIME: std::sync::Mutex<ProbeSessions> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn room_realtime() -> std::sync::MutexGuard<'static, ProbeSessions> {
+    ROOM_REALTIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The app room's instance on this device, and the account it belongs to.
+async fn room_instance(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+) -> Result<(hub_core::ids::AccountId, hub_core::webxdc::WebxdcInstanceId), DesktopStateError> {
+    let record = state
+        .webxdc_app_room(space_id, channel_id)
+        .await?
+        .instance
+        .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
+    Ok((record.account, record.instance))
+}
+
+/// Webxdc S7r2: join the app room's live session as the runner does; answers `"busy"`,
+/// `"full"` or `"joined"`.
+pub async fn webxdc_room_realtime_join(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+) -> Result<&'static str, DesktopStateError> {
+    let (account, instance) = room_instance(state, space_id, channel_id).await?;
+    match state.webxdc_realtime_join(account, instance).await {
+        Ok(joined) => {
+            room_realtime().insert(account, (joined.frames, Vec::new()));
+            Ok("joined")
+        }
+        Err(crate::state::webxdc::RealtimeRefusal::Busy) => Ok("busy"),
+        Err(crate::state::webxdc::RealtimeRefusal::Full) => Ok("full"),
+        Err(crate::state::webxdc::RealtimeRefusal::Unavailable) => {
+            Err(DesktopStateError::Webxdc("webxdc_unavailable"))
+        }
+    }
+}
+
+/// Webxdc S7r2: send one frame in the joined app room live session.
+pub async fn webxdc_room_realtime_send(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    payload: &str,
+) -> Result<(), DesktopStateError> {
+    let (account, instance) = room_instance(state, space_id, channel_id).await?;
+    state.webxdc_room_realtime_send(account, instance, payload.as_bytes().to_vec())
+}
+
+/// Webxdc S7r2: every frame the joined live session received so far, as text.
+pub fn webxdc_room_realtime_received(state: &DesktopState) -> Vec<String> {
+    let Some(account) = state.event_account_id() else {
+        return Vec::new();
+    };
+    let mut sessions = room_realtime();
+    let Some((frames, received)) = sessions.get_mut(&account) else {
+        return Vec::new();
+    };
+    while let Ok(frame) = frames.try_recv() {
+        received.push(String::from_utf8_lossy(&frame).into_owned());
+    }
+    received.clone()
+}
+
+/// Webxdc S7r2: leave the app room live session; nothing of it stays.
+pub async fn webxdc_room_realtime_leave(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+) -> Result<(), DesktopStateError> {
+    let (account, instance) = room_instance(state, space_id, channel_id).await?;
+    room_realtime().remove(&account);
+    state.webxdc_realtime_leave(account, instance, true);
+    Ok(())
+}
+
 /// What `scoped_mirror_spaces` answers: the Spaces this device mirrors, with
 /// what each holds.
 pub async fn mirror_spaces(

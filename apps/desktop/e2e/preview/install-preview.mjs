@@ -76,7 +76,13 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
   }
   // Mini apps (note 33, S4): every `webxdc-*` scenario carries two app messages in Kenji's chat.
   if (typeof previewId === "string" && previewId.startsWith("webxdc")) seedWebxdcMessages(world);
-  const webxdc = createWebxdcBackend({ world, localAccountId: LOCAL_ACCOUNT_ID, params: new URLSearchParams(window.location.search) });
+  // S7r2: the runner's Live badge comes from a host event; `host` exists once the mock installs.
+  const webxdc = createWebxdcBackend({
+    world,
+    localAccountId: LOCAL_ACCOUNT_ID,
+    params: new URLSearchParams(window.location.search),
+    emit: (event, payload) => host?.emit(event, payload),
+  });
   // The restore step and the clock notice (#32/#34/#37): `?restore=`, `?unusedDevices=1`, `?clockOffset=`.
   const restoreParams = readRestoreParams(window.location.search);
   applyRestoreParams(world, restoreParams);

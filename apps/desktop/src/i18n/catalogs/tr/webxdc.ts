@@ -16,6 +16,8 @@ export const webxdcMessages = {
   paneInfo: "Uygulama bilgisi",
   paneClose: "Uygulamayı kapat",
   paneLive: "Canlı",
+  paneLiveFull: "Canlı oturum dolu",
+  paneLiveBusy: "Aramadasın",
   paneWarning: "Mini uygulama: kurtarma ifadeni asla buraya yazma",
   paneOpening: "Uygulama başlatılıyor",
   paneFailed: "Uygulama başlamadı",

@@ -73,6 +73,15 @@ export const WEBXDC_SCENARIOS = [
     { kind: "wait-for", selector: "[data-scope=webxdc-pane][data-phase=open]" },
     { kind: "wait", ms: 500 },
   ] },
+  // S7r2: the app joined its live session ("Live"), or the session refused it ("full", "busy").
+  ...["live", "full", "busy"].map((realtime) => ({
+    id: `webxdc-room-realtime-${realtime}`, world: "default", route: TOKYO_ROOM_ROUTE, params: { realtime }, steps: [
+      ...SHOW_ROOM,
+      { kind: "click-target", selector: "[data-scope=webxdc-room][data-part=start] button" },
+      { kind: "wait-for", selector: "[data-scope=webxdc-pane][data-part=live]" },
+      { kind: "wait", ms: 400 },
+    ],
+  })),
   { id: "webxdc-room-update", world: "default", route: TOKYO_ROOM_ROUTE, steps: [
     ...SHOW_ROOM,
     click("button", "webxdc.roomUpdate"),

@@ -46,10 +46,14 @@ describe("mini app bridge", () => {
   });
 
   it("reads a realtime change and refuses any other shape", () => {
-    expect(parseWebxdcRealtimeChange({ instance: "b".repeat(32), live: true })).toEqual({ instance: "b".repeat(32), live: true });
-    expect(() => parseWebxdcRealtimeChange({ instance: "b".repeat(32), live: "yes" })).toThrow();
-    expect(() => parseWebxdcRealtimeChange({ instance: "not hex", live: false })).toThrow();
-    expect(() => parseWebxdcRealtimeChange({ instance: "b".repeat(32), live: false, peer: "x" })).toThrow();
+    const instance = "b".repeat(32);
+    expect(parseWebxdcRealtimeChange({ instance, live: true, refused: null })).toEqual({ instance, live: true, refused: null });
+    expect(parseWebxdcRealtimeChange({ instance, live: false, refused: "full" }).refused).toBe("full");
+    expect(parseWebxdcRealtimeChange({ instance, live: false, refused: "busy" }).refused).toBe("busy");
+    expect(() => parseWebxdcRealtimeChange({ instance, live: false, refused: "other" })).toThrow();
+    expect(() => parseWebxdcRealtimeChange({ instance, live: "yes", refused: null })).toThrow();
+    expect(() => parseWebxdcRealtimeChange({ instance: "not hex", live: false, refused: null })).toThrow();
+    expect(() => parseWebxdcRealtimeChange({ instance, live: false, refused: null, peer: "x" })).toThrow();
   });
 
   it("reads the status fields the pane uses", () => {

@@ -168,7 +168,9 @@ function mockApp(fileName) {
   return `<div style="${box}"><div style="font-weight:600;font-size:16px;margin-bottom:4px">Saturday hike</div><div style="color:#7a8394;margin-bottom:12px">3 of 5 done</div><ul style="list-style:none;margin:0;padding:0">${items}</ul></div>`;
 }
 
-export function createWebxdcBackend({ world, localAccountId, params }) {
+export function createWebxdcBackend({ world, localAccountId, params, emit }) {
+  // S7r2: `?realtime=live|full|busy` -- the opened app joins its live session, or is refused.
+  const realtime = params.get("realtime");
   const available = params.get("webxdc") !== "unavailable";
   let ipConfirmed = params.get("catalog") === "confirmed";
   let instances = seededInstances(world, localAccountId);
@@ -325,6 +327,20 @@ export function createWebxdcBackend({ world, localAccountId, params }) {
       open = { instance: find(request.instance), rect: { x, y, width, height } };
       visible = true;
       drawView();
+      if (realtime === "live" || realtime === "full" || realtime === "busy") {
+        // Told again while the view is open: the pane may subscribe after the first.
+        const instance = request.instance;
+        const tell = () => {
+          if (open?.instance.instance !== instance) return;
+          emit?.("webxdc-realtime", {
+            instance,
+            live: realtime === "live",
+            refused: realtime === "live" ? null : realtime,
+          });
+          window.setTimeout(tell, 300);
+        };
+        window.setTimeout(tell, 50);
+      }
       return status();
     },
     webxdc_close: () => {

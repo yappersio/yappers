@@ -928,6 +928,11 @@ impl DesktopState {
     ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        // Note 33, S7r2: a voice call the person joins ends a mini app's live
+        // session, whose silent media would otherwise carry into the call.
+        if self.app.scoped_rooms().app_realtime_joined() {
+            let _ = self.app.scoped_rooms().leave_app_realtime();
+        }
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;

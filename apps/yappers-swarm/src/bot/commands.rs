@@ -423,6 +423,36 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             .await?;
             Ok(json!({}))
         }
+        "webxdc_room_realtime_join" => Ok(json!({
+            "outcome": swarm_hooks::webxdc_room_realtime_join(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+            )
+            .await?
+        })),
+        "webxdc_room_realtime_send" => {
+            swarm_hooks::webxdc_room_realtime_send(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("payload")?,
+            )
+            .await?;
+            Ok(json!({}))
+        }
+        "webxdc_room_realtime_received" => Ok(json!({
+            "frames": swarm_hooks::webxdc_room_realtime_received(&bot.state)
+        })),
+        "webxdc_room_realtime_leave" => {
+            swarm_hooks::webxdc_room_realtime_leave(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+            )
+            .await?;
+            Ok(json!({}))
+        }
         "poll_create" => poll_create(bot, &a).await,
         "poll_vote" => poll_vote(bot, &a).await,
         "poll_end" => poll_end(bot, &a).await,

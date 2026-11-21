@@ -327,18 +327,25 @@ export async function webxdcSetBounds(rect: WebxdcRect): Promise<WebxdcStatus> {
 /** Note 33, S7: the host's event when the open app's realtime channel starts or ends. */
 export const WEBXDC_REALTIME_EVENT = "webxdc-realtime";
 
-/** Which instance's realtime channel changed, and whether it is live now. */
+/**
+ * Which instance's realtime channel changed, whether it is live now, and (S7r2) why an app room's
+ * live session would not take it: this device is in a call ("busy") or the session is "full".
+ */
 export interface WebxdcRealtimeChange {
   instance: string;
   live: boolean;
+  refused: "busy" | "full" | null;
 }
 
 export function parseWebxdcRealtimeChange(value: unknown): WebxdcRealtimeChange {
   const dto = record(value, "Mini app realtime");
-  exactKeys(dto, ["instance", "live"], "Mini app realtime");
+  exactKeys(dto, ["instance", "live", "refused"], "Mini app realtime");
   assertHexId(dto.instance, "Mini app realtime instance");
   assertBoolean(dto.live, "Mini app realtime live");
-  return { instance: dto.instance as string, live: dto.live };
+  if (dto.refused !== null && dto.refused !== "busy" && dto.refused !== "full") {
+    throw new BridgeValidationError("Mini app realtime refusal is invalid");
+  }
+  return { instance: dto.instance as string, live: dto.live, refused: dto.refused };
 }
 
 /** Hands on every well-formed realtime change; a malformed event is ignored. */

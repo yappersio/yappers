@@ -2,8 +2,9 @@
 //! owner creates the room and sets its app; a member resolves the same app from the pin and
 //! the published bundle, and both write; a third member who joins late gets the bundle and the
 //! whole epoch on first open. An upgrade keeps the state everywhere; a reset starts every
-//! device on an empty new epoch. Then the member is kicked, and an update it writes after the
-//! kick reaches no other device.
+//! device on an empty new epoch. All three then join the room's live session (S7r2): a frame
+//! one sends reaches the other two, and leaving leaves the stored state as it was. Then the
+//! member is kicked, and an update it writes after the kick reaches no other device.
 
 use super::{call, pair, poll, spaces};
 use crate::orch::{exec::Exec, plan::PlanAccount};
@@ -104,6 +105,65 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     set_app(exec, &a, &room, "3", true).await?;
     converge(exec, &[&a, &b, c], &room, 2, &[]).await?;
     write(exec, &a, &room, r#"{"epoch":2}"#).await?;
+    converge(exec, &[&a, &b, c], &room, 2, &[r#"{"epoch":2}"#]).await?;
+
+    // S7r2: the live session. Every device joins; what one sends reaches the others over
+    // the voice links, nothing of it is stored, and after leaving the room's state is intact.
+    for account in [&a, &b, c] {
+        let joined = call(
+            exec,
+            &account.devices[0],
+            "webxdc_room_realtime_join",
+            room.clone(),
+        )
+        .await?;
+        if joined["outcome"] != "joined" {
+            return Err(format!("the live session refused a member: {joined}"));
+        }
+    }
+    let mut send = room.clone();
+    send["payload"] = json!("rt-from-a");
+    let mut delivered = false;
+    // The voice links come up after the joins: send again until both others hold it.
+    for _ in 0..30 {
+        let _ = call(
+            exec,
+            &a.devices[0],
+            "webxdc_room_realtime_send",
+            send.clone(),
+        )
+        .await;
+        let mut everyone = true;
+        for account in [&b, c] {
+            let got = call(
+                exec,
+                &account.devices[0],
+                "webxdc_room_realtime_received",
+                json!({}),
+            )
+            .await?;
+            everyone &= got["frames"]
+                .as_array()
+                .is_some_and(|frames| frames.iter().any(|frame| frame == "rt-from-a"));
+        }
+        if everyone {
+            delivered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    if !delivered {
+        return Err("a live session frame never reached every member".to_owned());
+    }
+    for account in [&a, &b, c] {
+        call(
+            exec,
+            &account.devices[0],
+            "webxdc_room_realtime_leave",
+            room.clone(),
+        )
+        .await?;
+    }
     converge(exec, &[&a, &b, c], &room, 2, &[r#"{"epoch":2}"#]).await?;
 
     // A kick stops the member's later writes everywhere else.

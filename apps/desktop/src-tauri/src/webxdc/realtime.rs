@@ -6,7 +6,12 @@
 //! goes into the view as `__webxdcReceiveRealtime`. Nothing is stored: a frame
 //! the view cannot take at once, or one the network cannot send at once, is
 //! dropped. While a channel is live the main window is told
-//! ([`REALTIME_EVENT`]), so the runner's chrome shows "Live".
+//! ([`REALTIME_EVENT`]), so the runner's chrome shows "Live", and an app
+//! room session that refuses the join says why ("busy", "full").
+//!
+//! S7r2: an app room's channel is its live session
+//! (`ScopedRoomUseCases::join_app_realtime`); joining unlocks the device, so
+//! it runs in a task, and a leave while it runs leaves as it lands.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -15,7 +20,10 @@ use serde::Serialize;
 use tauri::AppHandle;
 use tokio::sync::mpsc;
 
-use crate::{account_host, state::DesktopState};
+use crate::{
+    account_host,
+    state::{DesktopState, webxdc::RealtimeRefusal},
+};
 
 /// The main window event a live channel's start and end send.
 pub(crate) const REALTIME_EVENT: &str = "webxdc-realtime";
@@ -24,12 +32,14 @@ pub(crate) const REALTIME_EVENT: &str = "webxdc-realtime";
 /// realtime is never queued past what the network takes at once.
 const OUTGOING_FRAMES: usize = 4;
 
-/// What the chrome learns: which instance is live, or that it stopped.
+/// What the chrome learns: which instance is live, or that it stopped, and
+/// (S7r2) why an app room's live session would not take it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RealtimeChanged {
     instance: String,
     live: bool,
+    refused: Option<&'static str>,
 }
 
 struct Live {
@@ -38,14 +48,26 @@ struct Live {
     instance_hex: String,
     state: Arc<DesktopState>,
     app: Option<AppHandle>,
+    /// An app room's live session rather than a DM's live link.
+    room: bool,
     /// Dropping it ends the send worker.
     outgoing: mpsc::Sender<Vec<u8>>,
 }
 
-/// The view's one realtime channel, live or not.
+/// Where the view's channel stands.
+#[derive(Default)]
+enum Channel {
+    #[default]
+    Idle,
+    /// A join runs; a leave meanwhile makes it leave as it lands.
+    Joining,
+    Live(Box<Live>),
+}
+
+/// The view's one realtime channel.
 #[derive(Default)]
 pub(crate) struct RealtimeLink {
-    live: Mutex<Option<Live>>,
+    channel: Mutex<Channel>,
 }
 
 /// Why a realtime bridge message was dropped, as the bridge counts it.
@@ -71,74 +93,97 @@ impl RealtimeDrop {
 }
 
 impl RealtimeLink {
-    fn lock(&self) -> MutexGuard<'_, Option<Live>> {
-        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Channel> {
+        self.channel.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the view's channel is live.
     pub(crate) fn is_live(&self) -> bool {
-        self.lock().is_some()
+        matches!(*self.lock(), Channel::Live(_))
     }
 
-    /// Joins the instance's channel. A view that is live already stays as it
-    /// is. Refused for an instance without a live session here (a channel
-    /// app's session is not built yet) and when the network is not up.
+    /// Joins the instance's channel in a task of the account's runtime: a
+    /// DM's live link, or an app room's live session. A view that is live or
+    /// joining already stays as it is. A refusal (busy, full) is told to the
+    /// chrome.
     pub(crate) fn join(
-        &self,
+        self: &Arc<Self>,
         state: &Arc<DesktopState>,
         app: Option<&AppHandle>,
         account: AccountId,
         instance_hex: &str,
     ) -> Result<(), RealtimeDrop> {
-        let mut live = self.lock();
-        if live.is_some() {
-            return Ok(());
-        }
         let instance =
             hub_app::webxdc::decode_instance_hex(instance_hex).ok_or(RealtimeDrop::Invalid)?;
-        let Some(runtime) = app.and_then(account_host::current_runtime) else {
+        let Some(app) = app.cloned() else {
             return Err(RealtimeDrop::Unavailable);
         };
-        let channel = state
-            .webxdc_realtime_join(account, instance)
-            .map_err(|_| RealtimeDrop::Unavailable)?;
-        let (outgoing, mut queued) = mpsc::channel::<Vec<u8>>(OUTGOING_FRAMES);
-        let send_state = Arc::clone(state);
-        runtime.spawn("webxdc-realtime-send", async move {
-            while let Some(frame) = queued.recv().await {
-                if let Err(error) = send_state
-                    .webxdc_realtime_send(account, instance, frame)
-                    .await
-                {
-                    tracing::debug!(?error, "a mini app realtime frame was dropped");
-                }
+        let Some(runtime) = account_host::current_runtime(&app) else {
+            return Err(RealtimeDrop::Unavailable);
+        };
+        {
+            let mut channel = self.lock();
+            if !matches!(*channel, Channel::Idle) {
+                return Ok(());
             }
-        });
-        if let Some(app) = app {
-            let receive_app = app.clone();
-            let target = instance_hex.to_owned();
-            let mut frames = channel.frames;
-            runtime.spawn("webxdc-realtime-receive", async move {
-                while let Some(frame) = frames.recv().await {
-                    let script = receive_script(&frame);
-                    if super::runner::evaluate_in_view(&receive_app, target.clone(), script)
-                        .await
-                        .is_err()
-                    {
-                        // The view went away: the frame is gone with it.
-                        tracing::debug!("a mini app realtime frame had no view");
-                    }
-                }
-            });
-            announce(app, state, instance_hex, true);
+            *channel = Channel::Joining;
         }
-        *live = Some(Live {
-            account,
-            instance,
-            instance_hex: instance_hex.to_owned(),
-            state: Arc::clone(state),
-            app: app.cloned(),
-            outgoing,
+        let link = Arc::clone(self);
+        let state = Arc::clone(state);
+        let instance_hex = instance_hex.to_owned();
+        let spawner = Arc::clone(&runtime);
+        runtime.spawn("webxdc-realtime-join", async move {
+            let joined = state.webxdc_realtime_join(account, instance).await;
+            let mut channel = link.lock();
+            let still_wanted = matches!(*channel, Channel::Joining);
+            let joined = match joined {
+                Ok(joined) if still_wanted => joined,
+                Ok(joined) => {
+                    drop(channel);
+                    state.webxdc_realtime_leave(account, instance, joined.room);
+                    return;
+                }
+                Err(refusal) => {
+                    if still_wanted {
+                        *channel = Channel::Idle;
+                    }
+                    drop(channel);
+                    let refused = match refusal {
+                        RealtimeRefusal::Busy => Some("busy"),
+                        RealtimeRefusal::Full => Some("full"),
+                        RealtimeRefusal::Unavailable => None,
+                    };
+                    if refused.is_some() {
+                        announce(&app, &state, &instance_hex, false, refused);
+                    }
+                    return;
+                }
+            };
+            let (outgoing, queued) = mpsc::channel::<Vec<u8>>(OUTGOING_FRAMES);
+            spawner.spawn(
+                "webxdc-realtime-send",
+                send_worker(Arc::clone(&state), account, instance, joined.room, queued),
+            );
+            spawner.spawn(
+                "webxdc-realtime-receive",
+                receive_pump(
+                    Arc::clone(&link),
+                    app.clone(),
+                    instance_hex.clone(),
+                    joined.frames,
+                ),
+            );
+            *channel = Channel::Live(Box::new(Live {
+                account,
+                instance,
+                instance_hex: instance_hex.clone(),
+                state: Arc::clone(&state),
+                app: Some(app.clone()),
+                room: joined.room,
+                outgoing,
+            }));
+            drop(channel);
+            announce(&app, &state, &instance_hex, true, None);
         });
         Ok(())
     }
@@ -149,30 +194,94 @@ impl RealtimeLink {
         if frame.len() > hub_core::webxdc_realtime::WEBXDC_REALTIME_MAX_BYTES {
             return Err(RealtimeDrop::TooLarge);
         }
-        let live = self.lock();
-        let live = live.as_ref().ok_or(RealtimeDrop::NotJoined)?;
+        let channel = self.lock();
+        let Channel::Live(live) = &*channel else {
+            return Err(RealtimeDrop::NotJoined);
+        };
         live.outgoing
             .try_send(frame)
             .map_err(|_| RealtimeDrop::Busy)
     }
 
-    /// Leaves the channel: both workers end and the chrome is told. Nothing
-    /// when it is not live.
+    /// Leaves the channel: both workers end and the chrome is told; a join
+    /// still running leaves as it lands.
     pub(crate) fn leave(&self) {
-        let Some(live) = self.lock().take() else {
+        let previous = std::mem::take(&mut *self.lock());
+        let Channel::Live(live) = previous else {
             return;
         };
         live.state
-            .webxdc_realtime_leave(live.account, live.instance);
+            .webxdc_realtime_leave(live.account, live.instance, live.room);
         if let Some(app) = &live.app {
-            announce(app, &live.state, &live.instance_hex, false);
+            announce(app, &live.state, &live.instance_hex, false, None);
+        }
+    }
+
+    /// The channel's frames ended without a leave here (the session was
+    /// left elsewhere, a voice join took the device over): it is not live.
+    fn ended(&self) {
+        let previous = std::mem::take(&mut *self.lock());
+        if let Channel::Live(live) = previous
+            && let Some(app) = &live.app
+        {
+            announce(app, &live.state, &live.instance_hex, false, None);
         }
     }
 }
 
+/// Sends what the view hands over, one frame at a time, on the channel's
+/// path; a frame the network cannot take is dropped.
+async fn send_worker(
+    state: Arc<DesktopState>,
+    account: AccountId,
+    instance: WebxdcInstanceId,
+    room: bool,
+    mut queued: mpsc::Receiver<Vec<u8>>,
+) {
+    while let Some(frame) = queued.recv().await {
+        let sent = if room {
+            state.webxdc_room_realtime_send(account, instance, frame)
+        } else {
+            state
+                .webxdc_realtime_send(account, instance, frame)
+                .await
+                .map(|_| ())
+        };
+        if let Err(error) = sent {
+            tracing::debug!(?error, "a mini app realtime frame was dropped");
+        }
+    }
+}
+
+/// Hands every received frame to the view while it shows the instance.
+async fn receive_pump(
+    link: Arc<RealtimeLink>,
+    app: AppHandle,
+    instance_hex: String,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+) {
+    while let Some(frame) = frames.recv().await {
+        let script = receive_script(&frame);
+        if super::runner::evaluate_in_view(&app, instance_hex.clone(), script)
+            .await
+            .is_err()
+        {
+            // The view went away: the frame is gone with it.
+            tracing::debug!("a mini app realtime frame had no view");
+        }
+    }
+    link.ended();
+}
+
 /// Tells the page of the account that owns the view; a page bound to another
 /// account hears nothing.
-fn announce(app: &AppHandle, state: &DesktopState, instance: &str, live: bool) {
+fn announce(
+    app: &AppHandle,
+    state: &DesktopState,
+    instance: &str,
+    live: bool,
+    refused: Option<&'static str>,
+) {
     crate::account_events::emit_account(
         app,
         state.event_session_id(),
@@ -180,6 +289,7 @@ fn announce(app: &AppHandle, state: &DesktopState, instance: &str, live: bool) {
         RealtimeChanged {
             instance: instance.to_owned(),
             live,
+            refused,
         },
     );
 }
