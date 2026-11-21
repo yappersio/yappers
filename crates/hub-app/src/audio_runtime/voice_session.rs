@@ -36,7 +36,7 @@ use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
     audio_session::AudioReceiverReport,
     ids::{AccountId, DeviceId},
-    soundboard::{SoundPackRef, SoundRef, SoundboardPlay},
+    soundboard::{SoundPackRef, SoundRef, SoundboardPlay, SoundboardRunId, SoundboardScope},
     voice_bundle::{VoiceBundleEntry, VoiceFrameFlags},
     voice_state::VoiceJoinId,
 };
@@ -127,6 +127,12 @@ pub(super) enum LinkCommand {
     /// P-VOICE-FORWARDERS: the large call's plan from now on; `None` for a
     /// mesh.
     Forwarding { plan: Option<Box<ForwardingPlan>> },
+    /// The soundboard's call from now on: the voice channel and join this
+    /// device moved to, while its media stays attached.
+    Soundboard {
+        scope: SoundboardScope,
+        run_id: SoundboardRunId,
+    },
 }
 
 /// Joins and leaves links on a running [`VoiceSession`]. Once every clone
@@ -166,6 +172,19 @@ impl VoiceSessionLinks {
             .send(LinkCommand::Forwarding {
                 plan: plan.map(Box::new),
             })
+            .await
+            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)
+    }
+
+    /// Moves the session's soundboard to the voice channel and join this
+    /// device switched to without detaching its media.
+    pub(crate) async fn set_soundboard_scope(
+        &self,
+        scope: SoundboardScope,
+        run_id: SoundboardRunId,
+    ) -> Result<(), LiveAudioTransportError> {
+        self.commands
+            .send(LinkCommand::Soundboard { scope, run_id })
             .await
             .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)
     }
@@ -815,6 +834,7 @@ impl SessionCore {
                 let _ = reply.send(played);
             }
             SoundboardRequest::Preview { clip } => self.soundboard.preview(clip),
+            SoundboardRequest::StopPreview => self.soundboard.stop_preview(),
         }
     }
 
@@ -934,6 +954,7 @@ impl SessionCore {
                 let _ = reply.send(outcome);
             }
             LinkCommand::Forwarding { plan } => self.set_forwarding(plan.map(|plan| *plan)),
+            LinkCommand::Soundboard { scope, run_id } => self.soundboard.rescope(scope, run_id),
         }
         Ok(())
     }

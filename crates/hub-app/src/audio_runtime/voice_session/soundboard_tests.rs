@@ -551,3 +551,62 @@ fn soundboard_refuses_foreign_stale_forged_replayed_and_unpermitted_plays() {
         "nor may this device play one there"
     );
 }
+
+/// Round 2: a device that switches voice channel keeps its media, and its
+/// soundboard follows the switch. After the move a play of the old channel
+/// is refused, its own plays name the new channel under the new join with
+/// the sequence starting again, and a sender in the new channel is heard.
+#[test]
+fn soundboard_scope_follows_a_channel_switch_without_reattaching_media() {
+    let mut call = space_call(&[1, 2], &[], &[]);
+    let old_play = default_sound(&mut call[0].core, T0).unwrap();
+    let other = SoundboardScope::space(ROOM, RoomChannelId::from_bytes([37; 32]));
+    let new_join = SoundboardRunId::from_bytes([38; 16]);
+    call[1]
+        .core
+        .handle_command(LinkCommand::Soundboard {
+            scope: other,
+            run_id: new_join,
+        })
+        .unwrap();
+    assert_eq!(call[1].core.soundboard.scope(), other);
+    call[1].core.receive_play(link(), &old_play, T0 + 10);
+    assert_eq!(
+        call[1].counters().dropped_invalid,
+        1,
+        "the old channel's play is refused after the switch"
+    );
+
+    // Back to the shared channel under a new join: both sides play there.
+    let back = SoundboardRunId::from_bytes([39; 16]);
+    call[1]
+        .core
+        .handle_command(LinkCommand::Soundboard {
+            scope: SoundboardScope::space(ROOM, CHANNEL),
+            run_id: back,
+        })
+        .unwrap();
+    let own = default_sound(&mut call[1].core, T0 + 2_100).unwrap();
+    assert_eq!(own.unsigned.scope, SoundboardScope::space(ROOM, CHANNEL));
+    assert_eq!(own.unsigned.run_id, back);
+    assert_eq!(own.unsigned.sequence, 1, "a new join's run starts at 1");
+    let heard = default_sound(&mut call[0].core, T0 + 2_200).unwrap();
+    call[1].core.receive_play(link(), &heard, T0 + 2_210);
+    assert_eq!(call[1].counters().heard, 1);
+}
+
+/// Round 2: a preview plays on this device only and its stop silences it,
+/// while nothing is signed, sent or counted.
+#[test]
+fn soundboard_preview_stops_on_request_and_sends_nothing() {
+    let mut call = space_call(&[1], &[], &[]);
+    call[0]
+        .core
+        .handle_soundboard(SoundboardRequest::Preview { clip: clip() });
+    assert!(call[0].heard(10) > 20_000.0, "the preview plays");
+    call[0]
+        .core
+        .handle_soundboard(SoundboardRequest::StopPreview);
+    assert!(call[0].heard(5) < 1.0, "the stop silences it");
+    assert_eq!(call[0].counters(), SoundboardCounters::default());
+}

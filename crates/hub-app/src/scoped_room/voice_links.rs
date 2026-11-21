@@ -159,6 +159,7 @@ use hub_core::{
     codec::OpaqueExtensions,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId},
     manifest::ActiveDeviceEntry,
+    soundboard::{SoundboardRunId, SoundboardScope},
     voice_link::{
         ForwardControl, ForwardDetachReason, ForwardRefusal, VoiceLinkCloseReason, VoiceLinkHello,
         VoiceLinkRole, VoiceLinkTranscript,
@@ -1518,6 +1519,18 @@ impl LinkManager {
             }
             self.call.reset();
             self.share_links.clear();
+            // The media stays attached, so the soundboard moves with the
+            // device: its plays now belong to this channel and this join.
+            let scope = SoundboardScope::space(local.room_id, local.channel_id);
+            let run_id = SoundboardRunId::from_bytes(*local.join_id.as_bytes());
+            if self
+                .links
+                .set_soundboard_scope(scope, run_id)
+                .await
+                .is_err()
+            {
+                return Flow::Stop;
+            }
         }
         // In a large call a participant that forwards nobody links only to
         // the forwarders once its home feeds it, and to whom a screen share

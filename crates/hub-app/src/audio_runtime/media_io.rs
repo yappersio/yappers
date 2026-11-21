@@ -371,6 +371,13 @@ impl LiveAudioMediaHandle {
             .map_err(|_| SoundboardPlayError::Unavailable)
     }
 
+    /// Stops this device's soundboard preview; nothing is sent.
+    pub fn stop_sound_preview(&self) -> Result<(), SoundboardPlayError> {
+        self.soundboard
+            .try_send(SoundboardRequest::StopPreview)
+            .map_err(|_| SoundboardPlayError::Unavailable)
+    }
+
     /// How the voice session's soundboard plays went so far (see
     /// [`SoundboardCounters`]).
     #[must_use]

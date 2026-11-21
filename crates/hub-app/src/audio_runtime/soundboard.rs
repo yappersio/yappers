@@ -134,6 +134,8 @@ pub(crate) enum SoundboardRequest {
     Preview {
         clip: Arc<SoundClip>,
     },
+    /// Stops this device's preview; a play of the call goes on.
+    StopPreview,
 }
 
 /// What a session reads of the call's authority for its plays: a Space's
@@ -421,6 +423,31 @@ impl Soundboard {
         }
     }
 
+    /// Moves the soundboard to the call this device is in now (round 2 bug:
+    /// a channel switch keeps the attached media): plays are signed and
+    /// checked for `scope` from now on, under the new join's `run_id`, with
+    /// the sequence starting again at 1. Clips of the old call stop, and the
+    /// old call's sender runs and buckets go; the local account's own bucket
+    /// stays, so a switch never refills it.
+    pub(super) fn rescope(&mut self, scope: SoundboardScope, run_id: SoundboardRunId) {
+        if self.setup.scope == scope && self.setup.run_id == run_id {
+            return;
+        }
+        self.setup.scope = scope;
+        self.setup.run_id = run_id;
+        self.sequence = 0;
+        self.player.clear();
+        self.listeners.clear();
+        self.runs.clear();
+        self.wanted.clear();
+    }
+
+    /// The call this soundboard plays in.
+    #[cfg(test)]
+    pub(super) fn scope(&self) -> SoundboardScope {
+        self.setup.scope
+    }
+
     fn count(&self, counter: impl FnOnce(&mut SoundboardCounters) -> &mut u64) {
         let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
         let value = counter(&mut counters);
@@ -527,6 +554,11 @@ impl Soundboard {
     /// Plays `clip` on this device only.
     pub(super) fn preview(&mut self, clip: Arc<SoundClip>) {
         self.player.start(SoundSender::LocalPreview, clip);
+    }
+
+    /// Stops this device's preview, if one plays.
+    pub(super) fn stop_preview(&mut self) {
+        self.player.stop(SoundSender::LocalPreview);
     }
 
     /// Checks one play that arrived on a link (see the module doc's
