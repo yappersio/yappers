@@ -3188,7 +3188,11 @@ impl DesktopState {
             }
             match network.ensure_recovery_running(Arc::clone(&self.app), account_id) {
                 Ok(snapshots) => snapshots,
-                Err(_) => {
+                Err(error) => {
+                    tracing::warn!(
+                        ?error,
+                        "account recovery: the relationship recovery did not start; recovery is required"
+                    );
                     self.set_recovery_required(generation, account_id, identity);
                     return RecoveryDriveOutcome::Fatal;
                 }
@@ -3211,6 +3215,12 @@ impl DesktopState {
                             .await;
                     }
                     RelationshipRecoverySnapshotState::Fatal => {
+                        tracing::warn!(
+                            running = snapshot.running,
+                            fatal = snapshot.fatal,
+                            disposition = ?snapshot.disposition,
+                            "account recovery: the relationship recovery ended; recovery is required"
+                        );
                         self.stop_relationship_recovery(generation, account_id)
                             .await;
                         self.set_recovery_required(generation, account_id, identity);
@@ -3236,6 +3246,9 @@ impl DesktopState {
                 }
                 changed = snapshots.changed() => {
                     if changed.is_err() {
+                        tracing::warn!(
+                            "account recovery: the relationship recovery stopped reporting; recovery is required"
+                        );
                         self.stop_relationship_recovery(generation, account_id).await;
                         self.set_recovery_required(generation, account_id, identity);
                         return RecoveryDriveOutcome::Fatal;
