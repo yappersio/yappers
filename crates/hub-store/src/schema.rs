@@ -654,6 +654,10 @@ pub(crate) const PARKED_BACKUP_RELATIONSHIPS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const RESTORED_IGNORES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("restored_ignores");
 
+/// #32/#179: the restore backup search window (`restore_backup_search`), one row.
+pub(crate) const RESTORE_BACKUP_SEARCH: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("restore_backup_search");
+
 pub(crate) const DM_FILE_REFERENCES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("dm_file_references");
 

@@ -41,15 +41,22 @@ export function analyzeSeedInput(value: string): SeedInputAnalysis {
  * "2) word") and bullets, in any case. A list marker is dropped; a word keeps only its letters.
  */
 export function splitSeedWords(value: string): string[] {
-  return value
-    .normalize("NFKC")
-    .toLocaleLowerCase("en")
+  return foldSeedWord(value.normalize("NFKC"))
     .split(/[\s,;]+/u)
     .map((token) => token
       .replace(/^(?:\d{1,3}[.)\]:-]?|[-*•])+/u, "")
       .replace(/^[^\p{L}]+/u, "")
       .replace(/[^\p{L}]+$/u, ""))
     .filter((token) => token.length > 0 && !/^\d+$/u.test(token));
+}
+
+/**
+ * Lowercases typed words the way the backend reads them (HUNT-recovery-2): a Turkish keyboard
+ * types `İ` for a capital `i`, a Turkish lowercasing turns `I` into `ı`, and an English one turns
+ * `İ` into `i` plus a combining dot. Every recovery word is ASCII, so each can only mean `i`.
+ */
+export function foldSeedWord(value: string): string {
+  return value.replace(/[İı]/gu, "i").toLocaleLowerCase("en").replace(/i̇/gu, "i");
 }
 
 export function composeSeedWords(words: readonly string[]): string {

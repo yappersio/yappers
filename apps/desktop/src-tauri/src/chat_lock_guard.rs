@@ -846,6 +846,7 @@ pub(crate) const FREE: &[&str] = &[
     "remove_friend",
     "remove_ignored_request",
     "remove_space_attachment_selection_file",
+    "replace_old_backups",
     "report_delivery_status",
     "request_friend",
     "request_friend_by_code",

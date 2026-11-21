@@ -17,8 +17,8 @@ import { openRestoreAsk, restoreAskStore } from "../restore/restoreAskStore";
 import { searchSummary } from "../restore/restoreModel";
 import { SettingsGroup, SettingsResult, SettingsRow } from "./SettingsPage";
 import {
-  backUpToBuddies, exportAccountBackup, importAccountBackup, resumeAccountBackupImport, setBackupBuddies,
-  setBackupFriendsEnabled,
+  backUpToBuddies, exportAccountBackup, importAccountBackup, replaceOldBackups, resumeAccountBackupImport,
+  setBackupBuddies, setBackupFriendsEnabled,
   type AccountBackupImportResult, type AccountBackupStatus, type AccountExportResult, type BackupBuddyStatus,
 } from "./accountStateExport";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
@@ -113,6 +113,23 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     if (next.ok) { setStatus(next.value); } else setFailure(text.accountBackupFailed(next.code));
   }
 
+  /** HUNT-recovery-1: friends keep the earlier backup until the person chooses to replace it. */
+  function replaceOld() {
+    void confirm({
+      title: text.accountBackupReplaceOldTitle,
+      description: text.accountBackupReplaceOldDescription,
+      confirmLabel: text.accountBackupReplaceOldConfirm,
+      tone: "danger",
+    }).then(async (answer) => {
+      if (answer.status !== "confirmed") return;
+      const next = await run("backup", () => settled(replaceOldBackups()), false);
+      if (next === null) return;
+      if (!next.ok) { setFailure(text.accountBackupFailed(next.code)); return; }
+      setStatus(next.value);
+      if (next.value.enabled) void backUpNow();
+    });
+  }
+
   async function setEnabled(enabled: boolean) {
     const next = await run("buddy", () => settled(setBackupFriendsEnabled(enabled)), false);
     if (next === null) return;
@@ -189,6 +206,10 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       </HubCallout>}
       {status?.waitingForUnlock === true && <SettingsResult tone="warning">{text.accountBackupWaitingUnlock}</SettingsResult>}
       {status?.unverified === true && <SettingsResult tone="warning">{text.accountBackupUnverified}</SettingsResult>}
+      {status?.oldBackupsKept === true && <SettingsResult tone="warning">
+        {text.accountBackupOldKept}
+        <HubButton variant="secondary" size="sm" onClick={replaceOld} disabled={busy !== null}>{text.accountBackupReplaceOld}</HubButton>
+      </SettingsResult>}
       {friendBackups && <HubButton onClick={() => void backUpNow()} disabled={busy !== null}>{busy === "backup" ? text.accountBackupBackingUp : text.accountBackupBackUpNow}</HubButton>}
       <>
         <HubButton variant="secondary" onClick={() => void exportBackup()} disabled={busy !== null}>{busy === "export" ? text.accountBackupSaving : text.accountBackupExport}</HubButton>
