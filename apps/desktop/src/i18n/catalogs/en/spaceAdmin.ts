@@ -137,6 +137,7 @@ export const spaceAdminMessages = {
     roles: "Roles",
     moderation: "Moderation",
     members: "Members",
+    sounds: "Sounds",
   },
   // Space settings > Members: who owns the Space, and the owner's transfer.
   ownerLabel: "Owner",

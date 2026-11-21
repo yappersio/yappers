@@ -13,6 +13,7 @@ const EVERY_PERMISSION: ScopedPermission[] = [
   "kick",
   "manage_channels",
   "manage_roles",
+  "manage_sounds",
   "manage_space",
   "moderate_messages",
   "send_message",
@@ -36,6 +37,7 @@ describe("scopedSpaceCapabilities", () => {
       manageSpace: true,
       invite: true,
       manageRoles: true,
+      manageSounds: true,
       moderateMessages: true,
       moderationLog: true,
       deleteSpace: true,
@@ -58,6 +60,7 @@ describe("scopedSpaceCapabilities", () => {
       manageSpace: false,
       invite: false,
       manageRoles: false,
+      manageSounds: false,
       moderateMessages: false,
       moderationLog: false,
       deleteSpace: false,
@@ -71,6 +74,7 @@ describe("scopedSpaceCapabilities", () => {
     expect(only("manage_space")).toMatchObject({ manageChannels: false, manageSpace: true, invite: false });
     expect(only("invite")).toMatchObject({ manageChannels: false, manageSpace: false, invite: true });
     expect(only("manage_roles")).toMatchObject({ manageRoles: true, manageChannels: false });
+    expect(only("manage_sounds")).toMatchObject({ manageSounds: true, manageSpace: false });
     // The word filter and its queue belong to `moderate_messages` alone (test round 1, T34b).
     expect(only("moderate_messages")).toMatchObject({
       moderateMessages: true,
@@ -87,6 +91,7 @@ describe("scopedSpaceCapabilities", () => {
       manageSpace: false,
       invite: false,
       manageRoles: false,
+      manageSounds: false,
       moderateMessages: false,
       moderationLog: false,
       deleteSpace: false,

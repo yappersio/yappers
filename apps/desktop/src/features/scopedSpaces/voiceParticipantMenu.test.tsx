@@ -93,6 +93,27 @@ describe("voiceParticipantMenuEntries", () => {
     expect(isValidElement(item(muted, "mute").icon)).toBe(true);
   });
 
+  it("offers their soundboard sounds' own volume and mute after the voice's", () => {
+    const onVolumeCommit = vi.fn();
+    const onToggleMute = vi.fn();
+    const entries = voiceParticipantMenuEntries(input({
+      soundboard: {
+        setting: { gainPercent: 60, muted: true },
+        onVolumeChange: () => {},
+        onVolumeCommit,
+        onToggleMute,
+      },
+    }));
+    expect(entries.map((entry) => entry.id)).toEqual(["volume", "mute", "soundboard-volume", "soundboard-mute"]);
+    const sounds = entries.find((entry) => entry.id === "soundboard-volume") as HubMenuSliderItem;
+    expect(sounds).toMatchObject({ label: "Soundboard volume", value: 60, min: 0, max: 200 });
+    sounds.onValueCommit?.(80);
+    expect(onVolumeCommit).toHaveBeenCalledWith(80);
+    expect(item(entries, "soundboard-mute").label).toBe("Unmute their sounds");
+    void item(entries, "soundboard-mute").onSelect();
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a muted person's slider where it was, so unmuting returns to that volume", () => {
     const entries = voiceParticipantMenuEntries(input({ volume: { gainPercent: 140, muted: true } }));
     expect(slider(entries).value).toBe(140);

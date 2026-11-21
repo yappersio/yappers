@@ -1,0 +1,70 @@
+/*
+ * The soundboard per look (design 2026-11-18 soundboard.md 6.6), beside the voice skins: each
+ * look's tile reads like its own voice tiles in miniature -- Sky's soft floating cards, Night's
+ * flat lines, Lens's framed panels, Horizon's rimmed glass, Pixel's square shelves, Relay's
+ * hard cut, Terminal's plain rule. Tokens only. Imported into hub.skins by
+ * styles/imports/p5.css.
+ */
+
+.hub-exp-sky .soundboard-tile {
+  border-color: transparent;
+  border-radius: var(--hub-radius-lg);
+  background: var(--hub-surface-overlay);
+  box-shadow: var(--hub-shadow-raised);
+}
+
+.hub-exp-night .soundboard-tile {
+  border-radius: var(--hub-radius-xs);
+  background: transparent;
+}
+
+.hub-exp-night .soundboard-tile[data-state="playing"] {
+  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-accent);
+}
+
+.hub-exp-lens .soundboard-tile {
+  border-color: var(--hub-line-default);
+  border-radius: var(--hub-radius-panel);
+  box-shadow: var(--hub-shadow-raised);
+}
+
+.hub-exp-horizon .soundboard-tile {
+  border-color: transparent;
+  border-radius: var(--hub-radius-lg);
+  background: var(--hub-surface-overlay);
+  box-shadow: var(--hub-rim);
+}
+
+.hub-exp-pixel .soundboard-tile,
+.hub-exp-pixel .soundboard-chip,
+.hub-exp-pixel .sound-trim-strip,
+.hub-exp-pixel .space-sounds-emoji {
+  border-radius: var(--hub-radius-xs);
+}
+
+.hub-exp-pixel .soundboard-tile {
+  border-width: 2px;
+  border-color: var(--hub-line-strong);
+}
+
+.hub-exp-relay .soundboard-tile,
+.hub-exp-relay .sound-trim-strip {
+  border-radius: 0;
+  border-color: var(--hub-line-default);
+}
+
+.hub-exp-relay .soundboard-tile[data-state="playing"] {
+  border-inline-start-width: 3px;
+}
+
+.hub-exp-terminal .soundboard-tile,
+.hub-exp-terminal .soundboard-chip,
+.hub-exp-terminal .sound-trim-strip,
+.hub-exp-terminal .space-sounds-emoji {
+  border-radius: 0;
+}
+
+.hub-exp-terminal .soundboard-tile {
+  background: transparent;
+  border-color: var(--hub-line-default);
+}

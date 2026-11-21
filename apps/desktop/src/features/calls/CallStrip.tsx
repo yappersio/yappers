@@ -10,6 +10,8 @@ import { useMobileCallElapsed } from "../../mobile/useMobileCallElapsed";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import type { CallStripModel } from "./useCallStrip";
 import { CallAvatar } from "./CallParticipant";
+import { SoundboardCallButton } from "../soundboard/SoundboardCallButton";
+import { SoundboardPlayedChip } from "../soundboard/SoundboardPlayedChip";
 import "./call-media.css";
 
 export function CallStrip({ model, auxiliary, talk, localSpeaking }: {
@@ -33,10 +35,12 @@ export function CallStrip({ model, auxiliary, talk, localSpeaking }: {
         onClick={() => model.toggle("deafen")} />
       <CameraIconButton mayStream={model.canShare}
         disabled={model.busy || (!camera.on && !model.ready)} />
+      <SoundboardCallButton model={model} />
       <HubIconButton label={model.leaveLabel} tone="danger" disabled={model.busy}
         icon={<PhoneOff size={18} />} onClick={model.leave} />
     </div>}
     {talk && <div className="call-strip-ptt">{talk}</div>}
+    {mobile && <SoundboardPlayedChip model={model} />}
   </section>;
 }
 

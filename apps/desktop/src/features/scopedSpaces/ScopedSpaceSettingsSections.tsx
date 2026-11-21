@@ -7,6 +7,7 @@ import {
   ImageIcon,
   Inbox,
   LogIn,
+  Music2,
   ShieldAlert,
   ShieldCheck,
   Sticker,
@@ -48,6 +49,7 @@ import { ScopedSpaceDeleteZone } from "./ScopedSpaceDeleteZone";
 import { ScopedSpaceNameField } from "./ScopedSpaceNameField";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
 import { scopedMayMirror, scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
+import { SpaceSoundsSection } from "../soundboard/SpaceSoundsSection";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /** A page of the phone's Space settings: a section, or the Space name's own edit page. */
@@ -62,6 +64,7 @@ export type SpaceSettingsSectionId =
   | "expressions"
   | "roles"
   | "moderation"
+  | "sounds"
   | "members";
 
 /**
@@ -72,7 +75,8 @@ export type SpaceSettingsSectionId =
  * Join requests for an `invite` holder (the backend asks for `invite` to list,
  * approve or deny them); Roles for a `manage_roles` holder; Moderation (the
  * local log) for any moderation bit; its word filter and review queue remain
- * restricted to `moderate_messages`. Members (who owns the Space, and the owner's
+ * restricted to `moderate_messages`; Sounds (the Space's sound pack) for a
+ * `manage_sounds` holder. Members (who owns the Space, and the owner's
  * transfer, S38) for everyone, and the Space section for everyone too -- the
  * Space's name and avatar for a `manage_space` holder inside it, the
  * device-local backdrop for anyone. The owner and every Admin hold all these
@@ -88,6 +92,7 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
   if (can.manageSpace) sections.push("expressions");
   if (can.manageRoles) sections.push("roles");
   if (can.moderationLog) sections.push("moderation");
+  if (can.manageSounds) sections.push("sounds");
   sections.push("members");
   return sections;
 }
@@ -95,7 +100,7 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
 /**
  * Whether Space settings has anything for the account beyond the backdrop and
  * Members everyone sees (pure): a holder of `manage_channels`, `manage_space`,
- * `invite`, `manage_roles` or any moderation bit, the owner among them.
+ * `invite`, `manage_roles`, `manage_sounds` or any moderation bit, the owner among them.
  * Derived from the sections themselves, so the Space menu never offers less
  * than the sections allow.
  */
@@ -116,6 +121,7 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
   expressions: <Sticker aria-hidden="true" size={16} />,
   roles: <ShieldCheck aria-hidden="true" size={16} />,
   moderation: <ShieldAlert aria-hidden="true" size={16} />,
+  sounds: <Music2 aria-hidden="true" size={16} />,
   members: <Crown aria-hidden="true" size={16} />,
 };
 
@@ -240,6 +246,7 @@ export function ScopedSpaceSettingsSections({
         rolesEntry={rolesEntry}
       />
     ),
+    sounds: <SpaceSoundsSection spaceId={spaceId} />,
     members: (
       <ScopedSpaceMembersSection
         spaceId={spaceId}
@@ -332,7 +339,7 @@ export function ScopedSpaceSettingsSections({
       </span>
     ),
     content: content[id],
-    heavy: id === "roles" || id === "requests" || id === "moderation" || id === "members",
+    heavy: id === "roles" || id === "requests" || id === "moderation" || id === "sounds" || id === "members",
   }));
 
   return (

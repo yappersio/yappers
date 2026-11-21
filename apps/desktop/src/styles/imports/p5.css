@@ -1,7 +1,9 @@
 /*
- * P5 import manifest (design-system 2.5): Spaces voice.
+ * P5 import manifest (design-system 2.5): Spaces voice, and the soundboard.
  * styles/features/scoped-voice.css was rewritten in place; importing it here,
  * into hub.features, shadows its hub.legacy copy (styles/imports/legacy.css).
  */
 @import url("../features/scoped-voice.css") layer(hub.features);
+@import url("../features/soundboard.css") layer(hub.features);
 @import url("../skins/voice.css") layer(hub.skins);
+@import url("../skins/soundboard.css") layer(hub.skins);

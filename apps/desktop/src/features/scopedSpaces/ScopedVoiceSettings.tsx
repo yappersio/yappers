@@ -20,6 +20,7 @@ import {
 } from "./useScopedVoiceDeviceFeedback";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { CameraDeviceSelect } from "../calls/CameraDeviceSelect";
+import { SoundboardVoiceSettings } from "../soundboard/SoundboardVoiceSettings";
 
 import {
   loadScopedVoiceDevices,
@@ -52,8 +53,8 @@ const PUSH_TO_TALK = "push_to_talk";
  * shown as unavailable, never switched silently), the camera on a desktop, voice activity or push to
  * talk, push to talk's key in a row that is disabled rather than removed
  * under voice activity, and whether the key also works while another app is
- * focused, with the global shortcut's standing in the switch's message line.
- * Reads the voice store and loads the device list when it mounts.
+ * focused, with the global shortcut's standing in the switch's message line,
+ * and the soundboard's mute and volumes. Reads the voice store and loads the device list when it mounts.
  */
 export function ScopedVoiceSettings() {
   const root = useRef<HTMLDivElement | null>(null);
@@ -91,6 +92,7 @@ export function ScopedVoiceSettings() {
       onPushToTalkChange={(enabled) => void setScopedVoicePushToTalk(scopedVoiceStore, enabled)}
       onShortcutChange={(next) => setScopedVoiceShortcut(scopedVoiceStore, next)}
       camera={isMobileRuntime() ? undefined : <CameraDeviceSelect />}
+      soundboard={<SoundboardVoiceSettings />}
     />
   );
 }
@@ -110,6 +112,7 @@ export function ScopedVoiceSettingsControls({
   onShortcutChange,
   rootRef,
   camera,
+  soundboard,
 }: {
   devices: ScopedVoiceDevicesResponse | null;
   devicesStatus: ScopedVoiceDevicesStatus;
@@ -126,6 +129,8 @@ export function ScopedVoiceSettingsControls({
   rootRef?: RefObject<HTMLDivElement | null>;
   /** The camera picker, under the audio devices; a phone flips its cameras instead. */
   camera?: ReactNode;
+  /** The soundboard's mute and volumes, last. */
+  soundboard?: ReactNode;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -268,6 +273,7 @@ export function ScopedVoiceSettingsControls({
           onCheckedChange={(checked) => onShortcutChange({ ...shortcut, global: checked })}
         />
       </div> : null}
+      {soundboard}
       {errorCode !== null && (
         <p data-scope="voice-settings" data-part="error" role="alert" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-error">
           {messages.scopedSpaces.errorMessage(errorCode)}

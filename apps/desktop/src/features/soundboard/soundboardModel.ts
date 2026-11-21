@@ -1,0 +1,231 @@
+// What the soundboard panel shows, pure (design 2026-11-18 soundboard.md 2.6 and 6.2): which pack
+// tabs a call offers, every tile of a tab with its state, the favourites a call can resolve, the
+// search filter and the grid's arrow keys. A direct call offers the default pack and the default
+// favourites only; a Space or group call adds its own pack and shows a favourite from another
+// Space disabled ("Not available to everyone in this call"), never dropped silently.
+
+import type { DefaultSound, SoundRef, SpaceSound } from "../../bridge/soundboardBridge";
+import { defaultSoundEntry, type DefaultSoundKey } from "./defaultPack";
+
+export type SoundboardTab = "space" | "default" | "favourites";
+
+/** The call the panel plays into: a direct call, or a Space's (a group's) voice channel. */
+export type SoundboardScope = { kind: "dm" } | { kind: "space"; spaceId: string };
+
+/** A pack tab shows its search field above this many sounds. */
+export const SEARCH_THRESHOLD = 12;
+
+export function soundRefKey(ref: SoundRef): string {
+  return ref.kind === "default" ? `default:${ref.id}` : `space:${ref.spaceId}:${ref.soundId}`;
+}
+
+export function soundboardTabs(scope: SoundboardScope): SoundboardTab[] {
+  return scope.kind === "dm" ? ["default", "favourites"] : ["space", "default", "favourites"];
+}
+
+export interface SoundTile {
+  key: string;
+  ref: SoundRef;
+  /** A default sound's catalog key; `null` for a Space sound. */
+  defaultKey: DefaultSoundKey | null;
+  /** A Space sound's own name, typed by a member; `null` for a default sound or an unknown one. */
+  userName: string | null;
+  emoji: string | null;
+  durationMs: number | null;
+  /** The file exists: a default sound has shipped (always true for a Space sound). */
+  shipped: boolean;
+  /** This device holds the clip. */
+  held: boolean;
+  /** Everyone in the call can play it: false for a favourite from another Space. */
+  reachable: boolean;
+  favourite: boolean;
+}
+
+export type SoundTileState =
+  | "ready"
+  | "remote"
+  | "downloading"
+  | "comingSoon"
+  | "unavailable"
+  | "playing"
+  | "cooldown";
+
+/** The tile's state, the first that applies in this order. */
+export function soundTileState(
+  tile: SoundTile,
+  live: { fetching: ReadonlySet<string>; playingKey: string | null; coolingDown: boolean },
+): SoundTileState {
+  if (!tile.reachable) return "unavailable";
+  if (!tile.shipped) return "comingSoon";
+  if (live.fetching.has(tile.key)) return "downloading";
+  if (!tile.held) return "remote";
+  if (live.playingKey === tile.key) return "playing";
+  if (live.coolingDown) return "cooldown";
+  return "ready";
+}
+
+/** Whether pressing the tile plays it (a remote tile downloads first, then plays). */
+export function soundTilePlays(state: SoundTileState): boolean {
+  return state === "ready" || state === "playing";
+}
+
+function favouriteSet(favourites: readonly SoundRef[]): Set<string> {
+  return new Set(favourites.map(soundRefKey));
+}
+
+export function defaultTiles(
+  pack: readonly DefaultSound[],
+  favourites: readonly SoundRef[],
+): SoundTile[] {
+  const starred = favouriteSet(favourites);
+  return pack.map((sound) => defaultTile(sound, starred));
+}
+
+function defaultTile(sound: DefaultSound, starred: ReadonlySet<string>): SoundTile {
+  const ref: SoundRef = { kind: "default", id: sound.id };
+  const entry = defaultSoundEntry(sound.id);
+  const key = soundRefKey(ref);
+  return {
+    key,
+    ref,
+    defaultKey: entry?.key ?? null,
+    userName: null,
+    emoji: sound.emoji,
+    durationMs: sound.durationMs,
+    shipped: sound.available,
+    held: sound.available,
+    reachable: true,
+    favourite: starred.has(key),
+  };
+}
+
+export function spaceTiles(
+  spaceId: string,
+  pack: readonly SpaceSound[],
+  favourites: readonly SoundRef[],
+  reachable = true,
+): SoundTile[] {
+  const starred = favouriteSet(favourites);
+  return pack.map((sound) => spaceTile(spaceId, sound, starred, reachable));
+}
+
+function spaceTile(
+  spaceId: string,
+  sound: SpaceSound,
+  starred: ReadonlySet<string>,
+  reachable: boolean,
+): SoundTile {
+  const ref: SoundRef = { kind: "space", spaceId, soundId: sound.soundId };
+  const key = soundRefKey(ref);
+  return {
+    key,
+    ref,
+    defaultKey: null,
+    userName: sound.name,
+    emoji: sound.emoji,
+    durationMs: sound.durationMs,
+    shipped: true,
+    held: sound.available,
+    reachable,
+    favourite: starred.has(key),
+  };
+}
+
+/**
+ * The favourites the call offers, in the order they were starred: default sounds always; in a
+ * Space call that Space's sounds, and another Space's shown unreachable; in a direct call no
+ * Space sound at all. A favourite whose sound is gone from its pack is left out; one from another
+ * Space whose pack this device has not read stays, unnamed.
+ */
+export function favouriteTiles(
+  scope: SoundboardScope,
+  favourites: readonly SoundRef[],
+  defaultPack: readonly DefaultSound[],
+  spacePacks: Readonly<Record<string, readonly SpaceSound[] | undefined>>,
+): SoundTile[] {
+  const starred = favouriteSet(favourites);
+  const tiles: SoundTile[] = [];
+  for (const ref of favourites) {
+    if (ref.kind === "default") {
+      const sound = defaultPack.find((candidate) => candidate.id === ref.id);
+      if (sound !== undefined) tiles.push(defaultTile(sound, starred));
+      continue;
+    }
+    if (scope.kind === "dm") continue;
+    const here = ref.spaceId === scope.spaceId;
+    const pack = spacePacks[ref.spaceId];
+    const sound = pack?.find((candidate) => candidate.soundId === ref.soundId);
+    if (sound !== undefined) {
+      tiles.push(spaceTile(ref.spaceId, sound, starred, here));
+    } else if (!here && pack === undefined) {
+      tiles.push({
+        key: soundRefKey(ref),
+        ref,
+        defaultKey: null,
+        userName: null,
+        emoji: null,
+        durationMs: null,
+        shipped: true,
+        held: false,
+        reachable: false,
+        favourite: true,
+      });
+    }
+  }
+  return tiles;
+}
+
+/** `favourites` with `ref` starred (appended) or unstarred. */
+export function toggledFavourites(favourites: readonly SoundRef[], ref: SoundRef): SoundRef[] {
+  const key = soundRefKey(ref);
+  return favourites.some((candidate) => soundRefKey(candidate) === key)
+    ? favourites.filter((candidate) => soundRefKey(candidate) !== key)
+    : [...favourites, ref];
+}
+
+/** The tiles whose shown name contains `query`, ignoring case by `locale`'s rules. */
+export function filterSoundTiles(
+  tiles: readonly SoundTile[],
+  query: string,
+  nameOf: (tile: SoundTile) => string,
+  locale: string,
+): SoundTile[] {
+  const needle = query.trim().toLocaleLowerCase(locale);
+  if (needle.length === 0) return [...tiles];
+  return tiles.filter((tile) => nameOf(tile).toLocaleLowerCase(locale).includes(needle));
+}
+
+/**
+ * Where an arrow, Home or End key moves the focus in a grid of `count` tiles `columns` wide;
+ * `null` for any other key. Moves stop at the edges, never wrap.
+ */
+export function soundGridMove(
+  index: number,
+  key: string,
+  count: number,
+  columns: number,
+): number | null {
+  if (count === 0) return null;
+  const last = count - 1;
+  switch (key) {
+    case "ArrowRight":
+      return Math.min(index + 1, last);
+    case "ArrowLeft":
+      return Math.max(index - 1, 0);
+    case "ArrowDown":
+      return index + columns <= last ? index + columns : index;
+    case "ArrowUp":
+      return index - columns >= 0 ? index - columns : index;
+    case "Home":
+      return 0;
+    case "End":
+      return last;
+    default:
+      return null;
+  }
+}
+
+/** Whole seconds left until `untilMs`, at least 1 while it lies ahead; 0 once it has passed. */
+export function secondsLeft(untilMs: number, nowMs: number): number {
+  return untilMs > nowMs ? Math.ceil((untilMs - nowMs) / 1000) : 0;
+}

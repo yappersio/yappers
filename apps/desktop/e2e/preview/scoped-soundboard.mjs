@@ -1,0 +1,163 @@
+// The soundboard for the scoped preview backend (`src/bridge/soundboardBridge.ts`): the default
+// pack (six shipped, the rest still to come, so both tile states show), each Space's pack (Tokyo
+// Crew holds a few sounds, one not yet on this device), adding, editing, removing and fetching a
+// sound, playing (which answers with the `soundboard-played` event a real call sends), the
+// local settings and the favourites. Every answer is shaped as the host shapes it.
+
+import { accountId, hexId, minutesAgo, spaceId } from "./ids.mjs";
+import { refuse } from "./scoped-context.mjs";
+
+const SOUNDBOARD_PLAYED_EVENT = "soundboard-played";
+const PACK_MAX = 48;
+
+const DEFAULT_PACK = [
+  ["airhorn", "\u{1F4EF}", 1_600],
+  ["rimshot", "\u{1F941}", 1_200],
+  ["sadTrombone", "\u{1F3BA}", 2_500],
+  ["crickets", "\u{1F997}", 2_000],
+  ["recordScratch", "\u{1F4BF}", 1_600],
+  ["applause", "\u{1F44F}", 3_000],
+  ["bonk", "\u{1F528}", null],
+  ["bassDrop", "\u{1F4A5}", null],
+  ["wow", "\u{1F62E}", null],
+  ["laughTrack", "\u{1F602}", null],
+  ["ding", "\u{1F514}", null],
+  ["failBuzzer", "\u{274C}", null],
+  ["drumroll", "\u{1FA98}", null],
+  ["crowdCheer", "\u{1F389}", null],
+].map(([key, emoji, durationMs], index) => ({
+  id: index + 1,
+  key,
+  emoji,
+  durationMs,
+  available: durationMs !== null,
+}));
+
+function sound(space, name, emoji, durationMs, uploader, minutes, available = true) {
+  return {
+    soundId: hexId(`sound:${space}:${name}`),
+    name,
+    emoji,
+    durationMs,
+    bytes: Math.round(durationMs * 16.4),
+    uploaderAccountId: accountId(uploader),
+    createdAtMs: minutesAgo(minutes),
+    available,
+  };
+}
+
+const TOKYO = spaceId("tokyo");
+
+function seedPacks() {
+  return new Map([
+    [TOKYO, [
+      sound("tokyo", "Gong", "\u{1F6CE}\u{FE0F}", 2_400, "deniz", 900),
+      sound("tokyo", "Kenji's laugh", "\u{1F923}", 1_800, "kenji", 600),
+      sound("tokyo", "Train doors", "\u{1F686}", 3_200, "aiko", 400),
+      sound("tokyo", "Victory fanfare", "\u{1F3C6}", 4_600, "deniz", 300, false),
+      sound("tokyo", "Boo", null, 900, "aiko", 120),
+      sound("tokyo", "Arigato", "\u{1F64F}", 1_100, "kenji", 30),
+    ]],
+  ]);
+}
+
+export function soundboardHandlers(context) {
+  const packs = seedPacks();
+  let settings = { muted: false, gainPercent: 100, peers: {} };
+  let favourites = [
+    { kind: "default", id: 1 },
+    { kind: "space", spaceId: TOKYO, soundId: hexId("sound:tokyo:Gong") },
+    { kind: "space", spaceId: spaceId("film-club"), soundId: hexId("sound:film-club:Projector") },
+  ];
+
+  function packOf(id) {
+    context.memberSpace(id);
+    if (!packs.has(id)) packs.set(id, []);
+    return packs.get(id);
+  }
+
+  function find(id, soundId) {
+    const found = packOf(id).find((candidate) => candidate.soundId === soundId);
+    if (found === undefined) refuse("sound_not_found");
+    return found;
+  }
+
+  function assertName(name) {
+    if (typeof name !== "string" || name.trim().length === 0 || [...name].length > 32) {
+      refuse("scoped_invalid_input");
+    }
+  }
+
+  function shipped(ref) {
+    if (ref.kind === "default") {
+      const entry = DEFAULT_PACK.find((candidate) => candidate.id === ref.id);
+      if (entry === undefined) refuse("sound_not_found");
+      if (!entry.available) refuse("soundboard_unavailable");
+      return;
+    }
+    if (!find(ref.spaceId, ref.soundId).available) refuse("soundboard_unavailable");
+  }
+
+  return {
+    soundboard_default_pack: () => DEFAULT_PACK.map((entry) => ({ ...entry })),
+    scoped_space_sounds: ({ spaceId: id }) => packOf(id).map((entry) => ({ ...entry })),
+    scoped_add_space_sound(args) {
+      const pack = packOf(args.spaceId);
+      if (pack.length >= PACK_MAX) refuse("sound_pack_full");
+      assertName(args.name);
+      const durationMs = args.trimEndMs - args.trimStartMs;
+      if (durationMs < 100 || durationMs > 5_000) refuse("sound_clip_too_long");
+      const soundId = context.nextId("sound");
+      pack.push({
+        soundId,
+        name: args.name,
+        emoji: args.emoji,
+        durationMs,
+        bytes: Math.round(durationMs * 16.4),
+        uploaderAccountId: context.localAccountId(),
+        createdAtMs: Date.now(),
+        available: true,
+      });
+      return { soundId, measuredLufs: -21.4, appliedGainDb: 5.4 };
+    },
+    scoped_update_space_sound(args) {
+      assertName(args.name);
+      Object.assign(find(args.spaceId, args.soundId), { name: args.name, emoji: args.emoji });
+      return null;
+    },
+    scoped_remove_space_sound(args) {
+      find(args.spaceId, args.soundId);
+      packs.set(args.spaceId, packOf(args.spaceId).filter((entry) => entry.soundId !== args.soundId));
+      return null;
+    },
+    scoped_fetch_space_sound(args) {
+      find(args.spaceId, args.soundId).available = true;
+      return null;
+    },
+    soundboard_play({ sound: ref }) {
+      shipped(ref);
+      context.emit(SOUNDBOARD_PLAYED_EVENT, {
+        senderAccountId: context.localAccountId(),
+        sound: ref,
+        local: true,
+        muted: false,
+      });
+      return null;
+    },
+    soundboard_preview({ sound: ref }) {
+      shipped(ref);
+      return null;
+    },
+    soundboard_preview_source: () => null,
+    soundboard_settings: () => structuredClone(settings),
+    soundboard_set_settings(args) {
+      settings = structuredClone(args.settings);
+      return structuredClone(settings);
+    },
+    soundboard_favourites: () => structuredClone(favourites),
+    soundboard_set_favourites(args) {
+      favourites = structuredClone(args.favourites);
+      return structuredClone(favourites);
+    },
+  };
+}

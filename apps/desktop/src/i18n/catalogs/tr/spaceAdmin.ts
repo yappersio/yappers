@@ -135,6 +135,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     roles: "Roller",
     moderation: "Moderasyon",
     members: "Üyeler",
+    sounds: "Sesler",
   },
   ownerLabel: "Sahip",
   membersLoading: "Üyeler yükleniyor…",
