@@ -12,7 +12,7 @@ use std::{
 use hub_app::LiveAudioMediaHandle;
 use hub_audio_platform::{
     AudioCallbackReport, AudioPlatformError, AudioSampleFormat, AudioStreamFault,
-    AudioWorkerStreams, NativeAudioBuffers, SelectedAudioDevices,
+    AudioWorkerStreams, IOS_VOICE_PROCESSING_DEVICE_ID, NativeAudioBuffers, SelectedAudioDevices,
 };
 
 use crate::{
@@ -79,6 +79,16 @@ fn active() -> &'static Mutex<Option<Active>> {
     ACTIVE.get_or_init(|| Mutex::new(None))
 }
 
+/// Whether a call or the microphone test holds the voice-processing unit,
+/// which owns the audio session while it runs.
+pub(crate) fn voice_session_open() -> bool {
+    OPENING.load(Ordering::Acquire)
+        || active()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+}
+
 pub(crate) fn route_state(
     speaker: Option<bool>,
     expected: Option<u64>,
@@ -140,11 +150,11 @@ impl IosNativeStreams {
             || selection
                 .input_device_id
                 .as_deref()
-                .is_some_and(|id| id != "ios-voice-processing")
+                .is_some_and(|id| id != IOS_VOICE_PROCESSING_DEVICE_ID)
             || selection
                 .output_device_id
                 .as_deref()
-                .is_some_and(|id| id != "ios-voice-processing")
+                .is_some_and(|id| id != IOS_VOICE_PROCESSING_DEVICE_ID)
         {
             return Err(VoiceAudioError::DeviceUnavailable);
         }
@@ -212,8 +222,8 @@ impl IosNativeStreams {
             handle,
             io,
             selected: SelectedAudioDevices {
-                input_device_id: Some("ios-voice-processing".to_owned()),
-                output_device_id: "ios-voice-processing".to_owned(),
+                input_device_id: Some(IOS_VOICE_PROCESSING_DEVICE_ID.to_owned()),
+                output_device_id: IOS_VOICE_PROCESSING_DEVICE_ID.to_owned(),
                 input_sample_rate_hz: 48_000,
                 output_sample_rate_hz: 48_000,
                 input_channels: 1,

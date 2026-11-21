@@ -2,12 +2,11 @@ use std::sync::Arc;
 
 use hub_app::{AudioCaptureFrame, LiveAudioMediaHandle, MediaQueuePush, MeterReading, VoiceTuning};
 use hub_audio_platform::{
-    AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, AudioPlatformError,
-    AudioStreamFault, DesktopAudioBridge, DesktopAudioCaptureFrame, DesktopAudioPlayoutFrame,
-    DesktopAudioWorker, DesktopAudioWorkerError, MicTestBridge, MicTestControls,
+    AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, AudioDeviceSelection,
+    AudioPlatformError, AudioStreamFault, DesktopAudioBridge, DesktopAudioCaptureFrame,
+    DesktopAudioPlayoutFrame, DesktopAudioStreams, DesktopAudioWorker, DesktopAudioWorkerError,
+    MicTestBridge, MicTestControls,
 };
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use hub_audio_platform::{AudioDeviceSelection, DesktopAudioStreams};
 
 use crate::voice_audio::{
     MicTestStreams, SoundPreviewStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices,
@@ -341,17 +340,25 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         Ok(Box::new(PlatformMicTest { controls, worker }))
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    /// The same output-only `cpal` stream on every platform: a phone's
+    /// system output (AAudio on Android, Core Audio on iOS) plays it as a
+    /// desktop's does, and no microphone is opened, so no record permission
+    /// is asked for.
     fn open_sound_preview(
         &self,
         selection: &VoiceDeviceSelection,
         frames: Vec<Vec<i16>>,
     ) -> Result<Box<dyn SoundPreviewStreams>, VoiceAudioError> {
-        let streams = DesktopAudioStreams::open_playback(&AudioDeviceSelection {
-            input_device_id: None,
-            output_device_id: selection.output_device_id.clone(),
-        })
-        .map_err(platform_voice_error)?;
+        // AAudio finds its devices through the app context the plugin set.
+        #[cfg(target_os = "android")]
+        crate::android_audio::ensure_initialized()?;
+        // The call's voice-processing unit owns the audio session while it runs.
+        #[cfg(target_os = "ios")]
+        if crate::ios_audio::voice_session_open() {
+            return Err(VoiceAudioError::DeviceBusy);
+        }
+        let streams = DesktopAudioStreams::open_playback(&sound_preview_output(selection))
+            .map_err(platform_voice_error)?;
         let bridge = SoundPreviewBridge {
             frames: frames.into(),
             tail: SOUND_PREVIEW_TAIL_FRAMES,
@@ -363,21 +370,31 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
     }
 }
 
+/// The output a sound preview opens for `selection`: its output device,
+/// never a microphone. The iPhone's voice-processing route is no device of
+/// its own outside a call, so it plays on the system output.
+fn sound_preview_output(selection: &VoiceDeviceSelection) -> AudioDeviceSelection {
+    AudioDeviceSelection {
+        input_device_id: None,
+        output_device_id: selection
+            .output_device_id
+            .clone()
+            .filter(|id| id != hub_audio_platform::IOS_VOICE_PROCESSING_DEVICE_ID),
+    }
+}
+
 /// Silent frames a preview plays after its clip, so the device plays the
 /// clip's last frames out before the output closes.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const SOUND_PREVIEW_TAIL_FRAMES: usize = 10;
 
 /// Feeds a preview's frames to the output once, then a short silence, and
 /// takes no capture: the streams open no microphone.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct SoundPreviewBridge {
     frames: std::collections::VecDeque<Vec<i16>>,
     tail: usize,
     finished: Arc<std::sync::atomic::AtomicBool>,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl DesktopAudioBridge for SoundPreviewBridge {
     fn is_muted(&self) -> bool {
         true
@@ -413,13 +430,11 @@ impl DesktopAudioBridge for SoundPreviewBridge {
     }
 }
 
-/// A preview's open output on Windows, macOS and Linux.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// A preview's open output, on every platform.
 struct PlatformSoundPreview {
     worker: DesktopAudioWorker,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl SoundPreviewStreams for PlatformSoundPreview {
     fn shutdown(self: Box<Self>) {
         let _ = self.worker.shutdown();
@@ -523,7 +538,6 @@ const fn fault_voice_error(fault: AudioStreamFault) -> VoiceAudioError {
 mod tests {
     /// Round 2: a preview's output plays its frames once, then a short
     /// silence, takes no capture and then reports itself finished.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn a_sound_preview_plays_its_frames_once_then_finishes() {
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -546,6 +560,34 @@ mod tests {
     }
 
     use super::*;
+
+    /// A preview opens the selected output alone, on a phone as on a desktop:
+    /// never a microphone, and the iPhone's voice-processing route, no output
+    /// of its own outside a call, falls to the system output.
+    #[test]
+    fn a_sound_preview_opens_the_selected_output_and_no_microphone() {
+        let selection = |output: Option<&str>| VoiceDeviceSelection {
+            input_device_id: Some("microphone".to_owned()),
+            output_device_id: output.map(str::to_owned),
+        };
+        assert_eq!(
+            sound_preview_output(&selection(Some("aaudio:7"))),
+            AudioDeviceSelection {
+                input_device_id: None,
+                output_device_id: Some("aaudio:7".to_owned()),
+            }
+        );
+        assert_eq!(
+            sound_preview_output(&selection(Some(
+                hub_audio_platform::IOS_VOICE_PROCESSING_DEVICE_ID
+            ))),
+            AudioDeviceSelection::default()
+        );
+        assert_eq!(
+            sound_preview_output(&selection(None)),
+            AudioDeviceSelection::default()
+        );
+    }
 
     #[test]
     fn a_lost_or_changed_device_is_reported_unavailable() {
