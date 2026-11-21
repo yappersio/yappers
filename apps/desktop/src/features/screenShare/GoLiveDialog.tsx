@@ -36,6 +36,7 @@ import {
   withHostEstimates,
   writeGoLiveChoice,
 } from "./goLiveModel";
+import { NativeSourceList } from "./NativeSourceList";
 import { QualityFields } from "./QualityFields";
 import { shareFailureText } from "./screenShareNotices";
 import { screenPublisher } from "./publishers";
@@ -164,7 +165,11 @@ export interface GoLiveDialogViewProps {
   devices?: readonly VideoInput[] | null;
   /** The device list opened: names may need the camera allowed first. */
   onDevicesOpen?(): void;
-  /** `false` where the host cannot take "Best for" yet (the native screen capture). */
+  /**
+   * The app's own picker (Windows native capture): the screens or windows show as cards under
+   * Screen and Window, and Go live needs one chosen.
+   */
+  ownPicker?: { value: string | null; onChange(id: string | null): void };
   /** What this device can share is still being read. */
   loading: boolean;
   /** Going live is under way: the source picker is open. */
@@ -197,6 +202,7 @@ export function GoLiveDialogView({
   offersScreen = true,
   devices = null,
   onDevicesOpen,
+  ownPicker,
   loading,
   working,
   denied = false,
@@ -209,8 +215,12 @@ export function GoLiveDialogView({
   const text = messages.screenShare;
   const preset = choice.quality === null ? undefined : presetFor(offered, choice.quality);
   const device = choice.surface === "device";
+  const listing = ownPicker !== undefined && !device;
   const ready =
-    !loading && choice.quality !== null && (!device || choice.deviceId !== null);
+    !loading &&
+    choice.quality !== null &&
+    (!device || choice.deviceId !== null) &&
+    (!listing || ownPicker.value !== null);
   const surfaces = [
     ...(offersScreen
       ? [
@@ -283,6 +293,15 @@ export function GoLiveDialogView({
           onValueChange={(value) => onChange({ ...choice, surface: value as ShareSurface })}
           options={surfaces}
         />
+        {listing && (
+          <NativeSourceList
+            surface={choice.surface === "window" ? "window" : "monitor"}
+            active={open && !loading}
+            value={ownPicker.value}
+            disabled={working}
+            onChange={ownPicker.onChange}
+          />
+        )}
         {choice.surface === "window" && (
           <div data-scope="go-live" data-part="window-tip"
             className="hub-has-scope hub-scope-go-live hub-has-part hub-part-window-tip"
@@ -407,7 +426,7 @@ export function GoLiveDialogView({
           className="hub-has-scope hub-scope-go-live hub-has-part hub-part-note"
         >
           <Lock size={13} aria-hidden="true" />
-          {text.onlyThisCall} {text.pickerNext(choice.surface)}
+          {text.onlyThisCall}{listing ? null : <> {text.pickerNext(choice.surface)}</>}
         </p>
       </div>
     </HubFormDialog>
@@ -419,6 +438,8 @@ interface HostView {
   privacyMode: boolean;
   /** The host captures the system's sound. */
   streamAudio: boolean;
+  /** The native capture picks its source in the app's own picker (Windows). */
+  ownPicker: boolean;
 }
 
 /**
@@ -449,6 +470,7 @@ export function GoLiveDialog({
   });
   const [working, setWorking] = useState(false);
   const [denied, setDenied] = useState(false);
+  const [sourceId, setSourceId] = useState<string | null>(null);
   const videoInputs = useVideoInputs();
   const offersDevice = offersVideoDevice(capabilities);
 
@@ -457,6 +479,7 @@ export function GoLiveDialog({
     let current = true;
     setHost(null);
     setDenied(false);
+    setSourceId(null);
     const settle = (view: HostView) => {
       if (!current) return;
       const saved = readGoLiveChoice(accountStorage);
@@ -480,8 +503,9 @@ export function GoLiveDialog({
           capabilities: withHostEstimates(capabilities, settings),
           privacyMode: settings.privacyMode,
           streamAudio: settings.streamAudio,
+          ownPicker: settings.ownPicker,
         }),
-      () => settle({ capabilities, privacyMode: false, streamAudio: false }),
+      () => settle({ capabilities, privacyMode: false, streamAudio: false, ownPicker: false }),
     );
     return () => {
       current = false;
@@ -504,6 +528,7 @@ export function GoLiveDialog({
 
   /** A change of source keeps the quality as far as the new source's presets offer it. */
   const change = (next: GoLiveChoiceState) => {
+    if (next.surface !== choice.surface) setSourceId(null);
     if (next.surface === choice.surface || host === null) {
       setChoice(next);
       return;
@@ -534,6 +559,7 @@ export function GoLiveDialog({
       const result = await screenPublisher.start({
         surface: choice.surface,
         ...(device && deviceId !== null ? { deviceId } : {}),
+        ...(!device && host.ownPicker && sourceId !== null ? { sourceId } : {}),
         quality,
         bestFor: choice.bestFor,
         capabilities: host.capabilities,
@@ -569,6 +595,7 @@ export function GoLiveDialog({
       offersScreen={capabilities.canCapture}
       devices={devices}
       onDevicesOpen={unlockNames}
+      {...(host?.ownPicker === true ? { ownPicker: { value: sourceId, onChange: setSourceId } } : {})}
       loading={host === null}
       working={working}
       denied={denied}

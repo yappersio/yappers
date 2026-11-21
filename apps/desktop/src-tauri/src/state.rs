@@ -431,8 +431,10 @@ pub use screen_share::{
     ShareSettingsInput, SharerEventDto, StreamPeerDto, SubscriptionStatusDto, TrackDto,
     WatchWantInput,
 };
-#[cfg(target_os = "macos")]
-pub use screen_share::{NativeShareInput, NativeUpdateInput};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use screen_share::{NativeChangeInput, NativeShareInput, NativeUpdateInput};
+#[cfg(target_os = "windows")]
+pub use screen_share::{NativeSourceDto, NativeSourcesInput};
 pub use short_codes::{
     CurrentFriendShortCodeResponse, FriendShortCodeResponse, PermanentFriendCodeResponse,
     ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse, SpaceShortCodeDto,

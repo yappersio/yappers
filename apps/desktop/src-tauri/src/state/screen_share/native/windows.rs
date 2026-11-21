@@ -1,0 +1,204 @@
+//! The native capture's platform on Windows (see the parent module; owner
+//! 2026-11-21, after a windowed game shared through the webview stuttered).
+//!
+//! ## The picker
+//!
+//! The app's own picker lists the monitors and windows ([`list_sources`],
+//! `sources.rs`) with small thumbnails, and the person's click in it is the
+//! consent for that source. Only a source of the latest listing can be
+//! shared ([`chosen_source`]): the page cannot name any other window.
+//!
+//! ## The capture
+//!
+//! One thread per capture (`capture.rs`) steps at the share's frame rate:
+//! a monitor through Desktop Duplication; a window through its monitor
+//! cropped to its client area while nothing covers it, else through Windows
+//! Graphics Capture (`select.rs`). The GPU crops, scales and converts each
+//! picture to NV12 (`gpu.rs`), and the encoder makes H.264 of it.
+
+use hub_core::sync::LockExt;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use data_encoding::BASE64;
+use serde::Serialize;
+
+use super::{PickedSource, SurfaceDto};
+use capture::Target;
+use select::Monitor;
+
+#[allow(dead_code, reason = "the encoder of the next slice starts the capture")]
+pub(super) mod capture;
+#[allow(dead_code, reason = "the encoder of the next slice starts the capture")]
+mod gpu;
+#[cfg(test)]
+mod measure;
+#[allow(dead_code, reason = "the encoder of the next slice starts the capture")]
+mod pump;
+pub(super) mod select;
+mod sources;
+
+/// The native capture on Windows: none until its encoder is in.
+pub(super) fn platform() -> Option<Arc<dyn super::CapturePlatform>> {
+    None
+}
+
+/// How long a thumbnail is reused.
+const THUMBNAIL_FOR: Duration = Duration::from_secs(3);
+
+/// One source of the picker, as the page shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSourceDto {
+    /// What the page hands back to share it.
+    pub id: String,
+    pub surface: NativeSourceSurfaceDto,
+    /// A window's title; empty for a monitor.
+    pub title: String,
+    /// A monitor's number, from 1, primary first; `None` for a window.
+    pub number: Option<u32>,
+    pub width: u32,
+    pub height: u32,
+    pub minimized: bool,
+    /// A PNG data URL; `None` when it could not be drawn.
+    pub thumbnail: Option<String>,
+}
+
+/// The kind of a picker source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeSourceSurfaceDto {
+    Monitor,
+    Window,
+}
+
+/// The sources of the latest listing, by id.
+fn listed() -> &'static Mutex<HashMap<String, Target>> {
+    static LISTED: std::sync::OnceLock<Mutex<HashMap<String, Target>>> = std::sync::OnceLock::new();
+    LISTED.get_or_init(Mutex::default)
+}
+
+/// A thumbnail data URL (`None`: could not be drawn), with when it was drawn.
+type Thumbnails = HashMap<String, (Instant, Option<String>)>;
+
+/// Thumbnails by id.
+fn thumbnails() -> &'static Mutex<Thumbnails> {
+    static THUMBNAILS: std::sync::OnceLock<Mutex<Thumbnails>> = std::sync::OnceLock::new();
+    THUMBNAILS.get_or_init(Mutex::default)
+}
+
+fn monitor_id(monitor: Monitor) -> String {
+    format!("m:{}:{}", monitor.adapter, monitor.output)
+}
+
+fn window_id(window: isize) -> String {
+    format!("w:{window}")
+}
+
+/// `id`'s thumbnail, drawn by `draw` unless one of the last
+/// [`THUMBNAIL_FOR`] is kept.
+fn thumbnail(id: &str, draw: impl FnOnce() -> Option<Vec<u8>>) -> Option<String> {
+    if let Some((at, kept)) = thumbnails().lock_unpoisoned().get(id)
+        && at.elapsed() < THUMBNAIL_FOR
+    {
+        return kept.clone();
+    }
+    let drawn = draw().map(|png| format!("data:image/png;base64,{}", BASE64.encode(&png)));
+    thumbnails()
+        .lock_unpoisoned()
+        .insert(id.to_owned(), (Instant::now(), drawn.clone()));
+    drawn
+}
+
+/// The monitors or the windows the picker offers now (see the module doc).
+/// Blocking: draws thumbnails.
+pub(crate) fn list_sources(surface: SurfaceDto) -> Vec<NativeSourceDto> {
+    let mut found = HashMap::new();
+    let list: Vec<NativeSourceDto> = match surface {
+        SurfaceDto::Monitor => sources::monitors()
+            .into_iter()
+            .map(|each| {
+                let id = monitor_id(each.monitor);
+                found.insert(id.clone(), Target::Monitor(each.monitor));
+                let desktop = each.monitor.desktop;
+                NativeSourceDto {
+                    thumbnail: thumbnail(&id, || sources::monitor_thumbnail(desktop)),
+                    id,
+                    surface: NativeSourceSurfaceDto::Monitor,
+                    title: String::new(),
+                    number: Some(each.number),
+                    width: desktop.width().unsigned_abs(),
+                    height: desktop.height().unsigned_abs(),
+                    minimized: false,
+                }
+            })
+            .collect(),
+        SurfaceDto::Window => sources::windows()
+            .into_iter()
+            .map(|each| {
+                let id = window_id(each.window);
+                found.insert(id.clone(), Target::Window(each.window));
+                let window = each.window;
+                NativeSourceDto {
+                    thumbnail: thumbnail(&id, || sources::window_thumbnail(window)),
+                    id,
+                    surface: NativeSourceSurfaceDto::Window,
+                    title: each.title,
+                    number: None,
+                    width: each.client.width().unsigned_abs(),
+                    height: each.client.height().unsigned_abs(),
+                    minimized: each.minimized,
+                }
+            })
+            .collect(),
+    };
+    let mut kept = listed().lock_unpoisoned();
+    kept.retain(|_, target| {
+        !matches!(
+            (surface, target),
+            (SurfaceDto::Monitor, Target::Monitor(_)) | (SurfaceDto::Window, Target::Window(_))
+        )
+    });
+    kept.extend(found);
+    thumbnails()
+        .lock_unpoisoned()
+        .retain(|_, (at, _)| at.elapsed() < THUMBNAIL_FOR);
+    list
+}
+
+/// The source `id` names, if the latest listing of `surface`'s kind had it
+/// and it can still be shared.
+pub(crate) fn chosen_source(surface: SurfaceDto, id: &str) -> Option<PickedSource> {
+    let target = *listed().lock_unpoisoned().get(id)?;
+    let (width, height) = match (surface, target) {
+        (SurfaceDto::Monitor, Target::Monitor(monitor)) => {
+            let now = sources::monitors().into_iter().find(|each| {
+                each.monitor.adapter == monitor.adapter && each.monitor.output == monitor.output
+            })?;
+            (now.monitor.desktop.width(), now.monitor.desktop.height())
+        }
+        (SurfaceDto::Window, Target::Window(window)) => {
+            if !sources::still_listable(window) {
+                return None;
+            }
+            let geometry = sources::geometry(window)?;
+            (geometry.client.width(), geometry.client.height())
+        }
+        _ => return None,
+    };
+    Some(PickedSource {
+        surface,
+        width: width.max(2).unsigned_abs(),
+        height: height.max(2).unsigned_abs(),
+        content: Arc::new(target),
+    })
+}
+
+/// What a picked source captures.
+#[allow(dead_code, reason = "the capture of the next slice starts from it")]
+pub(crate) fn target_of(source: &PickedSource) -> Option<Target> {
+    source.content.downcast_ref::<Target>().copied()
+}

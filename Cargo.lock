@@ -3141,6 +3141,7 @@ dependencies = [
  "objc2-screen-capture-kit",
  "objc2-video-toolbox",
  "objc2-web-kit",
+ "png 0.18.1",
  "redb",
  "reqwest",
  "rustls",

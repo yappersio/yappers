@@ -28,7 +28,7 @@ function block(source: string, marker: string): string {
 }
 
 function literals(source: string): string[] {
-  return [...source.matchAll(/"([a-z][a-z0-9]*(?:_[a-z0-9]+)*)"/g)].map(match => match[1]!).filter(value => value !== "macos");
+  return [...source.matchAll(/"([a-z][a-z0-9]*(?:_[a-z0-9]+)*)"/g)].map(match => match[1]!).filter(value => value !== "macos" && value !== "windows");
 }
 
 it("covers every current command error serializer in both locales, without changing its code", () => {

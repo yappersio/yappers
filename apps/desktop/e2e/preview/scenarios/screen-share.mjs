@@ -61,6 +61,26 @@ export const SCREEN_SHARE_SCENARIOS = [
       },
     ],
   },
+  // The app's own picker on Windows (native capture, 2026-11-21): the screens, then the windows.
+  {
+    id: "screen-share-native-picker",
+    world: "screen-share-native-picker",
+    route: TOKYO_LOUNGE_ROUTE,
+    steps: [...OPEN_GO_LIVE, { kind: "wait", ms: 1_200 }],
+  },
+  {
+    id: "screen-share-native-picker-window",
+    world: "screen-share-native-picker",
+    route: TOKYO_LOUNGE_ROUTE,
+    steps: [
+      ...OPEN_GO_LIVE,
+      { kind: "wait", ms: 900 },
+      PICK_WINDOW,
+      { kind: "wait", ms: 900 },
+      { kind: "click-target", selector: '[data-scope="native-sources"] label:has(input[value="w:101"])' },
+      { kind: "wait", ms: 200 },
+    ],
+  },
   {
     id: "screen-share-live",
     world: "screen-share-voice",

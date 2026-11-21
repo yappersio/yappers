@@ -86,7 +86,7 @@ mod forward;
 mod frame;
 mod mux;
 pub(crate) use mux::{ChannelSink, FramesMux};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod native;
 mod sound;
 
@@ -103,8 +103,10 @@ use forward::{ForwardEnd, FrameAcks, forward_sharer_events, forward_viewer_event
 pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};
 pub(crate) use frame::FRAME_BATCH_MAX_BYTES;
 use frame::{Admission, FrameBatch, FrameHeader, PushGate};
-#[cfg(target_os = "macos")]
-pub use native::{NativeShareInput, NativeUpdateInput};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use native::{NativeChangeInput, NativeShareInput, NativeUpdateInput};
+#[cfg(target_os = "windows")]
+pub use native::{NativeSourcesInput, windows::NativeSourceDto};
 use sound::{SoundCapture, SoundSupport};
 
 /// Where the settings persist, in the data directory.
@@ -146,16 +148,16 @@ pub(crate) enum ScreenShareErrorKind {
     /// The settings could not be saved.
     SettingsUnavailable,
     /// This system has no native capture (macOS before 14).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     CaptureUnavailable,
     /// The person closed the system's picker, or the app lock did.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     CaptureCancelled,
     /// Screen Recording is not allowed for this app.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     CaptureDenied,
     /// The native capture did not start, or System Settings did not open.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     CaptureFailed,
 }
 
@@ -178,13 +180,13 @@ impl ScreenShareErrorKind {
             Self::InvalidMediaReport => "screen_share_invalid_media_report",
             Self::InvalidStats => "screen_share_invalid_stats",
             Self::SettingsUnavailable => "screen_share_settings_unavailable",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::CaptureUnavailable => "screen_share_capture_unavailable",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::CaptureCancelled => "screen_share_capture_cancelled",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::CaptureDenied => "screen_share_capture_denied",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::CaptureFailed => "screen_share_capture_failed",
         }
     }
@@ -283,7 +285,7 @@ fn push_taken(
 /// refused holds back the frames up to the next keyframe. The native capture
 /// calls it with a whole payload; the webview's batch plans first and copies
 /// only a frame it takes.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn push_into(
     publish: &mut BTreeMap<TrackKind, PublishSlot>,
     app: &Arc<HubApp>,
@@ -375,7 +377,7 @@ struct PublishSlot {
     /// has both for a camera; a screen only ever admits encoding 0.
     gates: [PushGate; 2],
     sound: Option<SoundCapture>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     native: Option<native::NativeSlot>,
 }
 
@@ -384,7 +386,7 @@ impl PublishSlot {
         Self {
             gates: [PushGate::new(generation), PushGate::new(generation)],
             sound: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             native: None,
         }
     }
@@ -429,7 +431,7 @@ pub(super) struct DesktopScreenShare {
     sound: Arc<SoundSupport>,
     /// The native capture, where the system has one; set once, at the open
     /// (in the tests, by a test).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     native: std::sync::OnceLock<native::NativeCapturer>,
 }
 
@@ -460,7 +462,7 @@ impl DesktopScreenShare {
             next_subscription: AtomicU32::new(1),
             capture: Arc::new(CaptureGate::default()),
             sound: Arc::new(SoundSupport::system()),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             native: native::NativeCapturer::system().map_or_else(Default::default, From::from),
         };
         // macOS's probe asks the system's version only: asked at once, the
@@ -473,7 +475,7 @@ impl DesktopScreenShare {
     /// How this device captures the screen: natively, in the webview behind
     /// its guard, or not at all.
     fn capture_kind(&self) -> CaptureDto {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if self.native.get().is_some() {
             return CaptureDto::Native;
         }
@@ -1035,13 +1037,13 @@ impl DesktopState {
                 mux.retire(subscription);
             }
         }
-        // Every publication goes, whichever track: its sound and native
-        // capture stop with its slot, and a frame pushed after the lock is
-        // stale.
+        // An open picker closes and the native capture stops first; then
+        // every publication goes, whichever track: its sound stops with its
+        // slot, and a frame pushed after the lock is stale.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.screen_share.stop_native_capture();
         let publications = std::mem::take(&mut *lock(&self.screen_share.publish));
         drop(publications);
-        #[cfg(target_os = "macos")]
-        self.screen_share.stop_native_capture();
         tokio::time::timeout(LOCK_STOP_TIMEOUT, self.app.screen_share().lock_stop())
             .await
             .unwrap_or_default()

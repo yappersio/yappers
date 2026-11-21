@@ -96,6 +96,10 @@ pub(crate) struct RateTargets {
 
 impl RateTargets {
     /// What the encoder may not go past: 1.6 times the target.
+    #[cfg_attr(
+        target_os = "windows",
+        allow(dead_code, reason = "the Windows encoder of the next slice reads it")
+    )]
     pub(crate) const fn ceiling_bps(self) -> u32 {
         self.bitrate_bps / 10 * 16
     }
@@ -142,12 +146,14 @@ impl CaptureConfig {
 /// Lets captured frames through at no more than a frame rate (see the module
 /// doc). A frame a little early still counts as on time, so a 60 fps capture
 /// paced to 30 fps passes every other frame however its timestamps jitter.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug)]
 pub(crate) struct FramePacer {
     interval_us: u64,
     last_us: Option<u64>,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl FramePacer {
     pub(crate) fn new(fps: u8) -> Self {
         Self {

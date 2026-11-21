@@ -183,6 +183,8 @@ export interface StartRequest {
   sound?: boolean;
   /** A camera in a one-to-one call keeps its large shape; outside one it caps lower. */
   oneToOne?: boolean;
+  /** The screen or window chosen in the app's own picker (Windows native capture). */
+  sourceId?: string;
 }
 
 /** Why an action did not happen. */

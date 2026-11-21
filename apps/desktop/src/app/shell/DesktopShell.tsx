@@ -20,6 +20,7 @@ import { DmCallPermissionHost } from "../../features/messages/calls/DmCallPermis
 import { useDmCallOwner } from "../../features/messages/calls/useDmCallOwner";
 import { CurrentDeviceRevocationOwner } from "../../features/devices/CurrentDeviceRevocation";
 import { conversationStore } from "../../features/messages/conversationStore";
+import { NativeSourcePickerHost } from "../../features/screenShare/NativeSourcePicker";
 import { ScreenShareNoticeHost } from "../../features/screenShare/ScreenShareNoticeHost";
 import { useScreenShareOwner } from "../../features/screenShare/screenShareOwner";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
@@ -161,6 +162,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <DmCallIncomingHost accountId={account.accountId} />
       <DmCallPermissionHost />
       <ScreenShareNoticeHost />
+      <NativeSourcePickerHost />
       <ScopedJoinRequestsSheetHost accountId={account.accountId} />
       <MessageClockNotice accountId={account.accountId} />
       <MirrorDiskNotice />

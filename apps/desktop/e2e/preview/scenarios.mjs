@@ -124,6 +124,7 @@ export const PREVIEW_SCENARIOS = {
   "screen-share-privacy": "Like voice-connected, in privacy mode: the Go Live modal offers 720p and 1080p at 30 fps at most",
   "screen-share-unsupported": "Like voice-connected, on a device that cannot capture the screen: no Share screen anywhere",
   "screen-share-native": "Like screen-share-voice, on a Mac: Rust captures, the system's picker chooses, no local preview",
+  "screen-share-native-picker": "Like screen-share-voice, on Windows: Rust captures, the app's own picker lists the screens and windows",
   "screen-share-native-denied": "Like screen-share-native, with Screen Recording not allowed: Go live says where to allow it",
   "screen-share-dm": "Like dm-call-in-call, with Aiko sharing her screen in the call",
   "server-in-use":
@@ -389,6 +390,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     scenario === "screen-share-privacy" ||
     scenario === "screen-share-unsupported" ||
     scenario === "screen-share-native" ||
+    scenario === "screen-share-native-picker" ||
     scenario === "screen-share-native-denied"
   ) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));

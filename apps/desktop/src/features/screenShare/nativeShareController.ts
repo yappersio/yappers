@@ -32,6 +32,7 @@ import {
 } from "../../bridge/screenShareBridge";
 
 import { presetOf } from "./capabilityProbe";
+import { pickNativeSource } from "./NativeSourcePicker";
 import type {
   BestFor,
   ShareController,
@@ -47,6 +48,11 @@ export interface NativeShareDependencies {
   start(request: NativeShareRequest, handlers: SharerHandlers): Promise<NativeShareHandle>;
   /** Closes the system's picker, if one is open, as cancelled. */
   cancelPick(): Promise<void>;
+  /**
+   * The app's own picker for Change source (Windows): the chosen source's id, or `null` when it
+   * was closed.
+   */
+  pickSource(surface: "monitor" | "window"): Promise<string | null>;
   errorCode(error: unknown): string;
 }
 
@@ -87,7 +93,7 @@ function failureOf(code: string): ShareFailure {
     case "screen_share_capture_denied":
       return { reason: "capture_denied" };
     case "screen_share_capture_failed":
-      return { reason: "capture_failed", name: "ScreenCaptureKit" };
+      return { reason: "capture_failed", name: "NativeCapture" };
     default:
       return { reason: "backend", code };
   }
@@ -196,7 +202,12 @@ export function createNativeShareController(
       let handle: NativeShareHandle;
       try {
         handle = await dependencies.start(
-          { surface, quality, sound: candidate.sound },
+          {
+            surface,
+            quality,
+            sound: candidate.sound,
+            ...(request.sourceId === undefined ? {} : { source: request.sourceId }),
+          },
           handlersOf(candidate),
         );
       } catch (error) {
@@ -244,8 +255,17 @@ export function createNativeShareController(
 
   const changeSource = (): Promise<ShareResult> =>
     change(async (candidate, handle) => {
+      // A share started from the app's own picker changes its source there too.
+      let source: string | undefined;
+      if (candidate.request.sourceId !== undefined) {
+        const picked = await dependencies.pickSource(
+          candidate.request.surface === "window" ? "window" : "monitor",
+        );
+        if (picked === null) return { ok: false, reason: "cancelled" };
+        source = picked;
+      }
       try {
-        await handle.changeSource();
+        await handle.changeSource(source);
       } catch (error) {
         return failed(error);
       }
@@ -352,6 +372,7 @@ export function nativeShareDependencies(): NativeShareDependencies {
   return {
     start: startNativeScreenShare,
     cancelPick: cancelNativeScreenSharePick,
+    pickSource: pickNativeSource,
     errorCode: commandErrorCode,
   };
 }

@@ -1,5 +1,11 @@
-//! The native screen capture on macOS (T13, SS8; `docs/design/screen-share.md`,
-//! "Capture: webview or native"). WKWebView cannot capture the screen, so on
+//! The native screen capture on macOS (T13, SS8) and Windows (owner
+//! 2026-11-21; `docs/design/screen-share.md`, "Capture: webview or native").
+//! On Windows the webview's capture follows a windowed game badly, so Rust
+//! captures and encodes there too (`windows.rs`): the app's own picker lists
+//! the sources and its choice is handed in with the start, Desktop
+//! Duplication and Windows Graphics Capture take the pictures, and Media
+//! Foundation's H.264 encoder encodes them. The rest of this module is the
+//! same for both. WKWebView cannot capture the screen, so on
 //! macOS 14 and later Rust does it all: ScreenCaptureKit's system picker
 //! chooses the source, an `SCStream` captures it, VideoToolbox encodes H.264
 //! in hardware, and every encoded frame goes straight into hub-app's share
@@ -51,11 +57,15 @@
 //! share stops. Nothing captures while the app is locked: a lock closes an open
 //! picker, and the start or change that waited on it is refused.
 
+#[cfg(target_os = "macos")]
 mod annex_b;
+#[cfg(target_os = "macos")]
 mod macos;
 mod plan;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "windows")]
+pub(super) mod windows;
 
 use std::{
     any::Any,
@@ -96,12 +106,25 @@ pub enum SurfaceDto {
 }
 
 /// `screen_share_start_native`'s request: the Go Live modal's choice.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeShareInput {
     surface: SurfaceDto,
     quality: ShareQualityInput,
     sound: bool,
+    /// The source picked in the app's own picker (Windows); `None` where the
+    /// system's picker chooses (macOS).
+    #[serde(default)]
+    source: Option<String>,
+}
+
+/// `screen_share_change_source_native`'s request.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeChangeInput {
+    /// As [`NativeShareInput::source`].
+    #[serde(default)]
+    source: Option<String>,
 }
 
 /// `screen_share_update_native`'s request: a new quality, or the sound turned
@@ -120,7 +143,12 @@ pub(super) struct PickedSource {
     /// Its size in pixels.
     pub(super) width: u32,
     pub(super) height: u32,
-    /// The platform's own description of it (macOS: the content filter).
+    /// The platform's own description of it (macOS: the content filter;
+    /// Windows: the monitor or the window).
+    #[cfg_attr(
+        target_os = "windows",
+        allow(dead_code, reason = "the Windows capture of the next slice reads it")
+    )]
     pub(super) content: Arc<dyn Any + Send + Sync>,
 }
 
@@ -147,6 +175,10 @@ pub(super) enum PickOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CaptureFailure {
     /// Screen Recording is not allowed for this app.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "only macOS asks for a permission")
+    )]
     Denied,
     Failed,
 }
@@ -164,6 +196,10 @@ impl CaptureFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CaptureEnd {
     /// The person stopped it from the system's own controls.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "only macOS has the system's own Stop")
+    )]
     Stopped,
     /// The shared window closed, or the shared display went away.
     SourceClosed,
@@ -369,6 +405,22 @@ fn sound_notice(link: Arc<dyn ShareLink>) -> SoundNotice {
     Arc::new(move || link.sound_blocked())
 }
 
+/// The app's own picker's choice `id` of `surface`'s kind: a source it
+/// listed and that can still be shared, else `screen_share_capture_failed`.
+/// Only Windows has its own picker.
+fn chosen(surface: SurfaceDto, id: &str) -> Result<PickOutcome, DesktopStateError> {
+    #[cfg(target_os = "windows")]
+    let picked = windows::chosen_source(surface, id);
+    #[cfg(not(target_os = "windows"))]
+    let picked: Option<PickedSource> = {
+        let _ = (surface, id);
+        None
+    };
+    picked
+        .map(PickOutcome::Picked)
+        .ok_or_else(|| CaptureFailure::Failed.error())
+}
+
 const fn not_live() -> DesktopStateError {
     DesktopStateError::ScreenShare(ScreenShareErrorKind::NotLive)
 }
@@ -529,10 +581,17 @@ impl NativeShare {
         self.commit(started, &source, config, Some(plan))
     }
 
-    /// Shows the picker again and shares what is picked; a cancelled picker
+    /// Shares `chosen`, the app's own picker's choice, or else shows the
+    /// system's picker again and shares what is picked; a cancelled picker
     /// changes nothing.
-    pub(super) async fn change_source(self: &Arc<Self>) -> Result<(), DesktopStateError> {
+    pub(super) async fn change_source(
+        self: &Arc<Self>,
+        chosen: Option<PickedSource>,
+    ) -> Result<(), DesktopStateError> {
         let _turn = self.changes.lock().await;
+        if let Some(source) = chosen {
+            return self.restart(|_| {}, Some(source)).await;
+        }
         let surface = lock(&self.state).source.surface;
         match pick_within(&self.platform, surface).await? {
             PickOutcome::Cancelled => Err(cancelled()),
@@ -792,14 +851,17 @@ impl NativeCapturer {
         }
     }
 
-    /// macOS 14 and later, whose system picker it uses. None in this
-    /// crate's unit tests, which hand in a fake where they need one.
+    /// macOS 14 and later, whose system picker it uses; Windows 10 1903 and
+    /// later, unless the person turned it off. None in this crate's unit
+    /// tests, which hand in a fake where they need one.
     pub(super) fn system() -> Option<Self> {
         if cfg!(test) {
-            None
-        } else {
-            macos::platform().map(Self::new)
+            return None;
         }
+        #[cfg(target_os = "macos")]
+        return macos::platform().map(Self::new);
+        #[cfg(target_os = "windows")]
+        return windows::platform().map(Self::new);
     }
 
     pub(super) fn cancel_pick(&self) {
@@ -855,7 +917,10 @@ impl DesktopState {
                 ScreenShareErrorKind::AlreadyLive,
             ));
         }
-        let picked = pick_within(&capturer.platform, request.surface).await?;
+        let picked = match request.source.as_deref() {
+            Some(id) => chosen(request.surface, id)?,
+            None => pick_within(&capturer.platform, request.surface).await?,
+        };
         // The app locked while the picker was open, which closed it.
         self.require_app_unlocked()?;
         let PickOutcome::Picked(source) = picked else {
@@ -966,10 +1031,23 @@ impl DesktopState {
     /// doc). Refused while the app is locked or no native share is live; a
     /// cancelled picker is `screen_share_capture_cancelled` and changes
     /// nothing.
-    pub(crate) async fn screen_share_change_source_native(&self) -> Result<(), DesktopStateError> {
+    pub(crate) async fn screen_share_change_source_native(
+        &self,
+        request: NativeChangeInput,
+    ) -> Result<(), DesktopStateError> {
         self.require_app_unlocked()?;
         let share = self.screen_share.native_share()?;
-        let changed = share.change_source().await;
+        let chosen = match request.source.as_deref() {
+            Some(id) => {
+                let surface = lock(&share.state).source.surface;
+                match chosen(surface, id)? {
+                    PickOutcome::Picked(source) => Some(source),
+                    PickOutcome::Cancelled => return Err(cancelled()),
+                }
+            }
+            None => None,
+        };
+        let changed = share.change_source(chosen).await;
         // The app locked while the picker was open: the lock stopped it all.
         self.require_app_unlocked()?;
         changed
@@ -1020,8 +1098,35 @@ impl DesktopState {
     }
 }
 
+/// `screen_share_native_sources`'s request: which kind of source to list.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeSourcesInput {
+    surface: SurfaceDto,
+}
+
+#[cfg(target_os = "windows")]
+impl DesktopState {
+    /// The monitors or windows the app's own picker offers now, with
+    /// thumbnails. Refused while the app is locked (titles and pictures of
+    /// other apps) and where there is no native capture.
+    pub(crate) async fn screen_share_native_sources(
+        &self,
+        request: NativeSourcesInput,
+    ) -> Result<Vec<windows::NativeSourceDto>, DesktopStateError> {
+        self.require_app_unlocked()?;
+        self.screen_share.native_capturer()?;
+        let surface = request.surface;
+        tokio::task::spawn_blocking(move || windows::list_sources(surface))
+            .await
+            .map_err(|_| CaptureFailure::Failed.error())
+    }
+}
+
 impl DesktopStateError {
     /// The native capture's own failure: System Settings did not open.
+    #[cfg(target_os = "macos")]
     pub(crate) const fn screen_share_capture_failed() -> Self {
         Self::ScreenShare(ScreenShareErrorKind::CaptureFailed)
     }

@@ -301,6 +301,11 @@ export interface ScreenShareSettings {
   cameraEncodings: CameraEncoding[];
   /** The webview may send its camera in a DM call (Windows, Android); `false` hides "Camera". */
   camera: boolean;
+  /**
+   * The native capture picks its source in the app's own picker (Windows): the Go Live modal lists
+   * the screens and windows, and Change source opens that list.
+   */
+  ownPicker: boolean;
 }
 
 /** One viewer of this device's share, and where the relay tree placed it. */
@@ -588,6 +593,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
       "presets",
       "cameraEncodings",
       "camera",
+      "ownPicker",
     ],
     "Screen share settings",
   );
@@ -597,6 +603,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
   assertClosedValue(settings.capture, SCREEN_SHARE_CAPTURE_KINDS, "Screen share settings capture");
   assertBoolean(settings.streamAudio, "Screen share settings streamAudio");
   assertBoolean(settings.camera, "Screen share settings camera");
+  assertBoolean(settings.ownPicker, "Screen share settings ownPicker");
   return {
     helpRelay: settings.helpRelay,
     privacyMode: settings.privacyMode,
@@ -609,6 +616,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
       parseCameraEncoding,
     ),
     camera: settings.camera,
+    ownPicker: settings.ownPicker,
   };
 }
 
@@ -1145,7 +1153,7 @@ export async function startPublication(
   };
 }
 
-// -- Sharing natively (macOS) --
+// -- Sharing natively (macOS, Windows) --
 
 /** What a native share captures: the Go Live modal's choice. */
 export interface NativeShareRequest {
@@ -1153,16 +1161,83 @@ export interface NativeShareRequest {
   quality: ShareQuality;
   /** Include the sound the system plays, without Hub's own. */
   sound: boolean;
+  /** The source picked in the app's own picker (`NativeSource.id`, Windows); absent on macOS. */
+  source?: string;
+}
+
+/** One screen or window the app's own picker offers (Windows). */
+export interface NativeSource {
+  /** What `startNativeScreenShare` and `changeSource` take to share it. */
+  id: string;
+  surface: "monitor" | "window";
+  /** A window's title; empty for a screen. */
+  title: string;
+  /** A screen's number, from 1, the primary one first; `null` for a window. */
+  number: number | null;
+  width: number;
+  height: number;
+  minimized: boolean;
+  /** A PNG data URL of it; `null` when it could not be drawn (a minimized window). */
+  thumbnail: string | null;
+}
+
+const NATIVE_SOURCE_ID = /^(m:[0-9]{1,4}:[0-9]{1,4}|w:-?[0-9]{1,20})$/u;
+const PNG_DATA_URL = "data:image/png;base64,";
+const MAX_SOURCE_TITLE = 1_024;
+
+function parseNativeSource(value: unknown): NativeSource {
+  const context = "Native share source";
+  const source = record(value, context);
+  exactKeys(
+    source,
+    ["id", "surface", "title", "number", "width", "height", "minimized", "thumbnail"],
+    context,
+  );
+  if (typeof source.id !== "string" || !NATIVE_SOURCE_ID.test(source.id)) {
+    throw new BridgeValidationError(`${context} id is not one`);
+  }
+  assertClosedValue(source.surface, SURFACES, `${context} surface`);
+  if (typeof source.title !== "string" || source.title.length > MAX_SOURCE_TITLE) {
+    throw new BridgeValidationError(`${context} title is not text`);
+  }
+  if (source.number !== null) assertSafeCount(source.number, `${context} number`, 64);
+  assertSafeCount(source.width, `${context} width`, 65_535);
+  assertSafeCount(source.height, `${context} height`, 65_535);
+  assertBoolean(source.minimized, `${context} minimized`);
+  if (
+    source.thumbnail !== null &&
+    (typeof source.thumbnail !== "string" || !source.thumbnail.startsWith(PNG_DATA_URL))
+  ) {
+    throw new BridgeValidationError(`${context} thumbnail is not a PNG`);
+  }
+  return {
+    id: source.id,
+    surface: source.surface,
+    title: source.title,
+    number: source.number,
+    width: source.width,
+    height: source.height,
+    minimized: source.minimized,
+    thumbnail: source.thumbnail,
+  };
+}
+
+/** The screens or windows the app's own picker offers now, with thumbnails (Windows). */
+export async function listNativeSources(surface: "monitor" | "window"): Promise<NativeSource[]> {
+  assertClosedValue(surface, SURFACES, "surface");
+  const list = await invoke<unknown>("screen_share_native_sources", { request: { surface } });
+  return array(list, "Native share sources").map(parseNativeSource);
 }
 
 export interface NativeShareHandle {
   /** The share's number, as decimal text. */
   readonly generation: string;
   /**
-   * Shows the system's picker again; the stream goes on with what is picked. Refused with
-   * `screen_share_capture_cancelled` when the picker is closed, which changes nothing.
+   * Shares `source` (the app's own picker's choice, Windows), or else shows the system's picker
+   * again; the stream goes on with what is picked. Refused with `screen_share_capture_cancelled`
+   * when the picker is closed, which changes nothing.
    */
-  changeSource(): Promise<void>;
+  changeSource(source?: string): Promise<void>;
   /** A new quality, or the sound turned on or off: the capture starts over with it. */
   update(change: { quality: ShareQuality; sound: boolean }): Promise<void>;
   /** Stops the share and its capture; a share that is over already is no error. */
@@ -1188,6 +1263,7 @@ export async function startNativeScreenShare(
     surface: request.surface,
     quality: parseQuality({ ...request.quality }, "Share quality"),
     sound: request.sound,
+    ...(request.source === undefined ? {} : { source: request.source }),
   };
   const channel = sharerChannel(handlers);
   let generation: string;
@@ -1205,8 +1281,10 @@ export async function startNativeScreenShare(
   channel.opened();
   return {
     generation,
-    async changeSource() {
-      await invoke<unknown>("screen_share_change_source_native");
+    async changeSource(source) {
+      await invoke<unknown>("screen_share_change_source_native", {
+        request: source === undefined ? {} : { source },
+      });
     },
     async update(change) {
       assertBoolean(change.sound, "sound");

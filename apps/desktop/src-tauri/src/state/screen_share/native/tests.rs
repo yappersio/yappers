@@ -309,6 +309,41 @@ async fn frames_of_the_running_capture_reach_the_share_with_its_answer() {
 }
 
 #[tokio::test]
+async fn a_source_chosen_in_the_apps_own_picker_is_shared_without_the_system_picker() {
+    let platform = Arc::new(FakePlatform::default());
+    let link = Arc::new(FakeLink::default());
+    let share = started(&platform, &link, p1080_30(), false).await;
+    share
+        .change_source(Some(PickedSource {
+            surface: SurfaceDto::Window,
+            ..source(1_200, 800)
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        entries(&platform.log),
+        [
+            "start 1 1662x1080 of 3024x1964 at 30 fps",
+            "start 2 1200x800 of 1200x800 at 30 fps",
+            "stop 1",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_chosen_source_the_picker_never_listed_is_refused() {
+    let (_directory, state) = open_state();
+    let platform = with_platform(&state);
+    let mut input = start_input("window", false);
+    input.source = Some("w:1".to_owned());
+    assert_eq!(
+        kind_of(state.screen_share_start_native(input, sink()).await),
+        ScreenShareErrorKind::CaptureFailed
+    );
+    assert!(entries(&platform.log).is_empty());
+}
+
+#[tokio::test]
 async fn changing_the_source_starts_the_new_capture_before_the_old_one_stops() {
     let platform = Arc::new(FakePlatform::default());
     let link = Arc::new(FakeLink::default());
@@ -317,7 +352,7 @@ async fn changing_the_source_starts_the_new_capture_before_the_old_one_stops() {
         surface: SurfaceDto::Window,
         ..source(1_200, 800)
     })));
-    share.change_source().await.unwrap();
+    share.change_source(None).await.unwrap();
     assert_eq!(
         entries(&platform.log),
         [
@@ -351,18 +386,18 @@ async fn a_cancelled_picker_or_a_new_source_that_fails_keeps_the_old_capture() {
 
     platform.queue_pick(Ok(PickOutcome::Cancelled));
     assert_eq!(
-        kind_of(share.change_source().await),
+        kind_of(share.change_source(None).await),
         ScreenShareErrorKind::CaptureCancelled
     );
     platform.queue_pick(Ok(PickOutcome::Picked(source(800, 600))));
     platform.queue_start(Err(CaptureFailure::Failed));
     assert_eq!(
-        kind_of(share.change_source().await),
+        kind_of(share.change_source(None).await),
         ScreenShareErrorKind::CaptureFailed
     );
     platform.queue_pick(Err(CaptureFailure::Denied));
     assert_eq!(
-        kind_of(share.change_source().await),
+        kind_of(share.change_source(None).await),
         ScreenShareErrorKind::CaptureDenied
     );
 
@@ -663,7 +698,11 @@ async fn without_a_native_capture_the_native_commands_are_refused() {
         ScreenShareErrorKind::CaptureUnavailable
     );
     assert_eq!(
-        kind_of(state.screen_share_change_source_native().await),
+        kind_of(
+            state
+                .screen_share_change_source_native(NativeChangeInput::default())
+                .await
+        ),
         ScreenShareErrorKind::NotLive
     );
     assert_eq!(
@@ -916,14 +955,22 @@ async fn the_live_native_share_changes_source_and_quality_through_its_commands()
 
     platform.queue_pick(Ok(PickOutcome::Cancelled));
     assert_eq!(
-        kind_of(state.screen_share_change_source_native().await),
+        kind_of(
+            state
+                .screen_share_change_source_native(NativeChangeInput::default())
+                .await
+        ),
         ScreenShareErrorKind::CaptureCancelled
     );
     platform.queue_pick(Ok(PickOutcome::Picked(source(1_280, 720))));
     // Hub-app has no call, so it refuses the new stream info: the refusal is
     // told, the new capture stops, and the one running goes on (R07).
     assert_eq!(
-        kind_of(state.screen_share_change_source_native().await),
+        kind_of(
+            state
+                .screen_share_change_source_native(NativeChangeInput::default())
+                .await
+        ),
         ScreenShareErrorKind::NotInCall
     );
     assert_eq!(

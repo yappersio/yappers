@@ -378,6 +378,7 @@ describe("the loader", () => {
     presets: presets(),
     cameraEncodings: [],
     camera: false,
+    ownPicker: false,
   });
 
   it("probes at the first ask and keeps the answer", async () => {
