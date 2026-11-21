@@ -32,7 +32,7 @@ const pairingCases: ReadonlyArray<{
     pairing: {
       session_id: "session-a",
       state: "waiting",
-      replaced_previous_session: false, pairing_code: "code",
+      replaced_previous_session: false, pairing_code: "code", short_code: null,
       expires_at_ms: 4,
     },
     kind: "pairing_waiting",

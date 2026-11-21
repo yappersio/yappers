@@ -156,9 +156,11 @@ export const onboardingMessages = {
   // Pairing, the joiner side (10.13.5).
   pairDeviceHeading: "Pair this device",
   pairDeviceDetail:
-    "Scan with a device signed in to your account.",
-  scanCodeStep: "Scan the code on your other device. There: Settings, Devices, Pair device.",
+    "On your other device, open Devices and choose Pair device. A phone scans this QR; a computer types the short code.",
+  scanCodeStep: "Show a code on your other device (Devices, Pair device, Show a code instead), then scan it or type its short code here.",
+  codeConnectingStep: "Reaching your other device with its code. Keep the code open there.",
   enterOtherCode: "Enter a code from your other device",
+  enterOtherCodeHint: "Its short code (XXXXX-XXXXX) or its long code.",
   showCodeInstead: "Show a code instead",
   reachingOtherDevice: "Reaching your other device…",
   pairingQrCode: "Device pairing QR code",

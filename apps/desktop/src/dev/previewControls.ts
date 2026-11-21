@@ -19,6 +19,7 @@ import { artworkSources } from "../shared/ui/art/artworkDecoder";
 import { productLocationState, readProductLocationAccount } from "../app/router/routeDescriptors";
 import { skyTextureKey, type SkyTextureKind } from "../shared/experiences/sky/portal/layers";
 import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
+import { toast } from "../shared/ui/overlay/toast";
 import { LOOKS } from "../shared/theme/experiences";
 import type { PortalKind } from "../shared/theme/themePack";
 import { textures } from "../shared/ui/portal/textureCache";
@@ -114,6 +115,10 @@ export interface PreviewControls {
   /** Resumes animations `freeze()` paused. */
   thaw(): void;
   setLook(look: string): Promise<void>;
+  /** The applied look id (the deep-link/theme id). */
+  lookId(): string;
+  /** The shared toast deck, for a motion check that needs one without a product action. */
+  toast(title: string, tone?: "info" | "positive" | "warning" | "danger"): void;
   navigate(path: string): void;
   /** Production-build soak setup uses product queries, without importing source URLs. */
   loadSoakMessages(spaceId: string, channelId: string): Promise<number>;
@@ -688,6 +693,8 @@ export function installPreviewControls(base: {
     freeze,
     thaw,
     setLook: switchPreviewLook,
+    lookId: () => appliedAppearanceStore.getState().effective.look,
+    toast: (title, tone = "info") => { toast.show({ tone, title, duration: 5_000 }); },
     navigate,
     async loadSoakMessages(spaceId, channelId) {
       const key = `messages:${spaceId}:${channelId}`;

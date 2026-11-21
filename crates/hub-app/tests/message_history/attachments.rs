@@ -349,4 +349,47 @@ async fn a_sticker_dm_is_sent_shown_checked_and_reused() {
     .unwrap();
     assert!(second.reused, "the conversation's own copy is reused");
     assert_eq!(second.attachment.content_id, first.attachment.content_id);
+
+    // What a fetch needs before the bytes read: the one file, as its DM
+    // declares it, and whether this device holds it.
+    let attachment = || {
+        hub_app::direct_message_sticker_attachment(
+            &fixture.app,
+            &fixture.local.device,
+            local,
+            peer,
+            messages[0].delivery_id,
+        )
+        .unwrap()
+    };
+    let held = attachment();
+    assert_eq!(held.content_id, first.attachment.content_id);
+    assert_eq!(
+        held.expected.plaintext_bytes,
+        first.attachment.plaintext_bytes
+    );
+    assert_eq!(held.expected.file_name, first.attachment.file_name.as_str());
+    assert_eq!(
+        held.expected.media_type,
+        first.attachment.media_type.as_str()
+    );
+    assert!(held.held);
+    release_direct_message_attachments(
+        &fixture.app,
+        std::slice::from_ref(&first.attachment),
+        3_100,
+    );
+    assert!(!attachment().held, "a released copy is no longer held");
+    assert!(matches!(
+        hub_app::direct_message_sticker_bytes(
+            &fixture.app,
+            &fixture.local.device,
+            &blobs,
+            local,
+            peer,
+            messages[0].delivery_id,
+        )
+        .await,
+        Err(DirectMessageAttachmentError::NotDownloaded)
+    ));
 }

@@ -150,9 +150,11 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   handoffTo: "Ana sayfa",
   pairDeviceHeading: "Bu cihazı eşleştir",
   pairDeviceDetail:
-    "Hesabının açık olduğu cihazla tara.",
-  scanCodeStep: "Diğer cihazındaki kodu tara. Orada: Ayarlar, Cihazlar, Cihaz eşleştir.",
+    "Diğer cihazında Cihazlar'ı aç ve Cihaz eşleştir'i seç. Telefon bu QR'ı tarar; bilgisayar kısa kodu yazar.",
+  scanCodeStep: "Diğer cihazında bir kod göster (Cihazlar, Cihaz eşleştir, Bunun yerine kod göster), sonra onu tara ya da kısa kodunu buraya yaz.",
+  codeConnectingStep: "Diğer cihazına koduyla ulaşılıyor. Kodu orada açık tut.",
   enterOtherCode: "Diğer cihazındaki kodu gir",
+  enterOtherCodeHint: "Kısa kodu (XXXXX-XXXXX) ya da uzun kodu.",
   showCodeInstead: "Bunun yerine kod göster",
   reachingOtherDevice: "Diğer cihazına ulaşılıyor…",
   pairingQrCode: "Cihaz eşleştirme QR kodu",

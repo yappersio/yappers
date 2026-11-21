@@ -414,6 +414,7 @@
 .hub-scope-channel-header.hub-part-actions {
   position: relative;
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--hub-space-0-5);
   margin-inline-start: auto;
@@ -423,6 +424,7 @@
 .hub-scope-space-search-field.hub-part-root {
   position: relative;
   display: flex;
+  flex: none;
   align-items: center;
 }
 

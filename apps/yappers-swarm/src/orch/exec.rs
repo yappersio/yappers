@@ -73,10 +73,7 @@ fn pairing_retry(attempts: u32, code: &str, remaining: Duration) -> bool {
 fn comparison_sessions(joiner: &Value, approver: &Value) -> Option<(String, String)> {
     let pairing = &joiner["account"]["pairing"];
     let approval = &approver["account"]["pairingApproval"];
-    if pairing["state"] != "comparing"
-        || approval.is_null()
-        || pairing["words"] != approval["words"]
-    {
+    if pairing["state"] != "comparing" || approval.is_null() || !words_agree(pairing, approval) {
         return None;
     }
     let joiner_session = pairing["session_id"]
@@ -86,6 +83,27 @@ fn comparison_sessions(joiner: &Value, approver: &Value) -> Option<(String, Stri
         .as_str()
         .or_else(|| approval["session_id"].as_str())?;
     Some((joiner_session.to_owned(), approver_session.to_owned()))
+}
+
+/// Whether the approver shows the joiner's words: the same four to read, or, in a picker
+/// (HUNT-pairing-1), seven candidates that hold each of them.
+pub(super) fn words_agree(pairing: &Value, approval: &Value) -> bool {
+    if !approval["words"].is_null() {
+        return pairing["words"] == approval["words"];
+    }
+    let (Some(words), Some(candidates)) = (
+        pairing["words"].as_array(),
+        approval["candidates"].as_array(),
+    ) else {
+        return false;
+    };
+    let mut left = candidates.clone();
+    words.iter().all(|word| {
+        left.iter()
+            .position(|candidate| candidate == word)
+            .map(|index| left.remove(index))
+            .is_some()
+    })
 }
 
 #[cfg(test)]
@@ -560,11 +578,13 @@ impl Exec {
                         Duration::from_secs(5),
                     )
                     .await;
+                // A picker gets the words the joiner shows, as its person would tap them.
+                let picked = joiner_snapshot.result["account"]["pairing"]["words"].clone();
                 let _ = fleet
                     .call(
                         &approver_slot,
                         "answer_pairing_words",
-                        json!({ "sessionId": approver_session, "matches": true }),
+                        json!({ "sessionId": approver_session, "matches": true, "pickedWords": picked }),
                         Duration::from_secs(5),
                     )
                     .await;

@@ -43,9 +43,18 @@ pub(super) async fn comparison_words(exec: &Arc<Exec>) -> Result<(), String> {
     let space = created["spaceId"].clone();
     let other_before = device_ids(&call(exec, second_approver, "info", json!({})).await?);
 
-    // Case 1: both people see the same four words and confirm; the new device catches up.
-    let matching_code = start_pairing_code(exec, joiner).await?;
-    let approval = spawn_approval(exec, approver, &matching_code);
+    // Case 1: both people see the same four words and confirm; the new device catches up. The
+    // approver types the new device's short code when one was published (UX-2), so a short
+    // code is only a way to the long code: the words below still gate the pairing.
+    let (matching_code, matching_short) = start_pairing_codes(exec, joiner).await?;
+    let typed = matching_short
+        .clone()
+        .unwrap_or_else(|| matching_code.clone());
+    exec.log.write(&json!({
+        "event": "coverage_t49_code_form",
+        "shortCode": matching_short.is_some(),
+    }));
+    let approval = spawn_approval(exec, approver, &typed);
     let (joiner_session, approver_session, joiner_words, approver_words) =
         wait_for_comparing(exec, joiner, approver).await?;
     if joiner_words != approver_words {
@@ -228,9 +237,16 @@ pub(super) async fn reverse_pairing(exec: &Arc<Exec>) -> Result<(), String> {
     );
 
     // The existing device shows the code; the new device joins from it and both people see
-    // the same four words.
+    // the same four words. The new device types the short code when one was published (UX-2).
     let (shown, code, _session) = show_code(exec, approver).await?;
-    start_from_code(exec, joiner, &code).await?;
+    let typed = shown["shortCode"]
+        .as_str()
+        .map_or_else(|| code.clone(), str::to_owned);
+    exec.log.write(&json!({
+        "event": "coverage_reverse_pairing_code_form",
+        "shortCode": shown["shortCode"].is_string(),
+    }));
+    start_from_code(exec, joiner, &typed).await?;
     let (joiner_session, approver_session, joiner_words, approver_words) =
         wait_for_comparing(exec, joiner, approver).await?;
     if joiner_words != approver_words {
@@ -253,7 +269,8 @@ pub(super) async fn reverse_pairing(exec: &Arc<Exec>) -> Result<(), String> {
     }
 
     answer(exec, joiner, &joiner_session, true).await?;
-    answer(exec, approver, &approver_session, true).await?;
+    // HUNT-pairing-1: the approver picks the four words the new device shows.
+    answer_picked(exec, approver, &approver_session, &joiner_words).await?;
     let ready = poll(exec, joiner, "info", json!({}), |value| {
         value["accountReady"] == true
     })
@@ -310,7 +327,8 @@ pub(super) async fn reverse_pairing(exec: &Arc<Exec>) -> Result<(), String> {
     )
     .await
     {
-        Err(code) if code == "pairing_start_failed" => {}
+        // UX-3: the joining device names the expired code rather than a failed start.
+        Err(code) if code == "pairing_invitation_expired" => {}
         other => {
             return Err(format!(
                 "an expired reverse code was not refused: {other:?}"
@@ -424,6 +442,22 @@ async fn show_code(exec: &Exec, device: &str) -> Result<(Value, String, String),
     Ok((invitation.clone(), code, session))
 }
 
+/// [`start_pairing_code`], with the short code standing for it when one was published.
+async fn start_pairing_codes(
+    exec: &Exec,
+    device: &str,
+) -> Result<(String, Option<String>), String> {
+    let started = poll(exec, device, "start_pairing", json!({}), |value| {
+        value["pairingCode"].is_string()
+    })
+    .await?;
+    let code = started["pairingCode"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "T49 start_pairing returned no code".to_owned())?;
+    Ok((code, started["shortCode"].as_str().map(str::to_owned)))
+}
+
 /// Starts pairing on a fresh slot, retrying while its network is not ready yet.
 async fn start_pairing_code(exec: &Exec, device: &str) -> Result<String, String> {
     let started = poll(exec, device, "start_pairing", json!({}), |value| {
@@ -476,12 +510,38 @@ async fn wait_for_comparing(
         .or_else(|| approval["session_id"].as_str())
         .ok_or("T49 approver session id missing")?
         .to_owned();
+    // HUNT-pairing-1: a picker shows candidates, not the words; when they hold the joiner's
+    // words, the approver's side reads as those words.
+    let approver_words =
+        if approval["words"].is_null() && crate::orch::exec::words_agree(pairing, approval) {
+            pairing["words"].clone()
+        } else {
+            approval["words"].clone()
+        };
     Ok((
         joiner_session,
         approver_session,
         pairing["words"].clone(),
-        approval["words"].clone(),
+        approver_words,
     ))
+}
+
+/// Answers "they match" on a picker with the four words the new device shows.
+async fn answer_picked(
+    exec: &Exec,
+    device: &str,
+    session: &str,
+    words: &Value,
+) -> Result<(), String> {
+    call(
+        exec,
+        device,
+        "answer_pairing_words",
+        json!({"sessionId":session,"matches":true,"pickedWords":words}),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| format!("answer_pairing_words with picks on {device}: {error}"))
 }
 
 async fn answer(exec: &Exec, device: &str, session: &str, matches: bool) -> Result<(), String> {

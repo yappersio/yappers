@@ -126,7 +126,7 @@ async fn shutdown(approver: &Arc<DesktopState>, joiner: &Arc<DesktopState>) {
 }
 
 /// D4: the snapshot carries the `hubjoin:` code while it is shown, drops it on the claim,
-/// and the approver's own approval carries three same-list decoys (D2).
+/// and the approver's own approval carries seven shuffled candidates (D2).
 #[tokio::test]
 async fn show_pairing_code_puts_the_code_in_the_snapshot_and_drops_it_on_claim() {
     let (_directory, approver) = ready_state().await;
@@ -155,17 +155,18 @@ async fn show_pairing_code_puts_the_code_in_the_snapshot_and_drops_it_on_claim()
 
     let words = wait_for(&approver, |snapshot| approver_words(snapshot).is_some()).await;
     let approval = approver_words(&words).unwrap();
-    let decoys = approval
-        .decoys
+    assert!(
+        approval.words.is_none(),
+        "a code this device showed never sends the right set to the picker"
+    );
+    let candidates = approval
+        .candidates
         .as_ref()
-        .expect("a code this device showed has D2 decoys");
-    for decoy in decoys {
-        assert!(
-            !approval.words.contains(decoy),
-            "a decoy must not be one of the real words"
-        );
-    }
-    assert_eq!(decoys.len(), 3, "the picker gets exactly three decoys");
+        .expect("a code this device showed has D2 candidates");
+    let mut distinct = candidates.to_vec();
+    distinct.sort();
+    distinct.dedup();
+    assert!(distinct.len() >= 6, "four words and three distinct decoys");
 
     let _ = approver.cancel_pairing_invitation(session_id);
     assert!(

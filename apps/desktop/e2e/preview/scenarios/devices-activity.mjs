@@ -7,14 +7,20 @@
 const pairDevice = { kind: "click", role: "button", nameKey: "devices.pairDevice" };
 const enterPairingCode = { kind: "click", role: "button", nameKey: "devices.pairingEnterCode" };
 const fillPairingCode = { kind: "fill", selector: '[data-scope="dialog"] textarea', value: "hubpair:7f3k9qrtxmqp" };
+// The dialog opens on "paste the new device's code" beside "Show a code instead" (UX LOW).
+const showCode = { kind: "click", role: "button", nameKey: "devices.showCodeInstead" };
 
 export const DEVICES_ACTIVITY_SCENARIOS = [
+  // UX LOW: the approver's dialog opens on "paste the new device's code" (short or long)
+  // beside "Show a code instead".
+  { id: "devices-pairing-form", world: "default", route: "/devices", steps: [pairDevice,
+    { kind: "wait-for", selector: '[data-scope="dialog"] textarea' }] },
   {
     id: "devices-pairing-code",
     world: "default",
     route: "/devices",
     pairingInvitation: "shown",
-    steps: [pairDevice,
+    steps: [pairDevice, showCode,
       { kind: "wait-for", selector: '[data-scope="pairing"][data-part="countdown"]' }],
   },
   {
@@ -22,7 +28,7 @@ export const DEVICES_ACTIVITY_SCENARIOS = [
     world: "default",
     route: "/devices",
     pairingInvitation: "connecting",
-    steps: [pairDevice,
+    steps: [pairDevice, showCode,
       { kind: "wait-for", selector: '[data-part="step"]' }],
   },
   {
@@ -31,7 +37,7 @@ export const DEVICES_ACTIVITY_SCENARIOS = [
     route: "/devices",
     pairingApproval: "waiting",
     pairingInvitation: "connecting",
-    steps: [pairDevice,
+    steps: [pairDevice, showCode,
       { kind: "wait-for", selector: '[data-part="word-pick"]' }],
   },
   {
@@ -39,7 +45,7 @@ export const DEVICES_ACTIVITY_SCENARIOS = [
     world: "default",
     route: "/devices",
     pairingInvitation: "shown",
-    steps: [pairDevice,
+    steps: [pairDevice, showCode,
       { kind: "wait-for", selector: '[data-scope="pairing"][data-part="countdown"]' }],
   },
   {
@@ -47,7 +53,7 @@ export const DEVICES_ACTIVITY_SCENARIOS = [
     world: "default",
     route: "/devices",
     pairingInvitation: "connecting",
-    steps: [pairDevice,
+    steps: [pairDevice, showCode,
       { kind: "wait-for", selector: '[data-part="step"]' }],
   },
   {
@@ -56,7 +62,7 @@ export const DEVICES_ACTIVITY_SCENARIOS = [
     route: "/devices",
     pairingApproval: "waiting",
     pairingInvitation: "connecting",
-    steps: [pairDevice,
+    steps: [pairDevice, showCode,
       { kind: "wait-for", selector: '[data-part="word-pick"]' }],
   },
   {

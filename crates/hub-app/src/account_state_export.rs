@@ -601,10 +601,15 @@ impl HubApp {
             && identity.kind() == hub_store::LocalIdentityKind::Restored
             && crate::account_restore::backup_search::chose_fresh_start(self))
         .then_some(());
+        let min_counter = if fresh_start.is_some() {
+            hub_core::time::unix_now_ms_saturating()
+        } else {
+            0
+        };
         let version = self
             .store()
             .own_account_backup_versions()
-            .reserve_export(&binding)?;
+            .reserve_export(&binding, min_counter)?;
         let ext = hub_core::account_backup::AccountBackupExt {
             author_device_generation: Some(identity.device_generation()),
             based_on,

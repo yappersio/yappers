@@ -869,6 +869,8 @@ async fn start_pairing(bot: &Arc<Bot>) -> CmdResult {
         .ok_or_else(|| CmdError::new("pairing_code_missing", pairing.to_string()))?;
     Ok(json!({
         "pairingCode": code,
+        // UX-2: the short code standing for it, when a registry took one.
+        "shortCode": pairing.get("short_code").cloned().unwrap_or(Value::Null),
         "sessionId": pairing.get("session_id").or_else(|| pairing.get("sessionId")),
     }))
 }
@@ -911,10 +913,12 @@ async fn approve_pairing(bot: &Bot, a: &Args<'_>) -> CmdResult {
 }
 
 async fn answer_pairing_words(bot: &Bot, a: &Args<'_>) -> CmdResult {
-    let snapshot = to_json(
-        &bot.state
-            .answer_pairing_words(a.str("sessionId")?, a.bool_or("matches", false))?,
-    )?;
+    let snapshot = to_json(&bot.state.answer_pairing_words(
+        a.str("sessionId")?,
+        a.bool_or("matches", false),
+        // HUNT-pairing-1: a picker sends the four words it picked for the host to judge.
+        Some(a.strings("pickedWords")).filter(|words| !words.is_empty()),
+    )?)?;
     Ok(json!({ "revision": snapshot["revision"] }))
 }
 

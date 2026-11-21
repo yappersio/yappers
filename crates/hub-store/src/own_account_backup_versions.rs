@@ -14,6 +14,17 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{LocalIdentity, Store, StoreError, schema};
 
+/// Whether a backup `identity` sealed with `ext` continues a lineage: only a restored device
+/// with nothing adopted (no `based_on`) and no fresh start starts none (HUNT-recovery-1).
+fn seal_carries_lineage(
+    identity: LocalIdentity,
+    ext: &hub_core::account_backup::AccountBackupExt,
+) -> bool {
+    identity.kind() != crate::LocalIdentityKind::Restored
+        || ext.based_on.is_some()
+        || ext.fresh_start.is_some()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnAccountBackupSignedFloor {
     pub version: AccountBackupVersion,
@@ -155,9 +166,14 @@ impl OwnAccountBackupVersionRepository<'_> {
             governance_frontier: governance.frontier,
         })
     }
+    /// Reserves the next counter, at least `min_counter`. A fresh start passes the wall clock
+    /// in milliseconds: it must replace an earlier copy a friend holds, whose counter this
+    /// device may never have seen, and every counter a backup chain reaches stays far below a
+    /// millisecond timestamp (HUNT-recovery-1 exit).
     pub fn reserve_export(
         &self,
         binding: &OwnAccountBackupExportBinding,
+        min_counter: u64,
     ) -> Result<AccountBackupVersion, OwnAccountBackupVersionError> {
         let _identity_guard = self
             .store
@@ -170,6 +186,7 @@ impl OwnAccountBackupVersionRepository<'_> {
             &write,
             binding.identity.account_id(),
             binding.identity.device_id(),
+            min_counter,
         )?;
         write.commit()?;
         Ok(version)
@@ -183,7 +200,7 @@ impl OwnAccountBackupVersionRepository<'_> {
         author_device_id: DeviceId,
     ) -> Result<AccountBackupVersion, OwnAccountBackupVersionError> {
         let write = crate::durable_write(&self.store.database())?;
-        let version = reserve_in_write(&write, owner, author_device_id)?;
+        let version = reserve_in_write(&write, owner, author_device_id, 0)?;
         write.commit()?;
         Ok(version)
     }
@@ -200,7 +217,12 @@ impl OwnAccountBackupVersionRepository<'_> {
     }
 
     /// Export completion CAS. Crypto is already complete before the writer is acquired.
-    /// A device's own sealed backup is also what its state is built on (`adopted_floor`).
+    ///
+    /// HUNT-recovery-1: a device's own sealed backup is what its state is built on
+    /// (`adopted_floor`) only when the seal itself carries a lineage: the account's origin
+    /// device, a seal that names the adopted copy it builds on (`based_on`), or the person's
+    /// explicit fresh start. A device restored from the words that adopted nothing never makes
+    /// lineage of its own seals, so its copies never claim to build on a friend's richer copy.
     pub fn observe_export_signed_floor(
         &self,
         binding: &OwnAccountBackupExportBinding,
@@ -211,10 +233,13 @@ impl OwnAccountBackupVersionRepository<'_> {
             verified,
             Some(binding),
         )?;
-        self.observe_adopted(
-            binding.identity.account_id(),
-            verified.envelope().unsigned.metadata.backup_version,
-        )?;
+        let unsigned = &verified.envelope().unsigned;
+        if seal_carries_lineage(binding.identity, &unsigned.ext) {
+            self.observe_adopted(
+                binding.identity.account_id(),
+                unsigned.metadata.backup_version,
+            )?;
+        }
         Ok(outcome)
     }
 
@@ -372,13 +397,15 @@ fn reserve_in_write(
     write: &redb::WriteTransaction,
     owner: AccountId,
     author_device_id: DeviceId,
+    min_counter: u64,
 ) -> Result<AccountBackupVersion, OwnAccountBackupVersionError> {
     let mut table = write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
     let mut state = read_state(&table, owner)?;
     let counter = state
         .reserved_counter
         .checked_add(1)
-        .ok_or(OwnAccountBackupVersionError::Exhausted)?;
+        .ok_or(OwnAccountBackupVersionError::Exhausted)?
+        .max(min_counter);
     state.reserved_counter = counter;
     table.insert(owner.as_bytes().as_slice(), encode_state(state).as_slice())?;
     Ok(AccountBackupVersion {

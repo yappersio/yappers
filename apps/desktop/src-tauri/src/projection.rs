@@ -36,9 +36,11 @@ pub struct ReadyAccountSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct ApproverComparisonSnapshot {
     pub session_id: String,
-    pub words: [String; 4],
-    /// D2: three same-list decoys for a code this device showed; `None` for a scanned code.
-    pub decoys: Option<[String; 3]>,
+    /// The four words to read, for a scanned code; `None` while the person picks instead.
+    pub words: Option<[String; 4]>,
+    /// D2/HUNT-pairing-1: for a code this device showed, the four words and three same-list
+    /// decoys in a host-shuffled order. The host alone knows which four are right.
+    pub candidates: Option<[String; 7]>,
     pub account_id: String,
     pub display_name: Option<String>,
     pub expires_at_ms: u64,

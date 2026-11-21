@@ -25,7 +25,7 @@ const DEVICE_KEYS = ["deviceId", "deviceGeneration", "status", "isLocal", "irohE
   "platform", "addedAtMs", "lastActiveAtMs", "unused", "inactive"];
 /** Each pairing state's fields besides `state` and `session_id`. */
 const PAIRING_FIELDS = {
-  waiting: ["pairing_code", "expires_at_ms", "replaced_previous_session"],
+  waiting: ["pairing_code", "short_code", "expires_at_ms", "replaced_previous_session"],
   comparing: ["words", "approver_account_id", "approver_display_name", "expires_at_ms",
     "confirmed"],
   connecting: [],
@@ -170,6 +170,7 @@ function parsePairing(value: unknown): void {
   assertNonEmptyString(pairing.session_id, "Pairing session");
   if (state === "waiting") {
     assertNonEmptyString(pairing.pairing_code, "Pairing code");
+    assertOptionalString(pairing.short_code, "Pairing short code");
     assertSafeCount(pairing.expires_at_ms, "Pairing expiry");
     assertBoolean(pairing.replaced_previous_session, "Pairing replacement");
   }
@@ -198,21 +199,21 @@ function parsePairing(value: unknown): void {
 
 function parsePairingApproval(value: unknown): void {
   const approval = record(value, "Pairing approval");
-  exactKeys(approval, ["sessionId", "words", "decoys", "accountId", "displayName", "expiresAtMs",
+  exactKeys(approval, ["sessionId", "words", "candidates", "accountId", "displayName", "expiresAtMs",
     "confirmed"], "Pairing approval");
   assertNonEmptyString(approval.sessionId, "Pairing approval session");
-  const words = array(approval.words, "Pairing approval words");
-  if (words.length !== 4) throw new BridgeValidationError("Pairing approval words length");
-  words.forEach((word) => assertNonEmptyString(word, "Pairing approval word"));
-  if (approval.decoys !== null) {
-    const decoys = array(approval.decoys, "Pairing approval decoys");
-    if (decoys.length !== 3) throw new BridgeValidationError("Pairing approval decoy length");
-    decoys.forEach((word) => {
-      assertNonEmptyString(word, "Pairing approval decoy");
-      if (words.includes(word)) {
-        throw new BridgeValidationError("Pairing approval decoy repeats a word");
-      }
-    });
+  // Exactly one of the two: words to read, or candidates to pick from.
+  if ((approval.words === null) === (approval.candidates === null)) {
+    throw new BridgeValidationError("Pairing approval needs words or candidates");
+  }
+  if (approval.words !== null) {
+    const words = array(approval.words, "Pairing approval words");
+    if (words.length !== 4) throw new BridgeValidationError("Pairing approval words length");
+    words.forEach((word) => assertNonEmptyString(word, "Pairing approval word"));
+  } else {
+    const candidates = array(approval.candidates, "Pairing approval candidates");
+    if (candidates.length !== 7) throw new BridgeValidationError("Pairing approval candidates length");
+    candidates.forEach((word) => assertNonEmptyString(word, "Pairing approval candidate"));
   }
   assertScopedId(approval.accountId, "Pairing approval account");
   assertOptionalString(approval.displayName, "Pairing approval name");
@@ -222,12 +223,13 @@ function parsePairingApproval(value: unknown): void {
 
 function parsePairingInvitation(value: unknown): void {
   const invitation = record(value, "Pairing invitation");
-  exactKeys(invitation, ["sessionId", "state", "pairingCode", "expiresAtMs", "errorCode"],
-    "Pairing invitation");
+  exactKeys(invitation, ["sessionId", "state", "pairingCode", "shortCode", "expiresAtMs",
+    "errorCode"], "Pairing invitation");
   assertNonEmptyString(invitation.sessionId, "Pairing invitation session");
   assertClosedValue(invitation.state, ["shown", "connecting", "approved", "failed"],
     "Pairing invitation state");
   assertOptionalString(invitation.pairingCode, "Pairing invitation code");
+  assertOptionalString(invitation.shortCode, "Pairing invitation short code");
   if (invitation.state === "shown" && invitation.pairingCode === null) {
     throw new BridgeValidationError("Pairing invitation has no code while shown");
   }

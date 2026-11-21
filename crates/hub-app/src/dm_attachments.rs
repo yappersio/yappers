@@ -605,19 +605,53 @@ async fn reusable_on_page(
     None
 }
 
-/// The canonical WebP of the sticker DM delivered as `delivery_id` in the
-/// conversation with `peer_account_id` (review M4), only once this device
-/// holds it, its bytes hash to the marker's id and decode to the marker's
-/// dimensions; anything else is [`DirectMessageAttachmentError::ContentMismatch`]
-/// and the conversation shows the ordinary file card.
-pub async fn direct_message_sticker_bytes(
+/// A received sticker DM's one file, for a fetch before its bytes are read
+/// (review M4): what to fetch and whether this device already holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectMessageStickerAttachment {
+    pub content_id: ContentId,
+    /// The file's metadata as its DM declares it, which a fetch intent binds.
+    pub expected: AttachmentFetchMetadata,
+    /// Whether this device holds the file's ciphertext.
+    pub held: bool,
+}
+
+/// The one file of the sticker DM delivered as `delivery_id` in the
+/// conversation with `peer_account_id` (review M4). A DM that carries no
+/// sticker marker or other than one file is
+/// [`DirectMessageAttachmentError::ContentMismatch`], and one whose file is
+/// over [`hub_core::sticker::STICKER_MAX_BYTES`] is
+/// [`DirectMessageAttachmentError::PreviewTooLarge`], so neither is fetched.
+pub fn direct_message_sticker_attachment(
     app: &HubApp,
     device: &DeviceKeyBundle,
-    blobs: &FilesystemBlobStore,
     local_account: AccountId,
     peer_account_id: AccountId,
     delivery_id: DeliveryId,
-) -> Result<Vec<u8>, DirectMessageAttachmentError> {
+) -> Result<DirectMessageStickerAttachment, DirectMessageAttachmentError> {
+    let (_, attachment) =
+        sticker_message_parts(app, device, local_account, peer_account_id, delivery_id)?;
+    Ok(DirectMessageStickerAttachment {
+        content_id: attachment.content_id,
+        expected: AttachmentFetchMetadata {
+            file_name: attachment.file_name.as_str().to_owned(),
+            media_type: attachment.media_type.as_str().to_owned(),
+            plaintext_bytes: attachment.plaintext_bytes,
+        },
+        held: direct_message_attachment_is_local(app, &attachment),
+    })
+}
+
+/// The sticker marker and the one file of a sticker DM, the file within the
+/// sticker bound.
+fn sticker_message_parts(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    delivery_id: DeliveryId,
+) -> Result<(hub_core::sticker::StickerMarker, DirectMessageAttachment), DirectMessageAttachmentError>
+{
     let message = app
         .store()
         .message_archive()
@@ -626,9 +660,32 @@ pub async fn direct_message_sticker_bytes(
         .filter(|message| message.peer_account_id() == peer_account_id)
         .ok_or(DirectMessageAttachmentError::MessageNotFound)?;
     let opened = open_archived(device, &message)?;
-    let (Some(marker), [attachment]) = (&opened.sticker, opened.attachments.as_slice()) else {
+    let (Some(marker), [attachment]) = (opened.sticker, opened.attachments.as_slice()) else {
         return Err(DirectMessageAttachmentError::ContentMismatch);
     };
+    let max_bytes = hub_core::sticker::STICKER_MAX_BYTES;
+    if attachment.plaintext_bytes > max_bytes {
+        return Err(DirectMessageAttachmentError::PreviewTooLarge { max_bytes });
+    }
+    Ok((marker, attachment.clone()))
+}
+
+/// The canonical WebP of the sticker DM delivered as `delivery_id` in the
+/// conversation with `peer_account_id` (review M4), only once this device
+/// holds it ([`DirectMessageAttachmentError::NotDownloaded`] before), its
+/// bytes hash to the marker's id and decode to the marker's dimensions;
+/// anything else is [`DirectMessageAttachmentError::ContentMismatch`] and the
+/// conversation shows the ordinary file card.
+pub async fn direct_message_sticker_bytes(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    blobs: &FilesystemBlobStore,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    delivery_id: DeliveryId,
+) -> Result<Vec<u8>, DirectMessageAttachmentError> {
+    let (marker, attachment) =
+        sticker_message_parts(app, device, local_account, peer_account_id, delivery_id)?;
     let bytes = preview_direct_message_attachment(
         app,
         device,

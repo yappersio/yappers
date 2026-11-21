@@ -754,3 +754,53 @@ fn a_ticket_from_a_newer_app_is_unsupported() {
         Err(ShortCodeError::Unreadable)
     );
 }
+
+/// UX-2: a pairing short code seals the long pairing code's text under the same short-code
+/// rules: it opens under its code until the pairing code's own five-minute expiry, a short
+/// retirement sealed by the same publisher beats it, and another key's ticket stays unbound.
+#[test]
+fn a_pairing_short_code_round_trips_expires_and_retires() {
+    let expires = NOW_MS + 5 * 60 * 1_000;
+    let (publisher, secret, code) = bound(41, expires);
+    let text = format!("hubpair:{}", "ybndrfg8".repeat(57));
+    let chunks = seal_short_ticket(
+        &code,
+        &secret,
+        &publisher,
+        &ticket(ShortTicketKind::Pairing, text.as_bytes(), Some(expires)),
+        &mut Fixed(43),
+    )
+    .unwrap();
+    let opened = open_short_ticket(&code, &chunks, NOW_MS).unwrap();
+    assert_eq!(opened.kind, ShortTicketKind::Pairing);
+    assert_eq!(opened.ticket, text.as_bytes());
+    assert_eq!(
+        open_short_ticket(&code, &chunks, expires),
+        Err(ShortCodeError::Expired)
+    );
+    let retired = seal_short_ticket(
+        &code,
+        &secret,
+        &publisher,
+        &ticket(ShortTicketKind::Retired, b"retired", Some(expires)),
+        &mut Fixed(44),
+    )
+    .unwrap();
+    assert_eq!(
+        open_short_ticket(&code, &retired, NOW_MS).unwrap().kind,
+        ShortTicketKind::Retired
+    );
+    let other = ShortCodePublisher::generate(&mut Fixed(45)).unwrap();
+    let forged = seal_short_ticket(
+        &code,
+        &secret,
+        &other,
+        &ticket(ShortTicketKind::Pairing, b"hubpair:forged", Some(expires)),
+        &mut Fixed(46),
+    )
+    .unwrap();
+    assert_eq!(
+        open_short_ticket(&code, &forged, NOW_MS),
+        Err(ShortCodeError::Unbound)
+    );
+}

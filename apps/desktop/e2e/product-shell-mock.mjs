@@ -334,12 +334,17 @@ export function installTauriMock(initial) {
       });
     }
   }
-  /** The fixture's four words, as the approver's waiting or confirmed comparison. */
-  function previewComparison(confirmed) {
+  /** The fixture's right four words; only the mock host knows them in a picker. */
+  const PREVIEW_WORDS = ["merge", "live", "lumber", "hard"];
+  /**
+   * The approver's waiting or confirmed comparison: the four words to read for a scanned code,
+   * or seven shuffled candidates to pick from for a code this device showed (`picker`).
+   */
+  function previewComparison(confirmed, picker = false) {
     return {
       sessionId: "51".repeat(16),
-      words: ["merge", "live", "lumber", "hard"],
-      decoys: ["acoustic", "across", "action"],
+      words: picker ? null : [...PREVIEW_WORDS],
+      candidates: picker ? ["hard", "across", "live", "acoustic", "merge", "action", "lumber"] : null,
       accountId: snapshot.account.accountId,
       displayName: snapshot.account.profile?.displayName ?? null,
       expiresAtMs: Date.now() + 120_000,
@@ -350,7 +355,9 @@ export function installTauriMock(initial) {
     return {
       sessionId: "52".repeat(16),
       state,
-      pairingCode: state === "shown" ? `hubjoin:${"y".repeat(52)}` : null,
+      // A real `hubjoin:` code is about 240 z-base-32 characters.
+      pairingCode: state === "shown" ? `hubjoin:${"ybndrfg8ejkmcpqxot1uwisza345h769".repeat(8).slice(0, 240)}` : null,
+      shortCode: state === "shown" ? "7KQ2M-XD4PB" : null,
       expiresAtMs: Date.now() + 300_000,
       errorCode: null,
     };
@@ -524,7 +531,7 @@ export function installTauriMock(initial) {
               pairingInvitation: previewInvitation(state),
               pairingApproval:
                 state === "connecting" && initial.pairingApproval !== undefined
-                  ? previewComparison(initial.pairingApproval === "confirmed")
+                  ? previewComparison(initial.pairingApproval === "confirmed", true)
                   : null,
             },
           };
@@ -596,13 +603,30 @@ export function installTauriMock(initial) {
           if (approval === undefined || approval === null) {
             throw { code: "pairing_not_active" };
           }
+          // As the host: a picker's Match counts only with the right four words.
+          const picked = Array.isArray(args.pickedWords) ? [...args.pickedWords].sort() : null;
+          const matches = args.matches === true && (approval.candidates === null
+            || (picked !== null && picked.join("\u0000") === [...PREVIEW_WORDS].sort().join("\u0000")));
           snapshot = {
             ...snapshot,
             revision: snapshot.revision + 1,
             account: {
               ...snapshot.account,
-              pairingApproval: { ...approval, confirmed: args.matches === true },
+              pairingApproval: matches ? { ...approval, confirmed: true } : null,
+              pairingInvitation: matches || snapshot.account.pairingInvitation == null
+                ? snapshot.account.pairingInvitation
+                : { ...snapshot.account.pairingInvitation, state: "failed", pairingCode: null,
+                  errorCode: "pairing_words_mismatch" },
             },
+          };
+          emitSnapshotChanged();
+          return structuredClone(snapshot);
+        }
+        case "cancel_pairing_approval": {
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: { ...snapshot.account, pairingApproval: null },
           };
           emitSnapshotChanged();
           return structuredClone(snapshot);
