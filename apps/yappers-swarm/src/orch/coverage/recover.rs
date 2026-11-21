@@ -1,7 +1,9 @@
 //! Coverage 35 (REC-11): one account recovers its moved-aside data while four friends keep
 //! chatting. The probe checks the recovered device is a new device of the same account, no peer
-//! gains a duplicate friend or a relationship lane fork, a DM sent during the recovery arrives
-//! once, and every salvage category ends in a stable outcome.
+//! gains a duplicate friend or a relationship lane fork, the recovered device shows every friend
+//! accepted again although its friends category could not be read (the friends re-link through
+//! the restore rendezvous: a root-signed RELINK, a friend request, the friend's re-sync), a DM
+//! sent during the recovery arrives once, and every salvage category ends in a stable outcome.
 use super::spaces::joined_membership;
 use super::{call, online, poll, wait_dm};
 use crate::orch::{exec::Exec, ledger, plan::PlanAccount};
@@ -36,6 +38,15 @@ pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
         .as_str()
         .ok_or("REC-11 recovering device id missing")?
         .to_owned();
+    // The restore grants a re-link proves itself with are signed at a network start, while the
+    // root is open: friends accepted during this session get theirs at the next start. Restart
+    // once, as any user does between making friends and losing the device.
+    online(exec, &recovering, false).await?;
+    online(exec, &recovering, true).await?;
+    poll(exec, &recovering.devices[0], "info", json!({}), |value| {
+        value["accountReady"] == true && value["network"] == "ready"
+    })
+    .await?;
 
     let created = call(
         exec,
@@ -250,8 +261,9 @@ pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
         .map_err(|error| {
             format!("{peer_id} did not keep exactly one accepted friend row: {error}")
         })?;
-        // The recovered device rebuilds its contacts from the network after the reopen: a DM
-        // queues only to a contact it shows accepted.
+        // The friends category was another version's, so no friend came back from the old
+        // folder: each friend that holds the restore grant re-links, and its re-sync acceptance
+        // makes it accepted here again. A DM queues only to a contact shown accepted.
         let wanted_peer = json!(peer_id);
         poll(
             exec,

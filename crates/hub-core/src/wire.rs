@@ -811,6 +811,9 @@ open_u16_registry!(
         MEET = 1,
         OFFER = 2,
         RETRIEVE = 3,
+        /// A device restored from the recovery words asks a friend that proved it still holds
+        /// the account's restore grant for the friend's own invite, to ask it for a re-sync.
+        RELINK = 4,
     }
 );
 open_u16_registry!(
@@ -820,6 +823,8 @@ open_u16_registry!(
         NOT_TRUSTED = 2,
         REFUSED = 3,
         NOT_HELD = 4,
+        /// RELINK: the responder's friend invite follows in chunks.
+        INVITE = 5,
     }
 );
 pub use crate::governance::GovernanceActionKind;
