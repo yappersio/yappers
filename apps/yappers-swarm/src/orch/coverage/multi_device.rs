@@ -8,8 +8,8 @@
 //! 4. With d2 offline, B sends a DM and d1 sends one; d2 shows both once it is back.
 //! 5. d2 asks C for friendship; once C accepts, d1 lists C as a friend.
 //!
-//! Reactions across siblings are rank 5, blocks rank 33. Read state stays on the device that
-//! read (rank 13 pins that for Space mentions), so this probe does not read it.
+//! Reactions across siblings are rank 5, blocks rank 33. Read state syncs across siblings;
+//! rank 13 pins that for Space mentions, so this probe does not read it.
 use super::friends::wait_contact;
 use super::spaces::space_pair;
 use super::{call, online, pair, poll, wait_dm};
