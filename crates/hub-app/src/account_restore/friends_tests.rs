@@ -11,7 +11,8 @@ use hub_core::{
     manifest::{DirectAddresses, ManifestProofBytes, RelayUrls},
 };
 use hub_crypto::{
-    AccountMnemonic, EntropyError, EntropySource, IrohEndpointSecret, RootSigningKey, VaultRecord,
+    AccountMnemonic, DeviceRecoveryMaterial, EntropyError, EntropySource, IrohEndpointSecret,
+    RootSigningKey, VaultRecord,
 };
 use hub_net::{FriendControlBody, short_code_registry::MemoryShortCodeRegistry};
 use hub_store::{InitialIdentity, OutboxDelivery};
@@ -418,8 +419,13 @@ struct Friends {
 
 /// Alice asks Bob, Bob accepts, and Alice takes Bob's acceptance.
 async fn friends() -> Friends {
-    let alice = local_account(ALICE_WORDS, "restore-alice", 11).await;
-    let bob = local_account(BOB_WORDS, "restore-bob", 41).await;
+    friends_with(Some("restore-alice")).await
+}
+
+/// [`friends`] with Alice's vaults sealed by `alice_password`, or by the OS keystore without one.
+async fn friends_with(alice_password: Option<&str>) -> Friends {
+    let alice = local_account(ALICE_WORDS, alice_password, 11).await;
+    let bob = local_account(BOB_WORDS, Some("restore-bob"), 41).await;
     crate::friend_test_support::know_peer(&alice.app, &bob.app);
     let requested = alice
         .app
@@ -556,7 +562,7 @@ fn trust_peer_authority(
         .unwrap();
 }
 
-async fn local_account(words: &str, password_text: &str, marker: u8) -> LocalAccount {
+async fn local_account(words: &str, password_text: Option<&str>, marker: u8) -> LocalAccount {
     let root = AccountMnemonic::import(words)
         .unwrap()
         .derive_root_signing_key()
@@ -573,7 +579,8 @@ async fn local_account(words: &str, password_text: &str, marker: u8) -> LocalAcc
         words,
         password_text,
         marker,
-    );
+    )
+    .await;
     let account_id = root.account_id();
     let device = Arc::new(device);
     let authority = app.current_manifest_authority(account_id).unwrap();
@@ -630,13 +637,15 @@ fn hub_card(
         .unwrap()
 }
 
-fn install_initial_account(
+/// Installs the account with both vaults sealed by `password_text`, or by the OS keystore
+/// (the device vault then also keeps the recovery material, as a passwordless creation does).
+async fn install_initial_account(
     app: &HubApp,
     root: &RootSigningKey,
     device: &DeviceKeyBundle,
     endpoint_secret: &IrohEndpointSecret,
     words: &str,
-    password_text: &str,
+    password_text: Option<&str>,
     marker: u8,
 ) {
     let endpoint_id = IrohEndpointId::from_bytes(
@@ -653,18 +662,44 @@ fn install_initial_account(
         )
         .unwrap();
     let mnemonic = AccountMnemonic::import(words).unwrap();
-    let password = VaultPassword::new(password_text);
-    let root_vault =
-        VaultRecord::seal_root_password(&mnemonic, &password, &mut PatternEntropy(marker + 1))
+    let (root_vault, device_vault) = match password_text {
+        Some(password_text) => {
+            let password = VaultPassword::new(password_text);
+            let root_vault = VaultRecord::seal_root_password(
+                &mnemonic,
+                &password,
+                &mut PatternEntropy(marker + 1),
+            )
             .unwrap();
-    let device_vault = VaultRecord::seal_device_password(
-        root.account_id(),
-        device,
-        endpoint_secret,
-        &password,
-        &mut PatternEntropy(marker + 2),
-    )
-    .unwrap();
+            let device_vault = VaultRecord::seal_device_password(
+                root.account_id(),
+                device,
+                endpoint_secret,
+                &password,
+                &mut PatternEntropy(marker + 2),
+            )
+            .unwrap();
+            (root_vault, device_vault)
+        }
+        None => {
+            let root_vault =
+                VaultRecord::seal_root_platform_user(&mnemonic, &mut PatternEntropy(marker + 1))
+                    .await
+                    .unwrap()
+                    .commit();
+            let device_vault = VaultRecord::seal_device_platform_user_with_recovery(
+                root.account_id(),
+                device,
+                endpoint_secret,
+                &DeviceRecoveryMaterial::derive_from_mnemonic(&mnemonic).unwrap(),
+                &mut PatternEntropy(marker + 2),
+            )
+            .await
+            .unwrap()
+            .commit();
+            (root_vault, device_vault)
+        }
+    };
     app.store()
         .install_initial_identity(
             &InitialIdentity::new(root_vault, device_vault, authorization.clone()).unwrap(),
@@ -733,6 +768,81 @@ async fn a_root_device_hands_each_friend_one_grant_that_the_friend_keeps() {
     // A repeated packet changes nothing, and nothing more is due at the next start.
     try_deliver(&alice, &bob, &queued[0]).unwrap();
     assert!(GrantIssuer::prepare(&alice.app, alice.account_id, &root).is_none());
+}
+
+/// A passwordless device, whose root the OS keystore seals, signs at its network's start the
+/// grant of a friend accepted since its last root operation (the restore probe's real-network
+/// finding: the grant never went). Once it went, a start opens no root at all.
+#[tokio::test]
+async fn a_keystore_root_signs_the_due_grants_at_the_start_and_only_while_one_is_due() {
+    let Friends { alice, bob } = friends_with(None).await;
+    let recovery = DeviceRecoveryMaterial::derive_from_mnemonic(
+        &AccountMnemonic::import(ALICE_WORDS).unwrap(),
+    )
+    .unwrap();
+    alice.app.store().vault().reset_vault_open_counts_for_test();
+    let mut issuer =
+        crate::AccountProtocolServer::keystore_root_grants(&alice.app, alice.account_id, &recovery)
+            .await
+            .expect("the accepted friend's grant is due");
+    assert_eq!(
+        alice.app.store().vault().vault_open_counts_for_test().0,
+        1,
+        "the start opens the keystore root once for the due grant"
+    );
+    let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 2_000);
+    assert_eq!(queued.len(), 1);
+    try_deliver(&alice, &bob, &queued[0]).unwrap();
+    assert_eq!(
+        held_by_bob(&bob, &alice),
+        Some(secrets(ALICE_WORDS).grant_for(bob.account_id).unwrap())
+    );
+
+    alice.app.store().vault().reset_vault_open_counts_for_test();
+    assert!(
+        crate::AccountProtocolServer::keystore_root_grants(&alice.app, alice.account_id, &recovery)
+            .await
+            .is_none()
+    );
+    assert_eq!(
+        alice.app.store().vault().vault_open_counts_for_test(),
+        (0, 0),
+        "with nothing due the start opens no vault"
+    );
+}
+
+/// The start never opens a password-sealed root (the password entry signs its grants), nor the
+/// root of an inactive account's serving-only runtime, even with a grant due.
+#[tokio::test]
+async fn the_start_opens_no_password_sealed_or_serving_only_root_for_grants() {
+    let recovery = DeviceRecoveryMaterial::derive_from_mnemonic(
+        &AccountMnemonic::import(ALICE_WORDS).unwrap(),
+    )
+    .unwrap();
+    for keystore in [false, true] {
+        let Friends { alice, bob: _bob } =
+            friends_with((!keystore).then_some("restore-alice")).await;
+        if keystore {
+            alice.app.set_serving_only();
+        }
+        let locator_key = recovery.restore_rendezvous().locator_key();
+        assert!(GrantIssuer::due(&alice.app, alice.account_id, locator_key));
+        alice.app.store().vault().reset_vault_open_counts_for_test();
+        assert!(
+            crate::AccountProtocolServer::keystore_root_grants(
+                &alice.app,
+                alice.account_id,
+                &recovery
+            )
+            .await
+            .is_none()
+        );
+        assert_eq!(
+            alice.app.store().vault().vault_open_counts_for_test(),
+            (0, 0),
+            "keystore={keystore}"
+        );
+    }
 }
 
 /// Finding 1: only the owner's account root hands a friend a grant. A grant a device key -- a
