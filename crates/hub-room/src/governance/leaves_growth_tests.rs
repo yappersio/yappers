@@ -173,12 +173,51 @@ fn rows_for_one_more_cycle(cycles: usize) -> u64 {
     for _ in 0..cycles {
         cycle(&mut story);
     }
-    let before = story.evaluator.incarnation_rows_computed();
+    let (before, checks) = (
+        story.evaluator.incarnation_rows_computed(),
+        story.evaluator.cut_checks(),
+    );
     cycle(&mut story);
     let rows = story.evaluator.incarnation_rows_computed() - before;
+    CYCLE_CUT_CHECKS.with(|last| last.set(story.evaluator.cut_checks() - checks));
     let kept = story.evaluator.current_state();
     assert_eq!(kept.first_difference(&story.evaluator.state()), None);
     rows
+}
+
+thread_local! {
+    /// The cut pairs the last [`rows_for_one_more_cycle`]'s cycle checked.
+    static CYCLE_CUT_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The cut pairs one more join and leave of a member checks after `cycles`
+/// of them.
+fn cut_checks_for_one_more_cycle(cycles: usize) -> u64 {
+    let _ = rows_for_one_more_cycle(cycles);
+    CYCLE_CUT_CHECKS.with(std::cell::Cell::get)
+}
+
+// Round 13: a member's next leave is checked for cuts against the losses the
+// cut index leaves -- none of its earlier leaves, which its frontier holds
+// and its incarnation had seen -- not against every earlier leave, as the
+// round-12 path did.
+#[test]
+fn a_leave_checks_only_the_cuts_it_can_make() {
+    let _no_oracles = without_oracles();
+    let few = cut_checks_for_one_more_cycle(4);
+    let many = cut_checks_for_one_more_cycle(16);
+    assert_eq!(
+        few, many,
+        "the cut pairs a leave checks grew with the history"
+    );
+    let walked = {
+        let _cut_index = crate::governance::without_cut_index();
+        cut_checks_for_one_more_cycle(16)
+    };
+    assert!(
+        walked >= many + 16,
+        "the round-12 path checked {walked}, round 13 {many}"
+    );
 }
 
 // Round 11: an account's part keeps one row per incarnation, so a join and a
@@ -291,6 +330,7 @@ fn measure_checkpoint_life_with_leaves() {
     let _no_newest = crate::governance::without_newest_loss_cross_check();
     let _no_skip_check = crate::governance::without_unseen_skip_cross_check();
     let _no_rows_check = crate::governance::without_space_rows_cross_check();
+    let _no_cut_check = crate::governance::without_cut_index_cross_check();
     let _no_memo_check = crate::GovernanceState::without_rule_memo_cross_check_for_test();
     let mut totals = Vec::new();
     for (checkpoints, round) in [10_usize, 20, 40].into_iter().flat_map(|checkpoints| {
@@ -300,12 +340,14 @@ fn measure_checkpoint_life_with_leaves() {
             (checkpoints, 10),
             (checkpoints, 11),
             (checkpoints, 12),
+            (checkpoints, 13),
         ]
     }) {
         // The same build as of rounds 8 to 12: without round 9's skip,
         // without round 10's kept enders and denial index, without round
         // 11's incarnation parts, kept Space rows and live-incarnation index,
-        // and without round 12's reader index and role extension.
+        // without round 12's reader index and role extension, and without
+        // round 13's cut index.
         let _whole = (round < 9).then(crate::governance::without_unseen_reads);
         let _walk = (round < 10).then(crate::governance::without_enders_memo);
         let _scan = (round < 10).then(crate::governance::without_join_denial_index);
@@ -314,6 +356,7 @@ fn measure_checkpoint_life_with_leaves() {
         let _live = (round < 11).then(crate::governance::without_live_incarnation_index);
         let _readers = (round < 12).then(crate::governance::without_reader_index);
         let _roles = (round < 12).then(crate::governance::without_role_extension);
+        let _cut_index = (round < 13).then(crate::governance::without_cut_index);
         let fixture_started = Instant::now();
         let (inputs, ids) = checkpoint_life_with_leaves(checkpoints);
         let fixture_elapsed = fixture_started.elapsed();
@@ -325,13 +368,14 @@ fn measure_checkpoint_life_with_leaves() {
         let evaluator = evaluate(&inputs);
         let elapsed = started.elapsed();
         eprintln!(
-            "P1 readers {checkpoints}, round {round}: {} visited, finding them {:.1} ms",
+            "P1 readers {checkpoints}, round {round}: {} visited, finding them {:.1} ms; {} cut              pairs checked",
             crate::governance::reader_visits() - visits,
-            (crate::governance::dependents_nanos() - finding) as f64 / 1e6
+            (crate::governance::dependents_nanos() - finding) as f64 / 1e6,
+            evaluator.cut_checks()
         );
         let measured = evaluator.measurements();
         let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
-        if round == 12 {
+        if round == 13 {
             totals.push(elapsed);
         }
         eprintln!(
@@ -392,7 +436,7 @@ fn measure_checkpoint_life_with_leaves() {
         );
     }
     eprintln!(
-        "P1 totals as of round 12, 10/20/40 checkpoints: {totals:?}, ratios {:.2} / {:.2}",
+        "P1 totals as of round 13, 10/20/40 checkpoints: {totals:?}, ratios {:.2} / {:.2}",
         totals[1].as_secs_f64() / totals[0].as_secs_f64(),
         totals[2].as_secs_f64() / totals[1].as_secs_f64()
     );

@@ -8,10 +8,14 @@ use super::{
 use fixture::{fixture, setup};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
+mod account_switch;
+mod ban_invites;
 mod calls;
 mod catch_up;
+mod device_remove;
 mod dm_history;
 mod enrollment;
+mod expressions;
 mod fixture;
 mod friends;
 mod governance;
@@ -22,6 +26,7 @@ mod join_usable;
 mod mailbox;
 mod mailbox_switch;
 mod messages;
+mod multi_device;
 mod offline_signup;
 mod ownership;
 mod pairing;
@@ -158,7 +163,7 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41]
+                [22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48]
             ) {
                 180
             } else {
@@ -180,6 +185,23 @@ async fn poll(
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
+/// The code of a product refusal; an error when the command succeeded, or failed in the harness
+/// (a timeout or a lost bot is no refusal).
+pub(super) fn refused(result: Result<Value, String>) -> Result<String, String> {
+    match result {
+        Ok(value) => Err(format!("the command was not refused: {value}")),
+        Err(code)
+            if matches!(
+                code.as_str(),
+                "timeout" | "bot_exited" | "bot_offline" | "harness"
+            ) =>
+        {
+            Err(format!("the refusal was a harness failure: {code}"))
+        }
+        Err(code) => Ok(code),
+    }
+}
+
 pub async fn run(
     exec: &Arc<Exec>,
     gateway: Option<&crate::push::RecordingGateway>,
@@ -412,6 +434,11 @@ coverage_ranks! {
     39 => join_usable::run(exec).await,
     40 => polls::polls(exec).await,
     41 => seeder::run(exec).await,
+    44 => device_remove::device_remove(exec).await,
+    45 => multi_device::multi_device(exec).await,
+    46 => expressions::expressions(exec).await,
+    47 => account_switch::account_switch(exec).await,
+    48 => ban_invites::ban_invites(exec).await,
     49 => soundboard::run(exec).await,
 }
 

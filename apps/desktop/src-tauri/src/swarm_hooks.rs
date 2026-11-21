@@ -82,10 +82,10 @@ pub use crate::state::attachment_safety::{
 };
 pub use crate::state::{
     AppSnapshot, DesktopShutdownOutcome, DesktopState, DesktopStateError, DmAttachmentSelectionRef,
-    DmExportAttachmentResponse, FriendRequestSourcesDto, ProfileAvatarInput, ProfileBannerInput,
-    RelaySetting, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
+    DmExportAttachmentResponse, FriendRequestSourcesDto, GifInput, ProfileAvatarInput,
+    ProfileBannerInput, RelaySetting, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
     ScopedExportAttachmentResponse, ScopedPermissionTargetInput, ScopedWordFilterEntryInput,
-    ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings,
+    ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings, StickerSendInput,
 };
 
 use crate::invalidation::{

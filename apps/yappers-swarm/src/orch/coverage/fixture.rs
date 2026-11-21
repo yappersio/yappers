@@ -39,6 +39,13 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         5
     } else if rank == 38 {
         4
+    } else if rank == 48 {
+        // The owner, the member it bans, the member it kicks and the outsider.
+        4
+    } else if matches!(rank, 45 | 47) {
+        // 45: the synced account, its friend and a later friend. 47: the common friend, the
+        // host account and the account the host opens.
+        3
     } else if rank == 39 {
         // The owner, the fresh joiner and five bots chatting through the backfill.
         7
@@ -57,11 +64,11 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             || rank == 18
             || (index == 0 && rank == 31)
             || (index == 0 && rank == 32)
-            || (index == 0 && matches!(rank, 33 | 36 | 37))
+            || (index == 0 && matches!(rank, 33 | 36 | 37 | 44 | 45))
             || (index == 1
                 && matches!(
                     rank,
-                    1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23 | 36 | 37
+                    1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23 | 36 | 37 | 46
                 )) {
             2
         } else {
@@ -106,6 +113,10 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             method: "invite".into(),
             at_ms: None,
         });
+    }
+    if rank == 45 {
+        // The third account becomes a friend during the probe, from the synced account's sibling.
+        plan.friendships.truncate(1);
     }
     if rank == 7 && plan.accounts.len() == 3 {
         plan.friendships.push(PlanFriendship {
@@ -241,6 +252,7 @@ mod isolation_tests {
         for rank in (1..=13)
             .chain(16..=27)
             .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39])
+            .chain(44..=48)
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
@@ -353,6 +365,38 @@ mod isolation_tests {
         assert_eq!(plan.friendships[0].target, plan.accounts[1].id);
         assert_eq!(plan.friendships[1].requester, plan.accounts[2].id);
         assert_eq!(plan.friendships[1].target, plan.accounts[3].id);
+    }
+
+    #[test]
+    fn the_0_0_2_probe_fixtures_have_the_accounts_and_devices_their_probes_read() {
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let devices = |rank: u8| -> Vec<usize> {
+            fixture_plan(&base, rank)
+                .accounts
+                .iter()
+                .map(|account| account.devices.len())
+                .collect()
+        };
+        let friendships = |rank: u8| fixture_plan(&base, rank).friendships.len();
+        assert_eq!(devices(44), [2, 1]);
+        assert_eq!(friendships(44), 1);
+        assert_eq!(devices(45), [2, 1, 1]);
+        assert_eq!(friendships(45), 1);
+        assert_eq!(devices(46), [1, 2]);
+        assert_eq!(friendships(46), 1);
+        assert_eq!(devices(47), [1, 1, 1]);
+        assert_eq!(friendships(47), 2);
+        assert_eq!(devices(48), [1, 1, 1, 1]);
+        assert_eq!(friendships(48), 3);
+        for rank in 44..=48 {
+            let plan = fixture_plan(&base, rank);
+            assert!(
+                plan.friendships
+                    .iter()
+                    .all(|friendship| friendship.requester == plan.accounts[0].id),
+                "rank {rank}"
+            );
+        }
     }
 
     #[test]

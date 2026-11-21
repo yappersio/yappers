@@ -360,6 +360,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "poll_vote" => poll_vote(bot, &a).await,
         "poll_end" => poll_end(bot, &a).await,
         "poll_read" => poll_read(bot, &a).await,
+        "dm_poll_create" => dm_poll_create(bot, &a).await,
+        "dm_poll_vote" => dm_poll_vote(bot, &a).await,
+        "dm_poll_end" => dm_poll_end(bot, &a).await,
         "send_space_files" => send_space_files(bot, &a).await,
         "edit_space" => edit_space(bot, &a).await,
         "delete_space" => delete_space(bot, &a).await,
@@ -726,31 +729,40 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             });
             Ok(json!({}))
         }
-        other => match super::spam::dispatch(bot, other, &args).await {
-            Some(result) => result,
-            None => match super::faults::dispatch(bot, other, &args).await {
-                Some(result) => result,
-                None => match super::moderation::dispatch(bot, other, &args).await {
-                    Some(result) => result,
-                    None => match super::bloat::dispatch(bot, other, &args).await {
-                        Some(result) => result,
-                        None => match super::mirror::dispatch(bot, other, &args).await {
-                            Some(result) => result,
-                            None => match super::seeder::dispatch(bot, other, &args).await {
-                                Some(result) => result,
-                                None => {
-                                    match super::soundboard::dispatch(bot, other, &args).await {
-                                        Some(result) => result,
-                                        None => Err(CmdError::new("unknown_command", cmd)),
-                                    }
-                                }
-                            },
-                        },
-                    },
-                },
-            },
-        },
+        other => dispatch_module(bot, other, &args).await,
     }
+}
+
+/// The commands another bot module owns, asked in turn; `unknown_command` when none has it.
+async fn dispatch_module(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
+    if let Some(result) = super::spam::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::faults::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::moderation::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::bloat::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::mirror::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::seeder::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::expressions::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::hosted::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::soundboard::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    Err(CmdError::new("unknown_command", cmd))
 }
 
 fn ping(bot: &Bot) -> CmdResult {
@@ -1516,6 +1528,52 @@ async fn poll_read(bot: &Bot, a: &Args<'_>) -> CmdResult {
         "messageId": message_id,
         "poll": found.get("poll").cloned().unwrap_or(Value::Null),
     }))
+}
+
+/// Sends a DM poll whose question carries the item marker, so `dm_find` finds its card.
+async fn dm_poll_create(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    to_json(
+        &bot.state
+            .send_direct_poll(
+                a.str("peer")?,
+                a.str("question")?,
+                a.strings("options"),
+                a.bool_or("multiple", false),
+                a.bool_or("showVoters", true),
+                a.0.get("endsAtMs").and_then(Value::as_u64),
+                None,
+            )
+            .await?,
+    )
+}
+
+/// The delivery id of the DM poll carrying `nonce` in the conversation with `peer`.
+async fn dm_poll_delivery(bot: &Bot, a: &Args<'_>) -> Result<(String, String), CmdError> {
+    let peer = a.str("peer")?;
+    let message = view::find_dm(bot, &peer, &a.str("nonce")?).await?;
+    let delivery = str_field(&message, "deliveryId")
+        .ok_or_else(|| CmdError::new("dm_poll", "the poll message has no delivery id"))?
+        .to_owned();
+    Ok((peer, delivery))
+}
+
+/// Sets this account's whole choice set on a DM poll (zero withdraws it).
+async fn dm_poll_vote(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let (peer, delivery) = dm_poll_delivery(bot, a).await?;
+    let choices =
+        u16::try_from(a.u64_or("choices", 0)).map_err(|_| CmdError::bad_args("choices"))?;
+    let response = bot
+        .state
+        .set_direct_poll_vote(peer, delivery, choices)
+        .await?;
+    Ok(delivery_summary(&to_json(&response)?))
+}
+
+/// Ends the author's DM poll early.
+async fn dm_poll_end(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let (peer, delivery) = dm_poll_delivery(bot, a).await?;
+    let response = bot.state.end_direct_poll(peer, delivery).await?;
+    Ok(delivery_summary(&to_json(&response)?))
 }
 
 async fn pin_space(bot: &Bot, a: &Args<'_>) -> CmdResult {

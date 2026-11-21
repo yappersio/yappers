@@ -1314,6 +1314,7 @@ fn without_oracles() -> Vec<Box<dyn std::any::Any>> {
         Box::new(crate::governance::without_newest_loss_cross_check()),
         Box::new(crate::governance::without_unseen_skip_cross_check()),
         Box::new(crate::governance::without_space_rows_cross_check()),
+        Box::new(crate::governance::without_cut_index_cross_check()),
         Box::new(crate::GovernanceState::without_rule_memo_cross_check_for_test()),
     ]
 }
