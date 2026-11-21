@@ -489,6 +489,16 @@ const DESKTOP_CASES = [
     recordMs: 800,
   },
   {
+    name: "nav-category",
+    route: CHANNEL_ROUTE,
+    async setup() { await settle(this.page); },
+    async action() {
+      await this.page.locator('[data-scope="shell"][data-part="nav"] .hub-scope-disclosure .hub-part-trigger').first().click();
+    },
+    watch: ['[data-scope="shell"][data-part="nav"]'],
+    recordMs: 500,
+  },
+  {
     name: "context-overlay-open",
     viewport: { width: 1100, height: 800 },
     route: CHANNEL_ROUTE,
@@ -767,6 +777,17 @@ const PHONE_CASES = [
     watch: ['[data-scope="composer"] [data-part="bar"]'],
     text: ['[data-scope="composer"] [data-part="bar"]'],
     recordMs: 600,
+  },
+  {
+    name: "phone-attachment-tray",
+    route: CHANNEL_ROUTE,
+    async action() {
+      await this.page.locator('form[data-scope="composer"] input[type="file"]').first()
+        .setInputFiles(path.join(desktopDir, "target", "ui-sweep", "tray.png"));
+    },
+    watch: ['[data-scope="composer"] [data-part="bar"]', '[data-scope="composer"] [data-part="attachments"]'],
+    text: ['[data-scope="composer"] [data-part="attachments"]'],
+    recordMs: 900,
   },
   {
     name: "phone-skeleton",
