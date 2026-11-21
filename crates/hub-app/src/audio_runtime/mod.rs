@@ -15,6 +15,7 @@ mod media_settings;
 mod responder;
 mod ring_admission;
 mod screen_share;
+mod soundboard;
 mod space_link;
 mod transport;
 mod voice_activity;
@@ -48,6 +49,10 @@ pub use screen_share::{
     WatchEnd, WatchParent, WatchSession, WatchStatus, WatchTotals, camera_encodings,
 };
 pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, VoiceLinkCarrier};
+pub use soundboard::{
+    DEFAULT_SOUND_IDS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed,
+};
+pub(crate) use soundboard::{SoundboardAuthority, SoundboardClips, SoundboardSetup};
 mod forward_control;
 pub(crate) use forward_control::{
     ForwardAdmission, ForwardControlInbox, ForwardControlReceiver, ForwardReplyWriter,
@@ -71,7 +76,8 @@ pub(crate) use voice_forwarding::{
     plan::{Directed, ForwardEvent, ForwardingPlan, LinkRole, LocalSpeech},
 };
 pub(crate) use voice_session::VoiceDeviceClaims;
-pub use voice_session::{VoiceSession, VoiceSessionLinks, VoiceSessionReport, start_voice_session};
+pub(crate) use voice_session::start_voice_session;
+pub use voice_session::{VoiceSession, VoiceSessionLinks, VoiceSessionReport};
 
 use std::sync::Arc;
 

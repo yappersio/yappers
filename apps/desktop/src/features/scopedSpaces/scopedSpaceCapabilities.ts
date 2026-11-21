@@ -17,6 +17,8 @@ export interface ScopedSpaceCapabilities {
   invite: boolean;
   /** Roles (`manage_roles`). */
   manageRoles: boolean;
+  /** The Space's sound pack (`manage_sounds`). */
+  manageSounds: boolean;
   /** The word filter and its review queue (`moderate_messages`, test round 1, T34b). */
   moderateMessages: boolean;
   /** Read held governance/tombstones with any moderation permission. */
@@ -30,6 +32,7 @@ const NONE: ScopedSpaceCapabilities = {
   manageSpace: false,
   invite: false,
   manageRoles: false,
+  manageSounds: false,
   moderateMessages: false,
   moderationLog: false,
   deleteSpace: false,
@@ -46,6 +49,7 @@ const MANAGEMENT_PERMISSIONS: ReadonlySet<ScopedPermission> = new Set<ScopedPerm
   "kick",
   "manage_channels",
   "manage_roles",
+  "manage_sounds",
   "manage_space",
   "moderate_messages",
   "unban",
@@ -74,6 +78,7 @@ export function scopedSpaceCapabilities(space: CapabilitySource | null): ScopedS
     manageSpace: held("manage_space"),
     invite: held("invite"),
     manageRoles: held("manage_roles"),
+    manageSounds: held("manage_sounds"),
     moderateMessages: held("moderate_messages"),
     moderationLog: (["delete_others_messages", "kick", "ban", "unban", "moderate_messages"] as const).some(held),
     deleteSpace: space.isOwner && space.updateRequired !== true,

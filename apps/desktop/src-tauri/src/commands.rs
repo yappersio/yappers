@@ -27,6 +27,10 @@ pub struct CommandError {
     /// it (test round 1, T30).
     #[serde(rename = "retryAtMs", skip_serializing_if = "Option::is_none")]
     retry_at_ms: Option<u64>,
+    /// How long until the next soundboard play is allowed, for
+    /// `soundboard_rate_limited`.
+    #[serde(rename = "retryAfterMs", skip_serializing_if = "Option::is_none")]
+    retry_after_ms: Option<u64>,
 }
 
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
@@ -143,6 +147,7 @@ impl CommandError {
             code,
             entry: None,
             retry_at_ms: None,
+            retry_after_ms: None,
         }
     }
 
@@ -168,6 +173,10 @@ impl From<DesktopStateError> for CommandError {
         };
         let retry_at_ms = match &error {
             DesktopStateError::AppLock(kind) => kind.retry_at_ms(),
+            _ => None,
+        };
+        let retry_after_ms = match &error {
+            DesktopStateError::SoundboardRateLimited { retry_after_ms } => Some(*retry_after_ms),
             _ => None,
         };
         let code = match error {
@@ -357,6 +366,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::RelayUnreachable { .. } => "relay_unreachable",
             DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
+            DesktopStateError::SoundboardRateLimited { .. } => "soundboard_rate_limited",
             DesktopStateError::DmCall(kind) => kind.code(),
             DesktopStateError::DmAttachment(kind) => kind.code(),
             DesktopStateError::AppLock(kind) => kind.code(),
@@ -367,6 +377,7 @@ impl From<DesktopStateError> for CommandError {
             code,
             entry,
             retry_at_ms,
+            retry_after_ms,
         }
     }
 }
@@ -2025,11 +2036,7 @@ pub async fn remove_download(
 ) -> Result<(), CommandError> {
     let result = state.remove_download(binding, target, expected).await;
     emit_revision(&app, &state, state.revision());
-    result.map_err(|code| CommandError {
-        code,
-        entry: None,
-        retry_at_ms: None,
-    })
+    result.map_err(CommandError::from_code)
 }
 
 /// What clearing the content cache would remove (see
@@ -2042,11 +2049,7 @@ pub async fn content_cache_usage(
     state
         .content_cache_usage(binding)
         .await
-        .map_err(|code| CommandError {
-            code,
-            entry: None,
-            retry_at_ms: None,
-        })
+        .map_err(CommandError::from_code)
 }
 
 /// Removes other people's Space files from this device (see
@@ -2060,11 +2063,7 @@ pub async fn clear_content_cache(
 ) -> Result<crate::state::ContentCacheClearedResponse, CommandError> {
     let result = state.clear_content_cache(binding).await;
     emit_revision(&app, &state, state.revision());
-    result.map_err(|code| CommandError {
-        code,
-        entry: None,
-        retry_at_ms: None,
-    })
+    result.map_err(CommandError::from_code)
 }
 
 #[tauri::command]

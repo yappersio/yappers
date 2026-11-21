@@ -80,16 +80,19 @@ pub async fn scoped_voice_select_devices(
         .map_err(Into::into)
 }
 
+/// Once joined, the Space's sound pack clips this device lacks are fetched in
+/// the background (soundboard, design 2.5).
 #[tauri::command]
 pub async fn scoped_voice_join(
     space_id: String,
     channel_id: String,
     state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
-    state
-        .scoped_voice_join(space_id, channel_id)
-        .await
-        .map_err(Into::into)
+    let joined = state
+        .scoped_voice_join(space_id.clone(), channel_id)
+        .await?;
+    state.state().prefetch_space_sounds(&space_id);
+    Ok(joined)
 }
 
 #[tauri::command]

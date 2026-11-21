@@ -79,15 +79,16 @@ pub async fn scoped_group_members(
         .await
         .map_err(Into::into)
 }
+/// Once joined, the group's sound pack clips this device lacks are fetched in
+/// the background (soundboard, design 2.5).
 #[tauri::command]
 pub async fn scoped_join_group_call(
     group_id: String,
     state: Active,
 ) -> Result<crate::state::ScopedVoiceStateResponse, CommandError> {
-    state
-        .scoped_join_group_call(group_id)
-        .await
-        .map_err(Into::into)
+    let joined = state.scoped_join_group_call(group_id.clone()).await?;
+    state.state().prefetch_space_sounds(&group_id);
+    Ok(joined)
 }
 #[tauri::command]
 pub async fn scoped_group_action(

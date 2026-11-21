@@ -159,6 +159,7 @@ use hub_core::{
     codec::OpaqueExtensions,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId},
     manifest::ActiveDeviceEntry,
+    soundboard::{SoundboardRunId, SoundboardScope},
     voice_link::{
         ForwardControl, ForwardDetachReason, ForwardRefusal, VoiceLinkCloseReason, VoiceLinkHello,
         VoiceLinkRole, VoiceLinkTranscript,
@@ -190,9 +191,8 @@ use crate::{
         ForwardingPlan, ForwardingSettings, HomeCandidate, LinkRole, LiveAudioMediaControls,
         LocalSpeech, ModeTracker, ScreenShareState, ShareScope, ShareScopeKey, SpaceLinkEnded,
         SpaceLinkSetup, VoiceLinkCarrier, VoiceSpeaker, home_order, over_the_cap, relayed_slots,
-        reported_capacity, voice_reserve, voice_upload_bps,
+        reported_capacity, start_voice_session, voice_reserve, voice_upload_bps,
     },
-    start_voice_session,
 };
 
 use super::{
@@ -200,6 +200,7 @@ use super::{
     projection::{ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus},
     registry::ScopedLiveAdmission,
     voice_presence::{self, LocalVoiceParticipation, VoiceParticipation, presence_now_ms},
+    voice_soundboard::space_soundboard,
 };
 
 /// Most dials one device has in flight at once.
@@ -503,7 +504,9 @@ impl ScopedRoomUseCases {
         // Nothing is sent until the Space state says this device speaks.
         controls.set_server_muted(true);
         let stop = media.stop_token().clone();
-        let (session, links) = start_voice_session(&self.app, local.device.device_id(), media)?;
+        let soundboard = space_soundboard(&self.app, &local);
+        let (session, links) =
+            start_voice_session(&self.app, local.device.device_id(), media, soundboard)?;
         let session = tokio::spawn(session.run());
         let (inbound, inbound_rx) = mpsc::unbounded_channel();
         let (forward_events, forward_events_rx) = mpsc::unbounded_channel();
@@ -1516,6 +1519,18 @@ impl LinkManager {
             }
             self.call.reset();
             self.share_links.clear();
+            // The media stays attached, so the soundboard moves with the
+            // device: its plays now belong to this channel and this join.
+            let scope = SoundboardScope::space(local.room_id, local.channel_id);
+            let run_id = SoundboardRunId::from_bytes(*local.join_id.as_bytes());
+            if self
+                .links
+                .set_soundboard_scope(scope, run_id)
+                .await
+                .is_err()
+            {
+                return Flow::Stop;
+            }
         }
         // In a large call a participant that forwards nobody links only to
         // the forwarders once its home feeds it, and to whom a screen share

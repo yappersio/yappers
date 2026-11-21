@@ -176,6 +176,24 @@ pub(crate) trait VoiceAudioBackend: Send + Sync {
         tuning: VoiceTuning,
         hearing: bool,
     ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError>;
+
+    /// Plays `frames` once on `selection`'s output, opening no microphone:
+    /// a soundboard preview outside a call (design 4.6). Only the desktops
+    /// have such a path; elsewhere it is `Unsupported`.
+    fn open_sound_preview(
+        &self,
+        _selection: &VoiceDeviceSelection,
+        _frames: Vec<Vec<i16>>,
+    ) -> Result<Box<dyn SoundPreviewStreams>, VoiceAudioError> {
+        Err(VoiceAudioError::Unsupported)
+    }
+}
+
+/// An output a sound preview opened, playing until its clip ends or it is
+/// shut down.
+pub(crate) trait SoundPreviewStreams: Send {
+    /// Stops the output at once. Blocks until it stopped.
+    fn shutdown(self: Box<Self>);
 }
 
 /// Devices a backend opened, moving audio until shut down, until a fault,

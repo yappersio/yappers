@@ -1,8 +1,9 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
 // The context menu of a voice participant (test round 1, T12): right-click, the
 // Menu key or Shift+F10 on a participant of the voice channel list, the voice
-// stage or the voice session opens a volume slider, Mute for me and the person
-// actions every Space member menu has. `useVoiceParticipantMenu` gives a row
+// stage or the voice session opens a volume slider, Mute for me, the volume
+// and mute of their soundboard sounds and the person actions every Space
+// member menu has. `useVoiceParticipantMenu` gives a row
 // what it spreads on its element and what it renders; nothing of the menu --
 // its stores, its router and confirmation hooks -- exists while it is closed,
 // so a row costs nothing until it is asked. A participant that leaves takes its
@@ -50,6 +51,14 @@ import {
 } from "./scopedVoicePeerVolumes";
 import { voiceFriendRequests, useVoiceFriendRequestSending } from "./voiceFriendRequests";
 import { voiceParticipantMenuEntries } from "./voiceParticipantMenu";
+import { useLocalAccountId } from "./useInviteFlow";
+import {
+  DEFAULT_SOUNDBOARD_SETTINGS,
+  soundboardStore,
+  useSoundboardAccount,
+  useSoundboardStore,
+} from "../soundboard/soundboardStore";
+import { useSoundboardActions } from "../soundboard/useSoundboard";
 
 /** Who a participant's menu is about. */
 export interface VoiceParticipantMenuTarget {
@@ -278,11 +287,18 @@ function ParticipantMenu({
   const { accountId, name } = target;
   const volume = usePeerVolume(accountId);
   const failureCode = useScopedVoicePeerVolumesStore((state) => state.failures[accountId] ?? null);
+  useSoundboardAccount(useLocalAccountId());
+  const sounds = useSoundboardStore((state) => state.settings.peers[accountId]) ?? DEFAULT_SOUNDBOARD_SETTINGS;
+  const soundboard = useSoundboardActions();
 
   const entries = useMemo(() => {
     // A handler reads the store, not the value it was made with: a drag and a mute cross.
     const current = () =>
       scopedVoicePeerVolumesStore.getState().volumes[accountId] ?? DEFAULT_PEER_VOLUME;
+    const currentSounds = () => {
+      const setting = soundboardStore.getState().settings.peers[accountId] ?? DEFAULT_SOUNDBOARD_SETTINGS;
+      return { muted: setting.muted, gainPercent: setting.gainPercent };
+    };
     return voiceParticipantMenuEntries({
       text,
       volume,
@@ -300,8 +316,17 @@ function ParticipantMenu({
           { gainPercent: current().gainPercent, muted: !current().muted },
           true,
         ),
+      soundboard: {
+        setting: { muted: sounds.muted, gainPercent: sounds.gainPercent },
+        onVolumeChange: (gainPercent) =>
+          soundboard.setPeer(accountId, { ...currentSounds(), gainPercent }, false),
+        onVolumeCommit: (gainPercent) =>
+          soundboard.setPeer(accountId, { ...currentSounds(), gainPercent }, true),
+        onToggleMute: () =>
+          soundboard.setPeer(accountId, { ...currentSounds(), muted: !currentSounds().muted }, true),
+      },
     });
-  }, [accountId, failureCode, onOpenProfile, relationItems, text, volume, target.detail]);
+  }, [accountId, failureCode, onOpenProfile, relationItems, text, volume, target.detail, sounds, soundboard]);
 
   return (
     <HubContextMenuLayer

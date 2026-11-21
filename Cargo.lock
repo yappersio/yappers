@@ -3119,6 +3119,7 @@ dependencies = [
  "ed25519-dalek",
  "gtk",
  "hub-app",
+ "hub-audio",
  "hub-audio-platform",
  "hub-core",
  "hub-crypto",

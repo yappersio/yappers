@@ -181,6 +181,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "webxdc_set_bounds",
     "webxdc_set_visible",
     "webxdc_status",
+    "soundboard_stop_preview",
 ];
 
 /// Kept for the exhaustive split; the guard itself only reads the allow list.
@@ -340,6 +341,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_approve_message",
     "scoped_archive_category",
     "scoped_assign_role",
+    "scoped_add_space_sound",
     "scoped_ban_member",
     "scoped_cancel_invite",
     "scoped_cancel_pending_join",
@@ -370,6 +372,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_expressions_remove",
     "scoped_fetch_attachment",
     "scoped_fetch_space_avatar",
+    "scoped_fetch_space_sound",
     "scoped_giphy_rating",
     "scoped_giphy_rating_set",
     "scoped_grant_channel_access",
@@ -397,6 +400,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_redeem_invite_link",
     "scoped_redeem_join_link",
     "scoped_remove_admin",
+    "scoped_remove_space_sound",
     "scoped_remove_syncing_space",
     "scoped_rename_category",
     "scoped_rename_space",
@@ -434,6 +438,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_set_voice_chat",
     "scoped_set_word_filter",
     "scoped_shared_content",
+    "scoped_space_sounds",
     "scoped_sync_channel_permissions",
     "scoped_unassign_role",
     "scoped_unban_member",
@@ -442,6 +447,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_update_group_info",
     "scoped_update_role",
     "scoped_update_session_priorities",
+    "scoped_update_space_sound",
     "scoped_voice_join",
     "scoped_voice_mic_test",
     "scoped_voice_select_devices",
@@ -483,6 +489,14 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "set_relay_settings",
     "set_start_with_windows",
     "skip_restore_backup_search",
+    "soundboard_default_pack",
+    "soundboard_favourites",
+    "soundboard_play",
+    "soundboard_preview",
+    "soundboard_preview_source",
+    "soundboard_set_favourites",
+    "soundboard_set_settings",
+    "soundboard_settings",
     "space_join_link_code",
     "space_short_codes",
     "stage_pasted_attachment",
@@ -624,5 +638,33 @@ mod tests {
         ] {
             assert!(!ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
         }
+    }
+
+    /// Soundboard S4 (2026-11-18 design, 7.1): a locked app plays and previews no sound (a play
+    /// sends content, a preview opens audio) and neither manages nor reads sound packs, settings
+    /// or favourites.
+    #[test]
+    fn soundboard_commands_are_refused_while_locked() {
+        for command in [
+            "soundboard_default_pack",
+            "scoped_space_sounds",
+            "scoped_add_space_sound",
+            "scoped_update_space_sound",
+            "scoped_remove_space_sound",
+            "scoped_fetch_space_sound",
+            "soundboard_settings",
+            "soundboard_set_settings",
+            "soundboard_favourites",
+            "soundboard_set_favourites",
+            "soundboard_play",
+            "soundboard_preview",
+            "soundboard_preview_source",
+        ] {
+            assert!(REFUSED_WHILE_LOCKED.contains(&command), "{command}");
+            assert!(!ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
+        }
+        // Stopping a preview only silences this device, so a lock never
+        // keeps one playing.
+        assert!(ALLOWED_WHILE_LOCKED.contains(&"soundboard_stop_preview"));
     }
 }

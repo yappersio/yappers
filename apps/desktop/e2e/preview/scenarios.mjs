@@ -40,6 +40,7 @@ import { POLLS_SCENARIOS } from "./scenarios/polls.mjs";
 import { SPACES_ADMIN_SCENARIOS } from "./scenarios/spaces-admin.mjs";
 import { REPORTING_SCENARIOS } from "./scenarios/reporting.mjs";
 import { VOICE_SCENARIOS } from "./scenarios/voice.mjs";
+import { SOUNDBOARD_SCENARIOS } from "./scenarios/soundboard.mjs";
 import { MESSAGES_SCENARIOS } from "./scenarios/messages.mjs";
 import { PEOPLE_HOME_SCENARIOS } from "./scenarios/people-home.mjs";
 import { DEVICES_ACTIVITY_SCENARIOS } from "./scenarios/devices-activity.mjs";
@@ -647,6 +648,7 @@ export const SCENARIO_MODULE_OWNERS = {
   spaces: "P3",
   "spaces-admin": "P4",
   voice: "P5",
+  soundboard: "P5",
   messages: "P6",
   "dm-calls": "P6",
   "screen-share": "T13",
@@ -671,6 +673,7 @@ const SCENARIO_MODULES = {
   polls: POLLS_SCENARIOS,
   "spaces-admin": SPACES_ADMIN_SCENARIOS,
   voice: VOICE_SCENARIOS,
+  soundboard: SOUNDBOARD_SCENARIOS,
   messages: MESSAGES_SCENARIOS,
   "dm-calls": DM_CALLS_SCENARIOS,
   "screen-share": SCREEN_SHARE_SCENARIOS,

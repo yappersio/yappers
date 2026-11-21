@@ -1,12 +1,14 @@
 import { useState } from "react";
 
 import { setGroupSettings, updateGroupInfo, type GroupInfo } from "../../bridge/groupsBridge";
+import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { SpaceSoundsDialog } from "../soundboard/SpaceSoundsSection";
 import { refreshGroups } from "./groupData";
 import { GroupPhoto, GroupPhotoEditor } from "./GroupPhoto";
 import { useGroupsCopy } from "./groupsCopy";
@@ -15,7 +17,8 @@ const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 /**
  * "Group settings" (test 0.0.1 #74), compact: the photo and the name on top, the description,
- * then the group's rules as switch rows. Save shows only once something changed, and saves it all.
+ * then the group's rules as switch rows, and for an admin the group's sounds (Space settings >
+ * Sounds, in a dialog). Save shows only once something changed, and saves it all.
  */
 export function GroupSettingsDialog({ accountId, info, admin, isCurrent, onClose }: {
   accountId: string;
@@ -25,6 +28,8 @@ export function GroupSettingsDialog({ accountId, info, admin, isCurrent, onClose
   onClose(): void;
 }) {
   const copy = useGroupsCopy();
+  const { messages } = useI18n();
+  const [sounds, setSounds] = useState(false);
   const [name, setName] = useState(info.name), [description, setDescription] = useState(info.description ?? "");
   const saved = { invites: info.everyoneInvites, edits: info.everyoneEdits, approval: info.requiresApproval,
     history: info.history === "full" };
@@ -81,6 +86,17 @@ export function GroupSettingsDialog({ accountId, info, admin, isCurrent, onClose
         <HubSwitch label={copy.fullHistory} checked={flags.history} onCheckedChange={flag("history")}
           description={flags.history ? undefined : copy.fromJoin} />
       </div>}
+      {admin && <div data-scope="space-settings" data-part="setting"
+        className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting">
+        <span data-scope="space-settings" data-part="setting-text"
+          className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting-text">
+          <b>{messages.spaceAdmin.sectionTitles.sounds}</b>
+        </span>
+        <HubButton type="button" variant="secondary" size="sm" disabled={busy} onClick={() => setSounds(true)}>
+          {messages.voice.soundboard.manage}
+        </HubButton>
+      </div>}
     </div>
+    {admin && <SpaceSoundsDialog spaceId={info.groupId} open={sounds} onClose={() => setSounds(false)} />}
   </HubDialog>;
 }

@@ -2,8 +2,9 @@
 //! [`VoiceSender`] fanned out to every link, one [`VoiceReceiver`] per remote
 //! speaker and one [`VoiceMixer`] for playback, which plays each speaker at
 //! the volume this device gave its person, and the sound of a screen share
-//! this device watches at the stream volume. The session runtime drives it
-//! with explicit frame times; so do its tests.
+//! this device watches at the stream volume and the soundboard's clips at
+//! their own volumes. The session runtime drives it with explicit frame
+//! times; so do its tests.
 //!
 //! ## Speakers and links
 //!
@@ -21,13 +22,13 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use hub_audio::{
-    DecodedPlayout, MediaBinding, MediaDatagram, MeterReading, PeerVolume, PlayoutSource,
-    ReceiverReport, VoiceBitrate, VoiceLinkId, VoiceMediaError, VoiceMixer, VoiceProcessingConfig,
-    VoiceReceiver, VoiceSender, VoiceTuning,
+    DecodedPlayout, FRAME_SAMPLES_PER_CHANNEL, MediaBinding, MediaDatagram, MeterReading,
+    PeerVolume, PlayoutSource, ReceiverReport, VoiceBitrate, VoiceLinkId, VoiceMediaError,
+    VoiceMixer, VoiceProcessingConfig, VoiceReceiver, VoiceSender, VoiceTuning,
 };
 use hub_core::ids::{AccountId, DeviceId};
 
-use super::LiveAudioTransportError;
+use super::{LiveAudioTransportError, soundboard::SoundSender};
 
 /// Whose voice a receiver plays: a remote participant's device, whichever
 /// link its frames arrive on.
@@ -172,7 +173,7 @@ impl Speaker {
 /// while sending still follows mute. Muting never touches a stream's sound.
 pub(super) struct VoiceEngine {
     sender: VoiceSender,
-    mixer: VoiceMixer<VoiceSpeaker>,
+    mixer: VoiceMixer<VoiceSpeaker, SoundSender>,
     links: BTreeMap<VoiceLinkId, EngineLink>,
     speakers: BTreeMap<VoiceSpeaker, Speaker>,
     muted: bool,
@@ -197,7 +198,7 @@ impl VoiceEngine {
     ) -> Result<Self, VoiceMediaError> {
         Ok(Self {
             sender: VoiceSender::new(processing, bitrate)?,
-            mixer: VoiceMixer::new(),
+            mixer: VoiceMixer::new_with_sounds(),
             links: BTreeMap::new(),
             speakers: BTreeMap::new(),
             muted: false,
@@ -482,13 +483,27 @@ impl VoiceEngine {
         self.mixer.set_stream_volume(volume);
     }
 
+    /// Plays every soundboard clip at `volume` from its next frame on.
+    pub(super) fn set_sound_master_volume(&mut self, volume: PeerVolume) {
+        self.mixer.set_sound_master_volume(volume);
+    }
+
+    /// Plays `sender`'s soundboard clips at `volume`, before the master
+    /// volume, from their next frame on.
+    pub(super) fn set_sound_volume(&mut self, sender: SoundSender, volume: PeerVolume) {
+        self.mixer.set_sound_volume(sender, volume);
+    }
+
     /// Plays one 20 ms tick: every receiver advances, and unless deafened
-    /// their frames, and the watched stream's sound `stream` when it has a
-    /// frame, are mixed into one playback frame, which also becomes the echo
-    /// canceller's far-end reference. `None` when nothing plays.
+    /// their frames, the watched stream's sound `stream` when it has a frame
+    /// and this tick's soundboard frames `sounds` are mixed into one
+    /// playback frame, which also becomes the echo canceller's far-end
+    /// reference. Deafened, the sounds are discarded as voice is. `None`
+    /// when nothing plays.
     pub(super) fn playout(
         &mut self,
         stream: Option<&[i16]>,
+        sounds: &[(SoundSender, [i16; FRAME_SAMPLES_PER_CHANNEL])],
     ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         let mut frames = Vec::with_capacity(self.speakers.len());
         for (key, speaker) in &mut self.speakers {
@@ -512,7 +527,8 @@ impl VoiceEngine {
             return Ok(None);
         }
         let played = frames.iter().map(|(key, pcm)| (*key, pcm.as_slice()));
-        let Some(mix) = self.mixer.mix(played, stream)? else {
+        let sounds = sounds.iter().map(|(sender, pcm)| (*sender, pcm.as_slice()));
+        let Some(mix) = self.mixer.mix_with_sounds(played, stream, sounds)? else {
             return Ok(None);
         };
         self.sender.feed_render(&mix);

@@ -61,8 +61,8 @@ pub struct SwarmArgs {
     #[arg(long, requires = "write_store_stamp")]
     pub min_reader: Option<u64>,
     /// Directed coverage ranks or probe names (`join-usable`, `polls`, `seeder`, `device-remove`,
-    /// `multi-device`, `expressions`, `account-switch`, `ban-invites`), after normal convergence
-    /// (comma separated).
+    /// `multi-device`, `expressions`, `account-switch`, `ban-invites`, `soundboard`), after normal
+    /// convergence (comma separated).
     #[arg(long, value_delimiter = ',', value_parser = coverage_rank)]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
@@ -396,7 +396,7 @@ struct Outcome {
 }
 
 /// The coverage probes that also answer to a name; every probe stays reachable by number.
-const NAMED_COVERAGE_RANKS: [(&str, u8); 10] = [
+const NAMED_COVERAGE_RANKS: [(&str, u8); 11] = [
     ("join-usable", 39),
     ("polls", 40),
     ("seeder", 41),
@@ -407,6 +407,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 10] = [
     ("expressions", 46),
     ("account-switch", 47),
     ("ban-invites", 48),
+    ("soundboard", 49),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {

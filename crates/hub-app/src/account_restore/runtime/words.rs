@@ -218,10 +218,12 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                     && histories.len() + active.len() < 8
                     && budget.can_admit_friend() =>
                 {
-                    let Some((candidate, _holder)) = candidate else {
+                    let Some((candidate, holder)) = candidate else {
                         candidates_closed = true;
                         continue;
                     };
+                    // REC-11: a proven friend is re-linked once the account network runs.
+                    app.account_restore.proven_holders.note(candidate.clone(), holder);
                     // One pair owns two transport slots and both response bounds until
                     // its last child completes or is aborted and joined. A failed history
                     // cannot free admission while its backup still receives bytes.

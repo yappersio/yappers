@@ -16,6 +16,7 @@ use hub_app::{
     ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace, ScopedTextReference,
     ScopedTextReferenceTarget, ScopedVoiceCallFull, UnlockedLocalDevice,
 };
+use hub_audio::SoundClipError;
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
     RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomIconId,
@@ -177,6 +178,20 @@ pub(crate) enum ScopedErrorKind {
     OwnershipOfferClosed,
     /// ADR 0063: the owner tried to offer the Space to itself.
     OwnershipOfferSelf,
+    /// Soundboard: the clip or its source is not audio the clip path reads.
+    SoundClipInvalid,
+    /// Soundboard: the clip, or the trim asked of its source, is outside its duration bounds.
+    SoundClipTooLong,
+    /// Soundboard: the source or the encoded clip is over its byte bound.
+    SoundClipTooLarge,
+    /// Soundboard: the Space's pack already holds its 48 sounds.
+    SoundPackFull,
+    /// Soundboard: the local account lacks `manage_sounds` in this Space.
+    SoundPermissionDenied,
+    /// Soundboard: the sound is not in the Space's pack.
+    SoundNotFound,
+    /// Soundboard: no call, nobody else in it, or the clip is not on this device.
+    SoundboardUnavailable,
     Internal,
 }
 
@@ -246,6 +261,13 @@ impl ScopedErrorKind {
             Self::OwnershipOfferNotOwner => "scoped_ownership_offer_not_owner",
             Self::OwnershipOfferClosed => "scoped_ownership_offer_closed",
             Self::OwnershipOfferSelf => "scoped_ownership_offer_self",
+            Self::SoundClipInvalid => "sound_clip_invalid",
+            Self::SoundClipTooLong => "sound_clip_too_long",
+            Self::SoundClipTooLarge => "sound_clip_too_large",
+            Self::SoundPackFull => "sound_pack_full",
+            Self::SoundPermissionDenied => "sound_permission_denied",
+            Self::SoundNotFound => "sound_not_found",
+            Self::SoundboardUnavailable => "soundboard_unavailable",
             Self::Internal => "scoped_internal",
         }
     }
@@ -1541,6 +1563,12 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::Rejected(hub_app::ScopedRejectReason::InvalidOwnershipOfferContext) => {
             ScopedErrorKind::OwnershipOfferSelf
         }
+        E::Rejected(hub_app::ScopedRejectReason::SoundPermissionDenied) => {
+            ScopedErrorKind::SoundPermissionDenied
+        }
+        E::SoundPackFull { .. } => ScopedErrorKind::SoundPackFull,
+        E::SoundNotFound { .. } => ScopedErrorKind::SoundNotFound,
+        E::SoundClip(error) => sound_clip_error_kind(*error),
         E::PollNotFound { .. } => ScopedErrorKind::PollNotFound,
         E::PollClosed { .. } => ScopedErrorKind::PollClosed,
         E::PollAlreadyEnded { .. } => ScopedErrorKind::PollAlreadyEnded,
@@ -1607,6 +1635,23 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::AttachmentExportDestinationInvalid { .. }
         | E::SpaceAvatarImage(_)
         | E::WordFilterEntriesExceeded { .. } => ScopedErrorKind::InvalidInput,
+    }
+}
+
+/// The error kind of a clip the soundboard's audio path refused: a duration out of bounds (the
+/// trim asked of a source included) is too long, a source or clip over its byte bound too large,
+/// and anything else a file the clip path cannot read.
+pub(super) const fn sound_clip_error_kind(error: SoundClipError) -> ScopedErrorKind {
+    match error {
+        SoundClipError::Duration => ScopedErrorKind::SoundClipTooLong,
+        SoundClipError::TooLarge => ScopedErrorKind::SoundClipTooLarge,
+        SoundClipError::Empty
+        | SoundClipError::SourceFormat
+        | SoundClipError::Corrupt
+        | SoundClipError::Silent
+        | SoundClipError::Encode
+        | SoundClipError::Decode
+        | SoundClipError::Resample => ScopedErrorKind::SoundClipInvalid,
     }
 }
 

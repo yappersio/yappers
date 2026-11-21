@@ -1502,6 +1502,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
                     Arc::clone(&holder),
                     holder_account,
                     fixture.holder_identity.iroh_endpoint_id(),
+                    holder_node.shared_signing_device(),
                 ),
             )
             .unwrap()
@@ -1539,6 +1540,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             node.endpoint().clone(),
             EndpointMode::LocalOnly,
             identity,
+            node.shared_signing_device(),
         );
         restored.skip_restore_backup_search();
         // An onboarding that ended without a backup: nothing is sealed for the buddies yet.

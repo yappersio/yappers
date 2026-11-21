@@ -385,6 +385,30 @@ fn a_join_link_subject_is_tag_24_with_its_link_id() {
     assert!(encode_canonical_body(&forged).is_err());
 }
 
+/// Soundboard (2026-11-18 design 2.3): a sound's subject is tag 28 in the
+/// opaque framing, its body the sound's 32-byte id; even, so a build that
+/// does not know it reads an ignorable unknown subject.
+#[test]
+fn a_sound_subject_is_tag_28_with_its_sound_id() {
+    let sound = RoomOperationId::from_bytes([0x6b; 32]);
+    let key = SubjectKey::Sound(sound);
+    let mut golden = vec![0x1c, 0x20];
+    golden.extend([0x6b; 32]);
+    assert_eq!(encode_canonical_body(&key).unwrap(), golden);
+    assert_eq!(decode_canonical_body::<SubjectKey>(&golden).unwrap(), key);
+    assert_eq!(key.unknown_code(), None);
+    assert!(!UnknownGovernancePart::Subject(28).is_critical());
+    assert!(decode_canonical_body::<SubjectKey>(&[0x1c, 0x01, 0x00]).is_err());
+    assert!(
+        encode_canonical_body(&SubjectKey::Sound(RoomOperationId::from_bytes([0; 32]))).is_err()
+    );
+    let forged = SubjectKey::Unknown {
+        tag: 28,
+        body: UnknownSubjectBody::new(&[0x6b; 32]).unwrap(),
+    };
+    assert!(encode_canonical_body(&forged).is_err());
+}
+
 /// P-FORWARD-COMPAT slice 4: a Space or channel field this build does not
 /// know is a bare code that decodes, and known fields keep the bytes of the
 /// unit variants they were.

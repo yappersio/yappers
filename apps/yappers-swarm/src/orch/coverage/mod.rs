@@ -39,6 +39,7 @@ mod relationships;
 mod relay;
 mod restore;
 mod seeder;
+mod soundboard;
 mod spaces;
 mod webxdc_lane;
 
@@ -442,6 +443,7 @@ coverage_ranks! {
     46 => expressions::expressions(exec).await,
     47 => account_switch::account_switch(exec).await,
     48 => ban_invites::ban_invites(exec).await,
+    49 => soundboard::run(exec).await,
 }
 
 #[cfg(test)]

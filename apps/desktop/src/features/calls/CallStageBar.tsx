@@ -1,5 +1,6 @@
 // The in-call control bar on a call's stage (0.0.1 test #188): mute, camera, screen share when
-// this device can capture, device settings and hang up, centred over the tiles. It reads the
+// this device can capture, the soundboard on a desktop (a phone's is in the strip), device
+// settings and hang up, centred over the tiles, with the soundboard's playing chip above it. It reads the
 // same `CallStripModel` the strip and panel use and calls their actions; it captures nothing.
 // Under the strip over the chat the bar stays in place; on the large stage it floats over the
 // picture and sleeps after a few seconds without pointer, touch or key activity; moving over the
@@ -14,6 +15,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { ScopedVoiceSettingsPopover } from "../scopedSpaces/ScopedVoiceSettings";
+import { SoundboardCallButton } from "../soundboard/SoundboardCallButton";
+import { SoundboardPlayedChip } from "../soundboard/SoundboardPlayedChip";
 import { CameraIconButton } from "./CameraViews";
 import { useCamera } from "./cameraHooks";
 import { ShareScreenIconButton } from "./ScreenSharePanelSection";
@@ -72,6 +75,7 @@ export function CallStageBar({ model, large, onToggleSize }: {
       className="hub-has-scope hub-scope-call-stage hub-has-part hub-part-bar"
       onFocusCapture={() => setIdle(false)}
     >
+      {!mobile && <SoundboardPlayedChip model={model} />}
       <div data-scope="call-stage" data-part="controls" role="group" aria-label={text.callControls}
         className="hub-has-scope hub-scope-call-stage hub-has-part hub-part-controls"
       >
@@ -103,6 +107,7 @@ export function CallStageBar({ model, large, onToggleSize }: {
           canShare={model.ready}
           description={messages.screenShare.goLiveWith(model.name)}
         />
+        {!mobile && <SoundboardCallButton model={model} />}
         <ScopedVoiceSettingsPopover part="stage-settings" />
         {onToggleSize !== undefined && !(mobile && large) && (
           <HubIconButton

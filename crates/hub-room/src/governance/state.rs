@@ -76,7 +76,7 @@ use crate::{
     AccessSource, GovernanceView, GrantLosses, ScopedAuthorization, ScopedChainCutoffs,
     ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason,
     ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
-    ScopedSpaceRole, ScopedVoiceStanding,
+    ScopedSpaceRole, ScopedSpaceSound, ScopedVoiceStanding,
     scoped_space::{ScopedChannelPlacement, ScopedSpaceCategory},
 };
 
@@ -354,6 +354,9 @@ pub struct GovernanceState {
     join_link_revocations: Sharded<RoomOperationId, u32>,
     /// Each join link to how many effective invites were minted through it.
     join_link_uses: Sharded<RoomOperationId, u32>,
+    /// Every live sound of the Space's pack (soundboard design 2.3), by its
+    /// add's id: one row per sound, gone once a removal has effect.
+    space_sounds: Sharded<RoomOperationId, ScopedSpaceSound>,
     /// Each effective acceptance to when its incarnation joined: the later
     /// of its own and its invite's signed times.
     joined_at: Sharded<RoomOperationId, u64>,
@@ -479,6 +482,7 @@ impl GovernanceState {
             join_links: Sharded::default(),
             join_link_revocations: Sharded::default(),
             join_link_uses: Sharded::default(),
+            space_sounds: Sharded::default(),
             joined_at: Sharded::default(),
             live_grants: Sharded::default(),
             member_grants: Sharded::default(),
@@ -590,6 +594,7 @@ impl GovernanceState {
             join_links,
             join_link_revocations,
             join_link_uses,
+            space_sounds,
             joined_at,
             live_grants,
             member_grants,
@@ -662,6 +667,8 @@ mod row {
     pub(super) const CHANNEL_CHAT: u8 = 43;
     /// Plan slice S1: a channel's current app pin.
     pub(super) const CHANNEL_APP: u8 = 44;
+    /// Soundboard design 2.3: one live sound of the Space's pack.
+    pub(super) const SOUND: u8 = 45;
     pub(super) const CATEGORY_OVERRIDE: u8 = 23;
 }
 
@@ -696,9 +703,9 @@ impl PartialEq for KeptRowsCommitment {
 impl Eq for KeptRowsCommitment {}
 
 /// What one group of the Space's current-state rows is keyed by (round 11):
-/// the settings, or one member, account, denial, role, category or join
-/// link. A change to the state reaches the rows of the keys it touched only,
-/// so the Space's row set is kept one key at a time
+/// the settings, or one member, account, denial, role, category, join link
+/// or sound. A change to the state reaches the rows of the keys it touched
+/// only, so the Space's row set is kept one key at a time
 /// ([`super::state::tracker`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum SpaceRowKey {
@@ -714,6 +721,7 @@ pub(super) enum SpaceRowKey {
     Category(RoomCategoryId),
     CategoryOverrides(RoomCategoryId),
     JoinLink(RoomOperationId),
+    Sound(RoomOperationId),
 }
 
 impl GovernanceState {
@@ -798,6 +806,11 @@ impl GovernanceState {
                 self.join_links
                     .keys()
                     .map(|link| SpaceRowKey::JoinLink(*link)),
+            )
+            .chain(
+                self.space_sounds
+                    .keys()
+                    .map(|sound| SpaceRowKey::Sound(*sound)),
             )
     }
 
@@ -1011,6 +1024,26 @@ impl GovernanceState {
                             .flag(link.requires_approval)
                             .flag(self.join_link_revoked(link_id))
                             .u32(self.join_link_uses(link_id)),
+                    );
+                }
+            }
+            SpaceRowKey::Sound(sound_id) => {
+                if let Some(sound) = self.space_sounds.get(&sound_id) {
+                    let mut entry = CheckpointEntry::new(row::SOUND)
+                        .id(sound_id.as_bytes())
+                        .id(sound.uploader.as_bytes())
+                        .u64(sound.created_at_ms)
+                        .bytes(sound.name.as_str().as_bytes())
+                        .flag(sound.emoji.is_some());
+                    if let Some(emoji) = &sound.emoji {
+                        entry = entry.bytes(emoji.as_str().as_bytes());
+                    }
+                    push(
+                        entry
+                            .u32(u32::from(sound.clip.format.code()))
+                            .id(&sound.clip.blob_hash)
+                            .u32(sound.clip.bytes)
+                            .u32(u32::from(sound.clip.duration_ms)),
                     );
                 }
             }
@@ -3349,6 +3382,29 @@ impl GovernanceState {
         self.join_links.get(&link_operation_id)
     }
 
+    /// The live sound `sound_id` of the Space's pack (soundboard design 2.3):
+    /// its add has effect and no removal of it does.
+    #[must_use]
+    pub fn space_sound(&self, sound_id: RoomOperationId) -> Option<&ScopedSpaceSound> {
+        self.space_sounds.get(&sound_id)
+    }
+
+    /// Every live sound of the Space's pack, ascending by id: each permitted
+    /// add stands, however many there are.
+    pub fn space_sounds(&self) -> impl Iterator<Item = &ScopedSpaceSound> + '_ {
+        self.space_sounds.values()
+    }
+
+    /// The sounds a call plays: the [`SPACE_SOUND_PACK_MAX`] live ones with
+    /// the lowest ids. The bound is the reader's, so a peer holding every
+    /// record and one starting from a checkpoint play the same pack.
+    ///
+    /// [`SPACE_SOUND_PACK_MAX`]: hub_core::limits::SPACE_SOUND_PACK_MAX
+    pub fn playable_space_sounds(&self) -> impl Iterator<Item = &ScopedSpaceSound> + '_ {
+        self.space_sounds()
+            .take(hub_core::limits::SPACE_SOUND_PACK_MAX)
+    }
+
     /// Every effective join link, ascending by id, revoked, expired or used up
     /// included.
     pub fn join_links(&self) -> impl Iterator<Item = &GovernanceJoinLink> + '_ {
@@ -3655,5 +3711,88 @@ mod member_range_tests {
                 .collect::<Vec<_>>(),
             vec![added, keys[4]]
         );
+    }
+
+    /// Soundboard design section 9: in a 5,000-member Space holding a full
+    /// pack, a sound lookup, the playable pack and a member's
+    /// `manage_sounds` check each read their own keyed map and visit no
+    /// member, so their cost does not grow with the member list.
+    #[test]
+    fn a_sound_lookup_and_its_permission_check_visit_no_member() {
+        use hub_core::room_scoped_control::{
+            RoomScopedGenesisIdBody, RoomSoundClipRef, RoomSoundFormat, RoomSoundName, SpaceKind,
+        };
+        let founder = account(0xff, 1);
+        let mut state = GovernanceState::empty(RoomId::from_bytes([9; 32]));
+        state.genesis = Some(ScopedSpaceGenesis {
+            identity: RoomScopedGenesisIdBody {
+                version: hub_core::wire::WireVersion::new(),
+                space_kind: SpaceKind::SPACE,
+                group_channels: None,
+                creator_account_id: founder,
+                creator_device_id: DeviceId::from_bytes([3; 32]),
+                creator_device_generation: 1,
+                nonce: [5; 32],
+            },
+            founder_account_id: founder,
+            name: RoomName::new("Scale".to_owned()).unwrap(),
+            default_member_permissions: RoomPermissions::VIEW_CHANNEL,
+            operation_id: RoomOperationId::from_bytes([6; 32]),
+        });
+        for n in 1..=5_000_u32 {
+            let mut bytes = [0; 32];
+            bytes[..4].copy_from_slice(&n.to_be_bytes());
+            let key = AccountId::from_bytes(bytes);
+            state.replace_member(key, Some(member(key)));
+        }
+        let manager = account(0xfe, 1);
+        let mut managing = member(manager);
+        managing.permissions = RoomPermissions::MANAGE_SOUNDS;
+        state.replace_member(manager, Some(managing));
+        let pack = hub_core::limits::SPACE_SOUND_PACK_MAX;
+        for index in 0..pack {
+            let byte = u8::try_from(index + 1).expect("a small pack");
+            let sound_id = RoomOperationId::from_bytes([byte; 32]);
+            state.space_sounds.insert(
+                sound_id,
+                ScopedSpaceSound {
+                    sound_id,
+                    name: RoomSoundName::new(format!("Sound {index}")).unwrap(),
+                    emoji: None,
+                    clip: RoomSoundClipRef {
+                        version: hub_core::wire::WireVersion::new(),
+                        format: RoomSoundFormat::OGG_OPUS,
+                        blob_hash: [byte; 32],
+                        bytes: 4_096,
+                        duration_ms: 1_500,
+                    },
+                    uploader: manager,
+                    created_at_ms: 1_000,
+                },
+            );
+        }
+        GovernanceState::take_member_visits_for_test();
+        let sound_id = RoomOperationId::from_bytes([1; 32]);
+        assert_eq!(
+            state.space_sound(sound_id).map(|sound| sound.sound_id),
+            Some(sound_id)
+        );
+        assert_eq!(state.playable_space_sounds().count(), pack);
+        assert!(
+            state
+                .permission_of(manager)
+                .is_some_and(|mask| mask.contains(RoomPermissions::MANAGE_SOUNDS))
+        );
+        let plain = AccountId::from_bytes({
+            let mut bytes = [0; 32];
+            bytes[..4].copy_from_slice(&1_u32.to_be_bytes());
+            bytes
+        });
+        assert!(
+            state
+                .permission_of(plain)
+                .is_some_and(|mask| !mask.contains(RoomPermissions::MANAGE_SOUNDS))
+        );
+        assert_eq!(GovernanceState::take_member_visits_for_test(), 0);
     }
 }

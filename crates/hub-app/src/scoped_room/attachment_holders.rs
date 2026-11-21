@@ -18,6 +18,16 @@
 //! Everything here is ephemeral: it lives in this app's memory
 //! ([`ScopedAttachmentHolders`], held by the registry), and nothing of it is
 //! stored or forwarded.
+//!
+//! Soundboard (2026-11-18 design, 2.4): Space sound clips are announced the
+//! same way in `SoundHave`, frame 69, on the Space's own topic: as a session
+//! starts this device tells a member peer the sounds whose clips it holds
+//! ([`SessionHolders::tell_sounds`]), and it tells its sessions' member peers
+//! of a clip it gains ([`ScopedRoomUseCases::announce_space_sound_held`]), up
+//! to [`ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS`] sounds a notice. A received
+//! entry counts only when its content id is the one its live sound's clip
+//! derives, and is kept in the same book, by content id, so a sound fetch
+//! asks its announcers first.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,16 +40,19 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, ContentId, RoomChannelId, RoomId, RoomScopeId},
-    limits::ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS,
+    limits::{ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS, ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS},
     room_scope::derive_room_scope_id,
-    room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedObjectHaves},
+    room_scoped_session::{
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedObjectHaves, RoomScopedSoundHaveEntry,
+        RoomScopedSoundHaves,
+    },
     wire::WireVersion,
 };
 
 use crate::HubApp;
 
 use super::{
-    ScopedRoomUseCases, authoring, gossip,
+    ScopedRoomUseCases, authoring, gossip, governance, space_sounds,
     sync::{WeakWriterQueue, WriterQueue},
     viewing::channel_of,
     voice_presence::presence_now_ms,
@@ -310,6 +323,91 @@ impl SessionHolders {
             .cached_mirrors()
             .holder_back(room_id);
     }
+
+    /// Soundboard: tells the peer, as the session starts, the Space sounds
+    /// whose clips this device holds (see the module doc); a peer that is not
+    /// a member hears nothing. Best effort.
+    pub(super) fn tell_sounds(&self, queue: &WriterQueue) {
+        let Ok(state) = governance::state(&self.app, self.room_id) else {
+            return;
+        };
+        if !state.is_member(self.peer) {
+            return;
+        }
+        let entries = match self
+            .app
+            .scoped_rooms()
+            .held_space_sound_entries(self.room_id, &state)
+        {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::debug!(?error, "scoped sound have: the held sounds were not read");
+                return;
+            }
+        };
+        for frame in sound_have_frames(self.room_id, &entries) {
+            if let Err(error) = queue.enqueue_live(frame) {
+                tracing::debug!(?error, "scoped sound have: a notice did not encode");
+            }
+        }
+    }
+
+    /// Soundboard: takes the peer's `SoundHave` naming `sounds` on `topic`
+    /// (see the module doc): kept when `topic` is the Space's own and the
+    /// peer is a member, for the entries that name a live sound's clip.
+    pub(super) fn received_sounds(
+        &self,
+        topic: RoomScopeId,
+        sounds: Vec<RoomScopedSoundHaveEntry>,
+    ) {
+        if Some(topic) != space_topic(self.room_id) {
+            return;
+        }
+        let Ok(state) = governance::state(&self.app, self.room_id) else {
+            return;
+        };
+        if !state.is_member(self.peer) {
+            return;
+        }
+        let objects =
+            space_sounds::announced_space_sound_content_ids(self.room_id, &state, &sounds);
+        if objects.is_empty() {
+            return;
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return;
+        };
+        self.app
+            .scoped_room_runtime
+            .attachment_holders()
+            .state()
+            .announced
+            .record(self.room_id, self.number, self.peer, &objects, now_ms);
+    }
+}
+
+/// `room_id`'s Space governance topic, which `SoundHave` names.
+fn space_topic(room_id: RoomId) -> Option<RoomScopeId> {
+    derive_room_scope_id(&authoring::space_scope(room_id)).ok()
+}
+
+/// `entries`, ascending by sound id, as `SoundHave` notices on `room_id`'s
+/// Space topic of at most [`ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS`] each.
+fn sound_have_frames(
+    room_id: RoomId,
+    entries: &[RoomScopedSoundHaveEntry],
+) -> Vec<RoomScopedFrame> {
+    let Some(topic) = space_topic(room_id) else {
+        return Vec::new();
+    };
+    entries
+        .chunks(ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS)
+        .filter_map(|chunk| RoomScopedSoundHaves::new(chunk.to_vec()).ok())
+        .map(|sounds| RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::SoundHave { topic, sounds },
+        })
+        .collect()
 }
 
 impl ScopedRoomUseCases {
@@ -363,6 +461,37 @@ impl ScopedRoomUseCases {
             .state()
             .announced
             .holders(room_id, content_id, now_ms)
+    }
+
+    /// Soundboard: this device now holds, and serves, the clip `entry`
+    /// names; each live session of `room_id` whose peer is a member hears of
+    /// it at once (see the module doc). Best effort.
+    pub(super) fn announce_space_sound_held(
+        &self,
+        room_id: RoomId,
+        entry: RoomScopedSoundHaveEntry,
+    ) {
+        let Ok(state) = governance::state(&self.app, room_id) else {
+            return;
+        };
+        let frames = sound_have_frames(room_id, std::slice::from_ref(&entry));
+        let queues: Vec<WriterQueue> = {
+            let book = self.app.scoped_room_runtime.attachment_holders().state();
+            book.sessions
+                .get(&room_id)
+                .into_iter()
+                .flat_map(BTreeMap::values)
+                .filter(|session| state.is_member(session.peer))
+                .filter_map(|session| session.queue.upgrade())
+                .collect()
+        };
+        for queue in queues {
+            for frame in &frames {
+                if let Err(error) = queue.enqueue_live(frame.clone()) {
+                    tracing::debug!(?error, "scoped sound have: a notice did not encode");
+                }
+            }
+        }
     }
 
     /// The number of members the Space's governance names, 0 when it cannot be read.

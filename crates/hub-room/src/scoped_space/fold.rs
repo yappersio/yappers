@@ -487,16 +487,17 @@ use hub_core::{
         RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
         RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
         RoomScopedChainCutoffs, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, validate_admin_removal_context,
-        validate_category_created_context, validate_channel_access_revocation_context,
-        validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_device_past_fixed_context, validate_message_unpin_context,
-        validate_ownership_acceptance_context, validate_ownership_offer_closed_context,
-        validate_ownership_offer_context, validate_revocation_cutoff_context,
-        validate_role_reference_context, validate_role_unassignment_context,
-        validate_scoped_denial_context, validate_space_created_context,
-        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
+        RoomSoundClipRef, RoomSoundEmoji, RoomSoundName, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        validate_admin_removal_context, validate_category_created_context,
+        validate_channel_access_revocation_context, validate_channel_created_context,
+        validate_channel_key_epoch_context, validate_device_past_fixed_context,
+        validate_message_unpin_context, validate_ownership_acceptance_context,
+        validate_ownership_offer_closed_context, validate_ownership_offer_context,
+        validate_revocation_cutoff_context, validate_role_reference_context,
+        validate_role_unassignment_context, validate_scoped_denial_context,
+        validate_space_created_context, validate_target_invite_acceptance_context,
+        validate_target_invite_cancellation_context,
     },
     room_scoped_governance::{
         ChannelField, SubjectKey, decode_governance_record, decode_governance_record_body,
@@ -930,6 +931,56 @@ struct ScopedRoleRecord {
     deletions: BTreeMap<RoomOperationId, ScopedSpacePlace>,
 }
 
+/// One write of a sound's name and emoji with effect, its add or an update
+/// (soundboard design 2.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedSoundWrite {
+    name: RoomSoundName,
+    emoji: Option<RoomSoundEmoji>,
+    created_at_ms: u64,
+    place: ScopedSpacePlace,
+}
+
+/// One sound whose add has effect (soundboard design 2.3): what the add
+/// fixes, every write of its name and emoji with effect, the add's being the
+/// sound id, and every removal of it with effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedSoundRecord {
+    clip: RoomSoundClipRef,
+    uploader: AccountId,
+    created_at_ms: u64,
+    writes: BTreeMap<RoomOperationId, ScopedSoundWrite>,
+    removals: BTreeMap<RoomOperationId, ScopedSpacePlace>,
+}
+
+impl ScopedSoundRecord {
+    /// The sound as it stands: of its writes no other one had seen, the one
+    /// with the greatest `(created_at_ms, operation_id)` names it, as a
+    /// role's name is read. `None` once removed: a removal is terminal.
+    fn resolve(&self, sound_id: RoomOperationId) -> Option<ScopedSpaceSound> {
+        if !self.removals.is_empty() {
+            return None;
+        }
+        let (_, namer) = self
+            .writes
+            .iter()
+            .filter(|(write_id, write)| {
+                !self.writes.iter().any(|(other_id, other)| {
+                    other_id != *write_id && other.place.has_seen(&write.place)
+                })
+            })
+            .max_by_key(|(write_id, write)| (write.created_at_ms, **write_id))?;
+        Some(ScopedSpaceSound {
+            sound_id,
+            name: namer.name.clone(),
+            emoji: namer.emoji.clone(),
+            clip: self.clip,
+            uploader: self.uploader,
+            created_at_ms: self.created_at_ms,
+        })
+    }
+}
+
 /// Of `writes`, a set of one role's writes, the ones no other one there
 /// follows: the frontier whose masks intersect and whose greatest
 /// `(created_at_ms, operation_id)` names the role.
@@ -1214,6 +1265,11 @@ pub struct ScopedSpaceState {
     /// Every role whose definition has effect, keyed by role id, with its
     /// writes and deletions (ADR 0055 plan slice S33a, owner decision 30).
     roles: BTreeMap<RoomOperationId, ScopedRoleRecord>,
+    /// Every sound whose add has effect, keyed by sound id, with its writes
+    /// and removals (soundboard design 2.3).
+    sound_records: BTreeMap<RoomOperationId, ScopedSoundRecord>,
+    /// Every live sound as its record resolves it, keyed by sound id.
+    space_sounds: BTreeMap<RoomOperationId, ScopedSpaceSound>,
     everyone_writes: BTreeMap<RoomOperationId, ScopedPermissionWrite>,
     override_writes: OverrideWrites,
     /// Every role assignment and Admin appointment with effect, keyed by its
@@ -1317,6 +1373,8 @@ impl ScopedSpaceState {
             unbans: BTreeMap::new(),
             revocation_records: BTreeMap::new(),
             roles: BTreeMap::new(),
+            sound_records: BTreeMap::new(),
+            space_sounds: BTreeMap::new(),
             everyone_writes: BTreeMap::new(),
             override_writes: BTreeMap::new(),
             role_grants: BTreeMap::new(),
@@ -2000,6 +2058,27 @@ impl ScopedSpaceState {
     /// [`ScopedSpaceState::role`]).
     pub fn roles(&self) -> impl Iterator<Item = ScopedSpaceRole> + '_ {
         self.roles.keys().filter_map(|role_id| self.role(*role_id))
+    }
+
+    /// The live sound `sound_id` of the Space's pack (soundboard design
+    /// 2.3): its add has effect and no removal of it does.
+    #[must_use]
+    pub fn space_sound(&self, sound_id: RoomOperationId) -> Option<&ScopedSpaceSound> {
+        self.space_sounds.get(&sound_id)
+    }
+
+    /// Every live sound of the Space's pack, ascending by id.
+    pub fn space_sounds(&self) -> impl Iterator<Item = &ScopedSpaceSound> + '_ {
+        self.space_sounds.values()
+    }
+
+    /// The sounds a call plays: the [`SPACE_SOUND_PACK_MAX`] live ones with
+    /// the lowest ids.
+    ///
+    /// [`SPACE_SOUND_PACK_MAX`]: hub_core::limits::SPACE_SOUND_PACK_MAX
+    pub fn playable_space_sounds(&self) -> impl Iterator<Item = &ScopedSpaceSound> + '_ {
+        self.space_sounds()
+            .take(hub_core::limits::SPACE_SOUND_PACK_MAX)
     }
 
     /// Every assignment of `role_id` to the account's current membership
@@ -3696,6 +3775,18 @@ fn authorize_governance(
             RoomPermissions::MANAGE_SPACE,
             ScopedRejectReason::NewMemberWaitPermissionDenied,
         ),
+        DecodedRoomScopedControlAction::SpaceSoundAdded(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_SOUNDS,
+            ScopedRejectReason::SoundPermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::SpaceSoundUpdated(action) => {
+            authorize_space_sound_changed(state, operation, action.sound_id)
+        }
+        DecodedRoomScopedControlAction::SpaceSoundRemoved(action) => {
+            authorize_space_sound_changed(state, operation, action.sound_id)
+        }
         // GROUP links participate in the oracle's admission parity probes.
         // The existing SPACE link oracle boundary stays unchanged.
         DecodedRoomScopedControlAction::JoinLinkCreated(_)
@@ -7803,6 +7894,53 @@ fn role_standing(
     Ok(role)
 }
 
+/// Updates or removes a sound of the Space's pack (soundboard design 2.3):
+/// `Pending` until an operation of `sound_id` is admitted; rejected when that
+/// is no `SPACE_SOUND_ADDED` the operation had seen; without effect when the
+/// add has none. It needs `manage_sounds`, and has no effect when it had seen
+/// a removal of the sound, which is terminal. A concurrent removal leaves it
+/// standing: the sound is gone either way.
+fn authorize_space_sound_changed(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    sound_id: RoomOperationId,
+) -> ScopedAuthorization {
+    let Some(add) = state.admitted.get(&sound_id) else {
+        let scope = operation.unsigned.id_body.authority.space_scope;
+        return ScopedAuthorization::Pending {
+            missing: vec![(scope, sound_id)],
+        };
+    };
+    let place = ScopedSpacePlace::of(state, operation);
+    if !matches!(
+        decode_room_scoped_control_action(add),
+        Ok(DecodedRoomScopedControlAction::SpaceSoundAdded(_))
+    ) || !place.has_seen_operation(&add.unsigned.id_body)
+    {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownSound);
+    }
+    let Some(sound) = state.sound_records.get(&sound_id) else {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    };
+    let verdict = require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_SOUNDS,
+        ScopedRejectReason::SoundPermissionDenied,
+    );
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    if sound
+        .removals
+        .values()
+        .any(|removal| place.has_seen(removal))
+    {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::SoundRemoved);
+    }
+    ScopedAuthorization::Admit
+}
+
 /// [`require_permission`] for `manage_roles`, then that the author holds
 /// every bit of `bits` at the operation's own position: an operation that
 /// would grant a bit its author lacks there has no effect (ADR 0055 plan
@@ -9175,6 +9313,47 @@ fn apply_admitted_governance(
                 role.deletions.insert(operation_id, place);
             }
         }
+        // Soundboard design 2.3: every write and removal stays, so which
+        // write names the sound depends on how they follow one another,
+        // never on the order they fold in.
+        DecodedRoomScopedControlAction::SpaceSoundAdded(action) => {
+            let write = ScopedSoundWrite {
+                name: action.name,
+                emoji: action.emoji,
+                created_at_ms: body.created_at_ms,
+                place: ScopedSpacePlace::of(state, operation),
+            };
+            state.sound_records.insert(
+                operation_id,
+                ScopedSoundRecord {
+                    clip: action.clip,
+                    uploader: body.author_account_id,
+                    created_at_ms: body.created_at_ms,
+                    writes: BTreeMap::from([(operation_id, write)]),
+                    removals: BTreeMap::new(),
+                },
+            );
+            resolve_space_sound(state, operation_id);
+        }
+        DecodedRoomScopedControlAction::SpaceSoundUpdated(action) => {
+            let write = ScopedSoundWrite {
+                name: action.name,
+                emoji: action.emoji,
+                created_at_ms: body.created_at_ms,
+                place: ScopedSpacePlace::of(state, operation),
+            };
+            if let Some(sound) = state.sound_records.get_mut(&action.sound_id) {
+                sound.writes.insert(operation_id, write);
+            }
+            resolve_space_sound(state, action.sound_id);
+        }
+        DecodedRoomScopedControlAction::SpaceSoundRemoved(action) => {
+            let place = ScopedSpacePlace::of(state, operation);
+            if let Some(sound) = state.sound_records.get_mut(&action.sound_id) {
+                sound.removals.insert(operation_id, place);
+            }
+            resolve_space_sound(state, action.sound_id);
+        }
         DecodedRoomScopedControlAction::RoleAssigned(action) => {
             let grant = ScopedRoleGrant {
                 role_id: Some(action.role_id),
@@ -9321,6 +9500,23 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
+    }
+}
+
+/// Puts the sound `sound_id` among the live ones as its record now resolves
+/// it, or takes it out.
+fn resolve_space_sound(state: &mut ScopedSpaceState, sound_id: RoomOperationId) {
+    let resolved = state
+        .sound_records
+        .get(&sound_id)
+        .and_then(|sound| sound.resolve(sound_id));
+    match resolved {
+        Some(sound) => {
+            state.space_sounds.insert(sound_id, sound);
+        }
+        None => {
+            state.space_sounds.remove(&sound_id);
+        }
     }
 }
 

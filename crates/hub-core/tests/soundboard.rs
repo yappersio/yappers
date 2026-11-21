@@ -355,3 +355,49 @@ fn a_sound_have_notice_round_trips_and_names_strictly_ascending_sounds() {
     };
     assert!(encode_canonical_body(&duplicated).is_err());
 }
+
+/// The three pack kinds decode into their actions through the governance
+/// dispatch, so the evaluator folds them rather than storing them unknown.
+#[test]
+fn sound_pack_kinds_decode_through_the_dispatch() {
+    use hub_core::room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomScopedControlAction, RoomScopedControlKind,
+    };
+    let added = RoomSpaceSoundAddedAction {
+        version: WireVersion::new(),
+        name: RoomSoundName::new("Ding".to_owned()).unwrap(),
+        emoji: None,
+        clip: sound_clip(),
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::space_sound_added(&added).unwrap();
+    assert_eq!(control.kind, RoomScopedControlKind::SPACE_SOUND_ADDED);
+    assert_eq!(
+        control.decode().unwrap(),
+        DecodedRoomScopedControlAction::SpaceSoundAdded(added)
+    );
+    let updated = RoomSpaceSoundUpdatedAction {
+        version: WireVersion::new(),
+        sound_id: RoomOperationId::from_bytes([6; 32]),
+        name: RoomSoundName::new("Dong".to_owned()).unwrap(),
+        emoji: None,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::space_sound_updated(&updated).unwrap();
+    assert_eq!(control.kind, RoomScopedControlKind::SPACE_SOUND_UPDATED);
+    assert_eq!(
+        control.decode().unwrap(),
+        DecodedRoomScopedControlAction::SpaceSoundUpdated(updated)
+    );
+    let removed = RoomSpaceSoundRemovedAction {
+        version: WireVersion::new(),
+        sound_id: RoomOperationId::from_bytes([6; 32]),
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::space_sound_removed(&removed).unwrap();
+    assert_eq!(control.kind, RoomScopedControlKind::SPACE_SOUND_REMOVED);
+    assert_eq!(
+        control.decode().unwrap(),
+        DecodedRoomScopedControlAction::SpaceSoundRemoved(removed)
+    );
+}

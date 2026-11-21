@@ -1,5 +1,5 @@
 //! Recipient-side fetch of a Space attachment's ciphertext (ADR 0055 S23c2b), and of the
-//! Space avatar and member photos the same way. Reached only through
+//! Space avatar, member photos and Space sound clips the same way. Reached only through
 //! [`crate::AccountAttachmentFetcher`], whose runtime owns the one shared
 //! [`ScopedAttachmentFetchGuards`] (one fetch per content id at a time).
 //!
@@ -343,6 +343,13 @@ pub enum ScopedSpaceAvatarFetchError {
     NoMemberPhoto {
         room_id: RoomId,
         account_id: AccountId,
+    },
+    /// Soundboard, [`fetch_space_sound_clip`]: `sound_id` names no live
+    /// sound of the Space.
+    #[error("room {room_id:?} has no live sound {sound_id:?}")]
+    NoSound {
+        room_id: RoomId,
+        sound_id: RoomOperationId,
     },
     /// This device already holds the current avatar's ciphertext locally.
     /// Not an error a caller should ever normally hit -- the projection
@@ -989,6 +996,74 @@ pub(crate) async fn fetch_scoped_member_photo_ciphertext(
         );
     }
     Ok(())
+}
+
+/// Soundboard (2026-11-18 design, 2.4): downloads the clip of live sound
+/// `sound_id` of `room_id`, as [`fetch_scoped_space_avatar_ciphertext`]
+/// downloads the avatar: resolved from the sound's signed record alone,
+/// asked of the session peers that announced it in `SoundHave` first, then
+/// of the uploader's devices, its bytes verified against the record's hash
+/// and byte count, and kept as a copy this device serves in turn. The clip
+/// is then decoded once before it is announced
+/// (`crate::scoped_room::ScopedRoomUseCases::accept_fetched_space_sound`);
+/// one that does not decode is released and refused as
+/// [`crate::ScopedRoomError::SoundClip`]. The errors are the avatar's,
+/// [`ScopedSpaceAvatarFetchError::NoSound`] standing for its `NoAvatar`.
+pub(crate) async fn fetch_space_sound_clip(
+    app: Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    scoped_room_sessions: &ScopedRoomSessionClient,
+    guards: &ScopedAttachmentFetchGuards,
+    room_id: RoomId,
+    sound_id: RoomOperationId,
+) -> Result<(), ScopedSpaceAvatarFetchError> {
+    let reference =
+        crate::run_store_work(|| resolve_undownloaded_space_sound(&app, room_id, sound_id))?;
+    let _guard = guards.acquire(reference.content_id).await;
+    // Re-resolved after the wait, as for the Space avatar.
+    let reference =
+        crate::run_store_work(|| resolve_undownloaded_space_sound(&app, room_id, sound_id))?;
+    let expected = ExpectedScopedCiphertext {
+        content_id: reference.content_id,
+        ciphertext_blob_hash: reference.blob_hash,
+        ciphertext_bytes: reference.bytes,
+    };
+    fetch_and_keep(
+        &app,
+        endpoint,
+        blobs,
+        scoped_room_sessions,
+        room_id,
+        sound_id,
+        &expected,
+        Some(reference.uploader_account_id),
+        || None,
+        false,
+    )
+    .await?;
+    let now_ms = system_now_ms()?;
+    app.scoped_rooms()
+        .accept_fetched_space_sound(blobs, room_id, sound_id, now_ms)
+        .await?;
+    wake_space_projection(&app, room_id);
+    Ok(())
+}
+
+/// The Space sound counterpart of [`resolve_undownloaded_space_avatar`].
+fn resolve_undownloaded_space_sound(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    sound_id: RoomOperationId,
+) -> Result<crate::scoped_room::ScopedSpaceSoundReference, ScopedSpaceAvatarFetchError> {
+    let reference = app
+        .scoped_rooms()
+        .space_sound_reference(room_id, sound_id)?
+        .ok_or(ScopedSpaceAvatarFetchError::NoSound { room_id, sound_id })?;
+    if reference.available {
+        return Err(ScopedSpaceAvatarFetchError::AlreadyAvailable);
+    }
+    Ok(reference)
 }
 
 /// The member photo counterpart of [`resolve_undownloaded_space_avatar`].

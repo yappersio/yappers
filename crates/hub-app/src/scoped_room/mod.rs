@@ -368,6 +368,12 @@ mod session_tests;
 mod space_avatar;
 #[cfg(test)]
 mod space_avatar_tests;
+// Soundboard S3 (2026-11-18 design, sections 2.3 to 2.5): a Space's sound
+// pack -- its records, the clips' custody, permit and holder notices, and
+// the pack query -- riding the Space avatar's custody path.
+mod space_sounds;
+#[cfg(test)]
+mod space_sounds_tests;
 // ADR 0055 plan slices S37c and S37d, owner decisions 61, 62 and 67: the
 // account's Space directory this device keeps, the Spaces a LEFT from a
 // sibling hides, and how this device came to hold each Space.
@@ -431,6 +437,9 @@ mod voice_forward_tests;
 mod voice_presence;
 #[cfg(test)]
 mod voice_presence_tests;
+// Soundboard S3 (2026-11-18 design, section 1.4): what a Space voice
+// call's soundboard reads of the Space.
+mod voice_soundboard;
 // Test round 1, T34: the Space's word filter -- masking, holding for review
 // and blocking by a signed Space rule every member enforces -- and its review
 // queue.
@@ -503,6 +512,7 @@ pub use session::{
     ScopedSessionError, ScopedSessionVisibility, scoped_session_accept, scoped_session_initiate,
 };
 pub use space_avatar::ScopedSpaceAvatarImage;
+pub use space_sounds::{ScopedSpaceSoundAdded, ScopedSpaceSoundSummary};
 pub use targeted_invites::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use text_refs::{ScopedTextReference, ScopedTextReferenceTarget};
 pub use typing::ScopedTypingChange;
@@ -512,6 +522,9 @@ pub use typing::ScopedTypingChange;
 // own copy of `authoring`; not part of this
 // crate's own public API.
 pub(crate) use space_avatar::ScopedSpaceAvatarReference;
+// `pub(crate)`: the Space-sound counterpart of `ScopedSpaceAvatarReference`,
+// which `crate::scoped_attachment_fetch` fetches a clip against.
+pub(crate) use space_sounds::ScopedSpaceSoundReference;
 // `pub(crate)`: `crate::account_network_runtime` (outside this module)
 // names this per-account runtime directly in its own struct definition and
 // starts/stops it the same way it already does for every other background
@@ -1465,6 +1478,23 @@ pub enum ScopedRoomError {
     /// `crate::AccountAttachmentFetcher::fetch_scoped_space_avatar`.
     #[error("room {room_id:?} space avatar ciphertext has not been downloaded to this device")]
     SpaceAvatarNotDownloaded { room_id: RoomId },
+    /// Soundboard: [`ScopedRoomUseCases::add_space_sound`]'s refusal when
+    /// the Space's pack already holds `max` live sounds
+    /// ([`hub_core::limits::SPACE_SOUND_PACK_MAX`]), checked before any blob
+    /// work.
+    #[error("the Space sound pack is full ({max} sounds)")]
+    SoundPackFull { max: usize },
+    /// Soundboard: `sound_id` names no live sound of `room_id`'s pack.
+    #[error("room {room_id:?} has no live sound {sound_id:?}")]
+    SoundNotFound {
+        room_id: RoomId,
+        sound_id: RoomOperationId,
+    },
+    /// Soundboard: the audio path refused a clip -- a source over its bound
+    /// or one it cannot decode, a duration out of bounds, an encoded clip
+    /// over its bound, or a fetched clip that does not decode.
+    #[error(transparent)]
+    SoundClip(#[from] hub_audio::SoundClipError),
     /// Test round 1, T34: the Space's word filter blocks the text about to
     /// be sent, by the entries named; an honest client refuses to send it
     /// (`word_filter`'s module doc). Checked before anything is signed.

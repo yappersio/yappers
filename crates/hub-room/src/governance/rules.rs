@@ -5130,6 +5130,13 @@ impl<'a> Ctx<'a> {
             Action::JoinLinkRevoked(revocation) => {
                 self.link_revoked(node, revocation.link_operation_id)
             }
+            Action::SpaceSoundAdded(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SOUNDS,
+                Reason::SoundPermissionDenied,
+            ),
+            Action::SpaceSoundUpdated(update) => self.sound_changed(node, update.sound_id),
+            Action::SpaceSoundRemoved(removal) => self.sound_changed(node, removal.sound_id),
             Action::TargetInviteAccepted(acceptance) => {
                 self.invite_response(node, acceptance.invite_operation_id)
             }
@@ -5780,6 +5787,46 @@ impl<'a> Ctx<'a> {
             RoomPermissions::INVITE
         };
         self.require(node, needed, ScopedRejectReason::InvitePermissionDenied)
+    }
+
+    /// A sound's update or removal (soundboard design 2.3): it had seen the
+    /// sound's add, which has effect, its author holds `manage_sounds`, and
+    /// it had seen no removal of the sound, which is terminal. A removal
+    /// concurrent with it leaves it standing; the sound is gone either way,
+    /// as a role is after a concurrent deletion.
+    fn sound_changed(&self, node: NodeId, sound_id: RoomOperationId) -> Judged<GovernanceVerdict> {
+        let add = self.lookup(sound_id).ok_or_else(|| missing(sound_id))?;
+        let subject = SubjectId::Sound(sound_id);
+        if !matches!(self.record(add).action, Action::SpaceSoundAdded(_))
+            || !self.dominates(node, subject, add)
+        {
+            return Ok(reject(ScopedRejectReason::UnknownSound));
+        }
+        self.rests_on(add)?;
+        let verdict = self.require(
+            node,
+            RoomPermissions::MANAGE_SOUNDS,
+            ScopedRejectReason::SoundPermissionDenied,
+        )?;
+        if !verdict.is_effective() {
+            return Ok(verdict);
+        }
+        // Only removals `node` had seen weigh, so a record that had seen
+        // `node` never judges it again (round 9).
+        let follows_removal = self
+            .bucket_unseen(Watch::Subject(subject), node, Unseen::SeenOn(subject))
+            .iter()
+            .copied()
+            .filter(|removal| {
+                let record = self.record(*removal);
+                record.verdict.is_effective()
+                    && matches!(record.action, Action::SpaceSoundRemoved(_))
+            })
+            .any(|removal| self.dominates(node, subject, removal));
+        if follows_removal {
+            return Ok(no_effect(ScopedRejectReason::SoundRemoved));
+        }
+        Ok(GovernanceVerdict::Effective)
     }
 
     /// Whether a join stands against the denials of its account (today's

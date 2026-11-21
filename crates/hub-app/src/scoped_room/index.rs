@@ -1807,6 +1807,10 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
             | DecodedRoomScopedControlAction::JoinLinkCreated(_)
             | DecodedRoomScopedControlAction::JoinLinkRevoked(_)
+            // Soundboard: a Space sound pack record changes no message.
+            | DecodedRoomScopedControlAction::SpaceSoundAdded(_)
+            | DecodedRoomScopedControlAction::SpaceSoundUpdated(_)
+            | DecodedRoomScopedControlAction::SpaceSoundRemoved(_)
             | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
             // ADR 0062 R3: a device's past fix changes no stored content's
             // standing; it refuses new positions at admission.

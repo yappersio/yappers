@@ -42,6 +42,9 @@ data-encoding.workspace = true
 libmimalloc-sys = { workspace = true, features = ["extended"], optional = true }
 mimalloc = { workspace = true, features = ["extended"], optional = true }
 hub-app.workspace = true
+# The soundboard's clip type, trim window and decoder (`soundboard_pack.rs`, the Space sound
+# upload): a workspace crate hub-app already builds, so nothing new is fetched.
+hub-audio.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true

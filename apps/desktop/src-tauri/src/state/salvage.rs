@@ -1288,6 +1288,14 @@ async fn import_settings(
         &mut skipped,
     );
 
+    let path = source.join(super::scoped_voice::SOUNDBOARD_FAVOURITES_FILE);
+    tally_setting(
+        &path,
+        state.voice.import_soundboard_favourites_salvaged(&path),
+        &mut read,
+        &mut skipped,
+    );
+
     let local_device = state
         .app
         .store()

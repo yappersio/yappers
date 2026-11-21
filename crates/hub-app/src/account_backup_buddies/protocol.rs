@@ -1,18 +1,23 @@
 //! The account-backup exchange over `ALPN_ACCOUNT_BACKUP`: one request and one response per
 //! connection, a file following either as chunk frames. A friend's MEET and OFFER are served
-//! only to an endpoint of that accepted, unblocked friend; RETRIEVE only for the owner's root.
+//! only to an endpoint of that accepted, unblocked friend; RETRIEVE only for the owner's root,
+//! and RELINK, signed the same way, only while the owner is this account's accepted, unblocked
+//! friend: it answers with this account's friend invite, so a device the owner restored can
+//! ask it for a re-sync (`crate::friend_resync`).
 use std::{fmt, sync::Arc, time::Duration};
 
 use hub_core::{
     account_backup::MAX_ACCOUNT_BACKUP_BYTES,
     account_backup_buddy::{
         BACKUP_FILE_CHUNK_BYTES, BackupBuddyRequest, BackupBuddyResponse, BackupFileChunk,
-        BackupHeldCopy, BackupRetrieveUnsigned, SignedBackupTrust, backup_file_chunks,
-        backup_possession_proof,
+        BackupHeldCopy, BackupRetrieveUnsigned, MAX_RELINK_INVITE_BYTES, SignedBackupTrust,
+        backup_file_chunks, backup_possession_proof,
     },
     bounded::BoundedBytes,
-    codec::OpaqueExtensions,
+    codec::{OpaqueExtensions, decode_canonical_body},
+    friend_invite::FriendInvite,
     ids::{AccountId, IrohEndpointId},
+    mailbox::request::FriendDiscovery,
     wire::{BackupBuddyOutcome, BackupBuddyRequestKind, WireVersion},
 };
 use hub_crypto::{
@@ -80,6 +85,8 @@ pub(crate) struct BackupBuddyHandler {
     app: Arc<HubApp>,
     local: AccountId,
     local_endpoint: IrohEndpointId,
+    /// Signs this account's friend invite for a RELINK.
+    device: Arc<hub_crypto::DeviceKeyBundle>,
 }
 
 impl fmt::Debug for BackupBuddyHandler {
@@ -92,11 +99,17 @@ impl fmt::Debug for BackupBuddyHandler {
 }
 
 impl BackupBuddyHandler {
-    pub(crate) fn new(app: Arc<HubApp>, local: AccountId, local_endpoint: IrohEndpointId) -> Self {
+    pub(crate) fn new(
+        app: Arc<HubApp>,
+        local: AccountId,
+        local_endpoint: IrohEndpointId,
+        device: Arc<hub_crypto::DeviceKeyBundle>,
+    ) -> Self {
         Self {
             app,
             local,
             local_endpoint,
+            device,
         }
     }
 
@@ -128,11 +141,12 @@ impl BackupBuddyHandler {
         };
         stream.require_request_end(CONTROL_TIMEOUT).await?;
         let app = Arc::clone(&self.app);
+        let device = Arc::clone(&self.device);
         let work = self.admit_work().await?;
         // The possession hash runs off the networking task too.
         let (response, file) = tokio::task::spawn_blocking(move || {
             let _work = work;
-            answer(&app, local, admitted, request, file, now_ms())
+            answer(&app, &device, local, admitted, request, file, now_ms())
         })
         .await
         .map_err(|_| BackupExchangeError::State)??;
@@ -166,6 +180,8 @@ impl HubProtocolHandler for BackupBuddyHandler {
 enum Admitted {
     /// A RETRIEVE the owner's root signed for this claimant and holder.
     Retrieve { owner: AccountId },
+    /// A RELINK the owner's root signed for this claimant and holder.
+    Relink { owner: AccountId },
     /// A MEET or OFFER from a device of `requester`, an accepted and unblocked friend, whose
     /// trust statement is recorded; `standing` is the trust between the two accounts after it.
     Friend {
@@ -186,15 +202,21 @@ fn admit(
     remote: IrohEndpointId,
     request: &BackupBuddyRequest,
 ) -> Result<Admitted, BackupExchangeError> {
-    if request.kind == BackupBuddyRequestKind::RETRIEVE {
+    if matches!(
+        request.kind,
+        BackupBuddyRequestKind::RETRIEVE | BackupBuddyRequestKind::RELINK
+    ) {
         let retrieve = request
             .retrieve
             .as_ref()
             .ok_or(BackupExchangeError::Invalid)?;
         verify_backup_retrieve(retrieve, remote, local_endpoint)
             .map_err(|_| BackupExchangeError::Unauthorized)?;
-        return Ok(Admitted::Retrieve {
-            owner: retrieve.unsigned.owner,
+        let owner = retrieve.unsigned.owner;
+        return Ok(if request.kind == BackupBuddyRequestKind::RELINK {
+            Admitted::Relink { owner }
+        } else {
+            Admitted::Retrieve { owner }
         });
     }
     let trust = request.trust.as_ref().ok_or(BackupExchangeError::Invalid)?;
@@ -221,6 +243,7 @@ fn admit(
 
 fn answer(
     app: &HubApp,
+    device: &hub_crypto::DeviceKeyBundle,
     local: AccountId,
     admitted: Admitted,
     request: BackupBuddyRequest,
@@ -230,6 +253,7 @@ fn answer(
     let buddies = app.store().backup_buddies();
     let (requester, standing) = match admitted {
         Admitted::Retrieve { owner } => return serve_retrieve(app, local, owner, &request),
+        Admitted::Relink { owner } => return Ok(serve_relink(app, device, local, owner)),
         Admitted::Friend {
             requester,
             standing,
@@ -500,31 +524,37 @@ fn proves(
 
 /// Asks the holder at `candidate` for the copy it holds of the root's account, with a request
 /// the root signs for this `claimant` endpoint: the verified copy, or `None` when it holds none.
-async fn fetch_held_copy(
-    endpoint: &IrohEndpoint,
-    candidate: IrohEndpointAddr,
+/// A RETRIEVE or RELINK of the root's account, which the root signs for the holder at
+/// `candidate` and this `claimant` endpoint under a fresh nonce.
+fn root_signed_request(
+    kind: BackupBuddyRequestKind,
+    candidate: &IrohEndpointAddr,
     root: &RootSigningKey,
     claimant: IrohEndpointId,
-) -> Result<Option<(BackupHeldCopy, Vec<u8>)>, BackupExchangeError> {
+) -> Result<BackupBuddyRequest, BackupExchangeError> {
     let nonce = fresh_nonce()?;
-    let owner = root.account_id();
-    let retrieve = root
+    let signed = root
         .sign_backup_retrieve(BackupRetrieveUnsigned {
             version: WireVersion::new(),
-            owner,
+            owner: root.account_id(),
             holder_endpoint_id: IrohEndpointId::from_bytes(*candidate.id.as_bytes()),
             claimant_endpoint_id: claimant,
             nonce,
             ext: OpaqueExtensions::default(),
         })
         .map_err(|_| BackupExchangeError::Invalid)?;
-    let retrieve = request(
-        BackupBuddyRequestKind::RETRIEVE,
-        None,
-        nonce,
-        0,
-        Some(retrieve),
-    );
+    Ok(request(kind, None, nonce, 0, Some(signed)))
+}
+
+async fn fetch_held_copy(
+    endpoint: &IrohEndpoint,
+    candidate: IrohEndpointAddr,
+    root: &RootSigningKey,
+    claimant: IrohEndpointId,
+) -> Result<Option<(BackupHeldCopy, Vec<u8>)>, BackupExchangeError> {
+    let owner = root.account_id();
+    let retrieve =
+        root_signed_request(BackupBuddyRequestKind::RETRIEVE, &candidate, root, claimant)?;
     let (response, file) = exchange(endpoint, candidate, &retrieve, None).await?;
     let (Some(held), Some(file)) = (response.held, file) else {
         return Ok(None);
@@ -536,6 +566,67 @@ async fn fetch_held_copy(
         return Err(BackupExchangeError::Invalid);
     }
     Ok(Some((held, file)))
+}
+
+/// RELINK: asks the friend `holder` at `candidate`, which proved it still holds this account's
+/// restore grant, for its friend invite, with a request the root signs for this `claimant`
+/// endpoint. `None` when the friend no longer holds this account as a friend. The invite must
+/// name `holder`: a friend's device never answers for another account.
+pub(crate) async fn fetch_relink_invite(
+    endpoint: &IrohEndpoint,
+    candidate: IrohEndpointAddr,
+    root: &RootSigningKey,
+    claimant: IrohEndpointId,
+    holder: AccountId,
+) -> Result<Option<FriendInvite>, BackupExchangeError> {
+    let relink = root_signed_request(BackupBuddyRequestKind::RELINK, &candidate, root, claimant)?;
+    let (response, bytes) = exchange(endpoint, candidate, &relink, None).await?;
+    let Some(bytes) = bytes.filter(|_| response.outcome == BackupBuddyOutcome::INVITE) else {
+        return Ok(None);
+    };
+    let discovery = decode_canonical_body::<FriendDiscovery>(&bytes)
+        .map_err(|_| BackupExchangeError::Invalid)?;
+    if discovery.account_id != holder {
+        return Err(BackupExchangeError::Invalid);
+    }
+    FriendInvite::new(&discovery)
+        .map(Some)
+        .map_err(|_| BackupExchangeError::Invalid)
+}
+
+/// Answers a RELINK of `owner`: this account's friend invite while `owner` is its accepted,
+/// unblocked friend, else NOT_HELD. Holding the owner's restore grant is not enough here; the
+/// friendship itself must still stand on this side.
+fn serve_relink(
+    app: &HubApp,
+    device: &hub_crypto::DeviceKeyBundle,
+    local: AccountId,
+    owner: AccountId,
+) -> (BackupBuddyResponse, Option<Vec<u8>>) {
+    let not_held = || (response(BackupBuddyOutcome::NOT_HELD, None, None, 0), None);
+    if owner == local || !app.is_backup_friend(local, owner).unwrap_or(false) {
+        return not_held();
+    }
+    let name = app.short_codes().local_label(local).unwrap_or_default();
+    let invite = match app.current_friend_invite(device, &name) {
+        Ok(invite) => invite,
+        Err(error) => {
+            tracing::info!(%error, "backup buddies: no friend invite for a restored friend");
+            return not_held();
+        }
+    };
+    let bytes = invite.discovery_bytes().to_vec();
+    if bytes.is_empty() || bytes.len() > MAX_RELINK_INVITE_BYTES {
+        return not_held();
+    }
+    tracing::info!(
+        ?owner,
+        "backup buddies: a restored friend asked to re-link; sent this account's invite"
+    );
+    (
+        response(BackupBuddyOutcome::INVITE, None, None, bytes.len()),
+        Some(bytes),
+    )
 }
 
 /// What one ask of a friend's device for this account's copy found, outside a restore.
