@@ -195,7 +195,14 @@ function StatsPopover({ stats }: { stats: readonly PublishStats[] }) {
                   {text.statsCapture(Math.round(entry.captureFps), size(entry.delivered), size(entry.asked))}
                 </p>
                 <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
-                  {text.statsEncode(Math.round(entry.encodeFps), entry.encodeMs.toFixed(1))}
+                  {text.statsEncode(
+                    Math.round(entry.encodeFps),
+                    Math.round(entry.repeatedFps),
+                    entry.encodeMs.toFixed(1),
+                  )}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsSent(Math.round(entry.sentFps))}
                 </p>
                 <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
                   {text.statsBitrate((entry.bitrateBps / 1_000_000).toFixed(1), entry.bitsPerPixel.toFixed(3))}

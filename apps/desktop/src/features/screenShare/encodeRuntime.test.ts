@@ -9,6 +9,8 @@ import {
 
 import {
   createEncodeRuntime,
+  IDLE_FULL_RATE_MS,
+  IDLE_REPEAT_MS,
   MAX_ENCODE_QUEUE,
   MIN_RECONFIGURE_MS,
   type EncodeEncoding,
@@ -99,10 +101,14 @@ class FakeCanvas {
 
 class FakeScaledFrame extends FakeFrame {
   constructor(
-    readonly canvas: FakeCanvas,
+    readonly canvas: FakeCanvas | FakeFrame,
     init: { timestamp: number },
   ) {
-    super(init.timestamp, canvas.width, canvas.height);
+    super(
+      init.timestamp,
+      canvas instanceof FakeFrame ? canvas.displayWidth : canvas.width,
+      canvas instanceof FakeFrame ? canvas.displayHeight : canvas.height,
+    );
   }
 }
 
@@ -168,7 +174,7 @@ function harness() {
     postMessage: (response, transfer) => posted.push({ response, transfer }),
     VideoEncoder: FakeEncoder as unknown as new (init: VideoEncoderInit) => VideoEncoder,
     VideoFrame: FakeScaledFrame as unknown as new (
-      source: OffscreenCanvas,
+      source: OffscreenCanvas | VideoFrame,
       init: VideoFrameInit,
     ) => VideoFrame,
     OffscreenCanvas: FakeCanvas as unknown as new (w: number, h: number) => OffscreenCanvas,
@@ -297,7 +303,8 @@ describe("starting", () => {
     await capture.feed(frame);
     expect(h.encoder(0).encoded).toHaveLength(1);
     expect(h.encoder(1).encoded).toHaveLength(1);
-    expect(frame.cloneCount).toBe(2);
+    // One copy per encoder, and the one the pacer keeps to repeat.
+    expect(frame.cloneCount).toBe(3);
     // Each encoder's copy, and the capture frame itself, are closed.
     expect(h.encoder(0).encoded[0]?.frame.closed).toBe(true);
     expect(h.encoder(1).encoded[0]?.frame.closed).toBe(true);
@@ -446,8 +453,8 @@ describe("scaling", () => {
     await capture.feed(...captured(0, 33_333, 2));
     const lowFrame = h.encoder(1).encoded[0]?.frame as FakeScaledFrame;
     expect(lowFrame.canvas).toBeInstanceOf(FakeCanvas);
-    expect(lowFrame.canvas.width).toBe(320);
-    expect(lowFrame.canvas.height).toBe(180);
+    expect((lowFrame.canvas as FakeCanvas).width).toBe(320);
+    expect((lowFrame.canvas as FakeCanvas).height).toBe(180);
     expect(h.logs.filter((line) => line.startsWith("camera low:"))).toHaveLength(1);
   });
 
@@ -457,6 +464,107 @@ describe("scaling", () => {
     const capture = h.start([encoding]);
     await capture.feed(new FakeFrame(0, 1_920, 1_080));
     expect(h.logs).toContain("screen fallback: canvas scaling 1920x1080 -> 1280x720");
+  });
+});
+
+describe("pacing", () => {
+  /** A screen at 60 fps, without a camera's periodic keyframe. */
+  const screen60 = () => main({ fps: 60, keyframeIntervalMs: undefined });
+  const timestamps = (h: ReturnType<typeof harness>) =>
+    h.encoder().encoded.map(({ frame }) => frame.timestamp);
+
+  it("holds a frame that comes too soon for its slot instead of dropping it", async () => {
+    const h = harness();
+    const capture = h.start([screen60()]);
+    await capture.feed(new FakeFrame(0), new FakeFrame(4_000));
+    expect(timestamps(h)).toEqual([0]);
+    h.advance(15);
+    // The waiting frame is encoded in its slot, moved on to it: no two frames in one interval.
+    expect(timestamps(h)).toHaveLength(2);
+    expect(timestamps(h)[1]).toBeGreaterThanOrEqual(Math.round((1_000_000 / 60) * 0.85));
+    expect(h.encoder().encoded[1]?.frame.closed).toBe(true);
+  });
+
+  it("encodes only the newest of the frames that wait for one slot", async () => {
+    const h = harness();
+    const capture = h.start([screen60()]);
+    await capture.feed(new FakeFrame(0), new FakeFrame(3_000), new FakeFrame(9_000));
+    h.advance(15);
+    expect(timestamps(h)).toHaveLength(2);
+    // The slot's frame is made from the newest capture, moved on to the slot.
+    const slotFrame = h.encoder().encoded[1]?.frame as FakeScaledFrame;
+    expect((slotFrame.canvas as FakeFrame).timestamp).toBe(9_000);
+    expect(h.batches().at(-1)?.stats[0]).toMatchObject({ repeated: 0 });
+  });
+
+  it("repeats the last frame at the frame rate while the source is briefly still, then once a second", async () => {
+    const h = harness();
+    const capture = h.start([main({ fps: 10, keyframeIntervalMs: undefined })]);
+    await capture.feed(new FakeFrame(0));
+    for (let step = 0; step < IDLE_FULL_RATE_MS / 100; step += 1) h.advance(100);
+    const atFullRate = h.encoder().encoded.length;
+    // The first frame and one repeat per 100 ms interval of the first second.
+    expect(atFullRate).toBe(1 + IDLE_FULL_RATE_MS / 100);
+    for (let step = 0; step < 30; step += 1) h.advance(100);
+    // Three more seconds of a still source: one repeat a second.
+    expect(h.encoder().encoded.length - atFullRate).toBe(3_000 / IDLE_REPEAT_MS);
+    const stamps = timestamps(h);
+    expect(stamps.every((stamp, index) => index === 0 || stamp > stamps[index - 1]!)).toBe(true);
+    const repeated = h.batches().reduce((total, batch) => total + (batch.stats[0]?.repeated ?? 0), 0);
+    expect(repeated).toBe(h.encoder().encoded.length - 1);
+  });
+
+  it("never encodes two frames inside one interval, captured or repeated", async () => {
+    const h = harness();
+    const capture = h.start([screen60()]);
+    const interval = 1_000_000 / 60;
+    // An uneven capture: bunched frames, then a gap.
+    for (const [at, ms] of [[0, 0], [2_000, 2], [5_000, 3], [40_000, 35], [41_000, 1], [90_000, 49]] as const) {
+      h.advance(ms);
+      await capture.feed(new FakeFrame(at));
+    }
+    h.advance(20);
+    const stamps = timestamps(h);
+    for (let index = 1; index < stamps.length; index += 1) {
+      expect(stamps[index]! - stamps[index - 1]!).toBeGreaterThanOrEqual(Math.floor(interval * 0.85));
+    }
+    expect(stamps.length).toBeGreaterThan(3);
+  });
+
+  it("serves a keyframe request on a still screen from the last frame", async () => {
+    const h = harness();
+    const capture = h.start([main({ fps: 30, keyframeIntervalMs: undefined })]);
+    await capture.feed(new FakeFrame(0));
+    // Long still: the pace is down to one repeat a second.
+    for (let step = 0; step < 25; step += 1) h.advance(100);
+    const before = h.encoder().encoded.length;
+    h.runtime.handle({ type: "keyframe", encoding: 0 });
+    h.advance(0);
+    expect(h.encoder().encoded).toHaveLength(before + 1);
+    expect(h.encoder().encoded.at(-1)?.options).toEqual({ keyFrame: true });
+  });
+
+  it("keeps encoding when the source changes size mid-share", async () => {
+    const h = harness();
+    const capture = h.start([main({ scale: false, keyframeIntervalMs: undefined })]);
+    await capture.feed(new FakeFrame(0, 1_280, 720));
+    h.advance(34);
+    await capture.feed(new FakeFrame(34_000, 900, 600), new FakeFrame(68_000, 900, 600));
+    const sizes = h.encoder().encoded.map(({ frame }) => `${frame.displayWidth}x${frame.displayHeight}`);
+    expect(sizes.every((size) => size === "1280x720")).toBe(true);
+    expect(h.encoder().encoded.some(({ frame }) => frame.timestamp === 68_000)).toBe(true);
+    expect(h.errors()).toEqual([]);
+  });
+
+  it("closes the frame it keeps when the share stops", async () => {
+    const h = harness();
+    const capture = h.start([screen60()]);
+    const frame = new FakeFrame(0);
+    await capture.feed(frame);
+    h.runtime.handle({ type: "stop" });
+    expect(h.timers.size).toBe(0);
+    h.advance(1_000);
+    expect(h.encoder().encoded).toHaveLength(1);
   });
 });
 

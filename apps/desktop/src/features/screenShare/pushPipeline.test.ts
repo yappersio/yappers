@@ -227,6 +227,6 @@ describe("a chain that breaks", () => {
       { encoding: 1, sequence: 1, keyframe: true },
     ));
     await tick();
-    expect(p.pipeline.stats()).toEqual({ droppedPipeline: 0, droppedHost: 1 });
+    expect(p.pipeline.stats()).toEqual({ droppedPipeline: 0, droppedHost: 1, sent: { 0: 1 } });
   });
 });

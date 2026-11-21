@@ -43,7 +43,9 @@ export const screenShareMessages = {
   statsEncoding: (encoding: number) => (encoding === 0 ? "Main" : "Low"),
   statsCapture: (fps: number, delivered: string, asked: string) =>
     `Capture ${fps} fps · ${delivered} (asked ${asked})`,
-  statsEncode: (fps: number, ms: string) => `Encode ${fps} fps · ${ms} ms`,
+  statsEncode: (fps: number, repeated: number, ms: string) =>
+    `Encode ${fps} fps (${repeated} repeated) · ${ms} ms`,
+  statsSent: (fps: number) => `Sent ${fps} fps`,
   statsBitrate: (mbit: string, bpp: string) => `Bitrate ${mbit} Mbit/s · ${bpp} bpp`,
   statsKeyframes: (count: number) => `Keyframes ${count}`,
   statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>
