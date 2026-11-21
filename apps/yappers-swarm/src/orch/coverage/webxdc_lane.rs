@@ -8,22 +8,25 @@ use super::{call, online, pair, poll};
 use crate::orch::exec::Exec;
 use serde_json::{Value, json};
 
-/// Every device of `accounts` holds exactly `expected` in the app, in that order.
+/// Every device of `accounts` holds exactly `expected` in the app, in any order: each device
+/// numbers the updates it holds in the order they reached it, as webxdc's serials do, so a
+/// member that caught up later may hold the second writer's update first (real-network rank
+/// 42). Only an app room in ledger mode has one order for all.
 async fn converge(
     exec: &Exec,
     accounts: &[&crate::orch::plan::PlanAccount],
     target: &Value,
     expected: &[&str],
 ) -> Result<(), String> {
+    let mut wanted: Vec<&str> = expected.to_vec();
+    wanted.sort_unstable();
     for account in accounts {
         for d in &account.devices {
             poll(exec, d, "webxdc_channel_payloads", target.clone(), |v| {
                 v["payloads"].as_array().is_some_and(|payloads| {
-                    payloads.len() == expected.len()
-                        && payloads
-                            .iter()
-                            .zip(expected)
-                            .all(|(have, want)| have == want)
+                    let mut held: Vec<&str> = payloads.iter().filter_map(Value::as_str).collect();
+                    held.sort_unstable();
+                    held.len() == payloads.len() && held == wanted
                 })
             })
             .await?;
