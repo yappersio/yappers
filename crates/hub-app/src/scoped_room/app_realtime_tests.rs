@@ -274,8 +274,6 @@ fn hold_instance(account: &TestAccount, room_id: RoomId, channel_id: RoomChannel
         },
         next_sequence: 1,
         next_serial: 1,
-        stored_updates: 0,
-        stored_bytes: 0,
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
