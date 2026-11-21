@@ -55,6 +55,7 @@ export const commandMessages = {
     network: ["Relays", "The relays that carry your connections", "network", "relay"] as const,
     devices: ["Devices", "This account's devices", "admin"] as const,
     diagnostics: ["Diagnostics", "Delivery log and device diagnostics", "delivery", "logs"] as const,
+    help: ["Help", "What happens when things go differently", "faq", "questions", "how"] as const,
     about: ["About", "Versions and diagnostics", "schema", "diagnostics"] as const,
   },
   actions: {

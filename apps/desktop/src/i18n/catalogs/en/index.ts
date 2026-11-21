@@ -26,6 +26,7 @@ import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
 import { expressionsMessages } from "./expressions";
+import { helpMessages } from "./help";
 import { homeMessages } from "./home";
 import { iconPickerMessages } from "./iconPicker";
 import { inviteFlowMessages } from "./inviteFlow";
@@ -110,6 +111,7 @@ export const enCatalog = {
   spaceAdmin: spaceAdminMessages,
   spaceManage: spaceManageMessages,
   wordFilter: wordFilterMessages,
+  help: helpMessages,
   reporting: reportingMessages,
   experienceSky: experienceSkyMessages,
   experienceNight: experienceNightMessages,

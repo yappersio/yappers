@@ -130,6 +130,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionDevices: "Cihazlar",
   sectionDiagnostics: "Tanılama",
   sectionAbout: "Hakkında",
+  sectionHelp: "Yardım",
   sectionWorkspaces: "Kanvas",
   sectionVoice: "Ses",
   languageSectionTitle: "Dil",

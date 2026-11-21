@@ -32,6 +32,7 @@ export const productSettingsSections = [
   "network",
   "devices",
   "diagnostics",
+  "help",
   "about",
 ] as const;
 export type ProductSettingsSection =

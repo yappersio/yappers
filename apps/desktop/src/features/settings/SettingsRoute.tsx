@@ -7,6 +7,7 @@ import { productLocationState, productRoutePaths } from "../../app/router/routeD
 import { ContentContributionSection } from "./ContentContributionSection";
 import { SettingsAboutSection } from "./SettingsAboutSection";
 import { SettingsAccountsSection } from "./SettingsAccountsSection";
+import { SettingsHelpSection } from "./SettingsHelpSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
 import { SettingsLanguageSection } from "./SettingsLanguageSection";
 import { SettingsMailboxSection } from "./SettingsMailboxSection";
@@ -77,6 +78,7 @@ export function SettingsRoute({
         {section === "mailbox" && <SettingsMailboxSection />}
         {section === "network" && <SettingsNetworkSection />}
         {section === "diagnostics" && <SettingsDiagnosticsSection accountId={account.accountId} revision={snapshot.revision} />}
+        {section === "help" && <SettingsHelpSection />}
         {section === "about" && <SettingsAboutSection backend={snapshot.backend} />}
       </div>
     </>
