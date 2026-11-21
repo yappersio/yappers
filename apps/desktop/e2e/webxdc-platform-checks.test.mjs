@@ -54,6 +54,18 @@ test("an Android run needs its own profile, a deleted profile and the refusal co
   );
 });
 
+test("an iOS run needs the installed rule list and no proxy", () => {
+  const run = healthyRun({ opened: { proxyPort: null }, status: { blockedLoads: 0, contentRules: true } });
+  assert.doesNotThrow(() => assertPlatformRunStatus(run, "run 1", "ios"));
+  assert.throws(
+    () => assertPlatformRunStatus(healthyRun({ opened: { proxyPort: null }, status: { blockedLoads: 0, contentRules: null } }), "run 1", "ios"),
+    /content rule list/,
+  );
+  assert.doesNotThrow(() =>
+    assertWindowOpenRefused({ status: { refusedNewWindows: [] } }, { window_open: { outcome: "blocked" } }, "run 1", "ios"),
+  );
+});
+
 test("an Android window.open refusal is the chrome client's record or a blocked page call", () => {
   assert.doesNotThrow(() =>
     assertWindowOpenRefused({ status: { refusedNewWindows: ["window.open"] } }, {}, "run 1", "android"),

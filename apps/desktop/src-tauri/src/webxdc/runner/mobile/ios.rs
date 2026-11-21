@@ -26,7 +26,15 @@ unsafe extern "C" {
     fn hub_ios_webxdc_evaluate(generation: u64, script: *const c_char) -> bool;
     fn hub_ios_webxdc_set_visible(generation: u64, visible: bool) -> i32;
     fn hub_ios_webxdc_set_bounds(generation: u64, x: f64, y: f64, width: f64, height: f64) -> bool;
+    #[cfg(feature = "runtime-e2e")]
+    fn hub_ios_webxdc_snapshot_request(generation: u64) -> bool;
 }
+
+/// The runtime-e2e probe's pending snapshot: the Swift side answers through
+/// [`hub_ios_webxdc_snapshot_result`] once the page's script ran. A product
+/// build never asks, so this stays empty there.
+type PendingSnapshot = Option<(u64, std::sync::mpsc::Sender<String>)>;
+static SNAPSHOT: Mutex<PendingSnapshot> = Mutex::new(None);
 
 /// The rule-list state of the current view, which the Swift side reports
 /// once the asynchronous compile ends.
@@ -98,9 +106,35 @@ pub(super) fn set_bounds(generation: u64, bounds: Bounds) -> Result<(), String> 
     }
 }
 
+/// The hostile fixture's `window.__WEBXDC_PROBE__` (runtime-e2e harness only).
 #[cfg(feature = "runtime-e2e")]
-pub(super) fn snapshot(_generation: u64) -> Result<String, String> {
-    Err("the iOS view has no probe snapshot".to_owned())
+pub(super) fn snapshot(generation: u64) -> Result<String, String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    *SNAPSHOT.lock().unwrap_or_else(PoisonError::into_inner) = Some((generation, sender));
+    // SAFETY: a plain value call.
+    if !unsafe { hub_ios_webxdc_snapshot_request(generation) } {
+        return Err("the mini app view is not open".to_owned());
+    }
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| "the mini app probe snapshot timed out".to_owned())
+}
+
+/// The page's answer to a probe snapshot. The Swift side links it in every
+/// build; only a runtime-e2e build ever asks.
+///
+/// # Safety
+/// `value` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hub_ios_webxdc_snapshot_result(generation: u64, value: *const c_char) {
+    // SAFETY: the caller's contract.
+    let value = unsafe { read(value) }.unwrap_or_else(|| "null".to_owned());
+    let pending = SNAPSHOT.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some((asked, sender)) = pending
+        && asked == generation
+    {
+        let _ = sender.send(value);
+    }
 }
 
 // -- What `IOSWebxdcRunner.swift` reports. --

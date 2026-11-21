@@ -5,10 +5,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 /// Assert one platform run's host status rows. `platform` is Node's name for
-/// a desktop host (`win32`, `darwin`, `linux`) or `android` for the emulator
-/// run, whose view has its own WebView profile and the host's request filter
-/// instead of the desktop engines' closed loopback proxy.
+/// a desktop host (`win32`, `darwin`, `linux`), or `android` / `ios` for a
+/// phone run, whose view has no closed loopback proxy: Android has its own
+/// WebView profile and the host's request filter, iOS a non-persistent store
+/// and the block-all content rule list.
 export function assertPlatformRunStatus(run, label, platform) {
+  const phone = platform === "android" || platform === "ios";
   assert.equal(run.opened?.open, true, `${label}: the runner did not open`);
   assert.equal(run.opened?.available, true, label);
   assert.equal(
@@ -31,8 +33,15 @@ export function assertPlatformRunStatus(run, label, platform) {
       ? `${label}: the view's WebView profile must be deleted`
       : `${label}: the view data directory must be gone`,
   );
-  if (platform === "android") {
-    assert.equal(run.opened?.proxyPort, null, `${label}: the Android view has no proxy trap`);
+  if (platform === "ios") {
+    assert.equal(
+      run.status?.contentRules,
+      true,
+      `${label}: the block-all content rule list must be installed after the document loads`,
+    );
+  }
+  if (phone) {
+    assert.equal(run.opened?.proxyPort, null, `${label}: a phone view has no proxy trap`);
     assert.ok(
       Number.isInteger(run.status?.blockedLoads),
       `${label}: the status must count the loads the request filter refused`,
@@ -86,11 +95,11 @@ export function assertIncomingUpdate(run, label, number) {
 /// new-window handler records and denies every request it sees; WebKitGTK's
 /// popup blocker refuses a call without a user gesture before that handler
 /// runs, so there `window.open` returning null (or throwing) with an unchanged
-/// native window count is the proof instead. Android's chrome client is told
-/// of a script's window only without its URL: any refusal it recorded, with
-/// the page seeing no window, is the proof there.
+/// native window count is the proof instead. On a phone the engine is told of
+/// a script's window without its URL, or refuses it before the handler: any
+/// refusal it recorded, or the page seeing no window, is the proof there.
 export function assertWindowOpenRefused(run, results, label, platform) {
-  if (platform === "android") {
+  if (platform === "android" || platform === "ios") {
     assert.ok(
       (run.status?.refusedNewWindows?.length ?? 0) > 0 || results.window_open?.outcome === "blocked",
       `${label}: window.open was not refused: handler ${JSON.stringify(run.status?.refusedNewWindows)}, ` +

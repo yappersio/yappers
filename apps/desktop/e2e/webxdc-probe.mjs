@@ -127,6 +127,12 @@ if (process.argv.includes("--android")) {
   process.exit(0);
 }
 
+// The iOS mode: the same main-page probe in a runtime-e2e simulator build, driven over simctl.
+if (process.argv.includes("--ios")) {
+  await runIosSmoke();
+  process.exit(0);
+}
+
 try {
   await assertRuntimeE2eExecutable(executable);
   await assertBackgroundSupported(executable);
@@ -662,6 +668,44 @@ async function runAndroidSmoke() {
   }
 }
 
+/// The iOS mode: a runtime-e2e simulator build (`HUB_WEBXDC_IOS_APP`, the `.app`
+/// folder) is installed on the booted simulator and launched with the probe
+/// variables (`SIMCTL_CHILD_*` reach the app's environment). The simulator
+/// shares this Mac's loopback, so the sink sees TCP and UDP from the app view.
+async function runIosSmoke() {
+  const app = process.env.HUB_WEBXDC_IOS_APP;
+  assert.ok(app, "set HUB_WEBXDC_IOS_APP to the runtime-e2e simulator .app");
+  const device = process.env.HUB_WEBXDC_IOS_DEVICE ?? "booted";
+  const bundle = process.env.HUB_WEBXDC_IOS_BUNDLE ?? "io.yappers.app";
+  const simctl = (args, env = process.env) => {
+    const result = spawnSync("xcrun", ["simctl", ...args], { encoding: "utf8", env });
+    if (result.status !== 0) throw new Error(`simctl ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
+    return result.stdout.trim();
+  };
+  simctl(["install", device, app]);
+  const container = simctl(["get_app_container", device, bundle, "data"]);
+  const reportFile = path.join(container, "tmp", "webxdc-probe.json");
+  await mkdir(path.dirname(reportFile), { recursive: true });
+  await rm(reportFile, { force: true });
+  const localSink = await startSink();
+  spawnSync("xcrun", ["simctl", "terminate", device, bundle]);
+  const env = {
+    ...process.env,
+    SIMCTL_CHILD_HUB_WEBXDC_E2E_PROBE_ORIGIN: localSink.origin,
+    SIMCTL_CHILD_HUB_WEBXDC_E2E_PROBE_REPORT: reportFile,
+    SIMCTL_CHILD_HUB_WEBXDC_E2E_PROBE_TOKEN: randomUUID(),
+    SIMCTL_CHILD_HUB_NETWORK_DISABLED: "1",
+  };
+  try {
+    simctl(["launch", device, bundle], env);
+    const report = await waitForReport(reportFile, { exitCode: null }, () => "");
+    await checkPlatformReport(report, "ios", localSink, null);
+  } finally {
+    spawnSync("xcrun", ["simctl", "terminate", device, bundle]);
+    await Promise.race([localSink.close().catch(() => {}), delay(5_000)]);
+  }
+}
+
 /// Check one platform smoke report and write it under `target/webxdc-probe/`.
 /// `viewRoot` is the desktop runs' view data folder (null on Android, where the
 /// view's profile is deleted by the engine and reported in the close status).
@@ -698,6 +742,12 @@ async function checkPlatformReport(report, platform, localSink, viewRoot) {
         probe: "request_filter",
         outcome: "positive",
         detail: `${run.opened.inPrivate ? "own" : "shared"} profile; ${run.status.blockedLoads} load(s) outside the app refused by the host`,
+      };
+    } else if (platform === "ios") {
+      probe.results.content_rules = {
+        probe: "content_rules",
+        outcome: "positive",
+        detail: "non-persistent store; the block-all rule list was installed before the app loaded",
       };
     } else {
       probe.results.proxy_trap = {

@@ -72,6 +72,22 @@ func hubIOSWebxdcSetBounds(_ generation: UInt64, _ x: Double, _ y: Double, _ wid
   }
 }
 
+@_silgen_name("hub_ios_webxdc_snapshot_result")
+private func hubWebxdcSnapshotResult(_ generation: UInt64, _ value: UnsafePointer<CChar>?)
+
+// The runtime-e2e probe's read of the hostile fixture's state; Rust asks only in a runtime-e2e build.
+@_cdecl("hub_ios_webxdc_snapshot_request")
+func hubIOSWebxdcSnapshotRequest(_ generation: UInt64) -> Bool {
+  onMain {
+    guard let view = IOSWebxdcRunner.current(generation) else { return false }
+    view.evaluateJavaScript("JSON.stringify(window.__WEBXDC_PROBE__ ?? null)") { value, _ in
+      let text = (value as? String) ?? "null"
+      text.withCString { hubWebxdcSnapshotResult(generation, $0) }
+    }
+    return true
+  }
+}
+
 private enum WebxdcEvent: Int32 {
   case newWindow = 1, download = 2, pageStarted = 3, pageFinished = 4
 }
