@@ -224,10 +224,11 @@
   }
 }
 
-/* The stage, not the whole window, owns channel-header density. When a context
- * panel narrows the message area, keep every action reachable and turn only the
- * closed search affordance into its existing icon-button form. */
-@container hub-stage (width < 620px) {
+/* The stage, not the whole window, owns channel-header density. Only when the
+ * stage is narrower than the actions row itself does the closed search affordance
+ * turn into its existing icon-button form; above that the pill keeps its slot, so
+ * opening a context panel never swaps it for an icon mid-motion. */
+@container hub-stage (width < 380px) {
   .hub-scope-channel-header.hub-part-heading {
     flex: 1 1 0;
     overflow: hidden;
