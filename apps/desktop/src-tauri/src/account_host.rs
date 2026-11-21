@@ -5280,10 +5280,14 @@ mod tests {
     /// Every account event goes through `account_events`; only the app-level events emit directly.
     #[test]
     fn account_events_are_gated() {
-        const ALLOWED: [(&str, &str); 4] = [
+        const ALLOWED: [(&str, &str); 5] = [
             ("startup_recovery.rs", "startup-phase is app-level"),
             ("update_commands.rs", "the updater's progress is app-level"),
             ("runtime_e2e.rs", "the runtime-e2e test hook is app-level"),
+            (
+                "navigation_guard.rs",
+                "a refused navigation is offered to the main window, not an account",
+            ),
             (
                 "account_host.rs",
                 "accounts-phase is app-level to the switcher",
