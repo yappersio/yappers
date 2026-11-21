@@ -62,6 +62,7 @@ pub(super) fn own(
     account: AccountId,
     result: &hub_store::mailbox::own_history::OwnHistoryCommit,
 ) {
+    super::super::parked::own_reads(app, account, result);
     if result.changed || result.cancelled.is_some() {
         super::super::parked::notify(app, account, result.peer, result.cancelled);
     } else if result.catchup_pending {

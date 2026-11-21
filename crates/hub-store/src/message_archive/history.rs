@@ -44,6 +44,9 @@ const SHARE_DECISION_KIND: u8 = 8;
 const POLL_VOTE_KIND: u8 = 9;
 const PIN_KIND: u8 = 10;
 const POLL_END_KIND: u8 = 11;
+/// The account's own Space read positions: one subject per account, the kind and the account.
+const SPACE_READS_KIND: u8 = 12;
+const SPACE_READS_SUBJECT_BYTES: usize = 1 + ACCOUNT_BYTES;
 const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
 /// The decision fields after a share decision's subject header: request id, code and time.
 const SHARE_DECISION_BODY_BYTES: usize = 16 + 2 + 8;
@@ -118,6 +121,9 @@ pub(super) enum LogSubject {
         decision: u16,
         decided_at_ms: u64,
     },
+    /// The account's own newest Space read positions (owner decision 2026-11-21): one subject
+    /// per account, so a newer read move replaces the row and the sibling carrier's intent.
+    SpaceReads { account_id: AccountId },
 }
 
 impl LogSubject {
@@ -132,7 +138,8 @@ impl LogSubject {
             | Self::PollDefinition { account_id, .. }
             | Self::PollVote { account_id, .. }
             | Self::PollEnd { account_id, .. }
-            | Self::ShareDecision { account_id, .. } => *account_id,
+            | Self::ShareDecision { account_id, .. }
+            | Self::SpaceReads { account_id } => *account_id,
         }
     }
 
@@ -194,6 +201,13 @@ impl LogSubject {
                 peer_account_id,
                 ..
             } => (SHARE_DECISION_KIND, account_id, peer_account_id, None),
+            // About no conversation: the kind and the account alone.
+            Self::SpaceReads { account_id } => {
+                let mut encoded = Vec::with_capacity(SPACE_READS_SUBJECT_BYTES);
+                encoded.push(SPACE_READS_KIND);
+                encoded.extend_from_slice(account_id.as_bytes());
+                return encoded;
+            }
         };
         let mut encoded = Vec::with_capacity(SUBJECT_HEADER_BYTES + DELIVERY_BYTES);
         encoded.push(kind);
@@ -247,6 +261,17 @@ impl LogSubject {
     }
 
     pub(super) fn decode(encoded: &[u8]) -> Result<Self, MessageArchiveStoreError> {
+        if encoded.first() == Some(&SPACE_READS_KIND) {
+            let account_id = AccountId::from_bytes(
+                encoded[1..]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            if account_id.as_bytes() == &[0; ACCOUNT_BYTES] {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(Self::SpaceReads { account_id });
+        }
         if encoded.len() < SUBJECT_HEADER_BYTES {
             return Err(MessageArchiveStoreError::InvalidRecord);
         }
@@ -555,6 +580,7 @@ pub(super) struct HistoryEntryTables {
     poll_ends: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     pins: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     read_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
+    read_markers: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
 }
 
 impl HistoryEntryTables {
@@ -574,6 +600,7 @@ impl HistoryEntryTables {
             pins: open(schema::MESSAGE_ARCHIVE_DM_PINS)?,
             cleared: open(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
             read_watermarks: open_u64(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?,
+            read_markers: open(schema::ROOM_SCOPED_READ_MARKERS)?,
         })
     }
 
@@ -945,6 +972,29 @@ impl HistoryEntryTables {
                         through_created_at_ms,
                     },
                     8,
+                )
+            }
+            LogSubject::SpaceReads { account_id } => {
+                let reads = crate::room_scoped_read_marker::newest_read_positions(
+                    &self.read_markers,
+                    account_id,
+                )?;
+                if reads.is_empty() {
+                    return Ok(None);
+                }
+                let bytes = reads.len() * (32 + 32 + 8 + 32);
+                (
+                    MessageArchiveHistoryEntry::SpaceReads {
+                        history_seq,
+                        account_id,
+                        reads: hub_core::sibling_wake::SiblingWakeReads {
+                            version: hub_core::wire::WireVersion::new(),
+                            reads: hub_core::bounded::BoundedVec::new(reads)
+                                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+                            ext: Default::default(),
+                        },
+                    },
+                    bytes,
                 )
             }
             LogSubject::ShareDecision {

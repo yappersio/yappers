@@ -37,7 +37,12 @@ fn states(network: &PushNetwork) -> Snapshot {
     ) else {
         return Snapshot::default();
     };
-    let siblings = lists_sibling(authority.manifest(), network.device.device_id());
+    // A removed device leaves the manifest: it is no longer a reason to sign a read record.
+    let siblings = crate::dm_history::has_other_active_device(
+        authority.manifest(),
+        network.device.device_id(),
+        network.device.generation(),
+    );
     let mut latest = BTreeMap::<Device, (u64, SiblingWakeState)>::new();
     for op in &prepared.base.domain().decoded {
         let DecodedDomainBody::SiblingWakeState(state) = op.body() else {
@@ -85,7 +90,7 @@ fn adopt_reads(app: &Arc<HubApp>, snapshot: &Snapshot, adopted: &mut ReadPositio
     if fresh.is_empty() {
         return false;
     }
-    match crate::run_store_work(|| app.scoped_rooms().adopt_sibling_reads(&fresh)) {
+    match crate::run_store_work(|| crate::scoped_room::adopt_sibling_reads(app, &fresh)) {
         Ok(settled) => {
             let left = fresh.len() > settled.len();
             for key in settled {
@@ -221,10 +226,21 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                         .reads_dirty
                         .store(false, std::sync::atomic::Ordering::Release);
                     let published_reads = crate::run_store_work(|| {
-                        app.account_checkpoints().publish_sibling_wake_reads(
-                            &network.device,
-                            crate::push_registration::transport::wall_ms(),
-                        )
+                        let now = crate::push_registration::transport::wall_ms();
+                        let more = app
+                            .account_checkpoints()
+                            .publish_sibling_wake_reads(&network.device, now)?;
+                        // The same newest positions ride the DM history log, whose carrier
+                        // reaches a sibling that is never online with this one: one
+                        // latest-state row and intent per account, replaced by the next.
+                        if let Err(error) = app.store().message_archive().note_space_reads(
+                            network.account_id,
+                            crate::dm_history::carries_to_siblings(&app, network.account_id),
+                            now,
+                        ) {
+                            tracing::debug!(?error, "Space reads carrier note deferred");
+                        }
+                        Ok::<_, crate::account_checkpoint::AccountCheckpointError>(more)
                     });
                     // Remaining work or a failure waits for the next chunk's turn, not a poll.
                     if !matches!(published_reads, Ok(false)) {

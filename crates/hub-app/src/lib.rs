@@ -106,6 +106,7 @@ mod lock_settings;
 mod own_devices;
 mod runtime_actor;
 pub mod sibling_wake;
+pub use sibling_wake::ReadElsewhere;
 mod space_waker;
 mod sticker_image;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};

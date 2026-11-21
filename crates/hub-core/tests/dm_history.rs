@@ -296,12 +296,12 @@ fn a_history_pin_entry_is_kind_ten_and_a_reader_without_it_moves_past() {
     row.validate_shape().unwrap();
 
     // A kind this build does not know, even as 10 is, keeps its bytes and
-    // still pages the cursor past it.
-    let unknown_kind = postcard::from_bytes::<DmHistoryEntryKind>(&[18]).unwrap();
+    // still pages the cursor past it. 18 is the Space reads row now.
+    let unknown_kind = postcard::from_bytes::<DmHistoryEntryKind>(&[20]).unwrap();
     let elsewhere = raw_entry(9, peer(), unknown_kind, vec![1, 2, 3]);
     assert!(matches!(
         elsewhere.decode(),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(18)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(20)))
     ));
     elsewhere.validate_shape().unwrap();
     page(vec![row, elsewhere], 9, 9).validate_shape().unwrap();
@@ -965,3 +965,87 @@ fn poll_history_entries_round_trip_under_even_kinds() {
     refused.ended_at_ms = 0;
     assert!(refused.validate_shape().is_err());
 }
+
+/// The own-account Space reads row (owner decision 2026-11-21): kind 18, even so an older
+/// sibling skips it, a [`hub_core::sibling_wake::SiblingWakeReads`] payload, and fixed bytes.
+/// A build that does not know it pages past it as an unknown kind (P-FORWARD-COMPAT), and an
+/// unknown even field in its payload is ignored.
+#[test]
+fn space_reads_rows_are_even_round_trip_and_match_their_golden_bytes() {
+    use hub_core::{
+        bounded::BoundedVec,
+        ids::{RoomChannelId, RoomId, RoomOperationId},
+        sibling_wake::{SiblingWakeReads, WakeRead},
+    };
+    let reads = SiblingWakeReads {
+        version: WireVersion::new(),
+        reads: BoundedVec::new(vec![
+            WakeRead {
+                room: RoomId::from_bytes([1; 32]),
+                channel: RoomChannelId::from_bytes([2; 32]),
+                created_at_ms: 1_700_000_000_000,
+                operation: RoomOperationId::from_bytes([3; 32]),
+            },
+            WakeRead {
+                room: RoomId::from_bytes([1; 32]),
+                channel: RoomChannelId::from_bytes([4; 32]),
+                created_at_ms: 1_700_000_000_500,
+                operation: RoomOperationId::from_bytes([5; 32]),
+            },
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    let own = AccountId::from_bytes([9; 32]);
+    let row =
+        DmHistoryEntry::encode(7, own, &DecodedDmHistoryEntry::SpaceReads(reads.clone())).unwrap();
+    assert_eq!(row.kind, DmHistoryEntryKind::SPACE_READS);
+    assert_eq!(row.kind.code(), 18);
+    assert_eq!(
+        row.kind.code() % 2,
+        0,
+        "an older sibling must be able to skip it"
+    );
+    assert!(row.kind.is_known());
+    assert_eq!(row.peer, own);
+    assert_eq!(
+        postcard::to_allocvec(&row).unwrap(),
+        hex(SPACE_READS_ROW_HEX),
+        "golden bytes of the Space reads row"
+    );
+    assert_eq!(
+        row.decode().unwrap(),
+        DecodedDmHistoryEntry::SpaceReads(reads)
+    );
+    row.validate_shape().unwrap();
+
+    // An unknown even field in its payload is ignorable: the row still decodes. An empty
+    // extension region is left off, so the field's region follows the reads.
+    let mut payload = row.payload.as_slice().to_vec();
+    payload.extend_from_slice(&[3, 2, 1, 9]);
+    let future = raw_entry(7, own, DmHistoryEntryKind::SPACE_READS, payload);
+    assert!(matches!(
+        future.decode(),
+        Ok(DecodedDmHistoryEntry::SpaceReads(_))
+    ));
+    // An unknown odd field is critical: the row decodes as unknown, and still pages.
+    let mut payload = row.payload.as_slice().to_vec();
+    payload.extend_from_slice(&[3, 3, 1, 9]);
+    let critical = raw_entry(7, own, DmHistoryEntryKind::SPACE_READS, payload);
+    assert!(matches!(
+        critical.decode(),
+        Err(CanonicalWireError::Unknown(_))
+    ));
+    critical.validate_shape().unwrap();
+}
+
+const SPACE_READS_ROW_HEX: &str = concat!(
+    "0709090909090909090909090909090909090909090909090909090909090909",
+    "0912ce0101020101010101010101010101010101010101010101010101010101",
+    "0101010101010202020202020202020202020202020202020202020202020202",
+    "02020202020280d095ffbc310303030303030303030303030303030303030303",
+    "0303030303030303030303030101010101010101010101010101010101010101",
+    "0101010101010101010101010404040404040404040404040404040404040404",
+    "040404040404040404040404f4d395ffbc310505050505050505050505050505",
+    "050505050505050505050505050505050505",
+);

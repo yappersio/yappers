@@ -402,7 +402,7 @@ async fn sibling_wake_interests_and_reads_sync_and_the_read_moves_the_siblings_u
         "a synced record moves nothing until it is adopted"
     );
     assert_eq!(
-        b.app.scoped_rooms().adopt_sibling_reads(&reads).unwrap(),
+        crate::scoped_room::adopt_sibling_reads(&b.app, &reads).unwrap(),
         vec![(room, channel)]
     );
     assert_eq!(

@@ -56,11 +56,7 @@ fn adopt(device: &Device) -> Vec<(RoomId, RoomChannelId)> {
         .prepare_rebuilt_account_view(device.account_id())
         .unwrap();
     let reads = crate::sibling_wake::observed_reads(&prepared.base.domain().decoded);
-    device
-        .app
-        .scoped_rooms()
-        .adopt_sibling_reads(&reads)
-        .unwrap()
+    crate::scoped_room::adopt_sibling_reads(&device.app, &reads).unwrap()
 }
 
 fn read_records(device: &Device) -> usize {
@@ -127,7 +123,19 @@ async fn a_read_on_one_device_clears_the_channel_on_its_sibling_and_never_on_a_f
         3,
         "nothing moves before adoption"
     );
+    let mut elsewhere = b.app.subscribe_reads_elsewhere();
     assert_eq!(adopt(&b), vec![(room, channel)]);
+    assert_eq!(
+        elsewhere.try_recv().unwrap(),
+        (
+            b.account_id(),
+            crate::ReadElsewhere::Channel {
+                room_id: room,
+                channel_id: channel,
+            }
+        ),
+        "the host is told to dismiss the channel's notices on d2"
+    );
     assert_eq!(marker(&b, room, channel), Some(foreign[2]));
     assert_eq!(unread(&b, room, channel), 0, "reading on d1 cleared d2");
 
@@ -135,11 +143,15 @@ async fn a_read_on_one_device_clears_the_channel_on_its_sibling_and_never_on_a_f
     let mut older = crate::sibling_wake::ReadPositions::new();
     older.insert((room, channel), foreign[0]);
     assert_eq!(
-        b.app.scoped_rooms().adopt_sibling_reads(&older).unwrap(),
+        crate::scoped_room::adopt_sibling_reads(&b.app, &older).unwrap(),
         vec![(room, channel)]
     );
     assert_eq!(marker(&b, room, channel), Some(foreign[2]));
     assert_eq!(unread(&b, room, channel), 0);
+    assert!(
+        elsewhere.try_recv().is_err(),
+        "an older read dismisses nothing"
+    );
 
     // A friend's account never holds the record, so its own marker never moves.
     assert_eq!(read_records(&friend), 0);
@@ -154,7 +166,11 @@ async fn a_removed_device_is_no_longer_a_sibling_to_sign_reads_for() {
     pair(&a, &b);
     let lists_sibling = || {
         let authority = a.app.current_manifest_authority(a.account_id()).unwrap();
-        crate::sibling_wake::lists_sibling(authority.manifest(), a.device_id())
+        crate::dm_history::has_other_active_device(
+            authority.manifest(),
+            a.device_id(),
+            a.device.generation(),
+        )
     };
     assert!(lists_sibling());
     revoke(&a, &b);

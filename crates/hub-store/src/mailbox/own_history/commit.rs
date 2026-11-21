@@ -60,6 +60,8 @@ impl MailboxRepository<'_> {
             cancelled: None,
             parked: false,
             catchup_pending: catchup,
+            read: false,
+            space_reads: None,
         };
         if let Some(witness) = &prepared.replay {
             let previous = held
@@ -82,7 +84,9 @@ impl MailboxRepository<'_> {
                     )?;
                     result.changed = outcome.changed;
                     result.cancelled = outcome.cancelled;
+                    result.read = outcome.changed && effect.is_read();
                 }
+                Effect::SpaceReads(reads) => result.space_reads = Some(reads.clone()),
                 Effect::Park(_) => result.parked = true,
                 Effect::NotAddressed => return Err(MailboxError::PendingAuthority),
             }
@@ -103,7 +107,9 @@ impl MailboxRepository<'_> {
                     )?;
                     result.changed = outcome.changed;
                     result.cancelled = outcome.cancelled;
+                    result.read = outcome.changed && effect.is_read();
                 }
+                Effect::SpaceReads(reads) => result.space_reads = Some(reads.clone()),
                 Effect::Park(value) => {
                     crate::parked_unknown::park_in_write(&write, value)?;
                     result.parked = true;

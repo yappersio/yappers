@@ -8,7 +8,7 @@
 //! `reads_dirty` flag; it signs the newest position per channel into one account-private
 //! read record (`SiblingWakeReads`), at most one per two seconds, which own-account sync
 //! carries to every active sibling and nothing else. A sibling adopts it through
-//! [`ScopedRoomUseCases::adopt_sibling_reads`]: max under G9 order, so an older position never
+//! [`adopt_sibling_reads`]: max under G9 order, so an older position never
 //! un-reads. Each device also derives a local read position when it admits a verified message
 //! written by its own account, including a sibling device's.
 //!
@@ -320,89 +320,6 @@ impl ScopedRoomUseCases {
         Err(ScopedRoomError::ActionAdmissionUnavailable.into())
     }
 
-    /// Adopts `reads`, the newest read position per channel this account's devices signed
-    /// (owner decision 2026-11-21): each channel's marker moves to `max(current, read)` under
-    /// G9 order, one store write per Space, and a channel it moves drops its late arrivals and
-    /// tells the channel list, the Space totals, the dashboard and the inbox. An older or equal
-    /// position changes nothing.
-    ///
-    /// Returns the channels settled: adopted, already covered, or of a Space this account
-    /// left. A Space whose account evidence moved during the call is left out, for the next
-    /// pass. Costs one point read per channel; nothing per member.
-    pub(crate) fn adopt_sibling_reads(
-        &self,
-        reads: &crate::sibling_wake::ReadPositions,
-    ) -> Result<Vec<(RoomId, RoomChannelId)>, ScopedReadMarkerError> {
-        let local_account_id = self.local_account_id()?;
-        let mut by_room = std::collections::BTreeMap::<RoomId, Vec<_>>::new();
-        let mut settled = Vec::new();
-        for (&(room_id, channel_id), &(created_at_ms, operation_id)) in reads {
-            // A signed position always names a create; a zero id is no position at all.
-            if operation_id.as_bytes() == &[0; 32] {
-                settled.push((room_id, channel_id));
-                continue;
-            }
-            by_room.entry(room_id).or_default().push((
-                channel_id,
-                RoomScopedReadMarkerPosition::new(created_at_ms, operation_id),
-            ));
-        }
-        for (room_id, marks) in by_room {
-            let evidence_revision =
-                match super::space_directory::read_hint_admission(&self.app, room_id) {
-                    super::space_directory::ReadHintAdmission::Current(revision) => revision,
-                    super::space_directory::ReadHintAdmission::Departed => {
-                        settled.extend(marks.iter().map(|(channel_id, _)| (room_id, *channel_id)));
-                        continue;
-                    }
-                    super::space_directory::ReadHintAdmission::Deferred => continue,
-                };
-            let Some(adopted) = self
-                .app
-                .store()
-                .adopt_room_scoped_read_markers_if_evidence_current(
-                    local_account_id,
-                    room_id,
-                    &marks,
-                    evidence_revision,
-                )?
-            else {
-                continue;
-            };
-            settled.extend(adopted.iter().map(|read| (room_id, read.channel_id)));
-            let moved: Vec<_> = adopted
-                .iter()
-                .filter(|read| read.moved)
-                .map(|read| StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id: read.channel_id,
-                })
-                .collect();
-            if moved.is_empty() {
-                continue;
-            }
-            self.app.scoped_room_runtime.invalidate_dashboard(&moved);
-            // No reader on this device marked these, so none updates its counts itself: each
-            // moved channel's scope asks the channel list to read them again, as a first
-            // catch-up does.
-            let _ = self.app.publish_state_invalidation(
-                local_account_id,
-                [
-                    StateInvalidationScope::SpaceList,
-                    StateInvalidationScope::SpaceDashboard { room_id },
-                ]
-                .into_iter()
-                .chain(moved),
-            );
-            tracing::info!(
-                target: "hub_latency",
-                room = %crate::latency_trace::Short(room_id.as_bytes()),
-                "sibling.read.adopted"
-            );
-        }
-        Ok(settled)
-    }
-
     /// The local account's current read marker for `channel_id`, or `None`
     /// if this device has never marked anything read there.
     ///
@@ -552,4 +469,95 @@ impl ScopedRoomUseCases {
         );
         Ok(true)
     }
+}
+
+/// Adopts `reads`, the newest read position per channel this account's devices signed
+/// (owner decision 2026-11-21): each channel's marker moves to `max(current, read)` under
+/// G9 order, one store write per Space, and a channel it moves drops its late arrivals and
+/// tells the channel list, the Space totals, the dashboard and the inbox, and dismisses the
+/// channel's notices on this device ([`crate::ReadElsewhere`]). An older or equal
+/// position changes nothing.
+///
+/// Returns the channels settled: adopted, already covered, or of a Space this account
+/// left. A Space whose account evidence moved during the call is left out, for the next
+/// pass. Costs one point read per channel; nothing per member.
+pub(crate) fn adopt_sibling_reads(
+    app: &crate::HubApp,
+    reads: &crate::sibling_wake::ReadPositions,
+) -> Result<Vec<(RoomId, RoomChannelId)>, ScopedReadMarkerError> {
+    let local_account_id = app.scoped_room_runtime.local_account_id(app.store())?;
+    let mut by_room = std::collections::BTreeMap::<RoomId, Vec<_>>::new();
+    let mut settled = Vec::new();
+    for (&(room_id, channel_id), &(created_at_ms, operation_id)) in reads {
+        // A signed position always names a create; a zero id is no position at all.
+        if operation_id.as_bytes() == &[0; 32] {
+            settled.push((room_id, channel_id));
+            continue;
+        }
+        by_room.entry(room_id).or_default().push((
+            channel_id,
+            RoomScopedReadMarkerPosition::new(created_at_ms, operation_id),
+        ));
+    }
+    for (room_id, marks) in by_room {
+        let evidence_revision = match super::space_directory::read_hint_admission(app, room_id) {
+            super::space_directory::ReadHintAdmission::Current(revision) => revision,
+            super::space_directory::ReadHintAdmission::Departed => {
+                settled.extend(marks.iter().map(|(channel_id, _)| (room_id, *channel_id)));
+                continue;
+            }
+            super::space_directory::ReadHintAdmission::Deferred => continue,
+        };
+        let Some(adopted) = app
+            .store()
+            .adopt_room_scoped_read_markers_if_evidence_current(
+                local_account_id,
+                room_id,
+                &marks,
+                evidence_revision,
+            )?
+        else {
+            continue;
+        };
+        settled.extend(adopted.iter().map(|read| (room_id, read.channel_id)));
+        let moved: Vec<_> = adopted
+            .iter()
+            .filter(|read| read.moved)
+            .map(|read| StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id: read.channel_id,
+            })
+            .collect();
+        if moved.is_empty() {
+            continue;
+        }
+        app.scoped_room_runtime.invalidate_dashboard(&moved);
+        // No reader on this device marked these, so none updates its counts itself: each
+        // moved channel's scope asks the channel list to read them again, as a first
+        // catch-up does.
+        for read in adopted.iter().filter(|read| read.moved) {
+            app.read_elsewhere(
+                local_account_id,
+                crate::ReadElsewhere::Channel {
+                    room_id,
+                    channel_id: read.channel_id,
+                },
+            );
+        }
+        let _ = app.publish_state_invalidation(
+            local_account_id,
+            [
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::SpaceDashboard { room_id },
+            ]
+            .into_iter()
+            .chain(moved),
+        );
+        tracing::info!(
+            target: "hub_latency",
+            room = %crate::latency_trace::Short(room_id.as_bytes()),
+            "sibling.read.adopted"
+        );
+    }
+    Ok(settled)
 }

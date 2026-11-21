@@ -386,6 +386,50 @@ impl Store {
     }
 }
 
+/// `account`'s newest read positions in `table` (the read-marker table), at most
+/// [`hub_core::sibling_wake::MAX_WAKE_READS`], sorted by room and channel: the latest-state
+/// Space reads row of the DM history log (owner decision 2026-11-21). A row that does not
+/// decode is skipped. One pass over the account's markers.
+pub(crate) fn newest_read_positions(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account: AccountId,
+) -> Result<Vec<hub_core::sibling_wake::WakeRead>, StoreError> {
+    let mut newest = std::collections::BinaryHeap::new();
+    for row in table.range::<&[u8]>(account.as_bytes().as_slice()..)? {
+        let (key, value) = row?;
+        let key = key.value();
+        if !key.starts_with(account.as_bytes()) {
+            break;
+        }
+        if key.len() != KEY_BYTES {
+            continue;
+        }
+        let Ok(position) = decode_value(value.value()) else {
+            continue;
+        };
+        let room = RoomId::from_bytes(key[32..64].try_into().expect("checked key length"));
+        let channel = RoomChannelId::from_bytes(key[64..].try_into().expect("checked key length"));
+        // A min-heap of the newest: the oldest kept leaves first past the bound.
+        newest.push(std::cmp::Reverse((position, room, channel)));
+        if newest.len() > hub_core::sibling_wake::MAX_WAKE_READS {
+            newest.pop();
+        }
+    }
+    let mut reads: Vec<_> = newest
+        .into_iter()
+        .map(
+            |std::cmp::Reverse((position, room, channel))| hub_core::sibling_wake::WakeRead {
+                room,
+                channel,
+                created_at_ms: position.created_at_ms,
+                operation: position.operation_id,
+            },
+        )
+        .collect();
+    reads.sort_by_key(|read| (read.room, read.channel));
+    Ok(reads)
+}
+
 /// Which late-unread rows (`room_scoped_late_unread`) a marker write also clears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LateClear {

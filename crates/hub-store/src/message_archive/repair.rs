@@ -1123,6 +1123,8 @@ fn subject_held(
         }
         // The share decision is the log row itself; its row table keeps it.
         LogSubject::ShareDecision { .. } => true,
+        // The Space reads row is read from the read-marker table when served; it stands alone.
+        LogSubject::SpaceReads { .. } => true,
     })
 }
 

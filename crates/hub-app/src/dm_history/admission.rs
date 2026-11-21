@@ -402,12 +402,38 @@ pub(super) async fn apply_entry(
             }
             changed || cancelled
         }
-        DecodedDmHistoryEntry::Read(read) => archive.apply_copied_read_at(
-            identity.account_id(),
-            entry.peer,
-            read.through_created_at_ms,
-            now,
-        )?,
+        DecodedDmHistoryEntry::Read(read) => {
+            let moved = archive.apply_copied_read_at(
+                identity.account_id(),
+                entry.peer,
+                read.through_created_at_ms,
+                now,
+            )?;
+            if moved {
+                app.read_elsewhere(
+                    identity.account_id(),
+                    crate::ReadElsewhere::Direct {
+                        peer_account_id: entry.peer,
+                    },
+                );
+            }
+            moved
+        }
+        // The account's own Space read positions: adopted as account sync's are; they publish
+        // their own invalidations, so the DM history needs no nudge.
+        DecodedDmHistoryEntry::SpaceReads(reads) => {
+            if entry.peer != identity.account_id() {
+                return Err(DmHistoryError::InvalidPage("space reads about a contact"));
+            }
+            // A fault leaves the positions to account sync, which carries them too.
+            if let Err(error) = crate::scoped_room::adopt_sibling_reads(
+                app,
+                &crate::sibling_wake::read_positions(&reads),
+            ) {
+                tracing::debug!(?error, "dm history: Space reads adoption deferred");
+            }
+            false
+        }
         DecodedDmHistoryEntry::Pin(pin) => {
             if pin.actor != identity.account_id() && pin.actor != entry.peer {
                 return Err(DmHistoryError::InvalidPage("pin by an outsider"));

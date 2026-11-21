@@ -8,7 +8,7 @@ use hub_crypto::DeviceKeyBundle;
 use hub_store::mailbox::{
     MailboxError, MailboxResult, MailboxScanCursor, parked::ParkedMailboxIssue,
 };
-pub(crate) use process::notify;
+pub(crate) use process::{notify, own_reads};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -223,6 +223,7 @@ impl ParkedReplayCoordinator {
                             let _guard = guard;
                             let result = app.store().mailbox().commit_own_history(*prepared)?;
                             if !result.parked {
+                                process::own_reads(app, account, &result);
                                 process::notify(app, account, result.peer, result.cancelled);
                             }
                             Ok(result.parked)

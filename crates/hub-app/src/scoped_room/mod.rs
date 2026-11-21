@@ -480,6 +480,7 @@ pub use projection::{
 pub use purge::{ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow};
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
 pub use read_marker::ScopedReadMarkerError;
+pub(crate) use read_marker::adopt_sibling_reads;
 pub use roles::ScopedRoleLook;
 pub use search::{
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, ScopedMessageSearchCursor, ScopedMessageSearchError,
