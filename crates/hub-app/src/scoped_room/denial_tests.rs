@@ -59,6 +59,9 @@ mod app_lane_tests;
 /// Webxdc S6's app room tests run on the same fixture.
 #[path = "app_room_tests.rs"]
 mod app_room_tests;
+/// Hunt lane `apps` (2026-11-21): failing proofs, ignored with their ids.
+#[path = "hunt_apps_tests.rs"]
+mod hunt_apps_tests;
 
 struct TestAccount {
     _dir: tempfile::TempDir,
