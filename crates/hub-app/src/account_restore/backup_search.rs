@@ -758,7 +758,6 @@ impl Search {
             registry.as_ref(),
             &self.prepared.secrets,
             &self.endpoint,
-            self.mode,
             (self.identity.account_id(), self.identity.iroh_endpoint_id()),
             self.prepared.nonce,
             RESTORE_LOCATOR_MAX_LIFETIME_MS,
@@ -1784,7 +1783,6 @@ mod tests {
             &registry,
             &secrets,
             &endpoint,
-            EndpointMode::LocalOnly,
             (secrets.account_id(), claimant),
             [7; 32],
             RESTORE_LOCATOR_MAX_LIFETIME_MS,
@@ -1810,7 +1808,7 @@ mod tests {
             &grant,
             &locator,
             IrohEndpointId::from_bytes([3; 32]),
-            friends::route_hints(&endpoint, EndpointMode::LocalOnly),
+            friends::route_hints(&endpoint),
         );
         assert!(hint.validate_at(later).is_ok());
         endpoint.close().await;

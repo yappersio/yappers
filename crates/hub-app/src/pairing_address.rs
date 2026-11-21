@@ -17,7 +17,9 @@ pub(crate) const fn pairing_relay_wait(mode: EndpointMode) -> Duration {
 }
 
 /// The address a pairing code names for `endpoint`, once it has a route the other device can
-/// dial ([`hub_net::wait_until_reachable`], waiting at most `relay_wait` for its home relay).
+/// dial ([`hub_net::wait_until_reachable`], waiting at most `relay_wait` for its home relay):
+/// its shareable address ([`hub_net::shareable_addr`]), so a privacy-mode code names its
+/// relay alone, never an IP address.
 pub(crate) async fn pairing_address(
     endpoint: &hub_net::IrohEndpoint,
     mode: EndpointMode,
@@ -27,5 +29,5 @@ pub(crate) async fn pairing_address(
     hub_net::wait_until_reachable_or_last_resort(endpoint, mode, relay_wait, last_resort)
         .await
         .map_err(|_| crate::DevicePairingError::NetworkNotReady)?;
-    Ok(endpoint.addr())
+    Ok(hub_net::shareable_addr(endpoint))
 }

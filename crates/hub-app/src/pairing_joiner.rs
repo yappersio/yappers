@@ -1525,6 +1525,24 @@ mod start_route_tests {
         endpoint.close().await;
     }
 
+    /// A privacy-mode pairing code names no IP address: the address it is built from
+    /// (`pairing_address`, [`hub_net::shareable_addr`]) has its relay alone, so a device
+    /// without a relay yet makes no code at all rather than one naming its LAN address.
+    #[tokio::test]
+    async fn a_privacy_pairing_code_names_no_ip_address() {
+        let endpoint = crate::privacy_test_endpoint::privacy_lan_endpoint(0x7c).await;
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        // The endpoint's full address would make a code naming its LAN address.
+        assert!(pairing_payload(&endpoint.addr(), &device, &mut OsEntropy).is_ok());
+        let shared = hub_net::shareable_addr(&endpoint);
+        assert_eq!(shared.ip_addrs().count(), 0);
+        assert!(matches!(
+            pairing_payload(&shared, &device, &mut OsEntropy),
+            Err(DevicePairingError::NetworkNotReady)
+        ));
+        endpoint.close().await;
+    }
+
     /// A pairing code names a route or is not built: an address with neither
     /// a direct address nor a relay URL is `NetworkNotReady`, and one with a
     /// relay URL makes a code that decodes back to the same offer.

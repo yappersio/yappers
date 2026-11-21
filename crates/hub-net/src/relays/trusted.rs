@@ -132,6 +132,17 @@ fn allows(table: &Table, local: EndpointId, relay: &RelayUrl, remote: Option<End
         .is_some_and(|binds| binds.values().all(|policy| policy.allows(relay, remote)))
 }
 
+/// Whether a bind of `local` runs in privacy mode now (what [`crate::shareable_addr`] asks).
+pub(crate) fn runs_in_privacy_mode(local: EndpointId) -> bool {
+    with_table(|table| {
+        table.get(&local).is_some_and(|binds| {
+            binds
+                .values()
+                .any(|policy| matches!(policy, Policy::Trusted(_)))
+        })
+    })
+}
+
 /// The relays `choice` trusts: the build's defaults and each relay of the choice.
 fn chosen(choice: &RelayChoice) -> BTreeSet<RelayUrl> {
     let mut relays: BTreeSet<RelayUrl> = super::default_relay_map().urls();

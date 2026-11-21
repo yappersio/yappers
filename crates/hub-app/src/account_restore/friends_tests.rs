@@ -224,10 +224,9 @@ fn an_unreadable_torn_or_stretched_wait_file_is_tolerated() {
 
 // -- Routes --
 
-/// Privacy mode (relays only) publishes and sends relay-only hints: no IP address, in a
-/// restore locator or in a holder hint.
+/// A hint names at most one IP address and one relay of the address it is made from.
 #[test]
-fn privacy_mode_hints_name_no_ip_address() {
+fn hints_name_one_ip_address_and_one_relay() {
     let addr = hub_net::endpoint_addr_from_hints(
         endpoint_id(3),
         &DirectAddresses::new(vec![
@@ -240,12 +239,21 @@ fn privacy_mode_hints_name_no_ip_address() {
         .unwrap(),
     )
     .unwrap();
-    let (direct, relays) = hints_from_addr(&addr, EndpointMode::RelayOnly);
-    assert!(direct.as_slice().is_empty());
-    assert_eq!(relays.as_slice().len(), 1);
-    let (direct, relays) = hints_from_addr(&addr, EndpointMode::Public);
+    let (direct, relays) = hints_from_addr(&addr);
     assert_eq!(direct.as_slice()[0].as_str(), "192.0.2.7:4433");
     assert_eq!(relays.as_slice().len(), 1);
+}
+
+/// A privacy-mode device's restore locator and holder hints, which the short-code registry
+/// and friends carry, name no IP address, though its full address names its LAN address.
+#[tokio::test]
+async fn a_privacy_devices_restore_hints_name_no_ip_address() {
+    let endpoint = crate::privacy_test_endpoint::privacy_lan_endpoint(0x7f).await;
+    let (full, _) = hints_from_addr(&endpoint.addr());
+    assert!(!full.as_slice().is_empty());
+    let (direct, _) = route_hints(&endpoint);
+    assert!(direct.as_slice().is_empty());
+    endpoint.close().await;
 }
 
 // -- The restoring side --
@@ -1149,7 +1157,6 @@ async fn a_lookup_that_hangs_is_given_up_after_its_timeout() {
             Duration::from_millis(300),
             Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>,
             endpoint.clone(),
-            EndpointMode::LocalOnly,
             grant,
         ),
     )

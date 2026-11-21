@@ -66,6 +66,17 @@ impl ScopedEndpointHint {
         + postcard_varint_bytes(RELAY_URLS)
         + RELAY_URLS * (postcard_varint_bytes(RELAY_URL_BYTES) + RELAY_URL_BYTES);
 
+    /// The hint a device shares of its own `endpoint` in a link, a ticket or
+    /// a hint for a non-member: [`Self::from_endpoint_addr`] of its shareable
+    /// address ([`hub_net::shareable_addr`]), so in privacy mode it names the
+    /// relay alone and is [`ScopedEndpointHintError::NoAddress`] without one,
+    /// never a LAN address.
+    pub fn of_local_endpoint(
+        endpoint: &hub_net::IrohEndpoint,
+    ) -> Result<Self, ScopedEndpointHintError> {
+        Self::from_endpoint_addr(&hub_net::shareable_addr(endpoint))
+    }
+
     /// Builds the hint for a live endpoint's own address -- the local
     /// endpoint's, when a device shares a link
     /// (`crate::AccountNetworkRuntime::scoped_endpoint_hint`): its relay URLs
@@ -309,6 +320,21 @@ mod tests {
         );
         assert!(hint.relay_urls().is_empty());
         assert_eq!(hint.endpoint_addr().unwrap(), address);
+    }
+
+    /// A privacy-mode device shares no hint naming an IP address: without a
+    /// relay it has none to share, though its full address would name its LAN
+    /// address, and so would a link or ticket made from it.
+    #[tokio::test]
+    async fn a_privacy_endpoints_own_hint_names_no_ip_address() {
+        let endpoint = crate::privacy_test_endpoint::privacy_lan_endpoint(0x7d).await;
+        let full = ScopedEndpointHint::from_endpoint_addr(&endpoint.addr()).unwrap();
+        assert!(!full.direct_addresses().is_empty());
+        assert_eq!(
+            ScopedEndpointHint::of_local_endpoint(&endpoint),
+            Err(ScopedEndpointHintError::NoAddress)
+        );
+        endpoint.close().await;
     }
 
     #[test]

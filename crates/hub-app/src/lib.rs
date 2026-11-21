@@ -106,6 +106,8 @@ mod limits_test_support;
 mod live_dm_rate;
 mod lock_settings;
 mod own_devices;
+#[cfg(test)]
+mod privacy_test_endpoint;
 mod runtime_actor;
 pub mod sibling_wake;
 pub use sibling_wake::ReadElsewhere;

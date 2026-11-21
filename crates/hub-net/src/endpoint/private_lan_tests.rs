@@ -135,3 +135,55 @@ async fn a_privacy_endpoint_shares_private_addresses_alone() {
     endpoint.close().await;
     relay_server.shutdown().await.expect("stop the test relay");
 }
+
+/// What a privacy-mode endpoint hands out of itself (`crate::shareable_addr`) names no IP
+/// address, though it binds and reports LAN addresses; a public endpoint's names them.
+#[tokio::test]
+async fn a_privacy_endpoint_shares_its_relay_alone() {
+    let (_map, relay, relay_server) = run_relay_server().await.expect("start a local test relay");
+    let private = privacy(0xd4, &relay)
+        .test_lan_bindings(loopback_lan())
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, private.online())
+        .await
+        .expect("the endpoint reaches its home relay in time");
+    let reports_lan = || private.addr().ip_addrs().next().is_some();
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while !reports_lan() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the endpoint reports its LAN address");
+    let shared = crate::shareable_addr(&private);
+    assert_eq!(shared.ip_addrs().count(), 0, "{shared:?}");
+    assert_eq!(shared.relay_urls().collect::<Vec<_>>(), vec![&relay]);
+
+    let public = EndpointConfig::new(SecretKey::from_bytes(&[0xd5; 32]), EndpointMode::Public)
+        .relays(unserved_relay_choice())
+        .test_pkarr_relays(Vec::new())
+        .bind()
+        .await
+        .unwrap();
+    // A public endpoint's shared address is all it reports (`address_policy`'s unit test).
+    assert!(crate::relays::trusted::runs_in_privacy_mode(private.id()));
+    assert!(!crate::relays::trusted::runs_in_privacy_mode(public.id()));
+
+    private.close().await;
+    public.close().await;
+    relay_server.shutdown().await.expect("stop the test relay");
+}
+
+/// A relay choice nothing serves: a loopback port with nothing listening.
+fn unserved_relay_choice() -> RelayChoice {
+    let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    RelayChoice::Custom(
+        CustomRelays::parse(&[format!("https://127.0.0.1:{port}").as_str()]).unwrap(),
+    )
+}

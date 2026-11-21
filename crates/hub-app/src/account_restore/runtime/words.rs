@@ -125,7 +125,6 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 registry.as_ref(),
                 &secrets,
                 &endpoint,
-                mode,
                 (status.account_id, status.endpoint_id),
                 nonce,
                 RESTORE_LOCATOR_LIFETIME_MS,

@@ -18,12 +18,11 @@ pub(in crate::account_restore) async fn publish_locator(
     registry: &dyn hub_net::short_code_registry::ShortCodeRegistry,
     secrets: &hub_crypto::RestoreRendezvousSecrets,
     endpoint: &IrohEndpoint,
-    mode: EndpointMode,
     (account_id, claimant_endpoint_id): (hub_core::ids::AccountId, IrohEndpointId),
     nonce: [u8; 32],
     lifetime_ms: u64,
 ) -> Option<tokio::time::Instant> {
-    let routes = crate::account_restore::friends::route_hints(endpoint, mode);
+    let routes = crate::account_restore::friends::route_hints(endpoint);
     let issued_at_ms = unix_now_ms_saturating();
     let locator = hub_core::restore_locator::RestoreLocatorBody {
         ext: Default::default(),
