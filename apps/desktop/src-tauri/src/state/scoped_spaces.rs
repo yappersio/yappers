@@ -79,6 +79,12 @@ pub(crate) enum ScopedErrorKind {
     /// A preview was asked of an attachment longer than the preview cap (plan
     /// slice T4): the viewer offers a save instead.
     AttachmentPreviewTooLarge,
+    /// A mini app bundle over the 10 MB the host reads: a pin naming one is refused, one
+    /// already named never runs.
+    WebxdcBundleTooLarge,
+    /// HUNT-apps-7/10/11: an app room pin that moves the state epoch back, or changes ledger
+    /// mode without a new epoch, or starts a new epoch after a ledger one.
+    WebxdcPinRefused,
     AttachmentPreviewUnsupported,
     AttachmentContentUnavailable,
     AttachmentNoConnectedPeer,
@@ -198,6 +204,8 @@ impl ScopedErrorKind {
             Self::AudioUnavailable => "scoped_audio_unavailable",
             Self::AttachmentNotDownloaded => "scoped_attachment_not_downloaded",
             Self::AttachmentPreviewTooLarge => "scoped_attachment_preview_too_large",
+            Self::WebxdcBundleTooLarge => "webxdc_bundle_too_large",
+            Self::WebxdcPinRefused => "webxdc_pin_refused",
             Self::AttachmentPreviewUnsupported => "scoped_attachment_preview_unsupported",
             Self::AttachmentContentUnavailable => "scoped_attachment_content_unavailable",
             Self::AttachmentNoConnectedPeer => "scoped_attachment_no_connected_peer",
@@ -1476,6 +1484,12 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AppBundleNotDownloaded => ScopedErrorKind::AttachmentNotDownloaded,
         // Webxdc S6: an app room's bundle that does not match its pin never runs.
         E::AppBundleMismatch => ScopedErrorKind::InvalidInput,
+        E::AppBundleTooLarge => ScopedErrorKind::WebxdcBundleTooLarge,
+        E::Rejected(
+            hub_app::ScopedRejectReason::LedgerModeEpochDenied
+            | hub_app::ScopedRejectReason::LedgerModeChangeDenied
+            | hub_app::ScopedRejectReason::AppEpochMovesBack,
+        ) => ScopedErrorKind::WebxdcPinRefused,
         // A serving-only app is an inactive account's, which no command reaches.
         E::AccountNotInitialized | E::AccountAuthorityUnavailable | E::ServingOnly => {
             ScopedErrorKind::Internal

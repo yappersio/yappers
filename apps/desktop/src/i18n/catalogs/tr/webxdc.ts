@@ -56,7 +56,6 @@ export const webxdcMessages = {
   infoChecksum: "Sağlama toplamı",
   infoAddedBy: "Ekleyen",
   infoUpdates: "Kayıtlı güncellemeler",
-  infoUpdatesValue: (count: string, size: string) => `${count} · ${size}`,
   infoRemove: "Bu sohbetten kaldır",
   removeTitle: (name: string) => `${name} kaldırılsın mı?`,
   removeText:

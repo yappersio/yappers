@@ -36,6 +36,7 @@ pub mod device_catalog;
 pub mod device_route_state;
 pub mod device_sync;
 pub mod direct_message;
+pub mod display_text;
 pub mod dm_history;
 /// #182: a friend's approved copy of one DM conversation.
 pub mod dm_history_share;

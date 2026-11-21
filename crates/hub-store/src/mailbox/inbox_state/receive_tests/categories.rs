@@ -207,7 +207,8 @@ fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
         webxdc::{DirectMessageAppUpdate, WEBXDC_UPDATE_CONTENT_TYPE},
     };
     let f = Fixture::new();
-    let instance = [0x41; 16];
+    let instance =
+        hub_core::webxdc::dm_instance_id(f.peer.account(), f.local.account(), &[0x43; 32]);
     let key = hub_crypto::WebxdcStorageKey::for_device(&f.local.device);
     let record = WebxdcInstance {
         account: f.local.account(),
@@ -230,8 +231,6 @@ fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
         },
         next_sequence: 1,
         next_serial: 1,
-        stored_updates: 0,
-        stored_bytes: 0,
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,

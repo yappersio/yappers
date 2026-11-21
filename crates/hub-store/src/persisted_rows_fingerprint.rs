@@ -236,7 +236,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_updates",
     "webxdc_update_authors",
     "webxdc_update_cursors",
-    "webxdc_update_rates",
+    "webxdc_recent_authors",
     "webxdc_pending_updates",
     "webxdc_removed_instances",
     "webxdc_opened_app_rooms",
@@ -398,11 +398,11 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "space_wake_registrations",
     "space_wake_routes",
     "store_audit_state",
-    // Mini apps: an update waiting for its instance message, the per-author flood buckets, and
+    // Mini apps: an update waiting for its instance message, the recent-author causal index, and
     // which app rooms this device pulls the lanes of.
     "webxdc_opened_app_rooms",
     "webxdc_pending_updates",
-    "webxdc_update_rates",
+    "webxdc_recent_authors",
 ];
 /// Every table this schema holds that is the user's data. The release gate compares
 /// all of them across an update; a new schema table must be added here or to

@@ -4438,6 +4438,17 @@ impl<'a> IndexBatch<'a> {
             .ok()
             .and_then(|publication| publication.original_create_operation_id)
             .ok_or_else(corrupt)?;
+        // HUNT-apps-8: an update naming a deleted app message is never queued, as nothing
+        // reads that queue again (the sync that sees the delete drops what waited before it).
+        if let Some(create) = self.content(instance_create)?
+            && create.kind == ContentKind::Create
+            && let Some(raw) = self
+                .rows
+                .get(Table::Messages, &messages_key(instance_create))?
+            && MessageRow::decode(&raw, &create)?.tombstones > 0
+        {
+            return Ok(());
+        }
         self.rows.put(
             Table::AppUpdateQueue,
             &app_update_queue_key(

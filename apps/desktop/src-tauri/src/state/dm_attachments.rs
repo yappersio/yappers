@@ -595,7 +595,7 @@ impl DesktopState {
     ) -> Result<(String, PacketDeliveryResponse), DesktopStateError> {
         use hub_core::{
             content::ContentFileName,
-            webxdc::{WEBXDC_INSTANCE_ID_BYTES, WEBXDC_SALT_BYTES, WebxdcAppMeta},
+            webxdc::{WEBXDC_SALT_BYTES, WebxdcAppMeta},
         };
         use hub_crypto::{EntropySource, OsEntropy};
 
@@ -608,16 +608,11 @@ impl DesktopState {
         if !file_name.as_str().to_ascii_lowercase().ends_with(".xdc") {
             return Err(dm_error(DmAttachmentErrorKind::InvalidInput));
         }
-        let mut instance = [0_u8; WEBXDC_INSTANCE_ID_BYTES];
         let mut salt = [0_u8; WEBXDC_SALT_BYTES];
-        let mut entropy = OsEntropy;
-        entropy
-            .fill(&mut instance)
-            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
-        entropy
+        OsEntropy
             .fill(&mut salt)
             .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
-        if instance == [0; WEBXDC_INSTANCE_ID_BYTES] || salt == [0; WEBXDC_SALT_BYTES] {
+        if salt == [0; WEBXDC_SALT_BYTES] {
             return Err(dm_error(DmAttachmentErrorKind::StorageUnavailable));
         }
         let _content_operation = self
@@ -636,7 +631,7 @@ impl DesktopState {
             .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
         let staging_path = staging_directory.join(format!(
             "webxdc-{}.xdc",
-            hub_app::webxdc::encode_instance_hex(&instance)
+            data_encoding::HEXLOWER.encode(&salt[..16])
         ));
         tokio::fs::write(&staging_path, &bundle)
             .await
@@ -646,6 +641,8 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let local_account = device.identity().account_id();
+        // HUNT-apps-6: the id is bound to this conversation; every reader checks it.
+        let instance = hub_core::webxdc::dm_instance_id(local_account, peer_account, &salt);
         let staged = stage_direct_message_attachments(
             &self.app,
             &blobs,

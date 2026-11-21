@@ -1,10 +1,9 @@
-//! Hunt lane `apps` (2026-11-21): failing proofs against the mini app
-//! (webxdc) update store. Every test here is `#[ignore]`d with its finding id;
-//! run one with `--ignored` to see it fail on today's code.
+//! Hunt lane `apps` (2026-11-21): the mini app (webxdc) update store findings
+//! HUNT-apps-1 to 5 and 9, each a test that failed before its fix.
 
 use hub_core::{
     ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
-    webxdc::{WEBXDC_INSTANCE_UPDATE_LIMIT, WebxdcInstanceId},
+    webxdc::{WebxdcInstanceId, WebxdcSalt, dm_instance_id},
 };
 use hub_store::{Store, WebxdcBundleRef, WebxdcInstance, WebxdcPlace, WebxdcUpdateOutcome};
 use redb::{ReadableTable, TableDefinition};
@@ -12,8 +11,10 @@ use redb::{ReadableTable, TableDefinition};
 const ACCOUNT: AccountId = AccountId::from_bytes([7; 32]);
 const PEER: AccountId = AccountId::from_bytes([8; 32]);
 const PEER_DEVICE: DeviceId = DeviceId::from_bytes([9; 32]);
-const INSTANCE: WebxdcInstanceId = [0x11; 16];
-const OTHER_INSTANCE: WebxdcInstanceId = [0x22; 16];
+const SALT: WebxdcSalt = [0x16; 32];
+const OTHER_SALT: WebxdcSalt = [0x17; 32];
+/// The instance's signed creation, which a friend's pace counts from.
+const CREATED_AT_MS: u64 = 1_000_000;
 
 const UPDATES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("webxdc_updates");
 const INSTANCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("webxdc_instances");
@@ -27,16 +28,21 @@ fn key() -> &'static hub_crypto::WebxdcStorageKey {
     })
 }
 
-fn record(instance: WebxdcInstanceId, delivery: u8) -> WebxdcInstance {
+/// The DM instance `PEER` started with `ACCOUNT` under `salt`.
+fn instance(salt: &WebxdcSalt) -> WebxdcInstanceId {
+    dm_instance_id(PEER, ACCOUNT, salt)
+}
+
+fn record(salt: WebxdcSalt, delivery: u8) -> WebxdcInstance {
     WebxdcInstance {
         account: ACCOUNT,
-        instance,
+        instance: instance(&salt),
         created_by: PEER,
         place: WebxdcPlace::Dm {
             peer: PEER,
             message_delivery_id: DeliveryId::from_bytes([delivery; 16]),
         },
-        salt: [0x16; 32],
+        salt,
         manifest_name: "Shared list".to_owned(),
         icon_hash: None,
         bundle: WebxdcBundleRef {
@@ -49,22 +55,20 @@ fn record(instance: WebxdcInstanceId, delivery: u8) -> WebxdcInstance {
         },
         next_sequence: 1,
         next_serial: 1,
-        stored_updates: 0,
-        stored_bytes: 0,
         dropped_updates: 0,
         last_seen_serial: 0,
-        created_at_ms: 1,
+        created_at_ms: CREATED_AT_MS,
     }
 }
 
-fn open_with(instances: &[WebxdcInstanceId]) -> (Store, tempfile::TempDir) {
+fn open_with(salts: &[WebxdcSalt]) -> (Store, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    for (index, instance) in instances.iter().enumerate() {
+    for (index, salt) in salts.iter().enumerate() {
         assert!(
             store
                 .webxdc_state()
-                .insert_instance(key(), &record(*instance, 0x30 + index as u8))
+                .insert_instance(key(), &record(*salt, 0x30 + index as u8))
                 .unwrap()
         );
     }
@@ -72,12 +76,14 @@ fn open_with(instances: &[WebxdcInstanceId]) -> (Store, tempfile::TempDir) {
 }
 
 /// One friend update as the friend-packet receipt admits it: the author is
-/// the packet's verified sender and `arrived_at_ms` the receiving device's
-/// clock when the packet (live or from the mailbox) reached it.
+/// the packet's verified sender, `signed_at_ms` the packet's signed time and
+/// `arrived_at_ms` the receiving device's clock when the packet (live or from
+/// the mailbox) reached it.
 fn friend_update(
     store: &Store,
     instance: WebxdcInstanceId,
     sequence: u64,
+    signed_at_ms: u64,
     arrived_at_ms: u64,
 ) -> WebxdcUpdateOutcome {
     store
@@ -93,7 +99,7 @@ fn friend_update(
             String::new(),
             Vec::new(),
             arrived_at_ms,
-            WEBXDC_INSTANCE_UPDATE_LIMIT,
+            Some(signed_at_ms),
         )
         .unwrap()
 }
@@ -117,19 +123,16 @@ fn flip_last_byte(path: &std::path::Path, table: TableDefinition<&[u8], &[u8]>, 
 }
 
 /// HUNT-apps-1: the friend paced its moves (one every 10 minutes for 33
-/// hours, far under any flood), but this device was offline and the mailbox
-/// hands all 200 over within one second. The per-author bucket runs on the
-/// local arrival clock, so everything past the 60-update burst is dropped
-/// for good (the packet is receipted), while the friend's own store keeps
-/// all 200: the two sides of the DM app diverge permanently.
+/// hours), but this device was offline and the mailbox hands all 200 over
+/// within one second. The pace is judged on the signed times, so none is lost.
 #[test]
-#[ignore = "HUNT-apps-1: DM app updates are rate-limited on arrival time, so a mailbox catch-up drops paced updates for good"]
 fn dm_updates_paced_by_the_author_survive_a_mailbox_catch_up() {
-    let (store, _temp) = open_with(&[INSTANCE]);
-    let arrived_at_ms = 5_000_000;
+    let (store, _temp) = open_with(&[SALT]);
+    let arrived_at_ms = CREATED_AT_MS + 40 * 24 * 60 * 60 * 1000;
     let mut dropped = Vec::new();
     for sequence in 1..=200 {
-        let outcome = friend_update(&store, INSTANCE, sequence, arrived_at_ms + sequence);
+        let signed = CREATED_AT_MS + sequence * 10 * 60 * 1000;
+        let outcome = friend_update(&store, instance(&SALT), sequence, signed, arrived_at_ms);
         if !matches!(outcome, WebxdcUpdateOutcome::Inserted { .. }) {
             dropped.push((sequence, outcome));
         }
@@ -142,18 +145,15 @@ fn dm_updates_paced_by_the_author_survive_a_mailbox_catch_up() {
     );
 }
 
-/// HUNT-apps-2: a long-lived DM app (a shared list, a long game). The friend
-/// writes one update a minute, always inside its bucket. Past its "remote
-/// share" of 1,000 updates every further update of the friend is dropped
-/// here for ever, while the friend's own device (never bounded, rule 8)
-/// keeps showing them: the app's state forks with no error on either side.
+/// HUNT-apps-2: a long-lived DM app. The friend writes one update a minute;
+/// no count bound drops its 1,001st update while its own device keeps it.
 #[test]
-#[ignore = "HUNT-apps-2: the per-friend share drops a slow honest writer's 1,001st update while its own device keeps it"]
 fn a_slow_friend_never_loses_updates_to_the_instance_share() {
-    let (store, _temp) = open_with(&[INSTANCE]);
+    let (store, _temp) = open_with(&[SALT]);
     let mut first_drop = None;
     for sequence in 1..=1_001_u64 {
-        let outcome = friend_update(&store, INSTANCE, sequence, sequence * 60_000);
+        let signed = CREATED_AT_MS + sequence * 60_000;
+        let outcome = friend_update(&store, instance(&SALT), sequence, signed, signed + 5);
         if first_drop.is_none() && !matches!(outcome, WebxdcUpdateOutcome::Inserted { .. }) {
             first_drop = Some((sequence, outcome));
         }
@@ -165,57 +165,71 @@ fn a_slow_friend_never_loses_updates_to_the_instance_share() {
 }
 
 /// HUNT-apps-3: one sealed update row at rest no longer opens (a flipped
-/// byte). Every later read of the instance fails, so the app never opens
-/// again and no "start fresh" path exists; the rows that are intact are
-/// lost with it.
+/// byte). It is quarantined on its own: the other rows still deliver, and a
+/// re-delivered packet for the lost sequence is judged instead of failing its
+/// receipt for ever.
 #[test]
-#[ignore = "HUNT-apps-3: one unreadable update row makes the whole app unopenable for ever"]
 fn one_corrupt_update_row_does_not_wedge_the_whole_app() {
-    let (store, temp) = open_with(&[INSTANCE]);
+    let (store, temp) = open_with(&[SALT]);
+    let id = instance(&SALT);
     for sequence in 1..=3 {
         assert!(matches!(
-            friend_update(&store, INSTANCE, sequence, 1_000 + sequence),
+            friend_update(
+                &store,
+                id,
+                sequence,
+                CREATED_AT_MS + sequence,
+                CREATED_AT_MS + 10
+            ),
             WebxdcUpdateOutcome::Inserted { .. }
         ));
     }
     let path = store.database_path();
     drop(store);
-    let mut row = instance_key(&INSTANCE);
+    let mut row = instance_key(&id);
     row.extend_from_slice(&2_u64.to_be_bytes());
     flip_last_byte(&path, UPDATES, &row);
     let store = Store::open(Some(temp.path())).unwrap();
-    let read = store
-        .webxdc_state()
-        .updates(key(), ACCOUNT, &INSTANCE, 0, 100);
+    let read = store.webxdc_state().updates(key(), ACCOUNT, &id, 0, 100);
     assert!(
-        read.is_ok(),
+        read.as_ref().is_ok_and(|updates| updates.len() == 2),
         "the app's update log is unreadable after one bad row: {read:?}"
     );
-    // A re-delivered friend packet for the corrupt sequence fails its receipt
-    // instead of being judged, so it is offered again and again.
+    assert_eq!(
+        store
+            .webxdc_state()
+            .instance(ACCOUNT, &id)
+            .unwrap()
+            .unwrap()
+            .dropped_updates,
+        1,
+        "the quarantined row is counted"
+    );
     let again = store.webxdc_state().append_update(
         key(),
         ACCOUNT,
-        &INSTANCE,
+        &id,
         PEER,
         PEER_DEVICE,
         2,
         br#"{"move":2}"#.to_vec(),
         String::new(),
         Vec::new(),
-        9_000,
-        WEBXDC_INSTANCE_UPDATE_LIMIT,
+        CREATED_AT_MS + 20,
+        Some(CREATED_AT_MS + 2),
     );
-    assert!(again.is_ok(), "the re-delivery errors: {again:?}");
+    assert!(
+        matches!(again, Ok(WebxdcUpdateOutcome::Duplicate)),
+        "the re-delivery errors: {again:?}"
+    );
 }
 
-/// HUNT-apps-4: one instance row that no longer decodes hides every other
-/// app of the account: `instances` fails as a whole, and with it the app
-/// list and every app room open (`drop_app_room_epochs` lists instances).
+/// HUNT-apps-4: one instance row that no longer decodes is left out of the
+/// list, never hides the account's other apps, and reading it alone starts it
+/// fresh (it reads as absent and its place can build it again).
 #[test]
-#[ignore = "HUNT-apps-4: one corrupt instance row makes every app of the account unlistable"]
 fn one_corrupt_instance_row_does_not_hide_the_other_apps() {
-    let (store, temp) = open_with(&[INSTANCE, OTHER_INSTANCE]);
+    let (store, temp) = open_with(&[SALT, OTHER_SALT]);
     let path = store.database_path();
     drop(store);
     // The row's version byte no longer matches.
@@ -224,7 +238,7 @@ fn one_corrupt_instance_row_does_not_hide_the_other_apps() {
         let write = database.begin_write().unwrap();
         {
             let mut table = write.open_table(INSTANCES).unwrap();
-            let key = instance_key(&INSTANCE);
+            let key = instance_key(&instance(&SALT));
             let mut value = table.get(key.as_slice()).unwrap().unwrap().value().to_vec();
             value[0] ^= 0xff;
             table.insert(key.as_slice(), value.as_slice()).unwrap();
@@ -236,18 +250,30 @@ fn one_corrupt_instance_row_does_not_hide_the_other_apps() {
     assert!(
         listed
             .as_ref()
-            .is_ok_and(|list| list.iter().any(|held| held.instance == OTHER_INSTANCE)),
+            .is_ok_and(|list| list.len() == 1 && list[0].instance == instance(&OTHER_SALT)),
         "the intact app is not listed: {listed:?}"
+    );
+    assert!(
+        store
+            .webxdc_state()
+            .instance(ACCOUNT, &instance(&SALT))
+            .unwrap()
+            .is_none(),
+        "the unreadable app starts fresh"
+    );
+    assert!(
+        store
+            .webxdc_state()
+            .insert_instance(key(), &record(SALT, 0x30))
+            .unwrap(),
+        "its place builds it again"
     );
 }
 
-/// HUNT-apps-5: a friend update that arrived before its app's DM waits
-/// sealed in the pending buffer. If that one sealed row no longer opens, the
-/// DM that carries the app can never be admitted: the instance insert runs
-/// inside the DM's own write and replays the buffer with `?`, so the whole
-/// message receipt fails and the DM is retried for ever.
+/// HUNT-apps-5: a friend update that arrived before its app's DM waits sealed
+/// in the pending buffer. If that one sealed row no longer opens, it is
+/// dropped on its own and the DM that carries the app still lands.
 #[test]
-#[ignore = "HUNT-apps-5: one unreadable waiting update row blocks the app's DM from ever being stored"]
 fn a_corrupt_waiting_update_does_not_block_its_apps_message() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -258,15 +284,16 @@ fn a_corrupt_waiting_update_does_not_block_its_apps_message() {
             .as_millis(),
     )
     .unwrap();
+    let id = instance(&SALT);
     assert_eq!(
-        friend_update(&store, INSTANCE, 1, now_ms),
+        friend_update(&store, id, 1, now_ms, now_ms),
         WebxdcUpdateOutcome::Pending
     );
     let path = store.database_path();
     drop(store);
     let mut row = ACCOUNT.as_bytes().to_vec();
     row.extend_from_slice(PEER.as_bytes());
-    row.extend_from_slice(&INSTANCE);
+    row.extend_from_slice(&id);
     row.extend_from_slice(PEER_DEVICE.as_bytes());
     row.extend_from_slice(&1_u64.to_be_bytes());
     // The last byte is inside the sealed part: the clear header still decodes.
@@ -274,31 +301,49 @@ fn a_corrupt_waiting_update_does_not_block_its_apps_message() {
     let store = Store::open(Some(temp.path())).unwrap();
     let landed = store
         .webxdc_state()
-        .insert_instance(key(), &record(INSTANCE, 0x30));
+        .insert_instance(key(), &record(SALT, 0x30));
     assert!(
         matches!(landed, Ok(true)),
         "the app's DM cannot land: {landed:?}"
     );
 }
 
-/// HUNT-apps-9 (review M4 of `opus-branch-webxdc-s3s4.md`, still open): the
-/// sender-chosen manifest name keeps bidi overrides. `validate_shape` refuses
-/// only `char::is_control`, and U+202E is a format character, so a friend's
-/// app can be named to reverse the text around it in the card, the runner
-/// header and the "Remove {name}?" confirmation title.
+/// HUNT-apps-9 (review M4 of `opus-branch-webxdc-s3s4.md`): a friend-chosen
+/// manifest name and update summary never keep a bidi override or another
+/// invisible or direction character: the host's card, runner header and
+/// "Remove {name}?" title show them as plain text.
 #[test]
-#[ignore = "HUNT-apps-9: a mini app's manifest name may carry bidi overrides (review M4 still open)"]
-fn a_manifest_name_with_a_bidi_override_is_refused() {
-    let meta = hub_core::webxdc::WebxdcAppMeta {
-        instance: [0x31; 16],
-        salt: [0x32; 32],
-        content_id: ContentId::from_bytes([0x33; 32]),
-        manifest_name: hub_core::bounded::BoundedString::new("Chess\u{202E}cod.exe".to_owned())
-            .unwrap(),
-        icon_hash: None,
-    };
-    assert!(
-        meta.validate_shape().is_err(),
-        "a bidi override passes the manifest name check"
-    );
+fn an_app_name_and_summary_never_keep_a_bidi_override() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut named = record(SALT, 0x30);
+    named.manifest_name = "Chess\u{202E}cod.exe".to_owned();
+    assert!(store.webxdc_state().insert_instance(key(), &named).unwrap());
+    let held = store
+        .webxdc_state()
+        .instance(ACCOUNT, &named.instance)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.manifest_name, "Chesscod.exe");
+    store
+        .webxdc_state()
+        .append_update(
+            key(),
+            ACCOUNT,
+            &named.instance,
+            PEER,
+            PEER_DEVICE,
+            1,
+            br#"{"n":1}"#.to_vec(),
+            "won\u{2066}\u{202E} by PEER".to_owned(),
+            Vec::new(),
+            CREATED_AT_MS,
+            Some(CREATED_AT_MS),
+        )
+        .unwrap();
+    let updates = store
+        .webxdc_state()
+        .updates(key(), ACCOUNT, &named.instance, 0, 10)
+        .unwrap();
+    assert_eq!(updates[0].summary, "won by PEER");
 }

@@ -391,6 +391,12 @@ pub(super) fn quarantine(
         error if lost_race(error) || matches!(error, MailboxError::Conflict) => {
             QuarantineState::PENDING_KEYS
         }
+        // HUNT-apps-1: a mini app update whose instance is not here while its sender's waiting
+        // room is full is refused before its receipt; the copy is tried again on the retry
+        // backoff, once the instance has landed.
+        MailboxError::Inbox(hub_store::InboxStoreError::MessageArchive(
+            hub_store::MessageArchiveStoreError::Webxdc(hub_store::WebxdcStateError::WaitingFull),
+        )) => QuarantineState::PENDING_KEYS,
         MailboxError::PendingAuthority
         | MailboxError::Crypto(hub_crypto::CryptoError::RecipientSlotNotFound) => {
             QuarantineState::PENDING_KEYS

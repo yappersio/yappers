@@ -63,16 +63,6 @@ pub struct WebxdcDeliveredUpdate {
     pub ledger_time_ms: Option<u64>,
 }
 
-/// What opening an instance hands the runner: the instance record and every
-/// stored update. The page replays from the serial the app passes to
-/// `setUpdateListener` (standard webxdc, default 0); `last_seen_serial` is only
-/// the card's unread mark and never decides what an open delivers.
-pub struct WebxdcOpenSnapshot {
-    pub instance: WebxdcInstance,
-    pub updates: Vec<WebxdcDeliveredUpdate>,
-    pub max_serial: u64,
-}
-
 /// One update ready to send to the instance's peer.
 pub struct WebxdcUpdateDraft {
     pub peer: AccountId,
@@ -99,6 +89,11 @@ pub enum WebxdcError {
     Attachment(#[from] crate::DirectMessageAttachmentError),
     #[error("the mini app's message is not in this conversation")]
     InstanceMessageMissing,
+    /// HUNT-apps-2: this device is past its pace in the app
+    /// ([`hub_core::webxdc::webxdc_update_paced`]), which every friend's device judges the
+    /// same way: nothing was stored or sent, and a write from `retry_at_ms` on goes through.
+    #[error("the mini app sends updates faster than its friends accept them")]
+    TooFast { retry_at_ms: u64 },
 }
 
 pub struct WebxdcUseCases<'app> {
@@ -163,42 +158,6 @@ impl<'app> WebxdcUseCases<'app> {
             .into_iter()
             .map(|update| delivered_update(&address_key, max_serial, ledger, update))
             .collect())
-    }
-
-    /// The snapshot an open view starts from: the record, every stored update
-    /// from serial 0, and the instance's newest local serial (review H3).
-    pub fn open_snapshot(
-        &self,
-        key: &WebxdcStorageKey,
-        account: AccountId,
-        instance: &WebxdcInstanceId,
-        limit: usize,
-    ) -> Result<WebxdcOpenSnapshot, WebxdcError> {
-        let record = self
-            .instance(account, instance)?
-            .ok_or(WebxdcError::UnknownInstance)?;
-        // `limit` bounds one read, not the snapshot: an app opened after a long
-        // absence must receive every stored update, not only the first page. The
-        // owner's own updates are not bounded (review M3), so the pages run to the end.
-        let mut updates = Vec::new();
-        let mut after = 0;
-        loop {
-            let page = self.updates(key, &record, after, limit)?;
-            let Some(last) = page.last().map(|update| update.serial) else {
-                break;
-            };
-            let short = page.len() < limit;
-            updates.extend(page);
-            after = last;
-            if short {
-                break;
-            }
-        }
-        Ok(WebxdcOpenSnapshot {
-            max_serial: record.next_serial.saturating_sub(1),
-            instance: record,
-            updates,
-        })
     }
 
     /// Remember the newest local serial an open view has received.
@@ -272,6 +231,9 @@ impl<'app> WebxdcUseCases<'app> {
                 Err(WebxdcError::UpdateConflict)
             }
             WebxdcAuthorOutcome::InvalidUpdate => Err(WebxdcError::InvalidUpdate),
+            WebxdcAuthorOutcome::TooFast { retry_at_ms } => {
+                Err(WebxdcError::TooFast { retry_at_ms })
+            }
         }
     }
 
@@ -333,7 +295,7 @@ impl<'app> WebxdcUseCases<'app> {
 }
 
 /// The largest bundle the host reads into memory: the reader's compressed cap.
-pub(crate) const MAX_BUNDLE_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_BUNDLE_BYTES: u64 = 10 * 1024 * 1024;
 
 fn delivered_update(
     address_key: &WebxdcAddressKey,

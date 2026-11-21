@@ -43,6 +43,18 @@ const MAX_DROPPED_LABEL_BYTES: usize = 64;
 const MAX_QUEUED_SENDS: usize = 200;
 /// A burst large enough for normal batch sends, then one update a second.
 const RATE_BURST: f64 = 20.0;
+
+/// HUNT-apps-2: the main window event an update the host refused to author sends, so the
+/// pane tells the user (a write past the app's pace, a conflict, a lock).
+pub(crate) const SEND_REFUSED_EVENT: &str = "webxdc-send-refused";
+
+/// What the pane learns of a refused update: its app and the refusal's command code.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SendRefused {
+    instance: String,
+    code: String,
+}
 const RATE_PER_SECOND: f64 = 1.0;
 
 /// The bridge's closed message set. An unknown kind or field is a drop.
@@ -70,6 +82,11 @@ enum BridgeMessage {
     },
     /// Note 33, S7: the channel's `leave()`.
     RealtimeLeave,
+    /// The page's first `setUpdateListener(listener, serial)`: deliver the stored
+    /// updates after `after` (cost item, hunt 2026-11-21).
+    Replay {
+        after: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -384,6 +401,7 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
             | "realtime-join"
             | "realtime-send"
             | "realtime-leave"
+            | "replay"
     ) {
         let mut bridge = lock_bridge(&scope.bridge);
         bridge.drop_message(kind);
@@ -417,6 +435,7 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
         "storage" => &["type", "op", "key", "value"],
         "heartbeat" | "realtime-join" | "realtime-leave" => &["type"],
         "realtime-send" => &["type", "data"],
+        "replay" => &["type", "after"],
         _ => return false,
     };
     object.keys().all(|key| allowed.contains(&key.as_str()))
@@ -557,6 +576,22 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             scope.realtime.leave();
             Applied::Nothing
         }
+        BridgeMessage::Replay { after } => {
+            drop(bridge);
+            #[cfg(desktop)]
+            if let Some(app) = scope.app.as_ref() {
+                crate::webxdc::replay_open_view(
+                    app,
+                    &scope.state,
+                    scope.account,
+                    &scope.instance,
+                    after,
+                );
+            }
+            #[cfg(not(desktop))]
+            let _ = after;
+            Applied::Nothing
+        }
     }
 }
 
@@ -572,6 +607,8 @@ fn kick_send_worker(scope: &BridgeScope) {
     let instance = scope.instance.clone();
     let key = Arc::clone(&scope.key);
     let app = scope.app.clone();
+    let event_app = scope.app.clone();
+    let bridge = Arc::clone(&scope.bridge);
     let task = async move {
         loop {
             let Some(send) = sends.pop() else {
@@ -589,6 +626,19 @@ fn kick_send_worker(scope: &BridgeScope) {
                 .await
             {
                 tracing::warn!(?error, "mini app update could not be sent");
+                let code = crate::commands::CommandError::from(error).code().to_owned();
+                lock_bridge(&bridge).drop_message(&code);
+                if let Some(event_app) = &event_app {
+                    crate::account_events::emit_account(
+                        event_app,
+                        state.event_session_id(),
+                        SEND_REFUSED_EVENT,
+                        SendRefused {
+                            instance: instance.clone(),
+                            code,
+                        },
+                    );
+                }
             }
         }
     };
@@ -727,7 +777,7 @@ mod tests {
         let account = AccountId::from_bytes([7; 32]);
         let peer = TEST_PEER;
         let salt = [9; 32];
-        let instance = [0x11; 16];
+        let instance = hub_core::webxdc::dm_instance_id(account, peer, &salt);
         let key = Arc::new(WebxdcStorageKey::for_device(
             &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
         ));
@@ -759,8 +809,6 @@ mod tests {
                     },
                     next_sequence: 1,
                     next_serial: 1,
-                    stored_updates: 0,
-                    stored_bytes: 0,
                     dropped_updates: 0,
                     last_seen_serial: 0,
                     created_at_ms: 1,
@@ -1219,7 +1267,7 @@ mod tests {
                 "voted".to_owned(),
                 Vec::new(),
                 1_000,
-                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+                Some(1_000),
             )
             .unwrap();
         assert!(matches!(
@@ -1244,7 +1292,7 @@ mod tests {
                 String::new(),
                 vec![seen],
                 1_100,
-                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+                Some(1_100),
             )
             .unwrap();
         let stored = scope

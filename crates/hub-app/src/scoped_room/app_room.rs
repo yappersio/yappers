@@ -59,7 +59,7 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelType, RoomScopedControlAction},
-    webxdc::{WEBXDC_INSTANCE_ID_BYTES, WebxdcInstanceId, WebxdcSalt},
+    webxdc::{WebxdcSalt, app_room_instance_id},
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, WebxdcStorageKey};
@@ -131,24 +131,6 @@ fn app_room_lane_id(room_id: RoomId, channel_id: RoomChannelId, epoch: u32) -> R
         channel_id,
         epoch,
     ))
-}
-
-/// The instance id of the app room's `epoch`, the same on every member.
-#[must_use]
-fn app_room_instance_id(
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    epoch: u32,
-) -> WebxdcInstanceId {
-    let full = derive(
-        "yappers webxdc app room instance v1",
-        room_id,
-        channel_id,
-        epoch,
-    );
-    let mut instance = [0_u8; WEBXDC_INSTANCE_ID_BYTES];
-    instance.copy_from_slice(&full[..WEBXDC_INSTANCE_ID_BYTES]);
-    instance
 }
 
 fn app_room_salt(room_id: RoomId, channel_id: RoomChannelId, epoch: u32) -> WebxdcSalt {
@@ -254,19 +236,17 @@ impl ScopedRoomUseCases {
                 account_id,
             });
         }
+        // A bundle the host never reads is refused before anything is signed.
+        if request.size > crate::webxdc::MAX_BUNDLE_BYTES {
+            return Err(ScopedRoomError::AppBundleTooLarge);
+        }
         let current = state.channel_app(channel_id).map(|(_, app)| app);
         let state_epoch = match current {
             None => 1,
-            Some(app) if request.reset_state => {
-                if app.ledger.is_ledger() {
-                    return Err(ScopedRoomError::Rejected(
-                        ScopedRejectReason::LedgerModeEpochDenied,
-                    ));
-                }
-                app.state_epoch
-                    .checked_add(1)
-                    .ok_or(ScopedRoomError::InvalidAppUpdate)?
-            }
+            Some(app) if request.reset_state => app
+                .state_epoch
+                .checked_add(1)
+                .ok_or(ScopedRoomError::InvalidAppUpdate)?,
             Some(app) => app.state_epoch,
         };
         let action = RoomChannelAppSetAction {
@@ -289,6 +269,13 @@ impl ScopedRoomUseCases {
         action
             .validate_shape()
             .map_err(|_| ScopedRoomError::InvalidAppUpdate)?;
+        // The fold's own rule, before anything is signed (HUNT-apps-7/10/11): a ledger epoch
+        // never ends, and ledger mode changes only with a new epoch.
+        if let Some(reason) =
+            current.and_then(|current| hub_room::app_pin_refusal(current, &action))
+        {
+            return Err(ScopedRoomError::Rejected(reason));
+        }
         let control = RoomScopedControlAction::channel_app_set(&action)?;
         let operation = governance::sign(
             &self.app,
@@ -347,17 +334,19 @@ impl ScopedRoomUseCases {
             return Ok(None);
         };
         let instance = app_room_instance_id(room_id, channel_id, pin.state_epoch);
+        // A moderator deleting the pinned bundle's message stops the app on every member, the
+        // ones that already opened it included (unproven item, hunt 2026-11-21).
+        let Some((bundle_create, bundle)) =
+            self.pinned_bundle(device, room_id, channel_id, &pin)?
+        else {
+            return Ok(None);
+        };
         if let Some(held) = webxdc.instance(account, &instance)?
             && matches!(held.place, WebxdcPlace::AppRoom { pin_operation_id, .. }
                 if pin_operation_id == pin.pin_operation_id)
         {
             return Ok(Some(held));
         }
-        let Some((bundle_create, bundle)) =
-            self.pinned_bundle(device, room_id, channel_id, &pin)?
-        else {
-            return Ok(None);
-        };
         let lane_id = app_room_lane_id(room_id, channel_id, pin.state_epoch);
         let record = WebxdcInstance {
             account,
@@ -387,8 +376,6 @@ impl ScopedRoomUseCases {
             },
             next_sequence: 1,
             next_serial: 1,
-            stored_updates: 0,
-            stored_bytes: 0,
             dropped_updates: 0,
             last_seen_serial: 0,
             created_at_ms: now_ms,
@@ -414,7 +401,10 @@ impl ScopedRoomUseCases {
     }
 
     /// Forgets every app room row of `channel_id` this device holds for
-    /// `account` except the one of `keep`, and drops their update queues.
+    /// `account` except the one of `keep`, and drops their update queues. Only
+    /// a row of an earlier epoch (or of a room without a pin) is ever another
+    /// one: the epoch never moves back (HUNT-apps-7), so a dropped epoch never
+    /// comes back.
     fn drop_app_room_epochs(
         &self,
         account: AccountId,

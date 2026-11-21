@@ -195,12 +195,15 @@
     if (timer === null) pump();
   }
 
-  // Every update this page has received, in host serial order: the open
-  // snapshot (every stored update, from serial 0) and each live delivery after
-  // it. `setUpdateListener(listener, serial)` replays the ones after `serial`
-  // (standard webxdc; 0, the default, is all), so an app that keeps no state of
-  // its own rebuilds it on every open. It holds what the host's store holds.
+  // Every update this page has received, in host serial order. The host
+  // delivers nothing until the app's first `setUpdateListener(listener,
+  // serial)`, then the stored updates after `serial` (standard webxdc; 0, the
+  // default, is all) and every live one after them: an app that keeps its own
+  // snapshot in storage passes its newest applied serial and gets only the
+  // tail, one that keeps none rebuilds from 0. A later `setUpdateListener`
+  // replays from what this page received.
   var received = [];
+  var replayAsked = false;
   var latestReceived = 0;
   var listener = null;
   var listenerGeneration = 0;
@@ -230,12 +233,6 @@
     } catch (_) {}
   }
 
-  (Array.isArray(initial.updates) ? initial.updates.slice() : [])
-    .sort(function (left, right) {
-      return serialOf(left) - serialOf(right);
-    })
-    .forEach(remember);
-
   function setUpdateListener(callback, serial) {
     if (typeof callback !== "function") {
       throw new TypeError("webxdc.setUpdateListener needs a function");
@@ -243,6 +240,10 @@
     var start = Number(serial);
     listener = callback;
     highestDelivered = Number.isInteger(start) && start > 0 ? start : 0;
+    if (!replayAsked) {
+      replayAsked = true;
+      post({ type: "replay", after: highestDelivered });
+    }
     listenerGeneration += 1;
     var generation = listenerGeneration;
     flushing = true;

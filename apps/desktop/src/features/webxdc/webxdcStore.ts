@@ -250,8 +250,6 @@ export function appRoomInstance(roomId: string, channelId: string, room: WebxdcA
     bundleOriginId: pin.bundleOriginId,
     bundleFileName: pin.bundleFileName ?? "",
     bundleBytes: pin.bundleBytes,
-    storedUpdates: 0,
-    storedBytes: 0,
     lastSerial: 0,
     lastSeenSerial: 0,
     summary: null,

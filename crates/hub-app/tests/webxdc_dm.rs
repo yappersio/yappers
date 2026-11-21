@@ -158,6 +158,11 @@ impl Fixture {
         self.peer.root.account_id()
     }
 
+    /// The instance the peer starts with `SALT`: bound to this conversation (HUNT-apps-6).
+    fn dm_instance(&self) -> [u8; 16] {
+        hub_core::webxdc::dm_instance_id(self.peer_account(), self.local_account(), &SALT)
+    }
+
     fn instance_message(&self, instance: [u8; 16], salt: [u8; 32]) -> Vec<u8> {
         let attachment = DirectMessageAttachment {
             content_id: ContentId::from_bytes([0x91; 32]),
@@ -307,7 +312,6 @@ fn proof_bytes(account: &LocalAccount) -> ManifestProofBytes {
     .unwrap()
 }
 
-const INSTANCE: [u8; 16] = [0x21; 16];
 const SALT: [u8; 32] = [0x22; 32];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -316,14 +320,16 @@ async fn the_peer_creates_the_instance_and_its_updates_are_verified_deduped_and_
     fixture
         .receive(
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-            &fixture.instance_message(INSTANCE, SALT),
+            &fixture.instance_message(fixture.dm_instance(), SALT),
             1,
             1,
             1_000,
         )
         .await
         .unwrap();
-    let record = fixture.instance(INSTANCE).expect("the instance row");
+    let record = fixture
+        .instance(fixture.dm_instance())
+        .expect("the instance row");
     assert_eq!(record.account, fixture.local_account());
     assert_eq!(record.dm_peer(), Some(fixture.peer_account()));
     assert_eq!(record.created_by, fixture.peer_account());
@@ -336,7 +342,7 @@ async fn the_peer_creates_the_instance_and_its_updates_are_verified_deduped_and_
     fixture
         .receive(
             WEBXDC_UPDATE_CONTENT_TYPE,
-            &fixture.update(INSTANCE, 1, r#"{"n":1}"#),
+            &fixture.update(fixture.dm_instance(), 1, r#"{"n":1}"#),
             1,
             2,
             1_100,
@@ -346,7 +352,7 @@ async fn the_peer_creates_the_instance_and_its_updates_are_verified_deduped_and_
     fixture
         .receive(
             WEBXDC_UPDATE_CONTENT_TYPE,
-            &fixture.update(INSTANCE, 2, r#"{"n":2}"#),
+            &fixture.update(fixture.dm_instance(), 2, r#"{"n":2}"#),
             1,
             3,
             1_200,
@@ -357,14 +363,14 @@ async fn the_peer_creates_the_instance_and_its_updates_are_verified_deduped_and_
     fixture
         .receive(
             WEBXDC_UPDATE_CONTENT_TYPE,
-            &fixture.update(INSTANCE, 2, r#"{"n":2}"#),
+            &fixture.update(fixture.dm_instance(), 2, r#"{"n":2}"#),
             1,
             4,
             1_300,
         )
         .await
         .unwrap();
-    let updates = fixture.updates(INSTANCE);
+    let updates = fixture.updates(fixture.dm_instance());
     assert_eq!(updates.len(), 2);
     assert_eq!(updates[0].serial, 1);
     assert_eq!(updates[0].sequence, 1);
@@ -387,14 +393,14 @@ async fn the_peer_creates_the_instance_and_its_updates_are_verified_deduped_and_
     fixture
         .receive(
             WEBXDC_UPDATE_CONTENT_TYPE,
-            &fixture.update(INSTANCE, 2, r#"{"n":9}"#),
+            &fixture.update(fixture.dm_instance(), 2, r#"{"n":9}"#),
             1,
             5,
             1_400,
         )
         .await
         .unwrap();
-    assert_eq!(fixture.updates(INSTANCE).len(), 2);
+    assert_eq!(fixture.updates(fixture.dm_instance()).len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -403,7 +409,7 @@ async fn a_build_that_does_not_know_the_update_parks_it() {
     fixture
         .receive(
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-            &fixture.instance_message(INSTANCE, SALT),
+            &fixture.instance_message(fixture.dm_instance(), SALT),
             1,
             1,
             1_000,
@@ -415,14 +421,14 @@ async fn a_build_that_does_not_know_the_update_parks_it() {
     fixture
         .receive(
             "application/vnd.hub.direct-message-app-update.v2",
-            &fixture.update(INSTANCE, 1, r#"{"n":1}"#),
+            &fixture.update(fixture.dm_instance(), 1, r#"{"n":1}"#),
             1,
             2,
             1_100,
         )
         .await
         .unwrap();
-    assert!(fixture.updates(INSTANCE).is_empty());
+    assert!(fixture.updates(fixture.dm_instance()).is_empty());
     let parked = fixture
         .app
         .store()
@@ -442,21 +448,25 @@ async fn an_update_that_arrives_before_its_instance_is_applied_when_the_instance
     fixture
         .receive(
             WEBXDC_UPDATE_CONTENT_TYPE,
-            &fixture.update(INSTANCE, 1, r#"{"n":1}"#),
+            &fixture.update(fixture.dm_instance(), 1, r#"{"n":1}"#),
             1,
             1,
             1_000,
         )
         .await
         .expect("the packet must still be receipted");
-    assert!(fixture.instance(INSTANCE).is_none());
-    assert!(fixture.updates(INSTANCE).is_empty());
+    assert!(fixture.instance(fixture.dm_instance()).is_none());
+    assert!(fixture.updates(fixture.dm_instance()).is_empty());
     assert_eq!(
         fixture
             .app
             .store()
             .webxdc_state()
-            .pending_updates(&fixture.key(), fixture.local_account(), &INSTANCE)
+            .pending_updates(
+                &fixture.key(),
+                fixture.local_account(),
+                &fixture.dm_instance()
+            )
             .unwrap()
             .len(),
         1,
@@ -466,66 +476,16 @@ async fn an_update_that_arrives_before_its_instance_is_applied_when_the_instance
     fixture
         .receive(
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-            &fixture.instance_message(INSTANCE, SALT),
+            &fixture.instance_message(fixture.dm_instance(), SALT),
             1,
             2,
             1_100,
         )
         .await
         .unwrap();
-    let updates = fixture.updates(INSTANCE);
+    let updates = fixture.updates(fixture.dm_instance());
     assert_eq!(updates.len(), 1, "the waiting update is applied");
     assert_eq!(updates[0].payload, br#"{"n":1}"#.to_vec());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_open_snapshot_pages_every_stored_update() {
-    let fixture = Fixture::new().await;
-    fixture
-        .receive(
-            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-            &fixture.instance_message(INSTANCE, SALT),
-            1,
-            1,
-            1_000,
-        )
-        .await
-        .unwrap();
-    for serial in 1..=100 {
-        let outcome = fixture
-            .app
-            .store()
-            .webxdc_state()
-            .append_update(
-                &fixture.key(),
-                fixture.local_account(),
-                &INSTANCE,
-                fixture.local_account(),
-                fixture.local.device.device_id(),
-                serial,
-                br#"{"n":1}"#.to_vec(),
-                String::new(),
-                Vec::new(),
-                1_000 + serial,
-                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
-            )
-            .unwrap();
-        assert!(matches!(
-            outcome,
-            hub_store::WebxdcUpdateOutcome::Inserted { .. }
-        ));
-    }
-    let snapshot = fixture
-        .app
-        .webxdc()
-        .open_snapshot(&fixture.key(), fixture.local_account(), &INSTANCE, 64)
-        .unwrap();
-    assert_eq!(
-        snapshot.updates.len(),
-        100,
-        "the open snapshot must page past the first read to every stored update"
-    );
-    assert_eq!(snapshot.updates.last().unwrap().serial, 100);
 }
 
 /// Review H3: the seen mark is the card's unread state only. An app that keeps
@@ -537,7 +497,7 @@ async fn a_reopen_after_the_seen_mark_still_delivers_every_update() {
     fixture
         .receive(
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-            &fixture.instance_message(INSTANCE, SALT),
+            &fixture.instance_message(fixture.dm_instance(), SALT),
             1,
             1,
             1_000,
@@ -548,7 +508,7 @@ async fn a_reopen_after_the_seen_mark_still_delivers_every_update() {
         fixture
             .receive(
                 WEBXDC_UPDATE_CONTENT_TYPE,
-                &fixture.update(INSTANCE, serial, r#"{"item":1}"#),
+                &fixture.update(fixture.dm_instance(), serial, r#"{"item":1}"#),
                 1,
                 marker,
                 1_000 + serial,
@@ -556,32 +516,64 @@ async fn a_reopen_after_the_seen_mark_still_delivers_every_update() {
             .await
             .unwrap();
     }
+    let record = fixture.instance(fixture.dm_instance()).unwrap();
     let first = fixture
         .app
         .webxdc()
-        .open_snapshot(&fixture.key(), fixture.local_account(), &INSTANCE, 64)
+        .updates(&fixture.key(), &record, 0, 64)
         .unwrap();
-    assert_eq!(first.updates.len(), 3);
+    assert_eq!(first.len(), 3);
     fixture
         .app
         .webxdc()
-        .mark_seen(fixture.local_account(), &INSTANCE, first.max_serial)
+        .mark_seen(
+            fixture.local_account(),
+            &fixture.dm_instance(),
+            first[2].max_serial,
+        )
         .unwrap();
+    let record = fixture.instance(fixture.dm_instance()).unwrap();
     let reopened = fixture
         .app
         .webxdc()
-        .open_snapshot(&fixture.key(), fixture.local_account(), &INSTANCE, 64)
+        .updates(&fixture.key(), &record, 0, 64)
         .unwrap();
     assert_eq!(
         reopened
-            .updates
             .iter()
             .map(|update| update.serial)
             .collect::<Vec<_>>(),
         vec![1, 2, 3],
-        "the reopen replays every stored update, whatever the seen mark"
+        "a reopen asking from 0 gets every stored update, whatever the seen mark"
     );
-    assert_eq!(reopened.instance.last_seen_serial, 3);
+    assert_eq!(record.last_seen_serial, 3);
+}
+
+/// HUNT-apps-6: a friend's DM naming an instance id its conversation does not derive (here
+/// one taken from elsewhere) still lands as a DM, but starts no app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dm_naming_an_id_its_conversation_does_not_derive_starts_no_app() {
+    let fixture = Fixture::new().await;
+    let foreign = [0x21; 16];
+    fixture
+        .receive(
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &fixture.instance_message(foreign, SALT),
+            1,
+            1,
+            1_000,
+        )
+        .await
+        .expect("the DM lands");
+    assert!(fixture.instance(foreign).is_none());
+    assert!(
+        fixture
+            .app
+            .webxdc()
+            .instances(fixture.local_account())
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -590,7 +582,7 @@ async fn a_non_json_update_is_receipted_but_not_stored() {
     fixture
         .receive(
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-            &fixture.instance_message(INSTANCE, SALT),
+            &fixture.instance_message(fixture.dm_instance(), SALT),
             1,
             1,
             1_000,
@@ -602,7 +594,7 @@ async fn a_non_json_update_is_receipted_but_not_stored() {
     fixture
         .receive(
             WEBXDC_UPDATE_CONTENT_TYPE,
-            &fixture.update(INSTANCE, 1, "hello"),
+            &fixture.update(fixture.dm_instance(), 1, "hello"),
             1,
             2,
             1_100,
@@ -610,11 +602,11 @@ async fn a_non_json_update_is_receipted_but_not_stored() {
         .await
         .expect("the packet must still be receipted");
     assert!(
-        fixture.updates(INSTANCE).is_empty(),
+        fixture.updates(fixture.dm_instance()).is_empty(),
         "a non-JSON payload must not be stored"
     );
     let record = fixture
-        .instance(INSTANCE)
+        .instance(fixture.dm_instance())
         .expect("the instance is unchanged");
     assert_eq!(record.dropped_updates, 1, "the drop is counted");
 }
@@ -625,7 +617,7 @@ async fn clearing_the_conversation_removes_the_instance_and_its_updates() {
     fixture
         .receive(
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-            &fixture.instance_message(INSTANCE, SALT),
+            &fixture.instance_message(fixture.dm_instance(), SALT),
             1,
             1,
             1_000,
@@ -635,14 +627,14 @@ async fn clearing_the_conversation_removes_the_instance_and_its_updates() {
     fixture
         .receive(
             WEBXDC_UPDATE_CONTENT_TYPE,
-            &fixture.update(INSTANCE, 1, r#"{"n":1}"#),
+            &fixture.update(fixture.dm_instance(), 1, r#"{"n":1}"#),
             1,
             2,
             1_100,
         )
         .await
         .unwrap();
-    assert_eq!(fixture.updates(INSTANCE).len(), 1);
+    assert_eq!(fixture.updates(fixture.dm_instance()).len(), 1);
     let (removed, _) = fixture
         .app
         .store()
@@ -651,11 +643,11 @@ async fn clearing_the_conversation_removes_the_instance_and_its_updates() {
         .unwrap();
     assert!(removed >= 1, "the conversation had a message to clear");
     assert!(
-        fixture.instance(INSTANCE).is_none(),
+        fixture.instance(fixture.dm_instance()).is_none(),
         "the cleared conversation's mini app instance is gone"
     );
     assert!(
-        fixture.updates(INSTANCE).is_empty(),
+        fixture.updates(fixture.dm_instance()).is_empty(),
         "the cleared conversation's updates are gone"
     );
 }
@@ -666,7 +658,7 @@ async fn deleting_the_instance_message_removes_the_instance_and_its_updates() {
     fixture
         .receive(
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-            &fixture.instance_message(INSTANCE, SALT),
+            &fixture.instance_message(fixture.dm_instance(), SALT),
             1,
             1,
             1_000,
@@ -676,15 +668,19 @@ async fn deleting_the_instance_message_removes_the_instance_and_its_updates() {
     fixture
         .receive(
             WEBXDC_UPDATE_CONTENT_TYPE,
-            &fixture.update(INSTANCE, 1, r#"{"n":1}"#),
+            &fixture.update(fixture.dm_instance(), 1, r#"{"n":1}"#),
             1,
             2,
             1_100,
         )
         .await
         .unwrap();
-    assert_eq!(fixture.updates(INSTANCE).len(), 1);
-    let instance_delivery = fixture.instance(INSTANCE).unwrap().dm_delivery().unwrap();
+    assert_eq!(fixture.updates(fixture.dm_instance()).len(), 1);
+    let instance_delivery = fixture
+        .instance(fixture.dm_instance())
+        .unwrap()
+        .dm_delivery()
+        .unwrap();
     fixture
         .receive(
             hub_core::direct_message::DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
@@ -695,6 +691,6 @@ async fn deleting_the_instance_message_removes_the_instance_and_its_updates() {
         )
         .await
         .unwrap();
-    assert!(fixture.instance(INSTANCE).is_none());
-    assert!(fixture.updates(INSTANCE).is_empty());
+    assert!(fixture.instance(fixture.dm_instance()).is_none());
+    assert!(fixture.updates(fixture.dm_instance()).is_empty());
 }

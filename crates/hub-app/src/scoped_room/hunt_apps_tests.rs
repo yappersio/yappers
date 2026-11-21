@@ -1,6 +1,6 @@
-//! Hunt lane `apps` (2026-11-21): failing proofs against mini apps in
-//! channels and app rooms, on `denial_tests`' members fixture. Every test is
-//! `#[ignore]`d with its finding id; run one with `--ignored` to see it fail.
+//! Hunt lane `apps` (2026-11-21): the findings against mini apps in channels
+//! and app rooms, on `denial_tests`' members fixture, each a test that failed
+//! before its fix.
 
 use hub_core::content::ContentFileName;
 
@@ -128,43 +128,106 @@ fn payloads(account: &TestAccount, record: &hub_store::WebxdcInstance) -> Vec<St
         .collect()
 }
 
-/// The app room's instance id of `epoch`, as `app_room` derives it: any
-/// member of the Space can compute it from the room and channel ids.
+/// The app room's instance id of `epoch`: any member of the Space can
+/// compute it from the room and channel ids.
 fn derived_room_instance(room_id: RoomId, channel_id: RoomChannelId, epoch: u32) -> [u8; 16] {
-    let mut hasher = blake3::Hasher::new_derive_key("yappers webxdc app room instance v1");
-    hasher.update(room_id.as_bytes());
-    hasher.update(channel_id.as_bytes());
-    hasher.update(&epoch.to_be_bytes());
-    let mut instance = [0_u8; 16];
-    instance.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
-    instance
+    hub_core::webxdc::app_room_instance_id(room_id, channel_id, epoch)
 }
 
-/// HUNT-apps-6: instance ids live in one per-account namespace, and the first
-/// row written for an id wins. A DM's (or a text channel message's) app id is
-/// the sender's choice, and an app room's id is derived from public ids. A
-/// friend who knows the room (any Space member) sends a DM app naming the
-/// room's next epoch id; the victim's app room then never opens again:
-/// `put_app_room_instance` finds a non-room row and refuses.
+/// Pins `bytes` (already published as `message`) in the app room as `author`.
+fn pin(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    request: &ChannelAppPinRequest,
+    now_ms: u64,
+) -> Result<RoomOperationId, ScopedRoomError> {
+    author
+        .app
+        .scoped_rooms()
+        .set_channel_app(&author.device, room_id, channel_id, request, now_ms)
+}
+
+/// Signs and commits a `CHANNEL_APP_SET` exactly as `action` says, as a
+/// modified client (or a concurrent pinner whose rule was not this one) would:
+/// only the fold judges it.
+fn sign_pin_as_is(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    action: &hub_core::room_app_controls::RoomChannelAppSetAction,
+    now_ms: u64,
+) -> Result<(), ScopedRoomError> {
+    let control =
+        hub_core::room_scoped_control::RoomScopedControlAction::channel_app_set(action).unwrap();
+    let authority = author
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let operation = governance::sign(
+        &author.app,
+        &author.device,
+        authoring::channel_scope(room_id, channel_id),
+        &authority,
+        &control,
+        &[],
+        now_ms,
+    )?;
+    let mut authorities = std::collections::BTreeMap::new();
+    authorities.insert((room_id, author.account_id()), authority);
+    author.app.scoped_rooms().commit_one(
+        room_id,
+        operation,
+        Vec::new(),
+        &authorities,
+        vec![crate::StateInvalidationScope::Space { room_id }],
+    )
+}
+
+fn pin_action(
+    bytes: &[u8],
+    message: RoomOperationId,
+    state_epoch: u32,
+    ledger: bool,
+) -> hub_core::room_app_controls::RoomChannelAppSetAction {
+    hub_core::room_app_controls::RoomChannelAppSetAction {
+        version: hub_core::wire::WireVersion::new(),
+        bundle: hub_core::ids::CiphertextBlobHash::from_bytes(app_bundle_hash(bytes)),
+        size: bytes.len() as u64,
+        state_epoch,
+        ledger: if ledger {
+            hub_core::room_app_controls::RoomChannelAppLedgerFlags::LEDGER
+        } else {
+            hub_core::room_app_controls::RoomChannelAppLedgerFlags::OFF
+        },
+        name: hub_core::room_channel::RoomChannelName::new("Game".to_owned()).unwrap(),
+        icon_hash: None,
+        ext: hub_core::room_app_controls::RoomChannelAppSetExt {
+            bundle_message: Some(message),
+            ..Default::default()
+        },
+    }
+}
+
+/// HUNT-apps-6: an instance id is bound to its place. A friend's DM app
+/// naming an app room's derived id (any Space member can compute it, for
+/// this epoch or a future one) is never written, so the room still opens.
 #[tokio::test]
-#[ignore = "HUNT-apps-6: a DM or channel app that reuses an app room's derived instance id bricks the room for the receiver"]
 async fn a_dm_app_reusing_the_rooms_instance_id_cannot_brick_the_room() {
     let owner = TestAccount::create("hunt6-owner").await;
     let bob = TestAccount::create("hunt6-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
     let bytes = b"PK\x05\x06 an app room bundle".to_vec();
     let message = post_bundle(&owner, room_id, channel_id, &bytes, false, 2_000).await;
-    owner
-        .app
-        .scoped_rooms()
-        .set_channel_app(
-            &owner.device,
-            room_id,
-            channel_id,
-            &pin_request(&bytes, message, false),
-            2_100,
-        )
-        .expect("pin");
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, message, false),
+        2_100,
+    )
+    .expect("pin");
     share_room(&owner, &bob, room_id, channel_id);
 
     // What the DM admission writes for a friend's app DM whose metadata names
@@ -190,21 +253,20 @@ async fn a_dm_app_reusing_the_rooms_instance_id_cannot_brick_the_room() {
         },
         next_sequence: 1,
         next_serial: 1,
-        stored_updates: 0,
-        stored_bytes: 0,
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
     };
     assert!(
-        bob.app
+        !bob.app
             .store()
             .webxdc_state()
             .insert_instance(
                 &hub_crypto::WebxdcStorageKey::for_device(&bob.device),
                 &squatted
             )
-            .unwrap()
+            .unwrap(),
+        "an id its place does not derive is never written"
     );
     let opened = open_room(&bob, room_id, channel_id);
     assert!(
@@ -213,178 +275,82 @@ async fn a_dm_app_reusing_the_rooms_instance_id_cannot_brick_the_room() {
     );
 }
 
-/// The room pinned at epoch 1 with one update of the owner and one of bob,
-/// then epoch 2 (which bob opens and the owner does not), then epoch 1 again:
-/// the case two `install_app` holders' concurrent pins (one upgrading epoch
-/// 1, one resetting to epoch 2, the conflict order picking the epoch-1 pin)
-/// or a modified client produce; the fold checks epochs only in ledger mode.
-/// The epoch-1 pin of the third step is signed here as such a pin would be.
-async fn epoch_goes_back(
-    tag: &str,
-) -> (
-    TestAccount,
-    TestAccount,
-    RoomId,
-    RoomChannelId,
-    hub_store::WebxdcInstance,
-) {
-    let owner = TestAccount::create(&format!("{tag}-owner")).await;
-    let bob = TestAccount::create(&format!("{tag}-bob")).await;
+/// HUNT-apps-7: the pinned state epoch never moves back. A pin of an epoch
+/// below the current one (a modified client's, or a concurrent pinner's that
+/// had seen the later epoch) is refused by the fold, so a device that opened
+/// the later epoch never sees an earlier one come back to an emptied row.
+/// (Concurrent pins: of two pins neither had seen, the higher epoch is
+/// current on every reducer -- `hub_room` tests.)
+#[tokio::test]
+async fn a_pin_never_moves_the_epoch_back() {
+    let owner = TestAccount::create("hunt7-owner").await;
+    let bob = TestAccount::create("hunt7-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
     let bytes = b"PK the epoch app room bundle".to_vec();
     let message = post_bundle(&owner, room_id, channel_id, &bytes, false, 2_000).await;
-    owner
-        .app
-        .scoped_rooms()
-        .set_channel_app(
-            &owner.device,
-            room_id,
-            channel_id,
-            &pin_request(&bytes, message, false),
-            2_100,
-        )
-        .expect("pin epoch 1");
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, message, false),
+        2_100,
+    )
+    .unwrap();
     let epoch_one = open_room(&owner, room_id, channel_id).unwrap().unwrap();
     owner
         .app
         .scoped_rooms()
         .send_channel_app_update(&owner.device, &epoch_one, r#"{"score":1}"#, "", 2_200)
-        .expect("the owner writes in epoch 1");
-    share_room(&owner, &bob, room_id, channel_id);
-    let bob_one = open_room(&bob, room_id, channel_id).unwrap().unwrap();
-    bob.app
-        .scoped_rooms()
-        .send_channel_app_update(&bob.device, &bob_one, r#"{"bob":1}"#, "", 2_300)
-        .expect("bob writes in epoch 1");
-    import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
-    let bob_one = open_room(&bob, room_id, channel_id).unwrap().unwrap();
-    assert_eq!(payloads(&bob, &bob_one), [r#"{"score":1}"#, r#"{"bob":1}"#]);
-
-    // Epoch 2: bob opens the room while it is current, the owner does not.
-    owner
-        .app
-        .scoped_rooms()
-        .set_channel_app(
-            &owner.device,
-            room_id,
-            channel_id,
-            &pin_request(&bytes, message, true),
-            3_000,
-        )
-        .expect("pin epoch 2");
+        .unwrap();
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, message, true),
+        3_000,
+    )
+    .unwrap();
     share_room(&owner, &bob, room_id, channel_id);
     let bob_two = open_room(&bob, room_id, channel_id).unwrap().unwrap();
-    assert_ne!(bob_two.instance, bob_one.instance);
-
-    // Epoch 1 is current again.
-    let action = hub_core::room_app_controls::RoomChannelAppSetAction {
-        version: hub_core::wire::WireVersion::new(),
-        bundle: hub_core::ids::CiphertextBlobHash::from_bytes(app_bundle_hash(&bytes)),
-        size: bytes.len() as u64,
-        state_epoch: 1,
-        ledger: hub_core::room_app_controls::RoomChannelAppLedgerFlags::OFF,
-        name: hub_core::room_channel::RoomChannelName::new("Game".to_owned()).unwrap(),
-        icon_hash: None,
-        ext: hub_core::room_app_controls::RoomChannelAppSetExt {
-            bundle_message: Some(message),
-            ..Default::default()
-        },
-    };
-    let control =
-        hub_core::room_scoped_control::RoomScopedControlAction::channel_app_set(&action).unwrap();
-    let authority = owner
-        .app
+    bob.app
         .scoped_rooms()
-        .local_account_authority(room_id)
+        .send_channel_app_update(&bob.device, &bob_two, r#"{"bob":1}"#, "", 3_100)
         .unwrap();
-    let operation = governance::sign(
-        &owner.app,
-        &owner.device,
-        authoring::channel_scope(room_id, channel_id),
-        &authority,
-        &control,
-        &[],
+
+    let back = sign_pin_as_is(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_action(&bytes, message, 1, false),
         4_000,
-    )
-    .expect("the fold admits a pin back to epoch 1");
-    let mut authorities = std::collections::BTreeMap::new();
-    authorities.insert((room_id, owner.account_id()), authority);
-    owner
-        .app
-        .scoped_rooms()
-        .commit_one(
-            room_id,
-            operation,
-            Vec::new(),
-            &authorities,
-            vec![crate::StateInvalidationScope::Space { room_id }],
-        )
-        .expect("commit the pin");
-    share_room(&owner, &bob, room_id, channel_id);
-    assert_eq!(
-        owner
+    );
+    assert!(
+        matches!(
+            back,
+            Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::AppEpochMovesBack
+            ))
+        ),
+        "a pin back to epoch 1 is admitted: {back:?}"
+    );
+    for account in [&owner, &bob] {
+        let pinned = account
             .app
             .scoped_rooms()
             .channel_app_pin(room_id, channel_id)
             .unwrap()
-            .unwrap()
-            .state_epoch,
-        1
-    );
-    // The owner never opened epoch 2: its epoch-1 row is upgraded in place.
-    let owner_back = open_room(&owner, room_id, channel_id).unwrap().unwrap();
-    assert_eq!(
-        payloads(&owner, &owner_back),
-        [r#"{"score":1}"#, r#"{"bob":1}"#]
-    );
-    (owner, bob, room_id, channel_id, bob_one)
-}
-
-/// HUNT-apps-7: a device that opened the room while epoch 2 was current
-/// forgot epoch 1's rows and dropped its update queue
-/// (`drop_app_room_epochs`), so when epoch 1 is current again it shows an
-/// empty app, while a member that did not open in between keeps the whole
-/// state. The lane objects are still on the device; nothing re-queues them.
-#[tokio::test]
-#[ignore = "HUNT-apps-7: a device that opened a later epoch loses the earlier epoch's state for good when the pin goes back to it"]
-async fn an_epoch_that_comes_back_keeps_its_state_on_every_member() {
-    let (_owner, bob, room_id, channel_id, bob_one) = epoch_goes_back("hunt7").await;
-    let bob_back = open_room(&bob, room_id, channel_id).unwrap().unwrap();
-    assert_eq!(bob_back.instance, bob_one.instance);
-    assert_eq!(
-        payloads(&bob, &bob_back),
-        [r#"{"score":1}"#, r#"{"bob":1}"#],
-        "bob's copy of epoch 1 is empty while the owner's is not"
-    );
-}
-
-/// HUNT-apps-7b: the same device also forgot its own sequence in epoch 1, so
-/// its next update reuses sequence 1 and every member that kept epoch 1
-/// refuses it as a conflict: bob writes into a room nobody else sees.
-#[tokio::test]
-#[ignore = "HUNT-apps-7b: after an epoch comes back, the device that opened the later epoch reissues its sequence and every other member refuses its writes"]
-async fn writes_after_an_epoch_comes_back_reach_the_other_members() {
-    let (owner, bob, room_id, channel_id, _) = epoch_goes_back("hunt7b").await;
-    let bob_back = open_room(&bob, room_id, channel_id).unwrap().unwrap();
-    bob.app
-        .scoped_rooms()
-        .send_channel_app_update(&bob.device, &bob_back, r#"{"bob":2}"#, "", 4_500)
-        .expect("bob writes after the epoch came back");
+            .unwrap();
+        assert_eq!(pinned.state_epoch, 2);
+    }
     import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
-    let owner_back = open_room(&owner, room_id, channel_id).unwrap().unwrap();
-    assert_eq!(
-        payloads(&owner, &owner_back),
-        [r#"{"score":1}"#, r#"{"bob":1}"#, r#"{"bob":2}"#],
-        "bob's new update never reaches the owner"
-    );
+    let owner_two = open_room(&owner, room_id, channel_id).unwrap().unwrap();
+    assert_eq!(owner_two.instance, bob_two.instance);
+    assert_eq!(payloads(&owner, &owner_two), [r#"{"bob":1}"#]);
 }
 
-/// HUNT-apps-8: when a text channel's app message is deleted, the instance
-/// is forgotten but its update queue is not: every queued update stays, and
-/// every update any member still writes naming the dead create adds a queue
-/// row on every member's device that no sync ever reads again.
+/// HUNT-apps-8: deleting a text channel's app message drops its update queue,
+/// and an update still naming the dead create is never queued again.
 #[tokio::test]
-#[ignore = "HUNT-apps-8: a deleted app message's update queue is never dropped and keeps growing"]
 async fn a_deleted_app_message_leaves_no_queued_updates_behind() {
     let owner = TestAccount::create("hunt8-owner").await;
     let bob = TestAccount::create("hunt8-bob").await;
@@ -395,13 +361,13 @@ async fn a_deleted_app_message_leaves_no_queued_updates_behind() {
     let bob_app = bob
         .app
         .scoped_rooms()
-        .channel_app_instance(&bob.device, room_id, channel_id, create, 9_000)
+        .channel_app_instance(&bob.device, room_id, channel_id, create)
         .unwrap()
         .unwrap();
     let owner_app = owner
         .app
         .scoped_rooms()
-        .channel_app_instance(&owner.device, room_id, channel_id, create, 9_000)
+        .channel_app_instance(&owner.device, room_id, channel_id, create)
         .unwrap()
         .unwrap();
     owner
@@ -409,19 +375,22 @@ async fn a_deleted_app_message_leaves_no_queued_updates_behind() {
         .scoped_rooms()
         .delete_message(&owner.device, room_id, channel_id, create, 3_000)
         .expect("the owner deletes bob's app message");
-    for (n, now_ms) in [3_100_u64, 3_200, 3_300].into_iter().enumerate() {
-        bob.app
-            .scoped_rooms()
-            .send_channel_app_update(
-                &bob.device,
-                &bob_app,
-                &format!(r#"{{"late":{n}}}"#),
-                "",
-                now_ms,
-            )
-            .unwrap();
-    }
-    import_scope(&bob, &owner, room_id, bob_lane);
+    let write = |from: u64| {
+        for (n, now_ms) in [from, from + 100, from + 200].into_iter().enumerate() {
+            bob.app
+                .scoped_rooms()
+                .send_channel_app_update(
+                    &bob.device,
+                    &bob_app,
+                    &format!(r#"{{"late":{n}}}"#),
+                    "",
+                    now_ms,
+                )
+                .unwrap();
+        }
+        import_scope(&bob, &owner, room_id, bob_lane);
+    };
+    write(3_100);
     assert!(matches!(
         owner
             .app
@@ -429,21 +398,24 @@ async fn a_deleted_app_message_leaves_no_queued_updates_behind() {
             .sync_channel_app(&owner.device, &owner_app),
         Err(ScopedRoomError::AppInstanceNotFound)
     ));
-    let queued = super::super::index::queued_app_updates(owner.app.store(), create).unwrap();
-    assert!(
-        queued.is_empty(),
-        "{} update queue rows of the deleted app stay for ever",
-        queued.len()
+    let queued = |account: &TestAccount| {
+        super::super::index::queued_app_updates(account.app.store(), create)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(queued(&owner), 0, "the deleted app's queue is dropped");
+    write(4_100);
+    assert_eq!(
+        queued(&owner),
+        0,
+        "an update naming the dead app is never queued"
     );
 }
 
-/// HUNT-apps-10: ledger mode promises that "state_epoch resets are refused"
-/// (owner addition 2026-11-17, plan 33) so votes and scoreboards are safe.
-/// But a pin that keeps the epoch may turn the mode off, and the very next
-/// pin may then reset: one `install_app` holder wipes a ledger in two
-/// records, both admitted by the fold.
+/// HUNT-apps-10: ledger mode is fixed for the life of its epoch, and a ledger
+/// epoch never ends: the two-step bypass (the same epoch with ledger off, then
+/// a reset) is refused at its first step, by the client and by the fold.
 #[tokio::test]
-#[ignore = "HUNT-apps-10: ledger mode's no-reset rule is bypassed by first pinning the same epoch with ledger off"]
 async fn a_ledger_room_cannot_be_reset_by_turning_ledger_off_first() {
     let owner = TestAccount::create("hunt10-owner").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[], 1_000, RoomChannelType::APP);
@@ -451,49 +423,49 @@ async fn a_ledger_room_cannot_be_reset_by_turning_ledger_off_first() {
     let message = post_bundle(&owner, room_id, channel_id, &bytes, false, 2_000).await;
     let mut request = pin_request(&bytes, message, false);
     request.ledger = true;
-    owner
-        .app
-        .scoped_rooms()
-        .set_channel_app(&owner.device, room_id, channel_id, &request, 2_100)
-        .expect("pin in ledger mode");
+    pin(&owner, room_id, channel_id, &request, 2_100).expect("pin in ledger mode");
     let ledger = open_room(&owner, room_id, channel_id).unwrap().unwrap();
     owner
         .app
         .scoped_rooms()
         .send_channel_app_update(&owner.device, &ledger, r#"{"vote":"a"}"#, "", 2_200)
         .unwrap();
-    // Step 1: the same epoch, ledger off.
     request.ledger = false;
-    owner
-        .app
-        .scoped_rooms()
-        .set_channel_app(&owner.device, room_id, channel_id, &request, 2_300)
-        .expect("a same-epoch pin turns ledger mode off");
-    // Step 2: the reset ledger mode was meant to refuse.
+    assert!(matches!(
+        pin(&owner, room_id, channel_id, &request, 2_300),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::LedgerModeChangeDenied
+        ))
+    ));
+    assert!(matches!(
+        sign_pin_as_is(
+            &owner,
+            room_id,
+            channel_id,
+            &pin_action(&bytes, message, 1, false),
+            2_350
+        ),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::LedgerModeChangeDenied
+        ))
+    ));
     request.reset_state = true;
-    let reset = owner.app.scoped_rooms().set_channel_app(
-        &owner.device,
-        room_id,
-        channel_id,
-        &request,
-        2_400,
-    );
-    let wiped = open_room(&owner, room_id, channel_id).unwrap().unwrap();
-    assert!(
-        reset.is_err() && payloads(&owner, &wiped) == [r#"{"vote":"a"}"#],
-        "the ledger was reset: {reset:?}, now {:?}",
-        payloads(&owner, &wiped)
-    );
+    assert!(matches!(
+        pin(&owner, room_id, channel_id, &request, 2_400),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::LedgerModeEpochDenied
+        ))
+    ));
+    let kept = open_room(&owner, room_id, channel_id).unwrap().unwrap();
+    assert!(kept.is_ledger());
+    assert_eq!(payloads(&owner, &kept), [r#"{"vote":"a"}"#]);
 }
 
-/// HUNT-apps-11: ledger mode can be switched on by a same-epoch pin (an
-/// upgrade). Whether an update claiming a top-level `yappers` field counts is
-/// then decided when each device materializes it: a member that opened the
-/// room before the switch keeps it, a member that opens after refuses it. The
-/// ledger's "every member agrees on the same strict total order" no longer
-/// holds, and nothing reconciles the two.
+/// HUNT-apps-11: ledger mode turns on only with a new epoch, so whether an
+/// update counts never depends on when a member opened the room: a same-epoch
+/// pin switching it on is refused, and the switch with a reset starts the
+/// ledger empty on every member.
 #[tokio::test]
-#[ignore = "HUNT-apps-11: switching ledger mode on within an epoch makes members disagree on which updates the ledger holds"]
 async fn members_agree_on_the_ledger_after_it_is_switched_on() {
     let owner = TestAccount::create("hunt11-owner").await;
     let bob = TestAccount::create("hunt11-bob").await;
@@ -503,11 +475,7 @@ async fn members_agree_on_the_ledger_after_it_is_switched_on() {
     let bytes = b"PK the switched app room bundle".to_vec();
     let message = post_bundle(&owner, room_id, channel_id, &bytes, false, 2_000).await;
     let mut request = pin_request(&bytes, message, false);
-    owner
-        .app
-        .scoped_rooms()
-        .set_channel_app(&owner.device, room_id, channel_id, &request, 2_100)
-        .expect("pin without ledger");
+    pin(&owner, room_id, channel_id, &request, 2_100).expect("pin without ledger");
     share_room(&owner, &bob, room_id, channel_id);
     let bob_app = open_room(&bob, room_id, channel_id).unwrap().unwrap();
     bob.app
@@ -522,23 +490,98 @@ async fn members_agree_on_the_ledger_after_it_is_switched_on() {
         .expect("outside ledger mode the field is the app's");
     let bob_lane = lane(&bob, room_id, channel_id);
     import_scope(&bob, &owner, room_id, bob_lane);
-    let owner_app = open_room(&owner, room_id, channel_id).unwrap().unwrap();
-    assert_eq!(payloads(&owner, &owner_app).len(), 1);
+    assert_eq!(
+        payloads(
+            &owner,
+            &open_room(&owner, room_id, channel_id).unwrap().unwrap()
+        )
+        .len(),
+        1
+    );
 
     request.ledger = true;
-    owner
-        .app
-        .scoped_rooms()
-        .set_channel_app(&owner.device, room_id, channel_id, &request, 2_300)
-        .expect("a same-epoch pin switches ledger mode on");
+    assert!(matches!(
+        pin(&owner, room_id, channel_id, &request, 2_300),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::LedgerModeChangeDenied
+        ))
+    ));
+    assert!(matches!(
+        sign_pin_as_is(
+            &owner,
+            room_id,
+            channel_id,
+            &pin_action(&bytes, message, 1, true),
+            2_350
+        ),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::LedgerModeChangeDenied
+        ))
+    ));
+    request.reset_state = true;
+    pin(&owner, room_id, channel_id, &request, 2_400).expect("ledger mode with a new epoch");
     share_room(&owner, &carol, room_id, channel_id);
     import_scope(&bob, &carol, room_id, bob_lane);
     let owner_app = open_room(&owner, room_id, channel_id).unwrap().unwrap();
     let carol_app = open_room(&carol, room_id, channel_id).unwrap().unwrap();
     assert!(owner_app.is_ledger() && carol_app.is_ledger());
-    assert_eq!(
-        payloads(&owner, &owner_app),
-        payloads(&carol, &carol_app),
-        "the owner's ledger and carol's ledger differ"
+    assert!(payloads(&owner, &owner_app).is_empty());
+    assert_eq!(payloads(&owner, &owner_app), payloads(&carol, &carol_app));
+}
+
+/// Unproven item (hunt 2026-11-21): a moderator deleting the pinned bundle's
+/// message stops the app on every member, the ones that already opened it
+/// included.
+#[tokio::test]
+async fn deleting_the_pinned_bundle_message_stops_the_room_for_everyone() {
+    let owner = TestAccount::create("hunt12-owner").await;
+    let bob = TestAccount::create("hunt12-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = b"PK the deleted bundle".to_vec();
+    let message = post_bundle(&owner, room_id, channel_id, &bytes, false, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, message, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    assert!(open_room(&bob, room_id, channel_id).unwrap().is_some());
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(&owner.device, room_id, channel_id, message, 3_000)
+        .expect("the owner deletes the bundle message");
+    share_room(&owner, &bob, room_id, channel_id);
+    assert!(open_room(&owner, room_id, channel_id).unwrap().is_none());
+    assert!(
+        open_room(&bob, room_id, channel_id).unwrap().is_none(),
+        "a member that already opened the room still runs the deleted bundle"
+    );
+}
+
+/// Unproven item (hunt 2026-11-21): a bundle over the 10 MB the host reads is
+/// refused at the pin, with its own error, before anything is signed.
+#[tokio::test]
+async fn a_pin_naming_a_bundle_over_ten_megabytes_is_refused() {
+    let owner = TestAccount::create("hunt13-owner").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[], 1_000, RoomChannelType::APP);
+    let bytes = b"PK small".to_vec();
+    let message = post_bundle(&owner, room_id, channel_id, &bytes, false, 2_000).await;
+    let mut request = pin_request(&bytes, message, false);
+    request.size = crate::webxdc::MAX_BUNDLE_BYTES + 1;
+    assert!(matches!(
+        pin(&owner, room_id, channel_id, &request, 2_100),
+        Err(ScopedRoomError::AppBundleTooLarge)
+    ));
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .channel_app_pin(room_id, channel_id)
+            .unwrap()
+            .is_none()
     );
 }

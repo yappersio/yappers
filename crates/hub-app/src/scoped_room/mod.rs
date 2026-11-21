@@ -754,6 +754,10 @@ pub enum ScopedRoomError {
     /// Webxdc S6: the app room's bundle does not match its pin's hash or length; it never runs.
     #[error("the mini app bundle does not match its pin")]
     AppBundleMismatch,
+    /// A mini app bundle larger than the host reads (`webxdc::MAX_BUNDLE_BYTES`, 10 MiB): a
+    /// pin naming one is refused before anything is signed, and one already named never runs.
+    #[error("the mini app bundle is larger than 10 MB")]
+    AppBundleTooLarge,
     /// Multi-account Seeder: this app serves only and authors nothing
     /// ([`crate::HubApp::serving_only`]).
     #[error("this account is not in use here and authors nothing")]
