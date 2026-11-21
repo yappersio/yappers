@@ -138,6 +138,15 @@ signed_body! {
 }
 
 signed_body! {
+    hub_core::app_realtime::AppRealtimeFrame,
+    hub_core::app_realtime::AppRealtimeFrameUnsigned,
+    AppRealtimeFrame,
+    device_signature;
+    validate_shape, InvalidProtocolBody; pub verify_app_realtime_frame_signature;
+    [] []
+}
+
+signed_body! {
     hub_core::soundboard::SoundboardPlay,
     hub_core::soundboard::SoundboardPlayUnsigned,
     SoundboardPlay,
@@ -732,6 +741,7 @@ mod signed_domain_tests {
             <hub_core::voice_state::SignedVoiceState as Signed>::DOMAIN,
             <hub_core::media_admission::SignedMediaAdmissionLease as Signed>::DOMAIN,
             <hub_core::soundboard::SoundboardPlay as Signed>::DOMAIN,
+            <hub_core::app_realtime::AppRealtimeFrame as Signed>::DOMAIN,
         ];
         let mut seen = std::collections::HashSet::new();
         for domain in domains {

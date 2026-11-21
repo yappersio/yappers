@@ -60,6 +60,7 @@
 //! (BE-01, see [`VoiceLinkCapacity::admit_inbound`]).
 
 mod admission;
+mod app_stream;
 mod link;
 mod memory;
 mod transport;
@@ -75,6 +76,10 @@ pub use admission::{
     MAX_RELAYED_STRANGER_PENDING_VOICE_LINKS, MAX_STRANGER_PENDING_VOICE_LINKS,
     MAX_STRANGER_PENDING_VOICE_LINKS_PER_ADDRESS, MEMBER_VOICE_LINK_DEADLINE,
     STRANGER_VOICE_LINK_DEADLINE,
+};
+pub use app_stream::{
+    APP_STREAM_PRIORITY, APP_STREAM_READ_TIMEOUT, AppFrameIoError, MAX_QUEUED_STREAMS,
+    encode_app_frame_stream, read_app_frame,
 };
 pub use link::{
     MediaSend, VOICE_LINK_HANDSHAKE_TIMEOUT, VoiceLink, VoiceLinkAuthority, VoiceLinkControl,

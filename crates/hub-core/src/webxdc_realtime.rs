@@ -289,10 +289,10 @@ mod tests {
     #[test]
     fn the_message_type_is_0x002e_and_its_body_bound_fits_one_frame() {
         assert_eq!(MessageType::DmAppRealtime.code(), 0x002e);
-        assert_eq!(
-            crate::limits::max_body_bytes(MessageType::DmAppRealtime),
-            DM_APP_REALTIME_BODY_BYTES
-        );
+        // The type's bound holds a DM frame and a Space app frame's signed body.
+        let bound = crate::limits::max_body_bytes(MessageType::DmAppRealtime);
+        assert!(bound >= DM_APP_REALTIME_BODY_BYTES);
+        assert!(bound >= crate::app_realtime::APP_REALTIME_UNSIGNED_BYTES);
     }
 
     #[test]

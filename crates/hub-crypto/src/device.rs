@@ -388,6 +388,23 @@ impl DeviceKeyBundle {
         sign(&self.signing_key.0, unsigned)
     }
 
+    /// Note 33, S7r2: signs one app realtime frame as the device that sends
+    /// it; the frame must be well formed and name this device and generation.
+    pub fn sign_app_realtime_frame(
+        &self,
+        unsigned: hub_core::app_realtime::AppRealtimeFrameUnsigned,
+    ) -> Result<hub_core::app_realtime::AppRealtimeFrame, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.sender_device_id != self.device_id
+            || unsigned.sender_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
     /// Signs one soundboard play as the device its person pressed from; the
     /// play must be well formed and name this device and generation.
     pub fn sign_soundboard_play(

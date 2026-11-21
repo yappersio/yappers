@@ -1391,7 +1391,11 @@ impl SessionVoice {
             if !wanted(&topic) || !self.readers.reads(self.peer, &topic) {
                 continue;
             }
-            let voice = state.channel_type(channel_id) == Some(RoomChannelType::VOICE);
+            // An app room's live session is a voice session too (note 33, S7r2).
+            let voice = matches!(
+                state.channel_type(channel_id),
+                Some(RoomChannelType::VOICE | RoomChannelType::APP)
+            );
             if voice && state.channel_access(self.local.0, channel_id).is_some() {
                 queue.enqueue_control(voice_frame(RoomScopedFrameKind::VoiceStateRequest {
                     topic,

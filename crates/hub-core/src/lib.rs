@@ -16,6 +16,7 @@ mod account_format_vectors;
 pub mod account_governance;
 pub mod account_state_export;
 pub mod account_view;
+pub mod app_realtime;
 pub mod audience_key;
 pub mod audio;
 pub mod audio_media;

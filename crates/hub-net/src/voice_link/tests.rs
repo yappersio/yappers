@@ -1279,3 +1279,76 @@ async fn lost_video_streams_fail_their_reads_and_the_rest_arrive() {
     assert_eq!(arrived, 3, "every second stream is lost");
     assert_eq!(alice.stats().lost_packets, 3);
 }
+
+/// Note 33, S7r2: one app frame for the stream tests; its signature is only
+/// shaped, as the link never verifies it.
+fn app_frame(sequence: u64, payload: &[u8]) -> hub_core::app_realtime::AppRealtimeFrame {
+    hub_core::app_realtime::AppRealtimeFrame {
+        version: WireVersion::new(),
+        unsigned: hub_core::app_realtime::AppRealtimeFrameUnsigned {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            channel_id: RoomChannelId::from_bytes([2; 32]),
+            join_id: VoiceJoinId::from_bytes([3; 16]),
+            sender_account_id: AccountId::from_bytes([4; 32]),
+            sender_device_id: DeviceId::from_bytes([5; 32]),
+            sender_device_generation: 1,
+            instance: [6; 16],
+            sequence,
+            payload: hub_core::bounded::BoundedBytes::new(payload.to_vec()).unwrap(),
+            ext: OpaqueExtensions::default(),
+        },
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
+    }
+}
+
+/// Note 33, S7r2: app frames and a share's video frames share the link's
+/// unidirectional streams; each reader gets only its own, whichever asks
+/// first, and a video frame's bytes are unchanged by the routing.
+#[tokio::test(start_paused = true)]
+async fn app_frames_and_video_frames_each_reach_their_own_reader() {
+    let fixture = Fixture::new();
+    let (alice, bob) = fixture.open_link().await;
+    alice.send_app_frame(&app_frame(1, b"first")).await.unwrap();
+    let frame = video_frame(0, 2_000);
+    let mut stream = alice.open_video_stream().await.unwrap();
+    write_video_frame(&mut stream, &frame).await.unwrap();
+    alice
+        .send_app_frame(&app_frame(2, b"second"))
+        .await
+        .unwrap();
+
+    // The video reader asks first: the app frame before it is queued.
+    let mut incoming = bob.accept_video_stream().await.unwrap();
+    assert_eq!(read_video_frame(&mut incoming).await.unwrap(), frame);
+    assert_eq!(bob.recv_app_frame().await.unwrap(), app_frame(1, b"first"));
+    assert_eq!(bob.recv_app_frame().await.unwrap(), app_frame(2, b"second"));
+}
+
+/// Rule 17 / P-FORWARD-COMPAT: a stream of a type this build does not know
+/// goes to the frame reader, which refuses it as it always did; a broken app
+/// stream is skipped; the link carries on.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_stream_type_and_a_broken_app_stream_leave_the_link_up() {
+    let fixture = Fixture::new();
+    let (alice, bob) = fixture.open_link().await;
+    let mut newer = b"HZZ9".to_vec();
+    newer.extend_from_slice(&[0x2a; 200]);
+    alice.send_app_stream_bytes(&newer).await.unwrap();
+    let mut broken = hub_core::app_realtime::APP_REALTIME_STREAM_MAGIC.to_vec();
+    broken.extend_from_slice(&u32::MAX.to_be_bytes());
+    alice.send_app_stream_bytes(&broken).await.unwrap();
+    alice.send_app_frame(&app_frame(3, b"after")).await.unwrap();
+
+    let mut unknown = bob.accept_video_stream().await.unwrap();
+    assert!(matches!(
+        read_video_frame(&mut unknown).await,
+        Err(VideoFrameIoError::Frame(_))
+    ));
+    assert_eq!(bob.recv_app_frame().await.unwrap(), app_frame(3, b"after"));
+    let frame = video_frame(1, 100);
+    let mut stream = alice.open_video_stream().await.unwrap();
+    write_video_frame(&mut stream, &frame).await.unwrap();
+    let mut incoming = bob.accept_video_stream().await.unwrap();
+    assert_eq!(read_video_frame(&mut incoming).await.unwrap(), frame);
+}

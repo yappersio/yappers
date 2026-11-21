@@ -632,7 +632,7 @@ struct ControlReader {
 /// whatever path the connection has; (T13) its unidirectional streams carry
 /// a screen share's video frames, one each. Dropping the link closes it.
 pub struct VoiceLink {
-    transport: Arc<dyn VoiceLinkTransport>,
+    pub(super) transport: Arc<dyn VoiceLinkTransport>,
     role: VoiceLinkRole,
     transcript: VoiceLinkTranscript,
     media_session_id: AudioSessionId,
@@ -640,6 +640,8 @@ pub struct VoiceLink {
     send: TokioMutex<ScopedSendStream>,
     control: TokioMutex<ControlReader>,
     next_heartbeat: AtomicU64,
+    /// Note 33, S7r2: the unidirectional streams, routed by type.
+    pub(super) uni: super::app_stream::UniStreams,
     _permit: VoiceLinkPermit,
 }
 
@@ -677,6 +679,7 @@ impl VoiceLink {
                 last_report: 0,
             }),
             next_heartbeat: AtomicU64::new(1),
+            uni: super::app_stream::UniStreams::default(),
             _permit: permit,
         }
     }
@@ -749,7 +752,9 @@ impl VoiceLink {
     /// T13: the next stream the peer sent one video frame on
     /// (`super::read_video_frame`).
     pub async fn accept_video_stream(&self) -> Result<ScopedRecvStream, VoiceLinkError> {
-        Ok(self.transport.accept_uni().await?)
+        self.uni
+            .accept(&*self.transport, super::app_stream::UniKind::Frame)
+            .await
     }
 
     /// The connection's current path.

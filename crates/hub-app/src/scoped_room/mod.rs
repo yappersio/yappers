@@ -46,6 +46,13 @@ pub use admission::{
 // already its own sibling rather than living in `projection` or `mod.rs`.
 mod app_lane;
 pub use app_lane::ChannelAppSync;
+mod app_realtime;
+pub(crate) use app_realtime::ScopedAppRealtime;
+pub use app_realtime::{
+    APP_REALTIME_INBOX_FRAMES, ScopedAppRealtimeChannel, ScopedAppRealtimeError,
+};
+#[cfg(test)]
+mod app_realtime_tests;
 mod app_room;
 pub use app_room::{ChannelAppPin, ChannelAppPinRequest, app_bundle_hash};
 mod attachment_authoring;

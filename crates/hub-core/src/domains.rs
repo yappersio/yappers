@@ -217,6 +217,9 @@ pub enum SignatureDomain {
     /// Soundboard (2026-11-18): a device's signature over one
     /// `SoundboardPlay`, which a forwarder may relay but never change.
     SoundboardPlay,
+    /// Note 33, S7r2: a device's signature over one app realtime frame,
+    /// which a forwarder may relay but never change.
+    AppRealtimeFrame,
     /// 6e E1: a join link key's signature over one session's possession body.
     RoomJoinLinkPossession,
     /// TH-36: a join-link requester's device signature over its request.
@@ -305,6 +308,7 @@ impl SignatureDomain {
             Self::VideoFrame => b"hub.video-frame-signature.v1",
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
             Self::SoundboardPlay => b"hub.soundboard-play-signature.v1",
+            Self::AppRealtimeFrame => b"hub.app-realtime-frame-signature.v1",
             Self::RoomJoinLinkPossession => b"hub.room-join-link-possession-signature.v1",
             Self::RoomJoinLinkRequest => b"hub.room-join-link-request-signature.v1",
             Self::PushWakeBatch => b"hub.push-wake-batch-signature.v1",
@@ -379,6 +383,9 @@ impl SignatureDomain {
             | Self::VideoFrame
             | Self::VoiceFrame
             | Self::SoundboardPlay => MessageType::LiveAudio,
+            // Its transcript must hold a 128,000-byte payload, which LiveAudio's
+            // body bound does not: the app realtime message type's does.
+            Self::AppRealtimeFrame => MessageType::DmAppRealtime,
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
         }

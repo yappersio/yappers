@@ -570,6 +570,9 @@ pub use scoped_link_display_hint::ScopedLinkDisplayHint;
 pub use scoped_room::ScopedMirrorStatus;
 pub use scoped_room::app_bundle_hash;
 pub use scoped_room::{
+    APP_REALTIME_INBOX_FRAMES, ScopedAppRealtimeChannel, ScopedAppRealtimeError,
+};
+pub use scoped_room::{
     ChannelAppPin, ChannelAppPinRequest, ChannelAppSync, EstablishedScopedSession, JoinWorkError,
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, MAX_SCOPED_PINNED_PAGE_MESSAGES,
@@ -853,6 +856,8 @@ pub struct HubApp {
     /// Plan slice V5b: this device's voice links and the media attached to
     /// its voice channel.
     scoped_voice_links: scoped_room::ScopedVoiceLinks,
+    /// Note 33, S7r2: this device's app room live session.
+    scoped_app_realtime: scoped_room::ScopedAppRealtime,
     /// DM voice calls and the one-call slot (`docs/design/dm-calls.md`).
     dm_calls: dm_call::DmCallRuntime,
     /// US-03: per-contact pacing of live DM ingress.
@@ -1100,6 +1105,7 @@ impl HubApp {
             ),
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
+            scoped_app_realtime: scoped_room::ScopedAppRealtime::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
             live_dm_rate: live_dm_rate::LiveDmRate::default(),
             dm_history_share_rate: dm_history_share::DmHistoryShareRate::default(),

@@ -1962,6 +1962,9 @@ impl LinkManager {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        if app.scoped_app_realtime.active() {
+            super::app_realtime::sync_links(&app, self.app_realtime_snapshot());
+        }
         let local = self.local_key();
         let status: BTreeMap<PeerKey, LinkStatus> = self
             .peers
@@ -1973,6 +1976,29 @@ impl LinkManager {
             let statuses = link_statuses(&status);
             media.status = status;
             publish_changed(&app.scoped_voice_links.links, statuses);
+        }
+    }
+
+    /// Note 33, S7r2: what an app room's live session needs of this step:
+    /// the open links with each peer's join, and the call's roles.
+    fn app_realtime_snapshot(&self) -> super::app_realtime::LinkSnapshot {
+        super::app_realtime::LinkSnapshot {
+            room_id: self.local.room_id,
+            channel_id: self.local.channel_id,
+            join_id: self.local.join_id,
+            links: self
+                .peers
+                .iter()
+                .filter_map(|(key, peer)| match &peer.state {
+                    PeerState::Linked(linked) => {
+                        Some((*key, peer.participation.join_id, Arc::clone(&linked.link)))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            forwards: self.call.forwards(),
+            listeners: self.call.listeners.keys().copied().collect(),
+            home: self.call.home.as_ref().map(|home| home.peer),
         }
     }
 
