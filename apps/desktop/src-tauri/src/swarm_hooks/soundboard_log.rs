@@ -8,7 +8,8 @@
 //! it); `counters` carries `played`, `heard`, `droppedMuted`,
 //! `droppedMissing`, `rateLimited` and `droppedInvalid`, which also count
 //! what sends no event (a play refused here or by a listener, a clip this
-//! device does not have).
+//! device does not have), and `voiceActivity`, the speech frames the call's
+//! capture chain counted, which a play never moves.
 
 use std::{
     io::Write,
@@ -33,9 +34,10 @@ fn now_ms() -> u64 {
 
 /// `counters` as the log and the bot's `soundboard_state` show them; `null`
 /// outside a call.
-fn soundboard_counters_json(counters: Option<SoundboardCounters>) -> Value {
-    counters.map_or(Value::Null, |counters| {
+fn soundboard_counters_json(counters: Option<(SoundboardCounters, u64)>) -> Value {
+    counters.map_or(Value::Null, |(counters, voice_activity)| {
         json!({
+            "voiceActivity": voice_activity,
             "played": counters.played,
             "heard": counters.heard,
             "droppedMuted": counters.dropped_muted,
