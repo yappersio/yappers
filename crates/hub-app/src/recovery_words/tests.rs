@@ -242,9 +242,8 @@ async fn recovery_words_never_appear_in_captured_tracing_even_when_debugged() {
 
 /// HUNT-recovery-2: recovery words typed on a Turkish keyboard. With Caps Lock on, the `i` key
 /// types `İ` (U+0130), and a Turkish-locale lowercasing of `I` gives `ı` (U+0131). Every
-/// BIP39 English word is ASCII, so both can only mean `i`; the import refuses them instead.
+/// BIP39 English word is ASCII, so both can only mean `i`, and the import reads them so.
 #[test]
-#[ignore = "HUNT-recovery-2: recovery words with Turkish İ/ı are refused instead of read as i"]
 fn hunt_recovery_2_turkish_keyboard_words_import_as_the_same_account() {
     const PHRASE: &str =
         "legal winner thank year wave sausage worth useful legal winner thank yellow";

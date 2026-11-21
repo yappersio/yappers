@@ -77,16 +77,26 @@ impl AccountMnemonic {
 
     /// Reads recovery words as people type them: case, repeated spaces, tabs and surrounding
     /// newlines do not change the phrase. What counts as a word does not change.
+    ///
+    /// HUNT-recovery-2: a Turkish keyboard types `İ` (U+0130) for a capital `i`, a Turkish
+    /// lowercasing turns `I` into `ı` (U+0131), and an English lowercasing turns `İ` into `i`
+    /// plus a combining dot (U+0307). Every BIP39 English word is ASCII, so each of these can
+    /// only mean `i`; folding them never makes a wrong phrase valid.
     pub fn import(phrase: &str) -> Result<Self, CryptoError> {
-        // One wrapped buffer: every intermediate holding the phrase is wiped on drop.
+        // One wrapped buffer, never grown past the phrase's length (every fold is shorter):
+        // every intermediate holding the phrase is wiped on drop.
         let mut normalized = Zeroizing::new(String::with_capacity(phrase.len()));
         for word in phrase.split_whitespace() {
             if !normalized.is_empty() {
                 normalized.push(' ');
             }
-            let start = normalized.len();
-            normalized.push_str(word);
-            normalized[start..].make_ascii_lowercase();
+            for character in word.chars() {
+                match character {
+                    '\u{130}' | '\u{131}' => normalized.push('i'),
+                    '\u{307}' if normalized.ends_with('i') => {}
+                    other => normalized.push(other.to_ascii_lowercase()),
+                }
+            }
         }
         let mnemonic = Mnemonic::parse_in(Language::English, normalized.as_str())
             .map_err(|_| CryptoError::InvalidMnemonic)?;
@@ -206,6 +216,33 @@ mod tests {
     fn the_hkdf_hash_state_is_zeroize_on_drop() {
         fn assert_zeroized<T: zeroize::ZeroizeOnDrop>() {}
         assert_zeroized::<Sha256>();
+    }
+
+    /// HUNT-recovery-2: words typed on a Turkish keyboard (`İ`, `ı`) or lowercased in English
+    /// from one (`i` + U+0307) are the same phrase; a dot on any other letter, or a word that
+    /// is wrong after folding, is still refused.
+    #[test]
+    fn turkish_i_forms_fold_to_the_same_phrase() {
+        const PHRASE: &str =
+            "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        let expected = AccountMnemonic::import(PHRASE)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap()
+            .account_id();
+        for typed in [
+            PHRASE.to_ascii_uppercase().replace('I', "\u{130}"),
+            PHRASE.replace('i', "\u{131}"),
+            PHRASE.replace('i', "i\u{307}"),
+        ] {
+            let imported = AccountMnemonic::import(&typed).unwrap();
+            assert_eq!(
+                imported.derive_root_signing_key().unwrap().account_id(),
+                expected
+            );
+        }
+        assert!(AccountMnemonic::import(&PHRASE.replace("legal", "le\u{307}gal")).is_err());
+        assert!(AccountMnemonic::import(&PHRASE.replace("winner", "w\u{131}\u{131}nner")).is_err());
     }
 
     #[test]
