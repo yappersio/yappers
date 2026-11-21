@@ -884,6 +884,7 @@ pub(crate) const FREE: &[&str] = &[
     "recover_data_and_restart",
     "recovery_clipboard_copy",
     "recovery_words_available",
+    "recovery_words_capture",
     "relay_settings",
     "remove_devices",
     "remove_dm_attachment_selection_file",

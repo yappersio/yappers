@@ -87,6 +87,18 @@ describe("matchLinkAt", () => {
     expect(found("<b>bold</b>")).toBeNull();
   });
 
+  it("never shows an address with a direction or invisible character in it, in angle brackets too", () => {
+    // A right-to-left override would draw the rest of the address backwards, so the address the
+    // reader sees is not the one that opens; a zero-width space hides where it really ends.
+    for (const mark of ["‮", "‭", "⁦", "⁧", "⁨", "​", "‏", "⁠", "؜", "﻿"]) {
+      const text = `<https://example.com/${mark}moc.elpmaxe-eurt//:sptth>`;
+      const link = found(text);
+      expect(link?.text).toBe("https://example.com/");
+      expect(link?.text.includes(mark)).toBe(false);
+      expect(found(`https://example.com/${mark}x`)?.text).toBe("https://example.com/");
+    }
+  });
+
   it("links only addresses that stand alone, not part of a word, a path or an email", () => {
     expect(found("xhttps://example.com")).toBeNull();
     expect(found("a/https://example.com")).toBeNull();

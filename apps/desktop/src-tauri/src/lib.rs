@@ -74,6 +74,7 @@ mod log_capture;
 mod log_redaction;
 mod mailbox_commands;
 mod mobile_audio_commands;
+mod navigation_guard;
 mod network;
 mod notice_settings_commands;
 mod notification_gate_log;
@@ -103,6 +104,7 @@ mod scoped_word_filter_commands;
 mod screen_share_commands;
 #[cfg(target_os = "macos")]
 mod screen_share_native_commands;
+mod secret_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod seeder_pool;
 mod server_link_commands;
@@ -250,8 +252,10 @@ pub(crate) async fn restart_app(app: &AppHandle) {
 
 /// L10: while an app password is set, the OS shows no app content outside the app: Android's
 /// window is secure (no screenshots, no recents preview) and iOS covers its app-switcher
-/// snapshot. Mirrored at start and on every app lock change.
+/// snapshot. Mirrored at start and on every app lock change. A shown secret (a pairing code,
+/// the recovery words) keeps the cover on whatever `enabled` says (`secret_capture`).
 pub(crate) fn mirror_privacy_cover(enabled: bool) {
+    let enabled = enabled || secret_capture::any_shown();
     #[cfg(target_os = "android")]
     android_background::secure_window(enabled);
     #[cfg(target_os = "ios")]
@@ -396,7 +400,21 @@ pub fn run() {
             }
         }
     }
-    let builder = tauri::Builder::default();
+    // Only the app's own page loads in its webviews; the embed players' frames are the CSP's
+    // `frame-src` list (`navigation_guard.rs`).
+    let navigation_policy = {
+        let config = context.config();
+        let frame_src = config
+            .app
+            .security
+            .csp
+            .as_ref()
+            .map(|csp| navigation_guard::frame_src(&csp.to_string()))
+            .unwrap_or_default();
+        let dev_url = config.build.dev_url.as_ref().filter(|_| tauri::is_dev());
+        navigation_guard::NavigationPolicy::new(&frame_src, dev_url)
+    };
+    let builder = tauri::Builder::default().plugin(navigation_guard::plugin(navigation_policy));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -641,6 +659,7 @@ pub fn run() {
             commands::recovery_words_available,
             commands::reveal_recovery_words,
             recovery_clipboard::recovery_clipboard_copy,
+            secret_capture::recovery_words_capture,
             commands::start_device_pairing,
             commands::resume_device_pairing,
             commands::cancel_device_pairing,

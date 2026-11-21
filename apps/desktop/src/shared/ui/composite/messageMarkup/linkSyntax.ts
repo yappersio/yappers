@@ -6,9 +6,12 @@
 /** A longer address is not linked (the image fetch refuses it too, `LINK_IMAGE_URL_MAX_CHARS`). */
 const MAX_LINK_CHARS = 4_096;
 
-/** Ends an address past ASCII: white space and the punctuation of CJK and general text. */
+/**
+ * Ends an address past ASCII: white space, the punctuation of CJK and general text, and the
+ * direction and invisible marks (general punctuation holds most; U+061C and U+FEFF are apart).
+ */
 const WIDE_STOP =
-  /[\s\u{a0}\u{2000}-\u{206f}\u{3000}-\u{303f}\u{ff01}-\u{ff0f}\u{ff1a}-\u{ff20}\u{ff3b}-\u{ff40}\u{ff5b}-\u{ff65}]/u;
+  /[\s\u{a0}\u{61c}\u{feff}\u{2000}-\u{206f}\u{3000}-\u{303f}\u{ff01}-\u{ff0f}\u{ff1a}-\u{ff20}\u{ff3b}-\u{ff40}\u{ff5b}-\u{ff65}]/u;
 /** Characters that end a sentence, or close a piece of markup, when they end an address. */
 const TRAILING = new Set([".", ",", ":", ";", "!", "?", "'", '"', "*", "_", "~", "|"]);
 /** A character before an address that makes it part of something else (word, path, email). */
@@ -130,7 +133,9 @@ export function matchLinkAt(text: string, index: number): LinkMatch | null {
     const close = text.indexOf(">", start);
     if (close < 0 || close - start > MAX_LINK_CHARS) return null;
     const inside = text.slice(start, close);
-    if (/[\s<]/u.test(inside)) return null;
+    // White space and the direction and invisible marks that end a bare address are refused
+    // here too: a mark inside would make the address shown differ from the one that opens.
+    if (/[\s<]/u.test(inside) || WIDE_STOP.test(inside)) return null;
     const href = resolve(inside);
     return href === null ? null : { start, end: close, next: close + 1, href, embeddable: false };
   }

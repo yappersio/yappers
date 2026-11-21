@@ -93,6 +93,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "push_token_updated",
     "push_wake",
     "recovery_words_available",
+    "recovery_words_capture",
     "relay_settings",
     "restore_backup_available",
     "retry_startup_open",

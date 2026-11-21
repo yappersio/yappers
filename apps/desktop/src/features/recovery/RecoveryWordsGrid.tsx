@@ -1,11 +1,14 @@
 import { useI18n } from "../../i18n/I18nProvider";
 import { recoveryClipboard } from "./recoveryClipboard";
+import { useRecoveryWordsCapture } from "./recoveryWordsCapture";
 
 const HIDDEN_WORD = "\u2022".repeat(6);
 
 /** Shared numbered, selectable words for onboarding and an admin reveal. */
 export function RecoveryWordsGrid({ words: phrase, hidden = false }: { words: readonly string[]; hidden?: boolean }) {
   const copy = useI18n().messages.onboarding;
+  // The words stay out of screenshots and screen capture while the grid is on screen.
+  useRecoveryWordsCapture();
   return (
       <ol
         data-scope="onboarding"

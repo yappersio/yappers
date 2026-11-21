@@ -37,6 +37,7 @@ import { AppContent } from "../AppStates";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
 import { activateProductAccount, productRouter } from "../router/router";
 import { HandoffSlot, registerHandoff } from "./HandoffSlot";
+import { RefusedNavigationOwner } from "./RefusedNavigationOwner";
 import { PreProductChrome, WindowChromeStrip, registerPreProductChrome } from "./WindowChromeStrip";
 
 // P10's pre-product strip and handoff fill P2A's slots before the gate renders anything (every
@@ -225,6 +226,7 @@ function ProductRouterGate({
   return (
     <>
       <RouterProvider router={productRouter} />
+      <RefusedNavigationOwner accountId={accountId} />
       {!handoffComplete && <HandoffSlot onComplete={completeHandoff} />}
     </>
   );
