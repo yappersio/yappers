@@ -85,8 +85,9 @@ const round = (value: number) => Math.round(value * 10_000) / 10_000;
  * place in the last box) exactly where the last layout puts it on screen, so the frame's edges
  * move around still content; `carry` keeps that child at its own size inside the moving frame,
  * so the content travels with the frame without stretching, clipped to it where the frame hides
- * its overflow. A surface grows out of a control (frame from the control's box, carried content)
- * without a clip-path, which this webview animates on the main thread.
+ * its overflow; `ride` keeps a child anchored to the end edge at its distance from that edge. A
+ * surface grows out of a control (frame from the control's box, carried content) without a
+ * clip-path, which this webview animates on the main thread.
  */
 export function boxFlip(first: MorphBox, last: MorphBox, zoom = 1) {
   const scale = zoom > 0 ? zoom : 1;
@@ -108,6 +109,18 @@ export function boxFlip(first: MorphBox, last: MorphBox, zoom = 1) {
     hold(value: number, offset: MorphOffset): string {
       const f = at(value);
       const x = (offset.x * (1 - f.sx) - f.x) / f.sx;
+      const y = (offset.y * (1 - f.sy) - f.y) / f.sy;
+      return `translate(${round(x)}px, ${round(y)}px) scale(${round(1 / f.sx)}, ${round(1 / f.sy)})`;
+    },
+    /**
+     * As `hold`, for a child anchored to the box's end edge (a header's actions, a composer's
+     * buttons): it keeps its distance to that edge instead of its last place, so it rides the edge
+     * as the frame resizes -- never waiting outside a widening frame's clip, never left where a
+     * narrowing frame no longer reaches. `width` is the last box's width in the root's pixels.
+     */
+    ride(value: number, offset: MorphOffset, width: number): string {
+      const f = at(value);
+      const x = ((f.sx - 1) * (width - offset.x)) / f.sx;
       const y = (offset.y * (1 - f.sy) - f.y) / f.sy;
       return `translate(${round(x)}px, ${round(y)}px) scale(${round(1 / f.sx)}, ${round(1 / f.sy)})`;
     },

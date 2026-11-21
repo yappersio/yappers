@@ -1,7 +1,8 @@
 // The docked context column's motion, in every look (design-system 5.2, M2): the column opens out
 // of the button that opened it -- its frame moves and scales from the button's box while its
 // content keeps its own size inside it -- as the stage's frame eases to its new width (a FLIP whose
-// content holds its new layout), so no text ever stretches. It closes back into the newest
+// content holds its new layout and whose end-anchored tools ride its moving edge), so no text ever
+// stretches and no header tool blinks. It closes back into the newest
 // stage-header button the reader pressed as the stage's frame widens again. Without
 // such a button (a shortcut) the column slides from the stage's edge. Compositor-only (transform
 // and opacity, sampled along the look's curve), timed by the look's tokens; reduced motion takes
@@ -22,6 +23,14 @@ import {type DockMotion} from "./dockMotionContext";
 import {useContextColumn} from "./RegionSlots";
 
 export interface DockBox {left:number; top:number; width:number; height:number}
+/**
+ * Whether a content layer at `box` is anchored to its region's end edge (at `region`): it sits past
+ * the region's middle, as a header's tools and a composer's buttons do. Centred and start-anchored
+ * content holds its place instead.
+ */
+export function endAnchored(box:DockBox, region:DockBox): boolean {
+  return box.width < region.width*0.9 && box.left+box.width/2 > region.left+region.width/2+1;
+}
 export function dockFlip(first: DockBox, last: DockBox, zoom = 1): string {
   return `translate(${(first.left-last.left)/zoom}px, ${(first.top-last.top)/zoom}px) scale(${last.width > 0 ? first.width/last.width : 1}, ${last.height > 0 ? first.height/last.height : 1})`;
 }
@@ -295,20 +304,32 @@ export class ContextDockController {
     root.dataset.contextMotion = "busy";
     const stage = last.get("stage");
     const priorStage = first.get("stage");
+    // The stage's content that rides its end edge, and how far that edge starts from its place.
+    const riders:HTMLElement[] = [];
+    let endShift = 0;
     if (stage !== undefined && priorStage !== undefined) {
       // The stage's box eases to its new width (a FLIP). What paints its frame (a look's card, its
       // header bar, the composer's pill) stretches with it; the content inside holds its new
       // layout against it, so no text stretches: only the frame's edges move, and a stage that
       // widens shows its new edge's content as the frame reaches it, never under the column.
+      // Content anchored to the end edge (the stage header's tools) rides that edge instead: it
+      // never waits outside a widening frame nor stands in the column's place as it narrows, so
+      // no header tool blinks out and back while the column opens or closes.
       const flip = boxFlip(priorStage.box,stage.box,run.zoom);
       const progress = sampleCurve(easingCurve(run.easing));
+      const width = stage.box.width/run.zoom;
+      // Measured before the frame takes its first transform, which would scale every box in it.
+      const layers = contentLayers(stage.node);
       // The frame is what shows: content laid out wider than it waits outside it.
       this.pin(run,stage.node,"overflow","clip");
       this.animate(run,stage.node,curveKeyframes(progress,(value) => ({transform:flip.frame(value)})));
-      for (const {node:child, box} of contentLayers(stage.node)) {
+      for (const {node:child, box} of layers) {
         const offset = {x:(box.left-stage.box.left)/run.zoom, y:(box.top-stage.box.top)/run.zoom};
-        this.animate(run,child,curveKeyframes(progress,(value) => ({transform:flip.hold(value,offset)})));
+        const ride = endAnchored(box,stage.box);
+        if (ride) riders.push(child);
+        this.animate(run,child,curveKeyframes(progress,(value) => ({transform:ride ? flip.ride(value,offset,width) : flip.hold(value,offset)})));
       }
+      endShift = priorStage.box.left+priorStage.box.width-(stage.box.left+stage.box.width);
     }
     const context = last.get("context");
     if (context !== undefined) {
@@ -323,7 +344,12 @@ export class ContextDockController {
         const body = context.node.querySelector<HTMLElement>(':scope > [data-scope="sheet"][data-part="body"]');
         const frameNode = painted || body === null ? context.node : body;
         const frameBox = frameNode === context.node ? context.box : rect(frameNode);
-        const flip = boxFlip(rect(control as HTMLElement),frameBox,run.zoom);
+        // The button's box is read with the stage's first transforms on: where it is as the run
+        // starts. Closing into a button that rides the stage's end edge, the column shrinks into
+        // where that edge brings it at the end instead.
+        const controlBox = rect(control as HTMLElement);
+        const ridden = !open && riders.some((rider) => rider.contains(control));
+        const flip = boxFlip(ridden ? {...controlBox,left:controlBox.left-endShift} : controlBox,frameBox,run.zoom);
         const from = morphAt ?? (open ? 0 : 1);
         const values = sampleCurve(easingCurve(run.easing)).map((value) => open ? from+(1-from)*value : from*(1-value));
         this.pin(run,frameNode,"overflow","hidden");
