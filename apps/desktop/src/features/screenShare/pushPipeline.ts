@@ -35,10 +35,17 @@ export const MAX_REFUSED_FRAMES = 5;
 /** The refusals of a push that mean the share is over on the backend's side already. */
 const OVER_CODES = ["screen_share_not_in_call", "screen_share_not_live"];
 
-/** What the pipeline itself turned away, and what the share turned back. */
+/** What the pipeline itself turned away, what the share turned back, and what it took. */
 export interface PushPipelineStats {
   droppedPipeline: number;
   droppedHost: number;
+  /** Frames the share accepted, per encoding, since the pipeline started. */
+  sent: Record<number, number>;
+}
+
+/** The numbers of a pipeline that has not started. */
+export function emptyPushStats(): PushPipelineStats {
+  return { droppedPipeline: 0, droppedHost: 0, sent: {} };
 }
 
 export interface PushPipelineDependencies {
@@ -116,7 +123,7 @@ export function createPushPipeline(
   let pushing = false;
   let refused = 0;
   let closed = false;
-  const stats: PushPipelineStats = { droppedPipeline: 0, droppedHost: 0 };
+  const stats = emptyPushStats();
 
   const clearAwaiting = (batch: EncodedBatch) => {
     for (const frame of batch.frames) {
@@ -194,6 +201,7 @@ export function createPushPipeline(
             const outcome = outcomes[index];
             if (outcome === "accepted") {
               refused = 0;
+              stats.sent[frame.encoding] = (stats.sent[frame.encoding] ?? 0) + 1;
             } else if (outcome === "dropped") {
               stats.droppedHost += 1;
               skipToKeyframe(frame.encoding);
@@ -249,6 +257,6 @@ export function createPushPipeline(
       if (!closed) skipToKeyframe(encoding);
     },
     close,
-    stats: () => ({ ...stats }),
+    stats: () => ({ ...stats, sent: { ...stats.sent } }),
   };
 }

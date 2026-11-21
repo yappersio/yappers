@@ -122,6 +122,7 @@ describe("the encode client", () => {
       captured: 4,
       encoded: 4,
       droppedQueue: 0,
+      repeated: 0,
       encodeMsTotal: 8,
       keyframes: 1,
       bytes: 48,

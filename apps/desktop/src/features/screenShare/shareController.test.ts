@@ -858,6 +858,7 @@ describe("the 10 s stats", () => {
       encoding: 0,
       captured: 30,
       encoded: 30,
+      repeated: 0,
       droppedQueue: 1,
       encodeMsTotal: 60,
       keyframes: 1,
