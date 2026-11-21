@@ -96,7 +96,7 @@ impl SoundboardSettings {
     }
 
     /// The master volume and each person's, as a voice media plays them.
-    fn volumes(&self) -> (PeerVolume, BTreeMap<AccountId, PeerVolume>) {
+    pub(super) fn volumes(&self) -> (PeerVolume, BTreeMap<AccountId, PeerVolume>) {
         let volume = |muted, gain_percent| PeerVolume {
             gain_percent,
             muted,

@@ -5,8 +5,9 @@
 //!   channel's (a Space's or a group's) or its DM call's media. hub-app signs
 //!   and sends it and refuses what the call cannot play.
 //! - **Preview.** A sound, or an upload before it is saved, plays on this
-//!   device only through the call's output. Outside a call there is no output
-//!   path to play a clip on, so a preview is `soundboard_unavailable` there.
+//!   device only: through the call's output in a call, else on its own
+//!   output (the selected output device, no microphone) at the soundboard's
+//!   master volume. Nothing is ever sent, and a stop ends either.
 //! - **Plays.** Every media's plays are followed while it runs and reach the
 //!   desktop's `soundboard-played` event through [`DesktopSoundboard`]'s
 //!   channel (`soundboard_commands.rs`).
@@ -29,6 +30,7 @@ use super::super::scoped_spaces::{
 use super::super::{DesktopState, DesktopStateError, encode_id};
 use super::DesktopVoice;
 use super::soundboard::SoundRefDto;
+use crate::voice_audio::VoiceDeviceSelection;
 
 /// How many play events wait for a slow reader before the oldest go.
 pub(super) const PLAYED_EVENTS: usize = 32;
@@ -109,6 +111,27 @@ fn map_soundboard_play_error(error: SoundboardPlayError) -> DesktopStateError {
 
 /// Runs `work` on a blocking thread and keeps its clip; a clip the audio
 /// path refuses maps like an upload's.
+/// A started preview: how long it plays, for the UI's stop control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundboardPreviewDto {
+    pub duration_ms: u16,
+}
+
+/// `clip`'s frames at `gain` (the master volume's factor), for a preview on
+/// its own output.
+fn preview_frames(clip: &SoundClip, gain: f32) -> Vec<Vec<i16>> {
+    clip.frames()
+        .iter()
+        .map(|frame| {
+            frame
+                .iter()
+                .map(|sample| (f32::from(*sample) * gain).round().clamp(-32768.0, 32767.0) as i16)
+                .collect()
+        })
+        .collect()
+}
+
 async fn blocking_clip(
     work: impl FnOnce() -> Result<SoundClip, hub_audio::SoundClipError> + Send + 'static,
 ) -> Result<Arc<SoundClip>, DesktopStateError> {
@@ -120,6 +143,38 @@ async fn blocking_clip(
 }
 
 impl DesktopVoice {
+    /// Plays `frames` on `devices`' output, ending the preview before it.
+    /// Blocks on the audio stack; callers run it on a blocking thread.
+    fn start_local_preview(
+        &self,
+        devices: &VoiceDeviceSelection,
+        frames: Vec<Vec<i16>>,
+    ) -> Result<(), DesktopStateError> {
+        self.stop_local_preview();
+        let preview = self
+            .backend()
+            .open_sound_preview(devices, frames)
+            .map_err(|_| soundboard_unavailable())?;
+        *self
+            .sound_preview
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(preview);
+        Ok(())
+    }
+
+    /// Ends the preview playing outside a call, if one plays or played.
+    /// Blocks until its output closed.
+    fn stop_local_preview(&self) {
+        let preview = self
+            .sound_preview
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(preview) = preview {
+            preview.shutdown();
+        }
+    }
+
     /// Follows `handle`'s plays into the desktop's play events until the
     /// media stops.
     pub(super) fn follow_soundboard(&self, handle: &Arc<LiveAudioMediaHandle>) {
@@ -178,12 +233,13 @@ impl DesktopState {
     }
 
     /// Test-only (the bot swarm's `swarm_hooks`): how the current call's
-    /// plays went, `None` outside a call.
+    /// plays went, with the speech frames its capture chain counted (the
+    /// probe's microphone-leak check), `None` outside a call.
     #[cfg(feature = "swarm-hooks")]
-    pub(crate) async fn soundboard_counters(&self) -> Option<hub_app::SoundboardCounters> {
+    pub(crate) async fn soundboard_counters(&self) -> Option<(hub_app::SoundboardCounters, u64)> {
         self.soundboard_call_media()
             .await
-            .map(|media| media.soundboard_counters())
+            .map(|media| (media.soundboard_counters(), media.voice_activity_counter()))
     }
 
     /// Plays `sound` in the call this device is in: a default sound in any
@@ -202,17 +258,17 @@ impl DesktopState {
             .map_err(map_soundboard_play_error)
     }
 
-    /// Plays `sound` on this device only, through the call's output; nothing
-    /// is sent. A Space sound's clip must be on this device
-    /// (`scoped_fetch_space_sound`), else `soundboard_unavailable`.
-    pub async fn soundboard_preview(&self, sound: SoundRefDto) -> Result<(), DesktopStateError> {
+    /// Plays `sound` on this device only (see the module doc's "Preview");
+    /// nothing is sent. A Space sound's clip must be on this device
+    /// (`scoped_fetch_space_sound`), else `soundboard_unavailable`. Returns
+    /// how long the preview plays.
+    pub async fn soundboard_preview(
+        &self,
+        sound: SoundRefDto,
+    ) -> Result<SoundboardPreviewDto, DesktopStateError> {
         if !sound.is_valid() {
             return Err(scoped_invalid_input());
         }
-        let media = self
-            .soundboard_call_media()
-            .await
-            .ok_or_else(soundboard_unavailable)?;
         let clip = match sound {
             SoundRefDto::Default { id } => self
                 .app
@@ -222,29 +278,62 @@ impl DesktopState {
                 self.space_sound_preview_clip(&space_id, &sound_id).await?
             }
         };
-        media.preview_sound(clip).map_err(map_soundboard_play_error)
+        self.preview_clip(clip).await
     }
 
     /// Prepares an upload as adding it would (`trim_start_ms..trim_end_ms`,
-    /// downmixed, resampled and normalised) and plays it on this device only,
-    /// through the call's output.
+    /// downmixed, resampled and normalised) and plays it on this device only.
     pub async fn soundboard_preview_source(
         &self,
         source_base64: String,
         trim_start_ms: u16,
         trim_end_ms: u16,
-    ) -> Result<(), DesktopStateError> {
+    ) -> Result<SoundboardPreviewDto, DesktopStateError> {
         let source = decode_space_sound_source(&source_base64)?;
         drop(source_base64);
-        let media = self
-            .soundboard_call_media()
-            .await
-            .ok_or_else(soundboard_unavailable)?;
         let trim = SoundClipTrim::new(trim_start_ms, trim_end_ms);
         let clip =
             blocking_clip(move || prepare_sound_clip(&source, trim).map(|prepared| prepared.clip))
                 .await?;
-        media.preview_sound(clip).map_err(map_soundboard_play_error)
+        self.preview_clip(clip).await
+    }
+
+    /// Stops this device's preview, in a call and outside one alike.
+    pub async fn soundboard_stop_preview(&self) -> Result<(), DesktopStateError> {
+        if let Some(media) = self.soundboard_call_media().await {
+            media
+                .stop_sound_preview()
+                .map_err(map_soundboard_play_error)?;
+        }
+        let voice = Arc::clone(&self.voice);
+        tokio::task::spawn_blocking(move || voice.stop_local_preview())
+            .await
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::Internal))
+    }
+
+    /// Plays `clip` through the call's output, or on its own output outside
+    /// a call.
+    async fn preview_clip(
+        &self,
+        clip: Arc<SoundClip>,
+    ) -> Result<SoundboardPreviewDto, DesktopStateError> {
+        let preview = SoundboardPreviewDto {
+            duration_ms: clip.duration_ms(),
+        };
+        if let Some(media) = self.soundboard_call_media().await {
+            media
+                .preview_sound(clip)
+                .map_err(map_soundboard_play_error)?;
+            return Ok(preview);
+        }
+        let devices = self.voice.selected_devices().await;
+        let (master, _) = self.voice.soundboard.settings().volumes();
+        let frames = preview_frames(&clip, master.factor());
+        let voice = Arc::clone(&self.voice);
+        tokio::task::spawn_blocking(move || voice.start_local_preview(&devices, frames))
+            .await
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::Internal))??;
+        Ok(preview)
     }
 
     /// Space sound `sound_id` of `space_id`'s clip, read and decoded; one
@@ -280,6 +369,17 @@ impl DesktopState {
 
 #[cfg(test)]
 mod tests {
+    /// Round 2: a preview outside a call plays at the master volume.
+    #[test]
+    fn soundboard_preview_frames_follow_the_master_volume() {
+        let frame = [1_000_i16; hub_audio::FRAME_SAMPLES_PER_CHANNEL];
+        let clip = SoundClip::from_frames(vec![frame; 10], 200).unwrap();
+        assert_eq!(preview_frames(&clip, 0.5)[0][0], 500);
+        assert_eq!(preview_frames(&clip, 0.0)[9][0], 0);
+        assert_eq!(preview_frames(&clip, 40.0)[0][0], i16::MAX, "clamped");
+        assert_eq!(preview_frames(&clip, 1.0).len(), 10);
+    }
+
     use hub_core::ids::{AccountId, RoomId, RoomOperationId};
 
     use super::*;

@@ -5,7 +5,7 @@
 // stop: arrows move through the tiles, Enter or Space plays, P previews, F stars, M mutes the
 // whole soundboard. A touch held on a tile previews it; the headphones button does the same.
 
-import { AudioLines, Download, Headphones, Info, MoreHorizontal, Star, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, Download, Headphones, Info, MoreHorizontal, Square, Star, Volume2, VolumeX } from "lucide-react";
 import {
   useEffect,
   useMemo,
@@ -47,6 +47,7 @@ import {
   loadDefaultPack,
   loadSpacePack,
   soundboardStore,
+  stopPreview,
   useSoundboardStore,
   type SoundboardLoad,
 } from "./soundboardStore";
@@ -78,11 +79,17 @@ export function SoundboardPanel({ access, mobile, onManage }: {
   const fetching = useSoundboardStore((state) => state.fetching);
   const playing = useSoundboardStore((state) => state.playing);
   const cooldown = useSoundboardStore((state) => state.cooldown);
+  const previewing = useSoundboardStore((state) => state.previewing);
   const tabs = soundboardTabs(access.scope);
   const [tab, setTab] = useState<SoundboardTab>(tabs[0]!);
   const [query, setQuery] = useState("");
   const [credits, setCredits] = useState(false);
-  const now = useTicker(playing !== null || cooldown !== null);
+  const now = useTicker(playing !== null || cooldown !== null || previewing !== null);
+
+  // A preview stops when the panel closes (design 6.3).
+  useEffect(() => () => {
+    if (soundboardStore.getState().previewing !== null) void stopPreview();
+  }, []);
 
   useEffect(() => {
     if (spaceId !== null) void loadSpacePack(spaceId);
@@ -112,6 +119,7 @@ export function SoundboardPanel({ access, mobile, onManage }: {
     fetching,
     playingKey: playing !== null && playing.untilMs > now ? playing.key : null,
     coolingDown: cooldown !== null && cooldown.untilMs > now,
+    previewingKey: previewing !== null && previewing.untilMs > now ? previewing.key : null,
   };
   const waitSeconds = cooldown === null ? 0 : secondsLeft(cooldown.untilMs, now);
 
@@ -214,7 +222,12 @@ function useTicker(running: boolean): number {
 function SoundGrid({ tiles, columns, live, waitSeconds, cooldownKey, text, actions }: {
   tiles: readonly SoundTile[];
   columns: number;
-  live: { fetching: ReadonlySet<string>; playingKey: string | null; coolingDown: boolean };
+  live: {
+    fetching: ReadonlySet<string>;
+    playingKey: string | null;
+    coolingDown: boolean;
+    previewingKey: string | null;
+  };
   waitSeconds: number;
   cooldownKey: string | null;
   text: SoundboardText;
@@ -250,6 +263,7 @@ function SoundGrid({ tiles, columns, live, waitSeconds, cooldownKey, text, actio
     <div ref={grid} className="soundboard-grid" role="group" aria-label={text.grid}>
       {tiles.map((tile, index) => (
         <SoundTileView key={tile.key} tile={tile} state={soundTileState(tile, live)}
+          previewing={tile.key === live.previewingKey}
           focusable={index === current} wait={tile.key === cooldownKey ? waitSeconds : 0} text={text}
           actions={actions} onFocus={() => setFocus(index)}
           onKeyDown={(event) => onKeyDown(event, index, tile)} />
@@ -258,9 +272,11 @@ function SoundGrid({ tiles, columns, live, waitSeconds, cooldownKey, text, actio
   );
 }
 
-function SoundTileView({ tile, state, focusable, wait, text, actions, onFocus, onKeyDown }: {
+function SoundTileView({ tile, state, previewing, focusable, wait, text, actions, onFocus, onKeyDown }: {
   tile: SoundTile;
   state: SoundTileState;
+  /** This tile's preview plays now: its button stops it. */
+  previewing: boolean;
   focusable: boolean;
   /** The seconds left of the cooldown, on the tile that was refused. */
   wait: number;
@@ -339,9 +355,10 @@ function SoundTileView({ tile, state, focusable, wait, text, actions, onFocus, o
         <Star size={14} aria-hidden="true" />
       </button>
       <button type="button" tabIndex={-1} className="soundboard-tile-preview"
-        disabled={!tile.reachable || !tile.shipped} aria-label={text.preview(name)}
-        onClick={() => actions.preview(tile)}>
-        <Headphones size={14} aria-hidden="true" />
+        disabled={!tile.reachable || !tile.shipped}
+        aria-label={previewing ? text.stopPreview(name) : text.preview(name)} aria-pressed={previewing}
+        onClick={() => (previewing ? void actions.stopPreview() : actions.preview(tile))}>
+        {previewing ? <Square size={14} aria-hidden="true" /> : <Headphones size={14} aria-hidden="true" />}
       </button>
     </div>
   );

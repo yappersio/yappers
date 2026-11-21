@@ -21,6 +21,7 @@ import {
   fetchSpaceSound,
   playSound,
   previewSound,
+  stopPreview,
   setSoundboardFavourites,
   setSoundboardSettings,
   soundboardStore,
@@ -71,7 +72,7 @@ export function useSoundboardAccess(callScope: CallScope): SoundboardAccess {
   }, [groups.groups, list, spaceId]);
 }
 
-function failureToast(text: SoundboardText, failure: SoundboardFailure | null): void {
+export function failureToast(text: SoundboardText, failure: SoundboardFailure | null): void {
   if (failure === null) return;
   toast.show({
     tone: "danger",
@@ -85,6 +86,8 @@ export interface SoundboardActions {
   /** Plays a tile for the call; a clip not on this device downloads first. */
   press(tile: SoundTile): void;
   preview(tile: SoundTile): void;
+  /** Stops this device's preview. */
+  stopPreview(): Promise<void>;
   toggleFavourite(ref: SoundRef): void;
   setMuted(muted: boolean): void;
   setGain(gainPercent: number, commit: boolean): void;
@@ -120,6 +123,9 @@ export function useSoundboardActions(): SoundboardActions {
           return;
         }
         void previewSound(tile.ref).then((failure) => failureToast(text, failure));
+      },
+      async stopPreview() {
+        failureToast(text, await stopPreview());
       },
       toggleFavourite(ref) {
         setSoundboardFavourites(toggledFavourites(soundboardStore.getState().favourites, ref), fail);

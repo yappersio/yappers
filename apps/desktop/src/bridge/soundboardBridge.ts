@@ -362,11 +362,28 @@ export async function soundboardPlay(sound: SoundRef): Promise<void> {
   return invoke<unknown>("soundboard_play", { sound: soundRefArgument(sound) }).then(parseNothing);
 }
 
-/** Plays `sound` on this device only. */
-export async function soundboardPreview(sound: SoundRef): Promise<void> {
+/** A started preview: how long it plays, for the stop control. */
+export interface SoundboardPreview {
+  durationMs: number;
+}
+
+function parseSoundboardPreview(value: unknown): SoundboardPreview {
+  const preview = record(value, "Soundboard preview");
+  exactKeys(preview, ["durationMs"], "Soundboard preview");
+  assertClipDuration(preview.durationMs, "Soundboard preview durationMs");
+  return { durationMs: preview.durationMs };
+}
+
+/** Plays `sound` on this device only: through the call, or on its own output outside one. */
+export async function soundboardPreview(sound: SoundRef): Promise<SoundboardPreview> {
   return invoke<unknown>("soundboard_preview", { sound: soundRefArgument(sound) }).then(
-    parseNothing,
+    parseSoundboardPreview,
   );
+}
+
+/** Stops this device's preview. */
+export async function soundboardStopPreview(): Promise<void> {
+  return invoke<unknown>("soundboard_stop_preview").then(parseNothing);
 }
 
 /** Plays the chosen part of an upload's file on this device, before it is saved. */
@@ -374,14 +391,14 @@ export async function soundboardPreviewSource(
   sourceBase64: string,
   trimStartMs: number,
   trimEndMs: number,
-): Promise<void> {
+): Promise<SoundboardPreview> {
   assertNonEmptyString(sourceBase64, "sourceBase64");
   assertTrim(trimStartMs, trimEndMs);
   return invoke<unknown>("soundboard_preview_source", {
     sourceBase64,
     trimStartMs,
     trimEndMs,
-  }).then(parseNothing);
+  }).then(parseSoundboardPreview);
 }
 
 export async function soundboardSettings(): Promise<SoundboardSettings> {

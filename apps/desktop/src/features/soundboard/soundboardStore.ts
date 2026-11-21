@@ -23,6 +23,7 @@ import {
   soundboardFavourites,
   soundboardPlay,
   soundboardPreview,
+  soundboardStopPreview,
   soundboardSetFavourites,
   soundboardSetSettings,
   soundboardSettings,
@@ -53,6 +54,8 @@ export interface SoundboardState {
   fetching: ReadonlySet<string>;
   /** The sound this device plays for the call, until about when it ends. */
   playing: { key: string; untilMs: number } | null;
+  /** The sound this device previews, until about when it ends; a stop clears it. */
+  previewing: { key: string; untilMs: number } | null;
   /** Plays wait until then (`soundboard_rate_limited`); `key` is the sound that was refused. */
   cooldown: { key: string; untilMs: number } | null;
   /** The last play heard or sent, numbered so the same event twice still shows twice. */
@@ -84,6 +87,7 @@ function initial(accountId: string, generation: number): SoundboardState {
     spacePacks: {},
     fetching: NO_FETCHING,
     playing: null,
+    previewing: null,
     cooldown: null,
     lastPlayed: null,
     callPeople: [],
@@ -213,8 +217,21 @@ export async function playSound(ref: SoundRef, durationMs: number | null): Promi
   return failure;
 }
 
+/** Previews `ref` on this device; a second preview replaces the first. */
 export async function previewSound(ref: SoundRef): Promise<SoundboardFailure | null> {
   const result = await current(() => soundboardPreview(ref));
+  if (result === null) return null;
+  if (!result.ok) return soundboardFailure(result.error);
+  soundboardStore.setState({
+    previewing: { key: soundRefKey(ref), untilMs: Date.now() + result.value.durationMs },
+  });
+  return null;
+}
+
+/** Stops this device's preview. */
+export async function stopPreview(): Promise<SoundboardFailure | null> {
+  soundboardStore.setState({ previewing: null });
+  const result = await current(() => soundboardStopPreview());
   return result === null || result.ok ? null : soundboardFailure(result.error);
 }
 
@@ -227,8 +244,9 @@ function markPlaying(key: string, durationMs: number | null): void {
 
 /** Clears a playing mark or a cooldown whose time has passed. */
 export function expireSoundboardTimers(nowMs: number): void {
-  const { playing, cooldown } = soundboardStore.getState();
+  const { playing, previewing, cooldown } = soundboardStore.getState();
   if (playing !== null && playing.untilMs <= nowMs) soundboardStore.setState({ playing: null });
+  if (previewing !== null && previewing.untilMs <= nowMs) soundboardStore.setState({ previewing: null });
   if (cooldown !== null && cooldown.untilMs <= nowMs) soundboardStore.setState({ cooldown: null });
 }
 

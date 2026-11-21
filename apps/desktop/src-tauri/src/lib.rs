@@ -970,6 +970,7 @@ pub fn run() {
             soundboard_commands::soundboard_play,
             soundboard_commands::soundboard_preview,
             soundboard_commands::soundboard_preview_source,
+            soundboard_commands::soundboard_stop_preview,
             dm_call_commands::dm_call_start,
             dm_history_share_commands::dm_history_share_state,
             dm_history_share_commands::dm_history_share_ask,

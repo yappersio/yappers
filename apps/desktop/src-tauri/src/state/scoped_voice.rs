@@ -111,7 +111,7 @@ pub use mic_test::{ScopedVoiceLevel, ScopedVoiceMicTestResponse};
 use soundboard::DesktopSoundboard;
 pub(super) use soundboard::SOUNDBOARD_FAVOURITES_FILE;
 pub use soundboard::{SoundRefDto, SoundboardSettings};
-pub use soundboard_play::SoundboardPlayedEvent;
+pub use soundboard_play::{SoundboardPlayedEvent, SoundboardPreviewDto};
 
 /// Where the voice settings persist, in the data directory.
 const VOICE_SETTINGS_FILE: &str = "voice-settings.json";
@@ -177,6 +177,8 @@ pub(super) struct DesktopVoice {
     mic_test: MicTest,
     /// The soundboard's settings and the account's favourite sounds.
     soundboard: DesktopSoundboard,
+    /// A soundboard preview playing outside a call, until it ends or stops.
+    sound_preview: std::sync::Mutex<Option<Box<dyn crate::voice_audio::SoundPreviewStreams>>>,
 }
 
 struct VoiceMedia {
@@ -275,6 +277,7 @@ impl DesktopVoice {
             media_hub,
             mic_test: MicTest::new(),
             soundboard,
+            sound_preview: std::sync::Mutex::new(None),
         });
         voice.apply_soundboard();
         voice

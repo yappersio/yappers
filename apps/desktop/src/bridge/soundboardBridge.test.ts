@@ -16,6 +16,7 @@ import {
   soundboardFavourites,
   soundboardPlay,
   soundboardPreview,
+  soundboardStopPreview,
   soundboardPreviewSource,
   soundboardSetFavourites,
   soundboardSetSettings,
@@ -122,9 +123,20 @@ describe("play and preview", () => {
     vi.mocked(invoke).mockResolvedValue(null);
     await soundboardPlay({ kind: "default", id: 3, extra: true } as never);
     expect(invoke).toHaveBeenLastCalledWith("soundboard_play", { sound: { kind: "default", id: 3 } });
-    await soundboardPreview({ kind: "space", spaceId: SPACE, soundId: SOUND });
+    vi.mocked(invoke).mockResolvedValue({ durationMs: 1_200 });
+    await expect(soundboardPreview({ kind: "space", spaceId: SPACE, soundId: SOUND })).resolves.toEqual({ durationMs: 1_200 });
     expect(invoke).toHaveBeenLastCalledWith("soundboard_preview", { sound: { kind: "space", spaceId: SPACE, soundId: SOUND } });
+    vi.mocked(invoke).mockResolvedValue(null);
     await expect(soundboardPlay({ kind: "space", spaceId: "bad", soundId: SOUND })).rejects.toThrow();
+  });
+
+  it("reads a preview's length and stops it", async () => {
+    vi.mocked(invoke).mockResolvedValue({ durationMs: 99 });
+    await expect(soundboardPreview({ kind: "default", id: 1 })).rejects.toThrow();
+    vi.mocked(invoke).mockResolvedValue(null);
+    await expect(soundboardPreview({ kind: "default", id: 1 })).rejects.toThrow();
+    await soundboardStopPreview();
+    expect(invoke).toHaveBeenLastCalledWith("soundboard_stop_preview");
   });
 });
 

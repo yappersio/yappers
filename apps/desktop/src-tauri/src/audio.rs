@@ -10,8 +10,8 @@ use hub_audio_platform::{
 use hub_audio_platform::{AudioDeviceSelection, DesktopAudioStreams};
 
 use crate::voice_audio::{
-    MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
-    VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
+    MicTestStreams, SoundPreviewStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices,
+    VoiceAudioError, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
 };
 #[cfg(any(target_os = "android", test))]
 struct AndroidIdle {
@@ -340,6 +340,90 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
             .map_err(|error| worker_voice_error(&error))?;
         Ok(Box::new(PlatformMicTest { controls, worker }))
     }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn open_sound_preview(
+        &self,
+        selection: &VoiceDeviceSelection,
+        frames: Vec<Vec<i16>>,
+    ) -> Result<Box<dyn SoundPreviewStreams>, VoiceAudioError> {
+        let streams = DesktopAudioStreams::open_playback(&AudioDeviceSelection {
+            input_device_id: None,
+            output_device_id: selection.output_device_id.clone(),
+        })
+        .map_err(platform_voice_error)?;
+        let bridge = SoundPreviewBridge {
+            frames: frames.into(),
+            tail: SOUND_PREVIEW_TAIL_FRAMES,
+            finished: Arc::default(),
+        };
+        let worker = DesktopAudioWorker::spawn(streams, bridge)
+            .map_err(|error| worker_voice_error(&error))?;
+        Ok(Box::new(PlatformSoundPreview { worker }))
+    }
+}
+
+/// Silent frames a preview plays after its clip, so the device plays the
+/// clip's last frames out before the output closes.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const SOUND_PREVIEW_TAIL_FRAMES: usize = 10;
+
+/// Feeds a preview's frames to the output once, then a short silence, and
+/// takes no capture: the streams open no microphone.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct SoundPreviewBridge {
+    frames: std::collections::VecDeque<Vec<i16>>,
+    tail: usize,
+    finished: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl DesktopAudioBridge for SoundPreviewBridge {
+    fn is_muted(&self) -> bool {
+        true
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.finished.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn fail(&mut self, _error: &DesktopAudioWorkerError) {
+        self.finished
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn submit_capture(&mut self, _frame: DesktopAudioCaptureFrame) -> bool {
+        false
+    }
+
+    fn try_next_playout(&mut self) -> Option<DesktopAudioPlayoutFrame> {
+        let pcm = match self.frames.pop_front() {
+            Some(frame) => frame,
+            None if self.tail > 0 => {
+                self.tail -= 1;
+                vec![0; hub_audio::FRAME_SAMPLES_PER_CHANNEL]
+            }
+            None => {
+                self.finished
+                    .store(true, std::sync::atomic::Ordering::Release);
+                return None;
+            }
+        };
+        DesktopAudioPlayoutFrame::new(pcm).ok()
+    }
+}
+
+/// A preview's open output on Windows, macOS and Linux.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct PlatformSoundPreview {
+    worker: DesktopAudioWorker,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl SoundPreviewStreams for PlatformSoundPreview {
+    fn shutdown(self: Box<Self>) {
+        let _ = self.worker.shutdown();
+    }
 }
 
 /// A voice channel's open devices on Windows, macOS and Linux: their audio
@@ -437,6 +521,30 @@ const fn fault_voice_error(fault: AudioStreamFault) -> VoiceAudioError {
 
 #[cfg(test)]
 mod tests {
+    /// Round 2: a preview's output plays its frames once, then a short
+    /// silence, takes no capture and then reports itself finished.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_sound_preview_plays_its_frames_once_then_finishes() {
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut bridge = SoundPreviewBridge {
+            frames: vec![vec![7; hub_audio::FRAME_SAMPLES_PER_CHANNEL]; 2].into(),
+            tail: SOUND_PREVIEW_TAIL_FRAMES,
+            finished: Arc::clone(&finished),
+        };
+        assert!(bridge.is_muted(), "a preview never captures");
+        for _ in 0..2 {
+            assert_eq!(bridge.try_next_playout().unwrap().pcm()[0], 7);
+        }
+        for _ in 0..SOUND_PREVIEW_TAIL_FRAMES {
+            assert_eq!(bridge.try_next_playout().unwrap().pcm()[0], 0);
+            assert!(!bridge.is_stopped());
+        }
+        assert!(bridge.try_next_playout().is_none());
+        assert!(bridge.is_stopped());
+        assert!(finished.load(std::sync::atomic::Ordering::Acquire));
+    }
+
     use super::*;
 
     #[test]

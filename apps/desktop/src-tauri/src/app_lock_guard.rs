@@ -180,6 +180,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "webxdc_platform_status",
     "webxdc_set_visible",
     "webxdc_status",
+    "soundboard_stop_preview",
 ];
 
 /// Kept for the exhaustive split; the guard itself only reads the allow list.
@@ -651,5 +652,8 @@ mod tests {
             assert!(REFUSED_WHILE_LOCKED.contains(&command), "{command}");
             assert!(!ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
         }
+        // Stopping a preview only silences this device, so a lock never
+        // keeps one playing.
+        assert!(ALLOWED_WHILE_LOCKED.contains(&"soundboard_stop_preview"));
     }
 }

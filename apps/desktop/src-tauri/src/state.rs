@@ -413,7 +413,7 @@ pub use scoped_voice::{
     ScopedVoiceDevicesResponse, ScopedVoiceLevel, ScopedVoiceMicTestResponse,
     ScopedVoiceParticipantsResponse, ScopedVoicePeerVolumeResponse, ScopedVoicePeerVolumesResponse,
     ScopedVoiceSpeakersResponse, ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
-    SoundRefDto, SoundboardPlayedEvent, SoundboardSettings,
+    SoundRefDto, SoundboardPlayedEvent, SoundboardPreviewDto, SoundboardSettings,
 };
 pub use scoped_word_filter::{
     ScopedHeldMessagesResponse, ScopedOutgoingTextCheckResponse, ScopedWordFilterEntryInput,

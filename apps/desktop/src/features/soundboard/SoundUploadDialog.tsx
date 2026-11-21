@@ -16,6 +16,7 @@ import {
   SOUND_NAME_MAX_CHARS,
   SOUND_SOURCE_MAX_BYTES,
   soundboardPreviewSource,
+  soundboardStopPreview,
   type SpaceSound,
 } from "../../bridge/soundboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -109,6 +110,19 @@ export function SoundUploadDialog({ spaceId, sound, onClose }: {
   const [name, setName] = useState(sound?.name ?? "");
   const [emoji, setEmoji] = useState(sound?.emoji ?? "");
   const [error, setError] = useState<string | null>(null);
+  /** When the upload's preview ends; `null` while none plays. */
+  const [previewUntil, setPreviewUntil] = useState<number | null>(null);
+  useEffect(() => {
+    if (previewUntil === null) return undefined;
+    const timer = window.setTimeout(() => setPreviewUntil(null), Math.max(0, previewUntil - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [previewUntil]);
+  // A preview stops with the dialog.
+  const previewPlays = useRef(false);
+  previewPlays.current = previewUntil !== null;
+  useEffect(() => () => {
+    if (previewPlays.current) void soundboardStopPreview().catch(() => undefined);
+  }, []);
   const attempt = useRef(0);
   useEffect(() => () => {
     attempt.current += 1;
@@ -151,8 +165,14 @@ export function SoundUploadDialog({ spaceId, sound, onClose }: {
   async function preview() {
     if (source === null) return;
     try {
+      if (previewUntil !== null) {
+        setPreviewUntil(null);
+        await soundboardStopPreview();
+        return;
+      }
       const clip = trimmedClip(source, trim);
-      await soundboardPreviewSource(clip.base64, 0, clip.lengthMs);
+      const started = await soundboardPreviewSource(clip.base64, 0, clip.lengthMs);
+      setPreviewUntil(Date.now() + started.durationMs);
     } catch (failure) {
       setError(text.errorMessage(soundboardFailure(failure).code));
     }
@@ -196,7 +216,8 @@ export function SoundUploadDialog({ spaceId, sound, onClose }: {
       footer={
         <>
           {adding && source !== null && (
-            <HubButton variant="secondary" disabled={busy} onClick={() => void preview()}>{text.previewUpload}</HubButton>
+            <HubButton variant="secondary" disabled={busy} pressed={previewUntil !== null}
+              onClick={() => void preview()}>{previewUntil === null ? text.previewUpload : text.stopUpload}</HubButton>
           )}
           <HubButton variant="ghost" disabled={phase === "saving"} onClick={onClose}>{messages.common.cancel}</HubButton>
           <HubButton variant="primary" disabled={!ready} state={phase === "saving" ? "busy" : "idle"}

@@ -18,8 +18,8 @@ use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::soundboard_pack::{DefaultSoundDto, default_clips, default_pack};
 use crate::state::{
-    DesktopState, SoundRefDto, SoundboardAddResultDto, SoundboardPlayedEvent, SoundboardSettings,
-    SpaceSoundDto,
+    DesktopState, SoundRefDto, SoundboardAddResultDto, SoundboardPlayedEvent, SoundboardPreviewDto,
+    SoundboardSettings, SpaceSoundDto,
 };
 
 pub(crate) const SOUNDBOARD_PLAYED_EVENT: &str = "soundboard-played";
@@ -169,7 +169,10 @@ pub async fn soundboard_play(sound: SoundRefDto, state: Active) -> Result<(), Co
 }
 
 #[tauri::command]
-pub async fn soundboard_preview(sound: SoundRefDto, state: Active) -> Result<(), CommandError> {
+pub async fn soundboard_preview(
+    sound: SoundRefDto,
+    state: Active,
+) -> Result<SoundboardPreviewDto, CommandError> {
     state.soundboard_preview(sound).await.map_err(Into::into)
 }
 
@@ -179,9 +182,14 @@ pub async fn soundboard_preview_source(
     trim_start_ms: u16,
     trim_end_ms: u16,
     state: Active,
-) -> Result<(), CommandError> {
+) -> Result<SoundboardPreviewDto, CommandError> {
     state
         .soundboard_preview_source(source_base64, trim_start_ms, trim_end_ms)
         .await
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn soundboard_stop_preview(state: Active) -> Result<(), CommandError> {
+    state.soundboard_stop_preview().await.map_err(Into::into)
 }

@@ -4,7 +4,7 @@
 // Removing asks first, naming the sound. A group's settings and the call panel's Manage sounds
 // open the same section in a dialog (`SpaceSoundsDialog`).
 
-import { AudioLines, Pencil, Plus, Trash2 } from "lucide-react";
+import { AudioLines, Headphones, Pencil, Plus, Square, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { scopedRemoveSpaceSound, SPACE_SOUND_PACK_MAX, type SpaceSound } from "../../bridge/soundboardBridge";
@@ -19,13 +19,18 @@ import { scopedAuthor } from "../scopedSpaces/scopedTimelineAdapter";
 import { useLocalAccountId } from "../scopedSpaces/useInviteFlow";
 import { useScopedNaming } from "../scopedSpaces/useScopedNaming";
 import { SoundUploadDialog } from "./SoundUploadDialog";
+import { soundRefKey } from "./soundboardModel";
 import {
+  fetchSpaceSound,
   loadSpacePack,
+  previewSound,
   soundboardFailure,
   soundboardStore,
+  stopPreview,
   useSoundboardAccount,
   useSoundboardStore,
 } from "./soundboardStore";
+import { failureToast } from "./useSoundboard";
 
 const NO_SOUNDS: readonly SpaceSound[] = [];
 
@@ -38,9 +43,37 @@ export function SpaceSoundsSection({ spaceId }: { spaceId: string }) {
   const entry = useSoundboardStore((state) => state.spacePacks[spaceId]);
   const sounds = entry?.sounds ?? NO_SOUNDS;
   const [editing, setEditing] = useState<SpaceSound | "new" | null>(null);
+  const previewing = useSoundboardStore((state) => state.previewing);
   useEffect(() => {
     void loadSpacePack(spaceId);
   }, [spaceId]);
+  // A preview from this list stops when the section closes.
+  useEffect(() => () => {
+    if (soundboardStore.getState().previewing !== null) void stopPreview();
+  }, []);
+  useEffect(() => {
+    if (previewing === null) return undefined;
+    const timer = window.setTimeout(() => {
+      if (soundboardStore.getState().previewing === previewing) soundboardStore.setState({ previewing: null });
+    }, Math.max(0, previewing.untilMs - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [previewing]);
+
+  /** Previews a sound on this device, downloading its clip first when needed; a second press stops it. */
+  async function togglePreview(sound: SpaceSound, playing: boolean) {
+    if (playing) {
+      failureToast(text, await stopPreview());
+      return;
+    }
+    if (!sound.available) {
+      const failure = await fetchSpaceSound(spaceId, sound.soundId);
+      if (failure !== null) {
+        failureToast(text, failure);
+        return;
+      }
+    }
+    failureToast(text, await previewSound({ kind: "space", spaceId, soundId: sound.soundId }));
+  }
 
   const full = sounds.length >= SPACE_SOUND_PACK_MAX;
   const number = (value: number) => new Intl.NumberFormat(localeTag, { maximumFractionDigits: 1 }).format(value);
@@ -87,6 +120,7 @@ export function SpaceSoundsSection({ spaceId }: { spaceId: string }) {
             text.kilobytes(number(sound.bytes / 1024)),
             text.addedBy(scopedAuthor(sound.uploaderAccountId, naming).name),
           ].join(" \u00b7 ");
+          const playing = previewing?.key === soundRefKey({ kind: "space", spaceId, soundId: sound.soundId });
           return (
             <li key={sound.soundId} className="space-sounds-row">
               <span className="space-sounds-emoji" aria-hidden="true">{sound.emoji ?? <AudioLines size={18} />}</span>
@@ -95,6 +129,10 @@ export function SpaceSoundsSection({ spaceId }: { spaceId: string }) {
                 <span>{meta}</span>
               </span>
               <span className="space-sounds-actions">
+                <HubIconButton size="sm" label={playing ? text.stopPreview(sound.name) : text.preview(sound.name)}
+                  pressed={playing}
+                  icon={playing ? <Square size={16} /> : <Headphones size={16} />}
+                  onClick={() => void togglePreview(sound, playing)} />
                 <HubIconButton size="sm" label={text.edit(sound.name)} icon={<Pencil size={16} />}
                   onClick={() => setEditing(sound)} />
                 <HubIconButton size="sm" tone="danger" label={text.remove(sound.name)} icon={<Trash2 size={16} />}

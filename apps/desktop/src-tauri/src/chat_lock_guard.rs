@@ -1053,6 +1053,7 @@ pub(crate) const FREE: &[&str] = &[
     "soundboard_set_favourites",
     "soundboard_set_settings",
     "soundboard_settings",
+    "soundboard_stop_preview",
     "space_join_link_code",
     "space_short_codes",
     "stage_restore_account_backup",

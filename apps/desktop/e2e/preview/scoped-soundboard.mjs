@@ -146,9 +146,10 @@ export function soundboardHandlers(context) {
     },
     soundboard_preview({ sound: ref }) {
       shipped(ref);
-      return null;
+      return { durationMs: 1_000 };
     },
-    soundboard_preview_source: () => null,
+    soundboard_preview_source: (args) => ({ durationMs: args.trimEndMs - args.trimStartMs }),
+    soundboard_stop_preview: () => null,
     soundboard_settings: () => structuredClone(settings),
     soundboard_set_settings(args) {
       settings = structuredClone(args.settings);
