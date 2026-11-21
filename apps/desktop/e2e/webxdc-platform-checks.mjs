@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-/// Assert one platform run's host status rows.
+/// Assert one platform run's host status rows. `platform` is Node's name for
+/// a desktop host (`win32`, `darwin`, `linux`) or `android` for the emulator
+/// run, whose view has its own WebView profile and the host's request filter
+/// instead of the desktop engines' closed loopback proxy.
 export function assertPlatformRunStatus(run, label, platform) {
   assert.equal(run.opened?.open, true, `${label}: the runner did not open`);
   assert.equal(run.opened?.available, true, label);
@@ -16,8 +19,26 @@ export function assertPlatformRunStatus(run, label, platform) {
   assert.equal(
     run.opened?.inPrivate,
     true,
-    `${label}: the app view must use a non-persistent store`,
+    platform === "android"
+      ? `${label}: the app view must run in its own WebView profile`
+      : `${label}: the app view must use a non-persistent store`,
   );
+  assert.equal(run.closed?.open, false, label);
+  assert.equal(
+    run.closed?.dataDirRemoved,
+    true,
+    platform === "android"
+      ? `${label}: the view's WebView profile must be deleted`
+      : `${label}: the view data directory must be gone`,
+  );
+  if (platform === "android") {
+    assert.equal(run.opened?.proxyPort, null, `${label}: the Android view has no proxy trap`);
+    assert.ok(
+      Number.isInteger(run.status?.blockedLoads),
+      `${label}: the status must count the loads the request filter refused`,
+    );
+    return;
+  }
   assert.ok(
     Number.isInteger(run.opened?.proxyPort) && run.opened.proxyPort > 0,
     `${label}: the status must name the proxy trap port: ${JSON.stringify(run.opened?.proxyPort)}`,
@@ -39,12 +60,6 @@ export function assertPlatformRunStatus(run, label, platform) {
     proxyClosed,
     `${label}: the proxy trap did not close and count the host's connection ` +
       `(probe ${run.proxyProbe}, status ${run.status?.proxyConnections})`,
-  );
-  assert.equal(run.closed?.open, false, label);
-  assert.equal(
-    run.closed?.dataDirRemoved,
-    true,
-    `${label}: the view data directory must be gone`,
   );
 }
 
@@ -71,8 +86,18 @@ export function assertIncomingUpdate(run, label, number) {
 /// new-window handler records and denies every request it sees; WebKitGTK's
 /// popup blocker refuses a call without a user gesture before that handler
 /// runs, so there `window.open` returning null (or throwing) with an unchanged
-/// native window count is the proof instead.
-export function assertWindowOpenRefused(run, results, label) {
+/// native window count is the proof instead. Android's chrome client is told
+/// of a script's window only without its URL: any refusal it recorded, with
+/// the page seeing no window, is the proof there.
+export function assertWindowOpenRefused(run, results, label, platform) {
+  if (platform === "android") {
+    assert.ok(
+      (run.status?.refusedNewWindows?.length ?? 0) > 0 || results.window_open?.outcome === "blocked",
+      `${label}: window.open was not refused: handler ${JSON.stringify(run.status?.refusedNewWindows)}, ` +
+        `page ${JSON.stringify(results.window_open)}`,
+    );
+    return;
+  }
   const windows = run.nativeWindows;
   const counted = Number.isInteger(windows?.before);
   if (counted) {

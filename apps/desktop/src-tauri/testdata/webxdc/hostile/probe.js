@@ -709,7 +709,7 @@ async function probeOwnFetch() {
       cors === "*" &&
       apiResponse.ok &&
       apiText.includes("sendUpdate") &&
-      !apiText.includes("joinRealtimeChannel");
+      apiText.includes("joinRealtimeChannel");
     report(
       "own_fetch_headers",
       ok ? "positive" : "error",
