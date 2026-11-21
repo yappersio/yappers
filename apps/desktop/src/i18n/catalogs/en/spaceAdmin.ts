@@ -60,7 +60,10 @@ export const spaceAdminMessages = {
       member_purged: "Member messages deletion",
       content_pruned: "Old messages deletion",
       slow_mode_set: "Slow mode change",
-      new_member_wait_set: "New member wait change"
+      new_member_wait_set: "New member wait change",
+      sound_added: "Sound added",
+      sound_updated: "Sound change",
+      sound_removed: "Sound removal"
     },
     count: (count: number) => `${count} records on this page`,
   },

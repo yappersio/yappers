@@ -821,3 +821,55 @@ fn moderation_log_continuation_survives_a_lane_admitted_before_its_active_scope(
         assert!(next.active_scope.is_none_or(|scope| scope == active));
     }
 }
+
+/// Round 2: a Space sound's add, rename and removal are moderation log rows
+/// naming the sound, like the other governance actions.
+#[test]
+fn moderation_log_lists_sound_pack_changes_naming_the_sound() {
+    use hub_core::{
+        room_scoped_control::{
+            RoomSoundClipRef, RoomSoundFormat, RoomSoundName, RoomSpaceSoundAddedAction,
+        },
+        wire::WireVersion,
+    };
+    let owner = TestAccount::create("audit-sound-owner");
+    let member = TestAccount::create("audit-sound-member");
+    let (room, _channel) = room_with_member(&owner, &member, &[]);
+    let rooms = owner.app.scoped_rooms();
+    let action = RoomSpaceSoundAddedAction {
+        version: WireVersion::new(),
+        name: RoomSoundName::new("Horn".to_owned()).unwrap(),
+        emoji: None,
+        clip: RoomSoundClipRef {
+            version: WireVersion::new(),
+            format: RoomSoundFormat::OGG_OPUS,
+            blob_hash: [9; 32],
+            bytes: 4_096,
+            duration_ms: 1_000,
+        },
+        ext: Default::default(),
+    };
+    let added = rooms
+        .commit_space_sound_added(owner.device(), room, &action, 1_100)
+        .unwrap();
+    let updated = rooms
+        .update_space_sound(owner.device(), room, added, "Horns", None, 1_101)
+        .unwrap();
+    let removed = rooms
+        .remove_space_sound(owner.device(), room, added, 1_102)
+        .unwrap();
+    let rows = audit(&owner, room);
+    for (operation, action) in [
+        (added, "sound_added"),
+        (updated, "sound_updated"),
+        (removed, "sound_removed"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.operation_id == operation)
+            .unwrap_or_else(|| panic!("{action} is in the log"));
+        assert_eq!(row.action, action);
+        assert_eq!(row.target_operation_id, Some(added));
+        assert_eq!(row.actor_account_id, owner.account_id());
+    }
+}

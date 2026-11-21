@@ -454,6 +454,20 @@ impl ScopedRoomUseCases {
             Action::ContentPruned(_) => "content_pruned",
             Action::ChannelSlowModeSet(_) => "slow_mode_set",
             Action::NewMemberWaitSet(_) => "new_member_wait_set",
+            // Soundboard: a sound pack record names its sound, the add's own
+            // operation id.
+            Action::SpaceSoundAdded(_) => {
+                entry.target_operation_id = Some(entry.operation_id);
+                "sound_added"
+            }
+            Action::SpaceSoundUpdated(value) => {
+                entry.target_operation_id = Some(value.sound_id);
+                "sound_updated"
+            }
+            Action::SpaceSoundRemoved(value) => {
+                entry.target_operation_id = Some(value.sound_id);
+                "sound_removed"
+            }
             _ => return Ok(None),
         };
         if let Some(channel) = entry.channel_id

@@ -59,7 +59,10 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
       member_purged: "Üye mesajlarını silme",
       content_pruned: "Eski mesajları silme",
       slow_mode_set: "Yavaş mod değişikliği",
-      new_member_wait_set: "Yeni üye beklemesi değişikliği"
+      new_member_wait_set: "Yeni üye beklemesi değişikliği",
+      sound_added: "Ses ekleme",
+      sound_updated: "Ses değişikliği",
+      sound_removed: "Ses kaldırma"
     },
     count: (count: number) => `Bu sayfada ${count} kayıt`,
   },
