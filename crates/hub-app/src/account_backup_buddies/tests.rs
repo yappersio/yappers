@@ -184,6 +184,7 @@ impl BuddyServer {
                     Arc::clone(&app),
                     identity.account_id(),
                     identity.iroh_endpoint_id(),
+                    node.shared_signing_device(),
                 ),
             )
             .unwrap()
@@ -639,6 +640,7 @@ async fn an_offer_waits_for_the_holders_work_permits() {
 
 mod blocks;
 mod merge;
+mod relink;
 mod removal_cutoffs;
 mod restore;
 mod start_empty;

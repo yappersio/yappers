@@ -265,12 +265,14 @@ fn open_u16_registries_keep_frozen_codes_and_decode_future_codes_as_unknown() {
         BackupBuddyRequestKind::MEET => 1,
         BackupBuddyRequestKind::OFFER => 2,
         BackupBuddyRequestKind::RETRIEVE => 3,
+        BackupBuddyRequestKind::RELINK => 4,
     ]);
     assert_open_registry!(BackupBuddyOutcome, [
         BackupBuddyOutcome::OK => 1,
         BackupBuddyOutcome::NOT_TRUSTED => 2,
         BackupBuddyOutcome::REFUSED => 3,
         BackupBuddyOutcome::NOT_HELD => 4,
+        BackupBuddyOutcome::INVITE => 5,
     ]);
     assert_open_registry!(DeviceCatalogKind, [
         DeviceCatalogKind::REQUEST => 1,

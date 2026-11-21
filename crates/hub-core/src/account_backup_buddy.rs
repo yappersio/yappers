@@ -10,8 +10,11 @@
 //! One bi-stream carries one request and one response under [`crate::ALPN_ACCOUNT_BACKUP`]:
 //! MEET exchanges trust statements and challenges the responder's copy of the requester's
 //! backup, OFFER hands over the requester's newest backup file, and RETRIEVE lets a device
-//! restored from the recovery words fetch the copy a friend holds. A file follows its request
-//! or response as [`BackupFileChunk`] frames, so no frame exceeds the absolute frame body.
+//! restored from the recovery words fetch the copy a friend holds. RELINK, signed by the root
+//! as RETRIEVE is, asks a friend that still holds the account as accepted for the friend's own
+//! invite ([`BackupBuddyOutcome::INVITE`]), so the restored device can ask it for a re-sync. A
+//! file (or the invite) follows its request or response as [`BackupFileChunk`] frames, so no
+//! frame exceeds the absolute frame body.
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -28,6 +31,8 @@ use crate::{
 
 pub const BACKUP_POSSESSION_DOMAIN: &[u8] = b"hub.account-backup-possession.v1";
 pub const BACKUP_BUDDY_CONTROL_BODY_BYTES: usize = 3 * 1024 + FRAME_EXTENSION_BYTES;
+/// The most bytes a RELINK answer's invite takes: one canonical friend discovery.
+pub const MAX_RELINK_INVITE_BYTES: usize = crate::friend_invite::FRIEND_INVITE_PAYLOAD_BYTES;
 pub const BACKUP_FILE_CHUNK_BYTES: usize = 512 * 1024;
 pub const BACKUP_FILE_CHUNK_BODY_BYTES: usize =
     BACKUP_FILE_CHUNK_BYTES + 16 + FRAME_EXTENSION_BYTES;
@@ -273,7 +278,7 @@ impl CanonicalBody for BackupBuddyRequest {
                     && (1..=MAX_ACCOUNT_BACKUP_BYTES).contains(&file)
                     && self.retrieve.is_none()
             }
-            BackupBuddyRequestKind::RETRIEVE => {
+            BackupBuddyRequestKind::RETRIEVE | BackupBuddyRequestKind::RELINK => {
                 self.trust.is_none() && file == 0 && self.retrieve.is_some()
             }
             _ => false,
@@ -315,6 +320,16 @@ impl CanonicalBody for BackupBuddyResponse {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if !self.outcome.is_known() {
             return Err(CanonicalShapeError::unknown(self.outcome.code()));
+        }
+        if self.outcome == BackupBuddyOutcome::INVITE {
+            // RELINK: only the invite follows; no backup copy is named.
+            if self.held.is_some()
+                || self.trust.is_some()
+                || !(1..=MAX_RELINK_INVITE_BYTES).contains(&(self.file_len as usize))
+            {
+                return Err(CanonicalShapeError::new("invalid backup buddy invite"));
+            }
+            return Ok(());
         }
         let refused = self.outcome != BackupBuddyOutcome::OK;
         if refused && (self.held.is_some() || self.file_len != 0)
@@ -510,6 +525,59 @@ mod tests {
             decode_canonical_body::<BackupBuddyResponse>(&unvalidated(&response)),
             Err(CanonicalWireError::Unknown(UnknownPart::Kind(8)))
         ));
+    }
+
+    /// RELINK carries a root-signed request as RETRIEVE does; its INVITE answer carries only
+    /// an invite of bounded length, never a backup version or a trust statement.
+    #[test]
+    fn a_relink_answer_carries_only_a_bounded_invite() {
+        use crate::codec::CanonicalWireError;
+
+        let relink = BackupBuddyRequest {
+            version: WireVersion::new(),
+            kind: BackupBuddyRequestKind::RELINK,
+            trust: None,
+            nonce: [4; 32],
+            file_len: 0,
+            retrieve: None,
+            ext: OpaqueExtensions::default(),
+        };
+        assert!(matches!(
+            decode_canonical_body::<BackupBuddyRequest>(&unvalidated(&relink)),
+            Err(CanonicalWireError::InvalidShape { .. })
+        ));
+        let invite = |file_len: u32, held: Option<BackupHeldCopy>| BackupBuddyResponse {
+            version: WireVersion::new(),
+            outcome: BackupBuddyOutcome::INVITE,
+            trust: None,
+            held,
+            file_len,
+            ext: OpaqueExtensions::default(),
+        };
+        let good = invite(MAX_RELINK_INVITE_BYTES as u32, None);
+        assert_eq!(
+            decode_canonical_body::<BackupBuddyResponse>(&encode_canonical_body(&good).unwrap())
+                .unwrap(),
+            good
+        );
+        let held = BackupHeldCopy {
+            backup_version: AccountBackupVersion {
+                counter: 1,
+                author_device_id: crate::ids::DeviceId::from_bytes([1; 32]),
+            },
+            ciphertext_hash: [2; 32],
+            proof: [3; 32],
+        };
+        for bad in [
+            invite(0, None),
+            invite(MAX_RELINK_INVITE_BYTES as u32 + 1, None),
+            invite(10, Some(held)),
+        ] {
+            assert!(matches!(
+                decode_canonical_body::<BackupBuddyResponse>(&unvalidated(&bad)),
+                Err(CanonicalWireError::InvalidShape { .. })
+            ));
+        }
     }
 
     #[test]

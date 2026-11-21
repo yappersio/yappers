@@ -679,6 +679,7 @@ impl PreparedRestoreBackupSearch {
         endpoint: IrohEndpoint,
         mode: EndpointMode,
         identity: LocalIdentity,
+        device: Arc<hub_crypto::DeviceKeyBundle>,
     ) -> RestoreBackupSearch {
         let cancel = CancellationToken::new();
         if let Some(previous) = app
@@ -698,6 +699,7 @@ impl PreparedRestoreBackupSearch {
                 endpoint,
                 mode,
                 identity,
+                device,
                 prepared: self,
             },
             cancel.clone(),
@@ -729,6 +731,8 @@ struct Search {
     endpoint: IrohEndpoint,
     mode: EndpointMode,
     identity: LocalIdentity,
+    /// Signs the re-link friend requests (REC-11).
+    device: Arc<hub_crypto::DeviceKeyBundle>,
     prepared: PreparedRestoreBackupSearch,
 }
 
@@ -792,6 +796,34 @@ async fn retrieve(
     .unwrap_or(RetrieveOutcome::Failed);
     root.release();
     Some(kept)
+}
+
+/// REC-11: re-links with the proven friend `holder` at `candidate` under the search's root
+/// (`super::relink`); `None` when the root did not open.
+async fn relink(
+    app: Arc<HubApp>,
+    endpoint: IrohEndpoint,
+    identity: LocalIdentity,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
+    candidate: IrohEndpointAddr,
+    holder: AccountId,
+) -> Option<super::relink::RelinkOutcome> {
+    if !super::relink::needs_relink(&app, identity.account_id(), holder) {
+        return Some(super::relink::RelinkOutcome::NotNeeded);
+    }
+    let root = SearchRoot::open(&app, identity).await?;
+    let outcome = super::relink::relink_holder(
+        &app,
+        &endpoint,
+        identity,
+        &device,
+        root.session().root(),
+        candidate,
+        holder,
+    )
+    .await;
+    root.release();
+    Some(outcome)
 }
 
 /// Installs the copy the adoption journal holds; whether one was installed.
@@ -1127,6 +1159,20 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
         return;
     };
     let mut retrieves = JoinSet::new();
+    // REC-11: the proven friends the restore met before Ready, then each one this search meets.
+    let mut relinks = JoinSet::new();
+    if let Some(app) = app.upgrade() {
+        for (candidate, holder) in app.account_restore.proven_holders.take() {
+            relinks.spawn(relink(
+                Arc::clone(&app),
+                search.endpoint.clone(),
+                search.identity,
+                Arc::clone(&search.device),
+                candidate,
+                holder,
+            ));
+        }
+    }
     let mut grace = None;
     let mut found_from = None;
     // #59: the account id is the identity. Every accepted friend is asked directly over its
@@ -1199,10 +1245,19 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 tracing::info!(?holder, "restore: a friend offered the held backup; asking its device");
                 let endpoint = search.endpoint.clone();
                 let identity = search.identity;
+                relinks.spawn(relink(
+                    Arc::clone(&app),
+                    endpoint.clone(),
+                    identity,
+                    Arc::clone(&search.device),
+                    candidate.clone(),
+                    holder,
+                ));
                 retrieves.spawn(async move {
                     (retrieve(app, endpoint, identity, candidate).await, holder)
                 });
             }
+            _ = relinks.join_next(), if !relinks.is_empty() => {}
             Some(result) = retrieves.join_next(), if !retrieves.is_empty() => {
                 let Some(app) = app.upgrade() else { break };
                 match result.ok() {
@@ -1521,6 +1576,7 @@ mod tests {
             endpoint: node.endpoint().clone(),
             mode: EndpointMode::LocalOnly,
             identity,
+            device: node.shared_signing_device(),
             registry: None,
         };
         // RS-2/M18: the search stays open after an install; it is stopped here once installed.
@@ -1561,6 +1617,7 @@ mod tests {
             endpoint: node.endpoint().clone(),
             mode: EndpointMode::LocalOnly,
             identity,
+            device: node.shared_signing_device(),
             registry: None,
         };
         assert!(

@@ -474,6 +474,7 @@ impl AccountProtocolServer {
                         Arc::clone(&app),
                         identity.account_id(),
                         identity.iroh_endpoint_id(),
+                        Arc::clone(&device),
                     ),
                 )?;
             }
@@ -624,8 +625,9 @@ impl AccountProtocolServer {
                 restore_grants,
             )
         });
-        let restore_search =
-            restore_search.map(|search| search.spawn(&app, endpoint.clone(), mode, identity));
+        let restore_search = restore_search.map(|search| {
+            search.spawn(&app, endpoint.clone(), mode, identity, Arc::clone(&device))
+        });
         Ok((
             Self {
                 app,

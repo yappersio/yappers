@@ -9,6 +9,7 @@ use hub_store::VaultKey;
 pub(crate) mod backup_search;
 pub(crate) mod friends;
 mod mailbox;
+pub(crate) mod relink;
 mod root_reconcile;
 mod runtime;
 pub(crate) mod service;
@@ -104,6 +105,8 @@ pub(crate) struct AccountRestoreState {
     pub(crate) search: backup_search::SearchState,
     /// #179: the person chose "Start empty".
     pub(crate) start_empty: StartEmpty,
+    /// REC-11: proven friends the restore met, for the backup search to re-link.
+    pub(crate) proven_holders: relink::ProvenHolders,
 }
 
 /// #179: "Start empty" -- the person enters as soon as the account's verified authority is
