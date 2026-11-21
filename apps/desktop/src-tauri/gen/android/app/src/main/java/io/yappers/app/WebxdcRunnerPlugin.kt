@@ -14,7 +14,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -71,7 +70,8 @@ internal class WebxdcBoundsArgs {
 
 /**
  * The mini app view (note 33 section 8.3, mobile): a plain `WebView` placed over Tauri's own, with
- * nothing of Tauri in it. It runs in its own WebView profile, answers every request itself (the
+ * nothing of Tauri in it. It runs in its own WebView profile (a WebView without profiles refuses the
+ * view: the card asks for a Google Play update of Android System WebView), answers every request itself (the
  * app's files from Rust, an empty refusal for anything else), blocks network loads, has no file or
  * content access, opens no window, downloads nothing and denies every permission. The prelude runs
  * in every frame of the app's origin before any app script, and the bridge (`window.ipc`) exists
@@ -89,15 +89,22 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     activity.runOnUiThread {
       try {
         if (view != null) { invoke.reject("a mini app view is already open"); return@runOnUiThread }
-        val missing = REQUIRED_FEATURES.filterNot(WebViewFeature::isFeatureSupported)
-        if (missing.isNotEmpty()) { invoke.reject("this WebView lacks ${missing.joinToString()}"); return@runOnUiThread }
+        val missing = missingFeatures()
+        if (missing.isNotEmpty()) { invoke.reject("webview-outdated: this WebView lacks ${missing.joinToString()}"); return@runOnUiThread }
         val built = build(args)
-        invoke.resolve(JSObject().put("nativeVisible", built.isShown).put("profile", profile != null))
+        invoke.resolve(JSObject().put("nativeVisible", built.isShown).put("profile", true))
       } catch (error: Exception) {
         destroy()
         invoke.reject("the mini app view could not be built: ${error.message}")
       }
     }
+  }
+
+  /** The required WebView features this device lacks (Rust asks at startup, off the UI thread). */
+  @Command fun support(invoke: Invoke) {
+    val missing = org.json.JSONArray()
+    missingFeatures().forEach { missing.put(it) }
+    invoke.resolve(JSObject().put("missing", missing))
   }
 
   @Command fun close(invoke: Invoke) {
@@ -165,6 +172,8 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     destroy()
   }
 
+  private fun missingFeatures(): List<String> = REQUIRED_FEATURES.filterNot(WebViewFeature::isFeatureSupported)
+
   private fun current(expected: Long): WebView? = view?.takeIf { generation == expected }
 
   // The file-URL and database switches are deprecated defaults; set anyway, so no engine default decides.
@@ -176,12 +185,10 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     generation = args.generation
     // Its own profile: no cookie, storage or cache shared with Tauri's view. It must be set before
     // the view is used for anything else.
-    if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-      val name = "webxdc-${args.generation}"
-      ProfileStore.getInstance().getOrCreateProfile(name)
-      WebViewCompat.setProfile(webView, name)
-      profile = name
-    }
+    val name = "webxdc-${args.generation}"
+    ProfileStore.getInstance().getOrCreateProfile(name)
+    WebViewCompat.setProfile(webView, name)
+    profile = name
     webView.settings.apply {
       javaScriptEnabled = true
       javaScriptCanOpenWindowsAutomatically = false
@@ -260,12 +267,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     (current.parent as? ViewGroup)?.removeView(current)
     current.stopLoading()
     current.destroy()
-    val name = profile ?: run {
-      // A WebView without profiles shares Tauri's profile: only the app origin's own data is
-      // deleted (the prelude denies cookies and the engine's storage, so this is belt and braces).
-      WebStorage.getInstance().deleteOrigin(ORIGIN)
-      return true
-    }
+    val name = profile ?: return false
     profile = null
     return try {
       ProfileStore.getInstance().deleteProfile(name)
@@ -295,8 +297,15 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
 
   private companion object {
     const val ORIGIN = "http://xdc.localhost"
-    /** Without these the prelude cannot reach every frame before app code, or the bridge has no origin check. */
-    val REQUIRED_FEATURES = listOf(WebViewFeature.DOCUMENT_START_SCRIPT, WebViewFeature.WEB_MESSAGE_LISTENER)
+    /**
+     * Without these the view would share Tauri's profile, the prelude could not reach every frame
+     * before app code, or the bridge would have no origin check.
+     */
+    val REQUIRED_FEATURES = listOf(
+      WebViewFeature.MULTI_PROFILE,
+      WebViewFeature.DOCUMENT_START_SCRIPT,
+      WebViewFeature.WEB_MESSAGE_LISTENER,
+    )
   }
 }
 

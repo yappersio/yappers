@@ -72,18 +72,24 @@ const RULES_INSTALLED: u8 = 1;
 #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 const RULES_FAILED: u8 = 2;
 
-/// Whether this platform can carry the runner, and the ship-rule reason when
-/// it cannot.
+/// Whether this platform can carry the runner, the ship-rule reason when it
+/// cannot, and a stable code for the one reason the user can fix themselves.
 pub(crate) struct Availability {
     pub(crate) available: bool,
     pub(crate) reason: Option<&'static str>,
+    pub(crate) code: Option<&'static str>,
 }
+
+/// Android: the system WebView lacks a feature the view needs (`mobile.rs`);
+/// updating Android System WebView from Google Play fixes it.
+pub(crate) const WEBVIEW_OUTDATED: &str = "webview_outdated";
 
 impl Availability {
     pub(super) const fn yes() -> Self {
         Self {
             available: true,
             reason: None,
+            code: None,
         }
     }
 
@@ -91,6 +97,15 @@ impl Availability {
         Self {
             available: false,
             reason: Some(reason),
+            code: None,
+        }
+    }
+
+    /// The error an open answers while the runner is unavailable.
+    fn open_error(&self) -> CommandError {
+        match self.code {
+            Some(WEBVIEW_OUTDATED) => CommandError::from_code("webxdc_webview_outdated"),
+            _ => CommandError::from_code("webxdc_unavailable"),
         }
     }
 }
@@ -210,8 +225,9 @@ impl RunnerSlot {
         input: OpenInput,
     ) -> Result<WebxdcStatus, CommandError> {
         let _operation = self.operation.lock().await;
-        if !view::availability().available {
-            return Err(CommandError::from_code("webxdc_unavailable"));
+        let available = availability();
+        if !available.available {
+            return Err(available.open_error());
         }
         if self.is_open() {
             return Err(CommandError::from_code("webxdc_busy"));
@@ -220,7 +236,7 @@ impl RunnerSlot {
         // the same configuration proved WebRTC and capture unreachable.
         if let Err(reason) = self_test::ensure(app).await {
             tracing::warn!(%reason, "a mini app was refused: the engine self-test failed in this process");
-            return Err(CommandError::from_code("webxdc_unavailable"));
+            return Err(availability().open_error());
         }
         let view_url = view_url(&input);
         let prepared = input.batch;
@@ -1028,6 +1044,20 @@ mod tests {
         );
         finish_close(&slot.host, true);
         assert!(!slot.is_open(), "the closed view's metadata must be gone");
+    }
+
+    #[test]
+    fn an_outdated_webview_answers_its_own_error_and_anything_else_the_general_one() {
+        let outdated = Availability {
+            available: false,
+            reason: Some("old"),
+            code: Some(WEBVIEW_OUTDATED),
+        };
+        assert_eq!(outdated.open_error().code(), "webxdc_webview_outdated");
+        assert_eq!(
+            Availability::no("no").open_error().code(),
+            "webxdc_unavailable"
+        );
     }
 
     #[test]

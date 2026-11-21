@@ -72,6 +72,8 @@ pub(crate) struct WebxdcStatus {
     pub(crate) available: bool,
     pub(crate) platform: &'static str,
     pub(crate) reason: Option<&'static str>,
+    /// A stable code for a reason the user can fix (`webview_outdated`).
+    pub(crate) reason_code: Option<&'static str>,
     /// The engine-level block this platform installs, in one line.
     pub(crate) network_block: &'static str,
     pub(crate) open: bool,
@@ -121,6 +123,7 @@ impl WebxdcStatus {
             available: false,
             platform: platform_name(),
             reason: None,
+            reason_code: None,
             network_block: "none",
             open: false,
             visible: false,
@@ -165,6 +168,7 @@ pub(crate) fn base_status() -> WebxdcStatus {
     let availability = runner::availability();
     status.available = availability.available;
     status.reason = availability.reason;
+    status.reason_code = availability.code;
     status.self_test = runner::self_test_passed();
     status.network_block = if availability.available {
         runner::network_block()

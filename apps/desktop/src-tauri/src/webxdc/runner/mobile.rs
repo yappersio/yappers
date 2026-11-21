@@ -16,6 +16,7 @@
 //! either: the prelude removes it before any app script runs, and the engine
 //! self-test proves that in every frame before the first app opens.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "ios")]
 use std::sync::{Arc, atomic::AtomicU8};
 
@@ -53,10 +54,40 @@ pub(super) const NETWORK_BLOCK: &str = "android webview: its own profile, every 
 pub(super) const NETWORK_BLOCK: &str = "wkwebview: a non-persistent data store, block-all WKContentRuleList except \
      xdc:, no popups, every media capture request denied, and WebRTC removed from every frame before app code runs";
 
-/// Mobile has no static gate: the engine self-test on the first open decides,
-/// and a native side that lacks a required engine feature fails that test.
+/// Whether the native side reported a system WebView without a feature the
+/// view needs. Set once, by the startup check or a refused build; the feature
+/// stays off for the process.
+static WEBVIEW_OUTDATED: AtomicBool = AtomicBool::new(false);
+
+/// How the native side starts a refusal for a missing engine feature.
+const OUTDATED_PREFIX: &str = "webview-outdated:";
+
+const WEBVIEW_OUTDATED_REASON: &str = "Mini apps need a newer Android System WebView: this one cannot give the app \
+     view its own profile or reach every frame before app code runs.";
+
+/// Open unless the system WebView lacks a required feature; otherwise the
+/// engine self-test on the first open decides.
 pub(super) fn availability() -> Availability {
-    Availability::yes()
+    if WEBVIEW_OUTDATED.load(Ordering::Relaxed) {
+        Availability {
+            available: false,
+            reason: Some(WEBVIEW_OUTDATED_REASON),
+            code: Some(super::WEBVIEW_OUTDATED),
+        }
+    } else {
+        Availability::yes()
+    }
+}
+
+/// Record a native refusal that names a missing engine feature.
+fn note_refusal(error: &str) {
+    if is_outdated(error) {
+        WEBVIEW_OUTDATED.store(true, Ordering::Relaxed);
+    }
+}
+
+fn is_outdated(error: &str) -> bool {
+    error.contains(OUTDATED_PREFIX)
 }
 
 /// What the native side needs to build one view.
@@ -108,6 +139,7 @@ async fn build_view(request: ViewRequest, kind: ViewKind) -> Result<ViewFacts, S
     let answer = match blocking(move || native::open(&spec)).await {
         Ok(answer) => answer,
         Err(error) => {
+            note_refusal(&error);
             // The native side may have half-built the view: take it down too.
             let _ = blocking(move || native::close(generation)).await;
             native_view::forget(generation);

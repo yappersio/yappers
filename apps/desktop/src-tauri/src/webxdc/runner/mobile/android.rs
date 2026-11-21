@@ -38,6 +38,11 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
             NATIVE
                 .set(call)
                 .map_err(|_| std::io::Error::other("the mini app runner is already registered"))?;
+            // A plugin call waits for the UI thread, which is busy with this setup: ask from
+            // another thread, so the card can name an outdated WebView before any open.
+            std::thread::Builder::new()
+                .name("webxdc-webview-check".to_owned())
+                .spawn(check_support)?;
             Ok(())
         })
         .build()
@@ -109,6 +114,22 @@ struct Visible {
 
 #[derive(Deserialize)]
 struct Empty {}
+
+/// Ask the native side which required WebView features are missing.
+fn check_support() {
+    #[derive(Deserialize)]
+    struct Support {
+        missing: Vec<String>,
+    }
+    match call::<Support>("support", serde_json::json!({})) {
+        Ok(support) if !support.missing.is_empty() => {
+            tracing::warn!(missing = ?support.missing, "the system WebView cannot run mini apps");
+            super::note_refusal(super::OUTDATED_PREFIX);
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "the mini app WebView check failed"),
+    }
+}
 
 pub(super) fn open(spec: &OpenSpec) -> Result<OpenAnswer, String> {
     let reply: OpenReply = call(
