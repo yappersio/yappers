@@ -18,6 +18,14 @@
 //     A camera also makes one every `keyframeIntervalMs` of its own clock.
 //   - A frame that arrives while an encoder is two frames behind is dropped for that encoding only;
 //     the capture never waits for the encoder, and a dropped input frame breaks no chain.
+//   - The output keeps a steady pace at each encoding's frame rate (owner report 2026-11-21: a
+//     game window's capture arrives unevenly). A frame that comes sooner than one frame interval
+//     after the last one is not dropped: it waits for its slot, and a newer frame replaces it there.
+//     When no frame comes, the last one is encoded again: at the frame rate for
+//     `IDLE_FULL_RATE_MS` after the last captured frame (a game's hitch, a capture that skips),
+//     then once every `IDLE_REPEAT_MS` (a still screen: the viewers' picture never counts as
+//     frozen). A keyframe request on a still screen is served from the last frame at once. Never
+//     two frames inside one interval: no burst.
 //   - A frame whose size is not the configured size is scaled with the canvas path. The camera's
 //     `low` encoding always scales (`scale: true`, logged); a screen only falls back to it when
 //     the capture ignored its cap (logged with the delivered and the wanted size).
@@ -98,6 +106,8 @@ export interface EncodeEncodingStats {
   encoded: number;
   /** Input frames dropped because this encoder was two behind. */
   droppedQueue: number;
+  /** Frames encoded again from the last captured one, to keep the pace (included in `encoded`). */
+  repeated: number;
   /** Summed time from `encode` to its output, for the average. */
   encodeMsTotal: number;
   keyframes: number;
@@ -120,7 +130,8 @@ export type EncodeResponse =
 export interface EncodeScope {
   postMessage(message: EncodeResponse, transfer?: Transferable[]): void;
   VideoEncoder: new (init: VideoEncoderInit) => VideoEncoder;
-  VideoFrame: new (source: OffscreenCanvas, init: VideoFrameInit) => VideoFrame;
+  /** A canvas's picture, or a frame again with another timestamp (a paced or repeated frame). */
+  VideoFrame: new (source: OffscreenCanvas | VideoFrame, init: VideoFrameInit) => VideoFrame;
   OffscreenCanvas?: new (width: number, height: number) => OffscreenCanvas;
   setTimeout(callback: () => void, ms: number): number;
   clearTimeout(timer: number): void;
@@ -140,6 +151,10 @@ export const MAX_ENCODE_QUEUE = 2;
 export const MIN_RECONFIGURE_MS = 5_000;
 /** A captured frame is kept when at least this share of a frame interval passed since the last. */
 const FRAME_INTERVAL_SLACK = 0.85;
+/** How long after the last captured frame the last one is repeated at the full frame rate. */
+export const IDLE_FULL_RATE_MS = 1_000;
+/** How often the last frame is repeated once the source has been still for longer. */
+export const IDLE_REPEAT_MS = 1_000;
 /** How many records one posted batch may carry: the bridge's push bound. */
 const MAX_BATCH_RECORDS = 4;
 
@@ -158,6 +173,12 @@ interface EncodingState {
   lastKeyframeUs: number | null;
   /** The source timestamp of the last frame kept, in microseconds. */
   lastKept: number | null;
+  /** The clock (`now`) when this encoding last encoded a frame. */
+  lastEncodedAt: number | null;
+  /** Whether the newest captured frame still waits for this encoding's next slot. */
+  waiting: boolean;
+  /** The pacing timer: the waiting frame's slot, or the next repeat. */
+  paceTimer: number | null;
   /** Added to a source timestamp to get the timestamp the viewers see. */
   timeOffset: number;
   lastOutput: number | null;
@@ -174,6 +195,7 @@ interface EncodingState {
   captured: number;
   encoded: number;
   droppedQueue: number;
+  repeated: number;
   encodeMsTotal: number;
   keyframes: number;
   bytes: number;
@@ -201,6 +223,20 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
   let rebase = false;
   /** The capture's own rate: the fastest encoding's, for the every-n-th rule. */
   let captureFps = 30;
+  /** The newest captured frame (a clone this runtime owns): a waiting frame, or the one repeated. */
+  let latest: VideoFrame | null = null;
+  /** The clock (`now`) when the capture last delivered a frame. */
+  let lastCapturedAt = 0;
+
+  const dropLatest = () => {
+    latest?.close();
+    latest = null;
+  };
+
+  const clearPace = (state: EncodingState) => {
+    if (state.paceTimer !== null) scope.clearTimeout(state.paceTimer);
+    state.paceTimer = null;
+  };
 
   const stop = () => {
     stopped = true;
@@ -209,9 +245,11 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
     reader = null;
     for (const state of encodings.values()) {
       if (state.pendingTimer !== null) scope.clearTimeout(state.pendingTimer);
+      clearPace(state);
       if (state.encoder.state !== "closed") state.encoder.close();
     }
     encodings.clear();
+    dropLatest();
     pending = [];
   };
 
@@ -292,6 +330,7 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
         captured: state.captured,
         encoded: state.encoded,
         droppedQueue: state.droppedQueue,
+        repeated: state.repeated,
         encodeMsTotal: state.encodeMsTotal,
         keyframes: state.keyframes,
         bytes: state.bytes,
@@ -299,6 +338,7 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
       state.captured = 0;
       state.encoded = 0;
       state.droppedQueue = 0;
+      state.repeated = 0;
       state.encodeMsTotal = 0;
       state.keyframes = 0;
       state.bytes = 0;
@@ -312,11 +352,14 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
     batchNumber += 1;
   };
 
-  /** Whether a frame captured at `timestamp` follows the last one kept too closely. */
-  const tooSoon = (state: EncodingState, timestamp: number) =>
-    state.lastKept !== null &&
-    timestamp >= state.lastKept &&
-    timestamp - state.lastKept < (1_000_000 / state.fps) * FRAME_INTERVAL_SLACK;
+  /** One frame interval of `state`, in microseconds. */
+  const intervalUs = (state: EncodingState) => 1_000_000 / state.fps;
+
+  /** How long, in microseconds, a frame captured at `timestamp` must wait for its slot (0: none). */
+  const waitUs = (state: EncodingState, timestamp: number) =>
+    state.lastKept === null
+      ? 0
+      : Math.max(0, state.lastKept + intervalUs(state) * FRAME_INTERVAL_SLACK - timestamp);
 
   /** `frame` at `state.size`, scaled with the canvas path when it differs. */
   const fitted = (state: EncodingState, frame: VideoFrame): VideoFrame => {
@@ -369,35 +412,89 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
             : state.lastOutput + Math.round(1_000_000 / state.fps) - frame.timestamp;
       }
     }
+    dropLatest();
+    latest = frame.clone();
+    lastCapturedAt = scope.now();
     for (const state of encodings.values()) {
       state.captured += 1;
       const offered = state.offered;
       state.offered += 1;
+      state.waiting = false;
       if (state.every > 1 && offered % state.every !== 0) continue;
       if (state.encoder.state !== "configured") continue;
-      if (tooSoon(state, frame.timestamp)) continue;
-      if (state.encoder.encodeQueueSize > MAX_ENCODE_QUEUE) {
-        state.droppedQueue += 1;
+      const wait = waitUs(state, frame.timestamp);
+      if (wait > 0) {
+        // Too soon after the last one: it waits for its slot instead of being lost.
+        state.waiting = true;
+        schedulePace(state, wait / 1_000);
         continue;
       }
-      state.lastKept = frame.timestamp;
-      const clone = frame.clone();
-      const input = fitted(state, clone);
-      try {
-        const keyFrame =
-          state.forceKeyframe ||
-          (state.keyframeEveryUs !== null &&
-            (state.lastKeyframeUs === null ||
-              frame.timestamp < state.lastKeyframeUs ||
-              frame.timestamp - state.lastKeyframeUs >= state.keyframeEveryUs));
-        state.forceKeyframe = false;
-        if (keyFrame) state.lastKeyframeUs = frame.timestamp;
-        state.submitted.set(input.timestamp, scope.now());
-        state.encoder.encode(input, keyFrame ? { keyFrame: true } : undefined);
-      } finally {
-        if (input !== clone) input.close();
-        clone.close();
-      }
+      encodeFrom(state, frame, frame.timestamp, false);
+    }
+    flush();
+  };
+
+  /**
+   * Encodes `frame` for `state` at `timestamp` (another timestamp than the frame's own makes a
+   * new frame for it), then plans this encoding's next repeat. A full encoder queue drops it.
+   */
+  const encodeFrom = (state: EncodingState, frame: VideoFrame, timestamp: number, repeat: boolean) => {
+    if (state.encoder.encodeQueueSize > MAX_ENCODE_QUEUE) {
+      state.droppedQueue += 1;
+      state.waiting = false;
+      schedulePace(state, intervalUs(state) / 1_000);
+      return;
+    }
+    state.lastKept = timestamp;
+    state.lastEncodedAt = scope.now();
+    state.waiting = false;
+    const clone =
+      timestamp === frame.timestamp ? frame.clone() : new scope.VideoFrame(frame, { timestamp });
+    const input = fitted(state, clone);
+    try {
+      const keyFrame =
+        state.forceKeyframe ||
+        (state.keyframeEveryUs !== null &&
+          (state.lastKeyframeUs === null ||
+            timestamp < state.lastKeyframeUs ||
+            timestamp - state.lastKeyframeUs >= state.keyframeEveryUs));
+      state.forceKeyframe = false;
+      if (keyFrame) state.lastKeyframeUs = timestamp;
+      if (repeat) state.repeated += 1;
+      state.submitted.set(input.timestamp, scope.now());
+      state.encoder.encode(input, keyFrame ? { keyFrame: true } : undefined);
+    } finally {
+      if (input !== clone) input.close();
+      clone.close();
+    }
+    const stillFor = scope.now() - lastCapturedAt;
+    schedulePace(state, stillFor < IDLE_FULL_RATE_MS ? intervalUs(state) / 1_000 : IDLE_REPEAT_MS);
+  };
+
+  /** Runs `state`'s pacing step in `ms`, replacing the step planned before. */
+  const schedulePace = (state: EncodingState, ms: number) => {
+    clearPace(state);
+    state.paceTimer = scope.setTimeout(() => {
+      state.paceTimer = null;
+      pace(state);
+    }, Math.max(0, Math.ceil(ms)));
+  };
+
+  /**
+   * One pacing step of `state`: the waiting frame in its slot, or else the last frame again with
+   * its timestamp moved on by the time that passed.
+   */
+  const pace = (state: EncodingState) => {
+    if (stopped || latest === null || state.encoder.state !== "configured") return;
+    const elapsedUs = state.lastEncodedAt === null ? 0 : (scope.now() - state.lastEncodedAt) * 1_000;
+    const slot =
+      state.lastKept === null
+        ? latest.timestamp
+        : Math.round(state.lastKept + Math.max(intervalUs(state), elapsedUs));
+    if (state.waiting) {
+      encodeFrom(state, latest, Math.max(latest.timestamp, slot), false);
+    } else {
+      encodeFrom(state, latest, slot, true);
     }
     flush();
   };
@@ -502,6 +599,9 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
               forceKeyframe: true,
               lastKeyframeUs: null,
               lastKept: null,
+              lastEncodedAt: null,
+              waiting: false,
+              paceTimer: null,
               timeOffset: 0,
               lastOutput: null,
               lastConfigured: 0,
@@ -515,6 +615,7 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
               captured: 0,
               encoded: 0,
               droppedQueue: 0,
+              repeated: 0,
               encodeMsTotal: 0,
               keyframes: 0,
               bytes: 0,
@@ -542,9 +643,13 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
           if (stopped) return;
           source += 1;
           void reader?.cancel().catch(() => undefined);
+          dropLatest();
           for (const state of encodings.values()) {
+            clearPace(state);
             state.forceKeyframe = true;
             state.lastKept = null;
+            state.lastEncodedAt = null;
+            state.waiting = false;
             state.offered = 0;
           }
           rebase = true;
@@ -555,7 +660,13 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
           return;
         case "keyframe": {
           const state = encodings.get(request.encoding);
-          if (state !== undefined) state.forceKeyframe = true;
+          if (state === undefined) return;
+          state.forceKeyframe = true;
+          // A still screen sends nothing new: the keyframe comes from the last frame, in its slot.
+          if (!stopped && latest !== null && state.lastEncodedAt !== null) {
+            const due = state.lastEncodedAt + (intervalUs(state) / 1_000) * FRAME_INTERVAL_SLACK;
+            schedulePace(state, due - scope.now());
+          }
           return;
         }
         case "stop":
