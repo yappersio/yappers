@@ -473,7 +473,7 @@ pub use vault::{
     remove_vault_directory,
 };
 pub use webxdc_state::{
-    WEBXDC_AUTHOR_RATE_BURST, WebxdcAuthorOutcome, WebxdcBundleRef, WebxdcContext, WebxdcInstance,
+    WebxdcAuthorOutcome, WebxdcBundleRef, WebxdcContext, WebxdcInstance, WebxdcLaneUpdate,
     WebxdcPlace, WebxdcStateError, WebxdcStateRepository, WebxdcUpdate, WebxdcUpdateOutcome,
 };
 pub use webxdc_storage::{

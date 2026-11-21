@@ -2320,7 +2320,7 @@ async fn live_dm_app_realtime_round_trip_drops_offline_and_over_budget_and_write
     receiver.app.rebuild_account_view(peer).unwrap();
 
     // The same DM instance on both sides, each naming the other as its peer.
-    let instance = [0x5a; 16];
+    let instance = hub_core::webxdc::dm_instance_id(local, peer, &[4; 32]);
     let row = |account, other| hub_store::WebxdcInstance {
         account,
         instance,
@@ -2342,8 +2342,6 @@ async fn live_dm_app_realtime_round_trip_drops_offline_and_over_budget_and_write
         },
         next_sequence: 1,
         next_serial: 1,
-        stored_updates: 0,
-        stored_bytes: 0,
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,

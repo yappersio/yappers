@@ -53,7 +53,8 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy, WebxdcStorageKey};
 use hub_net::FilesystemBlobStore;
 use hub_store::{
-    RoomScopedAdmissionObject, WebxdcBundleRef, WebxdcInstance, WebxdcPlace, WebxdcUpdateOutcome,
+    RoomScopedAdmissionObject, WebxdcBundleRef, WebxdcInstance, WebxdcLaneUpdate, WebxdcPlace,
+    WebxdcUpdateOutcome,
 };
 use std::{collections::BTreeMap, sync::PoisonError};
 
@@ -91,7 +92,6 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
-        now_ms: u64,
     ) -> Result<Option<WebxdcInstance>, ScopedRoomError> {
         let account = self.local_account_authority(room_id)?.account_id();
         let Some(message) = self.resolve_message(room_id, channel_id, create_operation_id)? else {
@@ -107,7 +107,9 @@ impl ScopedRoomUseCases {
         };
         let webxdc = self.app.store().webxdc_state();
         if message.deleted {
+            // HUNT-apps-8: the app ends with its message, and so does its update queue.
             webxdc.forget_instance(account, &app.instance)?;
+            index::drop_app_update_queue(self.app.store(), room_id, create_operation_id)?;
             return Ok(None);
         }
         if let Some(record) = webxdc.instance(account, &app.instance)? {
@@ -128,7 +130,7 @@ impl ScopedRoomUseCases {
             message.create.unsigned.id_body.author_account_id,
             &body.payload,
             app,
-            now_ms,
+            message.create.unsigned.id_body.created_at_ms,
         ) else {
             return Ok(None);
         };
@@ -168,6 +170,8 @@ impl ScopedRoomUseCases {
                 .store()
                 .webxdc_state()
                 .forget_instance(record.account, &record.instance)?;
+            // HUNT-apps-8: nothing reads this queue again; it goes with the app.
+            index::drop_app_update_queue(self.app.store(), room_id, create_operation_id)?;
             return Err(ScopedRoomError::AppInstanceNotFound);
         }
         let store = self.app.store();
@@ -177,6 +181,7 @@ impl ScopedRoomUseCases {
         let queued = index::queued_app_updates(store, create_operation_id)?;
         sync.read = queued.len();
         let mut done = Vec::with_capacity(queued.len());
+        let mut opened = Vec::with_capacity(queued.len());
         for (signed_at_ms, operation_id) in queued {
             let operation = match index::indexed_app_update(store, channel_id, operation_id)? {
                 index::AppUpdateRead::Shown(operation) => operation,
@@ -201,6 +206,17 @@ impl ScopedRoomUseCases {
                     sync.refused += 1;
                     continue;
                 }
+                // Ledger mode: an update signed before its own lane predecessor would rewrite
+                // its author's past in the ledger's order; every reader refuses it the same way,
+                // as the predecessor is always here before it (unproven item, hunt 2026-11-21).
+                LaneUpdate::Opened(_)
+                    if record.is_ledger()
+                        && self.signed_before_its_predecessor(room_id, &operation)? =>
+                {
+                    done.push((signed_at_ms, operation_id));
+                    sync.refused += 1;
+                    continue;
+                }
                 LaneUpdate::Opened(update) => update,
                 LaneUpdate::Later => continue,
                 LaneUpdate::Malformed => {
@@ -209,20 +225,21 @@ impl ScopedRoomUseCases {
                     continue;
                 }
             };
-            match webxdc.apply_lane_update(
-                &key,
-                record.account,
-                &record.instance,
-                body.author_account_id,
-                body.author_device_id,
-                &update,
+            opened.push(WebxdcLaneUpdate {
+                author_account: body.author_account_id,
+                author_device: body.author_device_id,
+                update,
                 signed_at_ms,
-            )? {
+            });
+            done.push((signed_at_ms, operation_id));
+        }
+        // Cost item (hunt 2026-11-21): every update of a pass in one store write.
+        for outcome in webxdc.apply_lane_updates(&key, record.account, &record.instance, &opened)? {
+            match outcome {
                 WebxdcUpdateOutcome::Inserted { .. } => sync.applied += 1,
                 WebxdcUpdateOutcome::Duplicate => {}
                 _ => sync.refused += 1,
             }
-            done.push((signed_at_ms, operation_id));
         }
         index::dequeue_app_updates(store, room_id, create_operation_id, &done)?;
         if sync.applied > 0 {
@@ -347,6 +364,9 @@ impl ScopedRoomUseCases {
             }
             result => result?,
         };
+        if record.bundle.plaintext_bytes > crate::webxdc::MAX_BUNDLE_BYTES {
+            return Err(ScopedRoomError::AppBundleTooLarge);
+        }
         // An app room runs only the bundle its pin names (the hash covers its length too).
         if let Some(hash) = pinned
             && super::app_bundle_hash(&bundle) != hash
@@ -419,6 +439,13 @@ impl ScopedRoomUseCases {
             device.generation(),
         )?;
         let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
+        // Never before its own predecessor, which a ledger reader refuses, whatever pacing
+        // exempts this author from.
+        let now_ms = match previous {
+            Some(previous) => index::content_created_at(&self.app, room_id, previous)?
+                .map_or(now_ms, |at| now_ms.max(at)),
+            None => now_ms,
+        };
 
         let mut entropy = OsEntropy;
         let mut object_nonce = [0_u8; 32];
@@ -566,6 +593,22 @@ pub(crate) fn forges_host_metadata(payload: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+impl ScopedRoomUseCases {
+    /// Whether `operation`, an `APP_UPDATE`, is signed before its own lane predecessor.
+    fn signed_before_its_predecessor(
+        &self,
+        room_id: RoomId,
+        operation: &hub_core::room_scoped_operation::SignedRoomScopedOperation,
+    ) -> Result<bool, ScopedRoomError> {
+        let body = &operation.unsigned.id_body;
+        let Some(previous) = body.previous_operation_id else {
+            return Ok(false);
+        };
+        Ok(index::content_created_at(&self.app, room_id, previous)?
+            .is_some_and(|previous_at| body.created_at_ms < previous_at))
+    }
+}
+
 /// What one queued update's object reads as.
 enum LaneUpdate {
     Opened(DirectMessageAppUpdate),
@@ -575,8 +618,10 @@ enum LaneUpdate {
     Malformed,
 }
 
-/// The instance row of a channel message `create_operation_id` by `created_by`
-/// whose `payload` names `app`: its bundle is the attachment `app` names.
+/// The instance row of a channel message `create_operation_id` by `created_by`,
+/// signed at `created_at_ms`, whose `payload` names `app`: its bundle is the
+/// attachment `app` names. The store keeps it only if `app.instance` is the id
+/// the place derives (HUNT-apps-6).
 #[allow(clippy::too_many_arguments)]
 fn channel_instance_record(
     account: AccountId,
@@ -586,7 +631,7 @@ fn channel_instance_record(
     created_by: AccountId,
     payload: &ChannelMessagePayload,
     app: &WebxdcAppMeta,
-    now_ms: u64,
+    created_at_ms: u64,
 ) -> Option<WebxdcInstance> {
     let bundle = payload
         .attachments
@@ -616,10 +661,8 @@ fn channel_instance_record(
         },
         next_sequence: 1,
         next_serial: 1,
-        stored_updates: 0,
-        stored_bytes: 0,
         dropped_updates: 0,
         last_seen_serial: 0,
-        created_at_ms: now_ms,
+        created_at_ms,
     })
 }

@@ -339,7 +339,7 @@ const EXPECTED_TABLES: [&str; 275] = [
     "webxdc_updates",
     "webxdc_update_authors",
     "webxdc_update_cursors",
-    "webxdc_update_rates",
+    "webxdc_recent_authors",
     "webxdc_pending_updates",
     "webxdc_removed_instances",
     "webxdc_opened_app_rooms",
@@ -574,7 +574,7 @@ fn a_same_stamp_store_without_the_mini_app_tables_gains_them_and_dm_history_load
         "webxdc_updates",
         "webxdc_update_authors",
         "webxdc_update_cursors",
-        "webxdc_update_rates",
+        "webxdc_recent_authors",
         "webxdc_pending_updates",
         "webxdc_removed_instances",
     ];

@@ -179,8 +179,12 @@ struct OpenMeta {
     refused_new_windows: Vec<String>,
     refused_downloads: Vec<String>,
     /// The newest local serial delivered to the app view. Persisted on close
-    /// as the instance's unread mark only; the next open replays from 0.
+    /// as the instance's unread mark only.
     last_serial: u64,
+    /// Whether the page asked for its tail yet (`start_replay`): nothing is
+    /// delivered before, so the tail and every live update after it arrive in
+    /// serial order.
+    replaying: bool,
     /// Note 33, S7: the view's realtime channel, left when the view closes.
     realtime: Arc<RealtimeLink>,
 }
@@ -329,7 +333,7 @@ impl RunnerSlot {
         }
         let view_url = view_url(&input);
         let prepared = input.batch;
-        let mut initial = js::InitialData::new(
+        let initial = js::InitialData::new(
             prepared.self_addr.clone(),
             input.self_name.clone(),
             input.context.as_str().to_owned(),
@@ -337,22 +341,10 @@ impl RunnerSlot {
             prepared.record.is_ledger(),
             prepared.local.clone(),
         );
-        // A stored row whose payload is not JSON (written by an earlier build) is
-        // skipped, not fatal: the rest of the snapshot still reaches the app.
-        let (delivered, skipped_updates) = deliverable_updates(&prepared.updates);
-        initial.updates = delivered
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| CommandError::from_code("webxdc_invalid_update"))?;
-        // The snapshot is every stored update from serial 0 (the page replays from
-        // the serial the app passes); live delivery continues after its newest row.
-        let initial_serials = prepared
-            .updates
-            .iter()
-            .map(|update| update.serial)
-            .max()
-            .unwrap_or(0);
+        // Cost item (hunt 2026-11-21): nothing of the update log is read at open. The page
+        // asks for the tail after the serial its app passes to `setUpdateListener` (its own
+        // snapshot, kept in its storage, makes that the newest it has applied; 0 replays
+        // everything), and the host delivers that tail in pages (`start_replay`).
         let archive = XdcArchive::load(&prepared.bundle, initial).map_err(|error| {
             tracing::warn!(%error, "the mini app bundle was refused");
             CommandError::from_code("webxdc_invalid_bundle")
@@ -376,9 +368,6 @@ impl RunnerSlot {
         {
             let mut bridge_state = lock_bridge(&bridge);
             bridge_state.storage = prepared.local.clone();
-            for _ in 0..skipped_updates {
-                bridge_state.drop_message("stored-update-not-json");
-            }
         }
         let key = Arc::new(prepared.key);
         let state = crate::account_host::current(app)
@@ -411,7 +400,6 @@ impl RunnerSlot {
             state,
             view_url: view_url.clone(),
             proxy_port,
-            last_serial: initial_serials,
             realtime,
         };
         let request = ViewRequest {
@@ -663,7 +651,7 @@ impl RunnerSlot {
                 let Some(meta) = host.meta.as_ref() else {
                     return Ok(());
                 };
-                if meta.account != notice.account || meta.instance != instance {
+                if meta.account != notice.account || meta.instance != instance || !meta.replaying {
                     return Ok(());
                 }
                 let updates = state
@@ -736,6 +724,23 @@ impl RunnerSlot {
                     let _ = state.webxdc_mark_seen(account, &instance, last);
                 }
             }
+        }
+    }
+
+    /// The page of the open view asked for its tail after `after` (its first
+    /// `setUpdateListener`). Only the first ask counts; a later one, or one for
+    /// another view, changes nothing. Returns whether delivery should start.
+    pub(crate) fn start_replay(&self, account: AccountId, instance: &str, after: u64) -> bool {
+        let mut host = lock_host(&self.host);
+        match host.meta.as_mut() {
+            Some(meta)
+                if meta.account == account && meta.instance == instance && !meta.replaying =>
+            {
+                meta.replaying = true;
+                meta.last_serial = after;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -940,7 +945,6 @@ struct BuildMeta {
     state: Arc<DesktopState>,
     view_url: String,
     proxy_port: u16,
-    last_serial: u64,
     realtime: Arc<RealtimeLink>,
 }
 
@@ -973,7 +977,8 @@ fn open_meta(
         refused_navigations: Vec::new(),
         refused_new_windows: Vec::new(),
         refused_downloads: Vec::new(),
-        last_serial: meta.last_serial,
+        last_serial: 0,
+        replaying: false,
         realtime: meta.realtime,
     }
 }
@@ -1324,6 +1329,7 @@ mod tests {
                 refused_new_windows: Vec::new(),
                 refused_downloads: Vec::new(),
                 last_serial: 0,
+                replaying: false,
                 realtime: Arc::new(RealtimeLink::default()),
             },
             directory,
@@ -1493,14 +1499,11 @@ mod tests {
                     },
                     next_sequence: 1,
                     next_serial: 1,
-                    stored_updates: 0,
-                    stored_bytes: 0,
                     dropped_updates: 0,
                     last_seen_serial: 0,
                     created_at_ms: 1,
                 },
                 bundle: Vec::new(),
-                updates: Vec::new(),
             },
             probe: probe.map(str::to_owned),
         };

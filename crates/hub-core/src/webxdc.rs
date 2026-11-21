@@ -23,7 +23,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
         private,
     },
-    ids::{AccountId, ContentId, DeviceId},
+    ids::{AccountId, ContentId, DeviceId, RoomChannelId, RoomId},
     limits::FRAME_EXTENSION_BYTES,
     wire::WireVersion,
 };
@@ -51,20 +51,113 @@ pub const WEBXDC_MAX_SEEN: usize = 64;
 /// The longest manifest name an instance message carries.
 pub const WEBXDC_MAX_MANIFEST_NAME_BYTES: usize = 80;
 
-/// The flood bound one instance's stored updates keep: at most this many
-/// updates and this many bytes of payload, summary and causal entries
-/// together. It is the same on every member and is applied at admission, so a
-/// modified sender cannot grow another member's store past it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WebxdcUpdateLimit {
-    pub updates: usize,
-    pub bytes: usize,
+/// The pace a remote author's DM app updates keep (HUNT-apps-1/2): one
+/// device's update of sequence `s`, signed at `t`, is admitted only while `s`
+/// is at most [`WEBXDC_UPDATE_BURST`] plus one per
+/// [`WEBXDC_UPDATE_SPACING_MS`] since the instance's signed creation. It reads
+/// only signed data, so every device judges every update the same way in any
+/// arrival order, and the author's host refuses a write past it before
+/// anything is sent ([`webxdc_update_paced`]).
+pub const WEBXDC_UPDATE_BURST: u64 = 60;
+
+/// See [`WEBXDC_UPDATE_BURST`].
+pub const WEBXDC_UPDATE_SPACING_MS: u64 = 1_000;
+
+/// The most stored updates one read of an instance returns: a page, not a
+/// bound on what an instance holds.
+pub const WEBXDC_UPDATE_PAGE: usize = 2_000;
+
+/// Whether an update of per-device `sequence`, signed at `signed_at_ms`, keeps
+/// the pace of an instance created at `anchor_ms` (see
+/// [`WEBXDC_UPDATE_BURST`]).
+#[must_use]
+pub fn webxdc_update_paced(sequence: u64, signed_at_ms: u64, anchor_ms: u64) -> bool {
+    sequence <= webxdc_paced_sequences(signed_at_ms, anchor_ms)
 }
 
-pub const WEBXDC_INSTANCE_UPDATE_LIMIT: WebxdcUpdateLimit = WebxdcUpdateLimit {
-    updates: 2_000,
-    bytes: 32 * 1024 * 1024,
-};
+/// The highest per-device sequence an update signed at `signed_at_ms` may carry
+/// in an instance created at `anchor_ms`.
+#[must_use]
+pub fn webxdc_paced_sequences(signed_at_ms: u64, anchor_ms: u64) -> u64 {
+    WEBXDC_UPDATE_BURST
+        .saturating_add(signed_at_ms.saturating_sub(anchor_ms) / WEBXDC_UPDATE_SPACING_MS)
+}
+
+/// When an update of per-device `sequence` first keeps the pace of an instance
+/// created at `anchor_ms`.
+#[must_use]
+pub fn webxdc_paced_at_ms(sequence: u64, anchor_ms: u64) -> u64 {
+    anchor_ms.saturating_add(
+        sequence
+            .saturating_sub(WEBXDC_UPDATE_BURST)
+            .saturating_mul(WEBXDC_UPDATE_SPACING_MS),
+    )
+}
+
+/// HUNT-apps-6: a DM app's instance id is bound to its conversation: the
+/// sender derives it from the two accounts and the instance salt, and every
+/// reader checks it, so an id claimed in one DM can never name an app of
+/// another DM, a channel or an app room.
+#[must_use]
+pub fn dm_instance_id(
+    sender: AccountId,
+    recipient: AccountId,
+    salt: &WebxdcSalt,
+) -> WebxdcInstanceId {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.webxdc-dm-instance.v1");
+    hasher.update(sender.as_bytes());
+    hasher.update(recipient.as_bytes());
+    hasher.update(salt);
+    truncate_instance(&hasher)
+}
+
+/// HUNT-apps-6: a text channel app's instance id, bound to its room, channel
+/// and author the same way as [`dm_instance_id`].
+#[must_use]
+pub fn channel_instance_id(
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    author: AccountId,
+    salt: &WebxdcSalt,
+) -> WebxdcInstanceId {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.webxdc-channel-instance.v1");
+    hasher.update(room_id.as_bytes());
+    hasher.update(channel_id.as_bytes());
+    hasher.update(author.as_bytes());
+    hasher.update(salt);
+    truncate_instance(&hasher)
+}
+
+/// The instance id of an app room's `epoch`, the same on every member and in a
+/// domain of its own (see [`dm_instance_id`]).
+#[must_use]
+pub fn app_room_instance_id(
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    epoch: u32,
+) -> WebxdcInstanceId {
+    let mut hasher = blake3::Hasher::new_derive_key("yappers webxdc app room instance v1");
+    hasher.update(room_id.as_bytes());
+    hasher.update(channel_id.as_bytes());
+    hasher.update(&epoch.to_be_bytes());
+    truncate_instance(&hasher)
+}
+
+fn truncate_instance(hasher: &blake3::Hasher) -> WebxdcInstanceId {
+    let mut instance = [0_u8; WEBXDC_INSTANCE_ID_BYTES];
+    instance.copy_from_slice(&hasher.finalize().as_bytes()[..WEBXDC_INSTANCE_ID_BYTES]);
+    instance
+}
+
+/// HUNT-apps-9: an app-supplied line (a manifest name, an update summary, a
+/// pin name) as the host shows it: every control character becomes a space and
+/// every invisible or direction-changing character is dropped
+/// ([`crate::display_text::is_invisible_or_direction`]), so a name can never
+/// reorder the host text around it.
+#[must_use]
+pub fn display_safe(text: &str) -> String {
+    crate::display_text::display_safe(text)
+}
 
 /// An app instance id: random bytes, never all zero.
 pub type WebxdcInstanceId = [u8; WEBXDC_INSTANCE_ID_BYTES];

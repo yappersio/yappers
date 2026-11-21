@@ -83,7 +83,7 @@ export function WebxdcInfoDialog({ accountId, selfName }: { accountId: string; s
         {source !== null && <Row label={text.infoSigned} numeric>{source.keyFingerprint}</Row>}
         {source !== null && <Row label={text.infoChecksum} numeric>{source.sha256}</Row>}
         <Row label={text.infoUpdates} numeric>
-          {text.infoUpdatesValue(formatNumber(instance.storedUpdates, localeTag, 0), bytes(instance.storedBytes))}
+          {formatNumber(instance.lastSerial, localeTag, 0)}
         </Row>
       </dl>
     </HubDialog>

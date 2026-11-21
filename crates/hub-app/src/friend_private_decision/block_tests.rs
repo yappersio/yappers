@@ -3336,8 +3336,8 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
     use hub_core::webxdc::{DirectMessageAppUpdate, WEBXDC_UPDATE_CONTENT_TYPE};
     const BLOCKED_AT: u64 = 1_000_000;
     const UNBLOCKED_AT: u64 = 1_600_000;
-    const INSTANCE: [u8; 16] = [0x51; 16];
     let Friends { alice, bob } = friends().await;
+    let instance = hub_core::webxdc::dm_instance_id(bob.account_id, alice.account_id, &[0x53; 32]);
     let key = hub_crypto::WebxdcStorageKey::for_device(&alice.device);
     alice
         .app
@@ -3347,7 +3347,7 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
             &key,
             &hub_store::WebxdcInstance {
                 account: alice.account_id,
-                instance: INSTANCE,
+                instance,
                 created_by: bob.account_id,
                 place: hub_store::WebxdcPlace::Dm {
                     peer: bob.account_id,
@@ -3366,8 +3366,6 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
                 },
                 next_sequence: 1,
                 next_serial: 1,
-                stored_updates: 0,
-                stored_bytes: 0,
                 dropped_updates: 0,
                 last_seen_serial: 0,
                 created_at_ms: 1,
@@ -3379,7 +3377,7 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
             &bob,
             &alice,
             ContentType::new(WEBXDC_UPDATE_CONTENT_TYPE.to_owned()).unwrap(),
-            &DirectMessageAppUpdate::encode(INSTANCE, serial, b"{}", summary, Vec::new()).unwrap(),
+            &DirectMessageAppUpdate::encode(instance, serial, b"{}", summary, Vec::new()).unwrap(),
             at_ms,
         )
     };
@@ -3388,7 +3386,7 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
             .app
             .store()
             .webxdc_state()
-            .updates(&key, alice.account_id, &INSTANCE, 0, 16)
+            .updates(&key, alice.account_id, &instance, 0, 16)
             .unwrap()
             .into_iter()
             .map(|update| update.summary)

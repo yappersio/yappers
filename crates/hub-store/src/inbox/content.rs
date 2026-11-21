@@ -118,6 +118,7 @@ impl PreparedFriendContent {
                 envelope.from_device,
                 update,
                 now_ms,
+                envelope.created_at_ms,
             )
             .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
         }

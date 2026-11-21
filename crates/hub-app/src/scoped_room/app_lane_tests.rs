@@ -67,7 +67,7 @@ fn instance(
     let record = account
         .app
         .scoped_rooms()
-        .channel_app_instance(&account.device, room_id, channel_id, create, 9_000)
+        .channel_app_instance(&account.device, room_id, channel_id, create)
         .expect("resolve the app")
         .expect("the message starts an app");
     account
@@ -244,19 +244,20 @@ async fn a_kick_stops_the_members_later_updates() {
     assert_eq!(payloads, [r#"{"vote":1}"#]);
 }
 
-/// One member's burst is held to the per-author bucket: past it the store
-/// refuses the rest, every reader alike; the owner's own writes are never
-/// bounded.
+/// HUNT-apps-2: no count bound and no arrival-time bucket judges a channel
+/// app's updates: a member's burst reaches every reader exactly as its author
+/// holds it, so no member's app forks from another's (the lane's own admission
+/// is the flood bound), and the owner's writes are never refused either.
 #[tokio::test]
-async fn one_members_burst_is_bounded_and_the_owner_is_not() {
+async fn a_members_burst_reaches_every_reader_as_its_author_holds_it() {
     let owner = TestAccount::create("s5-burst-owner").await;
     let bob = TestAccount::create("s5-burst-bob").await;
     let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
     let create = send_app(&owner, room_id, channel_id, 2_000).await;
     import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
     let bob_app = instance(&bob, room_id, channel_id, create);
-    let burst = u64::from(hub_store::WEBXDC_AUTHOR_RATE_BURST);
-    for n in 0..=burst {
+    let burst = hub_core::webxdc::WEBXDC_UPDATE_BURST + 1;
+    for n in 0..burst {
         bob.app
             .scoped_rooms()
             .send_channel_app_update(&bob.device, &bob_app, &format!("{n}"), "", 2_100)
@@ -266,7 +267,7 @@ async fn one_members_burst_is_bounded_and_the_owner_is_not() {
     let owner_app = owner
         .app
         .scoped_rooms()
-        .channel_app_instance(&owner.device, room_id, channel_id, create, 9_000)
+        .channel_app_instance(&owner.device, room_id, channel_id, create)
         .unwrap()
         .unwrap();
     let sync = owner
@@ -274,16 +275,23 @@ async fn one_members_burst_is_bounded_and_the_owner_is_not() {
         .scoped_rooms()
         .sync_channel_app(&owner.device, &owner_app)
         .unwrap();
-    assert_eq!(sync.applied as u64, burst);
-    assert_eq!(sync.refused, 1);
-    for n in 0..=burst {
+    assert_eq!((sync.applied as u64, sync.refused), (burst, 0));
+    let sorted = |mut held: Vec<(AccountId, u64, String)>| {
+        held.sort();
+        held
+    };
+    assert_eq!(
+        sorted(updates(&owner, &owner_app)),
+        sorted(updates(&bob, &bob_app))
+    );
+    for n in 0..burst {
         owner
             .app
             .scoped_rooms()
             .send_channel_app_update(&owner.device, &owner_app, &format!("{n}"), "", 2_200)
             .unwrap();
     }
-    assert_eq!(updates(&owner, &owner_app).len() as u64, 2 * burst + 1);
+    assert_eq!(updates(&owner, &owner_app).len() as u64, 2 * burst);
 }
 
 /// Review S5r2: a sync reads only the updates that arrived since the last
@@ -347,7 +355,7 @@ async fn a_blocked_members_updates_wait_until_the_block_is_lifted() {
     let owner_app = owner
         .app
         .scoped_rooms()
-        .channel_app_instance(&owner.device, room_id, channel_id, create, 9_000)
+        .channel_app_instance(&owner.device, room_id, channel_id, create)
         .unwrap()
         .unwrap();
     let held = owner
@@ -409,7 +417,7 @@ async fn a_moderator_deleting_the_app_message_stops_its_updates() {
         owner
             .app
             .scoped_rooms()
-            .channel_app_instance(&owner.device, room_id, channel_id, create, 9_000)
+            .channel_app_instance(&owner.device, room_id, channel_id, create)
             .unwrap()
             .is_none()
     );

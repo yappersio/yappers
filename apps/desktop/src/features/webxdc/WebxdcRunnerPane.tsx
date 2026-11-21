@@ -12,10 +12,16 @@ import { useNavigate } from "react-router";
 
 import { productLocationState } from "../../app/router/routeDescriptors";
 import { commandErrorCode } from "../../bridge/commandErrors";
-import { listenWebxdcRealtime, webxdcSetBounds, webxdcSetVisible } from "../../bridge/webxdcBridge";
+import {
+  listenWebxdcRealtime,
+  listenWebxdcSendRefused,
+  webxdcSetBounds,
+  webxdcSetVisible,
+} from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
@@ -181,6 +187,25 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       unlisten?.();
     };
   }, [instance.instance]);
+
+  // HUNT-apps-2: an update the host refused to author (past the app's pace, a conflict) is told
+  // to the user, once per refusal, never silently dropped.
+  useEffect(() => {
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    void listenWebxdcSendRefused((refused) => {
+      if (refused.instance === instance.instance) {
+        toast.show({ tone: "danger", title: commandErrorMessage(locale, refused.code) });
+      }
+    }).then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    }, () => undefined);
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  }, [instance.instance, locale]);
 
   // Leaving the pane (another app replaces it, or the account swaps) closes the view it opened.
   useEffect(() => () => {

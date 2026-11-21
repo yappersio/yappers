@@ -24,8 +24,6 @@ export interface WebxdcInstance {
   bundleContentId: string;
   bundleFileName: string;
   bundleBytes: number;
-  storedUpdates: number;
-  storedBytes: number;
   lastSerial: number;
   lastSeenSerial: number;
   /** The newest update's summary line, plain text; null when it set none. */
@@ -50,8 +48,6 @@ export interface WebxdcChannelInstance {
   bundleOriginId: string;
   bundleFileName: string;
   bundleBytes: number;
-  storedUpdates: number;
-  storedBytes: number;
   lastSerial: number;
   lastSeenSerial: number;
   summary: string | null;
@@ -142,7 +138,7 @@ export interface WebxdcRect {
 
 const INSTANCE_KEYS = [
   "instance", "peerAccountId", "createdBy", "context", "manifestName", "iconHash", "deliveryId",
-  "bundleContentId", "bundleFileName", "bundleBytes", "storedUpdates", "storedBytes", "lastSerial",
+  "bundleContentId", "bundleFileName", "bundleBytes", "lastSerial",
   "lastSeenSerial", "summary",
 ] as const;
 
@@ -168,7 +164,7 @@ export function parseWebxdcInstance(value: unknown): WebxdcInstance {
   assertHexId(dto.deliveryId, "Mini app message");
   assertHexId(dto.bundleContentId, "Mini app bundle");
   assertText(dto.bundleFileName, "Mini app file name");
-  for (const field of ["bundleBytes", "storedUpdates", "storedBytes", "lastSerial", "lastSeenSerial"] as const) {
+  for (const field of ["bundleBytes", "lastSerial", "lastSeenSerial"] as const) {
     assertSafeCount(dto[field], `Mini app ${field}`);
   }
   if (dto.summary !== null) assertText(dto.summary, "Mini app summary");
@@ -177,7 +173,7 @@ export function parseWebxdcInstance(value: unknown): WebxdcInstance {
 
 const CHANNEL_INSTANCE_KEYS = [
   "instance", "roomId", "channelId", "operationId", "createdBy", "context", "manifestName", "iconHash",
-  "bundleOriginId", "bundleFileName", "bundleBytes", "storedUpdates", "storedBytes", "lastSerial",
+  "bundleOriginId", "bundleFileName", "bundleBytes", "lastSerial",
   "lastSeenSerial", "summary",
 ] as const;
 
@@ -192,7 +188,7 @@ export function parseWebxdcChannelInstance(value: unknown): WebxdcChannelInstanc
   assertText(dto.manifestName, "Mini app name");
   if (dto.iconHash !== null) assertText(dto.iconHash, "Mini app icon hash");
   assertText(dto.bundleFileName, "Mini app file name");
-  for (const field of ["bundleBytes", "storedUpdates", "storedBytes", "lastSerial", "lastSeenSerial"] as const) {
+  for (const field of ["bundleBytes", "lastSerial", "lastSeenSerial"] as const) {
     assertSafeCount(dto[field], `Mini app ${field}`);
   }
   if (dto.summary !== null) assertText(dto.summary, "Mini app summary");
@@ -358,6 +354,38 @@ export function listenWebxdcRealtime(onChange: (change: WebxdcRealtimeChange) =>
       return;
     }
     onChange(change);
+  });
+}
+
+/** HUNT-apps-2: the host's event when it refused to author an update the open app sent. */
+export const WEBXDC_SEND_REFUSED_EVENT = "webxdc-send-refused";
+
+/** Which app's update was refused, and the refusal's command code. */
+export interface WebxdcSendRefused {
+  instance: string;
+  code: string;
+}
+
+export function parseWebxdcSendRefused(value: unknown): WebxdcSendRefused {
+  const dto = record(value, "Mini app send refusal");
+  exactKeys(dto, ["instance", "code"], "Mini app send refusal");
+  assertHexId(dto.instance, "Mini app send refusal instance");
+  if (typeof dto.code !== "string" || dto.code.length === 0 || dto.code.length > 128) {
+    throw new Error("Mini app send refusal code is invalid");
+  }
+  return { instance: dto.instance as string, code: dto.code };
+}
+
+/** Hands on every well-formed send refusal; a malformed event is ignored. */
+export function listenWebxdcSendRefused(onRefused: (refused: WebxdcSendRefused) => void): Promise<UnlistenFn> {
+  return listen<unknown>(WEBXDC_SEND_REFUSED_EVENT, (event) => {
+    let refused: WebxdcSendRefused;
+    try {
+      refused = parseWebxdcSendRefused(event.payload);
+    } catch {
+      return;
+    }
+    onRefused(refused);
   });
 }
 

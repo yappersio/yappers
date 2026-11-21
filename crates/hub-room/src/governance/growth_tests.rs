@@ -767,7 +767,7 @@ fn pruned_stubs_keep_every_verdict_self_denial_and_loss_list() {
     for (family, family_seeds, denials, roles, devices, transfers) in families() {
         for seed in 1..=family_seeds {
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let full = evaluate(&derivation.inputs);

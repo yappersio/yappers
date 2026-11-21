@@ -771,8 +771,6 @@ fn apply_webxdc_in_write(
             bundle: crate::WebxdcBundleRef::from(&webxdc.bundle),
             next_sequence: 1,
             next_serial: 1,
-            stored_updates: 0,
-            stored_bytes: 0,
             dropped_updates: 0,
             last_seen_serial: 0,
             created_at_ms: webxdc.created_at_ms,

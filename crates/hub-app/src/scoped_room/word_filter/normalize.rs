@@ -144,7 +144,7 @@ pub(super) fn entry_form(text: &str) -> Option<(String, Vec<u32>)> {
 
 /// Every character `original` folds to, in order (see the module doc).
 fn fold(original: char, emit: &mut impl FnMut(char)) {
-    if ignorable(original) {
+    if hub_core::display_text::is_invisible_or_direction(original) {
         return;
     }
     decompose_compatible(confusable(original), |decomposed| {
@@ -157,31 +157,6 @@ fn fold(original: char, emit: &mut impl FnMut(char)) {
             }
         }
     });
-}
-
-/// Whether `character` is a zero-width or format character, which folds to
-/// nothing.
-fn ignorable(character: char) -> bool {
-    matches!(
-        character,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'
-            | '\u{1160}'
-            | '\u{17B4}'
-            | '\u{17B5}'
-            | '\u{180B}'..='\u{180F}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{E0000}'..='\u{E0FFF}'
-    )
 }
 
 /// The Latin letter a Cyrillic or Greek look-alike reads as, lowercase;

@@ -15,8 +15,6 @@ const app: WebxdcChannelInstance = {
   bundleOriginId: "4".repeat(64),
   bundleFileName: "checklist.xdc",
   bundleBytes: 10,
-  storedUpdates: 0,
-  storedBytes: 0,
   lastSerial: 0,
   lastSeenSerial: 0,
   summary: null,

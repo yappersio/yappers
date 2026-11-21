@@ -27,7 +27,6 @@ pub(crate) struct InitialData {
     /// app knows at startup that every update carries `yappers.ledger.time`.
     pub(crate) ledger: bool,
     pub(crate) local: BTreeMap<String, String>,
-    pub(crate) updates: Vec<serde_json::Value>,
     pub(crate) storage_quota_bytes: usize,
 }
 
@@ -47,7 +46,6 @@ impl InitialData {
             can_write,
             ledger,
             local,
-            updates: Vec::new(),
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
         }
     }

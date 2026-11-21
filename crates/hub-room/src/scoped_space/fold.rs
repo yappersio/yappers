@@ -377,8 +377,12 @@
 //! `install_app` (which `manage_space` implies) and access to the channel,
 //! and its ledger mode keeps every past app update through moderation -- the
 //! lane slices S5/S6's runtime, not this reducer -- and refuses a pin that
-//! changes `state_epoch` while it is on. A pin that keeps the epoch turns
-//! the mode off ([`ScopedSpaceState::channel_app`]).
+//! changes `state_epoch` while it is on. The epoch never moves back
+//! (HUNT-apps-7): a pin below the current pin's epoch is refused, and of
+//! concurrent pins the higher epoch is current. Ledger mode is fixed for the
+//! life of an epoch (HUNT-apps-10/11): a pin of the current epoch keeps its
+//! mode, so turning it on takes a new epoch and a ledger epoch never ends
+//! ([`ScopedSpaceState::channel_app`], `scoped_space::app_pin_refusal`).
 //!
 //! # Reactions
 //!
@@ -4971,8 +4975,8 @@ fn authorize_channel_setting(
 /// Pins an app room's mini app (plan slice S1) under the rule
 /// [`authorize_channel_setting`] gives a channel's settings, with
 /// `install_app` for `manage_channels`: the channel must exist, and the
-/// author needs the permission and access to it at its own position. A pin
-/// in ledger mode may not change `state_epoch` (owner addition 2026-11-17).
+/// author needs the permission and access to it at its own position. Against
+/// the current pin it had seen, `scoped_space::app_pin_refusal` decides.
 fn authorize_channel_app_set(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -4997,10 +5001,10 @@ fn authorize_channel_app_set(
     if verdict != ScopedAuthorization::Admit {
         return verdict;
     }
-    if current_app_pin_in_causal_past(state, operation, channel_id).is_some_and(|(_, current)| {
-        current.ledger.is_ledger() && action.state_epoch != current.state_epoch
-    }) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::LedgerModeEpochDenied);
+    if let Some((_, current)) = current_app_pin_in_causal_past(state, operation, channel_id)
+        && let Some(reason) = super::app_pin_refusal(&current, action)
+    {
+        return ScopedAuthorization::Reject(reason);
     }
     verdict
 }
@@ -5017,8 +5021,10 @@ enum AppPinPrecedence {
     Owner,
 }
 
-/// A pin's place in the conflict order (see [`app_pin_conflict_key`]).
-type AppPinKey = (AppPinPrecedence, u64, RoomOperationId);
+/// A pin's place in the conflict order (see [`app_pin_conflict_key`]): its
+/// state epoch first, so of concurrent pins the higher epoch is current
+/// (HUNT-apps-7).
+type AppPinKey = (u32, AppPinPrecedence, u64, RoomOperationId);
 
 /// Each channel's current pins, by their conflict key: the operation id and
 /// action of each.
@@ -5146,12 +5152,14 @@ fn standing_precedence(
     }
 }
 
-/// A pin's place in the conflict order (ADR 0055 design section 3.1.4): its
-/// class (0 for every `CHANNEL_APP_SET`), named precedence, time, then id.
+/// A pin's place in the conflict order: its state epoch (HUNT-apps-7), then
+/// the order of ADR 0055 design section 3.1.4: named precedence, time, then
+/// id.
 fn app_pin_conflict_key(
     state: &ScopedSpaceState,
     pin: RoomOperationId,
     created_at_ms: u64,
+    state_epoch: u32,
 ) -> AppPinKey {
     let precedence = state
         .admitted
@@ -5159,7 +5167,7 @@ fn app_pin_conflict_key(
         .map_or(AppPinPrecedence::Member, |operation| {
             app_pin_precedence(state, operation)
         });
-    (precedence, created_at_ms, pin)
+    (state_epoch, precedence, created_at_ms, pin)
 }
 
 /// The subject a pin writes: its channel's app field.
@@ -5212,7 +5220,9 @@ fn current_app_pin_among(
                 other != pin && seen_by.get(other).is_some_and(|seen| seen.contains(pin))
             })
         })
-        .max_by_key(|(pin, created_at_ms, _)| app_pin_conflict_key(state, *pin, *created_at_ms))
+        .max_by_key(|(pin, created_at_ms, app)| {
+            app_pin_conflict_key(state, *pin, *created_at_ms, app.state_epoch)
+        })
         .map(|(pin, _, app)| (*pin, app.clone()))
 }
 
@@ -5293,6 +5303,7 @@ fn apply_app_pin(
     // The operation joins `state.admitted` only after this apply, so its
     // precedence is read from the record itself.
     let key = (
+        app.state_epoch,
         app_pin_precedence(state, operation),
         created_at_ms,
         operation_id,

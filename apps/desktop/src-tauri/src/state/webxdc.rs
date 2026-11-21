@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use hub_app::webxdc::{WebxdcDeliveredUpdate, WebxdcOpenSnapshot, decode_instance_hex};
+use hub_app::webxdc::{WebxdcDeliveredUpdate, decode_instance_hex};
 use hub_core::ids::AccountId;
 use hub_crypto::{MAX_WEBXDC_STORAGE_PLAINTEXT_BYTES, OsEntropy, WebxdcStorageKey};
 use hub_store::WebxdcInstance;
@@ -43,7 +43,6 @@ pub(crate) struct WebxdcPreparedStorage {
     /// `send_message` and write access there.
     pub(crate) can_write: bool,
     pub(crate) bundle: Vec<u8>,
-    pub(crate) updates: Vec<WebxdcDeliveredUpdate>,
 }
 
 /// Webxdc S6: what [`DesktopState::webxdc_app_room`] reads of an app room.
@@ -82,6 +81,9 @@ pub(crate) enum WebxdcHostError {
     /// Webxdc S6: the app room's bundle does not match its pin; it never runs.
     #[error("the mini app bundle does not match its pin")]
     BundleMismatch,
+    /// The bundle is larger than the 10 MB the host reads; it never runs.
+    #[error("the mini app bundle is larger than 10 MB")]
+    BundleTooLarge,
     #[error("the mini app state is unavailable")]
     StateUnavailable,
 }
@@ -347,6 +349,9 @@ impl DesktopState {
                         hub_app::ScopedRoomError::AppBundleMismatch => {
                             WebxdcHostError::BundleMismatch
                         }
+                        hub_app::ScopedRoomError::AppBundleTooLarge => {
+                            WebxdcHostError::BundleTooLarge
+                        }
                         _ => WebxdcHostError::BundleUnavailable,
                     });
                 (None, can_write, bundle)
@@ -361,35 +366,36 @@ impl DesktopState {
             }
         };
         let key = WebxdcStorageKey::for_device(device.signing_device());
-        let snapshot: WebxdcOpenSnapshot = self
-            .app
-            .webxdc()
-            .open_snapshot(&key, account, &instance, WEBXDC_DELIVERY_BATCH)
-            .map_err(|_| WebxdcHostError::StateUnavailable)?;
         let address_key = hub_crypto::WebxdcAddressKey::for_instance_salt(&record.salt);
         let self_addr = address_key.account_addr(account);
-        let row = self
+        // A row of another version reads as unreadable, as one that does not open.
+        let row = match self
             .app
             .store()
             .webxdc_storage()
             .load(account, instance_hex)
-            .map_err(|_| WebxdcHostError::Storage)?;
-        drop(operation);
-        device.lock();
-        let local = match row {
-            Some(sealed) => {
-                let plaintext = key
-                    .open(account, instance_hex, &sealed)
-                    .map_err(|_| WebxdcHostError::Corrupt)?;
-                let stored: StoredStorage =
-                    serde_json::from_slice(&plaintext).map_err(|_| WebxdcHostError::Corrupt)?;
-                if stored.version != STORAGE_VERSION {
-                    return Err(WebxdcHostError::Corrupt);
-                }
-                stored.local
+        {
+            Ok(row) => row,
+            Err(hub_store::WebxdcStorageStoreError::Corrupt(_)) => Some(Vec::new()),
+            Err(_) => return Err(WebxdcHostError::Storage),
+        };
+        // HUNT-apps-3: an unreadable saved row starts this one app's storage fresh instead of
+        // keeping the app closed for ever; every other app keeps its own.
+        let local = match row.map(|sealed| open_storage_row(&key, account, instance_hex, &sealed)) {
+            Some(Ok(local)) => local,
+            Some(Err(_)) => {
+                tracing::warn!("an unreadable mini app storage row starts fresh");
+                self.app
+                    .store()
+                    .webxdc_storage()
+                    .delete(account, instance_hex)
+                    .map_err(|_| WebxdcHostError::Storage)?;
+                BTreeMap::new()
             }
             None => BTreeMap::new(),
         };
+        drop(operation);
+        device.lock();
         Ok(WebxdcPreparedStorage {
             account,
             key,
@@ -400,17 +406,15 @@ impl DesktopState {
             peer,
             can_write,
             bundle,
-            updates: snapshot.updates,
         })
     }
 
     /// Prepare an instance for the hostile probe: fixed salt, no DM, a synthetic
-    /// record seeded in the store by the caller. Only an unsigned runtime-e2e
-    /// build carries this.
+    /// record seeded in the store by the caller, its id the one the probe account
+    /// and `salt` derive. Only an unsigned runtime-e2e build carries this.
     #[cfg(all(desktop, feature = "runtime-e2e"))]
     pub(crate) async fn webxdc_storage_open_probe(
         &self,
-        instance_hex: &str,
         salt: &[u8; 32],
     ) -> Result<WebxdcPreparedStorage, WebxdcHostError> {
         let (device, binding) = self
@@ -424,8 +428,8 @@ impl DesktopState {
             return Err(WebxdcHostError::Stale);
         }
         let account = device.identity().account_id();
-        let instance =
-            decode_instance_hex(instance_hex).ok_or(WebxdcHostError::InstanceUnavailable)?;
+        let instance = hub_core::webxdc::dm_instance_id(account, PROBE_PEER, salt);
+        let instance_hex = &hub_app::webxdc::encode_instance_hex(&instance);
         let address_key = hub_crypto::WebxdcAddressKey::for_instance_salt(salt);
         let self_addr = address_key.account_addr(account);
         let key = WebxdcStorageKey::for_device(device.signing_device());
@@ -458,7 +462,6 @@ impl DesktopState {
             lock: hub_store::ChatLockTarget::dm(PROBE_PEER),
             can_write: true,
             bundle: Vec::new(),
-            updates: Vec::new(),
         })
     }
 
@@ -618,7 +621,7 @@ impl DesktopState {
             .instance(account, &instance)
             .map_err(super::map_webxdc_error)?
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
-        if record.context() == hub_store::WebxdcContext::Channel {
+        if record.is_lane() {
             return self
                 .webxdc_send_channel_update(&record, &payload, &summary)
                 .await;
@@ -702,13 +705,7 @@ impl DesktopState {
         let result = self
             .app
             .scoped_rooms()
-            .channel_app_instance(
-                device.signing_device(),
-                room_id,
-                channel_id,
-                create,
-                hub_core::time::unix_now_ms_saturating(),
-            )
+            .channel_app_instance(device.signing_device(), room_id, channel_id, create)
             .map_err(super::scoped_spaces::map_scoped_room_error);
         device.lock();
         result
@@ -773,17 +770,29 @@ impl DesktopState {
                 ),
             ));
         }
-        if change.reset_state
-            && scoped
-                .channel_app_pin(room_id, channel_id)
-                .map_err(super::scoped_spaces::map_scoped_room_error)?
-                .is_some_and(|pin| pin.ledger)
-        {
+        if size > hub_app::webxdc::MAX_BUNDLE_BYTES {
             return Err(super::scoped_spaces::map_scoped_room_error(
-                hub_app::ScopedRoomError::Rejected(
-                    hub_app::ScopedRejectReason::LedgerModeEpochDenied,
-                ),
+                hub_app::ScopedRoomError::AppBundleTooLarge,
             ));
+        }
+        // The fold's own pin rule (HUNT-apps-7/10/11): a ledger epoch never ends, and ledger
+        // mode changes only with a new epoch.
+        if let Some(pin) = scoped
+            .channel_app_pin(room_id, channel_id)
+            .map_err(super::scoped_spaces::map_scoped_room_error)?
+        {
+            let reason = if pin.ledger && change.reset_state {
+                Some(hub_app::ScopedRejectReason::LedgerModeEpochDenied)
+            } else if !change.reset_state && pin.ledger != change.ledger {
+                Some(hub_app::ScopedRejectReason::LedgerModeChangeDenied)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(super::scoped_spaces::map_scoped_room_error(
+                    hub_app::ScopedRoomError::Rejected(reason),
+                ));
+            }
         }
         let published = self
             .scoped_send_app(
@@ -865,12 +874,7 @@ impl DesktopState {
         let updates = self
             .app
             .webxdc()
-            .updates(
-                &key,
-                &record,
-                0,
-                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates,
-            )
+            .updates(&key, &record, 0, hub_core::webxdc::WEBXDC_UPDATE_PAGE)
             .map_err(super::map_webxdc_error)?;
         Ok(Some(
             updates
@@ -913,12 +917,7 @@ impl DesktopState {
         let updates = self
             .app
             .webxdc()
-            .updates(
-                &key,
-                &record,
-                0,
-                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates,
-            )
+            .updates(&key, &record, 0, hub_core::webxdc::WEBXDC_UPDATE_PAGE)
             .map_err(super::map_webxdc_error)?;
         Ok(Some((
             state_epoch,
@@ -1089,7 +1088,7 @@ impl DesktopState {
                 "incoming probe".to_owned(),
                 Vec::new(),
                 hub_core::time::unix_now_ms_saturating(),
-                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+                None,
             )
             .map(|_| ())
             .map_err(|_| WebxdcHostError::StateUnavailable)
@@ -1115,12 +1114,7 @@ impl DesktopState {
             .map(|record| {
                 self.app
                     .webxdc()
-                    .updates(
-                        key,
-                        &record,
-                        0,
-                        hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates,
-                    )
+                    .updates(key, &record, 0, hub_core::webxdc::WEBXDC_UPDATE_PAGE)
                     .map(|updates| {
                         updates
                             .into_iter()
@@ -1194,12 +1188,28 @@ fn probe_record(
         },
         next_sequence: 1,
         next_serial: 1,
-        stored_updates: 0,
-        stored_bytes: 0,
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
     })
+}
+
+/// The storage map a saved row holds, if it opens and is this version.
+fn open_storage_row(
+    key: &WebxdcStorageKey,
+    account: AccountId,
+    instance_hex: &str,
+    sealed: &[u8],
+) -> Result<BTreeMap<String, String>, WebxdcHostError> {
+    let plaintext = key
+        .open(account, instance_hex, sealed)
+        .map_err(|_| WebxdcHostError::Corrupt)?;
+    let stored: StoredStorage =
+        serde_json::from_slice(&plaintext).map_err(|_| WebxdcHostError::Corrupt)?;
+    if stored.version != STORAGE_VERSION {
+        return Err(WebxdcHostError::Corrupt);
+    }
+    Ok(stored.local)
 }
 
 /// The quota counts the UTF-8 bytes an app actually asked to keep.

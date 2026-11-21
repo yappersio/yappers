@@ -217,6 +217,32 @@ fn status_slot() -> &'static StatusSlot {
     })
 }
 
+/// The open view's page asked for the updates after `after` (its app's first
+/// `setUpdateListener`): start delivering that tail, in pages, on the account's
+/// runtime. A second ask, or one from a view no longer open, does nothing.
+#[cfg(desktop)]
+pub(crate) fn replay_open_view(
+    app: &AppHandle,
+    state: &std::sync::Arc<crate::state::DesktopState>,
+    account: hub_core::ids::AccountId,
+    instance: &str,
+    after: u64,
+) {
+    if !status_slot().runner.start_replay(account, instance, after) {
+        return;
+    }
+    let Some(runtime) = crate::account_host::current_runtime(app) else {
+        return;
+    };
+    let app = app.clone();
+    let state = std::sync::Arc::clone(state);
+    runtime.spawn("webxdc-replay", async move {
+        if let Err(error) = status_slot().runner.deliver_all_pending(&app, &state).await {
+            tracing::warn!(%error, "the mini app tail could not be delivered");
+        }
+    });
+}
+
 #[tauri::command]
 pub(crate) fn webxdc_platform_status() -> WebxdcStatus {
     platform_status()
@@ -267,9 +293,6 @@ pub(crate) struct WebxdcInstanceDto {
     pub(crate) bundle_content_id: String,
     pub(crate) bundle_file_name: String,
     pub(crate) bundle_bytes: u64,
-    pub(crate) stored_updates: u32,
-    /// The bytes the instance's stored updates take (payloads and summaries).
-    pub(crate) stored_bytes: u64,
     pub(crate) last_serial: u64,
     pub(crate) last_seen_serial: u64,
     /// The newest update's summary line, shown as plain text on the card;
@@ -295,8 +318,6 @@ impl WebxdcInstanceDto {
             bundle_content_id: crate::state::encode_id(record.bundle.content_id.as_bytes()),
             bundle_file_name: record.bundle.file_name.clone(),
             bundle_bytes: record.bundle.plaintext_bytes,
-            stored_updates: record.stored_updates,
-            stored_bytes: record.stored_bytes,
             last_serial: record.next_serial.saturating_sub(1),
             last_seen_serial: record.last_seen_serial,
             summary,
@@ -472,8 +493,6 @@ pub(crate) struct WebxdcChannelInstanceDto {
     pub(crate) bundle_origin_id: String,
     pub(crate) bundle_file_name: String,
     pub(crate) bundle_bytes: u64,
-    pub(crate) stored_updates: u32,
-    pub(crate) stored_bytes: u64,
     pub(crate) last_serial: u64,
     pub(crate) last_seen_serial: u64,
     pub(crate) summary: Option<String>,
@@ -506,8 +525,6 @@ impl WebxdcChannelInstanceDto {
             bundle_origin_id: crate::state::encode_id(bundle_origin.as_bytes()),
             bundle_file_name: record.bundle.file_name.clone(),
             bundle_bytes: record.bundle.plaintext_bytes,
-            stored_updates: record.stored_updates,
-            stored_bytes: record.stored_bytes,
             last_serial: record.next_serial.saturating_sub(1),
             last_seen_serial: record.last_seen_serial,
             summary,
@@ -893,6 +910,9 @@ async fn open_input(
                 crate::state::webxdc::WebxdcHostError::BundleMismatch => {
                     CommandError::from_code("webxdc_bundle_mismatch")
                 }
+                crate::state::webxdc::WebxdcHostError::BundleTooLarge => {
+                    CommandError::from_code("webxdc_bundle_too_large")
+                }
                 crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
                     CommandError::from_code("webxdc_instance_missing")
                 }
@@ -1141,9 +1161,8 @@ async fn open_impl(
 #[cfg(all(desktop, feature = "runtime-e2e"))]
 const HOSTILE_XDC: &[u8] = include_bytes!("../../testdata/webxdc/hostile.xdc");
 
-/// The hostile probe's instance: fixed so the harness can read the real store.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
-const PROBE_INSTANCE: [u8; 16] = [0x5b; 16];
+/// The hostile probe's salt: fixed, so its instance (the DM id the probe account and
+/// this salt derive, HUNT-apps-6) is the same on every run.
 #[cfg(all(desktop, feature = "runtime-e2e"))]
 const PROBE_SALT: [u8; 32] = [0x5a; 32];
 
@@ -1170,15 +1189,15 @@ pub(crate) async fn webxdc_e2e_open_hostile(
     request: WebxdcE2eOpenRequest,
 ) -> Result<WebxdcStatus, CommandError> {
     validate_rect(request.x, request.y, request.width, request.height)?;
-    let instance = hub_app::webxdc::encode_instance_hex(&PROBE_INSTANCE);
     let mut prepared = state
-        .webxdc_storage_open_probe(&instance, &PROBE_SALT)
+        .webxdc_storage_open_probe(&PROBE_SALT)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "the hostile probe instance could not be prepared");
             CommandError::from_code("webxdc_storage_unavailable")
         })?;
     seed_probe_instance(&state, &prepared)?;
+    let instance = hub_app::webxdc::encode_instance_hex(&prepared.record.instance);
     prepared.bundle = HOSTILE_XDC.to_vec();
     open_impl(
         &app,

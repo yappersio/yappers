@@ -448,7 +448,7 @@ pub(crate) fn apply_copied_history_in_write(
                 update.summary.as_str().to_owned(),
                 update.seen.as_slice().to_vec(),
                 source.admitted_at_ms,
-                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+                None,
             )?,
             crate::WebxdcUpdateOutcome::Inserted { .. }
         ),

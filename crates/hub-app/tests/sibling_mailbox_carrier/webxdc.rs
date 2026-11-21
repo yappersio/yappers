@@ -16,7 +16,6 @@ use hub_crypto::{WebxdcAddressKey, WebxdcStorageKey};
 
 use super::*;
 
-const INSTANCE: [u8; WEBXDC_INSTANCE_ID_BYTES] = [0x31; 16];
 const SALT: [u8; WEBXDC_SALT_BYTES] = [0x32; 32];
 
 /// A stored `.xdc` with one `index.html`, enough for the real bundle reader.
@@ -269,8 +268,10 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
             .await
             .unwrap();
             let attachment = staged.into_iter().next().unwrap();
+            // HUNT-apps-6: the id is bound to this conversation.
+            let instance = hub_core::webxdc::dm_instance_id(account, friend_account, &SALT);
             let meta = WebxdcAppMeta {
-                instance: INSTANCE,
+                instance,
                 salt: SALT,
                 content_id: attachment.content_id,
                 manifest_name: hub_core::bounded::BoundedString::new("Shared list".to_owned())
@@ -295,10 +296,10 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 friend_account,
                 "the sender's instance row",
                 SIBLING_BOUND,
-                |devices| instance_of(devices[0], &INSTANCE).is_some(),
+                |devices| instance_of(devices[0], &instance).is_some(),
             )
             .await;
-            wait_instance(&mut [&mut d1, &mut d2, &mut d3, &mut friend], INSTANCE).await;
+            wait_instance(&mut [&mut d1, &mut d2, &mut d3, &mut friend], instance).await;
             until(
                 &mut [&mut d2],
                 friend_account,
@@ -307,19 +308,19 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 |devices| devices[0].holds(instance_delivery),
             )
             .await;
-            let sender_record = instance_of(&d1, &INSTANCE).unwrap();
+            let sender_record = instance_of(&d1, &instance).unwrap();
             assert_eq!(sender_record.created_by, account);
             assert_eq!(sender_record.dm_peer(), Some(friend_account));
             assert_eq!(sender_record.salt, SALT);
             assert_eq!(sender_record.manifest_name, "Shared list");
             assert_eq!(sender_record.dm_delivery(), Some(instance_delivery));
             for sibling in [&d2, &d3] {
-                let record = instance_of(sibling, &INSTANCE).unwrap();
+                let record = instance_of(sibling, &instance).unwrap();
                 assert_eq!(record.created_by, account);
                 assert_eq!(record.dm_peer(), Some(friend_account));
                 assert_eq!(record.salt, SALT);
             }
-            assert_eq!(instance_of(&friend, &INSTANCE).unwrap().created_by, account);
+            assert_eq!(instance_of(&friend, &instance).unwrap().created_by, account);
 
             // The friend fetches the bundle like any DM file; both sides read it
             // from the verified container.
@@ -342,33 +343,32 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
             let sender_bundle = d1
                 .app
                 .webxdc()
-                .bundle_bytes(d1.keys(), &d1_blobs, account, &INSTANCE)
+                .bundle_bytes(d1.keys(), &d1_blobs, account, &instance)
                 .await
                 .unwrap();
             let second_bundle = d2
                 .app
                 .webxdc()
-                .bundle_bytes(d2.keys(), &d2_blobs, d2.account(), &INSTANCE)
+                .bundle_bytes(d2.keys(), &d2_blobs, d2.account(), &instance)
                 .await
                 .unwrap();
             assert_eq!(sender_bundle, bundle);
             assert_eq!(second_bundle, bundle);
 
-            // Both open the snapshot; then updates flow both ways.
-            let sender_open = d1
-                .app
-                .webxdc()
-                .open_snapshot(&key_of(&d1), account, &INSTANCE, 64)
-                .unwrap();
-            let second_open = d2
-                .app
-                .webxdc()
-                .open_snapshot(&key_of(&d2), d2.account(), &INSTANCE, 64)
-                .unwrap();
-            assert!(sender_open.updates.is_empty());
-            assert!(second_open.updates.is_empty());
+            // Both open with nothing stored yet; then updates flow both ways.
+            for device in [&d1, &d2] {
+                let record = instance_of(device, &instance).unwrap();
+                assert!(
+                    device
+                        .app
+                        .webxdc()
+                        .updates(&key_of(device), &record, 0, 64)
+                        .unwrap()
+                        .is_empty()
+                );
+            }
 
-            let first = update(&d1, &INSTANCE, r#"{"item":"milk","by":"a"}"#);
+            let first = update(&d1, &instance, r#"{"item":"milk","by":"a"}"#);
             d1.send(friend_account, first);
             until(
                 &mut [&mut d1, &mut d2],
@@ -376,7 +376,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 "the second opener's first update",
                 SIBLING_BOUND,
                 |devices| {
-                    let record = instance_of(devices[1], &INSTANCE).unwrap();
+                    let record = instance_of(devices[1], &instance).unwrap();
                     devices[1]
                         .app
                         .webxdc()
@@ -387,7 +387,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 },
             )
             .await;
-            let back = update(&friend, &INSTANCE, r#"{"item":"bread","by":"b"}"#);
+            let back = update(&friend, &instance, r#"{"item":"bread","by":"b"}"#);
             friend.send(account, back);
             until(
                 &mut [&mut d1, &mut friend],
@@ -395,7 +395,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 "the friend's update at the sender",
                 SIBLING_BOUND,
                 |devices| {
-                    let record = instance_of(devices[0], &INSTANCE).unwrap();
+                    let record = instance_of(devices[0], &instance).unwrap();
                     devices[0]
                         .app
                         .webxdc()
@@ -415,7 +415,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 SIBLING_BOUND,
                 |devices| {
                     devices[1..3].iter().all(|device| {
-                        let record = instance_of(device, &INSTANCE).unwrap();
+                        let record = instance_of(device, &instance).unwrap();
                         device
                             .app
                             .webxdc()
@@ -435,7 +435,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 .webxdc()
                 .updates(
                     &key_of(&friend),
-                    &instance_of(&friend, &INSTANCE).unwrap(),
+                    &instance_of(&friend, &instance).unwrap(),
                     0,
                     64,
                 )
@@ -448,7 +448,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
             let sender_store = d1
                 .app
                 .webxdc()
-                .updates(&key_of(&d1), &instance_of(&d1, &INSTANCE).unwrap(), 0, 64)
+                .updates(&key_of(&d1), &instance_of(&d1, &instance).unwrap(), 0, 64)
                 .unwrap();
             let friend_update = sender_store
                 .iter()
@@ -463,7 +463,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
             // the author's away sibling.
             d3.stop().await;
             friend.stop().await;
-            let offline = update(&d1, &INSTANCE, r#"{"item":"eggs","by":"a"}"#);
+            let offline = update(&d1, &instance, r#"{"item":"eggs","by":"a"}"#);
             let offline_delivery = d1.send(friend_account, offline);
             until(
                 &mut [&mut d1],
@@ -483,7 +483,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 "the friend's mailbox catch-up",
                 SIBLING_BOUND,
                 |devices| {
-                    let record = instance_of(devices[0], &INSTANCE).unwrap();
+                    let record = instance_of(devices[0], &instance).unwrap();
                     devices[0]
                         .app
                         .webxdc()
@@ -508,7 +508,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 .unwrap();
             d1.send(friend_account, delete);
             assert!(
-                instance_of(&d1, &INSTANCE).is_none(),
+                instance_of(&d1, &instance).is_none(),
                 "the local delete cascade"
             );
             until(
@@ -519,7 +519,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 |devices| {
                     devices
                         .iter()
-                        .all(|device| instance_of(device, &INSTANCE).is_none())
+                        .all(|device| instance_of(device, &instance).is_none())
                 },
             )
             .await;

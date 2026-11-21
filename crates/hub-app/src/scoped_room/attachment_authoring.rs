@@ -252,7 +252,8 @@ pub struct ScopedStagedAttachments {
 
 impl ScopedStagedAttachments {
     /// Webxdc S5: makes the message these attachments commit into start a mini app whose
-    /// bundle is the one staged file: a fresh instance id and salt, the manifest's name (at
+    /// bundle is the one staged file: a fresh salt and the instance id this channel and
+    /// author derive from it (HUNT-apps-6), the manifest's name (at
     /// most [`hub_core::webxdc::WEBXDC_MAX_MANIFEST_NAME_BYTES`], no control characters) and
     /// the bundle icon's hash. Refused for anything but exactly one staged file.
     pub fn start_app(
@@ -263,11 +264,15 @@ impl ScopedStagedAttachments {
         let [bundle] = self.attachments.as_slice() else {
             return Err(ScopedRoomError::InvalidAppUpdate);
         };
+        let author = self
+            .writer
+            .subject_account_id
+            .ok_or(ScopedRoomError::InvalidAppUpdate)?;
         let mut entropy = OsEntropy;
-        let mut instance = [0_u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES];
-        entropy.fill(&mut instance)?;
         let mut salt = [0_u8; hub_core::webxdc::WEBXDC_SALT_BYTES];
         entropy.fill(&mut salt)?;
+        let instance =
+            hub_core::webxdc::channel_instance_id(self.room_id, self.channel_id, author, &salt);
         let app = hub_core::webxdc::WebxdcAppMeta {
             instance,
             salt,

@@ -704,6 +704,7 @@ impl<'store> InboxRepository<'store> {
                     author_device,
                     &update,
                     admitted_at_ms,
+                    envelope.created_at_ms,
                 )
                 .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
                 Ok(())

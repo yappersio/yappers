@@ -59,7 +59,6 @@ export const webxdcMessages = {
   infoChecksum: "Checksum",
   infoAddedBy: "Added by",
   infoUpdates: "Saved updates",
-  infoUpdatesValue: (count: string, size: string) => `${count} · ${size}`,
   infoRemove: "Remove from this chat",
   removeTitle: (name: string) => `Remove ${name}?`,
   removeText:

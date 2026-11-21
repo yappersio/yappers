@@ -1487,7 +1487,7 @@ fn removing_a_record_leaves_the_evaluator_that_never_saw_it() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let records = Records::of(&history);
@@ -1577,7 +1577,7 @@ fn incremental_state_equals_a_full_build() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let mut rng = SplitMix64(seed * 1_000 + 13);
@@ -6990,7 +6990,7 @@ fn seeded_frontiers_and_digests_equal_derived_ones() {
         for seed in 1..=seeds.min(4) {
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let records = Records::of(&history);
@@ -13843,7 +13843,7 @@ fn a_ledger_pin_is_accepted() {
 }
 
 /// Plan slice S1 owner addition: while ledger mode is on, a pin that changes
-/// `state_epoch` is refused; the mode is turned off by a pin that keeps it.
+/// `state_epoch` is refused; a ledger epoch never ends (HUNT-apps-10).
 #[test]
 fn a_ledger_pin_refuses_a_new_state_epoch() {
     let cast = cast();
@@ -13865,6 +13865,102 @@ fn a_ledger_pin_refuses_a_new_state_epoch() {
         state
             .channel_app(channel)
             .is_some_and(|(_, pin)| pin.ledger.is_ledger())
+    );
+}
+
+/// HUNT-apps-7: the pinned state epoch never moves back. A pin that had seen
+/// epoch 3 and names epoch 1 is refused; pins keeping the epoch (an upgrade)
+/// or naming the next one (a reset) are not. (A refused record stalls its
+/// author's chain after it, so it is the last here.)
+#[test]
+fn a_pin_below_the_current_epoch_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 237, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let two = story.set_channel_app(0, channel, app_pin(1, 2, 1_000), vec![creation]);
+    let upgrade = story.set_channel_app(0, channel, app_pin(3, 2, 1_000), vec![two]);
+    let reset = story.set_channel_app(0, channel, app_pin(4, 3, 1_000), vec![upgrade]);
+    let back = story.set_channel_app(0, channel, app_pin(2, 1, 1_000), vec![reset]);
+    let mut evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, back),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::AppEpochMovesBack
+        ))
+    );
+    for pin in [two, upgrade, reset] {
+        assert_eq!(verdict(&evaluator, pin), GovernanceVerdict::Effective);
+    }
+    let state = evaluator.current_state();
+    assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(reset));
+}
+
+/// HUNT-apps-10/11: ledger mode is fixed for the life of an epoch. A pin of
+/// the current epoch that turns it off, or on, is refused; turning it on takes
+/// a new epoch.
+#[test]
+fn a_same_epoch_pin_never_changes_ledger_mode() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 238, member_bits());
+    let mut room = |name: &str| story.create_channel_of_type(0, RoomChannelType::APP, name);
+    let (ledger_room, ledger_creation) = room("ledger");
+    let (plain_room, plain_creation) = room("plain");
+    let (reset_room, reset_creation) = room("reset");
+    let ledger = story.set_channel_app(
+        0,
+        ledger_room,
+        ledger_app_pin(1, 5, 1_000),
+        vec![ledger_creation],
+    );
+    let off = story.set_channel_app(0, ledger_room, app_pin(2, 5, 1_000), vec![ledger]);
+    let plain = story.set_channel_app(0, plain_room, app_pin(1, 1, 1_000), vec![plain_creation]);
+    let on = story.set_channel_app(0, plain_room, ledger_app_pin(2, 1, 1_000), vec![plain]);
+    let first = story.set_channel_app(0, reset_room, app_pin(1, 1, 1_000), vec![reset_creation]);
+    let on_reset = story.set_channel_app(0, reset_room, ledger_app_pin(3, 2, 1_000), vec![first]);
+    let mut evaluator = evaluate(&story.inputs());
+    let changed = GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+        ScopedRejectReason::LedgerModeChangeDenied,
+    ));
+    assert_eq!(verdict(&evaluator, off), changed);
+    assert_eq!(verdict(&evaluator, on), changed);
+    assert_eq!(verdict(&evaluator, on_reset), GovernanceVerdict::Effective);
+    let state = evaluator.current_state();
+    assert_eq!(
+        state.channel_app(ledger_room).map(|(id, _)| id),
+        Some(ledger)
+    );
+    assert_eq!(state.channel_app(plain_room).map(|(id, _)| id), Some(plain));
+    assert_eq!(
+        state.channel_app(reset_room).map(|(id, _)| id),
+        Some(on_reset)
+    );
+}
+
+/// HUNT-apps-7: of two concurrent pins (neither had seen the other), the
+/// higher state epoch is current, even against a later pin that time alone
+/// would make current, so a concurrent upgrade never moves the room back to an
+/// earlier epoch. OWNER's two devices pin concurrently: the first resets to
+/// epoch 2, the second, later, upgrades epoch 1. The fold agrees
+/// (`subject_model_matches_fold` runs app rooms too).
+#[test]
+fn of_concurrent_pins_the_higher_epoch_is_current() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 239, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
+    let reset = story.set_channel_app(0, channel, app_pin(2, 2, 1_000), vec![first]);
+    story.tick();
+    let upgrade = story.set_channel_app(1, channel, app_pin(3, 1, 1_000), vec![first]);
+    let mut evaluator = evaluate(&story.inputs());
+    for pin in [first, reset, upgrade] {
+        assert_eq!(verdict(&evaluator, pin), GovernanceVerdict::Effective);
+    }
+    let state = evaluator.current_state();
+    assert_eq!(
+        state
+            .channel_app(channel)
+            .map(|(id, pin)| (id, pin.state_epoch)),
+        Some((reset, 2))
     );
 }
 
@@ -13985,27 +14081,29 @@ fn app_pin_upgrades_cost_linear_causal_tests() {
     );
 }
 
-/// Plan slice S1 owner addition: ledger mode is turned off only by a pin that
-/// keeps the epoch; once off, a later pin may start a new epoch.
+/// HUNT-apps-10: ledger mode is never turned off: a pin that keeps the epoch
+/// keeps the mode, and one turning it off is refused.
 #[test]
-fn turning_ledger_mode_off_keeps_the_epoch() {
+fn turning_ledger_mode_off_is_refused() {
     let cast = cast();
     let mut story = Story::new(&cast, 234, member_bits());
     let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
     let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
     let off = story.set_channel_app(0, channel, app_pin(2, 5, 2_000), vec![ledger]);
-    let reset = story.set_channel_app(0, channel, app_pin(3, 6, 3_000), vec![off]);
     let mut evaluator = evaluate(&story.inputs());
     assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, off), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, reset), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, off),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::LedgerModeChangeDenied
+        ))
+    );
     let state = evaluator.current_state();
     let (current, pin) = state
         .channel_app(channel)
-        .expect("the reset pin is current");
-    assert_eq!(current, reset);
-    assert!(!pin.ledger.is_ledger());
-    assert_eq!(pin.state_epoch, 6);
+        .expect("the ledger pin is current");
+    assert_eq!(current, ledger);
+    assert!(pin.ledger.is_ledger());
 }
 
 /// Webxdc S6: two `install_app` holders pin the same app room concurrently.

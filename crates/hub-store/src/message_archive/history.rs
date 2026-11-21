@@ -653,7 +653,8 @@ impl HistoryEntryTables {
 
     /// What the log row at `history_seq` records about `subject`, with the stored bytes it
     /// reads; `None` for a read marker past `now_ms` and the allowed skew, which is
-    /// never served. A row whose subject the archive does not hold is corrupt.
+    /// never served, and for a mini app update row the store no longer holds. Any other row
+    /// whose subject the archive does not hold is corrupt.
     pub(super) fn entry(
         &self,
         history_seq: u64,
@@ -1028,11 +1029,11 @@ impl HistoryEntryTables {
                 local_serial,
             } => {
                 let key = crate::webxdc_state::update_key(account_id, &instance, local_serial);
-                let value = self.webxdc_updates.get(key.as_slice())?.ok_or(
-                    MessageArchiveStoreError::Corrupt(
-                        "history log names a mini app update the store does not hold",
-                    ),
-                )?;
+                // HUNT-apps-3: an update row quarantined as unreadable (or its app started
+                // fresh) is skipped, never a reason to stop serving the log.
+                let Some(value) = self.webxdc_updates.get(key.as_slice())? else {
+                    return Ok(None);
+                };
                 // Review H4: the row stays sealed; the reader opens it with its device.
                 let row = value.value().to_vec();
                 let bytes = row.len();
@@ -1172,6 +1173,21 @@ impl MessageArchiveRepository<'_> {
             return Err(MessageArchiveStoreError::InvalidHistoryRequest);
         }
         let author_serial = record.next_sequence;
+        // HUNT-apps-2: the pace every friend's device judges this update by
+        // (`hub_core::webxdc::webxdc_update_paced`) holds here first, so the author never keeps
+        // an update its friend drops: a write past it is refused before anything is stored.
+        if !hub_core::webxdc::webxdc_update_paced(
+            author_serial,
+            created_at_ms,
+            record.created_at_ms,
+        ) {
+            return Ok(crate::WebxdcAuthorOutcome::TooFast {
+                retry_at_ms: hub_core::webxdc::webxdc_paced_at_ms(
+                    author_serial,
+                    record.created_at_ms,
+                ),
+            });
+        }
         let outcome = crate::webxdc_state::append_update_in_write(
             &write,
             webxdc_key,
@@ -1184,7 +1200,7 @@ impl MessageArchiveRepository<'_> {
             summary,
             seen,
             created_at_ms,
-            hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+            None,
         )?;
         let serial = match outcome {
             crate::WebxdcUpdateOutcome::Inserted { serial } => serial,
@@ -1200,15 +1216,10 @@ impl MessageArchiveRepository<'_> {
             crate::WebxdcUpdateOutcome::InvalidPayload => {
                 return Ok(crate::WebxdcAuthorOutcome::InvalidUpdate);
             }
-            // The instance was read above, so a local author can never be pending.
-            crate::WebxdcUpdateOutcome::Pending | crate::WebxdcUpdateOutcome::PendingLimit => {
+            // The instance was read above, so a local author can never be pending, and its
+            // own updates are paced above, not by the friend rule.
+            crate::WebxdcUpdateOutcome::Pending | crate::WebxdcUpdateOutcome::TooFast => {
                 return Ok(crate::WebxdcAuthorOutcome::UnknownInstance);
-            }
-            // The device owner's own updates are never bounded (review M3).
-            crate::WebxdcUpdateOutcome::FloodLimit => {
-                return Err(MessageArchiveStoreError::Corrupt(
-                    "the owner's own mini app update was refused as a flood",
-                ));
             }
         };
         // Re-read: the append above advanced the local serial and the counters.

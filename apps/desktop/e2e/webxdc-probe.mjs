@@ -47,7 +47,9 @@ const executable =
     process.platform === "win32" ? "hub-desktop.exe" : "hub-desktop",
   );
 const startupTimeoutMs = 60_000;
-const PROBE_INSTANCE = "5b".repeat(16);
+// The probe instance's id: bound to the probe account and its fixed salt (HUNT-apps-6), so
+// it is learned from the first open.
+let probeInstance = null;
 const doneTimeoutMs = 60_000;
 const keepTemp = process.env.HUB_WEBXDC_PROBE_KEEP === "1";
 const running = new Set();
@@ -227,7 +229,7 @@ try {
   );
   const status1 = await invoke(page, "webxdc_status");
   assert.equal(status1.open, true, "run 1 must be open");
-  assert.equal(status1.instance, PROBE_INSTANCE);
+  assert.equal(status1.instance, probeInstance);
   assert.equal(status1.inPrivate, true, "the app view must be an InPrivate WebView2 profile");
   assert.ok(status1.bridgeMessages >= 3, `bridge messages: ${status1.bridgeMessages}`);
   assert.ok(status1.dropped >= 3, `dropped: ${status1.dropped} (${status1.lastDropped})`);
@@ -382,7 +384,7 @@ try {
 
   // Deleting the instance removes its encrypted row; a new instance starts
   // empty rather than reading the previous run's map.
-  await invoke(page, "webxdc_forget_instance", { instance: PROBE_INSTANCE });
+  await invoke(page, "webxdc_forget_instance", { instance: probeInstance });
   const opened3 = await openRun(page, viewPort, sink.origin);
   const view3 = await attachView(viewPort, app.child);
   viewBrowser = view3.browser;
@@ -789,7 +791,8 @@ async function openRun(page, viewPort, probe) {
     request: { x: 40, y: 40, width: 800, height: 600, probe },
   });
   assert.equal(status.open, true, "the runner did not open");
-  assert.equal(status.instance, PROBE_INSTANCE);
+  probeInstance ??= status.instance;
+  assert.equal(status.instance, probeInstance);
   assert.equal(status.available, true);
   try {
     await waitFor(

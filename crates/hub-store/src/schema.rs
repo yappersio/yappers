@@ -653,9 +653,10 @@ pub(crate) const WEBXDC_UPDATE_AUTHORS: TableDefinition<&[u8], &[u8]> =
 /// account || instance || author account || author device -> serial (`webxdc_update_cursors`).
 pub(crate) const WEBXDC_UPDATE_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_update_cursors");
-// One remote author's update token bucket per instance: count, not content.
-pub(crate) const WEBXDC_UPDATE_RATES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("webxdc_update_rates");
+// Cost item (hunt 2026-11-21): account || instance -> the newest causal entry of each of the
+// most recent author devices, one point read per authored update instead of a scan.
+pub(crate) const WEBXDC_RECENT_AUTHORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_recent_authors");
 // Updates that arrived before the DM that carries their instance.
 pub(crate) const WEBXDC_PENDING_UPDATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_pending_updates");
