@@ -513,9 +513,93 @@ async fn a_seeder_serves_only_and_its_slot_opens_in_full_after_its_stop() {
 /// Real-network rank 41: a stopped seeder gives back every thread it started. Each blob store
 /// runs its own runtime (iroh-blobs builds one per store, a worker per CPU), which went only
 /// once its GC loop let go of the store; a parked GC kept every stopped store's runtime alive.
+///
+/// The measurement runs alone in a process of its own
+/// ([`stopped_seeders_measured_alone`]): the tests running beside it in this process open
+/// blob stores of their own, whose runtime threads it would count.
+#[cfg(windows)]
+#[test]
+fn stopped_seeders_give_back_their_blob_store_threads() {
+    const ALONE: &str = "state::light_tests::stopped_seeders_measured_alone";
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            ALONE,
+            "--ignored",
+            "--test-threads",
+            "1",
+            "--nocapture",
+        ])
+        .output()
+        .expect("run the measurement in its own process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    println!("{stdout}");
+    assert!(
+        output.status.success(),
+        "the measurement failed:
+{stdout}
+{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed"),
+        "the measurement did not run:
+{stdout}"
+    );
+}
+
+/// The threads of this process's blob-store runtimes, by the name iroh-blobs gives them
+/// (`iroh-blob-store-N`), from a Toolhelp snapshot and each thread's description.
+#[cfg(windows)]
+fn blob_store_threads() -> u32 {
+    use windows::Win32::Foundation::{CloseHandle, HLOCAL, LocalFree};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows::Win32::System::Threading::{
+        GetThreadDescription, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    };
+
+    let process = std::process::id();
+    let mut count = 0;
+    // SAFETY: the snapshot and every thread handle are closed below; the entry is sized as
+    // Toolhelp requires, and each description is freed with LocalFree as documented.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).expect("a thread snapshot");
+        let mut entry = THREADENTRY32 {
+            dwSize: u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap(),
+            ..Default::default()
+        };
+        let mut more = Thread32First(snapshot, &raw mut entry).is_ok();
+        while more {
+            if entry.th32OwnerProcessID == process
+                && let Ok(thread) =
+                    OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, entry.th32ThreadID)
+            {
+                if let Ok(description) = GetThreadDescription(thread) {
+                    if description
+                        .to_string()
+                        .is_ok_and(|name| name.starts_with("iroh-blob-store-"))
+                    {
+                        count += 1;
+                    }
+                    let _ = LocalFree(Some(HLOCAL(description.0.cast())));
+                }
+                let _ = CloseHandle(thread);
+            }
+            more = Thread32Next(snapshot, &raw mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    count
+}
+
+/// [`stopped_seeders_give_back_their_blob_store_threads`]'s measurement, run alone in its
+/// own process.
 #[cfg(windows)]
 #[tokio::test]
-async fn stopped_seeders_give_back_their_blob_store_threads() {
+#[ignore = "run alone, in its own process, by stopped_seeders_give_back_their_blob_store_threads"]
+async fn stopped_seeders_measured_alone() {
     use std::sync::Arc;
 
     use hub_net::EndpointMode;
@@ -532,17 +616,6 @@ async fn stopped_seeders_give_back_their_blob_store_threads() {
         }
         fn show(&self, _title: &str, _body: &str) {}
         fn activity(&self, _slot: &crate::account_slots::SlotId, _count: u32) {}
-    }
-
-    /// The process's thread count, from the OS's own process object.
-    fn threads() -> u32 {
-        let script = format!("(Get-Process -Id {}).Threads.Count", std::process::id());
-        std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
-            .output()
-            .ok()
-            .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok())
-            .unwrap_or(0)
     }
 
     let directories = (0..5)
@@ -575,19 +648,22 @@ async fn stopped_seeders_give_back_their_blob_store_threads() {
     start(0).await.unwrap().stop().await;
     let settle = || tokio::time::sleep(std::time::Duration::from_secs(2));
     settle().await;
-    let baseline = threads();
-    assert!(baseline > 0, "the process measurement must work");
+    let baseline = blob_store_threads();
     let mut running = Vec::new();
     for index in 1..5 {
         running.push(start(index).await.unwrap());
     }
     settle().await;
-    let seeding = threads();
+    let seeding = blob_store_threads();
+    assert!(
+        seeding > baseline,
+        "the measurement must see the seeders' store threads"
+    );
     for seeder in running {
         seeder.stop().await;
     }
     settle().await;
-    let stopped = threads();
+    let stopped = blob_store_threads();
     println!("seeder threads: baseline {baseline}, four seeding {seeding}, stopped {stopped}");
     assert!(
         stopped <= baseline + 8,
