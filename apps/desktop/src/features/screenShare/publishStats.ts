@@ -8,6 +8,8 @@
 //   - Bits per pixel is the measured bitrate over the pixels a second the encoding aims at.
 //   - Dropped frames are split by cause: the encoder's queue, the page's push pipeline, and the
 //     share turning a frame back (the host).
+//   - Captured, encoded (of which repeated by the pacer) and sent frames a second side by side
+//     tell where a low frame rate comes from: the source, the encoder or the way out.
 
 import type { MediaTrack } from "../../bridge/screenShareBridge";
 import type { EncodeEncodingStats } from "./encodeRuntime";
@@ -23,6 +25,10 @@ export interface PublishStats {
   delivered: Size | null;
   asked: Size;
   encodeFps: number;
+  /** Frames a second the pacer encoded again from the last captured one (inside `encodeFps`). */
+  repeatedFps: number;
+  /** Frames a second the share accepted. */
+  sentFps: number;
   encodeMs: number;
   bitrateBps: number;
   keyframes: number;
@@ -36,6 +42,7 @@ export interface PublishStats {
 interface EncodingWindow {
   captured: number;
   encoded: number;
+  repeated: number;
   encodeMsTotal: number;
   bytes: number;
   keyframes: number;
@@ -47,9 +54,12 @@ export interface PublishStatsWindow {
   encodings: Map<number, EncodingWindow>;
   droppedPipeline: number;
   droppedHost: number;
+  /** Frames the share accepted in this window, per encoding. */
+  sent: Map<number, number>;
   /** The pipeline's cumulative counters as last read. */
   seenPipeline: number;
   seenHost: number;
+  seenSent: Record<number, number>;
 }
 
 export function createPublishStatsWindow(now: number): PublishStatsWindow {
@@ -58,8 +68,10 @@ export function createPublishStatsWindow(now: number): PublishStatsWindow {
     encodings: new Map(),
     droppedPipeline: 0,
     droppedHost: 0,
+    sent: new Map(),
     seenPipeline: 0,
     seenHost: 0,
+    seenSent: {},
   };
 }
 
@@ -73,6 +85,7 @@ export function addPublishStats(
     const entry = window.encodings.get(encoding.encoding) ?? {
       captured: 0,
       encoded: 0,
+      repeated: 0,
       encodeMsTotal: 0,
       bytes: 0,
       keyframes: 0,
@@ -80,6 +93,7 @@ export function addPublishStats(
     };
     entry.captured += encoding.captured;
     entry.encoded += encoding.encoded;
+    entry.repeated += encoding.repeated;
     entry.encodeMsTotal += encoding.encodeMsTotal;
     entry.bytes += encoding.bytes;
     entry.keyframes += encoding.keyframes;
@@ -90,6 +104,12 @@ export function addPublishStats(
   window.droppedHost += Math.max(0, pipeline.droppedHost - window.seenHost);
   window.seenPipeline = pipeline.droppedPipeline;
   window.seenHost = pipeline.droppedHost;
+  for (const [key, total] of Object.entries(pipeline.sent)) {
+    const encoding = Number(key);
+    const fresh = Math.max(0, total - (window.seenSent[encoding] ?? 0));
+    window.sent.set(encoding, (window.sent.get(encoding) ?? 0) + fresh);
+  }
+  window.seenSent = { ...pipeline.sent };
 }
 
 /** The planning shape `publishStatsOf` needs of each encoding. */
@@ -123,6 +143,8 @@ export function publishStatsOf(
       delivered,
       asked: plan.size,
       encodeFps: encoded / seconds,
+      repeatedFps: (entry?.repeated ?? 0) / seconds,
+      sentFps: (window.sent.get(plan.id) ?? 0) / seconds,
       encodeMs: encoded === 0 ? 0 : (entry?.encodeMsTotal ?? 0) / encoded,
       bitrateBps,
       keyframes: entry?.keyframes ?? 0,
@@ -135,5 +157,9 @@ export function publishStatsOf(
           : bitrateBps / (plan.size.width * plan.size.height * plan.fps),
     };
   });
-  return { stats, next: createPublishStatsWindow(now) };
+  const next = createPublishStatsWindow(now);
+  next.seenPipeline = window.seenPipeline;
+  next.seenHost = window.seenHost;
+  next.seenSent = window.seenSent;
+  return { stats, next };
 }

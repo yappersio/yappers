@@ -37,7 +37,9 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   statsEncoding: (encoding: number) => (encoding === 0 ? "Ana" : "Düşük"),
   statsCapture: (fps: number, delivered: string, asked: string) =>
     `Yakalama ${fps} fps · ${delivered} (istenen ${asked})`,
-  statsEncode: (fps: number, ms: string) => `Kodlama ${fps} fps · ${ms} ms`,
+  statsEncode: (fps: number, repeated: number, ms: string) =>
+    `Kodlama ${fps} fps (${repeated} tekrar) · ${ms} ms`,
+  statsSent: (fps: number) => `Gönderilen ${fps} fps`,
   statsBitrate: (mbit: string, bpp: string) => `Bit hızı ${mbit} Mbit/s · ${bpp} bpp`,
   statsKeyframes: (count: number) => `Anahtar kareler ${count}`,
   statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>

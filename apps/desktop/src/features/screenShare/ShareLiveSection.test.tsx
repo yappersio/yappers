@@ -77,6 +77,8 @@ describe("ShareLiveView", () => {
         delivered: { width: 1_920, height: 1_080 },
         asked: { width: 1_920, height: 1_080 },
         encodeFps: 30,
+        repeatedFps: 0,
+        sentFps: 30,
         encodeMs: 4,
         bitrateBps: 2_500_000,
         keyframes: 1,

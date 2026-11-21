@@ -13,6 +13,7 @@ function encoded(encoding: number, change: Partial<EncodeEncodingStats> = {}): E
     captured: 30,
     encoded: 30,
     droppedQueue: 0,
+    repeated: 0,
     encodeMsTotal: 60,
     keyframes: 1,
     bytes: 300_000,
@@ -23,7 +24,7 @@ function encoded(encoding: number, change: Partial<EncodeEncodingStats> = {}): E
 describe("the 10 s publish numbers", () => {
   it("measures capture, encode, bitrate, keyframes and bits per pixel", () => {
     const window = createPublishStatsWindow(0);
-    addPublishStats(window, [encoded(0)], { droppedPipeline: 0, droppedHost: 0 });
+    addPublishStats(window, [encoded(0)], { droppedPipeline: 0, droppedHost: 0, sent: {} });
     const { stats } = publishStatsOf(window, 10_000, "screen", [
       { id: 0, size: { width: 1_920, height: 1_080 }, fps: 30 },
     ], { width: 1_920, height: 1_080 });
@@ -49,6 +50,7 @@ describe("the 10 s publish numbers", () => {
     addPublishStats(window, [encoded(0), encoded(1, { encoded: 15, bytes: 30_000 })], {
       droppedPipeline: 0,
       droppedHost: 0,
+      sent: {},
     });
     const { stats } = publishStatsOf(window, 10_000, "camera", [
       { id: 0, size: { width: 1_280, height: 720 }, fps: 30 },
@@ -65,10 +67,12 @@ describe("the 10 s publish numbers", () => {
     addPublishStats(window, [encoded(0, { droppedQueue: 2 })], {
       droppedPipeline: 1,
       droppedHost: 3,
+      sent: {},
     });
     addPublishStats(window, [encoded(0, { droppedQueue: 1 })], {
       droppedPipeline: 4,
       droppedHost: 3,
+      sent: {},
     });
     const { stats, next } = publishStatsOf(window, 5_000, "screen", [
       { id: 0, size: { width: 1_920, height: 1_080 }, fps: 30 },
@@ -82,9 +86,30 @@ describe("the 10 s publish numbers", () => {
     expect(next.droppedHost).toBe(0);
   });
 
+  it("counts captured, encoded, repeated and sent frames a second per encoding", () => {
+    const window = createPublishStatsWindow(0);
+    addPublishStats(window, [encoded(0, { captured: 200, encoded: 600, repeated: 400 })], {
+      droppedPipeline: 0,
+      droppedHost: 0,
+      sent: { 0: 100 },
+    });
+    addPublishStats(window, [], { droppedPipeline: 0, droppedHost: 0, sent: { 0: 590 } });
+    const first = publishStatsOf(window, 10_000, "screen", [
+      { id: 0, size: { width: 1_920, height: 1_080 }, fps: 60 },
+    ], null);
+    expect(first.stats[0]).toMatchObject({ captureFps: 20, encodeFps: 60, repeatedFps: 40, sentFps: 59 });
+    // The pipeline's totals carry on: the next window counts only what it sent itself.
+    addPublishStats(first.next, [], { droppedPipeline: 2, droppedHost: 0, sent: { 0: 600 } });
+    addPublishStats(first.next, [], { droppedPipeline: 2, droppedHost: 0, sent: { 0: 610 } });
+    const second = publishStatsOf(first.next, 20_000, "screen", [
+      { id: 0, size: { width: 1_920, height: 1_080 }, fps: 60 },
+    ], null);
+    expect(second.stats[0]).toMatchObject({ sentFps: 2, droppedPipeline: 2 });
+  });
+
   it("starts a fresh window each time", () => {
     const window = createPublishStatsWindow(0);
-    addPublishStats(window, [encoded(0)], { droppedPipeline: 0, droppedHost: 0 });
+    addPublishStats(window, [encoded(0)], { droppedPipeline: 0, droppedHost: 0, sent: {} });
     const { next } = publishStatsOf(window, 10_000, "screen", [], null);
     expect(next.startedAt).toBe(10_000);
     expect(next.encodings.size).toBe(0);

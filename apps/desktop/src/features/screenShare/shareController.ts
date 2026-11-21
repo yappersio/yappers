@@ -86,7 +86,7 @@ import {
   createRoutedShareController,
   nativeShareDependencies,
 } from "./nativeShareController";
-import { createPushPipeline, type PushPipeline } from "./pushPipeline";
+import { createPushPipeline, emptyPushStats, type PushPipeline } from "./pushPipeline";
 import {
   addPublishStats,
   createPublishStatsWindow,
@@ -657,7 +657,7 @@ export function createPublisher(
     addPublishStats(
       candidate.statsWindow,
       [],
-      candidate.pipeline?.stats() ?? { droppedPipeline: 0, droppedHost: 0 },
+      candidate.pipeline?.stats() ?? emptyPushStats(),
     );
     const settings = candidate.track.getSettings();
     const delivered =
@@ -805,7 +805,7 @@ export function createPublisher(
           addPublishStats(
             candidate.statsWindow,
             batch.stats,
-            candidate.pipeline?.stats() ?? { droppedPipeline: 0, droppedHost: 0 },
+            candidate.pipeline?.stats() ?? emptyPushStats(),
           );
           candidate.pipeline?.accept(batch);
         },
