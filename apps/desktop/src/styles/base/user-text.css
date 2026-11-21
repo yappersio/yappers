@@ -4,8 +4,13 @@
  * whatever casing a look gives the slot around it. Our own UI copy keeps the
  * look's casing (under the document's lang, so Turkish copy uppercases with
  * Turkish rules). Imported into hub.user-text, after every look's skin.
+ *
+ * It is also a bidi isolate: a name with a direction mark it never closes (a
+ * right-to-left override) reorders only itself, never the app's text around it
+ * (a message time, a role, the rest of a line).
  */
 [data-user-text] {
   text-transform: none;
   font-variant-caps: normal;
+  unicode-bidi: isolate;
 }
