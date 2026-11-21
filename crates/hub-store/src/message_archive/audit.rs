@@ -228,7 +228,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             meta.next_seq,
         )?;
     }
-    let share_decisions = audit_share_decisions(&log, meta.next_seq)?;
+    let standalone_subjects = audit_standalone_subjects(&log, meta.next_seq)?;
     audit_log_counts(
         &log,
         messages
@@ -236,7 +236,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             + sibling_subjects
             + reactions.len()?
             + pins.len()?
-            + share_decisions
+            + standalone_subjects
             + poll_subjects,
         meta.next_seq,
     )?;
@@ -410,8 +410,9 @@ pub(super) fn audit_subject(
     Ok(())
 }
 
-/// Every share-decision log row has its subject index row, under the header key.
-fn audit_share_decisions(
+/// Every share-decision and Space reads log row has its subject index row: neither is backed by
+/// an archive record.
+fn audit_standalone_subjects(
     log: &redb::ReadOnlyTable<&[u8], &[u8]>,
     next_seq: u64,
 ) -> Result<u64, MessageArchiveStoreError> {
@@ -422,7 +423,10 @@ fn audit_share_decisions(
             continue;
         }
         let subject = LogSubject::decode(value.value())?;
-        if matches!(subject, LogSubject::ShareDecision { .. }) {
+        if matches!(
+            subject,
+            LogSubject::ShareDecision { .. } | LogSubject::SpaceReads { .. }
+        ) {
             audit_subject(log, subject, next_seq)?;
             subjects += 1;
         }

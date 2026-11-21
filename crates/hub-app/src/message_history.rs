@@ -1384,6 +1384,16 @@ impl<'app> MessageHistoryUseCases<'app> {
                 *peer_account_id,
                 &DecodedDmHistoryEntry::ShareDecision(decision.clone()),
             )?),
+            // About no conversation: the row names the account itself.
+            MessageArchiveHistoryEntry::SpaceReads {
+                history_seq,
+                account_id,
+                reads,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *account_id,
+                &DecodedDmHistoryEntry::SpaceReads(reads.clone()),
+            )?),
         }
     }
 

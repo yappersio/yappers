@@ -33,6 +33,36 @@ public func iosClearNotifications() {
   }
 }
 
+/// A read here or on a sibling device (owner decision 2026-11-21): the conversation's delivered
+/// notices go. A notice's thread is the target the page posted it with; `tag` names the
+/// conversation as Android's engine tags it (`direct:<peer>`, `channel:<space>/<channel>`). An
+/// account switch clears every notice, so the delivered ones are the account's own.
+@_cdecl("hub_ios_dismiss_conversation")
+public func iosDismissConversation(_ tag: UnsafePointer<CChar>) {
+  let tag = String(cString: tag)
+  DispatchQueue.main.async {
+    let center = UNUserNotificationCenter.current()
+    center.getDeliveredNotifications { delivered in
+      let read = delivered.filter { conversationTag(note: $0) == tag }.map { $0.request.identifier }
+      if !read.isEmpty { center.removeDeliveredNotifications(withIdentifiers: read) }
+    }
+  }
+}
+
+/// The conversation a delivered notice's thread names, tagged as `hub_ios_dismiss_conversation`
+/// expects; nil for a notice that names none.
+private func conversationTag(note: UNNotification) -> String? {
+  guard let data = note.request.content.threadIdentifier.data(using: .utf8),
+    let target = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+  switch target["kind"] as? String {
+  case "direct": return (target["peerAccountId"] as? String).map { "direct:\($0)" }
+  case "channel":
+    guard let space = target["spaceId"] as? String, let channel = target["channelId"] as? String else { return nil }
+    return "channel:\(space)/\(channel)"
+  default: return nil
+  }
+}
+
 private final class PushAppDelegate: NSObject, UIApplicationDelegate {
   let original: UIApplicationDelegate
   init(_ original: UIApplicationDelegate) { self.original = original }

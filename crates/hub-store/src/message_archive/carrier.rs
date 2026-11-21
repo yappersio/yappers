@@ -4,8 +4,9 @@
 //! A local change notes its intent in the same write that appends its history log row, when the
 //! app asks it to carry the change (`carry_to_siblings`: the current own manifest lists another
 //! active device). The local changes are a sent DM, an edit, a delete and an own reaction (the
-//! outbox enqueue, beside the archive change), and a read marker
-//! ([`MessageArchiveRepository::mark_read_through_with_outcome_at`]). Packet admission, copied
+//! outbox enqueue, beside the archive change), a read marker
+//! ([`MessageArchiveRepository::mark_read_through_with_outcome_at`]), and the account's Space
+//! read positions ([`MessageArchiveRepository::note_space_reads`]). Packet admission, copied
 //! (sibling) admission and parked replay never note one: a row this device did not author is its
 //! author's to carry. An intent is noted only for a log row the change appended in that very
 //! write ([`CarrierMark`]), so a change that appended none (an older reaction, a read marker that
@@ -115,6 +116,8 @@ impl DmSiblingCarrierSubject {
             | LogSubject::ShareDecision {
                 peer_account_id, ..
             } => peer_account_id,
+            // The Space reads row is about no conversation: it names the account itself.
+            LogSubject::SpaceReads { account_id } => account_id,
         }
     }
 
@@ -132,6 +135,7 @@ impl DmSiblingCarrierSubject {
             LogSubject::PollVote { .. } => DmHistoryEntryKind::POLL_VOTE,
             LogSubject::PollEnd { .. } => DmHistoryEntryKind::POLL_END,
             LogSubject::ShareDecision { .. } => DmHistoryEntryKind::SHARE_DECISION,
+            LogSubject::SpaceReads { .. } => DmHistoryEntryKind::SPACE_READS,
         }
     }
 
@@ -347,6 +351,26 @@ fn remove_intent_at(
 }
 
 impl MessageArchiveRepository<'_> {
+    /// Moves `account_id`'s Space reads row to the head of the history log, so live sync and
+    /// the carrier serve the newest read positions (owner decision 2026-11-21), and with
+    /// `carry_to_siblings` notes its carrier intent, replacing an older one: one latest-state
+    /// copy per account change, never a log of reads. One durable write; returns whether an
+    /// intent was noted.
+    pub fn note_space_reads(
+        &self,
+        account_id: AccountId,
+        carry_to_siblings: bool,
+        now_ms: u64,
+    ) -> Result<bool, MessageArchiveStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let mark = carrier_mark_in_write(&write)?;
+        let subject = LogSubject::SpaceReads { account_id };
+        super::history::append_log_in_write(&write, subject)?;
+        let noted = carry_to_siblings && note_subject_in_write(&write, mark, subject, now_ms)?;
+        write.commit()?;
+        Ok(noted)
+    }
+
     /// `account_id`'s carrier intents after `after_seq`, by ascending `history_seq`: at most
     /// `limit`, between 1 and [`DM_SIBLING_CARRIER_MAX_INTENTS`]. Each names its copy's delivery
     /// id. A row that does not decode or does not match its index is skipped.

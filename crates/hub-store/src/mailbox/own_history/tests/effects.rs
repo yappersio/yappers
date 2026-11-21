@@ -153,17 +153,19 @@ fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cur
             .unwrap()
             .is_none()
     );
+    let read = apply(
+        &f,
+        6,
+        Entry::Read(DmHistoryRead {
+            through_created_at_ms: 1000,
+            ext: Default::default(),
+        }),
+        117,
+    );
+    assert!(read.changed);
     assert!(
-        apply(
-            &f,
-            6,
-            Entry::Read(DmHistoryRead {
-                through_created_at_ms: 1000,
-                ext: Default::default()
-            }),
-            117
-        )
-        .changed
+        read.read,
+        "a moved read marker dismisses the conversation's notices"
     );
     assert_eq!(
         f.store
@@ -331,4 +333,54 @@ fn an_own_edit_six_minutes_ahead_is_applied_as_written() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.edited_at_ms(), ahead);
+}
+
+fn space_reads() -> hub_core::sibling_wake::SiblingWakeReads {
+    hub_core::sibling_wake::SiblingWakeReads {
+        version: hub_core::wire::WireVersion::new(),
+        reads: hub_core::bounded::BoundedVec::new(vec![hub_core::sibling_wake::WakeRead {
+            room: hub_core::ids::RoomId::from_bytes([1; 32]),
+            channel: hub_core::ids::RoomChannelId::from_bytes([2; 32]),
+            created_at_ms: 1000,
+            operation: hub_core::ids::RoomOperationId::from_bytes([3; 32]),
+        }])
+        .unwrap(),
+        ext: Default::default(),
+    }
+}
+
+/// The account's own Space read positions (owner decision 2026-11-21) arrive through the
+/// own-history carrier, change no archive row, and are handed to the application to adopt.
+#[test]
+fn own_space_reads_copy_is_handed_to_the_application_and_changes_no_archive_row() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let entry = DmHistoryEntry::encode(9, account, &Entry::SpaceReads(space_reads())).unwrap();
+    let body = OwnBody::with_marker(&f, entry, Targets::Local, 130);
+    let prepared = f
+        .store
+        .mailbox()
+        .prepare_own_history(body.input(account), &f.local.device, &[], &mut Entropy(130))
+        .unwrap();
+    let result = f.store.mailbox().commit_own_history(prepared).unwrap();
+    assert!(!result.changed && !result.parked && !result.read);
+    assert_eq!(result.space_reads.as_deref(), Some(&space_reads()));
+}
+
+/// A Space reads row must name the account itself; one naming a contact is refused.
+#[test]
+fn own_space_reads_copy_about_a_contact_is_refused() {
+    let f = Fixture::new();
+    let entry =
+        DmHistoryEntry::encode(9, f.peer.account(), &Entry::SpaceReads(space_reads())).unwrap();
+    let body = OwnBody::with_marker(&f, entry, Targets::Local, 131);
+    assert!(matches!(
+        f.store.mailbox().prepare_own_history(
+            body.input(f.local.account()),
+            &f.local.device,
+            &[],
+            &mut Entropy(131),
+        ),
+        Err(crate::mailbox::MailboxError::InvalidInput(_))
+    ));
 }

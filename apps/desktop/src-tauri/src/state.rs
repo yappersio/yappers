@@ -2821,6 +2821,14 @@ impl DesktopState {
         self.app.subscribe_state_invalidations()
     }
 
+    /// Conversations a sibling device read; the host dismisses their notices here.
+    #[must_use]
+    pub(crate) fn subscribe_reads_elsewhere(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<(hub_core::ids::AccountId, hub_app::ReadElsewhere)> {
+        self.app.subscribe_reads_elsewhere()
+    }
+
     /// What the account endpoint's relays do now.
     #[must_use]
     pub(crate) fn relay_status_now(&self) -> RelayStatusUpdate {

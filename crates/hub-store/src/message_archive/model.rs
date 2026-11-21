@@ -417,6 +417,13 @@ pub enum MessageArchiveHistoryEntry {
         history_seq: u64,
         end: super::polls::ArchivedPollEnd,
     },
+    /// The account's own newest Space read positions (owner decision 2026-11-21), read from
+    /// the read-marker table when the row is served: latest-state, never a log of reads.
+    SpaceReads {
+        history_seq: u64,
+        account_id: AccountId,
+        reads: hub_core::sibling_wake::SiblingWakeReads,
+    },
 }
 
 impl MessageArchiveHistoryEntry {
@@ -432,7 +439,8 @@ impl MessageArchiveHistoryEntry {
             | Self::ShareDecision { history_seq, .. }
             | Self::Poll { history_seq, .. }
             | Self::PollVote { history_seq, .. }
-            | Self::PollEnd { history_seq, .. } => *history_seq,
+            | Self::PollEnd { history_seq, .. }
+            | Self::SpaceReads { history_seq, .. } => *history_seq,
         }
     }
 }

@@ -1089,6 +1089,7 @@ mod incoming_tip_tests;
 mod own_floor_tests;
 mod repair_tests;
 mod sibling_changes_tests;
+mod space_reads_carrier_tests;
 mod timestamp_floor_tests;
 mod unbounded_tests;
 

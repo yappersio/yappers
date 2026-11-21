@@ -1,4 +1,6 @@
-//! Event-driven, account-private wake hints. Loss of a hint never loses a message.
+//! Event-driven, account-private wake hints and Space read sync between own devices. Loss of
+//! a hint never loses a message; a read record a sibling missed is folded from the account core
+//! when it next syncs.
 use crate::HubApp;
 use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
@@ -59,6 +61,9 @@ const MAX_SPACE_WAKE_REGISTRATION_CHANGES: usize = 4_096;
 pub(crate) struct WakeState {
     local: Mutex<Option<(AccountId, SiblingWakeState)>>,
     pub(crate) reads_dirty: std::sync::atomic::AtomicBool,
+    /// Whether the account's manifest lists another active device: the gate for signing read
+    /// records, which every sibling adopts whatever its wake interests.
+    siblings: std::sync::atomic::AtomicBool,
     /// Whether another active device of this account declared enabled interests. Without
     /// one, admission and read hooks do no wake work at all.
     sibling_interests: std::sync::atomic::AtomicBool,
@@ -89,6 +94,25 @@ pub(crate) struct WakeState {
     space_wake_registration_changes: Mutex<Vec<SpaceWakeRegistrationChange>>,
     /// Wakes the waker runtime on a registration, consent or admission change.
     pub(crate) space_wake_changed: Notify,
+    /// Conversations a sibling device read, for the host to dismiss their notices here.
+    reads_elsewhere:
+        std::sync::OnceLock<tokio::sync::broadcast::Sender<(AccountId, ReadElsewhere)>>,
+}
+
+/// How many reads-elsewhere events a slow host may fall behind before it skips some.
+const READS_ELSEWHERE_BACKLOG: usize = 256;
+
+/// A conversation another device of the account read, moving this device's read state with it
+/// (owner decision 2026-11-21): the host dismisses its notices here, as a local read does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadElsewhere {
+    Direct {
+        peer_account_id: AccountId,
+    },
+    Channel {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    },
 }
 impl WakeState {
     pub(crate) fn admitted(&self, account: AccountId, message: Message, created_at_ms: u64) {
@@ -107,9 +131,17 @@ impl WakeState {
     pub(crate) fn read_changed(&self) {
         self.reads_dirty
             .store(true, std::sync::atomic::Ordering::Release);
-        if self.sibling_interests() {
+        if self.siblings() {
             self.changed.notify_one();
         }
+    }
+    /// Cheap gate for read hooks; the runtime keeps it current.
+    pub(crate) fn siblings(&self) -> bool {
+        self.siblings.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn set_siblings(&self, any: bool) {
+        self.siblings
+            .store(any, std::sync::atomic::Ordering::Release);
     }
     /// Queues one newly admitted Space message for the waker's due pass.
     pub(crate) fn space_wake_admitted(&self, message: Message, created_at_ms: u64) {
@@ -240,6 +272,10 @@ impl WakeState {
             }
         }
     }
+    fn reads_elsewhere(&self) -> &tokio::sync::broadcast::Sender<(AccountId, ReadElsewhere)> {
+        self.reads_elsewhere
+            .get_or_init(|| tokio::sync::broadcast::channel(READS_ELSEWHERE_BACKLOG).0)
+    }
     pub(crate) fn local(&self, account: AccountId) -> Option<SiblingWakeState> {
         self.local
             .lock()
@@ -250,6 +286,19 @@ impl WakeState {
     }
 }
 impl HubApp {
+    /// Conversations another device of the account read from now on: the host dismisses their
+    /// notices on this device. A host that falls behind skips the oldest (`Lagged`).
+    pub fn subscribe_reads_elsewhere(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<(AccountId, ReadElsewhere)> {
+        self.sibling_wake.reads_elsewhere().subscribe()
+    }
+
+    /// Tells the host that a sibling's read moved `read`'s read state here.
+    pub(crate) fn read_elsewhere(&self, account: AccountId, read: ReadElsewhere) {
+        let _ = self.sibling_wake.reads_elsewhere().send((account, read));
+    }
+
     /// Expand All-message Spaces from native metadata, independent of WebView query caches.
     /// `channels` holds only explicit choices; a muted Space needs none. Past a bound, the
     /// most specific entries stay: channel mutes, then explicit All channels, then the
@@ -434,7 +483,8 @@ fn liveness(
         (Some(false), _) => Liveness::Asleep,
     }
 }
-/// Coalesces read publication: one signed chunk per [`READ_SPACING`]. Every chunk reads the
+/// Coalesces read publication: one signed chunk per [`READ_SPACING`], so a burst of reads
+/// signs one record and an offline sibling catching up folds only each channel's newest. Every chunk reads the
 /// newest durable position per channel, so moves in between merge and the newest wins.
 #[derive(Default)]
 struct ReadPublication {
@@ -485,15 +535,25 @@ pub(crate) fn observed_reads(
         let hub_viewbase::domain::DecodedDomainBody::SiblingWakeReads(update) = op.body() else {
             continue;
         };
-        for read in update.reads.as_slice() {
-            let position = (read.created_at_ms, read.operation);
-            positions
-                .entry((read.room, read.channel))
-                .and_modify(|old| *old = (*old).max(position))
-                .or_insert(position);
-        }
+        merge_reads(&mut positions, update);
     }
     positions
+}
+/// `update`'s positions, as one record the DM history row or the mailbox carries them.
+pub(crate) fn read_positions(update: &hub_core::sibling_wake::SiblingWakeReads) -> ReadPositions {
+    let mut positions = ReadPositions::new();
+    merge_reads(&mut positions, update);
+    positions
+}
+/// Folds `update` into `positions`, keeping the newest per channel.
+fn merge_reads(positions: &mut ReadPositions, update: &hub_core::sibling_wake::SiblingWakeReads) {
+    for read in update.reads.as_slice() {
+        let position = (read.created_at_ms, read.operation);
+        positions
+            .entry((read.room, read.channel))
+            .and_modify(|old| *old = (*old).max(position))
+            .or_insert(position);
+    }
 }
 fn read(positions: &ReadPositions, candidate: &Candidate) -> bool {
     positions

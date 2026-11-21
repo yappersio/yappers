@@ -4526,6 +4526,7 @@ mod authority_refresh_tests;
 mod departure_hint_tests;
 mod own_read_through_tests;
 mod pending_leave_tests;
+mod read_sync_tests;
 mod restored_space_tests;
 
 /// The revoked bundle recipient has never authored a Room Original. Its

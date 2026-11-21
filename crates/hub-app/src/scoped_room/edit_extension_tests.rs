@@ -16,9 +16,10 @@ use hub_core::{
 
 use super::{edited_body, projection::shown_revision};
 
-/// A region holding one ignorable field (10) this build does not know.
+/// A region holding one ignorable field (16) this build does not know: 10 is the GIF, 12 the
+/// sticker and 14 the mini app.
 fn region(marker: u8) -> ChannelMessagePayloadExt {
-    postcard::from_bytes(&[3, 10, 1, marker]).unwrap()
+    postcard::from_bytes(&[3, 16, 1, marker]).unwrap()
 }
 
 fn payload(text: &str, ext: ChannelMessagePayloadExt) -> ChannelMessagePayload {

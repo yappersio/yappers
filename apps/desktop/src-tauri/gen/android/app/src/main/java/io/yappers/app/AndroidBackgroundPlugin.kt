@@ -61,6 +61,13 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
       args.target, args.video, args.videoTitleHidden, args.callerName) == true)
   }
 
+  /** A read here or on a sibling device: the conversation's notices go (owner decision 2026-11-21). */
+  @Command fun dismissConversation(invoke: Invoke) = activity.runOnUiThread {
+    val args = invoke.getArgs()
+    engine()?.dismissConversation(args.optString("accountId"), args.optString("tag"))
+    shown(invoke, false)
+  }
+
   @Command fun cancelRing(invoke: Invoke) = activity.runOnUiThread {
     val args = invoke.parseArgs(BackgroundNoticeArgs::class.java)
     args.callId?.let { engine()?.cancelRing(it) }

@@ -181,7 +181,8 @@ fn prepare_draft(
         | MessageArchiveHistoryEntry::Poll { history_seq, .. }
         | MessageArchiveHistoryEntry::PollVote { history_seq, .. }
         | MessageArchiveHistoryEntry::PollEnd { history_seq, .. }
-        | MessageArchiveHistoryEntry::ShareDecision { history_seq, .. } => *history_seq,
+        | MessageArchiveHistoryEntry::ShareDecision { history_seq, .. }
+        | MessageArchiveHistoryEntry::SpaceReads { history_seq, .. } => *history_seq,
     };
     if sequence != intent.history_seq {
         return Err(MailboxError::ImmutableConflict);
@@ -215,7 +216,8 @@ fn prepare_draft(
         MessageArchiveHistoryEntry::PollVote { vote, .. } => vote.target(),
         MessageArchiveHistoryEntry::PollEnd { end, .. } => end.target(),
         MessageArchiveHistoryEntry::Read { .. }
-        | MessageArchiveHistoryEntry::ShareDecision { .. } => intent.delivery_id,
+        | MessageArchiveHistoryEntry::ShareDecision { .. }
+        | MessageArchiveHistoryEntry::SpaceReads { .. } => intent.delivery_id,
         MessageArchiveHistoryEntry::Pin { target, .. } => *target,
     };
     CompactSend::own_history(
