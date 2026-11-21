@@ -47,8 +47,8 @@ const SCALE: [u64; 3] = [1, 4, 8];
 /// runtimes: the pool's are shared, so only its blocking threads, which start on demand, may
 /// still appear.
 const THREAD_SLACK: i64 = 2;
-/// Threads the host may keep after a step's seeders stopped: the app runtime's blocking threads
-/// idle out only after ten seconds.
+/// Threads the host may keep after a step's seeders stopped and the hook waited past tokio's
+/// blocking-thread keep-alive: only what other bot work started meanwhile.
 const STOPPED_SLACK: i64 = 8;
 /// How often A2's presence is sampled once L converged.
 const PRESENCE_SAMPLES: usize = 3;
