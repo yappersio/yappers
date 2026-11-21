@@ -26,8 +26,6 @@ describe("the GIPHY content security policy", () => {
         "img-src",
         "'self'",
         "blob:",
-        "asset:",
-        "http://asset.localhost",
         ...MEDIA_ORIGINS,
       ]);
       expect(directive(csp, "connect-src")).toContain("https://api.giphy.com");
