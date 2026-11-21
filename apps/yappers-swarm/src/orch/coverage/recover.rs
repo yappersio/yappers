@@ -250,6 +250,25 @@ pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
         .map_err(|error| {
             format!("{peer_id} did not keep exactly one accepted friend row: {error}")
         })?;
+        // The recovered device rebuilds its contacts from the network after the reopen: a DM
+        // queues only to a contact it shows accepted.
+        let wanted_peer = json!(peer_id);
+        poll(
+            exec,
+            &recovering.devices[0],
+            "contacts",
+            json!({}),
+            move |value| {
+                value["contacts"].as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| row["accountId"] == wanted_peer && row["state"] == "accepted")
+                })
+            },
+        )
+        .await
+        .map_err(|error| {
+            format!("the recovered device never showed {peer_id} as an accepted friend: {error}")
+        })?;
         let hello = crate::nonce::item_nonce(exec.config.seed, &format!("recover-hello-{index}"));
         call(
             exec,
