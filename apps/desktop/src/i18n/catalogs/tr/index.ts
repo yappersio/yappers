@@ -1,3 +1,4 @@
+import { isolateCatalog } from "../../isolateUserText";
 import { inboxMessages, backupBuddyMessages } from "./inbox";
 import { reportingMessages } from "./reporting";
 import { connectionPrivacyMessages } from "./connectionPrivacy";
@@ -59,7 +60,7 @@ import { wordFilterMessages } from "./wordFilter";
 import { webxdcMessages } from "./webxdc";
 import type { MessageCatalog } from "../../types";
 
-export const trCatalog: MessageCatalog = {
+export const trCatalog: MessageCatalog = isolateCatalog({
   accounts: accountsMessages,
   inbox: inboxMessages,
   backupBuddy: backupBuddyMessages,
@@ -120,4 +121,4 @@ export const trCatalog: MessageCatalog = {
   experienceHorizon: experienceHorizonMessages,
   experiencePixel: experiencePixelMessages,
   experienceRelay: experienceRelayMessages,
-};
+});
