@@ -176,16 +176,37 @@ pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
         return Err(format!("REC-11 salvage did not complete: {status}"));
     }
     check_outcomes(&status)?;
-    let done = status["categories"]
+    // Every selected category ends done. The only other one that may end is the mailbox note,
+    // which imports nothing: a recovered account always reissues its old tickets for the new
+    // device (`salvage::with_mailbox_note`), so the import adds it to the selection itself.
+    let finished = status["categories"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|category| category["done"] == true)
+        .collect::<Vec<_>>();
+    let done = finished
+        .iter()
+        .filter(|category| {
+            category["key"]
+                .as_str()
+                .is_some_and(|key| categories.iter().any(|selected| selected == key))
+        })
         .count();
-    if done != categories.len() {
+    let unselected = finished
+        .iter()
+        .filter(|category| {
+            category["key"]
+                .as_str()
+                .is_none_or(|key| !categories.iter().any(|selected| selected == key))
+        })
+        .filter(|category| !(category["key"] == "mailbox" && category["outcome"] == "noted"))
+        .collect::<Vec<_>>();
+    if done != categories.len() || !unselected.is_empty() {
         return Err(format!(
-            "REC-11 imported {done} of {} selected categories: {status}",
-            categories.len()
+            "REC-11 imported {done} of {} selected categories and {} unselected: {status}",
+            categories.len(),
+            unselected.len()
         ));
     }
 
