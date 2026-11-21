@@ -19,11 +19,11 @@ impl Lcg {
     }
 }
 
-/// HUNT-sync probe: a `hub.redb` with a few damaged bytes (a bad sector, a torn page) must
-/// either refuse to open with an error the startup screen turns into Start fresh, or open and
-/// run its open checks, deferred audits and identity read without a panic.
+/// HUNT-sync-5: a `hub.redb` with a few damaged bytes (a bad sector, a torn page) either
+/// refuses to open with an error the startup screen turns into Start fresh -- a panic in redb
+/// included, as `StoreError::Corrupt` -- or opens and runs its open checks, deferred audits and
+/// identity read without a panic.
 #[test]
-#[ignore = "HUNT-sync-5: a hub.redb with a few flipped bytes panics the store open or its audits with an out-of-range slice"]
 fn hunt_sync_damaged_hub_redb_never_panics_the_open() {
     let source = tempfile::tempdir().unwrap();
     {
@@ -67,11 +67,22 @@ fn hunt_sync_damaged_hub_redb_never_panics_the_open() {
         std::fs::write(directory.path().join("hub.redb"), &damaged).unwrap();
         let phase = std::cell::Cell::new("open");
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            if let Ok(app) = HubApp::open(Some(directory.path())) {
-                phase.set("local_identity");
-                let _ = app.store().local_identity();
-                phase.set("run_deferred_audits");
-                let _ = app.store().run_deferred_audits();
+            match HubApp::open(Some(directory.path())) {
+                Ok(app) => {
+                    phase.set("local_identity");
+                    let _ = app.store().local_identity();
+                    phase.set("run_deferred_audits");
+                    let _ = app.store().run_deferred_audits();
+                }
+                // A damaged file is never a Retry-only failure: its data is not good.
+                Err(error) => assert!(
+                    !matches!(
+                        error.failure_kind(),
+                        hub_store::StoreFailureKind::Busy | hub_store::StoreFailureKind::DiskFull
+                    ),
+                    "seed {seed}: damage reported as {:?}: {error}",
+                    error.failure_kind()
+                ),
             }
         }));
         if let Err(payload) = outcome {
