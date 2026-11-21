@@ -17,8 +17,10 @@
 //! 5. While its seeder serves L a fetch, the host stops it and opens A2 in full in the same
 //!    process at once, as the desktop's swap does (the store must be free); then A2's own
 //!    process opens and pays the owed rotation.
-//! 6. Scale: the host seeds 1, 4 and 8 fresh accounts; its threads stay within the pool's few
-//!    of one seeder's and its memory grows about linearly.
+//! 6. Scale: the host seeds 1, 4 and 8 fresh accounts; beyond one seeder's threads each more
+//!    adds only its blob store's runtime (iroh-blobs builds one per store, a worker per CPU, and
+//!    takes no shared runtime), every thread goes again at the stop, and its memory grows about
+//!    linearly.
 //!
 //! Not driven here: the desktop host's own swap code (`AccountHost`, covered by its host tests
 //! with a real store), a ticket join against A2, a pending leave or a checkpoint.
@@ -41,9 +43,13 @@ const FILE_BYTES: u64 = 64 * 1024;
 const BOUND: Duration = Duration::from_secs(300);
 /// The scale steps: seeders the host runs at once.
 const SCALE: [u64; 3] = [1, 4, 8];
-/// Threads the host may gain from one to eight seeders beyond one's: the pool's are shared, so
-/// only its blocking threads, which start on demand, may still appear.
+/// Threads the host may gain from one to eight seeders beyond one's and their blob store
+/// runtimes: the pool's are shared, so only its blocking threads, which start on demand, may
+/// still appear.
 const THREAD_SLACK: i64 = 2;
+/// Threads the host may keep after a step's seeders stopped: the app runtime's blocking threads
+/// idle out only after ten seconds.
+const STOPPED_SLACK: i64 = 8;
 /// How often A2's presence is sampled once L converged.
 const PRESENCE_SAMPLES: usize = 3;
 /// How far the memory per seeder may grow beyond linear (design: 4 seeders at most 4.4 x one).
@@ -477,15 +483,27 @@ async fn scale(exec: &Exec, host: &str) -> Result<(), String> {
                 .zip(seeding)
                 .map(|(before, seeding)| seeding - before)
         };
-        steps.push((count, grew("threads"), grew("rssBytes")));
+        let kept = step["before"]["threads"]
+            .as_i64()
+            .zip(step["stopped"]["threads"].as_i64())
+            .map(|(before, stopped)| stopped - before);
+        if let Some(kept) = kept
+            && kept > STOPPED_SLACK
+        {
+            return Err(format!("{count} stopped seeders kept {kept} threads"));
+        }
+        let store_threads = step["storeThreads"].as_i64().unwrap_or(0);
+        steps.push((count, grew("threads"), grew("rssBytes"), store_threads));
     }
-    let (_, one_threads, one_rss) = steps[0];
-    for (count, threads, rss) in &steps[1..] {
+    let (_, one_threads, one_rss, _) = steps[0];
+    for (count, threads, rss, store_threads) in &steps[1..] {
+        let more = *count as i64 - 1;
         if let (Some(one), Some(threads)) = (one_threads, threads)
-            && *threads > one + THREAD_SLACK
+            && *threads > one + more * store_threads + THREAD_SLACK
         {
             return Err(format!(
-                "{count} seeders added {threads} threads, one added {one}"
+                "{count} seeders added {threads} threads, one added {one} \
+                 ({store_threads} per blob store runtime)"
             ));
         }
         if let (Some(one), Some(rss)) = (one_rss, rss)
