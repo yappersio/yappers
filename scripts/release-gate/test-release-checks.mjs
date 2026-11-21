@@ -34,7 +34,14 @@ test("the release checker requires the Windows updater gate by default", { skip:
   assert.match(run(), /updater gate evidence requires -UpdaterGateFrom/u);
 });
 
-test("skipping the gate needs a logged owner override", { skip: process.platform !== "win32" }, () => {
+test("every version source of this tree names the same release", { skip: process.platform !== "win32" }, () => {
+  const output = run();
+  assert.match(output, /apps\/desktop\/src-tauri\/tauri\.conf\.json: \d+\.\d+\.\d+/u);
+  assert.doesNotMatch(output, /version mismatch/u);
+  assert.doesNotMatch(output, /no app version|is not a valid SemVer|cannot be encoded|is outside 1..|does not (read|assign)/u);
+});
+
+test("skipping the gate needs a logged owner override",{ skip: process.platform !== "win32" }, () => {
   assert.match(run("-SkipUpdaterGate"), /requires an owner override reason/u);
   const reason = `gate-test ${process.pid} ${Date.now()}`;
   const output = run("-SkipUpdaterGate", "-OwnerOverride", reason);
