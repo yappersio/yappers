@@ -12,6 +12,9 @@ import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** The largest APK an update downloads; the release gate checks its fixtures against it. */
+private const val MAX_UPDATE_APK_BYTES = 1_073_741_824L
+
 /** Direct APK distribution only. Transfers never run on the activity thread. */
 class AndroidUpdateEngine(private val activity: MainActivity) {
   private val worker = Executors.newSingleThreadExecutor()
@@ -86,7 +89,7 @@ class AndroidUpdateEngine(private val activity: MainActivity) {
       val conn = open(args.getString("url"), args.optBoolean("insecure"))
       connection = conn
       total = conn.contentLengthLong
-      if (total > 1_073_741_824L) throw UpdateFailure("update_invalid")
+      if (total > MAX_UPDATE_APK_BYTES) throw UpdateFailure("update_invalid")
       if (total > 0 && root.usableSpace < total + 16_777_216L) throw UpdateFailure("update_disk")
       val digest = MessageDigest.getInstance("SHA-256")
       val output = try { part.outputStream() } catch (_: java.io.IOException) { throw UpdateFailure("update_disk") }
@@ -99,7 +102,7 @@ class AndroidUpdateEngine(private val activity: MainActivity) {
           val size = try { input.read(buffer) } catch (_: java.io.IOException) { throw UpdateFailure("update_offline") }
           if (size < 0) break
           downloaded += size
-          if (downloaded > 1_073_741_824L) throw UpdateFailure("update_invalid")
+          if (downloaded > MAX_UPDATE_APK_BYTES) throw UpdateFailure("update_invalid")
           try { out.write(buffer, 0, size) } catch (_: java.io.IOException) { throw UpdateFailure("update_disk") }
           digest.update(buffer, 0, size)
         }

@@ -367,3 +367,44 @@ export function assertUserDataSame(before, after, message) {
 export function sha256Bytes(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
+
+/** Where the Android direct channel states the largest APK an update downloads. */
+export const ANDROID_UPDATE_CAP_SOURCE = path.join(
+  "apps",
+  "desktop",
+  "src-tauri",
+  "gen",
+  "android",
+  "app",
+  "src",
+  "direct",
+  "java",
+  "io",
+  "yappers",
+  "app",
+  "AndroidUpdateEngine.kt",
+);
+
+/**
+ * The Android update download cap in bytes, read from the engine's own
+ * `MAX_UPDATE_APK_BYTES` so the gate never holds a copy that could drift.
+ */
+export function androidUpdateCap(source) {
+  const match = /\bMAX_UPDATE_APK_BYTES\s*=\s*([0-9_]+)L\b/u.exec(source);
+  assert.ok(match, "the Android update engine states no MAX_UPDATE_APK_BYTES");
+  const cap = Number(match[1].replaceAll("_", ""));
+  assert.ok(Number.isSafeInteger(cap) && cap > 0, "the Android update cap is not a byte count");
+  return cap;
+}
+
+/**
+ * The fixture APKs, by path and size, that the app would refuse to download
+ * as an update: anything over `cap`. The gate builds split release APKs that
+ * fit; a debug or universal APK over the cap is a fixture problem, never a
+ * reason to raise the cap.
+ */
+export function oversizedApks(sizes, cap) {
+  return Object.entries(sizes)
+    .filter(([, size]) => size > cap)
+    .map(([file, size]) => `${file} is ${size} bytes, over the ${cap}-byte update cap`);
+}
