@@ -19,6 +19,7 @@ pub mod mem_profile;
 mod mirror;
 mod moderation;
 mod seeder;
+mod soundboard;
 mod spam;
 mod view;
 mod watcher;
@@ -275,6 +276,7 @@ async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
     };
     let store_open_ms = now_ms().saturating_sub(opened_at);
     let voice = swarm_hooks::SyntheticVoice::install(&state, args.work_dir.join("voice.jsonl"));
+    swarm_hooks::install_soundboard_log(&state, args.work_dir.join("soundboard.jsonl"));
     let invalidations = swarm_hooks::start_services(&state);
     let bot = Arc::new(Bot {
         name: args.name.clone(),

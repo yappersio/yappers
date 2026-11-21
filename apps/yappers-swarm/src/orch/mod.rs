@@ -60,8 +60,8 @@ pub struct SwarmArgs {
     /// The minimum reader version to write with `--write-store-stamp`.
     #[arg(long, requires = "write_store_stamp")]
     pub min_reader: Option<u64>,
-    /// Directed coverage ranks, `join-usable`, `polls` or `seeder`, after normal convergence (comma
-    /// separated).
+    /// Directed coverage ranks, `join-usable`, `polls`, `seeder` or `soundboard`, after normal
+    /// convergence (comma separated).
     #[arg(long, value_delimiter = ',', value_parser = coverage_rank)]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
@@ -394,8 +394,8 @@ struct Outcome {
     extra: Vec<Finding>,
 }
 
-/// `join-usable` is coverage rank 39, `polls` rank 40 and `seeder` rank 41; every probe stays
-/// reachable by number.
+/// `join-usable` is coverage rank 39, `polls` rank 40, `seeder` rank 41 and `soundboard` rank 49;
+/// every probe stays reachable by number.
 fn coverage_rank(value: &str) -> Result<u8, String> {
     if value == "join-usable" {
         return Ok(39);
@@ -405,6 +405,9 @@ fn coverage_rank(value: &str) -> Result<u8, String> {
     }
     if value == "seeder" {
         return Ok(41);
+    }
+    if value == "soundboard" {
+        return Ok(49);
     }
     value
         .parse()

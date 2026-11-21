@@ -33,6 +33,7 @@ mod relationships;
 mod relay;
 mod restore;
 mod seeder;
+mod soundboard;
 mod spaces;
 
 pub(super) async fn call(
@@ -411,6 +412,7 @@ coverage_ranks! {
     39 => join_usable::run(exec).await,
     40 => polls::polls(exec).await,
     41 => seeder::run(exec).await,
+    49 => soundboard::run(exec).await,
 }
 
 #[cfg(test)]
