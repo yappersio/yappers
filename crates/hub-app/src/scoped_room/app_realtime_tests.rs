@@ -33,7 +33,13 @@ use super::{
 
 const LIVE_BOUND: Duration = Duration::from_secs(10);
 const SETTLE_BOUND: Duration = Duration::from_secs(120);
-const INSTANCE: WebxdcInstanceId = [0x4a; 16];
+/// The app room's state epoch every test pins.
+const STATE_EPOCH: u32 = 1;
+
+/// The app room's instance id, as its place derives it (HUNT-apps-6).
+fn instance_of(room_id: RoomId, channel_id: RoomChannelId) -> WebxdcInstanceId {
+    hub_core::webxdc::app_room_instance_id(room_id, channel_id, STATE_EPOCH)
+}
 
 type Key = (AccountId, DeviceId);
 
@@ -248,12 +254,12 @@ fn attach_transport(network: &MemoryVoiceNetwork, account: &TestAccount) {
 fn hold_instance(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
     let record = hub_store::WebxdcInstance {
         account: account.account_id(),
-        instance: INSTANCE,
+        instance: instance_of(room_id, channel_id),
         created_by: account.account_id(),
         place: hub_store::WebxdcPlace::AppRoom {
             room_id,
             channel_id,
-            state_epoch: 1,
+            state_epoch: STATE_EPOCH,
             lane_id: RoomOperationId::from_bytes([1; 32]),
             pin_operation_id: RoomOperationId::from_bytes([2; 32]),
             bundle_hash: [3; 32],
@@ -387,7 +393,7 @@ impl Room {
             &account.device,
             self.room_id,
             self.app,
-            INSTANCE,
+            instance_of(self.room_id, self.app),
         )
     }
 
@@ -439,7 +445,7 @@ fn frame_from(
         sender_account_id: account.account_id(),
         sender_device_id: account.device.device_id(),
         sender_device_generation: account.device.generation(),
-        instance: INSTANCE,
+        instance: instance_of(room.room_id, room.app),
         sequence,
         payload: BoundedBytes::new(payload.to_vec()).unwrap(),
         ext: OpaqueExtensions::default(),
