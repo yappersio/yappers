@@ -706,3 +706,93 @@ fn an_epoch_the_issuer_cannot_open_is_sealed_by_a_channel_managers_next_send() {
     let expected = ["first epoch", "second epoch", "third epoch"];
     assert_eq!(readable_texts(&dave, room_id, channel_id), expected);
 }
+
+/// HUNT-sync-3: a `FROM_GRANT` joiner whose clock runs a few minutes ahead -- inside
+/// `ALLOWED_CLOCK_SKEW_MS`, so its acceptance is admitted at once -- anchors its history at its
+/// own signed acceptance time. Every message the Space's honest clocks stamp in the minutes
+/// after the join (the "welcome!" replies) then sits below the anchor, and the joiner never
+/// lists it, although it was written after the join was admitted and sealed.
+#[test]
+#[ignore = "HUNT-sync-3: a FROM_GRANT joiner whose clock is ahead never sees messages sent right after its join"]
+fn hunt_sync_a_from_grant_joiner_with_a_fast_clock_misses_messages_sent_after_its_join() {
+    let owner = TestAccount::create("hunt-skew-owner");
+    let bob = TestAccount::create("hunt-skew-bob");
+    let dave = TestAccount::create("hunt-skew-dave");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    register_all(&[&owner, &bob, &dave], room_id);
+    let owner_rooms = owner.app.scoped_rooms();
+    owner_rooms
+        .set_history_policy(
+            owner.device(),
+            room_id,
+            RoomHistoryEntitlement::FROM_GRANT,
+            2_000,
+        )
+        .expect("owner shows new members only what follows their join");
+    // Dave's clock runs four minutes ahead of the others: inside the allowed skew.
+    let skew_ms = 4 * 60 * 1_000;
+    assert!(skew_ms < hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    let ticket = owner_rooms
+        .invite(owner.device(), room_id, dave.account_id(), 3_000)
+        .expect("invite dave");
+    import_scope(&owner, &dave, room_id, authoring::space_scope(room_id));
+    let dave_rooms = dave.app.scoped_rooms();
+    let request = dave_rooms
+        .request_join(dave.device(), &ticket, 3_010 + skew_ms)
+        .expect("build join request");
+    let acceptance = dave_rooms
+        .accept_join(dave.device(), &ticket, request, 3_020 + skew_ms)
+        .expect("dave accepts the invite");
+    let acceptance_id = acceptance.unsigned.operation_id;
+    let report = owner_rooms
+        .import_operations(room_id, vec![acceptance], Vec::new())
+        .expect("the owner imports the acceptance");
+    assert!(report.admitted.contains(&acceptance_id), "{report:?}");
+    owner_rooms
+        .seal_open_channels(owner.device(), room_id, dave.account_id(), 3_030)
+        .expect("the owner seals dave the open channel");
+    // After the join is admitted and sealed, bob (an honest clock) welcomes dave.
+    catch_up(&owner, &bob, room_id, channel_id);
+    send(&bob, room_id, channel_id, "welcome dave", 4_000);
+    catch_up(&bob, &owner, room_id, channel_id);
+    catch_up(&owner, &dave, room_id, channel_id);
+    assert_eq!(
+        readable_texts(&dave, room_id, channel_id),
+        ["welcome dave"],
+        "a message written after dave's join was admitted must reach dave"
+    );
+}
+
+/// HUNT-sync-4: the same anchor, seen from a writer whose clock runs a minute behind: its reply,
+/// written after it caught up on the join and the seal, is signed below the joiner's anchor and
+/// never reaches the joiner.
+#[test]
+#[ignore = "HUNT-sync-4: a writer whose clock is a minute behind is never shown to a FROM_GRANT joiner after the join"]
+fn hunt_sync_a_slow_writer_reply_after_a_from_grant_join_never_reaches_the_joiner() {
+    let owner = TestAccount::create("hunt-slow-owner");
+    let bob = TestAccount::create("hunt-slow-bob");
+    let dave = TestAccount::create("hunt-slow-dave");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    register_all(&[&owner, &bob, &dave], room_id);
+    owner
+        .app
+        .scoped_rooms()
+        .set_history_policy(
+            owner.device(),
+            room_id,
+            RoomHistoryEntitlement::FROM_GRANT,
+            2_000,
+        )
+        .expect("owner shows new members only what follows their join");
+    join_through(&owner, &dave, room_id, 100_000);
+    // Bob catches up on the join and the seal, then replies; his clock is a minute behind.
+    catch_up(&owner, &bob, room_id, channel_id);
+    send(&bob, room_id, channel_id, "welcome dave", 100_040 - 60_000);
+    catch_up(&bob, &owner, room_id, channel_id);
+    catch_up(&owner, &dave, room_id, channel_id);
+    assert_eq!(
+        readable_texts(&dave, room_id, channel_id),
+        ["welcome dave"],
+        "a reply written after bob saw dave's join must reach dave"
+    );
+}
