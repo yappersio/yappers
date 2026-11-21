@@ -239,3 +239,28 @@ async fn recovery_words_never_appear_in_captured_tracing_even_when_debugged() {
         assert!(!logs.contains(word), "recovery word leaked into tracing");
     }
 }
+
+/// HUNT-recovery-2: recovery words typed on a Turkish keyboard. With Caps Lock on, the `i` key
+/// types `İ` (U+0130), and a Turkish-locale lowercasing of `I` gives `ı` (U+0131). Every
+/// BIP39 English word is ASCII, so both can only mean `i`; the import refuses them instead.
+#[test]
+#[ignore = "HUNT-recovery-2: recovery words with Turkish İ/ı are refused instead of read as i"]
+fn hunt_recovery_2_turkish_keyboard_words_import_as_the_same_account() {
+    const PHRASE: &str =
+        "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    let expected = hub_crypto::AccountMnemonic::import(PHRASE)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap()
+        .account_id();
+    let caps_lock_turkish = PHRASE.to_ascii_uppercase().replace('I', "\u{130}");
+    let turkish_lowercase = PHRASE.replace('i', "\u{131}");
+    for typed in [caps_lock_turkish, turkish_lowercase] {
+        let imported = hub_crypto::AccountMnemonic::import(&typed)
+            .unwrap_or_else(|error| panic!("{typed:?} was refused: {error:?}"));
+        assert_eq!(
+            imported.derive_root_signing_key().unwrap().account_id(),
+            expected
+        );
+    }
+}
