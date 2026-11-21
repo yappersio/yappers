@@ -504,8 +504,9 @@ fn delete_removes_the_dm_and_its_edit() {
     crate::message_archive::audit(&store.database()).unwrap();
 }
 
+/// The pending bound keeps a conversation's newest rows; a delete it drops is never lost.
 #[test]
-fn pending_changes_keep_the_newest_per_conversation() {
+fn pending_changes_keep_the_newest_per_conversation_and_never_lose_a_delete() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(142);
@@ -548,12 +549,11 @@ fn pending_changes_keep_the_newest_per_conversation() {
         )
         .unwrap()
     };
-    // The oldest waiting delete went to keep the bound; the next one still waits.
-    assert!(matches!(
-        arrive(0),
-        MessageArchiveInsertOutcome::Inserted { .. }
-    ));
+    // HUNT-sync: the oldest waiting delete left the bound as its tombstone, so its DM never
+    // shows; the next one still waits as a pending row.
+    assert_eq!(arrive(0), MessageArchiveInsertOutcome::Deleted);
     assert_eq!(arrive(1), MessageArchiveInsertOutcome::Deleted);
+    crate::message_archive::audit(&store.database()).unwrap();
 }
 
 fn table_rows(

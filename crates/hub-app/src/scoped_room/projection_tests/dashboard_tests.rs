@@ -440,7 +440,8 @@ fn dashboard_respects_from_grant_history_for_unread_mentions_and_recent_activity
             },
             RoomChannelAccessMode::READ_WRITE,
             Some(hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT),
-            2000,
+            // Past the clock-skew margin after the earlier mention (HUNT-sync-3/4).
+            402_000,
         )
         .unwrap();
     for scope in [
@@ -469,7 +470,7 @@ fn dashboard_respects_from_grant_history_for_unread_mentions_and_recent_activity
     assert_eq!(before.mention_count, 0);
     assert_eq!(before.last_activity_ms, None);
     rooms
-        .send_text(owner.device(), room, channel, "@Deniz after grant", 2100)
+        .send_text(owner.device(), room, channel, "@Deniz after grant", 402_100)
         .unwrap();
     transfer(&owner, &member, room, channel);
     derive_all(&member, room);
@@ -481,5 +482,5 @@ fn dashboard_respects_from_grant_history_for_unread_mentions_and_recent_activity
         .remove(0);
     assert_eq!(after.unread_count, 1);
     assert_eq!(after.mention_count, 1);
-    assert_eq!(after.last_activity_ms, Some(2100));
+    assert_eq!(after.last_activity_ms, Some(402_100));
 }

@@ -232,7 +232,7 @@ pub(super) fn objectless_from(
 /// The earliest creation time whose channel objects `account_id` reads in
 /// `channel_id` by this device's governance (design section 3.7, O3): 0 for
 /// the owner, an Admin and a reader of every retained epoch, the anchor's
-/// creation time for a `FROM_GRANT` reader, and `None` without access.
+/// floor ([`hub_room::ScopedHistoryAnchor::floor_ms`]) for a `FROM_GRANT` reader, and `None` without access.
 pub(super) fn channel_objects_from(
     app: &HubApp,
     room_id: RoomId,
@@ -242,7 +242,7 @@ pub(super) fn channel_objects_from(
     let state = governance::state(app, room_id)?;
     Ok(match state.channel_history(account_id, channel_id) {
         Some(ScopedChannelHistory::AllRetained) => Some(0),
-        Some(ScopedChannelHistory::FromAnchor(anchor)) => Some(anchor.created_at_ms),
+        Some(ScopedChannelHistory::FromAnchor(anchor)) => Some(anchor.floor_ms()),
         None => None,
     })
 }

@@ -12033,10 +12033,12 @@ fn owner_and_admins_read_every_channel_whole_and_a_member_from_its_join() {
 }
 
 /// A `FROM_GRANT` member is shown the open channel's content from its join
-/// on: OWNER's message signed before the join is hidden, while one signed
-/// after it shows though OWNER's writer lane never saw the join -- no lane
-/// can, so the signed times decide -- and so does MEMBER's own. Hidden
-/// content stays admitted with effect, and the owner is shown all of it.
+/// on, less the clock-skew margin (HUNT-sync-3/4): OWNER's message signed
+/// moments before the join shows within the margin, content below the
+/// anchor's floor is hidden, and one signed after the join shows though
+/// OWNER's writer lane never saw the join -- no lane can, so the signed times
+/// decide -- and so does MEMBER's own. Every message stays admitted with
+/// effect, and the owner is shown all of it.
 #[test]
 fn a_from_grant_member_is_shown_content_from_its_anchor_on() {
     let space = build_history_space();
@@ -12082,10 +12084,20 @@ fn a_from_grant_member_is_shown_content_from_its_anchor_on() {
     let operations = space.with(&[&owner_open, &before, &concurrent, &member_open, &after]);
     let state = reduce_scoped_space(space.room, &operations).unwrap();
     let history = state.channel_history(MEMBER, space.channel).unwrap();
-    for (message, shown) in [(&before, false), (&concurrent, true), (&after, true)] {
+    for message in [&before, &concurrent, &after] {
         assert!(state.is_effective(message.unsigned.operation_id));
-        assert_eq!(history.shows(message.unsigned.id_body.created_at_ms), shown);
+        assert!(history.shows(message.unsigned.id_body.created_at_ms));
     }
+    let hub_room::ScopedChannelHistory::FromAnchor(anchor) = history else {
+        panic!("a FROM_GRANT member reads from an anchor: {history:?}");
+    };
+    assert!(before.unsigned.id_body.created_at_ms < anchor.created_at_ms);
+    assert_eq!(
+        anchor.floor_ms(),
+        anchor
+            .created_at_ms
+            .saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+    );
     let owner_history = state.channel_history(OWNER, space.channel).unwrap();
     assert!(owner_history.shows(before.unsigned.id_body.created_at_ms));
 }

@@ -1,6 +1,7 @@
 //! Maintained Iroh Blobs adapter for immutable ciphertext.
 
 mod bounded_get;
+mod damage;
 mod journal;
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::BlobReconciliationMetrics;
@@ -192,12 +193,20 @@ impl FilesystemBlobStore {
         // which does not return promptly for an unusable root; reject that root first.
         std::fs::create_dir_all(root).map_err(|error| BlobStoreError::upstream("root", error))?;
         let pin_journal = journal::PinJournal::load(root.to_path_buf()).await?;
+        // HUNT-sync-1: Iroh Blobs' store actor dies on a damaged database without its load
+        // returning, so the file is checked first and the load itself runs under a deadline.
+        damage::preflight_blob_database(root.join("blobs.db")).await?;
         let gc = BlobGcController::new();
         let mut options = Options::new(root);
         options.gc = Some(gc.config());
-        let inner = FsStore::load_with_opts(root.join("blobs.db"), options)
-            .await
-            .map_err(|error| BlobStoreError::upstream("load", error))?;
+        let inner =
+            damage::within_deadline(FsStore::load_with_opts(root.join("blobs.db"), options))
+                .await
+                .ok_or_else(|| BlobStoreError::DamagedStore {
+                    file: "blobs.db",
+                    detail: "the load did not finish before its deadline".to_owned(),
+                })?
+                .map_err(|error| BlobStoreError::upstream("load", error))?;
         let store = Self {
             paths: iroh_blobs::store::fs::options::PathOptions::new(root),
             inner,
@@ -2341,6 +2350,10 @@ pub enum BlobStoreError {
     SpaceBlobFetchInterrupted,
     #[error("Space attachment fetch size differs: expected {expected}, actual {actual}")]
     SpaceBlobFetchSizeMismatch { expected: u64, actual: u64 },
+    /// D4: one of the store's database files is damaged -- redb reported damage, panicked on
+    /// it, or did not open it before its deadline. Moving the store aside is the way forward.
+    #[error("content store file {file} is damaged: {detail}")]
+    DamagedStore { file: &'static str, detail: String },
     #[error("blob store {operation} failed: {detail}")]
     Upstream {
         operation: &'static str,
@@ -2363,17 +2376,6 @@ pub enum BlobStoreError {
     GcTaskJoin(tokio::task::JoinError),
 }
 
-/// The corruption markers a lower crate's erased error message can carry. A journal this build
-/// does not know is not damage: it is data a newer app wrote, and moving the store aside would
-/// throw it away.
-fn is_corruption_text(detail: &str) -> bool {
-    let detail = detail.to_ascii_lowercase();
-    detail.contains("corrupt")
-        || detail.contains("repair")
-        || detail.contains("inconsistent database")
-        || detail.contains("invalid data")
-}
-
 impl BlobStoreError {
     /// Wraps a lower crate's error as [`Self::Upstream`].
     #[must_use]
@@ -2384,15 +2386,11 @@ impl BlobStoreError {
         }
     }
 
-    /// Whether this is a corruption-class load failure: redb found damaged pages or aborted a
-    /// repair. The underlying crates erase their error types here, so the message is the only
-    /// classification left (D4).
+    /// Whether this is a corruption-class load failure (D4): a database of the store is damaged
+    /// ([`Self::DamagedStore`]), so moving the store aside is the way forward.
     #[must_use]
-    pub fn is_corruption(&self) -> bool {
-        match self {
-            Self::Upstream { detail, .. } => is_corruption_text(detail),
-            _ => false,
-        }
+    pub const fn is_corruption(&self) -> bool {
+        matches!(self, Self::DamagedStore { .. })
     }
 
     /// A collection that refused before touching anything: its claim is
