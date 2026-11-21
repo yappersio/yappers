@@ -8,9 +8,6 @@ use hub_audio_platform::{
     MicTestBridge, MicTestControls,
 };
 
-// The sound preview plays through the desktop output only in this tree; the phone preview is
-// wired on `fix/small-0-0-2-2026-11-21` (e9d1ca23f).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::voice_audio::SoundPreviewStreams;
 use crate::voice_audio::{
     MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
