@@ -1,66 +1,44 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { directStickerBytes, type ConversationStickerSnapshot } from "../../bridge/backend";
-import "../expressions/expressions.css";
+import { StickerFigure } from "../expressions/StickerFigure";
+import { useStickerBytes } from "../expressions/useStickerBytes";
+
+/** The host's refusals of a DM sticker's bytes: no fetch or wait changes them. */
+export const DM_STICKER_REFUSALS: ReadonlySet<string> = new Set([
+  "dm_attachment_corrupt",
+  "dm_attachment_preview_too_large",
+  "dm_attachment_not_found",
+  "dm_attachment_invalid_input",
+]);
 
 /**
  * One DM sticker (review M4): its checked WebP at most 160 px, the title as
- * its alt text, and no file chrome. Bytes that do not load, or that the host
- * refuses because they do not hash to the sticker's id, show `fallback`, the
- * ordinary file card, never an empty row.
+ * its alt text, and no file chrome. A received sticker this device does not
+ * hold is fetched by the host first, without anyone asking, while the row
+ * shows its loading tile. Bytes the host refuses because they do not hash to
+ * the sticker's id show `fallback`, the ordinary file card; so does a fetch
+ * that failed, until the file arrives (`held`).
  */
 export function DmStickerView({
   peerAccountId,
   deliveryId,
+  held,
   sticker,
   fallback,
 }: {
   peerAccountId: string;
   deliveryId: string;
+  /** Whether this device holds the sticker's file. */
+  held: boolean;
   sticker: ConversationStickerSnapshot;
   fallback: ReactNode;
 }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    let created: string | null = null;
-    directStickerBytes(peerAccountId, deliveryId)
-      .then((bytes) => {
-        if (!live) return;
-        const copy = new ArrayBuffer(bytes.byteLength);
-        new Uint8Array(copy).set(bytes);
-        created = URL.createObjectURL(new Blob([copy], { type: "image/webp" }));
-        setUrl(created);
-      })
-      .catch(() => {
-        if (live) setFailed(true);
-      });
-    return () => {
-      live = false;
-      if (created !== null) URL.revokeObjectURL(created);
-    };
-  }, [peerAccountId, deliveryId]);
-
-  if (failed) return <>{fallback}</>;
-  if (url === null) {
-    return (
-      <div
-        data-scope="sticker-message"
-        data-part="loading"
-        className="hub-has-scope hub-scope-sticker-message hub-has-part hub-part-loading"
-        aria-hidden="true"
-      />
-    );
-  }
-  return (
-    <figure
-      data-scope="sticker-message"
-      data-part="root"
-      className="hub-has-scope hub-scope-sticker-message hub-has-part hub-part-root"
-    >
-      <img src={url} alt={sticker.title} draggable={false} />
-    </figure>
+  const view = useStickerBytes(
+    `${peerAccountId}:${deliveryId}`,
+    held,
+    () => directStickerBytes(peerAccountId, deliveryId),
+    (code) => DM_STICKER_REFUSALS.has(code),
   );
+  return <StickerFigure view={view} title={sticker.title} fallback={fallback} />;
 }

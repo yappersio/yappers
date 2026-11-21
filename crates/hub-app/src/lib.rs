@@ -383,12 +383,13 @@ pub use device_management::{
 pub use dm_attachments::{
     DirectMessageAttachmentError, DirectMessageAttachmentExportOutcome,
     DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
-    DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment, StagedDirectMessageSticker,
-    direct_message_attachment, direct_message_sticker_bytes, export_direct_message_attachment,
-    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
-    preflight_direct_message_attachment_fetch, preview_direct_message_attachment,
-    release_direct_message_attachments, stage_direct_message_attachments,
-    stage_direct_message_sticker,
+    DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment,
+    DirectMessageStickerAttachment, StagedDirectMessageSticker, direct_message_attachment,
+    direct_message_sticker_attachment, direct_message_sticker_bytes,
+    export_direct_message_attachment, export_direct_message_attachment_with_protection,
+    inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
+    preview_direct_message_attachment, release_direct_message_attachments,
+    stage_direct_message_attachments, stage_direct_message_sticker,
 };
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,

@@ -34,7 +34,8 @@ use hub_app::{
     ConversationAttachment, DirectMessageAttachmentError, DirectMessageAttachmentFetchError,
     DirectMessageOutgoingAttachment, DirectMessageSharedContentPage, DirectMessageSharedItem,
     MessageHistoryError, ScopedAttachmentState, ScopedSharedContentPage, ScopedSharedItem,
-    SharedContentError, SharedContentKind, direct_message_attachment, direct_message_sticker_bytes,
+    SharedContentError, SharedContentKind, direct_message_attachment,
+    direct_message_sticker_attachment, direct_message_sticker_bytes,
     export_direct_message_attachment_with_protection, preview_direct_message_attachment,
     release_direct_message_attachments, scoped_channel_shared_content,
     stage_direct_message_attachments, stage_direct_message_sticker,
@@ -846,16 +847,58 @@ impl DesktopState {
         sent
     }
 
-    /// One DM sticker's canonical WebP (review M4), refused unless this
-    /// device holds it and its bytes hash to the sticker's id, so the row
-    /// falls back to the ordinary file card.
+    /// One DM sticker's canonical WebP (review M4), fetched first from the
+    /// sender's devices or the mailbox when this device does not hold it yet,
+    /// so a received sticker shows without anyone asking: it is bounded by
+    /// `STICKER_MAX_BYTES` and is the friend's own content, never a third
+    /// party's, so no download setting or tap-to-load holds it back. Refused
+    /// unless its bytes hash to the sticker's id, so the row falls back to
+    /// the ordinary file card; a failed fetch keeps its own code.
     pub async fn dm_sticker_bytes(
         &self,
         peer_account_id: String,
         delivery_id: String,
     ) -> Result<Vec<u8>, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
-        let delivery_id = parse_delivery_id(&delivery_id)?;
+        let delivery = parse_delivery_id(&delivery_id)?;
+        let attachment = {
+            let device = self
+                .bind_device_for_read(DesktopStateError::DeviceUnlock, || {
+                    DesktopStateError::StateUnavailable
+                })
+                .await?;
+            direct_message_sticker_attachment(
+                &self.app,
+                device.signing_device(),
+                device.identity().account_id(),
+                peer_account,
+                delivery,
+            )
+            .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?
+        };
+        if !attachment.held {
+            self.dm_fetch_attachment(
+                peer_account_id,
+                delivery_id,
+                encode_id(attachment.content_id.as_bytes()),
+                super::attachment_safety::ReceivedAttachmentFetchPurpose::Automatic,
+                super::attachment_safety::ReceivedAttachmentExpectedMetadata {
+                    file_name: attachment.expected.file_name,
+                    media_type: attachment.expected.media_type,
+                    plaintext_bytes: attachment.expected.plaintext_bytes,
+                },
+            )
+            .await?;
+        }
+        self.read_dm_sticker_bytes(peer_account, delivery).await
+    }
+
+    /// The checked bytes of a DM sticker this device holds.
+    async fn read_dm_sticker_bytes(
+        &self,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+    ) -> Result<Vec<u8>, DesktopStateError> {
         let _content_operation = self
             .app
             .begin_content_operation()
@@ -2369,6 +2412,114 @@ mod tests {
             })
             .await
             .expect("DM files between two friends must not hang");
+            mailbox.shutdown().await;
+        }
+
+        /// A local-only desktop state in `directory`.
+        async fn open_state(directory: &tempfile::TempDir) -> DesktopState {
+            DesktopState::open_runtime_with_options(
+                Some(directory.path()),
+                false,
+                hub_net::EndpointMode::LocalOnly,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+        }
+
+        /// A 1 x 1 RGBA PNG, a sticker source.
+        const STICKER_PNG: [u8; 70] = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96,
+            248, 95, 15, 0, 2, 135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+            96, 130,
+        ];
+
+        /// Swarm rank 46: a received DM sticker is fetched without anyone
+        /// asking. B never fetches the file; B's first read of the sticker's
+        /// bytes fetches it from A and returns A's exact checked bytes, and
+        /// the conversation then holds the file.
+        #[tokio::test]
+        async fn a_received_dm_sticker_is_fetched_by_its_first_read() {
+            let mailbox = crate::state::mailbox_test_support::Mailbox::new().await;
+
+            tokio::time::timeout(Duration::from_secs(120), async {
+                let directory_a = tempfile::tempdir().unwrap();
+                let directory_b = tempfile::tempdir().unwrap();
+                let state_a = open_state(&directory_a).await;
+                let state_b = open_state(&directory_b).await;
+                let account_a = account_id(
+                    state_a
+                        .create_seeded_account_fixture(ACCOUNT_A_MNEMONIC.to_owned())
+                        .await
+                        .unwrap(),
+                );
+                state_b
+                    .create_seeded_account_fixture(ACCOUNT_B_MNEMONIC.to_owned())
+                    .await
+                    .unwrap();
+                for state in [&state_a, &state_b] {
+                    state.initialize_content_storage().await.unwrap();
+                    mailbox.configure(state).await;
+                    state.start_network().await.unwrap();
+                }
+                let published_b = state_b.prepare_friend_invite().await.unwrap();
+                let AccountSnapshot::Ready(ready_b) = published_b.account else {
+                    panic!("account B should be ready");
+                };
+                let account_b = ready_b.account_id.clone();
+                let requested = state_a
+                    .request_friend(ready_b.friend_invite.unwrap(), "Account A".to_owned())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    crate::state::mailbox_test_support::wait_pending_request(&state_b).await,
+                    requested.request_id
+                );
+                state_b
+                    .accept_contact(requested.request_id.clone())
+                    .await
+                    .unwrap();
+                crate::state::mailbox_test_support::wait_accepted(&state_a).await;
+
+                let files = tempfile::tempdir().unwrap();
+                let source = files.path().join("wave.png");
+                std::fs::write(&source, STICKER_PNG).unwrap();
+                let imported = json(state_a.expressions_import(&source).unwrap());
+                let sticker_id = imported["stickerId"].as_str().unwrap().to_owned();
+                let canonical = state_a.expressions_sticker_bytes(&sticker_id).unwrap();
+                state_a
+                    .dm_send_sticker(account_b.clone(), sticker_id, "wave".to_owned(), None)
+                    .await
+                    .unwrap();
+
+                let received = conversation_with(&state_b, &account_a, 1).await;
+                let message = &received["messages"][0];
+                assert_eq!(message["attachments"][0]["state"], "not_downloaded");
+                let delivery_id = message["deliveryId"].as_str().unwrap().to_owned();
+                assert_eq!(
+                    state_b
+                        .dm_sticker_bytes(account_a.clone(), delivery_id.clone())
+                        .await
+                        .unwrap(),
+                    canonical
+                );
+                let after = conversation_with(&state_b, &account_a, 1).await;
+                assert_eq!(after["messages"][0]["attachments"][0]["state"], "available");
+                assert_eq!(
+                    state_b
+                        .dm_sticker_bytes(account_a.clone(), delivery_id)
+                        .await
+                        .unwrap(),
+                    canonical,
+                    "a held sticker reads without a second fetch"
+                );
+                for state in [&state_a, &state_b] {
+                    assert!(state.shutdown_network().await.is_clean());
+                }
+            })
+            .await
+            .expect("a DM sticker between two friends must not hang");
             mailbox.shutdown().await;
         }
     }
