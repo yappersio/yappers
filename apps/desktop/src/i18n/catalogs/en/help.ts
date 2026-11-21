@@ -42,7 +42,7 @@ export const helpMessages = {
         },
         readSync: {
           q: "If you read a chat on one device",
-          a: "It's marked read on your other devices too. A device that's offline updates when it's back.",
+          a: "Your other devices show it read too, and its notifications clear there, even on a device that was offline at the time. That covers your 128 most recent channels; older ones catch up when your devices meet.",
         },
         longOffline: {
           q: "If a device was offline for a long time",

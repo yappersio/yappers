@@ -38,7 +38,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         readSync: {
           q: "Bir sohbeti bir cihazda okursan",
-          a: "Diğer cihazlarında da okundu olur. Çevrimdışı bir cihaz geri gelince güncellenir.",
+          a: "Diğer cihazlarında da okundu görünür ve oradaki bildirimleri temizlenir; o sırada çevrimdışı olan cihazda bile. Bu, en son 128 kanalını kapsar; daha eskiler cihazların buluşunca eşitlenir.",
         },
         longOffline: {
           q: "Bir cihaz uzun süre çevrimdışı kaldıysa",
