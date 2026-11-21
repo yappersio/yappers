@@ -10,7 +10,7 @@ export const webxdcMessages = {
   unavailableLine: "Can't open on this device yet",
   unavailableTipLabel: "Why doesn't this open here?",
   unavailableTip:
-    "Mini apps run in a sealed view with no internet access. This device can't build that view yet; open the app on another computer or update Yappers.",
+    "Mini apps run in a sealed view with no internet access. This device can't build that view yet; open the app on another device or update Yappers.",
   paneLabel: (name: string) => `${name}, mini app`,
   paneChat: (chat: string) => `Go to ${chat}`,
   paneFrom: (name: string) => `Sent by ${name}`,

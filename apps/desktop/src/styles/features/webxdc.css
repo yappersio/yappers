@@ -132,6 +132,13 @@
   padding-block-end: env(safe-area-inset-bottom, 0px);
 }
 
+/* On a phone the system bars own the outer insets: the sheet's chrome sits under the status bar
+   and the app's box ends above the gesture bar, like every other full-screen mobile surface. */
+:root[data-mobile-runtime] .hub-scope-webxdc-pane.hub-part-root[data-mode="sheet"] {
+  padding-block-start: var(--hub-mobile-safe-top);
+  padding-block-end: var(--hub-mobile-safe-bottom);
+}
+
 /* Opacity only: the native view is placed on the box as measured, so the box never slides. */
 @keyframes hub-webxdc-pane-in {
   from { opacity: 0; }

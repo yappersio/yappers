@@ -1,11 +1,14 @@
 // The mini app host for one account (note 33, S4): the runner pane, App info and Add app, and the
 // exits the UI sees. Locking the app or the app's chat removes the running view at once (not a
-// hide: Start is needed again after unlock); an account swap clears everything of the last
-// account (the host has closed its view before the swap). Mounted once in the account's shell.
+// hide: Start is needed again after unlock), and so does a phone app going to the background
+// (the host has already hidden and closed its native view); an account swap clears everything of
+// the last account (the host has closed its view before the swap). Mounted once in the account's
+// shell.
 
 import { useEffect } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
 import { WebxdcAddDialog } from "./WebxdcAddDialog";
@@ -42,6 +45,15 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
       stopChat();
       stopRunner();
     };
+  }, []);
+
+  useEffect(() => {
+    if (!isMobileRuntime()) return undefined;
+    const closeIfHidden = () => {
+      if (document.visibilityState === "hidden") void closeWebxdcRunner();
+    };
+    document.addEventListener("visibilitychange", closeIfHidden);
+    return () => document.removeEventListener("visibilitychange", closeIfHidden);
   }, []);
 
   const senderName = runner === null ? "" : runner.instance.createdBy === accountId ? selfName : runner.senderName;
