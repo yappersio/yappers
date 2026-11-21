@@ -1546,6 +1546,11 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
+        // A call the person joins ends a mini app's live session first: its
+        // silent media must never carry into the call (note 33, S7r3).
+        if !self.app.scoped_app_realtime.holds(room_id, channel_id) {
+            self.leave_app_realtime()?;
+        }
         if state.voice_standing(account_id, channel_id).is_none() {
             return Err(ScopedRoomError::NoVoiceStanding {
                 room_id,
@@ -1610,20 +1615,32 @@ impl ScopedRoomUseCases {
     /// its own entry of [`Self::voice_participants`].
     #[must_use]
     pub fn local_voice_channel(&self) -> Option<(RoomId, RoomChannelId)> {
-        self.app
-            .scoped_room_runtime
-            .voice_presence()
-            .local_participation()
+        self.local_voice_call()
             .map(|local| (local.room_id, local.channel_id))
     }
 
+    /// This device's voice call, as [`Self::local_voice_channel`] with its
+    /// join.
     #[must_use]
     pub fn local_voice_join(&self) -> Option<(RoomId, RoomChannelId, VoiceJoinId)> {
+        self.local_voice_call()
+            .map(|local| (local.room_id, local.channel_id, local.join_id))
+    }
+
+    /// This device's participation when it is a voice call: an app room's
+    /// live session (note 33, S7r3) runs on a participation too, but it is
+    /// no call -- no call strip, no "in a call" state, no voice channel.
+    fn local_voice_call(&self) -> Option<LocalVoiceParticipation> {
         self.app
             .scoped_room_runtime
             .voice_presence()
             .local_participation()
-            .map(|local| (local.room_id, local.channel_id, local.join_id))
+            .filter(|local| {
+                !self
+                    .app
+                    .scoped_app_realtime
+                    .holds(local.room_id, local.channel_id)
+            })
     }
 
     /// Leaves the voice channel this device is in (plan slice V4) with a

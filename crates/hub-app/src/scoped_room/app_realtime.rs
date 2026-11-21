@@ -186,6 +186,14 @@ impl ScopedAppRealtime {
     pub(super) fn active(&self) -> bool {
         self.lock().is_some()
     }
+
+    /// Whether the live session runs in `channel_id` of `room_id`: this
+    /// device's participation there is the session's, not a voice call.
+    pub(super) fn holds(&self, room_id: RoomId, channel_id: RoomChannelId) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|session| session.room_id == room_id && session.channel_id == channel_id)
+    }
 }
 
 /// What the link manager hands the session after each of its steps: the
@@ -476,7 +484,14 @@ impl ScopedRoomUseCases {
             let _ = self.leave_voice();
             return Err(error);
         }
-        let Some((_, _, join_id)) = self.local_voice_join() else {
+        let Some(join_id) = self
+            .app
+            .scoped_room_runtime
+            .voice_presence()
+            .local_participation()
+            .filter(|local| local.room_id == room_id && local.channel_id == channel_id)
+            .map(|local| local.join_id)
+        else {
             let _ = self.leave_voice();
             return Err(ScopedAppRealtimeError::Busy);
         };
@@ -624,6 +639,14 @@ pub(super) mod test_support {
             .as_ref()
             .map(|session| session.links.keys().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// Test-only: the session's own join.
+    pub(crate) fn join_id(app: &Arc<HubApp>) -> Option<VoiceJoinId> {
+        app.scoped_app_realtime
+            .lock()
+            .as_ref()
+            .map(|session| session.join_id)
     }
 
     /// Test-only: how many links the session reads.

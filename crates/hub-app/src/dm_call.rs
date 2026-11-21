@@ -889,6 +889,8 @@ impl DmCallUseCases {
         if in_voice_channel {
             return Err(DmCallError::AlreadyInCall);
         }
+        // Accepting ends a mini app's live session, as starting does.
+        let _ = self.app.scoped_rooms().leave_app_realtime();
         call.commands
             .send(CallCommand::Accept(media))
             .map_err(|_| DmCallError::UnknownCall)?;
@@ -955,6 +957,11 @@ impl DmCallUseCases {
     }
 
     fn require_free_slot(&self, state: &DmCallState) -> Result<(), DmCallError> {
+        // A mini app's live session is no call: a DM call ends it first, so
+        // its silent media never holds the voice session (note 33, S7r3).
+        if state.call.is_none() {
+            let _ = self.app.scoped_rooms().leave_app_realtime();
+        }
         if state.call.is_some() || self.app.scoped_rooms().local_voice_channel().is_some() {
             return Err(DmCallError::AlreadyInCall);
         }

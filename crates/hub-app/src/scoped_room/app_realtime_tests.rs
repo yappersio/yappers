@@ -432,11 +432,7 @@ fn frame_from(
     payload: &[u8],
 ) -> AppRealtimeFrame {
     let account = &room.accounts[sender];
-    let (_, _, join_id) = account
-        .app
-        .scoped_rooms()
-        .local_voice_join()
-        .expect("the sender is in the session");
+    let join_id = test_support::join_id(&account.app).expect("the sender is in the session");
     let unsigned = AppRealtimeFrameUnsigned {
         version: WireVersion::new(),
         room_id: room.room_id,
@@ -588,6 +584,52 @@ async fn a_device_in_a_voice_call_is_busy() {
         owner.app.scoped_rooms().local_voice_channel(),
         Some((room.room_id, voice))
     );
+    room.stop().await;
+}
+
+/// S7r3: a live session is no voice call. The device shows in no voice
+/// channel (no call strip, no "in a call", no people count), and joining a
+/// voice channel ends the session and starts a real call there.
+#[tokio::test(start_paused = true)]
+async fn an_app_session_is_no_voice_call_and_a_voice_join_ends_it() {
+    let _clock = TestClock::start();
+    let room = Room::new("ar-not-a-call", 2, &[]).await;
+    let owner = &room.accounts[0];
+    let voice = owner
+        .app
+        .scoped_rooms()
+        .create_voice_channel(
+            &owner.device,
+            room.room_id,
+            "lounge",
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            5_000,
+        )
+        .unwrap();
+    let mut channel = room.join(0).expect("join the live session");
+    let rooms = owner.app.scoped_rooms();
+    assert!(rooms.app_realtime_joined());
+    assert_eq!(rooms.local_voice_channel(), None);
+    assert_eq!(rooms.local_voice_join(), None);
+    assert_eq!(rooms.local_voice_people(), None);
+    // The presence underneath is the app room's, for the links only.
+    assert!(test_support::join_id(&owner.app).is_some());
+
+    rooms
+        .join_voice(&owner.device, room.room_id, voice)
+        .expect("join a voice call");
+    assert!(
+        !rooms.app_realtime_joined(),
+        "the call ended the live session"
+    );
+    assert!(
+        next(&mut channel).await.is_none(),
+        "the app's channel ended"
+    );
+    assert_eq!(rooms.local_voice_channel(), Some((room.room_id, voice)));
     room.stop().await;
 }
 
@@ -762,11 +804,7 @@ async fn a_forwarded_session_relays_and_its_forwarder_cannot_alter_or_forge() {
 
     // A modified listener floods its forwarders: three overruns within a
     // minute and the forwarder drops it from its session.
-    let (_, _, flood_join) = room.accounts[listener]
-        .app
-        .scoped_rooms()
-        .local_voice_join()
-        .unwrap();
+    let flood_join = test_support::join_id(&room.accounts[listener].app).unwrap();
     let forwarders: BTreeSet<Key> = test_support::linked(&room.accounts[listener].app);
     for sequence in 100..106 {
         let frame = frame_from(&room, listener, listener, sequence, &vec![4; 100_000]);
