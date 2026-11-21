@@ -57,6 +57,28 @@ mod judge_tests;
 mod profile;
 
 pub use fingerprint::content_fingerprint;
+
+/// Why a pin following `current` (the app pin it had seen) is refused, if it
+/// is: an epoch below the current one (HUNT-apps-7), a new epoch after a
+/// ledger one (owner addition 2026-11-17), or another ledger mode within the
+/// same epoch (HUNT-apps-10/11). The fold and the subject model
+/// (`governance::rules`) both apply exactly this rule.
+#[must_use]
+pub fn app_pin_refusal(
+    current: &hub_core::room_app_controls::RoomChannelAppSetAction,
+    pin: &hub_core::room_app_controls::RoomChannelAppSetAction,
+) -> Option<ScopedRejectReason> {
+    if pin.state_epoch < current.state_epoch {
+        Some(ScopedRejectReason::AppEpochMovesBack)
+    } else if current.ledger.is_ledger() && pin.state_epoch != current.state_epoch {
+        Some(ScopedRejectReason::LedgerModeEpochDenied)
+    } else if pin.state_epoch == current.state_epoch && pin.ledger != current.ledger {
+        Some(ScopedRejectReason::LedgerModeChangeDenied)
+    } else {
+        None
+    }
+}
+
 #[cfg(any(test, feature = "fold-oracle"))]
 pub use fold::{
     MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedRevocationRecord, ScopedSpaceDenial,
@@ -665,9 +687,17 @@ pub enum ScopedRejectReason {
     #[error("the channel is not an app room")]
     NotAnAppChannel,
     /// Plan slice S1 (owner addition 2026-11-17): an app room in ledger mode
-    /// keeps its state epoch; the mode is turned off by a pin that keeps it.
+    /// keeps its state epoch for good.
     #[error("the app room is in ledger mode, which refuses a new state epoch")]
     LedgerModeEpochDenied,
+    /// HUNT-apps-7: an app room's state epoch never moves back; a pin naming
+    /// an epoch below the current pin's is refused.
+    #[error("the app pin names a state epoch below the current one")]
+    AppEpochMovesBack,
+    /// HUNT-apps-10/11: ledger mode is fixed for the life of a state epoch;
+    /// turning it on takes a new epoch, and a ledger epoch never ends.
+    #[error("ledger mode changes only with a new state epoch")]
+    LedgerModeChangeDenied,
     #[error("issuer lacks manage_space permission for the new-member wait")]
     NewMemberWaitPermissionDenied,
     /// 6e E1: a link invite or revocation names no join link of this room

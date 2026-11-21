@@ -10980,8 +10980,8 @@ fn an_app_room_carries_text_lanes_and_voice_standing() {
 }
 
 /// Plan slice S1 owner addition: the fold refuses a pin that changes
-/// `state_epoch` while ledger mode is on; a pin that keeps the epoch turns
-/// the mode off, and a later pin may then start a new epoch.
+/// `state_epoch` while ledger mode is on, and (HUNT-apps-10) a pin that keeps
+/// the epoch may not turn the mode off, so no two-step reset wipes a ledger.
 #[test]
 fn an_app_room_in_ledger_mode_refuses_a_new_state_epoch() {
     let fixture = build_typed_channel_space(member_permissions(0), RoomChannelType::APP);
@@ -11025,14 +11025,18 @@ fn an_app_room_in_ledger_mode_refuses_a_new_state_epoch() {
         state.rejection_reason(changed.unsigned.operation_id),
         Some(&ScopedRejectReason::LedgerModeEpochDenied)
     );
-    assert!(state.is_effective(off.unsigned.operation_id));
-    assert!(state.is_effective(reset.unsigned.operation_id));
+    assert_eq!(
+        state.rejection_reason(off.unsigned.operation_id),
+        Some(&ScopedRejectReason::LedgerModeChangeDenied)
+    );
+    // The reset follows the refused pin, so it never gains effect either.
+    assert!(!state.is_effective(reset.unsigned.operation_id));
     assert_eq!(
         state.channel_app(fixture.channel).map(|(id, _)| id),
-        Some(reset.unsigned.operation_id)
+        Some(ledger.unsigned.operation_id)
     );
     assert!(
-        !state
+        state
             .channel_app(fixture.channel)
             .expect("a current pin")
             .1

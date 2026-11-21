@@ -1209,6 +1209,34 @@ fn current_among(
     subject: SubjectId,
     includes: impl Fn(NodeId) -> bool,
 ) -> Option<NodeId> {
+    heads_among(ctx, subject, includes)
+        .into_iter()
+        .max_by_key(|node| conflict_key(ctx, *node))
+}
+
+/// HUNT-apps-7: a channel's current app pin: of its effective
+/// `CHANNEL_APP_SET`s no other one had seen, the one of the highest state
+/// epoch, then the greatest by the conflict order, so a concurrent pin never
+/// moves the epoch back.
+fn current_app(ctx: &Ctx<'_>, subject: SubjectId) -> Option<NodeId> {
+    let epoch = |node: NodeId| match &ctx.graph().nodes[node].action {
+        Action::ChannelAppSet(app) => app.state_epoch,
+        _ => 0,
+    };
+    heads_among(ctx, subject, |node| {
+        matches!(ctx.graph().nodes[node].action, Action::ChannelAppSet(_))
+    })
+    .into_iter()
+    .max_by_key(|node| (epoch(*node), conflict_key(ctx, *node)))
+}
+
+/// Of `subject`'s effective records that `includes`, those no other one had
+/// seen.
+fn heads_among(
+    ctx: &Ctx<'_>,
+    subject: SubjectId,
+    includes: impl Fn(NodeId) -> bool,
+) -> Vec<NodeId> {
     let graph = ctx.graph();
     let effective: Vec<NodeId> = ctx
         .subject(subject)
@@ -1241,7 +1269,7 @@ fn current_among(
         .iter()
         .copied()
         .filter(|node| !dominated(*node))
-        .max_by_key(|node| conflict_key(ctx, *node))
+        .collect()
 }
 
 /// ADR 0061: the category `category_id` names, when it was created: a bogus

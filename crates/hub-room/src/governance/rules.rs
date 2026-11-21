@@ -6880,20 +6880,18 @@ impl<'a> Ctx<'a> {
         let Action::ChannelAppSet(pin) = &self.record(node).action else {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
         };
-        if self
-            .current_channel_app(node, channel)
-            .is_some_and(|(_, current)| {
-                current.ledger.is_ledger() && pin.state_epoch != current.state_epoch
-            })
+        if let Some((_, current)) = self.current_channel_app(node, channel)
+            && let Some(reason) = crate::scoped_space::app_pin_refusal(current, pin)
         {
-            return Ok(reject(ScopedRejectReason::LedgerModeEpochDenied));
+            return Ok(reject(reason));
         }
         Ok(verdict)
     }
 
     /// The channel's current app pin as `node` had seen it: of the effective
     /// `CHANNEL_APP_SET`s in its causal past that no other such pin had seen,
-    /// the greatest by the conflict order (see [`super::state::current_among`]).
+    /// the one of the highest state epoch, then the greatest by the conflict
+    /// order (HUNT-apps-7, as `super::state::current_app` reads it).
     fn current_channel_app(
         &self,
         node: NodeId,
@@ -6926,11 +6924,19 @@ impl<'a> Ctx<'a> {
         seen.iter()
             .copied()
             .filter(|pin| !dominated(*pin))
-            .max_by_key(|pin| self.conflict_key(*pin))
+            .max_by_key(|pin| (self.app_pin_epoch(*pin), self.conflict_key(*pin)))
             .and_then(|pin| match &self.record(pin).action {
                 Action::ChannelAppSet(app) => Some((pin, app)),
                 _ => None,
             })
+    }
+
+    /// A `CHANNEL_APP_SET`'s state epoch, 0 for any other record.
+    fn app_pin_epoch(&self, pin: NodeId) -> u32 {
+        match &self.record(pin).action {
+            Action::ChannelAppSet(app) => app.state_epoch,
+            _ => 0,
+        }
     }
 
     /// A pin (today's `authorize_message_pinned`): one that had seen a live

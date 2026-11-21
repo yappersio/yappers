@@ -53,7 +53,7 @@ use hub_core::governance_checkpoint::{CheckpointList, CheckpointSet};
 use super::{
     GovernanceDenial, GovernanceJoinLink, GovernanceOwnershipOffer, GovernanceState,
     GovernanceWordFilterPart, GovernanceWordFilterVersion, KeptRowsCommitment, LiveGrant,
-    LossRecords, Member, SpaceRowKey, conflict_key, current, effective_of,
+    LossRecords, Member, SpaceRowKey, conflict_key, current, current_app, effective_of,
 };
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
@@ -1508,12 +1508,11 @@ impl Book {
                 _ => None,
             },
         );
-        let app = current(ctx, field(ChannelField::App), |action| {
-            matches!(action, Action::ChannelAppSet(_))
-        })
-        .and_then(|node| match &graph.nodes[node].action {
-            Action::ChannelAppSet(app) => Some((graph.nodes[node].id(), app.clone())),
-            _ => None,
+        let app = current_app(ctx, field(ChannelField::App)).and_then(|node| {
+            match &graph.nodes[node].action {
+                Action::ChannelAppSet(app) => Some((graph.nodes[node].id(), app.clone())),
+                _ => None,
+            }
         });
         state.channel_apps.set(channel, app);
         let archived = effective_of(ctx, SubjectId::ChannelArchived(channel))
