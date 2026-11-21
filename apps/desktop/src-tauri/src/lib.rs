@@ -109,6 +109,8 @@ mod server_link_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
+mod soundboard_commands;
+mod soundboard_pack;
 mod startup_notice_commands;
 mod startup_recovery;
 mod state;
@@ -955,6 +957,19 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_mic_test,
             scoped_voice_commands::scoped_voice_peer_volumes,
             scoped_voice_commands::scoped_voice_set_peer_volume,
+            soundboard_commands::soundboard_default_pack,
+            soundboard_commands::scoped_space_sounds,
+            soundboard_commands::scoped_add_space_sound,
+            soundboard_commands::scoped_update_space_sound,
+            soundboard_commands::scoped_remove_space_sound,
+            soundboard_commands::scoped_fetch_space_sound,
+            soundboard_commands::soundboard_settings,
+            soundboard_commands::soundboard_set_settings,
+            soundboard_commands::soundboard_favourites,
+            soundboard_commands::soundboard_set_favourites,
+            soundboard_commands::soundboard_play,
+            soundboard_commands::soundboard_preview,
+            soundboard_commands::soundboard_preview_source,
             dm_call_commands::dm_call_start,
             dm_history_share_commands::dm_history_share_state,
             dm_history_share_commands::dm_history_share_ask,
@@ -1237,6 +1252,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     invalidation::spawn(app.clone(), runtime);
     scoped_voice_commands::spawn_events(app.clone(), runtime);
     dm_call_commands::spawn_events(app.clone(), runtime);
+    soundboard_commands::spawn_events(app.clone(), runtime);
     #[cfg(target_os = "ios")]
     ios_callkit::spawn(app.clone(), runtime);
     #[cfg(target_os = "android")]

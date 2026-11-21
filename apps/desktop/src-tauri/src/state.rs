@@ -348,6 +348,7 @@ pub use scoped_presence_scale::{
 };
 mod scoped_roles;
 mod scoped_space_settings;
+mod scoped_space_sounds;
 mod scoped_spaces;
 pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
@@ -396,6 +397,7 @@ pub use scoped_space_settings::{
     ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse,
     ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
 };
+pub use scoped_space_sounds::{SoundboardAddResultDto, SpaceSoundDto};
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{
     ScopedCancelInviteResponse, ScopedChannelType, ScopedCreateChannelResponse,
@@ -411,6 +413,7 @@ pub use scoped_voice::{
     ScopedVoiceDevicesResponse, ScopedVoiceLevel, ScopedVoiceMicTestResponse,
     ScopedVoiceParticipantsResponse, ScopedVoicePeerVolumeResponse, ScopedVoicePeerVolumesResponse,
     ScopedVoiceSpeakersResponse, ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
+    SoundRefDto, SoundboardPlayedEvent, SoundboardSettings,
 };
 pub use scoped_word_filter::{
     ScopedHeldMessagesResponse, ScopedOutgoingTextCheckResponse, ScopedWordFilterEntryInput,
@@ -1148,6 +1151,10 @@ pub enum DesktopStateError {
     /// The presence settings could not be saved (plan slice S44f).
     PresenceSettingsUnavailable,
     Scoped(ScopedErrorKind),
+    /// Soundboard: this device's plays are spent; the next comes back in `retry_after_ms`.
+    SoundboardRateLimited {
+        retry_after_ms: u64,
+    },
     /// A DM call command was refused (see `state/dm_calls.rs`).
     DmCall(dm_calls::DmCallErrorKind),
     /// A DM file command was refused (test round 1, T29h; see

@@ -15,6 +15,12 @@
 //! range is dropped. Only volumes that differ from the default are kept, at
 //! most [`MAX_PEER_VOLUMES`]. A change may apply without being saved -- while
 //! a slider is dragged -- and is saved once it settles.
+//!
+//! ## Soundboard
+//!
+//! The soundboard's master volume and each person's sound volume
+//! (`soundboard.rs`, which keeps them) reach every media the same way, apart
+//! from the voice volumes.
 
 use hub_core::sync::LockExt;
 use std::{
@@ -71,6 +77,8 @@ pub(super) struct MediaHub {
 struct HubState {
     tuning: VoiceTuning,
     volumes: BTreeMap<AccountId, PeerVolume>,
+    soundboard_master: PeerVolume,
+    soundboard_peers: BTreeMap<AccountId, PeerVolume>,
     /// The medias bound so far that have not been found stopped.
     bound: Vec<VoiceMediaSettings>,
 }
@@ -95,6 +103,17 @@ fn parse_stored_volumes(stored: StoredVolumes) -> BTreeMap<AccountId, PeerVolume
         .collect()
 }
 
+/// Gives `media` the soundboard's volumes `state` holds.
+fn apply_soundboard(state: &HubState, media: &VoiceMediaSettings) {
+    media.set_soundboard_master(state.soundboard_master);
+    media.set_soundboard_peer_volumes(
+        state
+            .soundboard_peers
+            .iter()
+            .map(|(account, volume)| (*account, *volume)),
+    );
+}
+
 impl MediaHub {
     /// A hub over `data_dir`'s saved volumes, tuning every media `tuning`
     /// until told otherwise.
@@ -113,6 +132,8 @@ impl MediaHub {
             state: Mutex::new(HubState {
                 tuning: tuning.clamped(),
                 volumes,
+                soundboard_master: PeerVolume::default(),
+                soundboard_peers: BTreeMap::new(),
                 bound: Vec::new(),
             }),
         }
@@ -137,7 +158,24 @@ impl MediaHub {
                 .iter()
                 .map(|(account, volume)| (*account, *volume)),
         );
+        apply_soundboard(&state, &media);
         state.bound.push(media);
+    }
+
+    /// Plays every soundboard sound at `master` and each person's at their
+    /// volume in `peers`, on every media that runs and every one bound later.
+    pub(super) fn set_soundboard(
+        &self,
+        master: PeerVolume,
+        peers: BTreeMap<AccountId, PeerVolume>,
+    ) {
+        let mut state = self.state();
+        state.soundboard_master = master;
+        state.soundboard_peers = peers;
+        state.bound.retain(|bound| !bound.is_stopped());
+        for media in &state.bound {
+            apply_soundboard(&state, media);
+        }
     }
 
     /// How every media is tuned.

@@ -28,6 +28,9 @@
 //! - [`SyntheticVoice`] stands in for the audio devices: voice media opens
 //!   on a backend that submits synthetic frames into the real capture path
 //!   and drains the real playback mix (`synthetic_voice.rs`).
+//! - [`install_soundboard_log`] appends every soundboard play the device
+//!   sends or hears, with the call's counters, to `soundboard.jsonl`;
+//!   [`soundboard_counters`] reads those counters (`soundboard_log.rs`).
 //! - [`faults`] sets the fault schedule's switches (AS-2): a partition, duplicated
 //!   and delayed sends, a full disk, a corrupted backup offer; all off until a
 //!   bot sets them. It also drives the backup buddy calls without a webview.
@@ -66,9 +69,11 @@ use std::{
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 
 pub mod faults;
+mod soundboard_log;
 mod synthetic_voice;
 pub use hub_app::swarm_hooks as modified_client;
 pub use hub_app::{PhotoStrip, strip_photo_metadata};
+pub use soundboard_log::{install_soundboard_log, soundboard_counters};
 pub use synthetic_voice::{LOUD_RMS, PERIOD_FRAMES, SyntheticVoice, VOICED_FRAMES};
 
 pub use crate::commands::CommandError;
@@ -80,7 +85,7 @@ pub use crate::state::{
     DmExportAttachmentResponse, FriendRequestSourcesDto, ProfileAvatarInput, ProfileBannerInput,
     RelaySetting, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
     ScopedExportAttachmentResponse, ScopedPermissionTargetInput, ScopedWordFilterEntryInput,
-    ScopedWordFilterPresetInput,
+    ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings,
 };
 
 use crate::invalidation::{
