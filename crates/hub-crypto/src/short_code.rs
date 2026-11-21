@@ -261,6 +261,9 @@ pub enum ShortTicketKind {
     /// The code is retired: a resolver reads it as no record (see the
     /// module doc).
     Retired,
+    /// UX-2: a device pairing code's text (`hubpair:` or `hubjoin:`). A guessed code only
+    /// reads that code; joining still needs both people to compare the four words.
+    Pairing,
 }
 
 impl ShortTicketKind {
@@ -270,6 +273,7 @@ impl ShortTicketKind {
             Self::SpaceInvite => 2,
             Self::SpaceJoin => 3,
             Self::Retired => 4,
+            Self::Pairing => 5,
         }
     }
 
@@ -279,6 +283,7 @@ impl ShortTicketKind {
             2 => Some(Self::SpaceInvite),
             3 => Some(Self::SpaceJoin),
             4 => Some(Self::Retired),
+            5 => Some(Self::Pairing),
             _ => None,
         }
     }

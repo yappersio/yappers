@@ -33,6 +33,7 @@ pub(super) const fn kind_code(kind: ShortTicketKind) -> u8 {
         ShortTicketKind::SpaceInvite => 2,
         ShortTicketKind::SpaceJoin => 3,
         ShortTicketKind::Retired => 4,
+        ShortTicketKind::Pairing => 5,
     }
 }
 

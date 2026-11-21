@@ -155,6 +155,7 @@ mod pairing_recovery_ingress;
 mod pairing_runtime;
 mod pairing_service;
 mod pairing_session;
+mod pairing_short_code;
 mod parked_replay;
 mod peer_governance;
 mod photo_metadata;
@@ -509,6 +510,12 @@ pub use pairing_session::{
     MAX_ACTIVE_PAIRING_SESSIONS, MAX_PAIRING_ATTEMPTS, MAX_PAIRING_SESSION_RECORDS,
     PAIRING_PROVISIONAL_CLAIM_TTL_MS, PairingAttemptOutcome, PairingClaimReservation,
     PairingClaimToken, PairingSessionRegistry, PairingSessionRegistryError,
+};
+pub use pairing_short_code::{
+    PAIRING_SHORT_CODE_LOOKUP_BUDGET, PAIRING_SHORT_CODE_PUBLISH_WAIT, PairingShortCodeError,
+    PairingShortCodeLookups, PublishedPairingShortCode, is_pairing_short_code_text,
+    publish_pairing_short_code, resolve_pairing_short_code,
+    resolve_pairing_short_code_for_new_device,
 };
 pub use peer_governance::{
     PeerGovernanceError, PeerGovernanceIngress, PeerGovernanceRefreshResult, PeerGovernanceUseCases,
