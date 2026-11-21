@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-use wry::http::{Method, Request, Response, StatusCode, Uri, header};
+use tauri::http::{Method, Request, Response, StatusCode, Uri, header};
 use zip::ZipArchive;
 
 use crate::webxdc::{hints, js};

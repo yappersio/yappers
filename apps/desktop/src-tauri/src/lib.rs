@@ -324,6 +324,8 @@ pub fn tune_mimalloc() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(target_os = "android", feature = "runtime-e2e"))]
+    runtime_e2e::load_android_env();
     #[cfg(feature = "runtime-e2e")]
     if let Err(error) = runtime_mailbox::configure_hints() {
         eprintln!("runtime mailbox hints: {error}");
@@ -414,7 +416,8 @@ pub fn run() {
         .plugin(android_audio::init())
         .plugin(android_background::init())
         .plugin(android_app_icon::init())
-        .plugin(android_push::init());
+        .plugin(android_push::init())
+        .plugin(webxdc::android_runner_plugin());
     // Only iOS has a startup notice; it is known once setup prepared the data folder.
     #[cfg(not(target_os = "ios"))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(None));
@@ -445,7 +448,7 @@ pub fn run() {
     // The macOS/Linux probe has no debugger endpoint on the native child view,
     // so an unsigned runtime-e2e build can drive the hostile fixture from the
     // main page and write its live state to the harness's report path.
-    #[cfg(all(desktop, feature = "runtime-e2e"))]
+    #[cfg(feature = "runtime-e2e")]
     let builder = match webxdc::platform_probe_script() {
         Some(script) => builder.plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("webxdc-platform-probe")
@@ -603,19 +606,19 @@ pub fn run() {
             webxdc::webxdc_set_channel_app,
             webxdc_catalog::webxdc_catalog_fetch,
             webxdc_catalog::webxdc_catalog_download,
-            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_open_hostile,
-            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_deliver_update,
-            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_updates,
-            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_probe_snapshot,
-            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_probe_proxy,
-            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_native_windows,
-            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_write_report,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,
@@ -1269,6 +1272,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     ios_callkit::spawn(app.clone(), runtime);
     #[cfg(target_os = "android")]
     background_notify::spawn(runtime);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     system_notification::spawn_reads_elsewhere(app.clone(), runtime);
     relay_commands::spawn_events(app.clone(), runtime);
     relay_commands::spawn_last_resort_rebind(app.clone(), runtime);

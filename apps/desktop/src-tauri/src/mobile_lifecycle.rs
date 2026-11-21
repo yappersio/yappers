@@ -37,6 +37,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                     // #173 D5: the app going to the background closes the Locked chats session.
                     state.chat_lock_close();
                     crate::chat_lock_commands::emit_current(app);
+                    crate::webxdc::close_for_background(app);
                     let app = app.clone();
                     crate::crash_capture::spawn_blocking_logged(move || {
                         if let Some(state) = crate::account_host::current(app.app_handle()) {

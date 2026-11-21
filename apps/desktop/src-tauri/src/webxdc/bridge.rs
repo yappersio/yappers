@@ -19,7 +19,7 @@ use hub_crypto::WebxdcStorageKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
-use wry::http::Request;
+use tauri::http::Request;
 
 use crate::webxdc::{
     js,
@@ -586,7 +586,6 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
         }
         BridgeMessage::Replay { after } => {
             drop(bridge);
-            #[cfg(desktop)]
             if let Some(app) = scope.app.as_ref() {
                 crate::webxdc::replay_open_view(
                     app,
@@ -596,8 +595,6 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                     after,
                 );
             }
-            #[cfg(not(desktop))]
-            let _ = after;
             Applied::Nothing
         }
     }

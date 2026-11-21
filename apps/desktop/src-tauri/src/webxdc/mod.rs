@@ -1,24 +1,22 @@
-//! Mini apps on the desktop host (note 33, S2/S3). The view is a raw
-//! `wry::WebView` child Tauri never builds; this module owns its commands, the
-//! platform gate and the status the host chrome reads. The scheme handler,
-//! bridge and runner live in the sibling modules and are compiled on the three
-//! desktop platforms; each runner module owns only its engine configuration.
+//! Mini apps on every host (note 33, S2/S3). The view is a native web view
+//! Tauri never builds (a raw `wry::WebView` child on desktop, a native view
+//! through the mobile host on Android and iOS); this module owns its commands,
+//! the platform gate and the status the host chrome reads. The scheme handler,
+//! bridge and runner live in the sibling modules; each runner view module owns
+//! only its engine configuration.
 
-#[cfg(desktop)]
 mod js;
 
-#[cfg(desktop)]
 mod archive;
-#[cfg(desktop)]
 mod bridge;
-#[cfg(desktop)]
 mod hints;
-#[cfg(desktop)]
 mod realtime;
-#[cfg(desktop)]
 mod runner;
 
-#[cfg(desktop)]
+/// Android's mini app view host (`WebxdcRunnerPlugin.kt`).
+#[cfg(target_os = "android")]
+pub(crate) use runner::init as android_runner_plugin;
+
 use std::sync::OnceLock;
 
 use serde::Serialize;
@@ -27,12 +25,8 @@ use tauri::AppHandle;
 use crate::account_host::Active;
 use crate::commands::CommandError;
 
-pub(crate) const UNAVAILABLE: &str = "Mini apps are not available on this platform yet. They need a native child web view, a \
-     scheme handler and an engine-level network block, none of which this build carries.";
-
 /// The navigation allowlist: only the app's own origin and the blank document
 /// the engine may start with.
-#[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) fn is_xdc_url(url: &str) -> bool {
     url == "about:blank"
         || url == "http://xdc.localhost"
@@ -61,7 +55,6 @@ impl WebxdcContext {
         }
     }
 
-    #[cfg(any(desktop, test))]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Dm => "dm",
@@ -105,10 +98,12 @@ pub(crate) struct WebxdcStatus {
     pub(crate) storage_error: bool,
     pub(crate) proxy_port: Option<u16>,
     pub(crate) proxy_connections: u64,
+    /// Mobile: the loads the view's request filter refused.
+    pub(crate) blocked_loads: u64,
     pub(crate) data_dir_removed: Option<bool>,
     pub(crate) in_private: Option<bool>,
-    /// macOS: whether the block-all content rule list is installed; `None`
-    /// while it compiles and on every other platform.
+    /// macOS and iOS: whether the block-all content rule list is installed;
+    /// `None` while it compiles and on every other platform.
     pub(crate) content_rules: Option<bool>,
     /// The engine self-test's verdict in this process: `None` until the
     /// first open runs it.
@@ -120,11 +115,12 @@ pub(crate) struct WebxdcStatus {
 }
 
 impl WebxdcStatus {
-    fn unavailable() -> Self {
+    /// The status before the platform gate and any view are read.
+    fn closed() -> Self {
         Self {
             available: false,
             platform: platform_name(),
-            reason: Some(UNAVAILABLE),
+            reason: None,
             network_block: "none",
             open: false,
             visible: false,
@@ -149,6 +145,7 @@ impl WebxdcStatus {
             storage_error: false,
             proxy_port: None,
             proxy_connections: 0,
+            blocked_loads: 0,
             data_dir_removed: None,
             in_private: None,
             content_rules: None,
@@ -161,27 +158,20 @@ impl WebxdcStatus {
     }
 }
 
-/// The status a platform without the runner reports: whether it can run mini
-/// apps, the ship-rule reason when it cannot, and the one-line network block.
+/// The status with no view open: whether this platform can run mini apps, the
+/// ship-rule reason when it cannot, and the one-line network block.
 pub(crate) fn base_status() -> WebxdcStatus {
-    #[cfg(not(desktop))]
-    {
-        WebxdcStatus::unavailable()
-    }
-    #[cfg(desktop)]
-    {
-        let mut status = WebxdcStatus::unavailable();
-        let availability = runner::availability();
-        status.available = availability.available;
-        status.reason = availability.reason;
-        status.self_test = runner::self_test_passed();
-        status.network_block = if availability.available {
-            runner::network_block()
-        } else {
-            "none"
-        };
-        status
-    }
+    let mut status = WebxdcStatus::closed();
+    let availability = runner::availability();
+    status.available = availability.available;
+    status.reason = availability.reason;
+    status.self_test = runner::self_test_passed();
+    status.network_block = if availability.available {
+        runner::network_block()
+    } else {
+        "none"
+    };
+    status
 }
 
 pub(crate) const fn platform_name() -> &'static str {
@@ -202,15 +192,12 @@ pub(crate) const fn platform_name() -> &'static str {
 
 /// The one runner a window may have. The lock only guards counters and meta;
 /// the native view stays on the UI thread in the runner module.
-#[cfg(desktop)]
 static STATUS_SLOT: OnceLock<StatusSlot> = OnceLock::new();
 
-#[cfg(desktop)]
 struct StatusSlot {
     runner: runner::RunnerSlot,
 }
 
-#[cfg(desktop)]
 fn status_slot() -> &'static StatusSlot {
     STATUS_SLOT.get_or_init(|| StatusSlot {
         runner: runner::RunnerSlot::default(),
@@ -220,7 +207,6 @@ fn status_slot() -> &'static StatusSlot {
 /// The open view's page asked for the updates after `after` (its app's first
 /// `setUpdateListener`): start delivering that tail, in pages, on the account's
 /// runtime. A second ask, or one from a view no longer open, does nothing.
-#[cfg(desktop)]
 pub(crate) fn replay_open_view(
     app: &AppHandle,
     state: &std::sync::Arc<crate::state::DesktopState>,
@@ -249,14 +235,7 @@ pub(crate) fn webxdc_platform_status() -> WebxdcStatus {
 }
 
 fn platform_status() -> WebxdcStatus {
-    #[cfg(desktop)]
-    {
-        status_slot().runner.status()
-    }
-    #[cfg(not(desktop))]
-    {
-        base_status()
-    }
+    status_slot().runner.status()
 }
 
 #[tauri::command]
@@ -269,7 +248,6 @@ pub(crate) fn webxdc_status() -> WebxdcStatus {
 /// the store, never from the page or the caller.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct WebxdcOpenRequest {
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -301,7 +279,6 @@ pub(crate) struct WebxdcInstanceDto {
 }
 
 impl WebxdcInstanceDto {
-    #[cfg_attr(not(windows), allow(dead_code))]
     /// `None` for a channel instance: this DTO names a DM's peer and delivery.
     fn of(record: &hub_store::WebxdcInstance, summary: Option<String>) -> Option<Self> {
         let (peer, delivery) = (record.dm_peer()?, record.dm_delivery()?);
@@ -328,7 +305,6 @@ impl WebxdcInstanceDto {
 /// The summary of the instance's newest update: one row read, so the card
 /// line costs the same whatever the instance's history. Without the device's
 /// key (the device would not unlock) the card shows no summary.
-#[cfg(desktop)]
 fn latest_summary(
     state: &Active,
     key: Option<&hub_crypto::WebxdcStorageKey>,
@@ -349,7 +325,6 @@ fn latest_summary(
 /// The card shows the summary as one clipped plain-text line: control and
 /// bidirectional formatting characters become spaces, so app text can neither
 /// break the card's line nor reorder the host's text around it.
-#[cfg_attr(not(desktop), allow(dead_code))]
 fn card_summary(summary: &str) -> Option<String> {
     const CARD_SUMMARY_CHARS: usize = 160;
     let line: String = summary
@@ -384,7 +359,6 @@ pub(super) fn shown_in_a_name(character: char) -> bool {
 }
 
 /// The Unicode bidirectional marks, embeddings, overrides and isolates.
-#[cfg_attr(not(desktop), allow(dead_code))]
 fn is_bidi_format(character: char) -> bool {
     matches!(
         character,
@@ -399,48 +373,40 @@ pub(crate) async fn webxdc_instances(
     state: Active,
     peer_account_id: Option<String>,
 ) -> Result<Vec<WebxdcInstanceDto>, CommandError> {
-    #[cfg(not(desktop))]
-    {
-        let _ = (state, peer_account_id);
-        Err(CommandError::from_code("webxdc_unavailable"))
+    let peer = peer_account_id
+        .as_deref()
+        .map(crate::state::parse_account_id)
+        .transpose()
+        .map_err(|_| CommandError::from_code("webxdc_invalid_request"))?;
+    let account = state
+        .event_account_id()
+        .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+    let mut instances = state
+        .webxdc_instances(account)
+        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?;
+    // A channel's apps are listed with their channel's messages, not here.
+    instances.retain(|record| record.dm_peer().is_some());
+    if let Some(peer) = peer {
+        instances.retain(|record| record.dm_peer() == Some(peer));
     }
-    #[cfg(desktop)]
-    {
-        let peer = peer_account_id
-            .as_deref()
-            .map(crate::state::parse_account_id)
-            .transpose()
-            .map_err(|_| CommandError::from_code("webxdc_invalid_request"))?;
-        let account = state
-            .event_account_id()
-            .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
-        let mut instances = state
-            .webxdc_instances(account)
-            .map_err(|_| CommandError::from_code("webxdc_unavailable"))?;
-        // A channel's apps are listed with their channel's messages, not here.
-        instances.retain(|record| record.dm_peer().is_some());
-        if let Some(peer) = peer {
-            instances.retain(|record| record.dm_peer() == Some(peer));
-        }
-        // A locked chat is hidden from the list as the conversation itself is.
-        instances.retain(|record| {
-            record
-                .dm_peer()
-                .is_some_and(|peer| !state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)))
-        });
-        instances.sort_by(|left, right| {
-            left.created_at_ms
-                .cmp(&right.created_at_ms)
-                .then_with(|| left.instance.cmp(&right.instance))
-        });
-        let key = state.webxdc_device_key().await.ok();
-        Ok(instances
-            .iter()
-            .filter_map(|record| {
-                WebxdcInstanceDto::of(record, latest_summary(&state, key.as_ref(), record))
-            })
-            .collect())
-    }
+    // A locked chat is hidden from the list as the conversation itself is.
+    instances.retain(|record| {
+        record
+            .dm_peer()
+            .is_some_and(|peer| !state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)))
+    });
+    instances.sort_by(|left, right| {
+        left.created_at_ms
+            .cmp(&right.created_at_ms)
+            .then_with(|| left.instance.cmp(&right.instance))
+    });
+    let key = state.webxdc_device_key().await.ok();
+    Ok(instances
+        .iter()
+        .filter_map(|record| {
+            WebxdcInstanceDto::of(record, latest_summary(&state, key.as_ref(), record))
+        })
+        .collect())
 }
 
 /// One mini app instance the current account holds.
@@ -449,31 +415,23 @@ pub(crate) async fn webxdc_instance(
     state: Active,
     instance: String,
 ) -> Result<WebxdcInstanceDto, CommandError> {
-    #[cfg(not(desktop))]
-    {
-        let _ = (state, instance);
-        Err(CommandError::from_code("webxdc_unavailable"))
+    let account = state
+        .event_account_id()
+        .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+    let record = state
+        .webxdc_instance(account, &instance)
+        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
+        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+    let Some(peer) = record.dm_peer() else {
+        return Err(CommandError::from_code("webxdc_instance_missing"));
+    };
+    if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)) {
+        return Err(CommandError::from_code("chat_locked"));
     }
-    #[cfg(desktop)]
-    {
-        let account = state
-            .event_account_id()
-            .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
-        let record = state
-            .webxdc_instance(account, &instance)
-            .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
-            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
-        let Some(peer) = record.dm_peer() else {
-            return Err(CommandError::from_code("webxdc_instance_missing"));
-        };
-        if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)) {
-            return Err(CommandError::from_code("chat_locked"));
-        }
-        let key = state.webxdc_device_key().await.ok();
-        let summary = latest_summary(&state, key.as_ref(), &record);
-        WebxdcInstanceDto::of(&record, summary)
-            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))
-    }
+    let key = state.webxdc_device_key().await.ok();
+    let summary = latest_summary(&state, key.as_ref(), &record);
+    WebxdcInstanceDto::of(&record, summary)
+        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))
 }
 
 /// Webxdc S5: one group or Space text channel message's mini app, as its card shows it.
@@ -499,7 +457,6 @@ pub(crate) struct WebxdcChannelInstanceDto {
 }
 
 impl WebxdcChannelInstanceDto {
-    #[cfg_attr(not(windows), allow(dead_code))]
     /// `None` for a DM instance.
     fn of(record: &hub_store::WebxdcInstance, summary: Option<String>) -> Option<Self> {
         let hub_store::WebxdcPlace::Channel {
@@ -534,7 +491,6 @@ impl WebxdcChannelInstanceDto {
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct WebxdcChannelInstanceRequest {
     pub(crate) room_id: String,
     pub(crate) channel_id: String,
@@ -549,29 +505,20 @@ pub(crate) async fn webxdc_channel_instance(
     state: Active,
     request: WebxdcChannelInstanceRequest,
 ) -> Result<Option<WebxdcChannelInstanceDto>, CommandError> {
-    #[cfg(not(desktop))]
-    {
-        let _ = (state, request);
-        Err(CommandError::from_code("webxdc_unavailable"))
-    }
-    #[cfg(desktop)]
-    {
-        let Some(record) = state
-            .webxdc_channel_instance(&request.room_id, &request.channel_id, &request.operation_id)
-            .await
-            .map_err(CommandError::from)?
-        else {
-            return Ok(None);
-        };
-        let key = state.webxdc_device_key().await.ok();
-        let summary = latest_summary(&state, key.as_ref(), &record);
-        Ok(WebxdcChannelInstanceDto::of(&record, summary))
-    }
+    let Some(record) = state
+        .webxdc_channel_instance(&request.room_id, &request.channel_id, &request.operation_id)
+        .await
+        .map_err(CommandError::from)?
+    else {
+        return Ok(None);
+    };
+    let key = state.webxdc_device_key().await.ok();
+    let summary = latest_summary(&state, key.as_ref(), &record);
+    Ok(WebxdcChannelInstanceDto::of(&record, summary))
 }
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct WebxdcSendChannelInstanceRequest {
     pub(crate) room_id: String,
     pub(crate) channel_id: String,
@@ -586,32 +533,23 @@ pub(crate) async fn webxdc_send_channel_instance(
     state: Active,
     request: WebxdcSendChannelInstanceRequest,
 ) -> Result<crate::state::ScopedSendAttachmentsResponse, CommandError> {
-    #[cfg(not(desktop))]
-    {
-        let _ = (state, request);
-        Err(CommandError::from_code("webxdc_unavailable"))
-    }
-    #[cfg(desktop)]
-    {
-        let summary = archive::XdcArchive::summary(&request.bundle)
-            .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
-        let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
-        state
-            .scoped_send_app(
-                &request.room_id,
-                &request.channel_id,
-                request.file_name,
-                request.bundle,
-                Some((manifest_name, summary.icon_hash)),
-            )
-            .await
-            .map_err(CommandError::from)
-    }
+    let summary = archive::XdcArchive::summary(&request.bundle)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
+    state
+        .scoped_send_app(
+            &request.room_id,
+            &request.channel_id,
+            request.file_name,
+            request.bundle,
+            Some((manifest_name, summary.icon_hash)),
+        )
+        .await
+        .map_err(CommandError::from)
 }
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct WebxdcAppRoomRequest {
     pub(crate) room_id: String,
     pub(crate) channel_id: String,
@@ -650,7 +588,6 @@ pub(crate) struct WebxdcAppRoomPinDto {
 }
 
 impl WebxdcAppRoomPinDto {
-    #[cfg_attr(not(windows), allow(dead_code))]
     fn of(pin: &hub_app::ChannelAppPin, record: Option<&hub_store::WebxdcInstance>) -> Self {
         let bundle = record.and_then(|record| match record.place {
             hub_store::WebxdcPlace::AppRoom {
@@ -700,30 +637,21 @@ pub(crate) async fn webxdc_app_room(
     state: Active,
     request: WebxdcAppRoomRequest,
 ) -> Result<WebxdcAppRoomDto, CommandError> {
-    #[cfg(not(desktop))]
-    {
-        let _ = (state, request);
-        Err(CommandError::from_code("webxdc_unavailable"))
-    }
-    #[cfg(desktop)]
-    {
-        let room = state
-            .webxdc_app_room(&request.room_id, &request.channel_id)
-            .await
-            .map_err(CommandError::from)?;
-        Ok(WebxdcAppRoomDto {
-            can_install: room.can_install,
-            pin: room
-                .pin
-                .as_ref()
-                .map(|pin| WebxdcAppRoomPinDto::of(pin, room.instance.as_ref())),
-        })
-    }
+    let room = state
+        .webxdc_app_room(&request.room_id, &request.channel_id)
+        .await
+        .map_err(CommandError::from)?;
+    Ok(WebxdcAppRoomDto {
+        can_install: room.can_install,
+        pin: room
+            .pin
+            .as_ref()
+            .map(|pin| WebxdcAppRoomPinDto::of(pin, room.instance.as_ref())),
+    })
 }
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct WebxdcSetChannelAppRequest {
     pub(crate) room_id: String,
     pub(crate) channel_id: String,
@@ -742,40 +670,31 @@ pub(crate) async fn webxdc_set_channel_app(
     state: Active,
     request: WebxdcSetChannelAppRequest,
 ) -> Result<String, CommandError> {
-    #[cfg(not(desktop))]
-    {
-        let _ = (state, request);
-        Err(CommandError::from_code("webxdc_unavailable"))
-    }
-    #[cfg(desktop)]
-    {
-        let summary = archive::XdcArchive::summary(&request.bundle)
-            .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
-        let name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
-        let name = if name.trim().is_empty() {
-            request.file_name.trim_end_matches(".xdc").to_owned()
-        } else {
-            name
-        };
-        state
-            .webxdc_set_channel_app(crate::state::webxdc::ChannelAppChange {
-                room_id: &request.room_id,
-                channel_id: &request.channel_id,
-                file_name: request.file_name.clone(),
-                bundle: request.bundle,
-                name,
-                icon_hash: summary.icon_hash,
-                reset_state: request.reset_state,
-                ledger: request.ledger,
-            })
-            .await
-            .map_err(CommandError::from)
-    }
+    let summary = archive::XdcArchive::summary(&request.bundle)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
+    let name = if name.trim().is_empty() {
+        request.file_name.trim_end_matches(".xdc").to_owned()
+    } else {
+        name
+    };
+    state
+        .webxdc_set_channel_app(crate::state::webxdc::ChannelAppChange {
+            room_id: &request.room_id,
+            channel_id: &request.channel_id,
+            file_name: request.file_name.clone(),
+            bundle: request.bundle,
+            name,
+            icon_hash: summary.icon_hash,
+            reset_state: request.reset_state,
+            ledger: request.ledger,
+        })
+        .await
+        .map_err(CommandError::from)
 }
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct WebxdcSendInstanceRequest {
     pub(crate) peer_account_id: String,
     pub(crate) file_name: String,
@@ -797,36 +716,27 @@ pub(crate) async fn webxdc_send_instance(
     state: Active,
     request: WebxdcSendInstanceRequest,
 ) -> Result<WebxdcSendInstanceResponse, CommandError> {
-    #[cfg(not(desktop))]
-    {
-        let _ = (state, request);
-        Err(CommandError::from_code("webxdc_unavailable"))
-    }
-    #[cfg(desktop)]
-    {
-        let summary = archive::XdcArchive::summary(&request.bundle)
-            .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
-        let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
-        let (instance, delivery) = state
-            .dm_send_app(
-                request.peer_account_id,
-                request.file_name,
-                request.bundle,
-                manifest_name,
-                summary.icon_hash,
-            )
-            .await
-            .map_err(CommandError::from)?;
-        Ok(WebxdcSendInstanceResponse {
-            instance,
-            delivery_id: delivery.delivery_id().to_owned(),
-            packet_id: delivery.packet_id().to_owned(),
-        })
-    }
+    let summary = archive::XdcArchive::summary(&request.bundle)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
+    let (instance, delivery) = state
+        .dm_send_app(
+            request.peer_account_id,
+            request.file_name,
+            request.bundle,
+            manifest_name,
+            summary.icon_hash,
+        )
+        .await
+        .map_err(CommandError::from)?;
+    Ok(WebxdcSendInstanceResponse {
+        instance,
+        delivery_id: delivery.delivery_id().to_owned(),
+        packet_id: delivery.packet_id().to_owned(),
+    })
 }
 
 /// The instance message carries at most 80 bytes of manifest name.
-#[cfg(desktop)]
 fn clip_manifest_name(name: String) -> String {
     let mut clipped = String::with_capacity(hub_core::webxdc::WEBXDC_MAX_MANIFEST_NAME_BYTES);
     for character in name.chars() {
@@ -851,41 +761,32 @@ pub(crate) async fn webxdc_open(
 ) -> Result<WebxdcStatus, CommandError> {
     validate_rect(request.x, request.y, request.width, request.height)?;
     validate_self_name(&request.self_name)?;
-    #[cfg(not(desktop))]
+    let account = state
+        .event_account_id()
+        .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+    if let Some(record) = state
+        .webxdc_instance(account, &request.instance)
+        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
+        && state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record))
     {
-        let _ = (app, state, request);
-        Err(CommandError::from_code("webxdc_unavailable"))
+        return Err(CommandError::from_code("chat_locked"));
     }
-    #[cfg(desktop)]
-    {
-        let account = state
-            .event_account_id()
-            .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
-        if let Some(record) = state
-            .webxdc_instance(account, &request.instance)
-            .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
-            && state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record))
-        {
-            return Err(CommandError::from_code("chat_locked"));
-        }
-        let input = open_input(
-            &app,
-            &state,
-            request.x,
-            request.y,
-            request.width,
-            request.height,
-            request.instance,
-            request.self_name,
-            None,
-        )
-        .await?;
-        open_impl(&app, &state, input).await
-    }
+    let input = open_input(
+        &app,
+        &state,
+        request.x,
+        request.y,
+        request.width,
+        request.height,
+        request.instance,
+        request.self_name,
+        None,
+    )
+    .await?;
+    open_impl(&app, &state, input).await
 }
 
 /// Load the instance, its bundle and its update snapshot from the store.
-#[cfg(desktop)]
 #[allow(clippy::too_many_arguments)]
 async fn open_input(
     app: &AppHandle,
@@ -948,33 +849,17 @@ pub(crate) async fn webxdc_forget_instance(
     instance: String,
 ) -> Result<(), CommandError> {
     validate_instance(&instance)?;
-    #[cfg(not(desktop))]
-    {
-        let _ = state;
-        Err(CommandError::from_code("webxdc_unavailable"))
-    }
-    #[cfg(desktop)]
-    {
-        state
-            .webxdc_storage_forget_instance(&instance)
-            .map_err(|error| {
-                tracing::warn!(?error, "mini app storage could not be deleted");
-                CommandError::from_code("webxdc_storage_unavailable")
-            })
-    }
+    state
+        .webxdc_storage_forget_instance(&instance)
+        .map_err(|error| {
+            tracing::warn!(?error, "mini app storage could not be deleted");
+            CommandError::from_code("webxdc_storage_unavailable")
+        })
 }
 
 #[tauri::command]
 pub(crate) async fn webxdc_close(app: AppHandle) -> WebxdcStatus {
-    #[cfg(desktop)]
-    {
-        status_slot().runner.close(&app).await
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        base_status()
-    }
+    status_slot().runner.close(&app).await
 }
 
 /// Show or hide the native view. The host calls this whenever a modal, menu or
@@ -985,26 +870,17 @@ pub(crate) async fn webxdc_set_visible(
     app: AppHandle,
     visible: bool,
 ) -> Result<WebxdcStatus, CommandError> {
-    #[cfg(desktop)]
-    {
-        if !runner::availability().available {
-            return Err(CommandError::from_code("webxdc_unavailable"));
-        }
-        let visible = visible
-            && !crate::account_host::current(&app).is_some_and(|state| state.app_ui_locked());
-        status_slot().runner.set_visible(&app, visible).await
+    if !runner::availability().available {
+        return Err(CommandError::from_code("webxdc_unavailable"));
     }
-    #[cfg(not(desktop))]
-    {
-        let _ = (app, visible);
-        Err(CommandError::from_code("webxdc_unavailable"))
-    }
+    let visible =
+        visible && !crate::account_host::current(&app).is_some_and(|state| state.app_ui_locked());
+    status_slot().runner.set_visible(&app, visible).await
 }
 
 /// Where the pane's content box is now, in the main window's CSS pixels.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) struct WebxdcBoundsRequest {
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -1020,21 +896,13 @@ pub(crate) async fn webxdc_set_bounds(
     request: WebxdcBoundsRequest,
 ) -> Result<WebxdcStatus, CommandError> {
     validate_rect(request.x, request.y, request.width, request.height)?;
-    #[cfg(desktop)]
-    {
-        if !runner::availability().available {
-            return Err(CommandError::from_code("webxdc_unavailable"));
-        }
-        status_slot()
-            .runner
-            .set_bounds(&app, request.x, request.y, request.width, request.height)
-            .await
+    if !runner::availability().available {
+        return Err(CommandError::from_code("webxdc_unavailable"));
     }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        Err(CommandError::from_code("webxdc_unavailable"))
-    }
+    status_slot()
+        .runner
+        .set_bounds(&app, request.x, request.y, request.width, request.height)
+        .await
 }
 
 /// Remove one instance from this device: close its view when it is the one
@@ -1047,33 +915,25 @@ pub(crate) async fn webxdc_remove_instance(
     instance: String,
 ) -> Result<(), CommandError> {
     validate_instance(&instance)?;
-    #[cfg(not(desktop))]
-    {
-        let _ = (app, state);
-        Err(CommandError::from_code("webxdc_unavailable"))
+    let account = state
+        .event_account_id()
+        .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+    let record = state
+        .webxdc_instance(account, &instance)
+        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
+        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+    if state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record)) {
+        return Err(CommandError::from_code("chat_locked"));
     }
-    #[cfg(desktop)]
-    {
-        let account = state
-            .event_account_id()
-            .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
-        let record = state
-            .webxdc_instance(account, &instance)
-            .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
-            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
-        if state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record)) {
-            return Err(CommandError::from_code("chat_locked"));
-        }
-        if status_slot().runner.status().instance.as_deref() == Some(instance.as_str()) {
-            let _ = status_slot().runner.close(&app).await;
-        }
-        state
-            .webxdc_remove_instance(account, &record.instance)
-            .map_err(|error| {
-                tracing::warn!(?error, "mini app instance could not be removed");
-                CommandError::from_code("webxdc_storage_unavailable")
-            })
+    if status_slot().runner.status().instance.as_deref() == Some(instance.as_str()) {
+        let _ = status_slot().runner.close(&app).await;
     }
+    state
+        .webxdc_remove_instance(account, &record.instance)
+        .map_err(|error| {
+            tracing::warn!(?error, "mini app instance could not be removed");
+            CommandError::from_code("webxdc_storage_unavailable")
+        })
 }
 
 fn validate_rect(x: f64, y: f64, width: f64, height: f64) -> Result<(), CommandError> {
@@ -1114,7 +974,6 @@ fn validate_self_name(name: &str) -> Result<(), CommandError> {
     }
 }
 
-#[cfg(desktop)]
 pub(crate) struct OpenInput {
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -1128,7 +987,6 @@ pub(crate) struct OpenInput {
     pub(crate) probe: Option<String>,
 }
 
-#[cfg(desktop)]
 async fn open_impl(
     app: &AppHandle,
     state: &Active,
@@ -1158,15 +1016,15 @@ async fn open_impl(
     result
 }
 
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 const HOSTILE_XDC: &[u8] = include_bytes!("../../testdata/webxdc/hostile.xdc");
 
 /// The hostile probe's salt: fixed, so its instance (the DM id the probe account and
 /// this salt derive, HUNT-apps-6) is the same on every run.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 const PROBE_SALT: [u8; 32] = [0x5a; 32];
 
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WebxdcE2eOpenRequest {
@@ -1181,7 +1039,7 @@ pub(crate) struct WebxdcE2eOpenRequest {
 /// and a loopback sink in the view URL. Compiled only into an unsigned
 /// runtime-e2e build. It seeds one real instance row so the bridge, the store
 /// and the delivery pump are the product path.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 #[tauri::command]
 pub(crate) async fn webxdc_e2e_open_hostile(
     app: AppHandle,
@@ -1220,7 +1078,7 @@ pub(crate) async fn webxdc_e2e_open_hostile(
 
 /// One real instance row for the probe account, so sendUpdate authors through
 /// the same store write the product uses.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 fn seed_probe_instance(
     state: &Active,
     prepared: &crate::state::webxdc::WebxdcPreparedStorage,
@@ -1234,7 +1092,7 @@ fn seed_probe_instance(
 /// Store one update from the open probe instance's peer and run the product
 /// delivery pass, so the platform probe proves an incoming update reaches the
 /// app's listener (review item 8). Only an unsigned runtime-e2e build has it.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 #[tauri::command]
 pub(crate) async fn webxdc_e2e_deliver_update(
     app: AppHandle,
@@ -1267,7 +1125,7 @@ pub(crate) async fn webxdc_e2e_deliver_update(
 
 /// The update payloads the store holds for the open instance, in arrival order,
 /// so the probe can prove a burst arrives whole and in order.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 #[tauri::command]
 pub(crate) fn webxdc_e2e_updates(state: Active) -> Vec<serde_json::Value> {
     status_slot().runner.update_payloads(&state)
@@ -1295,7 +1153,7 @@ pub(crate) fn configure_e2e_main_window(context: &mut tauri::Context) {
 }
 
 /// The proxy trap's live close-and-count check, from the host side.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 #[tauri::command]
 pub(crate) fn webxdc_e2e_probe_proxy() -> Result<u64, CommandError> {
     status_slot()
@@ -1310,7 +1168,7 @@ pub(crate) fn webxdc_e2e_probe_proxy() -> Result<u64, CommandError> {
 /// `NSApp.windows` (every one, hidden or not), since WKWebView refuses a
 /// gestureless `window.open` before the runner's handler. `None` on Windows,
 /// whose engine always reaches that handler, which records the refusal.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 #[tauri::command]
 pub(crate) async fn webxdc_e2e_native_windows(
     app: AppHandle,
@@ -1369,7 +1227,7 @@ pub(crate) async fn webxdc_e2e_native_windows(
 /// The hostile fixture's live probe state, for the platform smoke that has no
 /// debugger attached to the native child view. Returns a JSON string, or the
 /// string `null` before the page has installed its probe object.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 #[tauri::command]
 pub(crate) async fn webxdc_e2e_probe_snapshot(app: AppHandle) -> Result<String, CommandError> {
     status_slot()
@@ -1383,7 +1241,7 @@ pub(crate) async fn webxdc_e2e_probe_snapshot(app: AppHandle) -> Result<String, 
 /// unsigned runtime-e2e build compiles this command. A late write from a page
 /// that a reload already replaced carries an older sequence number and is
 /// ignored, so progress cannot overwrite the finished report.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 #[tauri::command]
 pub(crate) fn webxdc_e2e_write_report(json: String) -> Result<(), CommandError> {
     use std::sync::{
@@ -1424,7 +1282,7 @@ pub(crate) fn webxdc_e2e_write_report(json: String) -> Result<(), CommandError> 
 /// Write the report beside its destination and rename it over, so a polling
 /// reader sees either the old complete report or the new one, never a partial
 /// body. The caller holds the report lock.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 fn write_report_atomically(path: &std::path::Path, json: &str) -> std::io::Result<()> {
     let file_name = path.file_name().ok_or_else(|| {
         std::io::Error::new(
@@ -1447,7 +1305,7 @@ fn write_report_atomically(path: &std::path::Path, json: &str) -> std::io::Resul
 /// hostile fixture is opened through the real commands and its live state is
 /// read back through [`webxdc_e2e_probe_snapshot`]. `None` in a product build
 /// and whenever the harness did not set both variables.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 pub(crate) fn platform_probe_script() -> Option<String> {
     let origin = std::env::var("HUB_WEBXDC_E2E_PROBE_ORIGIN").ok()?;
     let report = std::env::var("HUB_WEBXDC_E2E_PROBE_REPORT").ok()?;
@@ -1484,33 +1342,29 @@ where
 /// to the account that is leaving, and its native child would otherwise stay
 /// on screen over the next account's page.
 pub(crate) async fn close_for_account_change(app: &AppHandle) {
-    #[cfg(desktop)]
-    {
-        let _ = status_slot().runner.close(app).await;
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-    }
+    let _ = status_slot().runner.close(app).await;
+}
+
+/// Mobile: the app going to the background removes the running app view
+/// (note 33, threat 5), so Start is needed again, as after a lock. The native
+/// side has already hidden it on the pause.
+#[cfg(mobile)]
+pub(crate) fn close_for_background(app: &AppHandle) {
+    let app = app.clone();
+    crate::crash_capture::spawn_logged(async move {
+        let _ = status_slot().runner.close(&app).await;
+    });
 }
 
 /// Hide the app view while the app lock is up. The DOM lock screen cannot draw
 /// over a native child, and a locked bridge refuses every message.
 pub(crate) async fn hide_for_lock(app: &AppHandle) {
-    #[cfg(desktop)]
+    // A locked app takes part in no realtime session (note 33, S7).
+    status_slot().runner.leave_realtime();
+    if status_slot().runner.is_open() && status_slot().runner.set_visible(app, false).await.is_err()
     {
-        // A locked app takes part in no realtime session (note 33, S7).
-        status_slot().runner.leave_realtime();
-        if status_slot().runner.is_open()
-            && status_slot().runner.set_visible(app, false).await.is_err()
-        {
-            // A view that cannot be hidden must not stay over the lock screen.
-            let _ = status_slot().runner.close(app).await;
-        }
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
+        // A view that cannot be hidden must not stay over the lock screen.
+        let _ = status_slot().runner.close(app).await;
     }
 }
 
@@ -1518,7 +1372,6 @@ pub(crate) async fn hide_for_lock(app: &AppHandle) {
 /// channel's content (a member's update admitted by sync, gossip or backfill) re-syncs the
 /// app, and the store's notice then reaches the forwarder below. Event-driven: nothing runs
 /// while no view is open, and a change elsewhere costs one comparison.
-#[cfg(desktop)]
 fn spawn_channel_resync(
     runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
     state: std::sync::Arc<crate::state::DesktopState>,
@@ -1570,7 +1423,6 @@ fn spawn_channel_resync(
 /// Note 33, S3: follow accepted mini app updates and deliver them to the open
 /// view. One task per process; the runner ignores notices for another instance
 /// or account.
-#[cfg(desktop)]
 pub(crate) fn spawn_update_forwarder(
     app: AppHandle,
     runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
@@ -1612,13 +1464,6 @@ pub(crate) fn spawn_update_forwarder(
             }
         }
     });
-}
-
-#[cfg(not(desktop))]
-pub(crate) fn spawn_update_forwarder(
-    _app: AppHandle,
-    _runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
-) {
 }
 
 #[cfg(test)]
@@ -1793,11 +1638,6 @@ next: milk"
                 "Linux availability must follow the X11 session gate"
             );
         }
-        #[cfg(not(desktop))]
-        assert!(
-            !base_status().available,
-            "a non-desktop build has no runner"
-        );
     }
 
     #[cfg(feature = "runtime-e2e")]
