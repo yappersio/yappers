@@ -1357,37 +1357,27 @@ pub async fn approve_pairing(
 
 /// D3: keep the shown `hubjoin:` code out of screenshots and screen capture where the OS
 /// allows it. macOS and iOS are best effort through the app's content protection.
-fn set_pairing_code_capture(app: &AppHandle, protected: bool) {
-    #[cfg(any(windows, target_os = "macos"))]
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_content_protected(protected);
-    }
-    #[cfg(target_os = "android")]
-    crate::android_background::secure_window(protected);
-    #[cfg(target_os = "ios")]
-    crate::mirror_privacy_cover(protected);
-    let _ = (app, protected);
+fn set_pairing_code_capture(app: &AppHandle) {
+    crate::secret_capture::set_shown(crate::secret_capture::Secret::PairingCode, true);
+    crate::secret_capture::apply_desktop(app);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    crate::mirror_privacy_cover(true);
 }
 
 /// L10: after the shown code is gone, restore the standing privacy cover. On a phone it is
 /// the app-password setting (`mirror_privacy_cover(status.password_set())`); the desktop
-/// capture exclusion is off because nothing else uses it.
+/// capture exclusion stays only while the recovery words show (`secret_capture`).
 pub(crate) fn restore_pairing_code_capture(app: &AppHandle, state: &DesktopState) {
-    #[cfg(any(windows, target_os = "macos"))]
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_content_protected(false);
-    }
+    crate::secret_capture::set_shown(crate::secret_capture::Secret::PairingCode, false);
+    crate::secret_capture::apply_desktop(app);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let covered = state
             .app_lock_status()
             .is_ok_and(|status| status.password_set());
-        #[cfg(target_os = "android")]
-        crate::android_background::secure_window(covered);
-        #[cfg(target_os = "ios")]
         crate::mirror_privacy_cover(covered);
     }
-    let _ = (app, state);
+    let _ = state;
 }
 #[tauri::command]
 pub async fn show_pairing_code(
@@ -1399,7 +1389,7 @@ pub async fn show_pairing_code(
         .begin_pairing_invitation_with_password(root_password)
         .await
         .map_err(CommandError::from)?;
-    set_pairing_code_capture(&app, true);
+    set_pairing_code_capture(&app);
     let task_app = app.clone();
     let invitation_state = std::sync::Arc::clone(state.state());
     let (stop, stopped) = tokio::sync::oneshot::channel();

@@ -3340,6 +3340,8 @@ impl SwapPlatform for AppPlatform<'_> {
     }
 
     fn privacy_cover_off(&self) {
+        // The swap reloads the page, so a view showing a secret never says it closed.
+        crate::secret_capture::forget(self.0);
         crate::mirror_privacy_cover(false);
     }
 

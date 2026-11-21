@@ -103,6 +103,7 @@ mod scoped_word_filter_commands;
 mod screen_share_commands;
 #[cfg(target_os = "macos")]
 mod screen_share_native_commands;
+mod secret_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod seeder_pool;
 mod server_link_commands;
@@ -250,8 +251,10 @@ pub(crate) async fn restart_app(app: &AppHandle) {
 
 /// L10: while an app password is set, the OS shows no app content outside the app: Android's
 /// window is secure (no screenshots, no recents preview) and iOS covers its app-switcher
-/// snapshot. Mirrored at start and on every app lock change.
+/// snapshot. Mirrored at start and on every app lock change. A shown secret (a pairing code,
+/// the recovery words) keeps the cover on whatever `enabled` says (`secret_capture`).
 pub(crate) fn mirror_privacy_cover(enabled: bool) {
+    let enabled = enabled || secret_capture::any_shown();
     #[cfg(target_os = "android")]
     android_background::secure_window(enabled);
     #[cfg(target_os = "ios")]
@@ -641,6 +644,7 @@ pub fn run() {
             commands::recovery_words_available,
             commands::reveal_recovery_words,
             recovery_clipboard::recovery_clipboard_copy,
+            secret_capture::recovery_words_capture,
             commands::start_device_pairing,
             commands::resume_device_pairing,
             commands::cancel_device_pairing,
