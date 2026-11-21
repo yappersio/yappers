@@ -391,7 +391,11 @@ fn space_expect(
     let visible = match history {
         Some(ChannelHistory::NoAccess) => Some(false),
         Some(ChannelHistory::AllRetained) => Some(true),
-        Some(history) => item.created_at_ms.map(|created| history.shows(created)),
+        Some(history) => match item.created_at_ms.map(|created| history.judges(created)) {
+            // Signed inside the history floor's skew window: it may show either way.
+            Some(None) => return Expect::Unknown,
+            judged => judged.flatten(),
+        },
         None => None,
     };
     let Some(visible) = visible else {
@@ -2224,27 +2228,37 @@ mod tests {
             )]),
             ..SpaceRecord::default()
         };
+        // Signed one millisecond before the history floor (the anchor less the clock skew).
         let item = ItemRecord {
             outcome: "ok".into(),
             sent_at: Some(996_000),
-            created_at_ms: Some(1_000_199),
+            created_at_ms: Some(ANCHOR - SKEW - 1),
             ..ItemRecord::default()
         };
         let anchor = super::super::history::ChannelHistory::FromAnchor {
-            created_at_ms: 1_000_200,
+            created_at_ms: ANCHOR,
             operation_id: "membership".into(),
         };
         (space, item, anchor)
     }
 
+    /// The fixture's anchor time, and the product's floor allowance below it.
+    const ANCHOR: u64 = 1_000_200 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    const SKEW: u64 = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+
+    /// The product floor (`ScopedHistoryAnchor::floor_ms`) is the anchor less the clock skew:
+    /// before it an item never shows, from the anchor on it always does, and between the two it
+    /// may show either way.
     #[test]
     fn signed_history_checks_every_millisecond_even_when_send_started_earlier() {
         let (space, mut item, anchor) = anchored_history_fixture();
         let all = super::super::history::ChannelHistory::AllRetained;
         for (created, history, expected) in [
-            (1_000_199, &anchor, Expect::Absent),
-            (1_000_200, &anchor, Expect::Visible),
-            (1_000_201, &anchor, Expect::Visible),
+            (ANCHOR - SKEW - 1, &anchor, Expect::Absent),
+            (ANCHOR - SKEW, &anchor, Expect::Unknown),
+            (ANCHOR - 1, &anchor, Expect::Unknown),
+            (ANCHOR, &anchor, Expect::Visible),
+            (ANCHOR + 1, &anchor, Expect::Visible),
             (1, &all, Expect::Visible),
         ] {
             item.created_at_ms = Some(created);
@@ -2265,9 +2279,9 @@ mod tests {
     }
 
     #[test]
-    fn a_readable_message_one_millisecond_before_the_anchor_is_a_hard_leak() {
+    fn a_readable_message_one_millisecond_before_the_history_floor_is_a_hard_leak() {
         let (space, item, anchor) = anchored_history_fixture();
-        let message = json!({"content":{"kind":"available","text":"before the anchor"}});
+        let message = json!({"content":{"kind":"available","text":"before the floor"}});
         let shown = vec![("channel".into(), &message)];
         let mut result = Verification::default();
         let expect = space_expect(
