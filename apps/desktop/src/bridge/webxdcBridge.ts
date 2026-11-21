@@ -121,6 +121,8 @@ export function parseWebxdcAppRoom(value: unknown): WebxdcAppRoom {
 /** What the pane reads of the host's one runner (`WebxdcStatus`, the fields the UI uses). */
 export interface WebxdcStatus {
   available: boolean;
+  /** A reason the user can fix: `webview_outdated` (Android System WebView too old). */
+  reasonCode: string | null;
   open: boolean;
   visible: boolean;
   instance: string | null;
@@ -198,6 +200,7 @@ export function parseWebxdcChannelInstance(value: unknown): WebxdcChannelInstanc
 export function parseWebxdcStatus(value: unknown): WebxdcStatus {
   const dto = record(value, "Mini app status");
   assertBoolean(dto.available, "Mini app available");
+  if (dto.reasonCode !== null) assertText(dto.reasonCode, "Mini app unavailable reason");
   assertBoolean(dto.open, "Mini app open");
   assertBoolean(dto.visible, "Mini app visible");
   if (dto.instance !== null) assertHexId(dto.instance, "Mini app status instance");
@@ -206,6 +209,7 @@ export function parseWebxdcStatus(value: unknown): WebxdcStatus {
   assertBoolean(dto.storageError, "Mini app storage error");
   return {
     available: dto.available,
+    reasonCode: dto.reasonCode as string | null,
     open: dto.open,
     visible: dto.visible,
     instance: dto.instance as string | null,

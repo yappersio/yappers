@@ -41,6 +41,10 @@ export const WEBXDC_SCENARIOS = [
     { kind: "wait-for", selector: "[data-scope=webxdc-card][data-state=unavailable]" },
     { kind: "scroll-target", selector: "[data-scope=webxdc-card]" },
   ] },
+  { id: "webxdc-card-webview-outdated", world: "default", route: KENJI_ROUTE, params: { webxdc: "webview-outdated" }, steps: [
+    { kind: "wait-for", selector: "[data-scope=webxdc-card][data-state=unavailable]" },
+    { kind: "scroll-target", selector: "[data-scope=webxdc-card]" },
+  ] },
   { id: "webxdc-pane-dm", world: "default", route: KENJI_ROUTE, steps: OPEN_APP },
   // S5: a group or Space text channel's app, its card in #general and its pane.
   { id: "webxdc-card-channel", world: "default", route: TOKYO_GENERAL_ROUTE, steps: SHOW_CARDS },

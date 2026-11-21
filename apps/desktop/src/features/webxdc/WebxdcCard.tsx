@@ -1,6 +1,8 @@
 // A mini app message (note 33, S4): a card in place of the `.xdc` file, with the app's name, the
 // newest update's summary as plain clipped text, who sent it and its size, and Open. On a platform
-// that cannot run the sealed view the card stays calm and says where it opens, with a (?) tip.
+// that cannot run the sealed view the card stays calm and says where it opens, with a (?) tip; on a
+// phone whose Android System WebView is too old it says so and opens its Google Play page (through
+// the confirmed link opener).
 
 import { Blocks } from "lucide-react";
 
@@ -11,8 +13,21 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { formatBytes } from "../../i18n/format";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
+import { useLinkOpener } from "../messageBody/linkOpen";
 import { closeWebxdcRunner } from "./webxdcRunner";
-import { requestWebxdcOpen, useWebxdcStore, type WebxdcChat } from "./webxdcStore";
+import { requestWebxdcOpen, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
+
+/** The update button for an Android System WebView too old to run mini apps. */
+export function WebviewUpdateButton() {
+  const { messages } = useI18n();
+  const accountId = useWebxdcStore((state) => state.accountId);
+  const openLink = useLinkOpener(accountId ?? "");
+  return (
+    <HubButton variant="secondary" size="sm" onClick={() => void openLink(WEBVIEW_PLAY_URL)}>
+      {messages.webxdc.webviewUpdate}
+    </HubButton>
+  );
+}
 
 /** The app's mark: a fixed glyph on the look's accent tile, never the bundle's own picture. */
 export function WebxdcAppIcon({ size = "md" }: { size?: "sm" | "md" }) {
@@ -50,6 +65,7 @@ export function WebxdcCard({
   const running = useWebxdcStore((state) => state.runner?.instance.instance === instance.instance);
   const name = webxdcDisplayName(instance);
   const unavailable = available === false;
+  const outdated = useWebxdcStore((state) => unavailable && state.unavailableCode === WEBVIEW_OUTDATED);
   const size = formatBytes(instance.bundleBytes, localeTag, messages.common.units);
   return (
     <div data-scope="webxdc-card" data-part="root" data-state={unavailable ? "unavailable" : running ? "running" : "idle"}
@@ -67,14 +83,16 @@ export function WebxdcCard({
         >
           {instance.summary ?? text.term}
         </span>
-        <span data-scope="webxdc-card" data-part="meta" data-type="caption"
+        <span data-scope="webxdc-card" data-part="meta" data-type="caption" data-reason={outdated ? WEBVIEW_OUTDATED : undefined}
           className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-meta"
         >
-          {unavailable ? text.unavailableLine : text.cardMeta(senderName, size)}
+          {outdated ? text.webviewOutdated : unavailable ? text.unavailableLine : text.cardMeta(senderName, size)}
         </span>
       </div>
       <div data-scope="webxdc-card" data-part="action" className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-action">
-        {unavailable ? (
+        {outdated ? (
+          <WebviewUpdateButton />
+        ) : unavailable ? (
           <HubInfoTip label={text.unavailableTipLabel}>{text.unavailableTip}</HubInfoTip>
         ) : running ? (
           <HubButton variant="secondary" size="sm" onClick={() => void closeWebxdcRunner()}>

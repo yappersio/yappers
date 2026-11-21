@@ -94,6 +94,11 @@
   color: var(--hub-text-muted);
 }
 
+/* The outdated-WebView message is the card's whole point: it wraps instead of clipping. */
+.hub-scope-webxdc-card.hub-part-meta[data-reason="webview_outdated"] {
+  white-space: normal;
+}
+
 .hub-scope-webxdc-card.hub-part-action {
   display: flex;
   align-items: center;

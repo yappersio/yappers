@@ -5,7 +5,8 @@
 // capture shows exactly what the native view would cover. Its content is a plain mock app in its
 // own neutral colours: the app's pixels, not the look's.
 //
-// URL parameters: `webxdc=unavailable` (a platform that cannot run apps), `catalog=confirmed`
+// URL parameters: `webxdc=unavailable` (a platform that cannot run apps), `webxdc=webview-outdated`
+// (an Android System WebView too old for the app view), `catalog=confirmed`
 // (the account already answered the GitHub notice), `approom=empty` (S6: Tokyo's app room has no
 // app yet), `approom=ledger` (its app is a ledger), `approom=member` (the reader cannot set apps).
 
@@ -169,7 +170,9 @@ function mockApp(fileName) {
 export function createWebxdcBackend({ world, localAccountId, params, emit }) {
   // S7r2: `?realtime=live|full|busy` -- the opened app joins its live session, or is refused.
   const realtime = params.get("realtime");
-  const available = params.get("webxdc") !== "unavailable";
+  // `?webxdc=webview-outdated`: an Android whose System WebView is too old for the app view.
+  const outdated = params.get("webxdc") === "webview-outdated";
+  const available = params.get("webxdc") !== "unavailable" && !outdated;
   let ipConfirmed = params.get("catalog") === "confirmed";
   let instances = seededInstances(world, localAccountId);
   let open = null;
@@ -184,6 +187,7 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       available,
       platform: "windows",
       reason: available ? null : "unavailable",
+      reasonCode: outdated ? "webview_outdated" : null,
       networkBlock: available ? "proxy" : "none",
       open: open !== null,
       visible: open !== null && visible,

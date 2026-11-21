@@ -28,9 +28,10 @@ import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { paneLayout, setWebxdcPaneInset, type PaneLayout } from "./paneLayout";
 import { viewMayShow, type ViewBox } from "./runnerVisibility";
 import { trackViewBox } from "./viewTracker";
-import { WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
+import { WebviewUpdateButton, WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
 import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect } from "./webxdcRunner";
 import {
+  markWebxdcWebviewOutdated,
   openWebxdcInfo,
   retryWebxdcOpen,
   setWebxdcRunnerPhase,
@@ -38,6 +39,8 @@ import {
 } from "./webxdcStore";
 import { webxdcChatRoute } from "./webxdcChatRoute";
 
+/** The host's answer to an open on an Android System WebView too old to run mini apps. */
+const WEBVIEW_OUTDATED_ERROR = "webxdc_webview_outdated";
 const STAGE = '[data-scope="shell"][data-region="stage"]';
 const TOASTS = '[data-scope="toast"][data-part="root"]';
 const DOCKED_SHEETS = '[data-scope="sheet"][data-presentation="docked"][data-state="open"]';
@@ -125,7 +128,9 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
         setWebxdcRunnerPhase(instance.instance, "open");
       },
       (error: unknown) => {
-        if (current) setWebxdcRunnerPhase(instance.instance, "failed", commandErrorCode(error));
+        const code = commandErrorCode(error);
+        if (code === WEBVIEW_OUTDATED_ERROR) markWebxdcWebviewOutdated();
+        if (current) setWebxdcRunnerPhase(instance.instance, "failed", code);
       },
     );
     return () => {
@@ -275,7 +280,11 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             <WebxdcAppIcon />
             <p data-type="label">{text.paneFailed}</p>
             <p data-type="caption">{commandErrorMessage(locale, runner.errorCode)}</p>
-            <HubButton variant="secondary" size="sm" onClick={retryWebxdcOpen}>{text.paneRetry}</HubButton>
+            {runner.errorCode === WEBVIEW_OUTDATED_ERROR ? (
+              <WebviewUpdateButton />
+            ) : (
+              <HubButton variant="secondary" size="sm" onClick={retryWebxdcOpen}>{text.paneRetry}</HubButton>
+            )}
           </div>
         )}
       </div>
