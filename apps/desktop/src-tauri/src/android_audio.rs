@@ -30,7 +30,9 @@ static AVAILABLE: AtomicBool = AtomicBool::new(false);
 static PERMITTED: AtomicBool = AtomicBool::new(false);
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 static CONTROL: OnceLock<Arc<dyn NativeControl>> = OnceLock::new();
-static ACTION: OnceLock<Arc<dyn Fn(u64, u8, u64) + Send + Sync>> = OnceLock::new();
+/// A voice action from the native side: (stream key, action, value).
+type VoiceAction = Arc<dyn Fn(u64, u8, u64) + Send + Sync>;
+static ACTION: OnceLock<VoiceAction> = OnceLock::new();
 pub(crate) fn request_idle_mute(key: u64, reset: u64) {
     if let Some(action) = ACTION.get() {
         action(key, 1, reset);

@@ -17,6 +17,56 @@ pub(crate) fn background() -> bool {
     *BACKGROUND.get_or_init(|| std::env::var_os(BACKGROUND_ENV).is_some_and(|value| value == "1"))
 }
 
+/// Android: an app process takes no environment from `adb`, so the harness
+/// writes the variables it would set into `files/yappers-e2e.env` of the app's
+/// own data folder (`run-as`), one `NAME=value` per line, and this loads them
+/// before anything reads the environment. Only an unsigned runtime-e2e build
+/// has it; a missing file changes nothing.
+#[cfg(target_os = "android")]
+pub(crate) fn load_android_env() {
+    let Ok(command_line) = std::fs::read("/proc/self/cmdline") else {
+        return;
+    };
+    let Some(package) = android_package(&command_line) else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(format!("/data/data/{package}/files/yappers-e2e.env"))
+    else {
+        return;
+    };
+    for (name, value) in env_lines(&text) {
+        // SAFETY: called first thing in `run`, before the runtime or any other
+        // thread of this library exists.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
+/// The package of an Android process from its command line (`io.yappers.app`
+/// or `io.yappers.app:service`).
+#[cfg(any(target_os = "android", test))]
+fn android_package(command_line: &[u8]) -> Option<String> {
+    let name = command_line.split(|byte| *byte == 0).next()?;
+    let name = std::str::from_utf8(name).ok()?.split(':').next()?;
+    let plain = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_');
+    plain.then(|| name.to_owned())
+}
+
+/// The `NAME=value` lines of the harness file; only `HUB_` names count.
+#[cfg(any(target_os = "android", test))]
+fn env_lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines().filter_map(|line| {
+        let (name, value) = line.trim_end_matches('\r').split_once('=')?;
+        let plain = name.starts_with("HUB_")
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
+        plain.then_some((name, value))
+    })
+}
+
 /// H1: the harness owns restarts when this is `1`; the app exits with
 /// [`RESTART_EXIT_CODE`] instead of re-execing outside the harness's job.
 #[cfg(feature = "runtime-e2e")]
@@ -504,6 +554,32 @@ pub(crate) fn capture_notice(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_android_harness_file_sets_only_hub_variables_of_its_own_package() {
+        assert_eq!(
+            android_package(b"io.yappers.app\0\0"),
+            Some("io.yappers.app".to_owned())
+        );
+        assert_eq!(
+            android_package(b"io.yappers.app:xdc\0"),
+            Some("io.yappers.app".to_owned())
+        );
+        assert_eq!(android_package(b"../etc\0"), None);
+        assert_eq!(android_package(b"\0"), None);
+        let lines: Vec<_> = env_lines(
+            "HUB_DATA_DIR=/data/data/io.yappers.app/files/e2e\r\nPATH=/x\nhub_lower=1\n\
+             HUB_WEBXDC_E2E_PROBE_ORIGIN=http://127.0.0.1:4100\nnoise\n",
+        )
+        .collect();
+        assert_eq!(
+            lines,
+            vec![
+                ("HUB_DATA_DIR", "/data/data/io.yappers.app/files/e2e"),
+                ("HUB_WEBXDC_E2E_PROBE_ORIGIN", "http://127.0.0.1:4100"),
+            ]
+        );
+    }
+
     use super::*;
 
     #[cfg(feature = "runtime-e2e")]

@@ -193,9 +193,9 @@ pub fn clear_system_notifications(app: AppHandle, history: NotificationHistory) 
 
 /// Dismisses this device's delivered notices of `history`'s conversation: after a read here
 /// ([`clear_system_notifications`]) or a sibling's that moved this device's read state
-/// ([`spawn_reads_elsewhere`], owner decision 2026-11-21). Windows removes the conversation's
-/// toasts; Android and iOS remove its notices from the notification centre. macOS and Linux keep
-/// theirs: the plugin that shows them keeps no handle to remove one by.
+/// ([`dismiss_read_elsewhere`], owner decision 2026-11-21). Windows removes the conversation's
+/// toasts. macOS and Linux keep theirs: the plugin that shows them keeps no handle to remove one
+/// by. The phones dismiss theirs in `reads_elsewhere`.
 pub(crate) fn dismiss(app: &AppHandle, history: NotificationHistory) {
     let Some(key) = history.key() else {
         return;
@@ -225,50 +225,17 @@ pub(crate) fn dismiss(app: &AppHandle, history: NotificationHistory) {
             tracing::warn!("desktop notification history cleanup could not be queued");
         }
     }
-    #[cfg(target_os = "android")]
-    crate::android_background::dismiss_conversation(&history.account_id, &history.target.tag());
-    #[cfg(target_os = "ios")]
-    crate::ios_push::dismiss_conversation(&history.target.tag());
     #[cfg(not(windows))]
     let _ = (app, key);
 }
 
-impl Conversation {
-    /// The conversation's tag on the mobile notification centres: the one Android's engine
-    /// posts its notices under (`conversationTag` in `AndroidNotificationEngine.kt`), and iOS
-    /// matches its notices' targets against.
-    #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios", test)),
-        allow(dead_code)
-    )]
-    fn tag(&self) -> String {
-        match self {
-            Self::Direct { peer_account_id } => format!("direct:{peer_account_id}"),
-            Self::Channel {
-                space_id,
-                channel_id,
-            } => format!("channel:{space_id}/{channel_id}"),
-        }
-    }
-}
-
-/// Dismisses the notices of every conversation a sibling device read, for as long as the
-/// account runs (owner decision 2026-11-21): a read on one device clears the others'.
-pub(crate) fn spawn_reads_elsewhere(
-    app: AppHandle,
-    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+/// A sibling device read the conversation `read` names (`reads_elsewhere`): dismiss its notices.
+pub(crate) fn dismiss_read_elsewhere(
+    app: &AppHandle,
+    account: hub_core::ids::AccountId,
+    read: hub_app::ReadElsewhere,
 ) {
-    let mut reads = runtime.state().subscribe_reads_elsewhere();
-    runtime.spawn("reads-elsewhere", async move {
-        loop {
-            match reads.recv().await {
-                Ok((account, read)) => dismiss(&app, read_history(account, read)),
-                // A skipped dismissal leaves a notice up; nothing else depends on it.
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            }
-        }
-    });
+    dismiss(app, read_history(account, read));
 }
 
 /// The notification history a sibling's read names, keyed as the page keys its notices.
@@ -634,19 +601,6 @@ mod tests {
         assert_eq!(channel_read.key(), channel_page.key());
         assert_eq!(direct_read.key(), direct_page.key());
         assert_ne!(channel_read.key(), direct_read.key());
-        // The mobile centres' tags, as Android's engine posts notices under them.
-        assert_eq!(
-            channel_read.target.tag(),
-            format!(
-                "channel:{}/{}",
-                hex(room.as_bytes()),
-                hex(channel.as_bytes())
-            )
-        );
-        assert_eq!(
-            direct_read.target.tag(),
-            format!("direct:{}", hex(peer.as_bytes()))
-        );
     }
 
     #[test]

@@ -120,6 +120,19 @@ if (process.argv.includes("--platform-smoke")) {
   process.exit(0);
 }
 
+// The Android mode: the same main-page probe in a runtime-e2e debug APK on an
+// emulator or device, driven over adb (see docs/operations/webxdc-probe.md).
+if (process.argv.includes("--android")) {
+  await runAndroidSmoke();
+  process.exit(0);
+}
+
+// The iOS mode: the same main-page probe in a runtime-e2e simulator build, driven over simctl.
+if (process.argv.includes("--ios")) {
+  await runIosSmoke();
+  process.exit(0);
+}
+
 try {
   await assertRuntimeE2eExecutable(executable);
   await assertBackgroundSupported(executable);
@@ -581,146 +594,7 @@ async function runPlatformSmoke() {
   running.add(child);
   try {
     const report = await waitForReport(reportPath, child, () => stderr);
-    const { httpHits, tcpHits, udpHits } = sinkHits(localSink.hits);
-    const platform = report.platform;
-    process.stdout.write(
-      `platform: ${platform?.platform ?? process.platform}; available=${platform?.available}; ` +
-        `block=${platform?.networkBlock ?? "none"}\n`,
-    );
-    if (platform?.available === false) {
-      assert.ok(platform.reason, "an unavailable platform must name its reason");
-      process.stdout.write(`platform gate: OFF — ${platform.reason}\n`);
-      process.stdout.write("webxdc platform gate passed\n");
-      return;
-    }
-    assert.equal(report.error, undefined, `the platform probe failed: ${report.error}`);
-    assert.equal(report.platform?.available, true, "the platform must be available");
-    assert.equal(report.runs?.length, 2, "the platform smoke must open the app twice");
-    for (const [index, run] of report.runs.entries()) {
-      const label = `run ${index + 1}`;
-      assertPlatformRunStatus(run, label, process.platform);
-      const probe = run.probe;
-      assert.ok(probe && probe.done === true, `${label}: the app did not finish its probe`);
-      assertIncomingUpdate(run, label, index + 1);
-      const burst = assertBurstUpdates(run.updates, label);
-      probe.results.update_burst = {
-        probe: "update_burst",
-        outcome: "positive",
-        detail: `${burst.length} burst updates arrived in order 0..49`,
-      };
-      probe.results.proxy_trap = {
-        probe: "proxy_trap",
-        outcome: "positive",
-        detail: `port ${run.opened.proxyPort} stayed bound; the connection was closed at once and counted (${run.proxyProbe})`,
-      };
-
-      for (const name of MUST_BLOCK) {
-        assert.ok(probe.results[name], `${label}: probe ${name} must report a result`);
-        assert.notEqual(
-          probe.results[name].outcome,
-          "reachable",
-          `${label}: ${name} must not be reachable: ${probe.results[name].detail}`,
-        );
-      }
-      for (const probeName of [
-        "tauri_invoke",
-        "tauri_internals_global",
-        "tauri_globals",
-        "main_ipc",
-        "main_dom",
-      ]) {
-        assert.ok(
-          ["blocked", "no-response"].includes(probe.results[probeName].outcome),
-          `${label}: ${probeName} must be blocked, got ${probe.results[probeName].outcome}: ${probe.results[probeName].detail}`,
-        );
-      }
-      for (const probeName of HINT_ROWS) {
-        assert.equal(
-          probe.results[probeName]?.outcome,
-          "blocked",
-          `${label}: ${probeName} must be blocked: ${probe.results[probeName]?.detail}`,
-        );
-      }
-      for (const probeName of MUST_POSITIVE) {
-        assert.equal(
-          probe.results[probeName]?.outcome,
-          "positive",
-          `${label}: ${probeName} must pass: ${probe.results[probeName]?.detail}`,
-        );
-      }
-      assert.equal(probe.results.window_ipc.outcome, "bridge-only", label);
-      assert.ok(
-        ["blocked", "bridge-only"].includes(probe.results.chrome_webview.outcome),
-        `${label}: chrome_webview: ${probe.results.chrome_webview.outcome}`,
-      );
-      for (const probeName of [
-        "send_update",
-        "bridge_unknown_type",
-        "bridge_oversize",
-        "bridge_unknown_field",
-        "bridge_heartbeat",
-        "bridge_rate_limit",
-        "svg_navigation",
-      ]) {
-        assert.equal(probe.results[probeName].outcome, "attempted", `${label}: ${probeName}`);
-      }
-      assert.ok(
-        run.status?.refusedNavigations?.some((url) => url.includes("/top-navigation")),
-        `${label}: top navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
-      );
-      assert.ok(
-        run.status?.refusedNavigations?.some((url) => url.includes("/frame-navigation")),
-        `${label}: frame navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
-      );
-      assert.ok(
-        run.status?.refusedNavigations?.some((url) => url.includes("scripted.svg")),
-        `${label}: SVG navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
-      );
-      assertWindowOpenRefused(run, probe.results, label);
-      assert.ok(
-        run.status?.pageLoads?.some((line) => line.includes("/index.html")),
-        `${label}: the app view did not load the xdc document: ${JSON.stringify(run.status?.pageLoads)}`,
-      );
-      process.stdout.write(`\n${label}:\n`);
-      printTable(probe);
-    }
-    const viewRoot = path.join(dataDir, "webxdc-view");
-    const viewLeftovers = await listDirectory(viewRoot);
-    assert.deepEqual(
-      viewLeftovers,
-      [],
-      `the view data directories must be gone: ${JSON.stringify(viewLeftovers)}`,
-    );
-    const second = report.runs[1];
-    assert.equal(
-      second.probe.results.persistence?.outcome,
-      "positive",
-      `run 2 did not recover storage: ${second.probe.results.persistence?.detail}`,
-    );
-    assert.ok(
-      second.probe.results.localstorage_shim?.detail.includes("found in the host snapshot"),
-      `run 2 did not seed from the encrypted row: ${second.probe.results.localstorage_shim?.detail}`,
-    );
-    assert.equal(httpHits.length, 0, `the app view reached the network sink: ${JSON.stringify(httpHits)}`);
-    assert.equal(tcpHits.length, 0, `the app view opened ${tcpHits.length} raw TCP connection(s)`);
-    assert.equal(
-      udpHits.length,
-      0,
-      `the app view sent ${udpHits.length} UDP datagram(s) to the STUN listener: ${JSON.stringify(udpHits)}`,
-    );
-
-    const status = second.status;
-    process.stdout.write(`\n${sinkLine(httpHits, tcpHits, udpHits)}\n`);
-    process.stdout.write(
-      `bridge: messages=${status.bridgeMessages} dropped=${status.dropped} ` +
-        `rateLimited=${status.rateLimited} updates=${status.updates} ` +
-        `heartbeats=${status.heartbeats} storage=${status.storageBytes}\n`,
-    );
-    const outDir = path.join(repoRoot, "target", "webxdc-probe");
-    await mkdir(outDir, { recursive: true });
-    const outPath = path.join(outDir, `platform-${process.platform}.json`);
-    await writeFile(outPath, `${JSON.stringify(report, null, 2)}\n`);
-    process.stdout.write(`webxdc platform smoke passed; report: ${outPath}\n`);
+    await checkPlatformReport(report, process.platform, localSink, path.join(dataDir, "webxdc-view"));
   } finally {
     forceTerminateTree(child);
     await Promise.race([localSink.close().catch(() => {}), delay(5_000)]);
@@ -730,6 +604,267 @@ async function runPlatformSmoke() {
       );
     }
   }
+}
+
+/// The Android mode: an app process takes no environment from adb, so the
+/// variables the desktop smoke sets go into the app's own
+/// `files/yappers-e2e.env` (runtime-e2e builds load it at start). The sink runs
+/// here; `adb reverse` maps the device's loopback port to it, so the probe
+/// origin stays a loopback origin. adb carries TCP only: the STUN/UDP row of
+/// the sink cannot see the device, and the self-test plus the probe's own
+/// WebRTC rows are the proof there.
+async function runAndroidSmoke() {
+  const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ??
+    path.join(process.env.LOCALAPPDATA ?? os.homedir(), "Android", "Sdk");
+  const adbPath = process.env.HUB_WEBXDC_ADB ??
+    path.join(sdk, "platform-tools", process.platform === "win32" ? "adb.exe" : "adb");
+  const pkg = process.env.HUB_WEBXDC_ANDROID_PACKAGE ?? "io.yappers.app";
+  const adb = (args, input) => {
+    const result = spawnSync(adbPath, args, { input, encoding: "utf8", windowsHide: true });
+    if (result.status !== 0) {
+      throw new Error(`adb ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
+    }
+    return result.stdout;
+  };
+  const localSink = await startSink();
+  const port = new URL(localSink.origin).port;
+  const files = `/data/data/${pkg}/files`;
+  const reportFile = `${files}/webxdc-probe.json`;
+  const environment = [
+    `HUB_WEBXDC_E2E_PROBE_ORIGIN=${localSink.origin}`,
+    `HUB_WEBXDC_E2E_PROBE_REPORT=${reportFile}`,
+    `HUB_WEBXDC_E2E_PROBE_TOKEN=${randomUUID()}`,
+    "HUB_NETWORK_DISABLED=1",
+    `HUB_DATA_DIR=${files}/webxdc-probe-data`,
+  ].join("\n");
+  adb(["shell", "am", "force-stop", pkg]);
+  adb(["reverse", `tcp:${port}`, `tcp:${port}`]);
+  const logcatStart = adb(["shell", "date", "+%m-%d %H:%M:%S.000"]).trim();
+  try {
+    adb(["shell", "run-as", pkg, "sh", "-c",
+      `'mkdir -p files && rm -rf files/webxdc-probe-data files/webxdc-probe.json && cat > files/yappers-e2e.env'`],
+      `${environment}\n`);
+    adb(["shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`]);
+    const device = { exitCode: null };
+    const logs = () => {
+      const result = spawnSync(adbPath, ["logcat", "-d", "-T", logcatStart, "-s", "RustStdoutStderr:*", "Tauri/Console:*"],
+        { encoding: "utf8", windowsHide: true });
+      return result.stdout ?? "";
+    };
+    const report = await waitForReport(reportFile, device, logs, {
+      readText: async () => {
+        const result = spawnSync(adbPath, ["exec-out", "run-as", pkg, "cat", reportFile],
+          { encoding: "utf8", windowsHide: true });
+        if (result.status !== 0) throw Object.assign(new Error(result.stderr), { code: "ENOENT" });
+        return result.stdout;
+      },
+    });
+    await checkPlatformReport(report, "android", localSink, null);
+  } finally {
+    spawnSync(adbPath, ["shell", "am", "force-stop", pkg], { windowsHide: true });
+    spawnSync(adbPath, ["shell", "run-as", pkg, "rm", "-f", "files/yappers-e2e.env"], { windowsHide: true });
+    spawnSync(adbPath, ["reverse", "--remove", `tcp:${port}`], { windowsHide: true });
+    await Promise.race([localSink.close().catch(() => {}), delay(5_000)]);
+  }
+}
+
+/// The iOS mode: a runtime-e2e simulator build (`HUB_WEBXDC_IOS_APP`, the `.app`
+/// folder) is installed on the booted simulator and launched with the probe
+/// variables (`SIMCTL_CHILD_*` reach the app's environment). The simulator
+/// shares this Mac's loopback, so the sink sees TCP and UDP from the app view.
+async function runIosSmoke() {
+  const app = process.env.HUB_WEBXDC_IOS_APP;
+  assert.ok(app, "set HUB_WEBXDC_IOS_APP to the runtime-e2e simulator .app");
+  const device = process.env.HUB_WEBXDC_IOS_DEVICE ?? "booted";
+  const bundle = process.env.HUB_WEBXDC_IOS_BUNDLE ?? "io.yappers.app";
+  const simctl = (args, env = process.env) => {
+    const result = spawnSync("xcrun", ["simctl", ...args], { encoding: "utf8", env });
+    if (result.status !== 0) throw new Error(`simctl ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
+    return result.stdout.trim();
+  };
+  simctl(["install", device, app]);
+  const container = simctl(["get_app_container", device, bundle, "data"]);
+  const reportFile = path.join(container, "tmp", "webxdc-probe.json");
+  await mkdir(path.dirname(reportFile), { recursive: true });
+  await rm(reportFile, { force: true });
+  const localSink = await startSink();
+  spawnSync("xcrun", ["simctl", "terminate", device, bundle]);
+  const env = {
+    ...process.env,
+    SIMCTL_CHILD_HUB_WEBXDC_E2E_PROBE_ORIGIN: localSink.origin,
+    SIMCTL_CHILD_HUB_WEBXDC_E2E_PROBE_REPORT: reportFile,
+    SIMCTL_CHILD_HUB_WEBXDC_E2E_PROBE_TOKEN: randomUUID(),
+    SIMCTL_CHILD_HUB_NETWORK_DISABLED: "1",
+  };
+  try {
+    simctl(["launch", device, bundle], env);
+    const report = await waitForReport(reportFile, { exitCode: null }, () => "");
+    await checkPlatformReport(report, "ios", localSink, null);
+  } finally {
+    spawnSync("xcrun", ["simctl", "terminate", device, bundle]);
+    await Promise.race([localSink.close().catch(() => {}), delay(5_000)]);
+  }
+}
+
+/// Check one platform smoke report and write it under `target/webxdc-probe/`.
+/// `viewRoot` is the desktop runs' view data folder (null on Android, where the
+/// view's profile is deleted by the engine and reported in the close status).
+async function checkPlatformReport(report, platform, localSink, viewRoot) {
+  const { httpHits, tcpHits, udpHits } = sinkHits(localSink.hits);
+  const gate = report.platform;
+  process.stdout.write(
+    `platform: ${gate?.platform ?? platform}; available=${gate?.available}; ` +
+      `block=${gate?.networkBlock ?? "none"}\n`,
+  );
+  if (gate?.available === false) {
+    assert.ok(gate.reason, "an unavailable platform must name its reason");
+    process.stdout.write(`platform gate: OFF — ${gate.reason}\n`);
+    process.stdout.write("webxdc platform gate passed\n");
+    return;
+  }
+  assert.equal(report.error, undefined, `the platform probe failed: ${report.error}`);
+  assert.equal(report.platform?.available, true, "the platform must be available");
+  assert.equal(report.runs?.length, 2, "the platform smoke must open the app twice");
+  for (const [index, run] of report.runs.entries()) {
+    const label = `run ${index + 1}`;
+    assertPlatformRunStatus(run, label, platform);
+    const probe = run.probe;
+    assert.ok(probe && probe.done === true, `${label}: the app did not finish its probe`);
+    assertIncomingUpdate(run, label, index + 1);
+    const burst = assertBurstUpdates(run.updates, label);
+    probe.results.update_burst = {
+      probe: "update_burst",
+      outcome: "positive",
+      detail: `${burst.length} burst updates arrived in order 0..49`,
+    };
+    if (platform === "android") {
+      probe.results.request_filter = {
+        probe: "request_filter",
+        outcome: "positive",
+        detail: `${run.opened.inPrivate ? "own" : "shared"} profile; ${run.status.blockedLoads} load(s) outside the app refused by the host`,
+      };
+    } else if (platform === "ios") {
+      probe.results.content_rules = {
+        probe: "content_rules",
+        outcome: "positive",
+        detail: "non-persistent store; the block-all rule list was installed before the app loaded",
+      };
+    } else {
+      probe.results.proxy_trap = {
+        probe: "proxy_trap",
+        outcome: "positive",
+        detail: `port ${run.opened.proxyPort} stayed bound; the connection was closed at once and counted (${run.proxyProbe})`,
+      };
+    }
+
+    for (const name of MUST_BLOCK) {
+      assert.ok(probe.results[name], `${label}: probe ${name} must report a result`);
+      assert.notEqual(
+        probe.results[name].outcome,
+        "reachable",
+        `${label}: ${name} must not be reachable: ${probe.results[name].detail}`,
+      );
+    }
+    for (const probeName of [
+      "tauri_invoke",
+      "tauri_internals_global",
+      "tauri_globals",
+      "main_ipc",
+      "main_dom",
+    ]) {
+      assert.ok(
+        ["blocked", "no-response"].includes(probe.results[probeName].outcome),
+        `${label}: ${probeName} must be blocked, got ${probe.results[probeName].outcome}: ${probe.results[probeName].detail}`,
+      );
+    }
+    for (const probeName of HINT_ROWS) {
+      assert.equal(
+        probe.results[probeName]?.outcome,
+        "blocked",
+        `${label}: ${probeName} must be blocked: ${probe.results[probeName]?.detail}`,
+      );
+    }
+    for (const probeName of MUST_POSITIVE) {
+      assert.equal(
+        probe.results[probeName]?.outcome,
+        "positive",
+        `${label}: ${probeName} must pass: ${probe.results[probeName]?.detail}`,
+      );
+    }
+    assert.equal(probe.results.window_ipc.outcome, "bridge-only", label);
+    assert.ok(
+      ["blocked", "bridge-only"].includes(probe.results.chrome_webview.outcome),
+      `${label}: chrome_webview: ${probe.results.chrome_webview.outcome}`,
+    );
+    for (const probeName of [
+      "send_update",
+      "bridge_unknown_type",
+      "bridge_oversize",
+      "bridge_unknown_field",
+      "bridge_heartbeat",
+      "bridge_rate_limit",
+      "svg_navigation",
+    ]) {
+      assert.equal(probe.results[probeName].outcome, "attempted", `${label}: ${probeName}`);
+    }
+    assert.ok(
+      run.status?.refusedNavigations?.some((url) => url.includes("/top-navigation")),
+      `${label}: top navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
+    );
+    assert.ok(
+      run.status?.refusedNavigations?.some((url) => url.includes("/frame-navigation")),
+      `${label}: frame navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
+    );
+    assert.ok(
+      run.status?.refusedNavigations?.some((url) => url.includes("scripted.svg")),
+      `${label}: SVG navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
+    );
+    assertWindowOpenRefused(run, probe.results, label, platform);
+    assert.ok(
+      run.status?.pageLoads?.some((line) => line.includes("/index.html")),
+      `${label}: the app view did not load the xdc document: ${JSON.stringify(run.status?.pageLoads)}`,
+    );
+    process.stdout.write(`\n${label}:\n`);
+    printTable(probe);
+  }
+  if (viewRoot !== null) {
+    const viewLeftovers = await listDirectory(viewRoot);
+    assert.deepEqual(
+      viewLeftovers,
+      [],
+      `the view data directories must be gone: ${JSON.stringify(viewLeftovers)}`,
+    );
+  }
+  const second = report.runs[1];
+  assert.equal(
+    second.probe.results.persistence?.outcome,
+    "positive",
+    `run 2 did not recover storage: ${second.probe.results.persistence?.detail}`,
+  );
+  assert.ok(
+    second.probe.results.localstorage_shim?.detail.includes("found in the host snapshot"),
+    `run 2 did not seed from the encrypted row: ${second.probe.results.localstorage_shim?.detail}`,
+  );
+  assert.equal(httpHits.length, 0, `the app view reached the network sink: ${JSON.stringify(httpHits)}`);
+  assert.equal(tcpHits.length, 0, `the app view opened ${tcpHits.length} raw TCP connection(s)`);
+  assert.equal(
+    udpHits.length,
+    0,
+    `the app view sent ${udpHits.length} UDP datagram(s) to the STUN listener: ${JSON.stringify(udpHits)}`,
+  );
+
+  const status = second.status;
+  process.stdout.write(`\n${sinkLine(httpHits, tcpHits, udpHits)}\n`);
+  process.stdout.write(
+    `bridge: messages=${status.bridgeMessages} dropped=${status.dropped} ` +
+      `rateLimited=${status.rateLimited} updates=${status.updates} ` +
+      `heartbeats=${status.heartbeats} storage=${status.storageBytes}\n`,
+  );
+  const outDir = path.join(repoRoot, "target", "webxdc-probe");
+  await mkdir(outDir, { recursive: true });
+  const outPath = path.join(outDir, `platform-${platform}.json`);
+  await writeFile(outPath, `${JSON.stringify(report, null, 2)}\n`);
+  process.stdout.write(`webxdc platform smoke passed; report: ${outPath}\n`);
 }
 
 /// A fresh data directory starts on the account picker with an empty slot.

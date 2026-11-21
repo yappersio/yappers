@@ -9,7 +9,9 @@ export const webxdcMessages = {
   unavailableLine: "Bu cihazda henüz açılamıyor",
   unavailableTipLabel: "Bu neden burada açılmıyor?",
   unavailableTip:
-    "Mini uygulamalar internete erişemeyen kapalı bir görünümde çalışır. Bu cihaz o görünümü henüz kuramıyor; uygulamayı başka bir bilgisayarda aç ya da Yappers'ı güncelle.",
+    "Mini uygulamalar internete erişemeyen kapalı bir görünümde çalışır. Bu cihaz o görünümü henüz kuramıyor; uygulamayı başka bir cihazda aç ya da Yappers'ı güncelle.",
+  webviewOutdated: "Mini uygulamalar daha yeni bir Android System WebView gerektiriyor. Google Play'den güncelle.",
+  webviewUpdate: "Güncelle",
   paneLabel: (name: string) => `${name}, mini uygulama`,
   paneChat: (chat: string) => `${chat} sohbetine git`,
   paneFrom: (name: string) => `Gönderen: ${name}`,

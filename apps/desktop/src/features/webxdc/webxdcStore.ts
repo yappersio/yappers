@@ -57,10 +57,18 @@ export interface WebxdcRunner {
   attempt: number;
 }
 
+/** The host's code for an Android System WebView without the features a mini app view needs. */
+export const WEBVIEW_OUTDATED = "webview_outdated";
+
+/** Android System WebView on Google Play, where the user updates it. */
+export const WEBVIEW_PLAY_URL = "https://play.google.com/store/apps/details?id=com.google.android.webview";
+
 export interface WebxdcState {
   accountId: string | null;
   /** Whether this platform runs mini apps; null until the host answered. */
   available: boolean | null;
+  /** Why not, when the user can fix it: `webview_outdated`. */
+  unavailableCode: string | null;
   /** Instances by peer account, oldest first. */
   instances: ReadonlyMap<string, readonly WebxdcInstance[]>;
   /** Channel apps by their message's create operation; `null`: the `.xdc` is a plain file. */
@@ -76,6 +84,7 @@ export interface WebxdcState {
 
 const EMPTY: Omit<WebxdcState, "accountId"> = {
   available: null,
+  unavailableCode: null,
   instances: new Map(),
   channelApps: new Map(),
   appRooms: new Map(),
@@ -103,7 +112,9 @@ export function activateWebxdcAccount(accountId: string | null): void {
   if (accountId === null) return;
   void webxdcPlatformStatus().then(
     (status) => {
-      if (webxdcStore.getState().accountId === accountId) webxdcStore.setState({ available: status.available });
+      if (webxdcStore.getState().accountId === accountId) {
+        webxdcStore.setState({ available: status.available, unavailableCode: status.reasonCode });
+      }
     },
     () => {
       if (webxdcStore.getState().accountId === accountId) webxdcStore.setState({ available: false });
@@ -274,6 +285,11 @@ export function setWebxdcRunnerPhase(instance: string, phase: WebxdcRunnerPhase,
   const runner = webxdcStore.getState().runner;
   if (runner === null || runner.instance.instance !== instance) return;
   webxdcStore.setState({ runner: { ...runner, phase, errorCode } });
+}
+
+/** An open the host refused because the system WebView is too old: every card says so from now on. */
+export function markWebxdcWebviewOutdated(): void {
+  webxdcStore.setState({ available: false, unavailableCode: WEBVIEW_OUTDATED });
 }
 
 export function retryWebxdcOpen(): void {

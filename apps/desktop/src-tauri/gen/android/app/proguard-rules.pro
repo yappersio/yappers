@@ -43,3 +43,13 @@
 -keep class io.yappers.app.AudioRouteArgs { *; }
 -keep class io.yappers.app.AudioMutedArgs { *; }
 -keep class io.yappers.app.AndroidVoiceEngine { *; }
+
+# The mini app view host: registered by class name, arguments decoded reflectively, and the JNI
+# names Rust exports (`webxdc/runner/mobile/android.rs`) must survive R8.
+-keep class io.yappers.app.WebxdcRunnerPlugin { public <init>(android.app.Activity); @app.tauri.annotation.Command public *; }
+-keep class io.yappers.app.WebxdcOpenArgs { *; }
+-keep class io.yappers.app.WebxdcViewArgs { *; }
+-keep class io.yappers.app.WebxdcEvaluateArgs { *; }
+-keep class io.yappers.app.WebxdcVisibleArgs { *; }
+-keep class io.yappers.app.WebxdcBoundsArgs { *; }
+-keep class io.yappers.app.WebxdcNative { native <methods>; }

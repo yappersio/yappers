@@ -1,0 +1,423 @@
+//! The Rust half of a mobile view (`mobile.rs`): which native view is current,
+//! and everything that decides what it may do. The native side forwards each
+//! request, bridge message, navigation and refusal here, tagged with the
+//! generation of the view it came from; a call from a view that is no longer
+//! the current one is refused or dropped. Compiled for the host tests too, so
+//! every decision is tested without a device.
+
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicU64, Ordering},
+};
+
+use tauri::http::{Request, Response};
+
+use super::{Bounds, HostState, ViewIpc, ViewRequest, push_unique, record};
+use crate::webxdc::{archive, bridge, js};
+
+/// Whether a view is the one app view or the engine self-test's throwaway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ViewKind {
+    App,
+    SelfTest,
+}
+
+/// The current native view as Rust knows it. The native side holds at most
+/// one view; its callbacks name the generation they were built for.
+struct NativeView {
+    generation: u64,
+    kind: ViewKind,
+    instance: String,
+    archive: Arc<archive::XdcArchive>,
+    host: Arc<Mutex<HostState>>,
+    ipc: Arc<ViewIpc>,
+}
+
+static CURRENT: Mutex<Option<NativeView>> = Mutex::new(None);
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn current() -> MutexGuard<'static, Option<NativeView>> {
+    CURRENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Make `request` the current view and answer its generation and the
+/// prelude and URL the native side builds it with. Refused while another view
+/// is current: the native side holds one view at a time.
+pub(super) fn register(request: ViewRequest, kind: ViewKind) -> Result<Registered, String> {
+    let mut slot = current();
+    if slot.is_some() {
+        return Err("a mini app view is already open".to_owned());
+    }
+    let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+    super::lock_host(&request.host).pending_events.clear();
+    let registered = Registered {
+        generation,
+        script: js::with_frame_guard(&request.archive.prelude()),
+        url: request.view_url,
+        bounds: request.bounds,
+    };
+    *slot = Some(NativeView {
+        generation,
+        kind,
+        instance: request.instance,
+        archive: request.archive,
+        host: request.host,
+        ipc: Arc::new(request.ipc),
+    });
+    Ok(registered)
+}
+
+/// What the native side builds a registered view with.
+pub(super) struct Registered {
+    pub(super) generation: u64,
+    /// The prelude and the frame guard, injected into every frame before any
+    /// app script.
+    pub(super) script: String,
+    pub(super) url: String,
+    #[cfg_attr(
+        not(mobile),
+        allow(dead_code, reason = "only the native side places a view")
+    )]
+    pub(super) bounds: Bounds,
+}
+
+/// Drop the registration of `generation`, if it is still the current view.
+pub(super) fn forget(generation: u64) {
+    let mut slot = current();
+    if slot
+        .as_ref()
+        .is_some_and(|view| view.generation == generation)
+    {
+        *slot = None;
+    }
+}
+
+/// The current view of `kind`, as (generation, instance).
+pub(super) fn current_of(kind: ViewKind) -> Option<(u64, String)> {
+    current()
+        .as_ref()
+        .filter(|view| view.kind == kind)
+        .map(|view| (view.generation, view.instance.clone()))
+}
+
+/// The view's archive and host, while `generation` is still the current view.
+fn view_of(generation: u64) -> Option<(Arc<archive::XdcArchive>, Arc<Mutex<HostState>>)> {
+    current()
+        .as_ref()
+        .filter(|view| view.generation == generation)
+        .map(|view| (Arc::clone(&view.archive), Arc::clone(&view.host)))
+}
+
+/// Answer one request of the view, framed for the native side: the app's
+/// file, or `None` for a stale view or a URL outside the app's origin, which
+/// the native side refuses with an empty response. The native side asks for
+/// every request the engine makes, so each refusal is counted here.
+pub(super) fn serve(generation: u64, method: &str, url: &str) -> Option<Vec<u8>> {
+    let (archive, host) = view_of(generation)?;
+    if url == "about:blank" || !crate::webxdc::is_xdc_url(url) {
+        record(&host, |meta| {
+            meta.blocked_loads = meta.blocked_loads.saturating_add(1);
+        });
+        return None;
+    }
+    let request = Request::builder()
+        .method(method)
+        .uri(url)
+        .body(Vec::new())
+        .ok()?;
+    Some(encode_response(&archive::serve(&archive, request)))
+}
+
+/// One bridge message from the view's frame at `origin`. The native side
+/// installs the bridge only for the app's origin; the bridge checks it again.
+pub(super) fn message(generation: u64, origin: &str, body: String) {
+    let ipc = current()
+        .as_ref()
+        .filter(|view| view.generation == generation)
+        .map(|view| Arc::clone(&view.ipc));
+    let Some(ipc) = ipc else {
+        return;
+    };
+    let Ok(request) = Request::builder().uri(origin).body(body) else {
+        return;
+    };
+    match ipc.as_ref() {
+        ViewIpc::App(scope) => bridge::handle(scope, request),
+        ViewIpc::SelfTest(report) => report.deliver(request),
+    }
+}
+
+/// Whether a frame may navigate to `url`; a refusal is recorded. A stale view
+/// may navigate nowhere.
+pub(super) fn navigable(generation: u64, url: String) -> bool {
+    let Some((archive, host)) = view_of(generation) else {
+        return false;
+    };
+    let allowed = archive::navigable(&archive, &url);
+    if !allowed {
+        record(&host, move |meta| {
+            push_unique(&mut meta.refused_navigations, url);
+        });
+    }
+    allowed
+}
+
+/// One thing the native side refused or saw, for the host status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Event {
+    NewWindow,
+    Download,
+    PageStarted,
+    PageFinished,
+}
+
+impl Event {
+    /// The native sides' codes (`WebxdcRunnerPlugin.kt`, `IOSWebxdcRunner.swift`).
+    pub(super) fn from_code(code: i32) -> Option<Self> {
+        match code {
+            1 => Some(Self::NewWindow),
+            2 => Some(Self::Download),
+            3 => Some(Self::PageStarted),
+            4 => Some(Self::PageFinished),
+            _ => None,
+        }
+    }
+}
+
+/// Record one native event for the view of `generation`.
+pub(super) fn event(generation: u64, event: Event, url: String) {
+    let Some((_, host)) = view_of(generation) else {
+        return;
+    };
+    record(&host, move |meta| match event {
+        Event::NewWindow => push_unique(&mut meta.refused_new_windows, url),
+        Event::Download => push_unique(&mut meta.refused_downloads, url),
+        Event::PageStarted => push_unique(&mut meta.page_loads, format!("started:{url}")),
+        Event::PageFinished => push_unique(&mut meta.page_loads, format!("finished:{url}")),
+    });
+}
+
+/// One response as the native side reads it: the status line, one
+/// `name: value` line per header, an empty line, then the body. Header values
+/// are the host's own and never hold a line break.
+fn encode_response(response: &Response<Vec<u8>>) -> Vec<u8> {
+    let mut head = format!("{}\n", response.status().as_u16());
+    for (name, value) in response.headers() {
+        if let Ok(value) = value.to_str() {
+            head.push_str(name.as_str());
+            head.push_str(": ");
+            head.push_str(value);
+            head.push('\n');
+        }
+    }
+    head.push('\n');
+    let mut encoded = head.into_bytes();
+    encoded.extend_from_slice(response.body());
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::webxdc::archive::XdcArchive;
+
+    /// The registry is process-wide: the tests that use it take turns.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    const ORIGIN: &str = "http://xdc.localhost";
+
+    fn request(
+        host: &Arc<Mutex<HostState>>,
+    ) -> (ViewRequest, tokio::sync::oneshot::Receiver<String>) {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let request = ViewRequest {
+            bounds: Bounds {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            instance: "instance-1".to_owned(),
+            view_url: format!("{ORIGIN}/index.html"),
+            archive: Arc::new(XdcArchive::self_test("<p>self test</p>")),
+            host: Arc::clone(host),
+            ipc: ViewIpc::SelfTest(super::super::self_test::ReportSender::new(sender)),
+        };
+        (request, receiver)
+    }
+
+    fn head_and_body(encoded: &[u8]) -> (String, Vec<u8>) {
+        let split = encoded
+            .windows(2)
+            .position(|pair| pair == b"\n\n")
+            .expect("the head ends with an empty line");
+        (
+            String::from_utf8(encoded[..split].to_vec()).unwrap(),
+            encoded[split + 2..].to_vec(),
+        )
+    }
+
+    #[test]
+    fn a_response_is_framed_as_status_headers_then_body() {
+        let response = archive::response(
+            tauri::http::StatusCode::OK,
+            "text/plain; charset=utf-8",
+            b"hi\n\nthere".to_vec(),
+        );
+        let (head, body) = head_and_body(&encode_response(&response));
+        assert_eq!(head.lines().next(), Some("200"));
+        assert!(head.contains("content-type: text/plain; charset=utf-8"));
+        assert!(head.contains("content-security-policy: "));
+        assert_eq!(body, b"hi\n\nthere");
+    }
+
+    #[test]
+    fn the_event_codes_are_the_native_sides() {
+        assert_eq!(Event::from_code(1), Some(Event::NewWindow));
+        assert_eq!(Event::from_code(2), Some(Event::Download));
+        assert_eq!(Event::from_code(3), Some(Event::PageStarted));
+        assert_eq!(Event::from_code(4), Some(Event::PageFinished));
+        assert_eq!(Event::from_code(0), None);
+        assert_eq!(Event::from_code(5), None);
+    }
+
+    #[tokio::test]
+    async fn only_the_current_view_is_served_and_only_its_own_origin() {
+        let _serial = SERIAL.lock().await;
+        let host = Arc::new(Mutex::new(HostState::default()));
+        let (request, _receiver) = request(&host);
+        let registered = register(request, ViewKind::SelfTest).unwrap();
+        assert_eq!(registered.url, format!("{ORIGIN}/index.html"));
+        assert!(registered.script.contains("RTCPeerConnection"));
+        assert!(
+            registered.script.contains("webxdcFrameGuard"),
+            "the frame guard reaches every frame's initial document"
+        );
+        let generation = registered.generation;
+
+        let (head, body) =
+            head_and_body(&serve(generation, "GET", &format!("{ORIGIN}/index.html")).unwrap());
+        assert_eq!(head.lines().next(), Some("200"));
+        let page = String::from_utf8(body).unwrap();
+        assert!(page.contains("self test"));
+        assert!(
+            page.contains("RTCPeerConnection"),
+            "the prelude is at the top of the page"
+        );
+        let (missing, _) =
+            head_and_body(&serve(generation, "GET", &format!("{ORIGIN}/nope.js")).unwrap());
+        assert_eq!(missing.lines().next(), Some("404"));
+
+        for outside in [
+            "https://example.com/",
+            "http://127.0.0.1:9/x",
+            "about:blank",
+            "file:///etc/hosts",
+        ] {
+            assert!(
+                serve(generation, "GET", outside).is_none(),
+                "{outside} must be refused"
+            );
+        }
+        assert!(
+            serve(generation + 1, "GET", &format!("{ORIGIN}/index.html")).is_none(),
+            "another generation is stale"
+        );
+        assert!(
+            register(request_again(&host), ViewKind::App).is_err(),
+            "one native view at a time"
+        );
+
+        forget(generation);
+        assert!(
+            serve(generation, "GET", &format!("{ORIGIN}/index.html")).is_none(),
+            "a forgotten view serves nothing"
+        );
+        assert!(current_of(ViewKind::SelfTest).is_none());
+    }
+
+    fn request_again(host: &Arc<Mutex<HostState>>) -> ViewRequest {
+        request(host).0
+    }
+
+    #[tokio::test]
+    async fn a_message_reaches_only_the_current_view() {
+        let _serial = SERIAL.lock().await;
+        let host = Arc::new(Mutex::new(HostState::default()));
+        let (request, mut receiver) = request(&host);
+        let generation = register(request, ViewKind::SelfTest).unwrap().generation;
+        message(generation + 1, ORIGIN, "stale".to_owned());
+        message(generation, "https://example.com", "foreign".to_owned());
+        assert!(
+            receiver.try_recv().is_err(),
+            "a stale view or a foreign origin is dropped"
+        );
+        message(generation, ORIGIN, "report".to_owned());
+        assert_eq!(receiver.try_recv().unwrap(), "report");
+        forget(generation);
+    }
+
+    #[tokio::test]
+    async fn a_refused_navigation_and_native_events_are_recorded() {
+        let _serial = SERIAL.lock().await;
+        let host = Arc::new(Mutex::new(HostState::default()));
+        let (request, _receiver) = request(&host);
+        let generation = register(request, ViewKind::App).unwrap().generation;
+        assert_eq!(
+            current_of(ViewKind::App).map(|(_, instance)| instance),
+            Some("instance-1".to_owned())
+        );
+        assert!(navigable(generation, format!("{ORIGIN}/index.html")));
+        assert!(!navigable(generation, "https://example.com/".to_owned()));
+        assert!(
+            !navigable(generation + 1, format!("{ORIGIN}/index.html")),
+            "a stale view navigates nowhere"
+        );
+        event(
+            generation,
+            Event::NewWindow,
+            format!("{ORIGIN}/window-open"),
+        );
+        event(generation, Event::Download, format!("{ORIGIN}/file.bin"));
+        assert!(serve(generation, "GET", "https://example.com/beacon").is_none());
+        assert!(serve(generation, "POST", "http://192.0.2.1/x").is_none());
+        event(
+            generation,
+            Event::PageFinished,
+            format!("{ORIGIN}/index.html"),
+        );
+        assert!(serve(generation + 1, "GET", "https://stale.example/").is_none());
+        event(
+            generation + 1,
+            Event::NewWindow,
+            "https://stale.example/".to_owned(),
+        );
+        forget(generation);
+
+        // No metadata exists in this test, so the records wait as pending events.
+        let (meta, _directory) = super::super::tests::test_open_meta();
+        let slot = super::super::RunnerSlot {
+            host,
+            ..Default::default()
+        };
+        super::super::install_meta(&slot.host, Arc::default(), meta);
+        let status = slot.status();
+        assert_eq!(
+            status.refused_navigations,
+            vec!["https://example.com/".to_owned()]
+        );
+        assert_eq!(
+            status.refused_new_windows,
+            vec![format!("{ORIGIN}/window-open")]
+        );
+        assert_eq!(status.refused_downloads, vec![format!("{ORIGIN}/file.bin")]);
+        assert_eq!(
+            status.blocked_loads, 2,
+            "only the current view's refusals count"
+        );
+        assert_eq!(
+            status.page_loads,
+            vec![format!("finished:{ORIGIN}/index.html")]
+        );
+    }
+}

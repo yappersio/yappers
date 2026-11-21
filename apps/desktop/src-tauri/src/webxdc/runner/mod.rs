@@ -1,71 +1,57 @@
-//! The desktop runner: one raw `wry::WebView` child over the host's app area,
-//! created without Tauri in it. The shared part owns the one view, the bridge,
-//! the proxy trap and the host status; each platform module owns only the
-//! engine configuration that isolates the view there.
+//! The runner: one isolated native web view over the host's app area, created
+//! without Tauri in it. This shared part owns the bridge, the host status and
+//! the update delivery; the view module owns the native view (a raw
+//! `wry::WebView` child on desktop, a native web view through the mobile host
+//! on Android and iOS) and the engine configuration that isolates it.
 
-use std::{
-    cell::RefCell,
-    io,
-    net::TcpListener,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicU8, AtomicU64, Ordering},
 };
+#[cfg(any(test, feature = "runtime-e2e"))]
+use std::time::Duration;
 
 use hub_app::webxdc::WebxdcUpdateNotice;
 use hub_core::ids::AccountId;
 use hub_crypto::WebxdcStorageKey;
-use tauri::{AppHandle, Manager};
-use wry::{
-    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
-    dpi::{LogicalPosition, LogicalSize},
-};
+use tauri::AppHandle;
 
 use crate::{
     commands::CommandError,
     state::{DesktopState, webxdc::WEBXDC_DELIVERY_BATCH},
     webxdc::{
         OpenInput, WebxdcContext, WebxdcStatus,
-        archive::{self, XdcArchive},
+        archive::XdcArchive,
         bridge::{self, BridgeScope, BridgeState, DeliveredUpdate},
         js,
         realtime::RealtimeLink,
     },
 };
 
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-use windows as platform;
+#[cfg(desktop)]
+mod desktop;
+#[cfg(desktop)]
+use desktop as view;
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "macos")]
-use macos as platform;
-
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-use linux as platform;
+#[cfg(mobile)]
+mod mobile;
+#[cfg(mobile)]
+use mobile as view;
+#[cfg(target_os = "android")]
+pub(crate) use mobile::init;
+#[cfg(any(mobile, test))]
+mod native_view;
 
 mod self_test;
 
-/// wry serves a Windows custom scheme as `http://<scheme>.localhost`; the two
-/// native engines serve it as `<scheme>://localhost`.
-#[cfg(windows)]
-const VIEW_ORIGIN: &str = "http://xdc.localhost";
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-const VIEW_ORIGIN: &str = "xdc://localhost";
+use view::VIEW_ORIGIN;
 
 const MAX_RECORDED_URLS: usize = 64;
 
-/// The block-all rule list the macOS view compiles before it loads the app:
-/// every load is refused except the app's own `xdc:` scheme. The test reads
-/// the same JSON on every platform.
-#[cfg(any(target_os = "macos", test))]
+/// The block-all rule list the macOS and iOS views compile before they load
+/// the app: every load is refused except the app's own `xdc:` scheme. The test
+/// reads the same JSON on every platform.
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 const CONTENT_RULE_LIST: &str = r#"[
   {
     "trigger": { "url-filter": ".*" },
@@ -77,27 +63,33 @@ const CONTENT_RULE_LIST: &str = r#"[
   }
 ]"#;
 
-/// The macOS content rule list is compiled asynchronously; these are the
+/// The WebKit content rule list is compiled asynchronously; these are the
 /// states the host status reports while the view waits for it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 const RULES_PENDING: u8 = 0;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 const RULES_INSTALLED: u8 = 1;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 const RULES_FAILED: u8 = 2;
 
-/// Whether this platform can carry the runner, and the ship-rule reason when
-/// it cannot.
+/// Whether this platform can carry the runner, the ship-rule reason when it
+/// cannot, and a stable code for the one reason the user can fix themselves.
 pub(crate) struct Availability {
     pub(crate) available: bool,
     pub(crate) reason: Option<&'static str>,
+    pub(crate) code: Option<&'static str>,
 }
+
+/// Android: the system WebView lacks a feature the view needs (`mobile.rs`);
+/// updating Android System WebView from Google Play fixes it.
+pub(crate) const WEBVIEW_OUTDATED: &str = "webview_outdated";
 
 impl Availability {
     pub(super) const fn yes() -> Self {
         Self {
             available: true,
             reason: None,
+            code: None,
         }
     }
 
@@ -105,6 +97,15 @@ impl Availability {
         Self {
             available: false,
             reason: Some(reason),
+            code: None,
+        }
+    }
+
+    /// The error an open answers while the runner is unavailable.
+    fn open_error(&self) -> CommandError {
+        match self.code {
+            Some(WEBVIEW_OUTDATED) => CommandError::from_code("webxdc_webview_outdated"),
+            _ => CommandError::from_code("webxdc_unavailable"),
         }
     }
 }
@@ -112,7 +113,7 @@ impl Availability {
 /// The platform gate, closed for the rest of the process once the engine
 /// self-test found WebRTC or capture reachable.
 pub(crate) fn availability() -> Availability {
-    let platform = platform::availability();
+    let platform = view::availability();
     if platform.available && self_test::failed() {
         return Availability::no(self_test::FAILED_REASON);
     }
@@ -128,7 +129,7 @@ pub(crate) fn self_test_passed() -> Option<bool> {
 /// The engine-level network block this platform installs, in one line for the
 /// status the host chrome reads.
 pub(crate) fn network_block() -> &'static str {
-    platform::NETWORK_BLOCK
+    view::NETWORK_BLOCK
 }
 
 /// The one view and the state the host reads. The lock guards only scalars and
@@ -166,8 +167,11 @@ struct OpenMeta {
     manifest_name: Option<String>,
     key: Arc<WebxdcStorageKey>,
     state: Arc<DesktopState>,
-    proxy_port: u16,
-    proxy_connections: Arc<AtomicU64>,
+    proxy_port: Option<u16>,
+    proxy_connections: Option<Arc<AtomicU64>>,
+    /// Mobile: the loads the view's request filter refused (anything not the
+    /// app's own files).
+    blocked_loads: u64,
     visible: bool,
     native_visible: bool,
     data_dir_removed: Option<bool>,
@@ -200,90 +204,6 @@ fn lock_bridge(bridge: &Mutex<BridgeState>) -> MutexGuard<'_, BridgeState> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The raw child view and its context. Both live on the UI thread only;
-/// dropping this closes the view and the proxy trap.
-struct OpenView {
-    view: WebView,
-    /// The instance this view shows: a delivery script for any other is refused.
-    instance: String,
-    _context: WebContext,
-    data_dir: PathBuf,
-    _proxy: ProxyTrap,
-    native_visible: bool,
-    in_private: Option<bool>,
-    content_rules: Option<Arc<AtomicU8>>,
-}
-
-/// The host-owned listener on the proxy port. It stays bound for the whole
-/// life of the view and closes every connection at once, so no local process
-/// can take the port and become the app's proxy. The count is a probe signal.
-struct ProxyTrap {
-    port: u16,
-    connections: Arc<AtomicU64>,
-    stop: Arc<AtomicBool>,
-}
-
-impl ProxyTrap {
-    fn bind() -> io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(true)?;
-        let port = listener.local_addr()?.port();
-        let connections = Arc::new(AtomicU64::new(0));
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_connections = Arc::clone(&connections);
-        let thread_stop = Arc::clone(&stop);
-        std::thread::Builder::new()
-            .name("webxdc-proxy-trap".to_owned())
-            .spawn(move || {
-                while !thread_stop.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            thread_connections.fetch_add(1, Ordering::Relaxed);
-                            drop(stream);
-                        }
-                        // Any accept error (would-block, a reset, a transient
-                        // descriptor limit) keeps the port held: leaving the
-                        // loop would free it for another local process while
-                        // the view still points its proxy at it.
-                        Err(_) => std::thread::sleep(Duration::from_millis(10)),
-                    }
-                }
-            })?;
-        Ok(Self {
-            port,
-            connections,
-            stop,
-        })
-    }
-}
-
-impl Drop for ProxyTrap {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-thread_local! {
-    static OPEN_VIEW: RefCell<Option<OpenView>> = const { RefCell::new(None) };
-}
-
-/// Run one closure on Tauri's UI thread and wait for its result.
-async fn on_ui_thread<T, F>(app: &AppHandle, work: F) -> Result<T, String>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, String> + Send + 'static,
-{
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        let _ = sender.send(work());
-    })
-    .map_err(|error| error.to_string())?;
-    tokio::time::timeout(Duration::from_secs(30), receiver)
-        .await
-        .map_err(|_| "the mini app view UI-thread task timed out".to_owned())?
-        .map_err(|_| "the mini app view UI-thread task was dropped".to_owned())?
-}
-
 /// Note 33, S7: run `script` in the open view while it still shows
 /// `instance`; another instance's view never receives it.
 pub(crate) async fn evaluate_in_view(
@@ -291,21 +211,7 @@ pub(crate) async fn evaluate_in_view(
     instance: String,
     script: String,
 ) -> Result<(), String> {
-    on_ui_thread(app, move || {
-        OPEN_VIEW.with(|slot| {
-            let slot = slot.borrow();
-            let Some(open) = slot.as_ref() else {
-                return Err("the mini app view is not open".to_owned());
-            };
-            if open.instance != instance {
-                return Err("another mini app view is open".to_owned());
-            }
-            open.view
-                .evaluate_script(&script)
-                .map_err(|error| format!("the mini app frame could not be delivered: {error}"))
-        })
-    })
-    .await
+    view::evaluate(app, instance, script).await
 }
 
 impl RunnerSlot {
@@ -319,8 +225,9 @@ impl RunnerSlot {
         input: OpenInput,
     ) -> Result<WebxdcStatus, CommandError> {
         let _operation = self.operation.lock().await;
-        if !platform::availability().available {
-            return Err(CommandError::from_code("webxdc_unavailable"));
+        let available = availability();
+        if !available.available {
+            return Err(available.open_error());
         }
         if self.is_open() {
             return Err(CommandError::from_code("webxdc_busy"));
@@ -329,7 +236,7 @@ impl RunnerSlot {
         // the same configuration proved WebRTC and capture unreachable.
         if let Err(reason) = self_test::ensure(app).await {
             tracing::warn!(%reason, "a mini app was refused: the engine self-test failed in this process");
-            return Err(CommandError::from_code("webxdc_unavailable"));
+            return Err(availability().open_error());
         }
         let view_url = view_url(&input);
         let prepared = input.batch;
@@ -350,17 +257,6 @@ impl RunnerSlot {
             CommandError::from_code("webxdc_invalid_bundle")
         })?;
         let manifest_name = archive.manifest_name();
-        let data_dir = view_data_directory(app);
-        std::fs::create_dir_all(&data_dir).map_err(|error| {
-            tracing::warn!(%error, "the mini app view data directory could not be created");
-            CommandError::from_code("webxdc_open_failed")
-        })?;
-        let proxy = ProxyTrap::bind().map_err(|error| {
-            tracing::warn!(%error, "the mini app view proxy port could not be reserved");
-            CommandError::from_code("webxdc_open_failed")
-        })?;
-        let proxy_connections = Arc::clone(&proxy.connections);
-        let proxy_port = proxy.port;
         let host = Arc::clone(&self.host);
         // A new run starts with the persisted map and fresh counters; the
         // previous run's status stays readable only until this point.
@@ -399,63 +295,32 @@ impl RunnerSlot {
             key,
             state,
             view_url: view_url.clone(),
-            proxy_port,
             realtime,
         };
         let request = ViewRequest {
-            bounds: Rect {
-                position: LogicalPosition::new(input.x, input.y).into(),
-                size: LogicalSize::new(input.width, input.height).into(),
+            bounds: Bounds {
+                x: input.x,
+                y: input.y,
+                width: input.width,
+                height: input.height,
             },
             instance,
-            data_dir,
             view_url,
             archive: Arc::new(archive),
             host: Arc::clone(&host),
             ipc: ViewIpc::App(Box::new(scope)),
-            proxy,
         };
-        let build_host = Arc::clone(&host);
-        let build_bridge = Arc::clone(&bridge);
-        let ui_app = app.clone();
-        on_ui_thread(app, move || {
-            OPEN_VIEW.with(|slot| {
-                if slot.borrow().is_some() {
-                    return Err("the mini app view is already open".to_owned());
-                }
-                lock_host(&build_host).pending_events.clear();
-                let open = match platform::build(&ui_app, request) {
-                    Ok(built) => built,
-                    Err(error) => {
-                        lock_host(&build_host).pending_events.clear();
-                        return Err(error);
-                    }
-                };
-                let native_visible = open.native_visible;
-                let in_private = open.in_private;
-                let content_rules = open.content_rules.clone();
-                *slot.borrow_mut() = Some(open);
-                // Install the metadata before this closure returns, so a close
-                // queued behind it sees the view and can flush the storage.
-                install_meta(
-                    &build_host,
-                    build_bridge,
-                    open_meta(
-                        meta,
-                        proxy_connections,
-                        native_visible,
-                        in_private,
-                        content_rules,
-                    ),
-                );
-                Ok(())
-            })
-        })
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "the mini app view UI-thread task failed");
-            CommandError::from_code("webxdc_open_failed")
-        })?;
+        // Install the metadata as soon as the view is in its slot, so a close
+        // queued behind the build sees the view and can flush the storage.
+        let installed: Box<dyn FnOnce(ViewFacts) + Send> = Box::new(move |facts| {
+            install_meta(&host, bridge, open_meta(meta, facts));
+        });
+        view::build(app, request, installed)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "the mini app view could not be built");
+                CommandError::from_code("webxdc_open_failed")
+            })?;
         // The lock can fire while the build runs. The operation gate keeps its
         // hide behind this open, so hide before answering instead of leaving
         // the child over the lock screen.
@@ -480,12 +345,7 @@ impl RunnerSlot {
         let _operation = self.operation.lock().await;
         // Closing the pane leaves the realtime session first (note 33, S7).
         self.leave_realtime();
-        let data_dir = on_ui_thread(app, || {
-            OPEN_VIEW.with(|slot| Ok(slot.borrow_mut().take().map(|open| open.data_dir)))
-        })
-        .await
-        .ok()
-        .flatten();
+        let closed = view::close(app).await;
         // Stop the view before the final row is written: no bridge message can
         // change the map after the native child is gone.
         let flush = {
@@ -518,15 +378,10 @@ impl RunnerSlot {
             }
             None => false,
         };
-        let removed = match data_dir.as_deref() {
-            Some(path) => {
-                close_reports_data_dir_removed(Some(path), remove_data_directory(path).await)
-            }
-            // No view was taken, so this close removed nothing; saying the
-            // directory is gone would let the smoke pass without the action.
-            None => false,
-        };
-        finish_close(&self.host, data_dir.is_some());
+        // No view taken means this close removed nothing; saying the data is
+        // gone would let the smoke pass without the action.
+        let (took_view, removed) = close_outcome(closed);
+        finish_close(&self.host, took_view);
         let mut status = self.status();
         status.data_dir_removed = Some(removed);
         status.storage_error = storage_error;
@@ -574,22 +429,13 @@ impl RunnerSlot {
         if !self.is_open() {
             return Err(CommandError::from_code("webxdc_not_open"));
         }
-        on_ui_thread(app, move || {
-            OPEN_VIEW.with(|slot| {
-                let slot = slot.borrow();
-                let Some(open) = slot.as_ref() else {
-                    return Err("the mini app view is not open".to_owned());
-                };
-                open.view
-                    .set_bounds(Rect {
-                        position: LogicalPosition::new(x, y).into(),
-                        size: LogicalSize::new(width, height).into(),
-                    })
-                    .map_err(|error| format!("the mini app view could not be moved: {error}"))
-            })
-        })
-        .await
-        .map_err(|error| {
+        let bounds = Bounds {
+            x,
+            y,
+            width,
+            height,
+        };
+        view::set_bounds(app, bounds).await.map_err(|error| {
             tracing::warn!(%error, "the mini app view bounds could not be changed");
             CommandError::from_code("webxdc_not_open")
         })?;
@@ -612,26 +458,7 @@ impl RunnerSlot {
         app: &AppHandle,
         visible: bool,
     ) -> Result<(bool, bool), String> {
-        let ui_app = app.clone();
-        on_ui_thread(app, move || {
-            // The lock can go up between the command's own check and this
-            // closure; the UI thread's answer is the one that counts.
-            let locked =
-                crate::account_host::current(&ui_app).is_some_and(|state| state.app_ui_locked());
-            OPEN_VIEW.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                let Some(open) = slot.as_mut() else {
-                    return Err("the mini app view is not open".to_owned());
-                };
-                let visible = effective_visible(visible, locked);
-                open.view
-                    .set_visible(visible)
-                    .map_err(|error| format!("the mini app view visibility failed: {error}"))?;
-                open.native_visible = platform::native_visible(&open.view).unwrap_or(visible);
-                Ok((visible, open.native_visible))
-            })
-        })
-        .await
+        view::set_visible(app, visible).await
     }
 
     /// Deliver every stored update after the view's last delivered serial for
@@ -689,24 +516,7 @@ impl RunnerSlot {
                 return Ok(());
             }
             for script in scripts {
-                let target = instance.clone();
-                on_ui_thread(app, move || {
-                    OPEN_VIEW.with(|slot| {
-                        let slot = slot.borrow();
-                        let Some(open) = slot.as_ref() else {
-                            return Err("the mini app view is not open".to_owned());
-                        };
-                        // The view may have been replaced since this pass read its
-                        // batch: another instance never receives this one's update.
-                        if open.instance != target {
-                            return Err("another mini app view is open".to_owned());
-                        }
-                        open.view.evaluate_script(&script).map_err(|error| {
-                            format!("the mini app update could not be delivered: {error}")
-                        })
-                    })
-                })
-                .await?;
+                view::evaluate(app, instance.clone(), script).await?;
             }
             if let Some(last) = last {
                 let mut host = lock_host(&self.host);
@@ -790,36 +600,7 @@ impl RunnerSlot {
     /// that cannot attach a debugger to the native view.
     #[cfg(feature = "runtime-e2e")]
     pub(crate) async fn probe_snapshot(&self, app: &AppHandle) -> Result<String, String> {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let sender = Arc::new(Mutex::new(Some(sender)));
-        on_ui_thread(app, move || {
-            OPEN_VIEW.with(|slot| {
-                let slot = slot.borrow();
-                let Some(open) = slot.as_ref() else {
-                    return Err("the mini app view is not open".to_owned());
-                };
-                let sender = Arc::clone(&sender);
-                open.view
-                    .evaluate_script_with_callback(
-                        "JSON.stringify(window.__WEBXDC_PROBE__ ?? null)",
-                        move |value| {
-                            if let Some(sender) = sender
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .take()
-                            {
-                                let _ = sender.send(value);
-                            }
-                        },
-                    )
-                    .map_err(|error| format!("the mini app probe snapshot failed: {error}"))
-            })
-        })
-        .await?;
-        tokio::time::timeout(Duration::from_secs(10), receiver)
-            .await
-            .map_err(|_| "the mini app probe snapshot timed out".to_owned())?
-            .map_err(|_| "the mini app probe snapshot was dropped".to_owned())
+        view::probe_snapshot(app).await
     }
 
     /// Connect to the live proxy trap from the host side, require the
@@ -835,7 +616,10 @@ impl RunnerSlot {
                 .meta
                 .as_ref()
                 .ok_or_else(|| "the mini app view is not open".to_owned())?;
-            (meta.proxy_port, Arc::clone(&meta.proxy_connections))
+            match (meta.proxy_port, meta.proxy_connections.as_ref()) {
+                (Some(port), Some(connections)) => (port, Arc::clone(connections)),
+                _ => return Err("this platform's view has no proxy trap".to_owned()),
+            }
         };
         let before = connections.load(Ordering::Relaxed);
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
@@ -849,7 +633,7 @@ impl RunnerSlot {
             Err(error)
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
                 ) => {}
             other => {
                 return Err(format!(
@@ -872,8 +656,12 @@ impl RunnerSlot {
         status.heartbeats = bridge.heartbeats;
         status.storage_bytes = bridge.storage_bytes();
         if let Some(meta) = host.meta.as_ref() {
-            status.proxy_port = Some(meta.proxy_port);
-            status.proxy_connections = meta.proxy_connections.load(Ordering::Relaxed);
+            status.proxy_port = meta.proxy_port;
+            status.proxy_connections = meta
+                .proxy_connections
+                .as_ref()
+                .map_or(0, |connections| connections.load(Ordering::Relaxed));
+            status.blocked_loads = meta.blocked_loads;
             status.open = true;
             status.visible = meta.visible;
             status.native_visible = meta.native_visible;
@@ -901,8 +689,8 @@ impl RunnerSlot {
     }
 }
 
-/// Whether the macOS block-all rule list is still pending, installed or
-/// failed; every other platform has no rule list and reports `None`.
+/// Whether the WebKit block-all rule list is still pending, installed or
+/// failed; a platform without a rule list reports `None`.
 fn content_rules_status(state: Option<&Arc<AtomicU8>>) -> Option<bool> {
     state.and_then(|state| match state.load(Ordering::Relaxed) {
         RULES_INSTALLED => Some(true),
@@ -911,19 +699,36 @@ fn content_rules_status(state: Option<&Arc<AtomicU8>>) -> Option<bool> {
     })
 }
 
-/// Everything a platform build needs besides its own engine configuration.
+/// The view's box in the main window's CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Everything a view build needs besides its own engine configuration.
 /// The app view and the engine self-test build through the same request, so
 /// the self-test proves the configuration every app gets.
 struct ViewRequest {
-    bounds: Rect,
+    bounds: Bounds,
     /// The instance the view shows; empty for the engine self-test.
     instance: String,
-    data_dir: PathBuf,
     view_url: String,
     archive: Arc<XdcArchive>,
     host: Arc<Mutex<HostState>>,
     ipc: ViewIpc,
-    proxy: ProxyTrap,
+}
+
+/// What the engine answered about a built view.
+struct ViewFacts {
+    native_visible: bool,
+    in_private: Option<bool>,
+    content_rules: Option<Arc<AtomicU8>>,
+    /// The desktop engines' closed loopback proxy; the mobile views have none.
+    proxy_port: Option<u16>,
+    proxy_connections: Option<Arc<AtomicU64>>,
 }
 
 /// Where the view's bridge messages go: the product bridge for an app, or
@@ -944,18 +749,11 @@ struct BuildMeta {
     key: Arc<WebxdcStorageKey>,
     state: Arc<DesktopState>,
     view_url: String,
-    proxy_port: u16,
     realtime: Arc<RealtimeLink>,
 }
 
 /// The host metadata for one view, from the request and the engine's answers.
-fn open_meta(
-    meta: BuildMeta,
-    proxy_connections: Arc<AtomicU64>,
-    native_visible: bool,
-    in_private: Option<bool>,
-    content_rules: Option<Arc<AtomicU8>>,
-) -> OpenMeta {
+fn open_meta(meta: BuildMeta, facts: ViewFacts) -> OpenMeta {
     OpenMeta {
         account: meta.account,
         instance: meta.instance,
@@ -965,13 +763,14 @@ fn open_meta(
         manifest_name: meta.manifest_name,
         key: meta.key,
         state: meta.state,
-        proxy_port: meta.proxy_port,
-        proxy_connections,
+        proxy_port: facts.proxy_port,
+        proxy_connections: facts.proxy_connections,
+        blocked_loads: 0,
         visible: true,
-        native_visible,
+        native_visible: facts.native_visible,
         data_dir_removed: None,
-        in_private,
-        content_rules,
+        in_private: facts.in_private,
+        content_rules: facts.content_rules,
         view_url: meta.view_url,
         page_loads: Vec::new(),
         refused_navigations: Vec::new(),
@@ -981,72 +780,6 @@ fn open_meta(
         replaying: false,
         realtime: meta.realtime,
     }
-}
-
-/// The builder every platform shares: the isolation handlers and the `xdc`
-/// scheme, with no URL yet so a platform can apply its engine block first.
-fn webview_builder<'a>(
-    bounds: Rect,
-    host: &Arc<Mutex<HostState>>,
-    ipc: ViewIpc,
-    archive: &Arc<XdcArchive>,
-    context: &'a mut WebContext,
-) -> WebViewBuilder<'a> {
-    let navigation_host = Arc::clone(host);
-    let new_window_host = Arc::clone(host);
-    let download_host = Arc::clone(host);
-    let page_load_host = Arc::clone(host);
-    let protocol_archive = Arc::clone(archive);
-    let navigation_archive = Arc::clone(archive);
-    WebViewBuilder::new_with_web_context(context)
-        .with_bounds(bounds)
-        .with_visible(true)
-        .with_focused(false)
-        .with_incognito(true)
-        // Every frame, not just the main document: a src-less iframe's first
-        // about:blank realm never passes the navigation handler, so only an
-        // engine-injected script reaches it before its own code runs.
-        .with_initialization_script_for_main_only(archive.prelude(), false)
-        .with_asynchronous_custom_protocol(
-            archive::SCHEME.to_owned(),
-            move |_id, request, responder| {
-                responder.respond(archive::serve(&protocol_archive, request));
-            },
-        )
-        .with_ipc_handler(move |request| match &ipc {
-            ViewIpc::App(scope) => bridge::handle(scope, request),
-            ViewIpc::SelfTest(report) => report.deliver(request),
-        })
-        .with_navigation_handler(move |url| {
-            let allowed = archive::navigable(&navigation_archive, &url);
-            if !allowed {
-                record(&navigation_host, move |meta| {
-                    push_unique(&mut meta.refused_navigations, url);
-                });
-            }
-            allowed
-        })
-        .with_new_window_req_handler(move |url, _features| {
-            record(&new_window_host, move |meta| {
-                push_unique(&mut meta.refused_new_windows, url);
-            });
-            NewWindowResponse::Deny
-        })
-        .with_download_started_handler(move |url, _path| {
-            record(&download_host, move |meta| {
-                push_unique(&mut meta.refused_downloads, url);
-            });
-            false
-        })
-        .with_on_page_load_handler(move |event, url| {
-            let label = match event {
-                PageLoadEvent::Started => "started",
-                PageLoadEvent::Finished => "finished",
-            };
-            record(&page_load_host, move |meta| {
-                push_unique(&mut meta.page_loads, format!("{label}:{url}"));
-            });
-        })
 }
 
 /// The updates one stored batch can deliver, and how many rows were skipped because
@@ -1085,33 +818,10 @@ fn install_meta(host: &Mutex<HostState>, bridge: Arc<Mutex<BridgeState>>, mut me
     host.meta = Some(meta);
 }
 
-fn view_data_directory(app: &AppHandle) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let root = std::env::var_os("HUB_DATA_DIR")
-        .map(PathBuf::from)
-        .or_else(|| app.path().app_data_dir().ok())
-        .unwrap_or_else(std::env::temp_dir);
-    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-    root.join("webxdc-view")
-        .join(format!("run-{}-{sequence}", std::process::id()))
-}
-
-/// Drop the view's private data directory. The engine releases its profile
-/// shortly after the view closes, so retry briefly.
-async fn remove_data_directory(path: &Path) -> bool {
-    for _ in 0..40 {
-        match std::fs::remove_dir_all(path) {
-            Ok(()) => return true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
-    !path.exists()
-}
-
-/// A close only reports the directory gone when it took a view and removed it.
-fn close_reports_data_dir_removed(data_dir: Option<&Path>, removed: bool) -> bool {
-    data_dir.is_some() && removed
+/// What a close did: whether it took a view, and whether that view's private
+/// data is gone. A close that took no view removed nothing.
+fn close_outcome(closed: Option<bool>) -> (bool, bool) {
+    (closed.is_some(), closed.unwrap_or(false))
 }
 
 /// Drop the metadata after a close. The metadata belongs to the view a close
@@ -1207,72 +917,9 @@ fn encode_query(value: &str) -> String {
     encoded
 }
 
-/// The closed-port proxy exists on macOS 14 and newer only.
-#[cfg(any(target_os = "macos", test))]
-fn macos_supports_proxy(major: isize) -> bool {
-    major >= 14
-}
-
-/// wry builds a Linux child only from an X11 window handle; a Wayland session
-/// has none unless GDK is told to use its X11 backend.
-#[cfg(any(target_os = "linux", test))]
-fn linux_x11_session(backend: Option<&str>, display: bool, wayland: bool) -> bool {
-    match backend
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-    {
-        Some("x11") => true,
-        Some(_) => false,
-        None => display && !wayland,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_proxy_trap_holds_its_port_and_closes_every_connection() {
-        use std::{io::Read, time::Instant};
-
-        let proxy = ProxyTrap::bind().unwrap();
-        let port = proxy.port;
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let mut byte = [0_u8; 1];
-        match stream.read(&mut byte) {
-            Ok(0) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
-                ) => {}
-            other => panic!("the proxy trap must close the connection at once: {other:?}"),
-        }
-        let start = Instant::now();
-        while proxy.connections.load(Ordering::Relaxed) == 0
-            && start.elapsed() < Duration::from_secs(2)
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            proxy.connections.load(Ordering::Relaxed) >= 1,
-            "the accepted connection must be counted"
-        );
-
-        drop(proxy);
-        let start = Instant::now();
-        while let Ok(stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-            drop(stream);
-            assert!(
-                start.elapsed() < Duration::from_secs(2),
-                "the proxy port must be released with the view"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
 
     #[test]
     fn a_stored_row_that_is_not_json_is_skipped_and_the_rows_after_it_deliver() {
@@ -1302,7 +949,7 @@ mod tests {
         assert_eq!(deliverable[0].serial, 2);
     }
 
-    fn test_open_meta() -> (OpenMeta, tempfile::TempDir) {
+    pub(super) fn test_open_meta() -> (OpenMeta, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
         let device = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
@@ -1316,8 +963,9 @@ mod tests {
                 manifest_name: None,
                 key: Arc::new(WebxdcStorageKey::for_device(&device)),
                 state,
-                proxy_port: 9,
-                proxy_connections: Arc::new(AtomicU64::new(0)),
+                proxy_port: Some(9),
+                proxy_connections: Some(Arc::new(AtomicU64::new(0))),
+                blocked_loads: 0,
                 visible: true,
                 native_visible: true,
                 data_dir_removed: None,
@@ -1364,15 +1012,9 @@ mod tests {
 
     #[test]
     fn a_close_without_a_view_did_not_remove_a_data_directory() {
-        assert!(!close_reports_data_dir_removed(None, true));
-        assert!(close_reports_data_dir_removed(
-            Some(Path::new("webxdc-view/run-1")),
-            true
-        ));
-        assert!(!close_reports_data_dir_removed(
-            Some(Path::new("webxdc-view/run-1")),
-            false
-        ));
+        assert_eq!(close_outcome(None), (false, false));
+        assert_eq!(close_outcome(Some(true)), (true, true));
+        assert_eq!(close_outcome(Some(false)), (true, false));
     }
 
     #[test]
@@ -1402,6 +1044,20 @@ mod tests {
         );
         finish_close(&slot.host, true);
         assert!(!slot.is_open(), "the closed view's metadata must be gone");
+    }
+
+    #[test]
+    fn an_outdated_webview_answers_its_own_error_and_anything_else_the_general_one() {
+        let outdated = Availability {
+            available: false,
+            reason: Some("old"),
+            code: Some(WEBVIEW_OUTDATED),
+        };
+        assert_eq!(outdated.open_error().code(), "webxdc_webview_outdated");
+        assert_eq!(
+            Availability::no("no").open_error().code(),
+            "webxdc_unavailable"
+        );
     }
 
     #[test]
@@ -1531,23 +1187,6 @@ mod tests {
         assert_eq!(content_rules_status(Some(&state)), Some(true));
         state.store(RULES_FAILED, Ordering::Relaxed);
         assert_eq!(content_rules_status(Some(&state)), Some(false));
-    }
-
-    #[test]
-    fn the_macos_proxy_gate_starts_at_14() {
-        assert!(!macos_supports_proxy(13));
-        assert!(macos_supports_proxy(14));
-        assert!(macos_supports_proxy(15));
-    }
-
-    #[test]
-    fn only_an_x11_linux_session_can_embed_the_child() {
-        assert!(linux_x11_session(None, true, false));
-        assert!(linux_x11_session(Some("x11"), true, true));
-        assert!(!linux_x11_session(None, true, true));
-        assert!(!linux_x11_session(None, false, false));
-        assert!(!linux_x11_session(Some("wayland"), true, true));
-        assert!(!linux_x11_session(Some("wayland,x11"), true, true));
     }
 
     #[cfg(feature = "runtime-e2e")]

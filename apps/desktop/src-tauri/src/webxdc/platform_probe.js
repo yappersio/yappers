@@ -238,7 +238,9 @@
     current.probe = await snapshot();
     current.updates = await invoke("webxdc_e2e_updates");
     current.status = await invoke("webxdc_status");
-    current.proxyProbe = await invoke("webxdc_e2e_probe_proxy");
+    // The Android view has no proxy trap: its host filter is the block there.
+    current.proxyProbe =
+      current.status.proxyPort == null ? null : await invoke("webxdc_e2e_probe_proxy");
     current.nativeWindows = {
       before: current.nativeWindows?.before ?? null,
       after: await invoke("webxdc_e2e_native_windows"),

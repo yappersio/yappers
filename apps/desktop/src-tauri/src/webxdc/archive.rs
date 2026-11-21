@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-use wry::http::{Method, Request, Response, StatusCode, Uri, header};
+use tauri::http::{Method, Request, Response, StatusCode, Uri, header};
 use zip::ZipArchive;
 
 use crate::webxdc::{hints, js};
@@ -20,7 +20,9 @@ pub(crate) const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const MAX_TOTAL_BYTES: u64 = 30 * 1024 * 1024;
 const MAX_NAME_BYTES: usize = 200;
 
-/// The scheme wry serves this view from; Tauri never registers it.
+/// The scheme wry serves the desktop view from; Tauri never registers it. The
+/// mobile views serve the same origin natively.
+#[cfg(desktop)]
 pub(crate) const SCHEME: &str = "xdc";
 
 /// The handler is addressed as `xdc://localhost` on macOS/Linux and as

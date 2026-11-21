@@ -10,6 +10,7 @@
 		A10B10000000000000000013 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A10B10000000000000000014 /* InfoPlist.strings */; };
 		A10B10000000000000000011 /* IOSBiometric.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10B10000000000000000012 /* IOSBiometric.swift */; };
 		A10B10000000000000000001 /* IOSPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10B10000000000000000002 /* IOSPush.swift */; };
+		A10B10000000000000000017 /* IOSWebxdcRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10B10000000000000000018 /* IOSWebxdcRunner.swift */; };
 		A10B20000000000000000001 /* IOSBackgroundTask.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10B20000000000000000002 /* IOSBackgroundTask.swift */; };
 		A10B10000000000000000003 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = A10B10000000000000000004 /* Localizable.strings */; };
 		1736D83BA3A438882A4B2A10 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C554DF4171E7467EBD2F7113 /* Assets.xcassets */; };
@@ -35,6 +36,7 @@
 		A10B10000000000000000016 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		A10B10000000000000000012 /* IOSBiometric.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSBiometric.swift; sourceTree = "<group>"; };
 		A10B10000000000000000002 /* IOSPush.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPush.swift; sourceTree = "<group>"; };
+		A10B10000000000000000018 /* IOSWebxdcRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSWebxdcRunner.swift; sourceTree = "<group>"; };
 		A10B20000000000000000002 /* IOSBackgroundTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSBackgroundTask.swift; sourceTree = "<group>"; };
 		A10B10000000000000000005 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		A10B10000000000000000006 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -303,6 +305,7 @@
 				A0252C45C693B84D00B86062 /* IOSNativeBridge.swift */,
 				A10B10000000000000000012 /* IOSBiometric.swift */,
 				A10B10000000000000000002 /* IOSPush.swift */,
+				A10B10000000000000000018 /* IOSWebxdcRunner.swift */,
 				A10B20000000000000000002 /* IOSBackgroundTask.swift */,
 				A10B10000000000000000004 /* Localizable.strings */,
 				A10B10000000000000000014 /* InfoPlist.strings */,
@@ -678,6 +681,7 @@
 				6EB8E1626612C21AB8C79B13 /* IOSNativeBridge.swift in Sources */,
 				A10B10000000000000000011 /* IOSBiometric.swift in Sources */,
 				A10B10000000000000000001 /* IOSPush.swift in Sources */,
+				A10B10000000000000000017 /* IOSWebxdcRunner.swift in Sources */,
 				A10B20000000000000000001 /* IOSBackgroundTask.swift in Sources */,
 				527E3E33AAB0AEFC0AA3F1E9 /* main.mm in Sources */,
 			);

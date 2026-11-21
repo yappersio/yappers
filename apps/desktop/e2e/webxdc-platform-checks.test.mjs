@@ -33,6 +33,52 @@ test("a healthy macOS run passes on the status fetched after the document loads"
   );
 });
 
+test("an Android run needs its own profile, a deleted profile and the refusal count, not a proxy", () => {
+  const run = healthyRun({
+    opened: { proxyPort: null },
+    status: { blockedLoads: 4, proxyConnections: 0 },
+    proxyProbe: null,
+  });
+  assert.doesNotThrow(() => assertPlatformRunStatus(run, "run 1", "android"));
+  assert.throws(
+    () => assertPlatformRunStatus(healthyRun({ opened: { proxyPort: null, inPrivate: false }, status: { blockedLoads: 0 } }), "run 1", "android"),
+    /its own WebView profile/,
+  );
+  assert.throws(
+    () => assertPlatformRunStatus(healthyRun({ opened: { proxyPort: null }, status: { blockedLoads: 0 }, closed: { dataDirRemoved: false } }), "run 1", "android"),
+    /profile must be deleted/,
+  );
+  assert.throws(
+    () => assertPlatformRunStatus(healthyRun({ opened: { proxyPort: null }, status: {} }), "run 1", "android"),
+    /count the loads/,
+  );
+});
+
+test("an iOS run needs the installed rule list and no proxy", () => {
+  const run = healthyRun({ opened: { proxyPort: null }, status: { blockedLoads: 0, contentRules: true } });
+  assert.doesNotThrow(() => assertPlatformRunStatus(run, "run 1", "ios"));
+  assert.throws(
+    () => assertPlatformRunStatus(healthyRun({ opened: { proxyPort: null }, status: { blockedLoads: 0, contentRules: null } }), "run 1", "ios"),
+    /content rule list/,
+  );
+  assert.doesNotThrow(() =>
+    assertWindowOpenRefused({ status: { refusedNewWindows: [] } }, { window_open: { outcome: "blocked" } }, "run 1", "ios"),
+  );
+});
+
+test("an Android window.open refusal is the chrome client's record or a blocked page call", () => {
+  assert.doesNotThrow(() =>
+    assertWindowOpenRefused({ status: { refusedNewWindows: ["window.open"] } }, {}, "run 1", "android"),
+  );
+  assert.doesNotThrow(() =>
+    assertWindowOpenRefused({ status: { refusedNewWindows: [] } }, { window_open: { outcome: "blocked" } }, "run 1", "android"),
+  );
+  assert.throws(
+    () => assertWindowOpenRefused({ status: { refusedNewWindows: [] } }, { window_open: { outcome: "opened" } }, "run 1", "android"),
+    /window.open was not refused/,
+  );
+});
+
 test("the proxy probe must prove the host's own connection was counted", () => {
   const run = healthyRun({ status: { proxyConnections: 3 }, proxyProbe: 3 });
   assert.throws(

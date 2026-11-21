@@ -7,21 +7,15 @@
 //! the rest of the process (`webxdc_unavailable`).
 
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use serde::Deserialize;
-use tauri::AppHandle;
-use wry::{
-    Rect,
-    dpi::{LogicalPosition, LogicalSize},
-    http::Request,
-};
+use tauri::{AppHandle, http::Request};
 
-use super::{HostState, OpenView, ProxyTrap, VIEW_ORIGIN, ViewIpc, ViewRequest};
+use super::{Bounds, HostState, VIEW_ORIGIN, ViewIpc, ViewRequest};
 use crate::webxdc::archive::XdcArchive;
 
 /// The page the throwaway view loads. It is served by the same `xdc` handler,
@@ -47,10 +41,6 @@ pub(super) const FAILED_REASON: &str = "Mini apps are off until Yappers restarts
 
 /// The process-wide verdict: set once, by the first open.
 static VERDICT: tokio::sync::OnceCell<Result<(), String>> = tokio::sync::OnceCell::const_new();
-
-thread_local! {
-    static SELF_TEST_VIEW: RefCell<Option<OpenView>> = const { RefCell::new(None) };
-}
 
 /// Whether the self-test ran in this process and failed.
 pub(super) fn failed() -> bool {
@@ -85,6 +75,10 @@ pub(super) async fn ensure(app: &AppHandle) -> Result<(), String> {
 pub(super) struct ReportSender(Arc<Mutex<Option<tokio::sync::oneshot::Sender<String>>>>);
 
 impl ReportSender {
+    pub(super) fn new(sender: tokio::sync::oneshot::Sender<String>) -> Self {
+        Self(Arc::new(Mutex::new(Some(sender))))
+    }
+
     /// Take the first report from the self-test document; later messages and
     /// messages from any other source are ignored.
     pub(super) fn deliver(&self, request: Request<String>) {
@@ -103,52 +97,30 @@ impl ReportSender {
 }
 
 async fn run(app: &AppHandle) -> Result<(), String> {
-    let data_dir = super::view_data_directory(app);
-    std::fs::create_dir_all(&data_dir)
-        .map_err(|error| format!("the self-test data directory could not be created: {error}"))?;
-    let result = run_in(app, data_dir.clone()).await;
+    let result = run_in(app).await;
     // Close the throwaway view whatever happened, then drop its profile.
-    let _ = super::on_ui_thread(app, || {
-        SELF_TEST_VIEW.with(|slot| {
-            slot.borrow_mut().take();
-            Ok(())
-        })
-    })
-    .await;
-    if !super::remove_data_directory(&data_dir).await {
-        tracing::warn!("the mini app self-test data directory could not be removed");
-    }
+    super::view::close_self_test(app).await;
     result
 }
 
-async fn run_in(app: &AppHandle, data_dir: std::path::PathBuf) -> Result<(), String> {
-    let proxy = ProxyTrap::bind()
-        .map_err(|error| format!("the self-test proxy port could not be reserved: {error}"))?;
+async fn run_in(app: &AppHandle) -> Result<(), String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let request = ViewRequest {
         // One logical pixel in the corner: the view must be live for every
         // engine to load it, and nothing readable is drawn.
-        bounds: Rect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: LogicalSize::new(1.0, 1.0).into(),
+        bounds: Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
         },
         instance: String::new(),
-        data_dir,
         view_url: format!("{VIEW_ORIGIN}/index.html"),
         archive: Arc::new(XdcArchive::self_test(PAGE)),
         host: Arc::new(Mutex::new(HostState::default())),
-        ipc: ViewIpc::SelfTest(ReportSender(Arc::new(Mutex::new(Some(sender))))),
-        proxy,
+        ipc: ViewIpc::SelfTest(ReportSender::new(sender)),
     };
-    let ui_app = app.clone();
-    super::on_ui_thread(app, move || {
-        SELF_TEST_VIEW.with(|slot| {
-            let open = super::platform::build(&ui_app, request)?;
-            *slot.borrow_mut() = Some(open);
-            Ok(())
-        })
-    })
-    .await?;
+    super::view::build_self_test(app, request).await?;
     let report = tokio::time::timeout(REPORT_TIMEOUT, receiver)
         .await
         .map_err(|_| "the self-test page did not report in time".to_owned())?

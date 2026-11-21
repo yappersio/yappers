@@ -9,9 +9,13 @@ use hub_audio_platform::{
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use hub_audio_platform::{AudioDeviceSelection, DesktopAudioStreams};
 
+// The sound preview plays through the desktop output only in this tree; the phone preview is
+// wired on `fix/small-0-0-2-2026-11-21` (e9d1ca23f).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::voice_audio::SoundPreviewStreams;
 use crate::voice_audio::{
-    MicTestStreams, SoundPreviewStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices,
-    VoiceAudioError, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
+    MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
+    VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
 };
 #[cfg(any(target_os = "android", test))]
 struct AndroidIdle {
@@ -581,6 +585,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Owner bug 2026-10-03: a lost sound card ended the call and its share,
     /// since a failed worker stopped the media. It reports the fault once,
     /// and the media runs on.

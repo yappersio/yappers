@@ -56,13 +56,19 @@ describe("mini app bridge", () => {
 
   it("reads the status fields the pane uses", () => {
     const status = parseWebxdcStatus({
-      available: true, open: true, visible: false, instance: "a".repeat(32), manifestName: "Checklist",
-      storageBytes: 12, storageError: false, platform: "windows",
+      available: true, reasonCode: null, open: true, visible: false, instance: "a".repeat(32),
+      manifestName: "Checklist", storageBytes: 12, storageError: false, platform: "windows",
     });
     expect(status).toEqual({
-      available: true, open: true, visible: false, instance: "a".repeat(32), manifestName: "Checklist",
-      storageBytes: 12, storageError: false,
+      available: true, reasonCode: null, open: true, visible: false, instance: "a".repeat(32),
+      manifestName: "Checklist", storageBytes: 12, storageError: false,
     });
+    const outdated = parseWebxdcStatus({
+      available: false, reasonCode: "webview_outdated", open: false, visible: false, instance: null,
+      manifestName: null, storageBytes: 0, storageError: false,
+    });
+    expect(outdated.reasonCode).toBe("webview_outdated");
+    expect(() => parseWebxdcStatus({ ...outdated, reasonCode: 7 })).toThrow();
   });
 });
 

@@ -412,7 +412,7 @@ impl DesktopState {
     /// Prepare an instance for the hostile probe: fixed salt, no DM, a synthetic
     /// record seeded in the store by the caller, its id the one the probe account
     /// and `salt` derive. Only an unsigned runtime-e2e build carries this.
-    #[cfg(all(desktop, feature = "runtime-e2e"))]
+    #[cfg(feature = "runtime-e2e")]
     pub(crate) async fn webxdc_storage_open_probe(
         &self,
         salt: &[u8; 32],
@@ -1157,11 +1157,11 @@ pub(crate) fn webxdc_lock_target(record: &WebxdcInstance) -> hub_store::ChatLock
 }
 
 /// The hostile probe instance's synthetic peer.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 const PROBE_PEER: AccountId = AccountId::from_bytes([0x77; 32]);
 
 /// The hostile probe's synthetic instance record: no real DM, one fixed salt.
-#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[cfg(feature = "runtime-e2e")]
 fn probe_record(
     account: AccountId,
     instance: [u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES],

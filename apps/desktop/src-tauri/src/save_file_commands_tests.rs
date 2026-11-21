@@ -10,17 +10,21 @@ use super::*;
 const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const DIAGNOSTICS: &str =
     "Yappers diagnostics\nRead at 2026-09-30T12:34:56.000Z\n\nApp\n  version: 0.1.0\n";
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const LOGS: &str = "2026-09-30T10:00:00Z  WARN hub_app: relay lost\n\
                     2026-09-30T10:00:05Z  INFO hub_app: relay back\n";
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 /// 2026-09-21T14:13:20Z.
 const SAVED_AT: u64 = 1_790_000_000;
 
 // -- Time --
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn utc_time_is_read_from_a_unix_time() {
     for (seconds, iso) in [
@@ -34,6 +38,7 @@ fn utc_time_is_read_from_a_unix_time() {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn a_logs_file_is_named_by_the_moment_it_is_saved() {
     assert_eq!(Utc::of(SAVED_AT).file_stamp(), "20260921-141320");
@@ -42,6 +47,7 @@ fn a_logs_file_is_named_by_the_moment_it_is_saved() {
 
 // -- The logs file --
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn the_logs_file_holds_the_diagnostics_first_and_the_log_after() {
     let file = compose_logs_file(DIAGNOSTICS, LOGS, SAVED_AT);
@@ -53,6 +59,7 @@ fn the_logs_file_holds_the_diagnostics_first_and_the_log_after() {
     assert!(file.ends_with(LOGS));
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn an_empty_log_says_nothing_was_logged() {
     let file = compose_logs_file(DIAGNOSTICS, "", SAVED_AT);
@@ -60,6 +67,7 @@ fn an_empty_log_says_nothing_was_logged() {
     assert!(file.starts_with(DIAGNOSTICS.trim_end()));
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn the_headings_of_the_logs_file_survive_the_redaction() {
     let file = compose_logs_file(DIAGNOSTICS, "", SAVED_AT);
@@ -72,6 +80,7 @@ fn the_headings_of_the_logs_file_survive_the_redaction() {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn keys_and_tokens_are_cut_out_of_the_diagnostics_and_of_the_log() {
     let key = "3f2a91bc".repeat(8);
@@ -89,6 +98,7 @@ fn keys_and_tokens_are_cut_out_of_the_diagnostics_and_of_the_log() {
     assert!(!file.contains("relay.example.org"));
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn the_diagnostics_report_is_bounded_before_it_is_used() {
     assert_eq!(check_diagnostics(""), Ok(()));
@@ -178,6 +188,7 @@ fn a_header_or_a_phrase_past_its_bound_is_refused() {
 
 // -- Account backup files --
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 /// The export suggests a Yappers name, and the backup dialogs offer its extension alone.
 #[test]
 fn backup_dialogs_say_yappers() {
@@ -313,6 +324,7 @@ fn a_saved_recovery_file_reads_back_as_written() {
 
 // -- One dialog at a time --
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn a_second_dialog_is_refused_until_the_first_is_closed() {
     let first = DialogGuard::take().expect("the first dialog");

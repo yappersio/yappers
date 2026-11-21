@@ -105,6 +105,21 @@ pub(crate) fn prelude(initial: &InitialData) -> String {
     )
 }
 
+/// The mobile views' frame guard (`frame_guard.js`).
+#[cfg(any(mobile, test))]
+const FRAME_GUARD_JS: &str = include_str!("frame_guard.js");
+
+/// The script a mobile view injects at document start: the prelude, then the
+/// frame guard that runs both in every frame's initial empty document, which
+/// Android's document-start injection never reaches.
+#[cfg(any(mobile, test))]
+pub(crate) fn with_frame_guard(prelude: &str) -> String {
+    format!(
+        "{prelude}\n({FRAME_GUARD_JS})({});",
+        json_for_script(&prelude)
+    )
+}
+
 /// Serialize a value for an inline classic script: `<` and `>` cannot close
 /// the script element, and the two Unicode line separators are invalid in a
 /// JavaScript string literal in older engines.

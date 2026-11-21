@@ -1,0 +1,129 @@
+//! The WebView2 child runner: every setting S0b proved, unchanged. The view is
+//! a child of the main window with its own data directory, a dead loopback
+//! proxy, no implicit loopback bypass, no DNS and no non-proxied WebRTC UDP.
+
+use tauri::{AppHandle, Manager};
+use wry::{WebContext, WebView, WebViewBuilderExtWindows};
+
+use super::{Availability, OpenView, ViewIpc, ViewRequest};
+
+pub(super) const NETWORK_BLOCK: &str = "webview2: closed host-owned loopback proxy, no loopback bypass, \
+     no DNS resolution and no non-proxied WebRTC UDP";
+
+pub(super) fn availability() -> Availability {
+    Availability::yes()
+}
+
+pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, String> {
+    let ViewRequest {
+        bounds,
+        instance,
+        data_dir,
+        view_url,
+        archive,
+        host,
+        ipc,
+        proxy,
+    } = request;
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "the main window is unavailable".to_owned())?;
+    let mut context = WebContext::new(Some(data_dir.clone()));
+    let proxy_port = proxy.port;
+    // The probe's debugger port belongs to the app view; the self-test view
+    // that closes just before it must not hold the same port.
+    let cdp_port = match ipc {
+        ViewIpc::App(_) => view_cdp_port(),
+        ViewIpc::SelfTest(_) => None,
+    };
+    let builder = super::webview_builder(bounds, &host, ipc, &archive, &mut context)
+        .with_url(&view_url)
+        .with_additional_browser_args(browser_arguments(proxy_port, cdp_port));
+    let view = builder
+        .build_as_child(&window)
+        .map_err(|error| format!("the mini app view could not be built: {error}"))?;
+    let native_visible = native_visible(&view).unwrap_or(false);
+    let in_private = in_private_mode(&view);
+    Ok(OpenView {
+        view,
+        _context: context,
+        instance,
+        data_dir,
+        _proxy: proxy,
+        native_visible,
+        in_private,
+        content_rules: None,
+    })
+}
+
+pub(super) fn native_visible(view: &WebView) -> Option<bool> {
+    use wry::WebViewExtWindows;
+    let controller = view.controller();
+    let mut visible = windows_core::BOOL::default();
+    let read = unsafe { controller.IsVisible(&mut visible) };
+    Some(read.is_ok() && visible.as_bool())
+}
+
+/// Whether WebView2 reports this controller as an InPrivate profile.
+fn in_private_mode(view: &WebView) -> Option<bool> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    let webview = view.webview().cast::<ICoreWebView2_13>().ok()?;
+    let profile = unsafe { webview.Profile() }.ok()?;
+    let mut value = windows_core::BOOL::default();
+    let read = unsafe { profile.IsInPrivateModeEnabled(&mut value) };
+    read.is_ok().then(|| value.as_bool())
+}
+
+/// The WebView2 environment arguments S0b proved: a dead proxy, no implicit
+/// loopback bypass, no DNS and no non-proxied WebRTC UDP. wry replaces its
+/// defaults when this is set, so the three default switches are repeated.
+fn browser_arguments(proxy_port: u16, cdp_port: Option<u16>) -> String {
+    let mut arguments = format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+--proxy-server=http://127.0.0.1:{proxy_port} \
+--proxy-bypass-list=\"<-loopback>\" \
+--host-resolver-rules=\"MAP * ~NOTFOUND\" \
+--disable-background-networking \
+--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+    );
+    if let Some(port) = cdp_port {
+        arguments.push_str(&format!(" --remote-debugging-port={port}"));
+    }
+    arguments
+}
+
+#[cfg(feature = "runtime-e2e")]
+fn view_cdp_port() -> Option<u16> {
+    std::env::var("HUB_WEBXDC_E2E_VIEW_CDP_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+}
+
+#[cfg(not(feature = "runtime-e2e"))]
+fn view_cdp_port() -> Option<u16> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_network_block_is_the_s0b_set() {
+        let arguments = browser_arguments(40123, None);
+        for expected in [
+            "--proxy-server=http://127.0.0.1:40123",
+            "--proxy-bypass-list=\"<-loopback>\"",
+            "--host-resolver-rules=\"MAP * ~NOTFOUND\"",
+            "--disable-background-networking",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+        ] {
+            assert!(arguments.contains(expected), "missing {expected}");
+        }
+        assert!(!arguments.contains("--remote-debugging-port"));
+        assert!(browser_arguments(9, Some(9222)).contains("--remote-debugging-port=9222"));
+    }
+}

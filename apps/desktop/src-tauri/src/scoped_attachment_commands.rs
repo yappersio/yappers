@@ -199,7 +199,7 @@ pub async fn scoped_export_attachment(
         if result.is_err() {
             let _ = std::fs::remove_dir(&folder);
         }
-        return result.map(Some).map_err(Into::into);
+        result.map(Some).map_err(Into::into)
     }
 }
 

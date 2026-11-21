@@ -1182,6 +1182,7 @@ mod tests {
         assert!(!profile.exists());
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn the_window_free_step_stages_the_profile_before_a_pending_fresh_start() {
         let root = tempfile::tempdir().unwrap();
@@ -1211,6 +1212,7 @@ mod tests {
         assert_eq!(staged_profiles(&moved).len(), 1);
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn a_normal_start_leaves_the_webview_profile_alone() {
         let root = tempfile::tempdir().unwrap();
@@ -1225,6 +1227,7 @@ mod tests {
         assert!(staged_profiles(&data_dir).is_empty());
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// A wipe that could not take the profile leaves its own marker; the next
     /// start, before any window, takes and deletes the profile and never the store.
     #[test]
@@ -1342,6 +1345,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// Finding 1: a slot's own wipe takes that slot's store and its page keys; the one shared
     /// WebView profile (every other account's page storage) stays.
     #[test]

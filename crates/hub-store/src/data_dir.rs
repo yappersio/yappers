@@ -150,16 +150,11 @@ fn guard_applies(target: GuardTarget) -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 fn current_guard_target() -> GuardTarget {
-    #[cfg(target_os = "android")]
-    {
-        return GuardTarget::Android;
-    }
-    #[cfg(target_os = "ios")]
-    {
-        return GuardTarget::Ios;
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
+    if cfg!(target_os = "android") {
+        GuardTarget::Android
+    } else if cfg!(target_os = "ios") {
+        GuardTarget::Ios
+    } else {
         GuardTarget::Desktop
     }
 }

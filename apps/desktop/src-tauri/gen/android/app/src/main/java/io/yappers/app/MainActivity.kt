@@ -254,6 +254,9 @@ class MainActivity : TauriActivity() {
   /** The engine Rust's background notifications go through (`AndroidBackgroundPlugin`). */
   fun notifications(): AndroidNotificationEngine? = notificationEngine
 
+  /** Tauri's own web view, which the mini app view is placed over (`WebxdcRunnerPlugin`). */
+  fun mainWebView(): WebView? = activeWebView
+
   /** A call accepted on the lock screen, accepted here once this Activity is resumed (audio needs it). */
   private var pendingColdAnswer: String? = null
   private external fun nativeAcceptColdCall(token: String)
