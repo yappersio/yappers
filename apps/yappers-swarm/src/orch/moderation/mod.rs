@@ -366,13 +366,22 @@ impl Moderation {
             return;
         };
         let mut probes = tokio::task::JoinSet::new();
+        // A pre-rule probe proves a message sent before the rule is not held, so the rule waits
+        // for it: on the real network its author's device can take seconds to qualify, which
+        // once sent it after the rule (real network round 8, mp000 0.55 s after the rule).
+        let mut pre_rule = tokio::task::JoinSet::new();
         for probe in moderation.probes.clone() {
+            let tasks = if probe.kind == "pre_rule" {
+                &mut pre_rule
+            } else {
+                &mut probes
+            };
             let runner = Arc::clone(&self);
             let exec = Arc::clone(&exec);
             let moderation = moderation.clone();
             let space = space.clone();
             let space_id = space_id.clone();
-            probes.spawn(async move {
+            tasks.spawn(async move {
                 runner
                     .run_probe(&exec, &moderation, &space, &space_id, probe)
                     .await;
@@ -383,6 +392,7 @@ impl Moderation {
             self.appoint(&exec, &moderation, &space_id, admin).await;
         }
         exec.at(moderation.rule_at_ms).await;
+        while pre_rule.join_next().await.is_some() {}
         let setter = self.moderator(&moderation, &moderation.setter);
         self.write_rule(&exec, &moderation, &space_id, "rule", &setter, None)
             .await;

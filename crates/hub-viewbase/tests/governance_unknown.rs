@@ -159,7 +159,8 @@ fn an_even_unknown_action_mid_chain_is_a_link_that_changes_no_device() {
     let fixture = Fixture::new();
     let (a, b) = (device(1), device(2));
     let first = fixture.authorize(&a, refs([]), 0);
-    for (kind, schema) in [(6, 1), (0x0400, 7), (4, 2)] {
+    // Even kinds no build reads: 4 is DEVICE_ACTIVATED now, so 8 stands in for it.
+    for (kind, schema) in [(6, 1), (0x0400, 7), (8, 2)] {
         let unknown = fixture.root_unknown(kind, schema, refs([id(&first)]), 1);
         let second = fixture.authorize(&b, refs([id(&unknown)]), 2);
         let with = reduce_governance(
