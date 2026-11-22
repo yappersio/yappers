@@ -1103,7 +1103,8 @@ async fn friend_lookups_follow_failed_deliveries_only_and_their_wait_survives_a_
 }
 
 /// Finding 2, then #32: a lookup waits a random five to sixty seconds after the evidence that
-/// prompted it; startup lookups spread over one to five minutes, five seconds apart at least.
+/// prompted it; a startup lookup, tied to no delivery, waits five to thirty seconds, five
+/// seconds apart at least, so a friend restoring as this device starts gets its copy in seconds.
 #[test]
 fn a_lookup_waits_a_random_five_to_sixty_seconds_first() {
     assert_eq!(
@@ -1112,8 +1113,9 @@ fn a_lookup_waits_a_random_five_to_sixty_seconds_first() {
     );
     assert_eq!(
         STARTUP_PROBE_DELAY,
-        (Duration::from_secs(60), Duration::from_secs(300))
+        (Duration::from_secs(5), Duration::from_secs(30))
     );
+    assert!(STARTUP_PROBE_DELAY.1 <= WATCH_PROBE_DELAY.1 && STARTUP_PROBE_DELAY.0 > Duration::ZERO);
     assert!(LOOKUP_SPACING >= Duration::from_secs(5));
     let mut entropy = hub_crypto::OsEntropy;
     let delays = (0..64)
