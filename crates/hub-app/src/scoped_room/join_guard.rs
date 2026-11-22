@@ -14,9 +14,12 @@
 //! on a mid-range phone), and one bit more for each doubling of the asks one
 //! requester account (or one endpoint) made past [`WORK_TRIGGER_ASKS`] in the
 //! last ten minutes, up to [`MAX_JOIN_WORK_BITS`] (about a minute). The level
-//! is the requester's own (owner 2026-11-22): a joiner holding a member's link
-//! pays the calm level however many others ask at once, and only a requester
-//! that keeps asking pays more. A request without work is
+//! is mostly the requester's own (owner 2026-11-22): only a requester that
+//! keeps asking pays its full rise. A Space-wide part stays, so a flood of
+//! fresh accounts still costs: the Space's level counts every ask past
+//! [`SPACE_WORK_TRIGGER_ASKS`] the same way, and a requester pays at least that
+//! level less [`SPACE_LEVEL_DISCOUNT`] bits, so a joiner holding a member's link
+//! pays a quarter of the flood's work. A request without work is
 //! answered with the difficulty and a seed (`WorkRequired`); the requester
 //! solves it and asks again. The seed is this device's keyed hash of the
 //! room and the hour, so it rotates by itself and a solve cannot be
@@ -51,10 +54,13 @@
 //!
 //! More than [`surge_short_joins`] joins admitted through this device's
 //! links in ten minutes, or more than [`surge_long_joins`] in an hour, turn
-//! surge mode on for the Space. Both grow with the Space: at least
-//! [`SURGE_SHORT_JOINS`] and [`SURGE_LONG_JOINS`], and one per 50 and per 10
-//! members past that, so a 5,000-member Space takes 100 joins in ten minutes
-//! and 500 in an hour before it queues them. For an hour after the last such join, every
+//! surge mode on for the Space. Both grow slowly with the Space:
+//! [`SURGE_SHORT_JOINS`] plus one per 250 members, and [`SURGE_LONG_JOINS`]
+//! plus one per 50, so a 5,000-member Space takes 30 joins in ten minutes and
+//! 150 in an hour (3% growth an hour through one device's links, a large
+//! organic burst) before it queues them; a bigger wave is the shape of a leaked
+//! link, and approval is the right answer to it. For an hour after the last
+//! such join, every
 //! link join waits for approval like a request under the approval policy,
 //! and the Space's settings show the surge. A surge only queues joins; it
 //! removes nobody.
@@ -89,6 +95,11 @@ pub const MAX_JOIN_WORK_BITS: u8 = 13;
 /// which its work rises: an honest joiner asks once, and again after a stale
 /// seed or a dropped connection.
 pub const WORK_TRIGGER_ASKS: usize = 3;
+/// The asks of every requester together in the last ten minutes past which the
+/// Space's level rises.
+pub const SPACE_WORK_TRIGGER_ASKS: usize = 10;
+/// The bits a requester's floor sits below the Space's level.
+pub const SPACE_LEVEL_DISCOUNT: u8 = 2;
 /// The least link joins in ten minutes past which surge mode turns on.
 pub const SURGE_SHORT_JOINS: usize = 10;
 /// The least link joins in an hour past which surge mode turns on.
@@ -111,21 +122,20 @@ const SEED_CONTEXT: &str = "hub.join-link-work-seed.v1";
 /// Asks kept per Space: more than any level counts.
 const ASKS_KEPT: usize = 256;
 /// Join times kept per Space: enough to see the hour's trigger of the largest Space.
-const JOINS_KEPT: usize = hub_core::limits::MAX_SPACE_MEMBERS / 10 + 1;
-const _: () = assert!(JOINS_KEPT > SURGE_LONG_JOINS);
+const JOINS_KEPT: usize = SURGE_LONG_JOINS + hub_core::limits::MAX_SPACE_MEMBERS / 50 + 1;
 
 /// Link joins in ten minutes past which surge mode turns on in a Space of
-/// `members`: [`SURGE_SHORT_JOINS`], or one per 50 members past that.
+/// `members`: [`SURGE_SHORT_JOINS`] plus one per 250 members (see the module doc).
 #[must_use]
 pub fn surge_short_joins(members: usize) -> usize {
-    SURGE_SHORT_JOINS.max(members / 50)
+    SURGE_SHORT_JOINS + members.min(hub_core::limits::MAX_SPACE_MEMBERS) / 250
 }
 
 /// Link joins in an hour past which surge mode turns on in a Space of
-/// `members`: [`SURGE_LONG_JOINS`], or one per 10 members past that.
+/// `members`: [`SURGE_LONG_JOINS`] plus one per 50 members (see the module doc).
 #[must_use]
 pub fn surge_long_joins(members: usize) -> usize {
-    SURGE_LONG_JOINS.max(members.min(hub_core::limits::MAX_SPACE_MEMBERS) / 10)
+    SURGE_LONG_JOINS + members.min(hub_core::limits::MAX_SPACE_MEMBERS) / 50
 }
 /// Spaces kept; the one touched longest ago, out of surge, makes room.
 const ROOMS_KEPT: usize = 256;
@@ -577,14 +587,29 @@ impl RoomGuard {
         self.asks.iter().rev().take_while(move |ask| ask.0 >= since)
     }
 
+    /// The Space-wide level: every ask of the last ten minutes past
+    /// [`SPACE_WORK_TRIGGER_ASKS`].
+    fn space_bits(&self, now_ms: u64) -> u8 {
+        level(self.recent_asks(now_ms).count(), SPACE_WORK_TRIGGER_ASKS)
+    }
+
+    /// The floor every requester pays: the Space's level less
+    /// [`SPACE_LEVEL_DISCOUNT`], at least calm.
+    fn space_floor(&self, now_ms: u64) -> u8 {
+        self.space_bits(now_ms)
+            .saturating_sub(SPACE_LEVEL_DISCOUNT)
+            .max(CALM_JOIN_WORK_BITS)
+    }
+
     /// The work `requester` at `source` is asked now: calm, then a bit per
-    /// doubling of its own asks (by account or endpoint) past the trigger.
+    /// doubling of its own asks (by account or endpoint) past the trigger, and
+    /// never below the Space's floor.
     fn work_bits(&self, requester: AccountId, source: IrohEndpointId, now_ms: u64) -> u8 {
         let asks = self
             .recent_asks(now_ms)
             .filter(|(_, account, endpoint)| *account == requester || *endpoint == source)
             .count();
-        level(asks)
+        level(asks, WORK_TRIGGER_ASKS).max(self.space_floor(now_ms))
     }
 
     /// The level of the requester or endpoint that asked most in the last ten
@@ -602,17 +627,14 @@ impl RoomGuard {
             .copied()
             .max()
             .unwrap_or(0);
-        level(most)
+        level(most, WORK_TRIGGER_ASKS).max(self.space_floor(now_ms))
     }
 }
 
-/// The work asked after `asks` asks in ten minutes: calm up to the trigger,
+/// The work asked after `asks` asks in ten minutes: calm up to `trigger`,
 /// then a bit per doubling of the excess, never past the cap.
-fn level(asks: usize) -> u8 {
-    let Some(excess) = asks
-        .checked_sub(WORK_TRIGGER_ASKS)
-        .filter(|excess| *excess > 0)
-    else {
+fn level(asks: usize, trigger: usize) -> u8 {
+    let Some(excess) = asks.checked_sub(trigger).filter(|excess| *excess > 0) else {
         return CALM_JOIN_WORK_BITS;
     };
     let doublings = usize::BITS - excess.leading_zeros();
@@ -1371,16 +1393,27 @@ mod tests {
         );
     }
 
-    /// Owner 2026-11-22: a flood of other requesters never raises the work an
-    /// honest joiner holding a member's link pays; only its own asks do.
+    /// Owner 2026-11-22: a flood of other requesters raises the work an honest
+    /// joiner holding a member's link pays only to the Space's level less two
+    /// bits; its own asks take it to the most.
     #[test]
-    fn join_work_rises_per_requester_not_per_space() {
-        let guard = JoinGuard::default();
+    fn join_work_rises_per_requester_with_a_space_floor() {
         let start = 10 * SEED_PERIOD_MS;
+        let calm = JoinGuard::default();
+        assert_eq!(ask(&calm, 3, start).bits, CALM_JOIN_WORK_BITS);
+        let guard = JoinGuard::default();
         for index in 0..200_u8 {
             ask(&guard, index.wrapping_add(10), start + u64::from(index));
         }
-        assert_eq!(ask(&guard, 3, start + 300).bits, CALM_JOIN_WORK_BITS);
+        let space = guard.lock().rooms[&room()].space_bits(start + 300);
+        assert_eq!(space, MAX_JOIN_WORK_BITS);
+        let honest = ask(&guard, 3, start + 300).bits;
+        assert_eq!(honest, MAX_JOIN_WORK_BITS - SPACE_LEVEL_DISCOUNT);
+        // The requester that keeps asking pays the most.
+        for _ in 0..40 {
+            ask(&guard, 4, start + 301);
+        }
+        assert_eq!(ask(&guard, 4, start + 302).bits, MAX_JOIN_WORK_BITS);
         // One endpoint cycling accounts is one asker.
         for index in 0..WORK_TRIGGER_ASKS as u8 + 2 {
             let check = guard
@@ -1406,19 +1439,20 @@ mod tests {
     }
 
     #[test]
-    fn surge_thresholds_grow_with_the_space() {
+    fn surge_thresholds_grow_slowly_with_the_space() {
         assert_eq!(surge_short_joins(0), SURGE_SHORT_JOINS);
-        assert_eq!(surge_long_joins(50), SURGE_LONG_JOINS);
-        assert_eq!(surge_short_joins(5_000), 100);
-        assert_eq!(surge_long_joins(5_000), 500);
+        assert_eq!(surge_long_joins(0), SURGE_LONG_JOINS);
+        assert_eq!(surge_short_joins(5_000), 30);
+        assert_eq!(surge_long_joins(5_000), 150);
+        assert_eq!(surge_long_joins(1_000_000), 150, "bounded by the Space cap");
         let guard = JoinGuard::default();
         let start = 10 * SEED_PERIOD_MS;
-        // A 5,000-member Space takes 100 joins in ten minutes without a surge.
-        for index in 0..100_u64 {
+        // A 5,000-member Space takes 30 joins in ten minutes without a surge.
+        for index in 0..30_u64 {
             assert!(!guard.note_link_join(room(), 5_000, start + index));
         }
-        assert!(!guard.in_surge(room(), start + 100));
-        assert!(guard.note_link_join(room(), 5_000, start + 101));
+        assert!(!guard.in_surge(room(), start + 30));
+        assert!(guard.note_link_join(room(), 5_000, start + 31));
     }
 
     #[test]
