@@ -1,0 +1,285 @@
+//! In-memory sender signals the store never persists (owner decision
+//! 2026-11-22): per-IP-prefix load and a refusal-ratio spam signal, kept for
+//! the current hour only and dropped when it ends. IP-derived state is
+//! personal data, so it never reaches disk.
+//!
+//! - **Source load.** On a direct connection the source is the IPv4 /24 or
+//!   IPv6 /56. Stranger requests and signups from one source past a free
+//!   share cost rising work, at most [`SOURCE_MAX_BITS`] (many real people
+//!   can share a NAT). A relayed connection has no visible IP: it falls back
+//!   to the store's endpoint accounting and work alone, never failing closed.
+//! - **Spam signal.** A sender (endpoint) or source whose stranger requests
+//!   are mostly refused (unknown or rotated entries, wrong invitation tokens,
+//!   a spent budget) pays 4 more bits, or 8 when refusals outnumber
+//!   admissions four to one. Asking for work is not a refusal here.
+//!
+//! The maps hold at most [`MAX_TRACKED`] keys each; past that a new key goes
+//! untracked (fail open) until the hour rolls over.
+
+use super::scheduler::Source;
+use hub_mailbox_store::StoreError;
+use std::{collections::HashMap, sync::Mutex};
+
+/// A direct source's address prefix: IPv4 /24 or IPv6 /56.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct SourceKey([u8; 8]);
+
+impl SourceKey {
+    /// None for a relayed connection, whose IP the mailbox cannot see.
+    pub(super) fn of(source: Source) -> Option<Self> {
+        match source {
+            Source::V4([a, b, c]) => Some(Self([4, a, b, c, 0, 0, 0, 0])),
+            Source::V6(bytes) => {
+                let mut key = [6; 8];
+                for (to, from) in key.iter_mut().skip(1).zip(bytes) {
+                    *to = from;
+                }
+                Some(Self(key))
+            }
+            Source::Relayed => None,
+        }
+    }
+}
+
+/// Stranger requests from one source per hour before they cost work.
+pub(super) const SOURCE_FREE_REQUESTS_PER_HOUR: u32 = 400;
+/// Signups from one source per hour before they cost work.
+pub(super) const SOURCE_FREE_SIGNUPS_PER_HOUR: u32 = 64;
+/// The most bits source load alone asks.
+pub(super) const SOURCE_MAX_BITS: u8 = 16;
+/// Keys tracked per map and hour.
+pub(super) const MAX_TRACKED: usize = 65_536;
+const HOUR_MS: u64 = 3_600_000;
+const WIRE_MAX_BITS: u8 = 20;
+
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    admitted: u32,
+    refused: u32,
+}
+
+impl Tally {
+    fn penalty(self) -> u8 {
+        if self.refused < 4 || self.refused <= self.admitted {
+            0
+        } else if self.refused > self.admitted.saturating_mul(4) {
+            8
+        } else {
+            4
+        }
+    }
+}
+
+#[derive(Default)]
+struct Window {
+    hour: u64,
+    senders: HashMap<[u8; 32], Tally>,
+    sources: HashMap<SourceKey, Tally>,
+    signups: HashMap<SourceKey, u32>,
+}
+
+fn tally<K: std::hash::Hash + Eq, V: Default>(map: &mut HashMap<K, V>, key: K) -> Option<&mut V> {
+    if map.len() >= MAX_TRACKED && !map.contains_key(&key) {
+        return None;
+    }
+    Some(map.entry(key).or_default())
+}
+
+/// None within `free` an hour, then 8 bits and two more per doubling.
+pub(super) fn rising_bits(count: u32, free: u32, max: u8) -> u8 {
+    let free = free.max(1);
+    if count < free {
+        return 0;
+    }
+    let bits = 8_u32.saturating_add((count / free).ilog2().saturating_mul(2));
+    u8::try_from(bits).unwrap_or(u8::MAX).min(max)
+}
+
+/// Whether a stranger request refused with `error` counts as a spam signal.
+pub(super) fn spam_refusal(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Denied
+            | StoreError::Auth
+            | StoreError::Malformed
+            | StoreError::AllocationClosed
+            | StoreError::RetryLater
+    )
+}
+
+#[derive(Default)]
+pub(super) struct SenderSignals(Mutex<Window>);
+
+impl SenderSignals {
+    fn window(&self, now: u64) -> Result<std::sync::MutexGuard<'_, Window>, StoreError> {
+        let mut window = self.0.lock().map_err(|_| StoreError::Poisoned)?;
+        if window.hour != now / HOUR_MS {
+            *window = Window {
+                hour: now / HOUR_MS,
+                ..Window::default()
+            };
+        }
+        Ok(window)
+    }
+
+    /// The source-load bits and the spam penalty for a stranger request.
+    pub(super) fn request_bits(
+        &self,
+        sender: &[u8; 32],
+        source: Option<SourceKey>,
+        now: u64,
+    ) -> Result<(u8, u8), StoreError> {
+        let window = self.window(now)?;
+        let from_source = source.and_then(|key| window.sources.get(&key).copied());
+        let load = from_source.map_or(0, |tally| {
+            rising_bits(
+                tally.admitted.saturating_add(tally.refused),
+                SOURCE_FREE_REQUESTS_PER_HOUR,
+                SOURCE_MAX_BITS,
+            )
+        });
+        let penalty = window
+            .senders
+            .get(sender)
+            .copied()
+            .unwrap_or_default()
+            .penalty()
+            .max(from_source.unwrap_or_default().penalty());
+        Ok((load, penalty))
+    }
+
+    /// The bits a stranger request must carry beyond the store's own floor.
+    pub(super) fn request_floor(
+        &self,
+        store_floor: u8,
+        sender: &[u8; 32],
+        source: Option<SourceKey>,
+        now: u64,
+    ) -> Result<u8, StoreError> {
+        let (load, penalty) = self.request_bits(sender, source, now)?;
+        Ok(store_floor
+            .max(load)
+            .saturating_add(penalty)
+            .min(WIRE_MAX_BITS))
+    }
+
+    /// Records one stranger request's outcome.
+    pub(super) fn record_request(
+        &self,
+        sender: &[u8; 32],
+        source: Option<SourceKey>,
+        admitted: bool,
+        now: u64,
+    ) {
+        let Ok(mut window) = self.window(now) else {
+            return;
+        };
+        let bump = |tally: &mut Tally| {
+            if admitted {
+                tally.admitted = tally.admitted.saturating_add(1);
+            } else {
+                tally.refused = tally.refused.saturating_add(1);
+            }
+        };
+        if let Some(tally) = tally(&mut window.senders, *sender) {
+            bump(tally);
+        }
+        if let Some(key) = source
+            && let Some(tally) = tally(&mut window.sources, key)
+        {
+            bump(tally);
+        }
+    }
+
+    /// The source-load bits a signup must carry.
+    pub(super) fn signup_bits(
+        &self,
+        source: Option<SourceKey>,
+        now: u64,
+    ) -> Result<u8, StoreError> {
+        let window = self.window(now)?;
+        Ok(source
+            .and_then(|key| window.signups.get(&key).copied())
+            .map_or(0, |count| {
+                rising_bits(count, SOURCE_FREE_SIGNUPS_PER_HOUR, SOURCE_MAX_BITS)
+            }))
+    }
+
+    /// Records one signup attempt from `source`.
+    pub(super) fn record_signup(&self, source: Option<SourceKey>, now: u64) {
+        if let (Some(key), Ok(mut window)) = (source, self.window(now))
+            && let Some(count) = tally(&mut window.signups, key)
+        {
+            *count = count.saturating_add(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    #[test]
+    fn source_keys_group_by_prefix_and_relayed_has_none() {
+        let a = SourceKey::of(Source::of(Some("198.51.100.7".parse().unwrap())));
+        let b = SourceKey::of(Source::of(Some("198.51.100.200".parse().unwrap())));
+        assert!(a.is_some());
+        assert_eq!(a, b);
+        let v6 = |ip: &str| SourceKey::of(Source::of(Some(ip.parse().unwrap())));
+        assert_eq!(v6("2001:db8:0:1::1"), v6("2001:db8:0:ff::1"), "one /56");
+        assert_ne!(v6("2001:db8:0:100::1"), v6("2001:db8:0:1::1"));
+        assert_eq!(SourceKey::of(Source::Relayed), None);
+    }
+
+    #[test]
+    fn a_busy_source_pays_rising_work_and_a_relayed_one_falls_back() {
+        let signals = SenderSignals::default();
+        let source = SourceKey::of(Source::of(Some("198.51.100.7".parse().unwrap())));
+        for byte in 0..SOURCE_FREE_REQUESTS_PER_HOUR {
+            let sender = [u8::try_from(byte % 256).unwrap(); 32];
+            signals.record_request(&sender, source, true, NOW);
+        }
+        assert_eq!(signals.request_bits(&[1; 32], source, NOW).unwrap(), (8, 0));
+        // Relayed: no IP, no source load; never refused for it.
+        assert_eq!(signals.request_bits(&[1; 32], None, NOW).unwrap(), (0, 0));
+        // The next hour starts clean: nothing IP-derived outlives it.
+        assert_eq!(
+            signals
+                .request_bits(&[1; 32], source, NOW + HOUR_MS)
+                .unwrap(),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn mostly_refused_senders_pay_more() {
+        let signals = SenderSignals::default();
+        let spammer = [7; 32];
+        for _ in 0..3 {
+            signals.record_request(&spammer, None, false, NOW);
+        }
+        assert_eq!(signals.request_floor(0, &spammer, None, NOW).unwrap(), 0);
+        signals.record_request(&spammer, None, false, NOW);
+        assert_eq!(signals.request_floor(0, &spammer, None, NOW).unwrap(), 8);
+        signals.record_request(&spammer, None, true, NOW);
+        assert_eq!(signals.request_floor(2, &spammer, None, NOW).unwrap(), 6);
+        assert_eq!(signals.request_floor(0, &[8; 32], None, NOW).unwrap(), 0);
+        assert!(!spam_refusal(&StoreError::WorkRequired));
+        assert!(spam_refusal(&StoreError::Denied));
+    }
+
+    #[test]
+    fn signups_from_one_source_cost_work_past_its_share() {
+        let signals = SenderSignals::default();
+        let source = SourceKey::of(Source::of(Some("203.0.113.9".parse().unwrap())));
+        for _ in 0..SOURCE_FREE_SIGNUPS_PER_HOUR {
+            assert_eq!(signals.signup_bits(source, NOW).unwrap(), 0);
+            signals.record_signup(source, NOW);
+        }
+        assert_eq!(signals.signup_bits(source, NOW).unwrap(), 8);
+        assert_eq!(signals.signup_bits(None, NOW).unwrap(), 0);
+    }
+}

@@ -205,6 +205,12 @@ impl Store {
             for (key, value) in admission.counts {
                 tables::put(tx, schema::SIGNUP_COUNTS, &key, &value)?;
             }
+            crate::work_floor::sweep(
+                tx,
+                schema::SIGNUP_COUNTS,
+                &crate::work_floor::signup_tags(now),
+                crate::work_floor::SWEEP_ROWS,
+            )?;
             if signup.work.is_some() {
                 request_work::spend_verified(tx, verified.ok_or(StoreError::WorkRequired)?, now)?;
             }

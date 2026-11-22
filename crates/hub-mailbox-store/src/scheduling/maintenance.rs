@@ -87,8 +87,11 @@ impl Store {
         let processed = match phase {
             0 => {
                 let work = self.sweep_expired_work(sample)?.into_outcome();
-                cursor.expiry_due = work.more_due_work;
-                work.processed
+                // Stale cost counters and never-activated enrollments ride
+                // the expiry phase; nothing is written while nothing is due.
+                let limits = self.limits_turn(sample)?;
+                cursor.expiry_due = work.more_due_work || limits.more_due_work;
+                work.processed + limits.processed
             }
             1 => {
                 let work = self.cleanup_record_work(sample)?.into_outcome();

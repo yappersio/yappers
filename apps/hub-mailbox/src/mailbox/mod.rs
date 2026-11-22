@@ -16,6 +16,7 @@ mod protocol;
 mod push;
 mod scheduler;
 mod service;
+mod signals;
 mod work;
 
 pub use config::{ClockSource, ServiceConfig, native_capacity_probe, system_clock};

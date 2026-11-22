@@ -25,7 +25,7 @@ impl Shared {
         let server_time_ms = self.store()?.time_for_reply(sample)?;
         let certificate = if request.signup.is_some() {
             let (mut options, verified) = prepared.signup()?;
-            options.require_work = self.work_bits(
+            options.require_work |= self.work_bits(
                 hub_core::mailbox::work::WorkPurpose::SIGNUP,
                 server_time_ms.ok_or(StoreError::Clock)?,
             )? > 0;

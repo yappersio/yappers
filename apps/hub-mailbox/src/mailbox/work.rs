@@ -2,7 +2,7 @@
 
 mod attempts;
 
-use super::{policy::WORK_OFFER_LIFETIME_MS, service::Shared};
+use super::{policy::WORK_OFFER_LIFETIME_MS, service::Shared, signals::SourceKey};
 use hub_core::{
     codec::CanonicalBytes,
     mailbox::{
@@ -94,21 +94,33 @@ impl Shared {
         if purpose != WorkPurpose::SIGNUP {
             return Ok(bits);
         }
-        let store = self.store()?;
-        let bits = if store.record_pressure()? {
+        Ok(if self.store()?.record_pressure()? {
             bits.max(8)
         } else {
             bits
-        };
-        // MS-4: the daily signups cost work as they run out.
-        Ok(bits.max(store.signup_work_floor(self.sample()?)?))
+        })
     }
+    /// Signs an offer asking the most of: service pressure, the store's
+    /// per-sender floor (MS-4) and the in-memory source and spam signals.
     pub(super) fn work_offer(
         &self,
         context: &RequestContext,
         request: &WorkChallenge,
         now: u64,
+        source: Option<SourceKey>,
     ) -> Result<WorkChallengeReply, StoreError> {
+        let sender = &context.remote_endpoint;
+        let floor = if request.purpose == WorkPurpose::REQUEST {
+            let store_floor =
+                self.store()?
+                    .request_work_floor(request.entry_id, sender, self.sample()?)?;
+            self.signals
+                .request_floor(store_floor, sender, source, now)?
+        } else {
+            self.store()?
+                .signup_work_floor(sender, self.sample()?)?
+                .max(self.signals.signup_bits(source, now)?)
+        };
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|_| StoreError::RetryLater)?;
         let offer = self.config.endpoint_key.sign_work_offer(
@@ -123,15 +135,7 @@ impl Shared {
                 expires_at: now
                     .checked_add(WORK_OFFER_LIFETIME_MS)
                     .ok_or(StoreError::Clock)?,
-                bits: self.work_bits(request.purpose, now)?.max(
-                    if request.purpose == WorkPurpose::REQUEST {
-                        // MS-4: a target's stranger budget costs work as it runs out.
-                        self.store()?
-                            .request_work_floor(request.entry_id, self.sample()?)?
-                    } else {
-                        0
-                    },
-                ),
+                bits: self.work_bits(request.purpose, now)?.max(floor),
                 nonce,
                 signature: Ed25519Signature::from_bytes([0; 64]),
                 ext: Default::default(),

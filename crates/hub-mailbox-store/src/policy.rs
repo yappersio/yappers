@@ -11,10 +11,16 @@ pub(crate) const OWN_BYTES_PER_MINUTE: u64 = 2 * 1024 * 1024;
 pub(crate) const GRANT_ITEMS_PER_MINUTE: u32 = 120;
 /// New ordinary items per allocation and minute.
 pub(crate) const ALLOCATION_ITEMS_PER_MINUTE: u32 = 600;
-/// Maximum new public requests per allocation and hour.
-pub(crate) const PUBLIC_REQUESTS_PER_HOUR: u16 = 6;
-/// Maximum new invitation requests per allocation and hour.
-pub(crate) const INVITATION_REQUESTS_PER_HOUR: u16 = 32;
+/// Unread stranger requests one allocation holds at once. Room for a large
+/// circle: each requester is bounded by its own budget (`work_floor.rs`),
+/// not by a share of this.
+pub(crate) const PUBLIC_POOL_ITEMS: u32 = 256;
+/// Unread invitation requests one allocation holds at once.
+pub(crate) const INVITATION_POOL_ITEMS: u32 = 64;
+/// Resident bytes of `items` fixed-class (4 KiB) requests with their metadata.
+pub(crate) fn pool_bytes(items: u32) -> u64 {
+    u64::from(items) * (4096 + crate::quota::RESIDENT_OVERHEAD)
+}
 /// Message wake coalescing interval.
 pub(crate) const MESSAGE_WAKE_DELAY_MS: u64 = 3_000;
 /// Maximum lifetime of a coalesced wake, including retries.

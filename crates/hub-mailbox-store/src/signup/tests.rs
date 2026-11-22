@@ -8,6 +8,11 @@ use hub_core::mailbox::work::{WorkOffer, WorkProof};
 use hub_crypto::mailbox::MailboxRootSecrets;
 
 fn work_signup(f: &Fixture, seed: u8, nonce: u8) -> Describe {
+    work_signup_bits(f, seed, nonce, 0)
+}
+
+/// A signup whose offer asks `bits`, carrying a real solution.
+fn work_signup_bits(f: &Fixture, seed: u8, nonce: u8, bits: u8) -> Describe {
     let root = MailboxRootSecrets::derive(&[seed; 64], f.store.config().store_id).unwrap();
     let mut signup = SignupRequest {
         allocation: root.allocation(),
@@ -32,17 +37,38 @@ fn work_signup(f: &Fixture, seed: u8, nonce: u8) -> Describe {
                 body_hash: challenge.body_hash,
                 writer_endpoint: f.contexts[0].remote_endpoint,
                 expires_at: f.clock.wall_ms + 60_000,
-                bits: 0,
+                bits,
                 nonce: [nonce; 16],
                 signature: Ed25519Signature::from_bytes([0; 64]),
                 ext: Default::default(),
             },
         )
         .unwrap();
+    let offer = CanonicalBytes::from_value(&offer).unwrap();
+    let solution = if bits == 0 {
+        [0; 16]
+    } else {
+        let challenge =
+            hub_crypto::work::mailbox_work_challenge(f.store.config().store_id, offer.as_bytes());
+        let mut evaluator =
+            hub_crypto::work::WorkEvaluator::new(hub_crypto::work::WorkParams::STANDARD).unwrap();
+        (0_u128..)
+            .map(u128::to_le_bytes)
+            .find(|nonce| {
+                evaluator
+                    .work_bits(
+                        &challenge,
+                        &hub_core::request_work::RequestWork { nonce: *nonce },
+                    )
+                    .unwrap()
+                    >= u32::from(bits)
+            })
+            .unwrap()
+    };
     signup.work = Some(
         CanonicalBytes::from_value(&WorkProof {
-            offer: CanonicalBytes::from_value(&offer).unwrap(),
-            solution: [0; 16],
+            offer,
+            solution,
             ext: Default::default(),
         })
         .unwrap(),
@@ -138,10 +164,41 @@ fn refused_signup_keeps_offer_unspent_then_commit_and_retry_are_atomic() {
 }
 
 #[test]
-fn endpoint_and_store_enrollment_limits_apply_to_real_issuance() {
+fn a_repeating_endpoint_pays_more_and_keeps_its_daily_limit() {
     let f = Fixture::new(1);
     let context = f.context(0, 20);
-    let second = work_signup(&f, 3, 30);
+    let floor = || {
+        f.store
+            .signup_work_floor(&context.remote_endpoint, f.clock)
+            .unwrap()
+    };
+    assert_eq!(floor(), 0);
+    f.store
+        .signup(
+            &context,
+            &work_signup(&f, 5, 28),
+            &f.service,
+            options(28),
+            f.clock,
+        )
+        .unwrap()
+        .into_outcome();
+    // This endpoint signed up once today: its next signup costs 4 bits.
+    assert_eq!(floor(), crate::work_floor::REPEAT_SIGNUP_BITS);
+    assert!(matches!(
+        f.store.signup(
+            &context,
+            &work_signup(&f, 3, 29),
+            &f.service,
+            SignupOptions {
+                certificate_id: [29; 16],
+                require_work: false,
+            },
+            f.clock
+        ),
+        Err(StoreError::WorkRequired)
+    ));
+    let second = work_signup_bits(&f, 3, 30, crate::work_floor::REPEAT_SIGNUP_BITS);
     f.store
         .signup(
             &context,
@@ -261,11 +318,13 @@ fn signup_preparation_and_evaluation_need_no_writer_and_retry_needs_no_work() {
             .unwrap()
             .is_none()
     );
-    let third = work_signup(&f, 4, 31);
+    // A fresh allocation from the same endpoint today is a repeat: its free
+    // offer is refused for work before any evaluation.
+    let repeat = work_signup(&f, 4, 31);
     assert!(matches!(
         f.store
-            .prepare_signup_work(&context, &third, options, f.clock),
-        Err(StoreError::RetryLater)
+            .prepare_signup_work(&context, &repeat, options, f.clock),
+        Err(StoreError::WorkRequired)
     ));
 }
 
@@ -296,12 +355,74 @@ fn a_signup_cannot_raise_its_own_plan() {
     assert!(approved_plan(&request(&baseline), None, &config).unwrap() == baseline);
 }
 
-/// MS-4: past a quarter of the store's daily signups, a signup needs work;
-/// an offer of 0 bits no longer passes.
+/// Writes `count` store-wide signups for the current hour, as if they had come.
+fn fill_signup_hour(f: &Fixture, count: u32) {
+    let hour = f.clock.wall_ms / crate::work_floor::HOUR_MS;
+    let _writer = f.store.lock_writer().unwrap();
+    f.store
+        .ledger_write_locked(f.clock, false, |tx, _| {
+            tables::put(
+                tx,
+                schema::SIGNUP_COUNTS,
+                &crate::work_floor::counter_key(0xa1, hour, &[]),
+                &hub_core::mailbox::storage_types::control_rows::ControlCounter {
+                    bucket: hour,
+                    count,
+                    ext: Default::default(),
+                },
+            )
+        })
+        .unwrap()
+        .into_outcome();
+}
+
+fn options(id: u8) -> SignupOptions {
+    SignupOptions {
+        certificate_id: [id; 16],
+        require_work: false,
+    }
+}
+
+/// Owner decision 2026-11-22: load never refuses a signup. Past the old
+/// 1,000-a-day budget (here 1,000 in this hour alone) the store asks for
+/// work, not "retry later", and the floor keeps rising with load up to its
+/// maximum; a signup with the work asked of it succeeds.
 #[test]
-fn a_filling_signup_day_costs_work() {
+fn signups_past_the_old_daily_budget_succeed_with_work() {
     let f = Fixture::new(1);
-    let day = f.clock.wall_ms / 86_400_000;
+    let endpoint = f.context(0, 20).remote_endpoint;
+    let floor = |f: &Fixture| f.store.signup_work_floor(&endpoint, f.clock).unwrap();
+    assert_eq!(floor(&f), 0);
+    fill_signup_hour(&f, 64);
+    assert_eq!(floor(&f), 4);
+    fill_signup_hour(&f, 1_000);
+    assert_eq!(floor(&f), 13);
+    fill_signup_hour(&f, 1_000_000);
+    assert_eq!(floor(&f), crate::work_floor::SIGNUP_LOAD_MAX_BITS);
+
+    let context = f.context(0, 20);
+    let unworked = work_signup(&f, 3, 21);
+    assert!(matches!(
+        f.store
+            .signup(&context, &unworked, &f.service, options(21), f.clock),
+        Err(StoreError::WorkRequired)
+    ));
+    // Solving 14 bits in a unit test is too slow; 120 signups this hour
+    // ask 4 bits, and the store-wide total today is past 1,000 all the same.
+    fill_signup_hour(&f, 120);
+    let worked = work_signup_bits(&f, 3, 22, 4);
+    f.store
+        .signup(&context, &worked, &f.service, options(22), f.clock)
+        .unwrap()
+        .into_outcome();
+}
+
+/// No lifetime enrollment cap: a store that enrolled 100,000 still admits
+/// (the old counter row is simply ignored). Only real capacity refuses, with
+/// its own STORE_FULL code.
+#[test]
+fn no_lifetime_cap_and_full_only_on_capacity() {
+    let mut f = Fixture::new(1);
     {
         let _writer = f.store.lock_writer().unwrap();
         f.store
@@ -309,10 +430,10 @@ fn a_filling_signup_day_costs_work() {
                 tables::put(
                     tx,
                     schema::SIGNUP_COUNTS,
-                    crate::work_floor::STORE_DAY_KEY,
+                    b"enrolled",
                     &hub_core::mailbox::storage_types::control_rows::ControlCounter {
-                        bucket: day,
-                        count: crate::work_floor::SIGNUPS_PER_DAY / 2,
+                        bucket: 0,
+                        count: 100_000,
                         ext: Default::default(),
                     },
                 )
@@ -320,19 +441,39 @@ fn a_filling_signup_day_costs_work() {
             .unwrap()
             .into_outcome();
     }
-    assert_eq!(f.store.signup_work_floor(f.clock).unwrap(), 8);
-    let free_offer = work_signup(&f, 3, 21);
+    let context = f.context(0, 20);
+    f.store
+        .signup(
+            &context,
+            &work_signup(&f, 3, 21),
+            &f.service,
+            options(21),
+            f.clock,
+        )
+        .unwrap()
+        .into_outcome();
+    let records = f.store.config.record_bytes;
+    f.store.config.record_bytes = 0;
     assert!(matches!(
         f.store.signup(
-            &f.context(0, 20),
-            &free_offer,
+            &context,
+            &work_signup(&f, 4, 22),
             &f.service,
-            SignupOptions {
-                certificate_id: [21; 16],
-                require_work: false,
-            },
+            options(22),
             f.clock
         ),
-        Err(StoreError::WorkRequired)
+        Err(StoreError::Full)
     ));
+    f.store.config.record_bytes = records;
+    // A second signup from this endpoint today, so it pays the repeat bits.
+    let repeat = work_signup_bits(&f, 4, 23, crate::work_floor::REPEAT_SIGNUP_BITS);
+    f.store
+        .signup(&context, &repeat, &f.service, options(23), f.clock)
+        .unwrap()
+        .into_outcome();
+    assert_eq!(
+        StoreError::Full.code(),
+        hub_core::mailbox::error::STORE_FULL
+    );
+    assert_ne!(StoreError::Full.code(), StoreError::RetryLater.code());
 }

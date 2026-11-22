@@ -263,16 +263,30 @@ impl Store {
             )?;
         } else {
             let (scope, maximum) = match placement.pool {
-                PoolKind::PUBLIC => (Scope::Public(placement.allocation), 24),
-                PoolKind::INVITATION => (Scope::Invitation(placement.allocation), 8),
+                PoolKind::PUBLIC => (
+                    Scope::Public(placement.allocation),
+                    crate::policy::PUBLIC_POOL_ITEMS,
+                ),
+                PoolKind::INVITATION => (
+                    Scope::Invitation(placement.allocation),
+                    crate::policy::INVITATION_POOL_ITEMS,
+                ),
                 _ => return Err(StoreError::Unsupported),
             };
-            eviction::ensure(tx, scope, maximum, 256 * 1024, charge, &mut budget)?;
+            eviction::ensure(
+                tx,
+                scope,
+                maximum,
+                crate::policy::pool_bytes(maximum),
+                charge,
+                &mut budget,
+            )?;
+            let requests = crate::policy::PUBLIC_POOL_ITEMS + crate::policy::INVITATION_POOL_ITEMS;
             eviction::ensure(
                 tx,
                 Scope::Requests(placement.allocation),
-                32,
-                256 * 1024,
+                requests,
+                crate::policy::pool_bytes(requests),
                 charge,
                 &mut budget,
             )?;

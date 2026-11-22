@@ -84,6 +84,7 @@ async fn signup_recovers_after_backend_io_and_failed_reopen_stops_the_service() 
                     &Operation::Describe(request.clone()),
                     &context,
                     FrameKind::DESCRIBE,
+                    crate::mailbox::scheduler::Source::Relayed,
                 )
                 .unwrap()
         };

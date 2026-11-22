@@ -37,7 +37,7 @@ async fn invalid_solutions_over_fresh_offers_never_contribute_to_either_difficul
             let offer = f
                 .service
                 .shared
-                .work_offer(context, binding.challenge(), f.clock.wall_ms)
+                .work_offer(context, binding.challenge(), f.clock.wall_ms, None)
                 .unwrap()
                 .offer;
             let mut proof = WorkProof {
@@ -74,6 +74,7 @@ async fn invalid_solutions_over_fresh_offers_never_contribute_to_either_difficul
                     &Operation::Request(request),
                     context,
                     FrameKind::REQUEST_PUT,
+                    crate::mailbox::scheduler::Source::Relayed,
                 )
             };
             assert!(matches!(result, Err(StoreError::Denied)));

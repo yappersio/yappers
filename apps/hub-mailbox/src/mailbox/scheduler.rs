@@ -7,7 +7,7 @@ mod scope;
 
 use super::{
     ServiceStartError,
-    policy::{MAINTENANCE_BACKOFF, MAX_QUEUED_OPERATIONS},
+    policy::MAINTENANCE_BACKOFF,
     preparation::{Prepared, WorkGuard},
     protocol::Operation,
     service::Shared,
@@ -83,13 +83,13 @@ impl Scheduler {
     pub(super) fn new(shared: Arc<Shared>) -> Result<Self, ServiceStartError> {
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| ServiceStartError::MissingRuntime)?;
-        let (sender, receiver) = mpsc::channel(MAX_QUEUED_OPERATIONS);
+        let (sender, receiver) = mpsc::channel(shared.limits.operations);
         let (stop, stopped) = watch::channel(false);
         let worker_shared = Arc::clone(&shared);
         let worker = runtime.spawn(run(receiver, stopped, worker_shared));
         Ok(Self {
             sender,
-            admission: Admission::default(),
+            admission: Admission::new(shared.limits),
             shared,
             stop,
             stopping: AtomicBool::new(false),
@@ -122,7 +122,7 @@ impl Scheduler {
         let (prepared_input, lease, guard, prepared_result) =
             tokio::task::spawn_blocking(move || {
                 let mut guard = guard;
-                let result = shared.prepare(&input.operation, &input.context, input.kind);
+                let result = shared.prepare(&input.operation, &input.context, input.kind, source);
                 guard.release_lane();
                 (input, lease, guard, result)
             })
