@@ -96,10 +96,6 @@ pub(crate) struct RateTargets {
 
 impl RateTargets {
     /// What the encoder may not go past: 1.6 times the target.
-    #[cfg_attr(
-        target_os = "windows",
-        allow(dead_code, reason = "the Windows encoder of the next slice reads it")
-    )]
     pub(crate) const fn ceiling_bps(self) -> u32 {
         self.bitrate_bps / 10 * 16
     }

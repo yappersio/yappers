@@ -55,6 +55,15 @@ export const screenShareMessages = {
   statsEncode: (fps: number, repeated: number, ms: string) =>
     `Encode ${fps} fps (${repeated} repeated) · ${ms} ms`,
   statsSent: (fps: number) => `Sent ${fps} fps`,
+  nativeCapture: "Built-in screen capture",
+  nativeCaptureHint:
+    "Shares windows and games smoothly. Turn it off if sharing your screen fails on this computer.",
+  nativeCaptureFailed: "The setting couldn't be changed. Try again.",
+  statsPathPage: "Capture: in the app's page",
+  statsPathNative: (way: "monitor" | "crop" | "window", encoder: "hardware" | "software") =>
+    `Capture: built-in, ${
+      way === "monitor" ? "whole screen" : way === "crop" ? "window cut from its screen" : "window"
+    } · ${encoder === "hardware" ? "GPU" : "software"} encoder`,
   statsBitrate: (mbit: string, bpp: string) => `Bitrate ${mbit} Mbit/s · ${bpp} bpp`,
   statsKeyframes: (count: number) => `Keyframes ${count}`,
   statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>

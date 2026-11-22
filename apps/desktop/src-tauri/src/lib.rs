@@ -1024,6 +1024,8 @@ pub fn run() {
             screen_share_commands::screen_share_settings,
             screen_share_commands::screen_share_report_media_error,
             screen_share_commands::screen_share_set_help_relay,
+            #[cfg(target_os = "windows")]
+            screen_share_commands::screen_share_set_native_capture,
             screen_share_commands::screen_share_set_stream_volume,
             screen_share_commands::screen_share_state,
             screen_share_commands::screen_share_streamers,

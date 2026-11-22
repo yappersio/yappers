@@ -66,8 +66,8 @@ impl Pump {
         self.keyframe = true;
     }
 
-    /// A step that made no picture after all (the encoder turned it away, or
-    /// there was none to repeat): a requested keyframe waits for the next.
+    /// A step that had no picture to encode after all: a requested keyframe
+    /// waits for the next.
     pub(crate) fn missed(&mut self, keyframe: bool) {
         self.keyframe |= keyframe;
     }

@@ -33,6 +33,7 @@ import {
 
 import { presetOf } from "./capabilityProbe";
 import { pickNativeSource } from "./NativeSourcePicker";
+import { nativePublishStats } from "./publishStats";
 import type {
   BestFor,
   ShareController,
@@ -168,6 +169,16 @@ export function createNativeShareController(
       if (!running(candidate)) return;
       noticeSeq += 1;
       update({ notice: { kind: "sound_blocked", seq: noticeSeq } });
+    },
+    onNativeStats: (stats) => {
+      if (!running(candidate)) return;
+      const preset = presetOf(
+        candidate.request.capabilities,
+        candidate.quality.resolution,
+        candidate.quality.frameRate,
+      );
+      const asked = { width: preset?.maxWidth ?? 0, height: preset?.maxHeight ?? 0 };
+      update({ stats: [nativePublishStats(stats, asked)] });
     },
     onEnded: (reason) => void teardown(candidate, reason, false),
   });
@@ -382,6 +393,15 @@ export function nativeShareDependencies(): NativeShareDependencies {
  * capabilities name (`capabilities.native`), and everything else to the one that started last.
  * Only one shares at a time.
  */
+/** Whether a native start failed in a way the page's capture may not (not a cancel or a refusal). */
+function nativeCannotStart(result: ShareResult): boolean {
+  if (result.ok) return false;
+  return (
+    result.reason === "capture_failed" ||
+    (result.reason === "backend" && result.code === "screen_share_capture_unavailable")
+  );
+}
+
 export function createRoutedShareController(
   webview: ShareController,
   native: ShareController,
@@ -408,7 +428,16 @@ export function createRoutedShareController(
         active = chosen;
         notify();
       }
-      return chosen.start(request);
+      const result = await chosen.start(request);
+      // A native capture that cannot start on this machine (Windows' own picker) gives way to the
+      // page's capture: the platform's picker opens for the same kind of source.
+      if (chosen === native && request.sourceId !== undefined && nativeCannotStart(result)) {
+        const { sourceId: _sourceId, ...rest } = request;
+        active = webview;
+        notify();
+        return webview.start({ ...rest, capabilities: { ...rest.capabilities, native: false } });
+      }
+      return result;
     },
     changeSource: () => active.changeSource(),
     setQuality: (quality) => active.setQuality(quality),

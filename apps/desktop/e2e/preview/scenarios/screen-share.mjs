@@ -81,6 +81,13 @@ export const SCREEN_SHARE_SCENARIOS = [
       { kind: "wait", ms: 200 },
     ],
   },
+  // Settings > Voice on Windows: the switch back to the page's capture.
+  {
+    id: "screen-share-native-settings",
+    world: "screen-share-native-picker",
+    route: "/settings/voice",
+    steps: [{ kind: "wait", ms: 900 }],
+  },
   {
     id: "screen-share-live",
     world: "screen-share-voice",

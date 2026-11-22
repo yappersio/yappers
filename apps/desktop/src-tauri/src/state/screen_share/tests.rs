@@ -217,8 +217,24 @@ fn help_relay_is_on_by_default_and_kept_per_device() {
     assert!(DesktopScreenShare::open(directory.path()).help_relay());
     assert_eq!(
         std::fs::read_to_string(directory.path().join(SCREEN_SHARE_SETTINGS_FILE)).unwrap(),
-        r#"{"value":{"helpRelay":true,"streamVolume":{"gainPercent":100,"muted":false}},"version":1}"#
+        r#"{"value":{"helpRelay":true,"nativeCapture":true,"streamVolume":{"gainPercent":100,"muted":false}},"version":1}"#
     );
+}
+
+#[test]
+fn the_built_in_capture_switch_is_on_by_default_and_kept_per_device() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings = DesktopScreenShare::open(directory.path());
+    assert!(settings.native_capture());
+    settings
+        .native_capture
+        .store(false, std::sync::atomic::Ordering::Release);
+    settings.save(true, PeerVolume::default()).unwrap();
+    let reopened = DesktopScreenShare::open(directory.path());
+    assert!(!reopened.native_capture());
+    assert!(reopened.help_relay(), "the other settings are kept");
+    // No native capture in the unit tests: there is no switch to show.
+    assert_eq!(reopened.native_capture_switch(), None);
 }
 
 #[test]

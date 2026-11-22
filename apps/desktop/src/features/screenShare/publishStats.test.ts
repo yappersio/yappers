@@ -4,6 +4,7 @@ import type { EncodeEncodingStats } from "./encodeRuntime";
 import {
   addPublishStats,
   createPublishStatsWindow,
+  nativePublishStats,
   publishStatsOf,
 } from "./publishStats";
 
@@ -105,6 +106,29 @@ describe("the 10 s publish numbers", () => {
       { id: 0, size: { width: 1_920, height: 1_080 }, fps: 60 },
     ], null);
     expect(second.stats[0]).toMatchObject({ sentFps: 2, droppedPipeline: 2 });
+  });
+
+  it("turns a native capture's counts into frames a second on its path", () => {
+    const stats = nativePublishStats(
+      {
+        windowMs: 10_000,
+        captured: 300,
+        encoded: 600,
+        repeated: 300,
+        sent: 590,
+        way: "crop",
+        encoder: "hardware",
+      },
+      { width: 1_920, height: 1_080 },
+    );
+    expect(stats).toMatchObject({
+      path: { kind: "native", way: "crop", encoder: "hardware" },
+      captureFps: 30,
+      encodeFps: 60,
+      repeatedFps: 30,
+      sentFps: 59,
+      droppedHost: 10,
+    });
   });
 
   it("starts a fresh window each time", () => {

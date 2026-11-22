@@ -1099,6 +1099,19 @@
   font: var(--hub-type-caption);
 }
 
+/* "Built-in screen capture" (Windows) sits under it in the same group. */
+.hub-scope-native-capture.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin-block-start: var(--hub-space-4);
+}
+
+.hub-scope-native-capture.hub-part-failed {
+  margin: 0;
+  color: var(--hub-danger-ink);
+  font: var(--hub-type-caption);
+}
+
 /* ------------------------------------------------------------------------
  * Reduced motion and forced colours.
  */

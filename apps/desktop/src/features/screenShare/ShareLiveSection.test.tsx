@@ -71,6 +71,7 @@ describe("ShareLiveView", () => {
   it("offers Stats beside Quality while live", () => {
     const html = render({
       stats: [{
+        path: { kind: "page" },
         track: "screen",
         encoding: 0,
         captureFps: 30,

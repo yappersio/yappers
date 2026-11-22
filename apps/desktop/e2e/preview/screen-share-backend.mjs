@@ -151,6 +151,7 @@ export function screenShareBackend(context, options = {}) {
     // The preview plays a Windows desktop, or a Mac where Rust captures (`capture: "native"`):
     // either captures the system's sound.
     capture: script?.capture ?? "webview",
+    nativeCapture: true,
     streamAudio: (script?.capture ?? "webview") !== "none",
     streamVolume: { gainPercent: 100, muted: false },
     live: null,
@@ -306,6 +307,7 @@ export function screenShareBackend(context, options = {}) {
       ],
       camera: true,
       ownPicker: state.capture === "native" && script?.ownPicker === true,
+      nativeCapture: script?.ownPicker === true ? state.nativeCapture : null,
     };
   }
 
@@ -618,6 +620,12 @@ export function screenShareBackend(context, options = {}) {
       const place = requireCall();
       if (state.live !== null) refuse("screen_share_already_live");
       return goLive(place, "screen", nativeSettings(args.request), args.events);
+    },
+    screen_share_set_native_capture(args) {
+      state.nativeCapture = args.enabled === true;
+      state.capture = state.nativeCapture ? "native" : "webview";
+      changed();
+      return settingsView();
     },
     screen_share_native_sources(args) {
       if (state.capture !== "native") refuse("screen_share_capture_unavailable");

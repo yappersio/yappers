@@ -46,10 +46,10 @@ use windows::{
                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_MODE_ROTATION_IDENTITY,
                     DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
                 },
-                CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_FOUND,
-                DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT,
-                DXGI_OUTDUPL_POINTER_SHAPE_INFO, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
-                IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+                CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
+                DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+                IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
+                IDXGIResource,
             },
         },
         System::WinRT::{
@@ -896,11 +896,6 @@ impl Converter {
 /// Whether a poll error means the duplication must be made again.
 pub(crate) fn access_lost(error: &windows::core::Error) -> bool {
     error.code() == DXGI_ERROR_ACCESS_LOST
-}
-
-/// Whether an adapter index is past the last adapter.
-pub(crate) fn no_adapter(error: &windows::core::Error) -> bool {
-    error.code() == DXGI_ERROR_NOT_FOUND
 }
 
 #[cfg(test)]

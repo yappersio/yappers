@@ -82,7 +82,9 @@ use hub_app::{HubApp, ShareQuality, ShareResolution, ShareSettings, StreamSettin
 use hub_core::wire::AudioCodecProfile;
 use serde::Deserialize;
 
-use super::dto::{CaptureEndDto, ShareQualityInput, SharerEventDto};
+use super::dto::{
+    CaptureEndDto, NativeEncoderDto, NativeWayDto, ShareQualityInput, SharerEventDto,
+};
 use super::frame::FrameHeader;
 use super::sound::SoundNotice;
 use super::{
@@ -145,10 +147,6 @@ pub(super) struct PickedSource {
     pub(super) height: u32,
     /// The platform's own description of it (macOS: the content filter;
     /// Windows: the monitor or the window).
-    #[cfg_attr(
-        target_os = "windows",
-        allow(dead_code, reason = "the Windows capture of the next slice reads it")
-    )]
     pub(super) content: Arc<dyn Any + Send + Sync>,
 }
 
@@ -222,10 +220,48 @@ pub(super) enum FrameVerdict {
     KeyframeNext,
 }
 
+/// How a native capture took its pictures over a stats window.
+#[cfg_attr(
+    target_os = "macos",
+    allow(dead_code, reason = "only the Windows capture counts its frames")
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NativeWay {
+    /// A monitor, through Desktop Duplication.
+    Monitor,
+    /// A window, through its monitor cropped to it, for most of the window.
+    Crop,
+    /// A window, through its own capture, for most of the window.
+    Window,
+}
+
+/// What a native capture counted over one stats window (Windows).
+#[cfg_attr(
+    target_os = "macos",
+    allow(dead_code, reason = "only the Windows capture counts its frames")
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NativeStats {
+    pub(super) window_ms: u32,
+    /// New pictures the source delivered.
+    pub(super) captured: u32,
+    /// Pictures encoded, repeats included.
+    pub(super) encoded: u32,
+    /// Of those, the last picture again.
+    pub(super) repeated: u32,
+    /// Frames the share took.
+    pub(super) sent: u32,
+    pub(super) way: NativeWay,
+    /// The GPU's encoder, or the software one.
+    pub(super) hardware: bool,
+}
+
 /// Where a capture hands what it makes, on the capture's own threads.
 pub(super) trait CaptureSink: Send + Sync {
     fn video(&self, frame: NativeFrame) -> FrameVerdict;
     fn ended(&self, end: CaptureEnd);
+    /// The capture's numbers of the last stats window.
+    fn stats(&self, _stats: NativeStats) {}
 }
 
 /// A running capture. Dropping it stops it, without waiting for its threads.
@@ -262,6 +298,8 @@ pub(super) trait ShareLink: Send + Sync {
     fn capture_ended(&self, end: CaptureEnd);
     /// The share's sound looks blocked: the webview hears it.
     fn sound_blocked(&self);
+    /// The capture's numbers: the webview's Stats show them.
+    fn stats(&self, _stats: NativeStats) {}
 }
 
 /// What a capture is asked for, apart from its source.
@@ -333,6 +371,12 @@ impl CaptureSink for SerialSink {
     fn ended(&self, end: CaptureEnd) {
         if let Some(share) = self.current() {
             share.end(end);
+        }
+    }
+
+    fn stats(&self, stats: NativeStats) {
+        if let Some(share) = self.current() {
+            share.link.stats(stats);
         }
     }
 }
@@ -823,6 +867,12 @@ impl ShareLink for DesktopLink {
         }
     }
 
+    fn stats(&self, stats: NativeStats) {
+        if self.with_slot(|_| ()).is_some() {
+            let _ = (self.sink)(SharerEventDto::native_stats(stats));
+        }
+    }
+
     fn capture_ended(&self, end: CaptureEnd) {
         if self.with_slot(|_| ()).is_none() {
             return;
@@ -911,6 +961,11 @@ impl DesktopState {
     ) -> Result<ScreenShareStartedResponse, DesktopStateError> {
         self.require_app_unlocked()?;
         let capturer = self.screen_share.native_capturer()?;
+        if !self.screen_share.native_capture() {
+            return Err(DesktopStateError::ScreenShare(
+                ScreenShareErrorKind::CaptureUnavailable,
+            ));
+        }
         let quality = request.quality.into_hub()?;
         if lock(&self.screen_share.publish).contains_key(&TrackKind::SCREEN) {
             return Err(DesktopStateError::ScreenShare(
@@ -1129,6 +1184,33 @@ impl DesktopStateError {
     #[cfg(target_os = "macos")]
     pub(crate) const fn screen_share_capture_failed() -> Self {
         Self::ScreenShare(ScreenShareErrorKind::CaptureFailed)
+    }
+}
+
+impl SharerEventDto {
+    /// The Stats event of a native capture's numbers.
+    #[cfg_attr(
+        target_os = "macos",
+        allow(dead_code, reason = "only the Windows capture counts its frames")
+    )]
+    fn native_stats(stats: NativeStats) -> Self {
+        Self::NativeStats {
+            window_ms: stats.window_ms,
+            captured: stats.captured,
+            encoded: stats.encoded,
+            repeated: stats.repeated,
+            sent: stats.sent,
+            way: match stats.way {
+                NativeWay::Monitor => NativeWayDto::Monitor,
+                NativeWay::Crop => NativeWayDto::Crop,
+                NativeWay::Window => NativeWayDto::Window,
+            },
+            encoder: if stats.hardware {
+                NativeEncoderDto::Hardware
+            } else {
+                NativeEncoderDto::Software
+            },
+        }
     }
 }
 

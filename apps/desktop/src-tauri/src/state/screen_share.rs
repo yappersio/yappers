@@ -322,6 +322,9 @@ fn relay_settings_for(
 struct ScreenShareSettingsFile {
     help_relay: bool,
     stream_volume: StreamVolumeFile,
+    /// The built-in (native) capture on Windows; off shares through the
+    /// page's capture (a machine where the native one fails).
+    native_capture: bool,
 }
 
 impl Default for ScreenShareSettingsFile {
@@ -329,6 +332,7 @@ impl Default for ScreenShareSettingsFile {
         Self {
             help_relay: true,
             stream_volume: StreamVolumeFile::default(),
+            native_capture: true,
         }
     }
 }
@@ -416,6 +420,8 @@ struct WatchSlot {
 pub(super) struct DesktopScreenShare {
     path: PathBuf,
     help_relay: AtomicBool,
+    /// The built-in capture is on (Windows' switch; always on elsewhere).
+    native_capture: AtomicBool,
     stream_volume: Mutex<PeerVolume>,
     /// Each live publication, by track. Starting or stopping one track never
     /// touches the other's slot.
@@ -455,6 +461,7 @@ impl DesktopScreenShare {
         let screen = Self {
             path,
             help_relay: AtomicBool::new(settings.help_relay),
+            native_capture: AtomicBool::new(settings.native_capture),
             stream_volume: Mutex::new(settings.stream_volume.volume()),
             publish: Mutex::new(BTreeMap::new()),
             watch: Mutex::new(BTreeMap::new()),
@@ -476,7 +483,7 @@ impl DesktopScreenShare {
     /// its guard, or not at all.
     fn capture_kind(&self) -> CaptureDto {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if self.native.get().is_some() {
+        if self.native.get().is_some() && self.native_capture() {
             return CaptureDto::Native;
         }
         if self.capture.webview_capture() {
@@ -484,6 +491,21 @@ impl DesktopScreenShare {
         } else {
             CaptureDto::None
         }
+    }
+
+    /// Whether the built-in capture is on.
+    fn native_capture(&self) -> bool {
+        self.native_capture.load(Ordering::Acquire)
+    }
+
+    /// Settings > Voice's switch of the built-in capture: `Some(on)` where
+    /// there is one to switch (Windows with a native capture), else `None`.
+    fn native_capture_switch(&self) -> Option<bool> {
+        #[cfg(target_os = "windows")]
+        if self.native.get().is_some() {
+            return Some(self.native_capture());
+        }
+        None
     }
 
     fn help_relay(&self) -> bool {
@@ -500,6 +522,8 @@ impl DesktopScreenShare {
         let Ok(Some(settings)) = read_settings_file::<ScreenShareSettingsFile>(from) else {
             return false;
         };
+        self.native_capture
+            .store(settings.native_capture, Ordering::Release);
         self.save(settings.help_relay, settings.stream_volume.volume())
             .is_ok()
     }
@@ -510,6 +534,7 @@ impl DesktopScreenShare {
         let settings = ScreenShareSettingsFile {
             help_relay,
             stream_volume: StreamVolumeFile::of(stream_volume),
+            native_capture: self.native_capture(),
         };
         write_settings_file(&self.path, &settings).map_err(|_| settings_unavailable())?;
         self.help_relay.store(help_relay, Ordering::Release);
@@ -575,7 +600,24 @@ impl DesktopState {
             capture,
             stream_audio,
             self.screen_share.stream_volume(),
+            self.screen_share.native_capture_switch(),
         )
+    }
+
+    /// Keeps the built-in capture on or off on this device (Windows): off,
+    /// the next share captures in the page. A share live now goes on as it is.
+    #[cfg(target_os = "windows")]
+    pub fn screen_share_set_native_capture(
+        &self,
+        enabled: bool,
+    ) -> Result<ScreenShareSettingsResponse, DesktopStateError> {
+        let screen = &self.screen_share;
+        let before = screen.native_capture.swap(enabled, Ordering::AcqRel);
+        if let Err(error) = screen.save(screen.help_relay(), screen.stream_volume()) {
+            screen.native_capture.store(before, Ordering::Release);
+            return Err(error);
+        }
+        Ok(self.screen_share_settings())
     }
 
     /// Keeps "Help relay calls and streams" as `enabled` on this device, and applies it.

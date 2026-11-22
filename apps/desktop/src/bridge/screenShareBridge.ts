@@ -117,6 +117,26 @@ export type ShareEndReason = (typeof SHARE_END_REASONS)[number];
 
 /** Why a native capture stopped on its own: the system's "Stop", a closed window, a failure. */
 export const CAPTURE_END_REASONS = ["stopped", "source_closed", "failed"] as const;
+
+/** How a native capture took its pictures: a whole screen, a window cut from its screen, or the window's own capture. */
+export const NATIVE_WAYS = ["monitor", "crop", "window"] as const;
+export type NativeWay = (typeof NATIVE_WAYS)[number];
+const NATIVE_ENCODERS = ["hardware", "software"] as const;
+
+/** A native capture's numbers over its last stats window (Windows). */
+export interface NativeShareStats {
+  windowMs: number;
+  /** New pictures the source delivered. */
+  captured: number;
+  /** Pictures encoded, repeats included. */
+  encoded: number;
+  /** Of those, the last picture again, to keep the pace. */
+  repeated: number;
+  /** Frames the share took. */
+  sent: number;
+  way: NativeWay;
+  encoder: (typeof NATIVE_ENCODERS)[number];
+}
 export type CaptureEndReason = (typeof CAPTURE_END_REASONS)[number];
 
 /** How this device captures the screen: in the webview, natively in Rust (macOS), or not at all. */
@@ -306,6 +326,11 @@ export interface ScreenShareSettings {
    * the screens and windows, and Change source opens that list.
    */
   ownPicker: boolean;
+  /**
+   * Settings > Voice's switch of the built-in capture (Windows): whether it is on; `null` where
+   * there is none to switch. Off, a share captures in the page.
+   */
+  nativeCapture: boolean | null;
 }
 
 /** One viewer of this device's share, and where the relay tree placed it. */
@@ -594,6 +619,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
       "cameraEncodings",
       "camera",
       "ownPicker",
+      "nativeCapture",
     ],
     "Screen share settings",
   );
@@ -604,6 +630,9 @@ function parseSettings(value: unknown): ScreenShareSettings {
   assertBoolean(settings.streamAudio, "Screen share settings streamAudio");
   assertBoolean(settings.camera, "Screen share settings camera");
   assertBoolean(settings.ownPicker, "Screen share settings ownPicker");
+  if (settings.nativeCapture !== null) {
+    assertBoolean(settings.nativeCapture, "Screen share settings nativeCapture");
+  }
   return {
     helpRelay: settings.helpRelay,
     privacyMode: settings.privacyMode,
@@ -617,6 +646,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
     ),
     camera: settings.camera,
     ownPicker: settings.ownPicker,
+    nativeCapture: settings.nativeCapture,
   };
 }
 
@@ -688,6 +718,7 @@ export type SharerEvent =
   | { type: "viewers"; viewers: StreamPeer[] }
   | { type: "capture_ended"; reason: CaptureEndReason }
   | { type: "sound_blocked" }
+  | ({ type: "native_stats" } & NativeShareStats)
   | { type: "ended"; reason: ShareEndReason };
 
 /** The event a share's channel carried, or `null` when it is malformed. */
@@ -731,6 +762,28 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
       case "sound_blocked":
         exactKeys(event, ["type"], "Sharer event");
         return { type: "sound_blocked" };
+      case "native_stats": {
+        exactKeys(
+          event,
+          ["type", "windowMs", "captured", "encoded", "repeated", "sent", "way", "encoder"],
+          "Sharer event",
+        );
+        for (const key of ["windowMs", "captured", "encoded", "repeated", "sent"] as const) {
+          assertSafeCount(event[key], `Sharer event ${key}`, 4_294_967_295);
+        }
+        assertClosedValue(event.way, NATIVE_WAYS, "Sharer event way");
+        assertClosedValue(event.encoder, NATIVE_ENCODERS, "Sharer event encoder");
+        return {
+          type: "native_stats",
+          windowMs: event.windowMs as number,
+          captured: event.captured as number,
+          encoded: event.encoded as number,
+          repeated: event.repeated as number,
+          sent: event.sent as number,
+          way: event.way,
+          encoder: event.encoder,
+        };
+      }
       case "ended":
         exactKeys(event, ["type", "reason"], "Sharer event");
         assertClosedValue(event.reason, SHARE_END_REASONS, "Sharer event reason");
@@ -835,6 +888,12 @@ export async function getScreenShareSettings(): Promise<ScreenShareSettings> {
 }
 
 /** Keeps "Help relay calls and streams" as `enabled` on this device, and applies it. */
+/** Turns the built-in screen capture on or off (Windows, Settings > Voice). */
+export async function setScreenShareNativeCapture(enabled: boolean): Promise<ScreenShareSettings> {
+  assertBoolean(enabled, "enabled");
+  return invoke<unknown>("screen_share_set_native_capture", { enabled }).then(parseSettings);
+}
+
 export async function setScreenShareHelpRelay(enabled: boolean): Promise<ScreenShareSettings> {
   assertBoolean(enabled, "enabled");
   return invoke<unknown>("screen_share_set_help_relay", { enabled }).then(parseSettings);
@@ -989,6 +1048,8 @@ export interface SharerHandlers {
    * Recording Only" refused or taken back. Told once until sound comes again.
    */
   onSoundBlocked?(): void;
+  /** A native capture's numbers, every 10 s (Windows). */
+  onNativeStats?(stats: NativeShareStats): void;
   /** The share is over, whichever way; no other handler is called after it. */
   onEnded(reason: ShareEndReason): void;
 }
@@ -1035,6 +1096,11 @@ function dispatchSharerEvent(event: SharerEvent, handlers: SharerHandlers): void
     case "sound_blocked":
       handlers.onSoundBlocked?.();
       return;
+    case "native_stats": {
+      const { type: _type, ...stats } = event;
+      handlers.onNativeStats?.(stats);
+      return;
+    }
     case "ended":
       handlers.onEnded(event.reason);
   }

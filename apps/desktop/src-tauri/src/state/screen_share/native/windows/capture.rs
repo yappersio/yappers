@@ -31,12 +31,25 @@ use hub_core::sync::LockExt;
 use windows::{Win32::Foundation::HWND, Win32::Graphics::Direct3D11::ID3D11Texture2D};
 
 use super::super::{
-    CaptureConfig, CaptureEnd, CaptureFailure, CaptureSink, FrameVerdict, NativeFrame, RateTargets,
-    RunningCapture,
+    CaptureConfig, CaptureEnd, CaptureFailure, CaptureSink, FrameVerdict, NativeFrame, NativeStats,
+    NativeWay, RateTargets, RunningCapture,
 };
 use super::gpu::{self, Converter, Duplicator, Gpu, Nv12, WindowSource};
 use super::pump::{Pump, Step};
 use super::select::{Monitor, Rect, Way, WaySelector};
+
+/// How often the capture's numbers go to the share's Stats.
+const STATS_EVERY: Duration = Duration::from_secs(10);
+
+/// How a capture of `target` took most of `steps` steps, `cropped` of them
+/// through the monitor crop.
+pub(crate) fn way_of(target: Target, cropped: u64, steps: u64) -> NativeWay {
+    match target {
+        Target::Monitor(_) => NativeWay::Monitor,
+        Target::Window(_) if cropped * 2 > steps => NativeWay::Crop,
+        Target::Window(_) => NativeWay::Window,
+    }
+}
 
 /// How long a lost duplication may stay unmade.
 const LOST_FOR: Duration = Duration::from_secs(2);
@@ -52,7 +65,8 @@ pub(crate) enum Target {
 }
 
 /// The encoder a capture feeds (`encoder.rs`; a counter in the measurement).
-pub(crate) trait Encode: Send {
+/// It lives on the capture's thread, where its factory makes it.
+pub(crate) trait Encode {
     /// Encodes `picture`, captured at `timestamp_us`, as a keyframe if asked.
     fn encode(
         &mut self,
@@ -62,6 +76,10 @@ pub(crate) trait Encode: Send {
     ) -> windows::core::Result<Vec<NativeFrame>>;
     /// Aims at `rate` from the next picture on.
     fn set_rate(&mut self, rate: RateTargets);
+    /// Whether the GPU's encoder runs (else the software one).
+    fn hardware(&self) -> bool {
+        false
+    }
 }
 
 /// Makes a capture's encoder on its thread, for its device and size.
@@ -97,7 +115,9 @@ pub(crate) struct Control {
 }
 
 impl Control {
-    /// The counts since the last call, which start again from 0.
+    /// The counts since the last call, which start again from 0 (the
+    /// measurement's; the share's Stats come through the sink).
+    #[cfg(test)]
     pub(crate) fn take_counts(&self) -> Counts {
         Counts {
             captured: self.captured.swap(0, Ordering::AcqRel),
@@ -115,6 +135,7 @@ pub(crate) struct WinCapture {
 }
 
 impl WinCapture {
+    #[cfg(test)]
     pub(crate) fn control(&self) -> Arc<Control> {
         Arc::clone(&self.control)
     }
@@ -228,6 +249,9 @@ impl Setup {
         let mut pump = Pump::new(rate.fps);
         let mut picture = Nv12::default();
         let mut deadline = Instant::now();
+        let mut window = Counts::default();
+        let mut steps = 0_u64;
+        let mut window_at = Instant::now();
         loop {
             if control.stopped.load(Ordering::Acquire) {
                 return None;
@@ -250,9 +274,11 @@ impl Setup {
             };
             if fresh {
                 control.captured.fetch_add(1, Ordering::Relaxed);
+                window.captured += 1;
             }
             if self.sources.cropping() && matches!(self.target, Target::Window(_)) {
                 control.cropped.fetch_add(1, Ordering::Relaxed);
+                window.cropped += 1;
             }
             let have_last = self.sources.has_picture();
             let step = pump.step(now_us, fresh, have_last);
@@ -262,19 +288,22 @@ impl Setup {
             };
             if let Some(keyframe) = keyframe {
                 match self.encode(&mut picture, now_us, keyframe) {
-                    Ok(frames) => {
-                        if frames.is_empty() {
-                            pump.missed(keyframe);
-                        } else {
-                            control.encoded.fetch_add(1, Ordering::Relaxed);
-                            if matches!(step, Step::Repeat { .. }) {
-                                control.repeated.fetch_add(1, Ordering::Relaxed);
-                            }
+                    // No picture yet: a keyframe asked for waits for the next step.
+                    Ok(None) => pump.missed(keyframe),
+                    Ok(Some(frames)) => {
+                        // Counted as encoded when handed in: an asynchronous
+                        // encoder hands its frame back a step or two later.
+                        control.encoded.fetch_add(1, Ordering::Relaxed);
+                        window.encoded += 1;
+                        if matches!(step, Step::Repeat { .. }) {
+                            control.repeated.fetch_add(1, Ordering::Relaxed);
+                            window.repeated += 1;
                         }
                         for frame in frames {
                             match sink.video(frame) {
                                 FrameVerdict::Taken => {
                                     control.sent.fetch_add(1, Ordering::Relaxed);
+                                    window.sent += 1;
                                 }
                                 FrameVerdict::KeyframeNext => pump.request_keyframe(),
                             }
@@ -285,6 +314,13 @@ impl Setup {
                         return Some(CaptureEnd::Failed);
                     }
                 }
+            }
+            steps += 1;
+            if window_at.elapsed() >= STATS_EVERY {
+                sink.stats(self.stats(window, steps, window_at.elapsed()));
+                window = Counts::default();
+                steps = 0;
+                window_at = Instant::now();
             }
             let interval = Duration::from_micros(pump.interval_us());
             deadline += interval;
@@ -297,20 +333,36 @@ impl Setup {
         }
     }
 
-    /// Converts the current picture and encodes it; no frames when there is
-    /// no picture.
+    /// The numbers of a stats window of `steps` steps over `elapsed`.
+    fn stats(&self, window: Counts, steps: u64, elapsed: Duration) -> NativeStats {
+        let count = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+        NativeStats {
+            window_ms: u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX),
+            captured: count(window.captured),
+            encoded: count(window.encoded),
+            repeated: count(window.repeated),
+            sent: count(window.sent),
+            way: way_of(self.target, window.cropped, steps),
+            hardware: self.encoder.hardware(),
+        }
+    }
+
+    /// Converts the current picture and encodes it: what the encoder hands
+    /// back now; `None` when there is no picture yet.
     fn encode(
         &mut self,
         picture: &mut Nv12,
         timestamp_us: u64,
         keyframe: bool,
-    ) -> windows::core::Result<Vec<NativeFrame>> {
+    ) -> windows::core::Result<Option<Vec<NativeFrame>>> {
         let Some((texture, rect)) = self.sources.picture(&self.gpu)? else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         self.converter.convert(&self.gpu, &texture, rect)?;
         self.converter.read(&self.gpu, picture)?;
-        self.encoder.encode(picture, timestamp_us, keyframe)
+        self.encoder
+            .encode(picture, timestamp_us, keyframe)
+            .map(Some)
     }
 }
 
@@ -536,5 +588,25 @@ impl Sources {
                 .map(|texture| (texture, rect))),
             None => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_counts_as_cropped_when_most_steps_were() {
+        let window = Target::Window(1);
+        assert_eq!(way_of(window, 31, 60), NativeWay::Crop);
+        assert_eq!(way_of(window, 30, 60), NativeWay::Window);
+        assert_eq!(way_of(window, 0, 0), NativeWay::Window);
+        let monitor = Target::Monitor(Monitor {
+            output: 0,
+            adapter: 0,
+            desktop: Rect::new(0, 0, 10, 10),
+            rotated: false,
+        });
+        assert_eq!(way_of(monitor, 0, 60), NativeWay::Monitor);
     }
 }

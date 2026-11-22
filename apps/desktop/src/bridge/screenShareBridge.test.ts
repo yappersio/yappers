@@ -126,6 +126,7 @@ const settingsFixture = {
   ],
   camera: false,
   ownPicker: false,
+  nativeCapture: null,
 };
 
 const invokeMock = vi.mocked(invoke);
@@ -194,6 +195,22 @@ describe("parsers", () => {
     });
     expect(parseSharerEvent({ type: "keyframe_wanted" })).toBeNull();
     expect(parseSharerEvent({ type: "targets", encoding: 2, bitrateBps: 1, fps: 30, resolution: "p720" })).toBeNull();
+  });
+
+  it("reads a native capture's stats event, and refuses one with an unknown way", () => {
+    const stats = {
+      type: "native_stats",
+      windowMs: 10_000,
+      captured: 600,
+      encoded: 600,
+      repeated: 0,
+      sent: 598,
+      way: "crop",
+      encoder: "hardware",
+    };
+    expect(parseSharerEvent(stats)).toEqual(stats);
+    expect(parseSharerEvent({ ...stats, way: "gdi" })).toBeNull();
+    expect(parseSharerEvent({ ...stats, extra: 1 })).toBeNull();
   });
 
   it("reads a subscription's events", () => {

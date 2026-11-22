@@ -515,6 +515,9 @@ pub struct ScreenShareSettingsResponse {
     /// The native capture picks its source in the app's own picker (Windows):
     /// the Go Live modal lists the screens and windows.
     own_picker: bool,
+    /// Settings > Voice's switch of the built-in capture (Windows): whether
+    /// it is on; `None` where there is none to switch.
+    native_capture: Option<bool>,
 }
 
 /// Whether `capture` is the native one.
@@ -603,6 +606,7 @@ impl ScreenShareSettingsResponse {
         capture: CaptureDto,
         stream_audio: bool,
         stream_volume: PeerVolume,
+        native_capture: Option<bool>,
     ) -> Self {
         let presets = RESOLUTIONS
             .into_iter()
@@ -643,6 +647,7 @@ impl ScreenShareSettingsResponse {
                 .collect(),
             camera: camera_allowed(),
             own_picker: cfg!(target_os = "windows") && capture_is_native(capture),
+            native_capture,
         }
     }
 }
@@ -1103,8 +1108,42 @@ pub enum SharerEventDto {
     /// "System Audio Recording Only" refused or taken back (macOS).
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     SoundBlocked,
+    /// A native capture's numbers over its last stats window (Windows): the
+    /// share's Stats show them.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    NativeStats {
+        window_ms: u32,
+        captured: u32,
+        encoded: u32,
+        repeated: u32,
+        sent: u32,
+        way: NativeWayDto,
+        encoder: NativeEncoderDto,
+    },
     /// The share ended; the channel closes after it.
     Ended { reason: ShareEndDto },
+}
+
+/// How a native capture took its pictures over a stats window.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeWayDto {
+    /// A screen, whole.
+    Monitor,
+    /// A window, cropped from its screen.
+    Crop,
+    /// A window, through its own capture.
+    Window,
+}
+
+/// Which encoder a native capture runs.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeEncoderDto {
+    Hardware,
+    Software,
 }
 
 /// Why a native capture stopped on its own.
@@ -1509,7 +1548,12 @@ mod tests {
             gain_percent: 150,
             muted: true,
         };
-        let response = ScreenShareSettingsResponse::new(relay, CaptureDto::Webview, false, volume);
+        let response =
+            ScreenShareSettingsResponse::new(relay, CaptureDto::Webview, false, volume, None);
+        assert_eq!(
+            serde_json::to_value(&response).unwrap()["nativeCapture"],
+            json!(null)
+        );
         assert_eq!(response.presets.len(), 12);
         let value = serde_json::to_value(&response).unwrap();
         assert_eq!(value["helpRelay"], json!(false));

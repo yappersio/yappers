@@ -456,6 +456,34 @@ describe("the routed controller", () => {
     expect(heard).toHaveBeenCalled();
   });
 
+  it("falls back to the page's capture when the native one cannot start on this machine", async () => {
+    const webview = stub();
+    const native = stub();
+    native.controller.start.mockResolvedValueOnce({
+      ok: false,
+      reason: "capture_failed",
+      name: "NativeCapture",
+    } as never);
+    const routed = createRoutedShareController(webview.controller, native.controller);
+    expect(await routed.start(request({ sourceId: "w:7" }))).toEqual({ ok: true });
+    expect(webview.controller.start).toHaveBeenCalledOnce();
+    const asked = webview.controller.start.mock.calls[0] as unknown as [StartRequest];
+    expect(asked[0].sourceId).toBeUndefined();
+    expect(asked[0].capabilities.native).toBe(false);
+    webview.set("live");
+    await routed.stop();
+    expect(webview.controller.stop).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a cancelled native pick cancelled, without the page's picker", async () => {
+    const webview = stub();
+    const native = stub();
+    native.controller.start.mockResolvedValueOnce({ ok: false, reason: "cancelled" } as never);
+    const routed = createRoutedShareController(webview.controller, native.controller);
+    expect(await routed.start(request({ sourceId: "w:7" }))).toEqual({ ok: false, reason: "cancelled" });
+    expect(webview.controller.start).not.toHaveBeenCalled();
+  });
+
   it("sends a video device to the page's own capture on a Mac", async () => {
     const webview = stub();
     const native = stub();

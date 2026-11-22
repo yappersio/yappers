@@ -467,6 +467,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "screen_share_request_keyframe",
     "screen_share_subscribe",
     "screen_share_set_help_relay",
+    "screen_share_set_native_capture",
     "screen_share_set_stream_volume",
     "screen_share_start",
     "screen_share_start_native",

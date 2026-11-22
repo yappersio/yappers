@@ -379,6 +379,7 @@ describe("the loader", () => {
     cameraEncodings: [],
     camera: false,
     ownPicker: false,
+    nativeCapture: null,
   });
 
   it("probes at the first ask and keeps the answer", async () => {

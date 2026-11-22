@@ -26,24 +26,61 @@ use std::{
 use data_encoding::BASE64;
 use serde::Serialize;
 
-use super::{PickedSource, SurfaceDto};
+use windows::Graphics::Capture::GraphicsCaptureSession;
+
+use super::{
+    BoxFuture, CaptureConfig, CaptureFailure, CapturePlatform, CaptureSink, PickOutcome,
+    PickedSource, RunningCapture, SurfaceDto,
+};
 use capture::Target;
 use select::Monitor;
 
-#[allow(dead_code, reason = "the encoder of the next slice starts the capture")]
 pub(super) mod capture;
-#[allow(dead_code, reason = "the encoder of the next slice starts the capture")]
+mod encoder;
 mod gpu;
 #[cfg(test)]
 mod measure;
-#[allow(dead_code, reason = "the encoder of the next slice starts the capture")]
 mod pump;
 pub(super) mod select;
 mod sources;
 
-/// The native capture on Windows: none until its encoder is in.
-pub(super) fn platform() -> Option<Arc<dyn super::CapturePlatform>> {
-    None
+/// The native capture on Windows: Windows 10 1903 and later, where Windows
+/// Graphics Capture is.
+pub(super) fn platform() -> Option<Arc<dyn CapturePlatform>> {
+    GraphicsCaptureSession::IsSupported()
+        .unwrap_or(false)
+        .then(|| Arc::new(WinPlatform) as Arc<dyn CapturePlatform>)
+}
+
+/// The capture platform of Windows. It has no system picker: the app's own
+/// picker's choice comes with the start ([`chosen_source`]).
+struct WinPlatform;
+
+impl CapturePlatform for WinPlatform {
+    fn pick(&self, _surface: SurfaceDto) -> BoxFuture<Result<PickOutcome, CaptureFailure>> {
+        Box::pin(async { Ok(PickOutcome::Cancelled) })
+    }
+
+    fn cancel_pick(&self) {}
+
+    fn start(
+        &self,
+        source: &PickedSource,
+        config: CaptureConfig,
+        sink: Arc<dyn CaptureSink>,
+    ) -> BoxFuture<Result<Box<dyn RunningCapture>, CaptureFailure>> {
+        let target = target_of(source);
+        Box::pin(async move {
+            let target = target.ok_or(CaptureFailure::Failed)?;
+            let factory: capture::EncoderFactory = Box::new(|_, config| {
+                Ok(Box::new(encoder::MfEncoder::new(config)?) as Box<dyn capture::Encode>)
+            });
+            tokio::task::spawn_blocking(move || capture::start(target, config, sink, factory))
+                .await
+                .map_err(|_| CaptureFailure::Failed)?
+                .map(|capture| Box::new(capture) as Box<dyn RunningCapture>)
+        })
+    }
 }
 
 /// How long a thumbnail is reused.
@@ -198,7 +235,6 @@ pub(crate) fn chosen_source(surface: SurfaceDto, id: &str) -> Option<PickedSourc
 }
 
 /// What a picked source captures.
-#[allow(dead_code, reason = "the capture of the next slice starts from it")]
 pub(crate) fn target_of(source: &PickedSource) -> Option<Target> {
     source.content.downcast_ref::<Target>().copied()
 }

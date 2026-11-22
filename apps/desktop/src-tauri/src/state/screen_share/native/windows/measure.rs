@@ -10,6 +10,9 @@
 //!   1280x720 at the origin), the crop path a window share takes.
 //! - `native_measure_window`: the window whose handle is in
 //!   `HUB_MEASURE_WINDOW`, through the full capture.
+//! - `native_measure_encoded`: the whole primary monitor through the full
+//!   capture and Media Foundation's encoder: frames, keyframes and bytes a
+//!   second, and whether every keyframe carries its parameter sets.
 
 use std::{
     sync::{Arc, Mutex},
@@ -201,4 +204,80 @@ fn native_measure_region() {
         deadline += Duration::from_micros(pump.interval_us());
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
     }
+}
+
+/// A sink that counts what the encoder made.
+#[derive(Default)]
+struct Encoded {
+    frames: std::sync::atomic::AtomicU64,
+    keyframes: std::sync::atomic::AtomicU64,
+    bytes: std::sync::atomic::AtomicU64,
+    keyframes_without_sets: std::sync::atomic::AtomicU64,
+    stats: Mutex<Vec<super::super::NativeStats>>,
+}
+
+impl CaptureSink for Encoded {
+    fn video(&self, frame: NativeFrame) -> FrameVerdict {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.frames.fetch_add(1, Relaxed);
+        self.bytes.fetch_add(frame.payload.len() as u64, Relaxed);
+        if frame.keyframe {
+            self.keyframes.fetch_add(1, Relaxed);
+            if !super::encoder::nal_types(&frame.payload).contains(&7) {
+                self.keyframes_without_sets.fetch_add(1, Relaxed);
+            }
+        }
+        FrameVerdict::Taken
+    }
+
+    fn ended(&self, _end: CaptureEnd) {}
+
+    fn stats(&self, stats: super::super::NativeStats) {
+        self.stats.lock().unwrap().push(stats);
+    }
+}
+
+#[test]
+#[ignore = "a measurement on this machine's screen"]
+fn native_measure_encoded() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let monitor = sources::monitors().first().copied().unwrap().monitor;
+    let desktop = monitor.desktop;
+    let sink = Arc::new(Encoded::default());
+    let capture = capture::start(
+        Target::Monitor(monitor),
+        config((
+            desktop.width().unsigned_abs(),
+            desktop.height().unsigned_abs(),
+        )),
+        Arc::clone(&sink) as Arc<dyn CaptureSink>,
+        Box::new(|_, config| {
+            Ok(Box::new(super::encoder::MfEncoder::new(config)?) as Box<dyn Encode>)
+        }),
+    )
+    .unwrap();
+    let mut last = (0, 0, 0);
+    for second in 1..=12 {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = (
+            sink.frames.load(Relaxed),
+            sink.keyframes.load(Relaxed),
+            sink.bytes.load(Relaxed),
+        );
+        println!(
+            "{{\"s\":{second},\"frames\":{},\"keyframes\":{},\"kbit\":{}}}",
+            now.0 - last.0,
+            now.1 - last.1,
+            (now.2 - last.2) * 8 / 1_000
+        );
+        last = now;
+    }
+    drop(capture);
+    println!(
+        "{{\"keyframesWithoutSets\":{},\"stats\":\"{:?}\"}}",
+        sink.keyframes_without_sets.load(Relaxed),
+        sink.stats.lock().unwrap()
+    );
+    assert!(sink.frames.load(Relaxed) > 0);
+    assert_eq!(sink.keyframes_without_sets.load(Relaxed), 0);
 }

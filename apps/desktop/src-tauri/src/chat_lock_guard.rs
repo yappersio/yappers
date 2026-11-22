@@ -1041,6 +1041,7 @@ pub(crate) const FREE: &[&str] = &[
     "screen_share_report_media_error",
     "screen_share_request_keyframe",
     "screen_share_set_help_relay",
+    "screen_share_set_native_capture",
     "screen_share_set_stream_volume",
     "screen_share_settings",
     "screen_share_start",

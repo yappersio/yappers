@@ -49,6 +49,15 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   statsEncode: (fps: number, repeated: number, ms: string) =>
     `Kodlama ${fps} fps (${repeated} tekrar) · ${ms} ms`,
   statsSent: (fps: number) => `Gönderilen ${fps} fps`,
+  nativeCapture: "Yerleşik ekran yakalama",
+  nativeCaptureHint:
+    "Pencereleri ve oyunları akıcı paylaşır. Bu bilgisayarda ekran paylaşımı çalışmazsa kapat.",
+  nativeCaptureFailed: "Ayar değiştirilemedi. Yeniden dene.",
+  statsPathPage: "Yakalama: uygulamanın sayfasında",
+  statsPathNative: (way: "monitor" | "crop" | "window", encoder: "hardware" | "software") =>
+    `Yakalama: yerleşik, ${
+      way === "monitor" ? "tüm ekran" : way === "crop" ? "ekranından kesilen pencere" : "pencere"
+    } · ${encoder === "hardware" ? "GPU" : "yazılım"} kodlayıcı`,
   statsBitrate: (mbit: string, bpp: string) => `Bit hızı ${mbit} Mbit/s · ${bpp} bpp`,
   statsKeyframes: (count: number) => `Anahtar kareler ${count}`,
   statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>
