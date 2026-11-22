@@ -434,6 +434,8 @@ enum Gate {
     Page,
 }
 
+/// [`refusal`], logged: every refused grant names its gate and reason (real network rank 38),
+/// never an account or a device.
 fn authorize(
     app: &HubApp,
     identity: LocalIdentity,
@@ -443,13 +445,28 @@ fn authorize(
     now_ms: u64,
     gate: Gate,
 ) -> Result<(), DmHistoryShareServeError> {
+    refusal(app, identity, device, peer_endpoint, grant, now_ms, gate).map_err(|reason| {
+        tracing::info!(?gate, reason, "dm history share: answered GONE");
+        DmHistoryShareServeError::Gone
+    })
+}
+
+fn refusal(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    peer_endpoint: hub_core::ids::IrohEndpointId,
+    grant: &SignedDmHistoryShareGrant,
+    now_ms: u64,
+    gate: Gate,
+) -> Result<(), &'static str> {
     let unsigned = &grant.unsigned;
     if unsigned.owner_account_id != identity.account_id()
         || unsigned.expires_at_ms <= now_ms
         || device.device_id() != identity.device_id()
         || device.generation() != identity.device_generation()
     {
-        return Err(DmHistoryShareServeError::Gone);
+        return Err("grant binding");
     }
     crate::profile_photo::participants(
         app,
@@ -458,18 +475,18 @@ fn authorize(
         unsigned.requester_account_id,
         Some(peer_endpoint),
     )
-    .map_err(|_| DmHistoryShareServeError::Gone)?;
+    .map_err(|_| "not a current friend")?;
     let (snapshot, guard) = app
         .store()
         .peer_governance()
         .snapshot_with_guard(identity.account_id(), unsigned.requester_account_id)
-        .map_err(|_| DmHistoryShareServeError::Gone)?;
+        .map_err(|_| "requester governance unreadable")?;
     if snapshot.is_none() {
-        return Err(DmHistoryShareServeError::Gone);
+        return Err("requester governance missing");
     }
     let requester_manifest = guard
         .current_manifest()
-        .ok_or(DmHistoryShareServeError::Gone)?;
+        .ok_or("requester manifest missing")?;
     let Some(connected) = requester_manifest
         .id_body
         .active_devices
@@ -477,14 +494,16 @@ fn authorize(
         .iter()
         .find(|entry| entry.iroh_endpoint_id == peer_endpoint)
     else {
-        return Err(DmHistoryShareServeError::Gone);
+        return Err("requester endpoint not in its manifest");
     };
     if connected.device_id != unsigned.requester_device_id
         || connected.device_generation != unsigned.requester_device_generation
     {
-        return Err(DmHistoryShareServeError::Gone);
+        return Err("requester device is not the grant's");
     }
-    let own = app.current_manifest_authority(identity.account_id())?;
+    let own = app
+        .current_manifest_authority(identity.account_id())
+        .map_err(|_| "own manifest unreadable")?;
     let Some(signer) = own
         .manifest()
         .id_body
@@ -496,14 +515,14 @@ fn authorize(
                 && entry.device_generation == unsigned.signer_device_generation
         })
     else {
-        return Err(DmHistoryShareServeError::Gone);
+        return Err("grant signer not in own manifest");
     };
     hub_crypto::verify_dm_history_share_grant_signature(signer.signing_public_key, grant)
-        .map_err(|_| DmHistoryShareServeError::Gone)?;
+        .map_err(|_| "grant signature")?;
     let row = app
         .store()
         .dm_history_share_incoming(identity.account_id(), unsigned.requester_account_id)
-        .map_err(|_| DmHistoryShareServeError::Gone)?;
+        .map_err(|_| "share row unreadable")?;
     match gate {
         Gate::Session => {
             // This device's own live approval of the grant: unfriending or blocking deletes the
@@ -521,12 +540,16 @@ fn authorize(
                 )
                 .unwrap_or(false)
             {
-                return Err(DmHistoryShareServeError::Gone);
+                return Err(if row.is_some() {
+                    "grant predates the friendship, no live approval row"
+                } else {
+                    "grant predates the friendship, no share row"
+                });
             }
             if let Some(row) = row {
                 if row.request_id != unsigned.grant_id && row.received_at_ms > unsigned.issued_at_ms
                 {
-                    return Err(DmHistoryShareServeError::Gone);
+                    return Err("a newer request replaced the grant's row");
                 }
                 if row.request_id == unsigned.grant_id
                     && matches!(
@@ -536,16 +559,16 @@ fn authorize(
                             | IncomingShareState::Served
                     )
                 {
-                    return Err(DmHistoryShareServeError::Gone);
+                    return Err("the grant's row is declined, stopped or served");
                 }
             }
         }
         Gate::Page => {
             let Some(row) = row else {
-                return Err(DmHistoryShareServeError::Gone);
+                return Err("page: share row gone");
             };
             if row.request_id != unsigned.grant_id || row.state != IncomingShareState::Serving {
-                return Err(DmHistoryShareServeError::Gone);
+                return Err("page: share row is not this grant serving");
             }
         }
     }
