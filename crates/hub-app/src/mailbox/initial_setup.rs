@@ -15,7 +15,7 @@ use hub_viewbase::ValidatedMailboxAuthority;
 mod admitted;
 pub use admitted::InitialStore;
 mod signup;
-pub use signup::signup_on_session;
+pub use signup::{SignupTurn, signup_on_session};
 mod initialize;
 pub use initialize::initialize;
 pub(in crate::mailbox) use initialize::{admit, initialize_current};
