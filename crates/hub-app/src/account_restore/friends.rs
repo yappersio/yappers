@@ -602,9 +602,13 @@ const HINT_RETRY_DELAY: Duration = Duration::from_secs(3);
 /// the pkarr relay to join the two by their timing.
 pub(crate) const PROBE_DELAY: (Duration, Duration) =
     (Duration::from_secs(5), Duration::from_secs(60));
-/// The random wait before each startup lookup, so they spread over minutes, not a burst.
+/// The random wait before each startup lookup. Like a watch lookup it follows no delivery, so
+/// it needs no long wait to hide a timing link; [`LOOKUP_SPACING`] and [`MAX_ACTIVE_PROBES`]
+/// already keep the startup lookups from a burst. Its least wait gives a restore that began
+/// with this start time to publish its locator first. A friend restoring while this device
+/// starts finds its copy in seconds, not after a one-to-five-minute wait (real network, rank 9).
 pub(crate) const STARTUP_PROBE_DELAY: (Duration, Duration) =
-    (Duration::from_secs(60), Duration::from_secs(5 * 60));
+    (Duration::from_secs(5), Duration::from_secs(30));
 /// The least time between the starts of two lookups: one HTTP GET each to the pkarr relays.
 pub(crate) const LOOKUP_SPACING: Duration = Duration::from_secs(5);
 /// The most held grants a network start looks up.
