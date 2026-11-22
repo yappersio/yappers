@@ -720,21 +720,24 @@ async fn unread_incoming(exec: &Exec, device: &str, peer: &str) -> Result<usize,
         .count())
 }
 
-/// Packet-activity rows for `peer` other than the share request and grant themselves, which a
-/// history page must not add.
+/// Packet-activity rows for `peer` that carry DM content, which a history page must not add.
 async fn foreign_activity_count(exec: &Exec, device: &str, peer: &str) -> Result<usize, String> {
-    use hub_core::dm_history_share::{
-        DM_HISTORY_SHARE_GRANT_CONTENT_TYPE, DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
-    };
     let activity = call(exec, device, "dm_activity", json!({})).await?;
     Ok(activity["items"].as_array().map_or(0, |items| {
         items
             .iter()
             .filter(|item| {
                 item["peerAccountId"] == peer
-                    && item["contentType"] != DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE
-                    && item["contentType"] != DM_HISTORY_SHARE_GRANT_CONTENT_TYPE
+                    && item["contentType"]
+                        .as_str()
+                        .is_some_and(|kind| kind.starts_with(DM_CONTENT_TYPE_FAMILY))
             })
             .count()
     }))
 }
+
+/// The content types a history page carries (messages, their edits, deletions, reactions,
+/// pins and polls). Real-network rank 38: the friend's restart and the restored device's re-link
+/// also write packet activity (profile cards, the re-sync acceptance), which is ordinary traffic,
+/// not a page; only a DM content row would be a history page written as activity.
+const DM_CONTENT_TYPE_FAMILY: &str = "application/vnd.hub.direct-message";
