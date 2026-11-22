@@ -21,7 +21,7 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{HubConnection, HubProtocolHandler, ProtocolAcceptError, read_frame, write_frame};
-use hub_store::{IncomingShareState, LocalIdentity};
+use hub_store::{IncomingShare, IncomingShareState, LocalIdentity};
 use tokio::time::timeout;
 
 use crate::{HubApp, responder_work::ResponderProtocol};
@@ -506,13 +506,20 @@ fn authorize(
         .map_err(|_| DmHistoryShareServeError::Gone)?;
     match gate {
         Gate::Session => {
-            if !super::grant_after_friendship(
-                app,
-                identity.account_id(),
-                unsigned.requester_account_id,
-                unsigned.issued_at_ms,
-            )
-            .unwrap_or(false)
+            // This device's own live approval of the grant: unfriending or blocking deletes the
+            // row, so the friendship stood since the grant was signed, and a re-sync acceptance
+            // after it (a restored device's relink) does not void it (real network rank 38).
+            let approved_here = row
+                .as_ref()
+                .is_some_and(|row| live_approval_of(row, unsigned.grant_id));
+            if !approved_here
+                && !super::grant_after_friendship(
+                    app,
+                    identity.account_id(),
+                    unsigned.requester_account_id,
+                    unsigned.issued_at_ms,
+                )
+                .unwrap_or(false)
             {
                 return Err(DmHistoryShareServeError::Gone);
             }
@@ -543,6 +550,16 @@ fn authorize(
         }
     }
     Ok(())
+}
+
+/// Whether `row` is this device's live approval of the grant `grant_id`: approved, or already
+/// serving it.
+fn live_approval_of(row: &IncomingShare, grant_id: [u8; 16]) -> bool {
+    row.request_id == grant_id
+        && matches!(
+            row.state,
+            IncomingShareState::Approved | IncomingShareState::Serving
+        )
 }
 
 /// Adopts the row as this grant's once `authorize` passed, in one write whose own check keeps a
@@ -699,4 +716,40 @@ async fn write_frame_body(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod live_approval_tests {
+    use super::*;
+
+    /// Real network rank 38: only this grant's own approval, still approved or serving, stands
+    /// in for the friendship check; a decided-against, stopped, served or other request's row
+    /// does not.
+    #[test]
+    fn only_this_grants_live_approval_counts() {
+        let row = |request_id: [u8; 16], state| IncomingShare {
+            account_id: AccountId::from_bytes([1; 32]),
+            peer_account_id: AccountId::from_bytes([2; 32]),
+            request_id,
+            days: 0,
+            requester_device_id: hub_core::ids::DeviceId::from_bytes([3; 32]),
+            requester_device_generation: 1,
+            received_at_ms: 1_000,
+            state,
+            decided_at_ms: Some(1_100),
+            grant_expires_at_ms: Some(9_000),
+        };
+        for state in [IncomingShareState::Approved, IncomingShareState::Serving] {
+            assert!(live_approval_of(&row([7; 16], state), [7; 16]));
+            assert!(!live_approval_of(&row([8; 16], state), [7; 16]));
+        }
+        for state in [
+            IncomingShareState::Pending,
+            IncomingShareState::Declined,
+            IncomingShareState::Served,
+            IncomingShareState::Stopped,
+        ] {
+            assert!(!live_approval_of(&row([7; 16], state), [7; 16]));
+        }
+    }
 }
