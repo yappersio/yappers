@@ -968,7 +968,7 @@ async fn a_surge_sends_open_link_joins_to_approval() {
         owner_creates_space_with_history_and_join_link(&owner, RoomScopedJoinPolicy::OPEN, base);
     let now = test_now_ms();
     let guard = owner.app.scoped_room_runtime.join_guard();
-    let turned_on = (0..=SURGE_SHORT_JOINS).any(|_| guard.note_link_join(room_id, now));
+    let turned_on = (0..=SURGE_SHORT_JOINS).any(|_| guard.note_link_join(room_id, 0, now));
     assert!(turned_on);
     let status = owner
         .app
