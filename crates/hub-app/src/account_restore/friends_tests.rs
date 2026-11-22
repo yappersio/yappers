@@ -241,10 +241,13 @@ fn lookups_stay_within_the_window_budget() {
 /// the old floor; the relays' spacing per lookup is unchanged.
 #[test]
 fn the_lookup_budget_scales_with_the_friend_count() {
+    assert_eq!(MAX_PROBES_PER_WINDOW, 720);
     assert_eq!(probes_per_window(0), MIN_PROBES_PER_WINDOW);
     assert_eq!(probes_per_window(100), MIN_PROBES_PER_WINDOW);
-    assert_eq!(probes_per_window(3_000), 750);
-    assert!(probes_per_window(16_384) >= 4_096);
+    assert_eq!(probes_per_window(2_000), 500);
+    // The spacing caps the effective rate: the budget never promises more.
+    assert_eq!(probes_per_window(3_000), MAX_PROBES_PER_WINDOW);
+    assert_eq!(probes_per_window(16_384), MAX_PROBES_PER_WINDOW);
     let start = 5_000_000;
     let mut schedule = ProbeSchedule::default();
     let budget = probes_per_window(3_000);
@@ -260,10 +263,10 @@ fn the_lookup_budget_scales_with_the_friend_count() {
             )
         })
         .count();
-    assert_eq!(admitted, 750);
-    // Spaced by LOOKUP_SPACING, an hour's budget of 750 takes about an hour of lookups: the
-    // whole circle is looked up in about four hours instead of 94 (3,000 / 32).
-    assert!(u64::from(budget) * LOOKUP_SPACING.as_secs() <= 3_750);
+    assert_eq!(admitted, 720);
+    // Spaced by LOOKUP_SPACING, an hour's budget takes exactly the hour: the whole circle is
+    // looked up in about four hours instead of 94 (3,000 / 32).
+    assert_eq!(u64::from(budget) * LOOKUP_SPACING.as_secs(), 3_600);
 }
 
 #[test]

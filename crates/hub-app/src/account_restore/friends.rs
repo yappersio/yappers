@@ -29,9 +29,10 @@
 //!   lookups are kept on disk, so a restart resumes the wait: [`PROBE_BASE_COOLDOWN_MS`] (six
 //!   locator lifetimes) after a lookup, doubling with each empty one up to
 //!   [`PROBE_MAX_COOLDOWN_MS`], and at most [`probes_per_window`] lookups an hour across all
-//!   friends: [`MIN_PROBES_PER_WINDOW`], or one per four friends for a larger circle, so a
-//!   device with thousands of friends finds a restoring one in minutes, not days. The pkarr
-//!   relays' politeness stays per lookup ([`LOOKUP_SPACING`]), whatever the budget. A lookup
+//!   friends: [`MIN_PROBES_PER_WINDOW`], or one per four friends for a larger circle, up to
+//!   [`MAX_PROBES_PER_WINDOW`], the most [`LOOKUP_SPACING`] lets start in an hour (720). The
+//!   pkarr relays' politeness stays per lookup, whatever the budget; a device with 3,000
+//!   friends looks 720 of them up in an hour instead of 32. A lookup
 //!   that finds a live locator whose restoring device does not take the hint (it restarts, or
 //!   its network is still coming up) looks again [`UNDELIVERED_RETRY_DELAY`] later, up to
 //!   [`MAX_UNDELIVERED_RETRIES`] times, past the wait.
@@ -365,13 +366,17 @@ const PROBES_MAGIC: &[u8; 8] = b"HUBFRP2\0";
 const PROBE_ENTRY_BYTES: usize = 32 + 8 + 1;
 const MAX_PROBES_FILE_BYTES: usize = PROBES_MAGIC.len() + MAX_REMEMBERED_PROBES * PROBE_ENTRY_BYTES;
 
+/// The most lookups one window can start: one per [`LOOKUP_SPACING`] for an hour.
+pub(crate) const MAX_PROBES_PER_WINDOW: u32 =
+    (PROBE_WINDOW_MS / (LOOKUP_SPACING.as_millis() as u64)) as u32;
+
 /// Lookups in one window for a device with `friends` accepted friends: [`MIN_PROBES_PER_WINDOW`],
-/// or one per four friends past that. [`LOOKUP_SPACING`] still spaces every lookup, so the relays
-/// never see more than one GET per spacing from this device.
+/// or one per four friends past that, at most [`MAX_PROBES_PER_WINDOW`] -- the rate
+/// [`LOOKUP_SPACING`] allows anyway, so the budget never promises more than the spacing gives.
 pub(crate) fn probes_per_window(friends: usize) -> u32 {
     u32::try_from(friends.div_ceil(4))
         .unwrap_or(u32::MAX)
-        .max(MIN_PROBES_PER_WINDOW)
+        .clamp(MIN_PROBES_PER_WINDOW, MAX_PROBES_PER_WINDOW)
 }
 
 /// The wait after a lookup that follows `misses` empty ones.

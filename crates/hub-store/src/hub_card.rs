@@ -80,6 +80,12 @@ pub const MAX_HUB_CARDS_PER_ACCOUNT: usize = 128;
 /// Every relationship peer's cards (a few devices each) beside Space members met without one:
 /// owner 2026-11-22, a full friend list never fills the card store.
 pub const MAX_HUB_CARDS_TOTAL: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
+/// The card rows kept for relationship peers alone: a card of an account that is no relationship
+/// peer here (a code resolved, a stranger's request) never grows the table past
+/// `MAX_HUB_CARDS_TOTAL - FRIEND_CARD_RESERVE`, so friends' cards are never crowded out. Two
+/// devices' cards for every friend of a full list.
+pub const FRIEND_CARD_RESERVE: usize = 2 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
+const _: () = assert!(FRIEND_CARD_RESERVE < MAX_HUB_CARDS_TOTAL);
 pub const MAX_HUB_CARD_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
 pub const MAX_HUB_CARD_BYTES_TOTAL: usize = 512 * 1024 * 1024;
 
@@ -566,6 +572,24 @@ impl<'store> HubCardRepository<'store> {
             };
             (proposed, outcome)
         };
+        let grown = audit
+            .cards
+            .saturating_sub(existing.len())
+            .saturating_add(proposed.len());
+        if proposed.len() > existing.len() && !below_friend_reserve(grown) {
+            let local = self.store.local_identity()?;
+            let friend = match local {
+                Some(identity) => crate::relationship::reservation::peer_reserved_in_read(
+                    &read,
+                    identity.account_id(),
+                    account_id,
+                )?,
+                None => false,
+            };
+            if !friend {
+                return Err(HubCardStoreError::GlobalCardQuotaExceeded);
+            }
+        }
         let prepared_card = prepare_hub_card_rows(&read, &audit, account_id, proposed, outcome)?;
         drop(read);
 
@@ -1002,6 +1026,12 @@ impl TableAudit {
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
+}
+
+/// Whether a table of `cards` rows leaves the friends' reserve free ([`FRIEND_CARD_RESERVE`]):
+/// any account's card may grow it so far; past it only a relationship peer's may.
+fn below_friend_reserve(cards: usize) -> bool {
+    cards <= MAX_HUB_CARDS_TOTAL - FRIEND_CARD_RESERVE
 }
 
 /// The decoded rows of `accounts` and the table's row and byte totals: the stored totals row
@@ -3945,6 +3975,19 @@ mod tests {
         assert!(audit_hub_cards(&store.database()).is_err());
         repair_hub_cards(&store).expect("repair");
         audit_hub_cards(&store.database()).expect("repaired");
+    }
+
+    /// Owner 2026-11-22: strangers' and Space members' cards stop at the friends' reserve; a
+    /// relationship peer's card may still grow the table to its total.
+    #[test]
+    fn a_non_friend_card_never_takes_the_friends_reserve() {
+        assert!(below_friend_reserve(0));
+        assert!(below_friend_reserve(
+            MAX_HUB_CARDS_TOTAL - FRIEND_CARD_RESERVE
+        ));
+        assert!(!below_friend_reserve(
+            MAX_HUB_CARDS_TOTAL - FRIEND_CARD_RESERVE + 1
+        ));
     }
 
     #[test]
