@@ -186,6 +186,10 @@ impl Stream for ImportChannel {
     }
 }
 
+/// The worker threads each blob store's own runtime runs (the vendored iroh-blobs' small fixed
+/// count): what one more opened store, a seeded account's included, costs in threads.
+pub const BLOB_STORE_RUNTIME_WORKERS: usize = iroh_blobs::store::fs::STORE_RUNTIME_WORKERS;
+
 impl FilesystemBlobStore {
     pub async fn load(root: impl AsRef<Path>) -> Result<Self, BlobStoreError> {
         let root = root.as_ref();
