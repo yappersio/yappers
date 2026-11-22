@@ -1016,6 +1016,7 @@ const NO_PACING: LookupPacing = LookupPacing {
     signal: (Duration::ZERO, Duration::ZERO),
     startup: (Duration::ZERO, Duration::ZERO),
     spacing: Duration::ZERO,
+    undelivered_retry: Duration::ZERO,
 };
 
 /// A start without a held grant looks nothing up. A failed delivery to a friend looks it up
@@ -1254,6 +1255,122 @@ async fn a_device_without_the_root_does_no_contact_work_per_change() {
     }
     settle().await;
     assert_eq!(bob.app.account_view_refreshes_for_test(), before);
+    discovery.shutdown().await;
+    endpoint.close().await;
+}
+
+/// A live locator for `claimant`, published to `registry` under Alice's words.
+async fn publish_live_locator(registry: &dyn ShortCodeRegistry, claimant: &IrohEndpoint) {
+    let secrets = secrets(ALICE_WORDS);
+    crate::account_restore::runtime::publish_locator(
+        registry,
+        &secrets,
+        claimant,
+        (
+            secrets.account_id(),
+            IrohEndpointId::from_bytes(*claimant.id().as_bytes()),
+        ),
+        [7; 32],
+        RESTORE_LOCATOR_LIFETIME_MS,
+    )
+    .await
+    .expect("the locator was published");
+}
+
+/// Rank 35 (real network): a live locator whose restoring device does not take the hint (it
+/// restarts) is told apart from no restore at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_locator_whose_device_takes_no_hint_is_undelivered() {
+    let registry = Arc::new(CountingRegistry::default());
+    let bind = |byte: u8| {
+        hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[byte; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+    };
+    let claimant = bind(0x63).await.unwrap();
+    let holder = bind(0x64).await.unwrap();
+    let grant = secrets(ALICE_WORDS).grant_for(peer(9)).unwrap();
+    assert_eq!(
+        probe(
+            Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>,
+            holder.clone(),
+            grant.clone(),
+        )
+        .await,
+        Ok(ProbeOutcome::NoRestore)
+    );
+    publish_live_locator(&registry.memory, &claimant).await;
+    // The claimant serves no restore rendezvous: its hints go nowhere.
+    claimant.close().await;
+    assert_eq!(
+        probe(
+            Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>,
+            holder.clone(),
+            grant,
+        )
+        .await,
+        Ok(ProbeOutcome::Undelivered)
+    );
+    holder.close().await;
+}
+
+/// Rank 35 (real network): a friend whose failed delivery found a live locator but a restoring
+/// device that took no hint is looked up again past its wait, a bounded number of times, and
+/// then waits as after any empty lookup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undelivered_hint_is_looked_up_again_a_few_times_past_the_wait() {
+    let Friends { alice, bob } = friends().await;
+    let registry = Arc::new(CountingRegistry::default());
+    bob.app
+        .short_codes()
+        .use_registry(Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>);
+    let bind = |byte: u8| {
+        hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[byte; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+    };
+    let claimant = bind(0x65).await.unwrap();
+    let endpoint = bind(0x66).await.unwrap();
+    publish_live_locator(&registry.memory, &claimant).await;
+    claimant.close().await;
+    let grant = secrets(ALICE_WORDS).grant_for(bob.account_id).unwrap();
+    let sealed =
+        hub_crypto::seal_rendezvous_grant(&bob.device, &grant, &mut PatternEntropy(171)).unwrap();
+    assert!(
+        bob.app
+            .store()
+            .keep_restore_rendezvous_grant(&sealed)
+            .unwrap()
+    );
+    let discovery = FriendRecoveryDiscovery::spawn_with_lookup_delay(
+        &bob.app,
+        endpoint.clone(),
+        EndpointMode::LocalOnly,
+        bob.account_id,
+        Arc::clone(&bob.device),
+        None,
+        NO_PACING,
+    );
+    bob.app
+        .signal_friend_recovery_probe(bob.account_id, alice.account_id);
+    let all = 1 + usize::from(MAX_UNDELIVERED_RETRIES);
+    tokio::time::timeout(Duration::from_secs(150), async {
+        while registry.lookups.load(AtomicOrdering::SeqCst) < all {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the undelivered lookup was tried again");
+    // Past the retries the lookup counted as empty: another failed delivery waits.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    bob.app
+        .signal_friend_recovery_probe(bob.account_id, alice.account_id);
+    settle().await;
+    assert_eq!(registry.lookups.load(AtomicOrdering::SeqCst), all);
     discovery.shutdown().await;
     endpoint.close().await;
 }
