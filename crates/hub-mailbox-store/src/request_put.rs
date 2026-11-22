@@ -124,6 +124,7 @@ impl Store {
                     author_slot: None,
                     grant: None,
                     pool: admission.pool,
+                    sender_age: admission.sender_age,
                 },
                 now,
             )?;
@@ -205,6 +206,12 @@ impl Store {
             }
             _ => return Err(StoreError::Denied),
         };
+        let sender_age = if pool == PoolKind::PUBLIC {
+            let age = crate::work_floor::sender_age(tx, &context.remote_endpoint, now)?;
+            Some(u16::try_from(age).unwrap_or(u16::MAX))
+        } else {
+            None
+        };
         let admission = RequestAdmission {
             allocation,
             plan: roster.plan.decode()?,
@@ -212,6 +219,7 @@ impl Store {
             pool,
             proof,
             limit,
+            sender_age,
         };
         // The budget is the sender's, never the target's; one spammer
         // exhausts only its own (owner decision 2026-11-22).
@@ -222,7 +230,7 @@ impl Store {
         if admission.pool == PoolKind::PUBLIC {
             crate::work_floor::check(
                 admission.proof.as_ref(),
-                crate::work_floor::request(tx, &context.remote_endpoint, now)?,
+                crate::work_floor::request(tx, allocation, &context.remote_endpoint, now)?,
             )?;
         }
         Ok(Some(admission))
@@ -236,6 +244,7 @@ struct RequestAdmission {
     pool: PoolKind,
     proof: Option<WorkProof>,
     limit: u16,
+    sender_age: Option<u16>,
 }
 
 impl RequestAdmission {

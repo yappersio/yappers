@@ -28,6 +28,7 @@ pub(super) enum Prepared {
     Signup {
         options: SignupOptions,
         work: Option<VerifiedWork>,
+        source: Option<SourceKey>,
     },
 }
 
@@ -44,9 +45,15 @@ impl Prepared {
             _ => None,
         }
     }
-    pub(super) fn signup(self) -> Result<(SignupOptions, Option<VerifiedWork>), StoreError> {
+    pub(super) fn signup(
+        self,
+    ) -> Result<(SignupOptions, Option<VerifiedWork>, Option<SourceKey>), StoreError> {
         match self {
-            Self::Signup { options, work } => Ok((options, work)),
+            Self::Signup {
+                options,
+                work,
+                source,
+            } => Ok((options, work, source)),
             _ => Err(StoreError::Integrity),
         }
     }
@@ -206,7 +213,6 @@ impl Shared {
                 if source_bits > 0 && offered.is_none_or(|bits| bits < source_bits) {
                     return Err(StoreError::WorkRequired);
                 }
-                self.signals.record_signup(source, sample.wall_ms);
                 let options = SignupOptions {
                     certificate_id,
                     require_work: self.work_bits(WorkPurpose::SIGNUP, sample.wall_ms)? > 0,
@@ -223,6 +229,7 @@ impl Shared {
                 Prepared::Signup {
                     options,
                     work: work?,
+                    source,
                 }
             }
             _ => Prepared::None,

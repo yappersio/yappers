@@ -1,6 +1,7 @@
 //! Cleanup instead of caps (owner decision 2026-11-22): bounded maintenance
-//! reclaims the cost counters of past buckets (`work_floor.rs`), the
-//! first-seen rows of senders unseen for 30 days, and every
+//! reclaims the cost counters of past buckets (`work_floor.rs`), the age
+//! rows of senders unseen for 30 days (a front scan of their last-day
+//! index), the pre-2026-11-22 shared counter rows once, and every
 //! allocation that signed up but never activated within
 //! [`UNACTIVATED_RETENTION_DAYS`].
 //!
@@ -15,13 +16,13 @@
 use crate::transaction::WriteTransaction;
 use crate::work_floor::{self, ENROLLED_DAY, SWEEP_ROWS};
 use crate::{
-    ClockSample, MaintenanceOutcome, Result, Store, StoreError, schema,
+    ClockSample, MaintenanceOutcome, Result, Store, StoreError, counters, schema,
     tables::{self, ReadTables},
 };
 use hub_core::mailbox::{
     ids::AllocationId,
-    provisioning::AllocationCertificate,
-    storage_types::{control_rows::ControlCounter, ledger::AdmissionLedger},
+    provisioning::{AllocationCertificate, RootSlotRoster},
+    storage_types::ledger::AdmissionLedger,
 };
 use redb::ReadableDatabase;
 
@@ -40,59 +41,43 @@ fn stale(tx: &impl ReadTables, table: schema::BytesTable, tags: &[(u8, u64)]) ->
     Ok(false)
 }
 
-const AGE_CURSOR: &[u8] = b"sender-age-cursor";
-const AGE_PASS_DAY: &[u8] = b"sender-age-day";
+/// Marks a finished one-time removal of the pre-2026-11-22 counter rows.
+const LEGACY_CLEARED: &[u8] = b"legacy-limits-cleared";
+/// The old shared counters: ledger keys, then `RATES` prefixes of the old
+/// per-target stranger budgets (`[3] || Scope::Public/Invitation`).
+const LEGACY_LEDGER_KEYS: [&[u8]; 3] = [b"enrolled", b"store/day", b"endpoint/"];
+const LEGACY_RATE_PREFIXES: [&[u8]; 2] = [&[3, 3], &[3, 4]];
 
-/// Whether a pass over sender first-seen rows is under way or due today.
-fn sender_ages_due(tx: &impl ReadTables, now: u64) -> Result<bool> {
-    if tables::raw_get(tx, schema::MAINTENANCE, AGE_CURSOR)?.is_some() {
-        return Ok(true);
-    }
-    Ok(
-        match tables::raw_get(tx, schema::MAINTENANCE, AGE_PASS_DAY)? {
-            Some(day) => tables::u64_value(&day)? < now / work_floor::DAY_MS,
-            None => true,
-        },
-    )
-}
-
-/// One page of the daily pass dropping senders unseen for
-/// `SENDER_AGE_RETENTION_DAYS`; storage stays bounded by recent senders.
-fn sweep_sender_ages(tx: &WriteTransaction, now: u64) -> Result<(usize, bool)> {
-    let today = now / work_floor::DAY_MS;
-    let after = tables::raw_get(tx, schema::MAINTENANCE, AGE_CURSOR)?;
-    let rows = tables::scan_prefix(
-        tx,
-        schema::RATES,
-        &[work_floor::SENDER_AGE],
-        after.as_deref(),
-        SWEEP_ROWS,
-        64 * 1024,
-    )?;
+/// Removes at most `budget` rows under `prefixes` from `table`; the flag in
+/// `flags` marks the finished removal. Returns the rows removed and whether
+/// more remain.
+fn clear_legacy(
+    tx: &WriteTransaction,
+    table: schema::BytesTable,
+    prefixes: &[&[u8]],
+    flags: schema::BytesTable,
+    budget: usize,
+) -> Result<(usize, bool)> {
     let mut removed = 0;
-    for (key, value) in &rows {
-        let row: ControlCounter = hub_core::codec::decode_canonical_body(value)?;
-        if u64::from(row.count).saturating_add(work_floor::SENDER_AGE_RETENTION_DAYS) < today {
-            tables::delete(tx, schema::RATES, key)?;
+    for prefix in prefixes {
+        let left = budget.saturating_sub(removed);
+        let rows = tables::scan_prefix(tx, table, prefix, None, left + 1, 64 * 1024)?;
+        for (key, _) in rows {
+            if removed == budget {
+                return Ok((removed, true));
+            }
+            tables::delete(tx, table, &key)?;
             removed += 1;
         }
     }
-    match rows.last() {
-        Some((key, _)) if rows.len() == SWEEP_ROWS => {
-            tables::raw_put(tx, schema::MAINTENANCE, AGE_CURSOR, key)?;
-            Ok((removed, true))
-        }
-        _ => {
-            tables::delete(tx, schema::MAINTENANCE, AGE_CURSOR)?;
-            tables::raw_put(tx, schema::MAINTENANCE, AGE_PASS_DAY, &today.to_be_bytes())?;
-            Ok((removed, false))
-        }
-    }
+    tables::raw_put(tx, flags, LEGACY_CLEARED, &[1])?;
+    Ok((removed, false))
 }
 
-/// The enrollment day at or before which an unactivated allocation is due.
+/// The enrollment day at or before which an unactivated allocation is due:
+/// a full `UNACTIVATED_RETENTION_DAYS` after the end of its enrollment day.
 fn enrollment_cutoff(now: u64) -> u64 {
-    (now / work_floor::DAY_MS).saturating_sub(UNACTIVATED_RETENTION_DAYS)
+    (now / work_floor::DAY_MS).saturating_sub(UNACTIVATED_RETENTION_DAYS + 1)
 }
 
 impl Store {
@@ -102,7 +87,8 @@ impl Store {
         let mut outcome = MaintenanceOutcome::default();
         let message_due = self.read(|tx| {
             Ok(stale(tx, schema::RATES, &work_floor::request_tags(now))?
-                || sender_ages_due(tx, now)?)
+                || stale(tx, schema::RATES, &work_floor::age_tags(now))?
+                || tables::raw_get(tx, schema::MAINTENANCE, LEGACY_CLEARED)?.is_none())
         })?;
         if message_due {
             let (removed, more) = self
@@ -113,12 +99,23 @@ impl Store {
                         &work_floor::request_tags(now),
                         SWEEP_ROWS,
                     )?;
-                    let (ages, more_ages) = if sender_ages_due(tx, now)? {
-                        sweep_sender_ages(tx, now)?
-                    } else {
-                        (0, false)
-                    };
-                    Ok((counters + ages, more_counters || more_ages))
+                    let (ages, more_ages) = work_floor::sweep_ages(tx, now, SWEEP_ROWS)?;
+                    let (legacy, more_legacy) =
+                        if tables::raw_get(tx, schema::MAINTENANCE, LEGACY_CLEARED)?.is_none() {
+                            clear_legacy(
+                                tx,
+                                schema::RATES,
+                                &LEGACY_RATE_PREFIXES,
+                                schema::MAINTENANCE,
+                                SWEEP_ROWS,
+                            )?
+                        } else {
+                            (0, false)
+                        };
+                    Ok((
+                        counters + ages + legacy,
+                        more_counters || more_ages || more_legacy,
+                    ))
                 })?
                 .into_outcome();
             outcome.processed += removed;
@@ -132,6 +129,7 @@ impl Store {
                     schema::SIGNUP_COUNTS,
                     &[(ENROLLED_DAY, enrollment_cutoff(now).saturating_add(1))],
                 )?
+                || tables::raw_get(&tx, schema::META, LEGACY_CLEARED)?.is_none()
         };
         if ledger_due {
             let _guard = self.lock_writer()?;
@@ -144,7 +142,22 @@ impl Store {
                         SWEEP_ROWS,
                     )?;
                     let (orphans, more_orphans) = self.reclaim_unactivated_tx(tx, now)?;
-                    Ok((counters + orphans, more_counters || more_orphans))
+                    let (legacy, more_legacy) =
+                        if tables::raw_get(tx, schema::META, LEGACY_CLEARED)?.is_none() {
+                            clear_legacy(
+                                tx,
+                                schema::SIGNUP_COUNTS,
+                                &LEGACY_LEDGER_KEYS,
+                                schema::META,
+                                SWEEP_ROWS,
+                            )?
+                        } else {
+                            (0, false)
+                        };
+                    Ok((
+                        counters + orphans + legacy,
+                        more_counters || more_orphans || more_legacy,
+                    ))
                 })?
                 .into_outcome();
             outcome.processed += removed;
@@ -225,6 +238,92 @@ impl Store {
         }
         tables::delete(tx, schema::CERTIFICATES, allocation.as_bytes())?;
         tables::delete(tx, schema::ADMISSION_LEDGER, allocation.as_bytes())
+    }
+
+    /// Re-admits an allocation whose certificate this service signed but
+    /// whose admission was reclaimed for never activating, so its first
+    /// activation works without a new signup. Only an allocation the message
+    /// store has never installed qualifies: with installed control present a
+    /// missing ledger stays `LedgerMissing`, as its replay floor is lost.
+    /// The caller holds the writer lock and has verified `roster`, including
+    /// the certificate's service signature.
+    pub(crate) fn readmit_locked(
+        &self,
+        roster: &RootSlotRoster,
+        sample: ClockSample,
+    ) -> Result<()> {
+        let certificate = roster.certificate.decode()?;
+        if certificate.store_id != self.config.store_id
+            || certificate.allocation != roster.allocation
+            || self.read(|message| {
+                Ok(
+                    tables::raw_get(message, schema::ALLOCATIONS, roster.allocation.as_bytes())?
+                        .is_some(),
+                )
+            })?
+        {
+            return Err(StoreError::LedgerMissing);
+        }
+        if counters::global(&self.db.begin_read()?)?.control_bytes >= self.config.control_bytes {
+            return Err(StoreError::Full);
+        }
+        self.ledger_write_locked(sample, true, |tx, now| {
+            if let Some(account) = certificate.ext.account {
+                match tables::get::<AdmissionLedger>(
+                    tx,
+                    schema::ACCOUNT_ALLOCATIONS,
+                    account.as_bytes(),
+                )? {
+                    Some(bound) if bound.allocation != roster.allocation => {
+                        return Err(StoreError::AccountNotAllowed);
+                    }
+                    _ => {}
+                }
+            }
+            let binding = AdmissionLedger {
+                store_id: self.config.store_id,
+                allocation: roster.allocation,
+                recovery_key: certificate.recovery_key,
+                recovery_encryption_key: certificate.recovery_encryption_key,
+                roster_revision: 0,
+                roster_hash: [0; 32],
+                ext: Default::default(),
+            };
+            tables::put(
+                tx,
+                schema::CERTIFICATES,
+                roster.allocation.as_bytes(),
+                &certificate,
+            )?;
+            tables::put(
+                tx,
+                schema::ADMISSION_LEDGER,
+                roster.allocation.as_bytes(),
+                &binding,
+            )?;
+            if let Some(account) = certificate.ext.account {
+                tables::put(
+                    tx,
+                    schema::ACCOUNT_ALLOCATIONS,
+                    account.as_bytes(),
+                    &binding,
+                )?;
+            }
+            // Should this activation fail, the allocation is reclaimed again.
+            let day = now / work_floor::DAY_MS;
+            tables::put(
+                tx,
+                schema::SIGNUP_COUNTS,
+                &work_floor::counter_key(ENROLLED_DAY, day, &[roster.allocation.as_bytes()]),
+                &hub_core::mailbox::storage_types::control_rows::ControlCounter {
+                    bucket: day,
+                    count: 1,
+                    ext: Default::default(),
+                },
+            )
+        })?
+        .into_outcome();
+        Ok(())
     }
 }
 

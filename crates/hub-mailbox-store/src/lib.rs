@@ -31,6 +31,7 @@ mod inbox;
 mod order;
 mod orphans;
 mod policy;
+mod pools;
 mod put;
 mod quota;
 mod rate;

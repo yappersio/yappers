@@ -449,10 +449,10 @@ fn a_spamming_sender_pays_rising_work_while_others_stay_free() {
     };
     let hour = fixture.clock.wall_ms / crate::work_floor::HOUR_MS;
     let spammer = [7; 32];
-    // A fresh sender's free share is 20 an hour.
-    set_sender_row(&fixture, 0xb1, spammer, hour, 19);
+    // A sender not yet active on two days has 5 free an hour.
+    set_sender_row(&fixture, 0xb1, spammer, hour, 4);
     assert_eq!(floor(spammer), 0);
-    set_sender_row(&fixture, 0xb1, spammer, hour, 20);
+    set_sender_row(&fixture, 0xb1, spammer, hour, 5);
     assert_eq!(floor(spammer), 8);
     assert!(matches!(
         fixture.store.request_put(
@@ -472,7 +472,7 @@ fn a_spamming_sender_pays_rising_work_while_others_stay_free() {
         )
         .unwrap()
         .into_outcome();
-    set_sender_row(&fixture, 0xb1, spammer, hour, 80);
+    set_sender_row(&fixture, 0xb1, spammer, hour, 20);
     assert_eq!(floor(spammer), 12);
     set_sender_row(&fixture, 0xb1, spammer, hour, 1_000_000);
     assert_eq!(floor(spammer), crate::work_floor::MAX_BITS);
@@ -505,8 +505,8 @@ fn a_spamming_sender_pays_rising_work_while_others_stay_free() {
         .into_outcome();
 }
 
-/// Sybil resistance: an endpoint first seen days ago earns a larger free
-/// share than a brand-new one, which still gets a fair 20 an hour.
+/// Sybil resistance: an endpoint aged by activity on earlier days earns a
+/// larger free share than a brand-new one, which still gets 5 an hour.
 #[test]
 fn an_older_sender_earns_a_larger_free_share() {
     let fixture = Fixture::new(1);
@@ -533,8 +533,8 @@ fn an_older_sender_earns_a_larger_free_share() {
         today - 5,
         last,
     );
-    assert_eq!(floor(fresh), 8);
-    assert_eq!(floor(old), 0, "five days old: 70 free an hour");
+    assert_eq!(floor(fresh), 12);
+    assert_eq!(floor(old), 0, "five days old: 55 free an hour");
     set_sender_row(
         &fixture,
         crate::work_floor::SENDER_AGE,
@@ -546,52 +546,305 @@ fn an_older_sender_earns_a_larger_free_share() {
     assert_eq!(floor(old), 0, "the share stops growing at 100");
     set_sender_row(&fixture, 0xb1, old, hour, 100);
     assert_eq!(floor(old), 8);
-    // An admitted request records a fresh sender's first day.
+}
+
+/// An endpoint earns an age row only on its second active day; a one-shot
+/// endpoint leaves a single day marker. The age row is indexed by its last
+/// day and expires through a front scan after 30 idle days.
+#[test]
+fn a_sender_ages_on_its_second_active_day_and_expires_by_its_last_day() {
+    let fixture = Fixture::new(1);
+    let sender = [9; 32];
+    let day = |offset: u64| {
+        (fixture.clock.wall_ms / crate::work_floor::DAY_MS + offset) * crate::work_floor::DAY_MS
+    };
+    let admit = |now: u64| {
+        fixture
+            .store
+            .write(fixture.clock, false, |tx, _| {
+                crate::work_floor::take_request(
+                    tx,
+                    crate::work_floor::Stranger {
+                        target: fixture.allocation,
+                        requester: &sender,
+                        per_hour: 6,
+                        public: true,
+                    },
+                    now,
+                )
+            })
+            .unwrap()
+            .into_outcome();
+    };
+    let age = |now: u64| {
+        fixture
+            .store
+            .read(|tx| crate::work_floor::sender_age(tx, &sender, now))
+            .unwrap()
+    };
+    let aged = || {
+        fixture
+            .store
+            .read(|tx| {
+                tables::raw_get(
+                    tx,
+                    schema::RATES,
+                    &[&[crate::work_floor::SENDER_AGE][..], &sender].concat(),
+                )
+            })
+            .unwrap()
+            .is_some()
+    };
+    admit(day(0));
+    admit(day(0) + 1);
+    assert!(!aged(), "one active day earns no age row");
+    admit(day(2));
+    assert!(aged());
+    assert_eq!(age(day(4)), 4);
+    let sweep = |now: u64| {
+        fixture
+            .store
+            .write(fixture.clock, false, |tx, _| {
+                crate::work_floor::sweep_ages(tx, now, 64)
+            })
+            .unwrap()
+            .into_outcome()
+    };
+    assert_eq!(sweep(day(32)).0, 0, "30 idle days are kept");
+    assert_eq!(sweep(day(33)).0, 1);
+    assert!(!aged());
+    assert_eq!(age(day(33)), 0);
+}
+
+/// A young sender pays for a target's admitted requests this hour past 32;
+/// an established sender never does. Fresh endpoints cannot fill a popular
+/// person's pool for free.
+#[test]
+fn young_senders_pay_a_targets_load_and_established_ones_do_not() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let entry = policy(&fixture, 9, true).entry_id;
+    let (hour, today) = (
+        fixture.clock.wall_ms / crate::work_floor::HOUR_MS,
+        fixture.clock.wall_ms / crate::work_floor::DAY_MS,
+    );
+    let target = fixture
+        .store
+        .read(|tx| crate::work_floor::entry_target(tx, entry))
+        .unwrap()
+        .unwrap();
+    let key = crate::work_floor::counter_key(0xb2, hour, &[target.as_bytes()]);
+    let set_target = |count: u32| {
+        fixture
+            .store
+            .write(fixture.clock, false, |tx, _| {
+                tables::put(
+                    tx,
+                    schema::RATES,
+                    &key,
+                    &hub_core::mailbox::storage_types::control_rows::ControlCounter {
+                        bucket: hour,
+                        count,
+                        ext: Default::default(),
+                    },
+                )
+            })
+            .unwrap()
+            .into_outcome();
+    };
+    let old = [8; 32];
+    let last = u32::try_from(today).unwrap();
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        old,
+        today - 3,
+        last,
+    );
+    let floor = |sender: [u8; 32]| {
+        fixture
+            .store
+            .request_work_floor(entry, &sender, fixture.clock)
+            .unwrap()
+    };
+    set_target(31);
+    assert_eq!(floor([7; 32]), 0);
+    set_target(32);
+    assert_eq!(floor([7; 32]), 8);
+    assert_eq!(floor(old), 0);
+    set_target(1_000_000);
+    assert_eq!(floor([7; 32]), crate::work_floor::TARGET_LOAD_MAX_BITS);
+    assert_eq!(floor(old), 0);
+}
+
+/// When a target's public pool is full, an older sender's request displaces
+/// the youngest sender's, never one of equal or greater age.
+#[test]
+fn a_full_public_pool_displaces_the_youngest_senders_request() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    let last = u32::try_from(today).unwrap();
+    let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
+    // The first request comes from a fresh endpoint, the rest from aged ones.
     fixture
         .store
         .request_put(
             fixture.clock,
-            &requester(&fixture, 9, 20),
-            &public_from(&fixture, 20, 9, 20, [9; 32], 0),
+            &requester(&fixture, 1, 1),
+            &public_from(&fixture, 1, 9, 1, [1; 32], 0),
         )
         .unwrap()
         .into_outcome();
-    let age = fixture
-        .store
-        .read(|tx| {
-            tables::get::<hub_core::mailbox::storage_types::control_rows::ControlCounter>(
-                tx,
-                schema::RATES,
-                &[&[crate::work_floor::SENDER_AGE][..], &[9; 32]].concat(),
+    for id in 2..=pool + 1 {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            last,
+        );
+        let reply = fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
             )
-        })
-        .unwrap()
+            .unwrap();
+        assert_eq!(
+            reply.outcome().state,
+            hub_core::mailbox::replies::PutState::COMMITTED
+        );
+    }
+    let resident = |id: u8| {
+        fixture
+            .store
+            .read(|tx| Ok(tables::raw_get(tx, schema::COPY_META, &[id; 32])?.is_some()))
+            .unwrap()
+    };
+    assert!(!resident(1), "the youngest sender's request made room");
+    assert!(resident(2) && resident(pool + 1));
+    // Every remaining request is from an equally old sender: no displacement.
+    let late = pool + 2;
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        [late; 32],
+        today - 5,
+        last,
+    );
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, late, late),
+            &public_from(&fixture, late, 9, late, [late; 32], 0)
+        ),
+        Err(StoreError::Quota)
+    ));
+    let usage = fixture
+        .store
+        .read(|tx| counters::allocation_usage(tx, fixture.allocation))
         .unwrap();
-    assert_eq!((age.bucket, u64::from(age.count)), (today, today));
+    assert_eq!(
+        u32::from(usage.request_public_items),
+        crate::policy::PUBLIC_POOL_ITEMS
+    );
+}
+
+/// Request pools are charged to one store-wide reserve that refuses with
+/// STORE_FULL past its size, and the total follows admission and removal.
+#[test]
+fn request_pools_are_charged_to_a_store_wide_reserve() {
+    let item = 4096 + crate::quota::RESIDENT_OVERHEAD;
+    let fixture = Fixture::with_config(1, |config| config.request_pool_bytes = 2 * item);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    for id in 10..12 {
+        fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
+            )
+            .unwrap()
+            .into_outcome();
+    }
+    let total = || fixture.store.read(crate::pools::total).unwrap();
+    assert_eq!(total(), 2 * item);
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, 12, 12),
+            &invitation(&fixture, 12, 9, 4)
+        ),
+        Err(StoreError::Full)
+    ));
+    // Records and pools together never pass the record budget either.
+    let mut fixture = fixture;
+    fixture.store.config.request_pool_bytes = u64::MAX;
+    fixture.store.config.record_bytes = 2 * item;
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, 13, 13),
+            &public_from(&fixture, 13, 9, 13, [13; 32], 0)
+        ),
+        Err(StoreError::Full)
+    ));
+}
+
+/// Invitation requests have their own sender budget and never raise the
+/// sender's public work.
+#[test]
+fn invitations_never_raise_a_senders_public_work() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let entry = policy(&fixture, 9, true).entry_id;
+    let sender = [7; 32];
+    for id in 10..16 {
+        fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, 7, id),
+                &invitation(&fixture, id, 9, 4),
+            )
+            .unwrap()
+            .into_outcome();
+    }
+    assert_eq!(
+        fixture
+            .store
+            .request_work_floor(entry, &sender, fixture.clock)
+            .unwrap(),
+        0
+    );
 }
 
 /// The owner's case: a popular person. Many distinct senders in one hour
-/// all get through for free, well past the old shared 6 an hour and 24
-/// unread; a target has no request budget of its own.
+/// all get through, well past the old shared 6 an hour and 24 unread; a
+/// burst asks fresh senders for moderate work only.
 #[test]
 fn many_senders_to_one_target_all_get_through() {
     let fixture = Fixture::new(1);
     install(&fixture, &policy(&fixture, 9, true), 1);
     let entry = policy(&fixture, 9, true).entry_id;
-    for byte in 100..160_u8 {
-        assert_eq!(
-            fixture
-                .store
-                .request_work_floor(entry, &[byte; 32], fixture.clock)
-                .unwrap(),
-            0
+    for byte in 100..140_u8 {
+        let bits = fixture
+            .store
+            .request_work_floor(entry, &[byte; 32], fixture.clock)
+            .unwrap();
+        assert!(
+            bits <= 8,
+            "a 40-request burst asks fresh senders 8 bits at most"
         );
         let reply = fixture
             .store
             .request_put(
                 fixture.clock,
                 &requester(&fixture, byte, byte),
-                &public_from(&fixture, byte, 9, byte, [byte; 32], 0),
+                &public_from(&fixture, byte, 9, byte, [byte; 32], bits),
             )
             .unwrap();
         assert_eq!(
@@ -603,7 +856,7 @@ fn many_senders_to_one_target_all_get_through() {
         .store
         .read(|tx| counters::allocation_usage(tx, fixture.allocation))
         .unwrap();
-    assert_eq!(usage.request_public_items, 60);
+    assert_eq!(usage.request_public_items, 40);
 }
 
 #[test]

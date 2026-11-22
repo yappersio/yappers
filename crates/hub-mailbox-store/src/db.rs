@@ -118,6 +118,7 @@ impl Store {
             || config.cache_bytes == 0
             || config.cache_bytes > 512 * 1024 * 1024
             || config.replacement_reserve > config.record_bytes
+            || config.request_pool_bytes > config.record_bytes
         {
             return Err(StoreError::Malformed);
         }

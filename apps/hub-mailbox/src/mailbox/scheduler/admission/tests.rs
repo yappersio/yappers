@@ -260,3 +260,37 @@ fn unauthenticated_requests_leave_the_owner_a_slot() {
     assert!(counts.allocations.is_empty());
     assert!(counts.unauthenticated.is_empty());
 }
+
+/// One relayed client cannot take every stranger lane: its unauthenticated
+/// operations count against its endpoint, while other relayed clients and
+/// its own authenticated session still get through.
+#[test]
+fn one_endpoint_holds_at_most_two_unauthenticated_operations() {
+    let admission = Admission::default();
+    let spammer = [7; 32];
+    let held: Vec<_> = (0..crate::mailbox::policy::MAX_ENDPOINT_OPERATIONS)
+        .map(|_| {
+            admission
+                .acquire_from(Source::Relayed, spammer, Class::Signup, false)
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        admission
+            .acquire_from(Source::Relayed, spammer, Class::Public, false)
+            .is_err()
+    );
+    let other = admission
+        .acquire_from(Source::Relayed, [8; 32], Class::Signup, false)
+        .unwrap();
+    let session = admission
+        .acquire_from(Source::Relayed, spammer, Class::Ordinary, true)
+        .unwrap();
+    drop((held, other, session));
+    assert!(admission.0.lock().unwrap().endpoints.is_empty());
+    assert!(
+        admission
+            .acquire_from(Source::Relayed, spammer, Class::Public, false)
+            .is_ok()
+    );
+}

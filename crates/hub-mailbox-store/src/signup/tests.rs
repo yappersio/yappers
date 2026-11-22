@@ -477,3 +477,74 @@ fn no_lifetime_cap_and_full_only_on_capacity() {
     );
     assert_ne!(StoreError::Full.code(), StoreError::RetryLater.code());
 }
+
+/// An allocation certified under the old 4,128-grant default renews to the
+/// store's current default, and until it does the store already accepts the
+/// current default's grant count.
+#[test]
+fn an_older_certificate_renews_to_the_current_default() {
+    let f = Fixture::new(1);
+    let config = f.store.config().clone();
+    let mut old = config.initial_plan();
+    old.max_grants = 4_128;
+    let signup = SignupRequest {
+        allocation: hub_core::mailbox::ids::AllocationId::from_bytes([1; 32]),
+        recovery_key: [2; 32],
+        recovery_encryption_key: [3; 32],
+        requested_plan: None,
+        work: None,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
+    };
+    let renewed = approved_plan(&signup, Some(&old), &config).unwrap();
+    assert_eq!(
+        usize::from(renewed.max_grants),
+        hub_core::mailbox::grants::MAX_ACTIVE_GRANTS
+    );
+    assert!(renewed == config.initial_plan());
+    // A request alone still never raises it past the baseline.
+    let mut larger = config.initial_plan();
+    larger.authority_max_snapshots += 1;
+    let mut asking = signup.clone();
+    asking.requested_plan = Some(CanonicalBytes::from_value(&larger).unwrap());
+    assert!(matches!(
+        approved_plan(&asking, Some(&old), &config),
+        Err(StoreError::Quota)
+    ));
+    assert_eq!(
+        f.store.grant_ceiling(&old),
+        u32::try_from(hub_core::mailbox::grants::MAX_ACTIVE_GRANTS).unwrap()
+    );
+}
+
+/// However load, repeats and the rest add up, a signup never asks more than
+/// 14 bits.
+#[test]
+fn signup_work_is_clamped_to_fourteen_bits() {
+    let f = Fixture::new(1);
+    let endpoint = f.context(0, 20).remote_endpoint;
+    fill_signup_hour(&f, 1_000_000);
+    let day = f.clock.wall_ms / crate::work_floor::DAY_MS;
+    {
+        let _writer = f.store.lock_writer().unwrap();
+        f.store
+            .ledger_write_locked(f.clock, false, |tx, _| {
+                tables::put(
+                    tx,
+                    schema::SIGNUP_COUNTS,
+                    &crate::work_floor::counter_key(0xa2, day, &[&endpoint]),
+                    &hub_core::mailbox::storage_types::control_rows::ControlCounter {
+                        bucket: day,
+                        count: 1,
+                        ext: Default::default(),
+                    },
+                )
+            })
+            .unwrap()
+            .into_outcome();
+    }
+    assert_eq!(
+        f.store.signup_work_floor(&endpoint, f.clock).unwrap(),
+        crate::work_floor::SIGNUP_MAX_BITS
+    );
+}

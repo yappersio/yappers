@@ -4,14 +4,18 @@
 //! personal data, so it never reaches disk.
 //!
 //! - **Source load.** On a direct connection the source is the IPv4 /24 or
-//!   IPv6 /56. Stranger requests and signups from one source past a free
-//!   share cost rising work, at most [`SOURCE_MAX_BITS`] (many real people
-//!   can share a NAT). A relayed connection has no visible IP: it falls back
-//!   to the store's endpoint accounting and work alone, never failing closed.
-//! - **Spam signal.** A sender (endpoint) or source whose stranger requests
-//!   are mostly refused (unknown or rotated entries, wrong invitation tokens,
-//!   a spent budget) pays 4 more bits, or 8 when refusals outnumber
-//!   admissions four to one. Asking for work is not a refusal here.
+//!   IPv6 /56. Admitted stranger requests and committed signups from one
+//!   source past a free share cost rising work, at most [`SOURCE_MAX_BITS`]
+//!   (many real people share a carrier NAT). Only admitted and committed
+//!   entries count, never refused attempts, so one spammer on a shared
+//!   prefix cannot raise everyone's cost for free. A relayed connection has
+//!   no visible IP: it falls back to the store's endpoint accounting and work
+//!   alone, never failing closed.
+//! - **Spam signal.** A sender (endpoint) whose stranger requests are mostly
+//!   refused (unknown or rotated entries, wrong invitation tokens, a spent
+//!   budget) pays 4 more bits, or 8 when refusals outnumber admissions four
+//!   to one. It lands on that endpoint only, never on its prefix. Asking for
+//!   work is not a refusal here.
 //!
 //! The maps hold at most [`MAX_TRACKED`] keys each; past that a new key goes
 //! untracked (fail open) until the hour rolls over.
@@ -46,7 +50,7 @@ pub(super) const SOURCE_FREE_REQUESTS_PER_HOUR: u32 = 400;
 /// Signups from one source per hour before they cost work.
 pub(super) const SOURCE_FREE_SIGNUPS_PER_HOUR: u32 = 64;
 /// The most bits source load alone asks.
-pub(super) const SOURCE_MAX_BITS: u8 = 16;
+pub(super) const SOURCE_MAX_BITS: u8 = 12;
 /// Keys tracked per map and hour.
 pub(super) const MAX_TRACKED: usize = 65_536;
 const HOUR_MS: u64 = 3_600_000;
@@ -74,7 +78,8 @@ impl Tally {
 struct Window {
     hour: u64,
     senders: HashMap<[u8; 32], Tally>,
-    sources: HashMap<SourceKey, Tally>,
+    /// Admitted stranger requests per source.
+    sources: HashMap<SourceKey, u32>,
     signups: HashMap<SourceKey, u32>,
 }
 
@@ -130,21 +135,17 @@ impl SenderSignals {
         now: u64,
     ) -> Result<(u8, u8), StoreError> {
         let window = self.window(now)?;
-        let from_source = source.and_then(|key| window.sources.get(&key).copied());
-        let load = from_source.map_or(0, |tally| {
-            rising_bits(
-                tally.admitted.saturating_add(tally.refused),
-                SOURCE_FREE_REQUESTS_PER_HOUR,
-                SOURCE_MAX_BITS,
-            )
-        });
+        let load = source
+            .and_then(|key| window.sources.get(&key).copied())
+            .map_or(0, |admitted| {
+                rising_bits(admitted, SOURCE_FREE_REQUESTS_PER_HOUR, SOURCE_MAX_BITS)
+            });
         let penalty = window
             .senders
             .get(sender)
             .copied()
             .unwrap_or_default()
-            .penalty()
-            .max(from_source.unwrap_or_default().penalty());
+            .penalty();
         Ok((load, penalty))
     }
 
@@ -184,10 +185,11 @@ impl SenderSignals {
         if let Some(tally) = tally(&mut window.senders, *sender) {
             bump(tally);
         }
-        if let Some(key) = source
-            && let Some(tally) = tally(&mut window.sources, key)
+        if admitted
+            && let Some(key) = source
+            && let Some(count) = tally(&mut window.sources, key)
         {
-            bump(tally);
+            *count = count.saturating_add(1);
         }
     }
 
@@ -205,7 +207,7 @@ impl SenderSignals {
             }))
     }
 
-    /// Records one signup attempt from `source`.
+    /// Records one committed signup from `source`.
     pub(super) fn record_signup(&self, source: Option<SourceKey>, now: u64) {
         if let (Some(key), Ok(mut window)) = (source, self.window(now))
             && let Some(count) = tally(&mut window.signups, key)
@@ -243,6 +245,14 @@ mod tests {
             signals.record_request(&sender, source, true, NOW);
         }
         assert_eq!(signals.request_bits(&[1; 32], source, NOW).unwrap(), (8, 0));
+        for _ in 0..1_000_000 {
+            signals.record_request(&[2; 32], source, true, NOW);
+        }
+        assert_eq!(
+            signals.request_bits(&[1; 32], source, NOW).unwrap().0,
+            SOURCE_MAX_BITS,
+            "a shared prefix never asks more than 12 bits"
+        );
         // Relayed: no IP, no source load; never refused for it.
         assert_eq!(signals.request_bits(&[1; 32], None, NOW).unwrap(), (0, 0));
         // The next hour starts clean: nothing IP-derived outlives it.
@@ -252,6 +262,20 @@ mod tests {
                 .unwrap(),
             (0, 0)
         );
+    }
+
+    /// One spammer behind a carrier NAT: its refused requests cost the
+    /// prefix nothing, and its penalty stays its own.
+    #[test]
+    fn a_refused_spammer_cannot_raise_its_neighbours_cost() {
+        let signals = SenderSignals::default();
+        let source = SourceKey::of(Source::of(Some("100.64.0.9".parse().unwrap())));
+        let spammer = [7; 32];
+        for _ in 0..100_000 {
+            signals.record_request(&spammer, source, false, NOW);
+        }
+        assert_eq!(signals.request_floor(0, &spammer, source, NOW).unwrap(), 8);
+        assert_eq!(signals.request_floor(0, &[8; 32], source, NOW).unwrap(), 0);
     }
 
     #[test]

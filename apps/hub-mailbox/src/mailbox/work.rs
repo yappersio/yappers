@@ -135,7 +135,15 @@ impl Shared {
                 expires_at: now
                     .checked_add(WORK_OFFER_LIFETIME_MS)
                     .ok_or(StoreError::Clock)?,
-                bits: self.work_bits(request.purpose, now)?.max(floor),
+                bits: if request.purpose == WorkPurpose::SIGNUP {
+                    // However pressure, load, repeats and source add up, a
+                    // phone still finishes a signup in reasonable time.
+                    self.work_bits(request.purpose, now)?
+                        .max(floor)
+                        .min(super::policy::SIGNUP_MAX_BITS)
+                } else {
+                    self.work_bits(request.purpose, now)?.max(floor)
+                },
                 nonce,
                 signature: Ed25519Signature::from_bytes([0; 64]),
                 ext: Default::default(),

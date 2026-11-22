@@ -35,6 +35,8 @@ pub(crate) struct Placement<'a> {
     pub(crate) author_slot: Option<SlotId>,
     pub(crate) grant: Option<&'a Grant>,
     pub(crate) pool: PoolKind,
+    /// A public request's sender age in days (`pools.rs`).
+    pub(crate) sender_age: Option<u16>,
 }
 
 impl Store {
@@ -102,6 +104,7 @@ impl Store {
             author_slot: access.own_slot,
             grant: access.grant_policy.as_ref(),
             pool: PoolKind::ORDINARY,
+            sender_age: None,
         };
         self.admit_copy_tx(tx, &request.copy, placement, now)
     }
@@ -262,6 +265,7 @@ impl Store {
                 &mut budget,
             )?;
         } else {
+            crate::pools::check_reserve(tx, &self.config, charge)?;
             let (scope, maximum) = match placement.pool {
                 PoolKind::PUBLIC => (
                     Scope::Public(placement.allocation),
@@ -273,14 +277,31 @@ impl Store {
                 ),
                 _ => return Err(StoreError::Unsupported),
             };
-            eviction::ensure(
+            let fitted = eviction::ensure(
                 tx,
                 scope,
                 maximum,
                 crate::policy::pool_bytes(maximum),
                 charge,
                 &mut budget,
-            )?;
+            );
+            // A full public pool: an older sender displaces the youngest.
+            if matches!(fitted, Err(StoreError::Quota))
+                && placement.pool == PoolKind::PUBLIC
+                && let Some(age) = placement.sender_age
+                && crate::pools::displace_younger(tx, placement.allocation, age)?
+            {
+                eviction::ensure(
+                    tx,
+                    scope,
+                    maximum,
+                    crate::policy::pool_bytes(maximum),
+                    charge,
+                    &mut budget,
+                )?;
+            } else {
+                fitted?;
+            }
             let requests = crate::policy::PUBLIC_POOL_ITEMS + crate::policy::INVITATION_POOL_ITEMS;
             eviction::ensure(
                 tx,
@@ -305,7 +326,12 @@ impl Store {
             charged_bytes: charge,
             author_slot: placement.author_slot,
             pool: placement.pool,
-            ext: Default::default(),
+            ext: hub_core::mailbox::storage_types::data_rows::CopyMetaExtensions {
+                sender_age: placement
+                    .sender_age
+                    .filter(|_| placement.pool == PoolKind::PUBLIC),
+                ..Default::default()
+            },
         };
         data::charge(tx, &row, true)?;
         data::update_slot_counts(tx, placement.allocation, bitmap, sequence, true)?;
@@ -316,6 +342,7 @@ impl Store {
             frozen.as_bytes(),
         )?;
         tables::put(tx, schema::COPY_META, header.copy_id.as_bytes(), &row)?;
+        crate::pools::index(tx, &row)?;
         tables::raw_put(
             tx,
             schema::ORDER,

@@ -52,6 +52,7 @@ struct Counts {
     signup: usize,
     ordinary: usize,
     sources: BTreeMap<hub_net::SourceAddress, usize>,
+    endpoints: BTreeMap<[u8; 32], usize>,
     stranger_classes: BTreeSet<(hub_net::SourceAddress, Class)>,
     allocations: BTreeMap<AllocationId, usize>,
     unauthenticated: BTreeMap<AllocationId, usize>,
@@ -90,9 +91,31 @@ impl Admission {
     /// starve all relayed accounts. For the same reason the per-source caps
     /// apply to direct sources only: relayed strangers share one bucket, and
     /// the store charges each relayed endpoint its own cost instead.
+    #[cfg(test)]
     pub(super) fn acquire(
         &self,
         source: Source,
+        class: Class,
+        authenticated: bool,
+    ) -> Result<Lease, StoreError> {
+        // Each test lease comes from its own endpoint unless a test says otherwise.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut endpoint = [0xee; 32];
+        endpoint[..8].copy_from_slice(
+            &NEXT
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .to_be_bytes(),
+        );
+        self.acquire_from(source, endpoint, class, authenticated)
+    }
+
+    /// Unauthenticated operations also count against their remote
+    /// `endpoint`, relayed or direct: one client never holds more than
+    /// `MAX_ENDPOINT_OPERATIONS` of the stranger lanes.
+    pub(super) fn acquire_from(
+        &self,
+        source: Source,
+        endpoint: [u8; 32],
         class: Class,
         authenticated: bool,
     ) -> Result<Lease, StoreError> {
@@ -107,6 +130,9 @@ impl Admission {
                 && counts.sources.get(&source).copied().unwrap_or(0)
                     >= policy::MAX_SOURCE_OPERATIONS)
             || (stranger && counts.stranger_classes.contains(&(source, class)))
+            || (!authenticated
+                && counts.endpoints.get(&endpoint).copied().unwrap_or(0)
+                    >= policy::MAX_ENDPOINT_OPERATIONS)
         {
             return Err(StoreError::RetryLater);
         }
@@ -118,9 +144,13 @@ impl Admission {
         if stranger {
             counts.stranger_classes.insert((source, class));
         }
+        if !authenticated {
+            *counts.endpoints.entry(endpoint).or_default() += 1;
+        }
         Ok(Lease {
             admission: self.clone(),
             source,
+            endpoint: (!authenticated).then_some(endpoint),
             counted,
             unauthenticated: !authenticated,
             class,
@@ -135,6 +165,8 @@ pub(crate) struct Lease {
     source: hub_net::SourceAddress,
     /// Counted against its direct source's caps.
     counted: bool,
+    /// The remote endpoint an unauthenticated lease counts against.
+    endpoint: Option<[u8; 32]>,
     unauthenticated: bool,
     pub(super) class: Class,
     pub(super) allocation: Option<AllocationId>,
@@ -193,6 +225,9 @@ impl Drop for Lease {
             *class = class.saturating_sub(1);
             if self.class.stranger() && self.source != Source::Relayed {
                 counts.stranger_classes.remove(&(self.source, self.class));
+            }
+            if let Some(endpoint) = self.endpoint {
+                decrement(&mut counts.endpoints, &endpoint);
             }
             if self.counted
                 && let Some(count) = counts.sources.get_mut(&self.source)

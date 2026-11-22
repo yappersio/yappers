@@ -14,7 +14,11 @@ pub(crate) const ALLOCATION_ITEMS_PER_MINUTE: u32 = 600;
 /// Unread stranger requests one allocation holds at once. Room for a large
 /// circle: each requester is bounded by its own budget (`work_floor.rs`),
 /// not by a share of this.
+#[cfg(not(test))]
 pub(crate) const PUBLIC_POOL_ITEMS: u32 = 256;
+/// Tests fill a smaller pool so filling it needs no slow work.
+#[cfg(test)]
+pub(crate) const PUBLIC_POOL_ITEMS: u32 = 64;
 /// Unread invitation requests one allocation holds at once.
 pub(crate) const INVITATION_POOL_ITEMS: u32 = 64;
 /// Resident bytes of `items` fixed-class (4 KiB) requests with their metadata.

@@ -78,6 +78,11 @@ pub(super) const MAX_ALLOCATION_OPERATIONS: usize = 3;
 pub(super) const MAX_ALLOCATION_UNAUTHENTICATED: usize = MAX_ALLOCATION_OPERATIONS - 1;
 pub(super) const MAX_ALLOCATION_STRANGERS: usize = 1;
 pub(super) const RETRY_AFTER_MS: u32 = 1_000;
+/// The most work bits a signup offer ever asks.
+pub(super) const SIGNUP_MAX_BITS: u8 = 14;
+/// Unauthenticated operations one remote endpoint runs at once, relayed
+/// connections included, so one client cannot hold every stranger lane.
+pub(super) const MAX_ENDPOINT_OPERATIONS: usize = 2;
 pub(super) const MAINTENANCE_BACKOFF: Duration = Duration::from_secs(1);
 pub(super) const DESCRIPTOR_REFRESH_MARGIN_MS: u64 = 300_000;
 pub(super) const WORK_OFFER_LIFETIME_MS: u64 = 120_000;

@@ -14,11 +14,15 @@
 //!   the sender, never on the receiver: a popular target has none of its own.
 //!   A request is sealed, so the target's store cannot see the sender's
 //!   account; the sender is its transport endpoint. Each sender has
-//!   [`SENDER_REQUESTS_PER_HOUR`] store-wide, a free share that starts at
-//!   [`FRESH_FREE_PER_HOUR`] for an endpoint never seen before and grows with
-//!   its age (Sybil resistance: new endpoints are free to make), and rising
-//!   work past it, solved by the sender. Per sender and target, the target's
-//!   own request policy (`stranger_per_hour`, `invitation_per_hour`) applies.
+//!   [`SENDER_REQUESTS_PER_HOUR`] public requests store-wide (and a separate
+//!   invitation budget of the same size), a free share that starts at
+//!   [`FRESH_FREE_PER_HOUR`] and grows with its age once it has been active on
+//!   two days (Sybil resistance: new endpoints are free to make), and rising
+//!   work past it, solved by the sender. A sender younger than
+//!   [`YOUNG_SENDER_DAYS`] also pays for a target's admitted requests this
+//!   hour past [`TARGET_FREE_PER_HOUR`]; established senders never do. Per
+//!   sender and target, the target's request policy (`stranger_per_hour`,
+//!   `invitation_per_hour`) applies.
 //!   Per-IP-prefix and refusal signals live in memory in the service adapter,
 //!   never in this store.
 //!
@@ -53,15 +57,27 @@ pub(crate) const SIGNUP_LOAD_MAX_BITS: u8 = 14;
 pub(crate) const REPEAT_SIGNUP_BITS: u8 = 4;
 /// Signups one transport endpoint may make in one UTC day.
 pub(crate) const SIGNUPS_PER_ENDPOINT_PER_DAY: u32 = 2;
-/// Stranger requests one sender (endpoint) may send per hour, store-wide.
+/// The most bits a signup ever asks in total, however its parts add up, so
+/// a phone still finishes in reasonable time.
+pub(crate) const SIGNUP_MAX_BITS: u8 = 14;
+/// Public stranger requests one sender (endpoint) may send per hour,
+/// store-wide; invitation requests have their own budget of the same size.
 pub(crate) const SENDER_REQUESTS_PER_HOUR: u32 = 200;
-/// Free requests per hour for a sender first seen today.
-pub(crate) const FRESH_FREE_PER_HOUR: u32 = 20;
+/// Free requests per hour for a sender not yet active on two days.
+pub(crate) const FRESH_FREE_PER_HOUR: u32 = 5;
 /// Free requests per hour gained per day of a sender's age.
 pub(crate) const FREE_PER_DAY_OF_AGE: u32 = 10;
 /// The most free requests per hour an old sender earns.
 pub(crate) const MAX_FREE_PER_HOUR: u32 = 100;
-/// Days a sender's first-seen row outlives its last request.
+/// Senders younger than this many days also pay a target's load.
+pub(crate) const YOUNG_SENDER_DAYS: u64 = 3;
+/// Admitted public requests to one target per hour before young senders pay.
+pub(crate) const TARGET_FREE_PER_HOUR: u32 = 32;
+/// The most bits a target's load asks of a young sender.
+pub(crate) const TARGET_LOAD_MAX_BITS: u8 = 16;
+/// Days a first activity marker waits for a second active day.
+pub(crate) const SEEN_DAYS: u64 = 7;
+/// Days a sender's age row outlives its last admitted request.
 pub(crate) const SENDER_AGE_RETENTION_DAYS: u64 = 30;
 
 /// Store-wide signups of one hour (`SIGNUP_COUNTS`, empty subject).
@@ -71,13 +87,21 @@ const ENDPOINT_DAY: u8 = 0xa2;
 /// Fresh enrollments of one day, awaiting activation (`SIGNUP_COUNTS`,
 /// allocation subject), read by `orphans.rs`.
 pub(crate) const ENROLLED_DAY: u8 = 0xa3;
-/// One sender's stranger requests of one hour (`RATES`).
+/// One sender's public stranger requests of one hour (`RATES`).
 const SENDER_HOUR: u8 = 0xb1;
+/// One target's admitted public requests of one hour (`RATES`).
+const TARGET_HOUR: u8 = 0xb2;
 /// One sender's requests to one target of one hour (`RATES`).
 const PAIR_HOUR: u8 = 0xb3;
-/// One sender's first and last day seen (`RATES`, keyed `tag || endpoint`,
-/// row bucket = first day, count = last day), swept by `orphans.rs`.
+/// One aged sender's first and last active day (`RATES`, keyed
+/// `tag || endpoint`, row bucket = first day, count = last day).
 pub(crate) const SENDER_AGE: u8 = 0xb4;
+/// One sender's invitation requests of one hour (`RATES`).
+const INVITE_HOUR: u8 = 0xb5;
+/// A not-yet-aged sender's active day (`RATES`, `tag || day || endpoint`).
+const SEEN_DAY: u8 = 0xb6;
+/// The last-day index of aged senders (`RATES`, `tag || day || endpoint`).
+const AGE_INDEX: u8 = 0xb7;
 
 /// The rows a sweep turn reclaims at most.
 pub(crate) const SWEEP_ROWS: usize = 64;
@@ -154,7 +178,7 @@ pub(crate) fn signup(tx: &impl ReadTables, endpoint: &[u8; 32], now: u64) -> Res
         .saturating_mul(REPEAT_SIGNUP_BITS);
     Ok(load_bits(store, SIGNUP_LOAD_PER_HOUR, SIGNUP_LOAD_MAX_BITS)
         .saturating_add(repeat_bits)
-        .min(MAX_BITS))
+        .min(SIGNUP_MAX_BITS))
 }
 
 /// The counter rows one admitted signup from `endpoint` writes. Only the
@@ -204,8 +228,9 @@ pub(crate) struct Stranger<'a> {
     pub(crate) requester: &'a [u8; 32],
     /// The pool's request-policy budget per requester and hour.
     pub(crate) per_hour: u16,
-    /// Public (work) requests pay work and count store-wide; invitation
-    /// requests carry the target's own token and count per pair only.
+    /// Public (work) requests pay work and count in the sender's public
+    /// budget; invitation requests carry the target's own token, pay no work
+    /// and count in a separate invitation budget.
     pub(crate) public: bool,
 }
 
@@ -221,45 +246,90 @@ impl Stranger<'_> {
             ],
         )
     }
+    fn hour_key(&self, hour: u64) -> Vec<u8> {
+        counter_key(
+            if self.public {
+                SENDER_HOUR
+            } else {
+                INVITE_HOUR
+            },
+            hour,
+            &[self.requester],
+        )
+    }
 }
 
 fn age_key(sender: &[u8; 32]) -> Vec<u8> {
     [&[SENDER_AGE][..], sender].concat()
 }
 
-/// A sender's free requests per hour: small when new, growing with age.
-fn free_share(tx: &impl ReadTables, sender: &[u8; 32], now: u64) -> Result<u32> {
+/// A sender's age in whole days: 0 until it has been active on two days.
+pub(crate) fn sender_age(tx: &impl ReadTables, sender: &[u8; 32], now: u64) -> Result<u64> {
     let today = now / DAY_MS;
-    let age = tables::get::<ControlCounter>(tx, schema::RATES, &age_key(sender))?
-        .map_or(0, |row| today.saturating_sub(row.bucket));
+    Ok(
+        tables::get::<ControlCounter>(tx, schema::RATES, &age_key(sender))?
+            .map_or(0, |row| today.saturating_sub(row.bucket)),
+    )
+}
+
+/// A sender's free requests per hour: small when new, growing with age.
+fn free_share(age: u64) -> u32 {
     let earned = u32::try_from(age)
         .unwrap_or(u32::MAX)
         .saturating_mul(FREE_PER_DAY_OF_AGE);
-    Ok(FRESH_FREE_PER_HOUR
+    FRESH_FREE_PER_HOUR
         .saturating_add(earned)
-        .min(MAX_FREE_PER_HOUR))
+        .min(MAX_FREE_PER_HOUR)
+}
+
+/// None within `free`, then 8 bits and two more per doubling, up to `max`.
+fn rising_bits(count: u32, free: u32, max: u8) -> u8 {
+    let free = free.max(1);
+    if count < free {
+        return 0;
+    }
+    let bits = 8_u32.saturating_add((count / free).ilog2().saturating_mul(2));
+    u8::try_from(bits).unwrap_or(u8::MAX).min(max)
 }
 
 /// The bits a sender with `sent` requests this hour and a free share of
 /// `free` pays: none within the share, then 8 bits and two more per
 /// doubling, up to the wire ceiling.
 pub(crate) fn sender_bits(sent: u32, free: u32) -> u8 {
-    let free = free.max(1);
-    if sent < free {
-        return 0;
-    }
-    let bits = 8_u32.saturating_add((sent / free).ilog2().saturating_mul(2));
-    u8::try_from(bits).unwrap_or(u8::MAX).min(MAX_BITS)
+    rising_bits(sent, free, MAX_BITS)
 }
 
-/// The floor for a public request from `sender` now.
-pub(crate) fn request(tx: &impl ReadTables, sender: &[u8; 32], now: u64) -> Result<u8> {
+/// The floor for a public request from `sender` to `target` now: the
+/// sender's own volume past its free share, and for a young sender also the
+/// target's admitted requests this hour, so a flood of fresh endpoints pays
+/// for filling a popular target's pool while established senders do not.
+pub(crate) fn request(
+    tx: &impl ReadTables,
+    target: AllocationId,
+    sender: &[u8; 32],
+    now: u64,
+) -> Result<u8> {
+    let hour = now / HOUR_MS;
+    let age = sender_age(tx, sender, now)?;
     let sent = count(
         tx,
         schema::RATES,
-        &counter_key(SENDER_HOUR, now / HOUR_MS, &[sender]),
+        &counter_key(SENDER_HOUR, hour, &[sender]),
     )?;
-    Ok(sender_bits(sent, free_share(tx, sender, now)?))
+    let own = sender_bits(sent, free_share(age));
+    if age >= YOUNG_SENDER_DAYS {
+        return Ok(own);
+    }
+    let drawn = count(
+        tx,
+        schema::RATES,
+        &counter_key(TARGET_HOUR, hour, &[target.as_bytes()]),
+    )?;
+    Ok(own.max(rising_bits(
+        drawn,
+        TARGET_FREE_PER_HOUR,
+        TARGET_LOAD_MAX_BITS,
+    )))
 }
 
 /// Whether `stranger` still has room in its own budgets.
@@ -271,18 +341,14 @@ pub(crate) fn request_available(
     let hour = now / HOUR_MS;
     Ok(
         count(tx, schema::RATES, &stranger.pair_key(hour))? < u32::from(stranger.per_hour)
-            && count(
-                tx,
-                schema::RATES,
-                &counter_key(SENDER_HOUR, hour, &[stranger.requester]),
-            )? < SENDER_REQUESTS_PER_HOUR,
+            && count(tx, schema::RATES, &stranger.hour_key(hour))? < SENDER_REQUESTS_PER_HOUR,
     )
 }
 
 /// Counts one admitted request of `stranger`; `RetryLater` past its budgets.
 pub(crate) fn take_request(tx: &WriteTransaction, stranger: Stranger<'_>, now: u64) -> Result<()> {
-    let (hour, today) = (now / HOUR_MS, now / DAY_MS);
-    let rows = [
+    let hour = now / HOUR_MS;
+    let mut rows = vec![
         increment(
             tx,
             schema::RATES,
@@ -293,33 +359,138 @@ pub(crate) fn take_request(tx: &WriteTransaction, stranger: Stranger<'_>, now: u
         increment(
             tx,
             schema::RATES,
-            counter_key(SENDER_HOUR, hour, &[stranger.requester]),
+            stranger.hour_key(hour),
             hour,
             Some(SENDER_REQUESTS_PER_HOUR),
         )?,
     ];
+    if stranger.public {
+        rows.push(increment(
+            tx,
+            schema::RATES,
+            counter_key(TARGET_HOUR, hour, &[stranger.target.as_bytes()]),
+            hour,
+            None,
+        )?);
+    }
     for (key, row) in rows {
         tables::put(tx, schema::RATES, &key, &row)?;
     }
-    let key = age_key(stranger.requester);
+    note_seen(tx, stranger.requester, now / DAY_MS)
+}
+
+fn marker(bucket: u64) -> ControlCounter {
+    ControlCounter {
+        bucket,
+        count: 0,
+        ext: Default::default(),
+    }
+}
+
+/// Records an admitted sender's activity today. A sender earns an age row
+/// only on its second active day within [`SEEN_DAYS`]: one-shot endpoints
+/// leave a single day-keyed marker that the hourly sweep drops after a week.
+/// The age row is indexed by its last day, so expiry is a front scan.
+fn note_seen(tx: &WriteTransaction, sender: &[u8; 32], today: u64) -> Result<()> {
+    let key = age_key(sender);
     let last = u32::try_from(today).map_err(|_| StoreError::Clock)?;
-    match tables::get::<ControlCounter>(tx, schema::RATES, &key)? {
-        Some(age) if age.count == last => Ok(()),
-        Some(mut age) => {
-            age.count = last;
-            tables::put(tx, schema::RATES, &key, &age)
+    if let Some(mut row) = tables::get::<ControlCounter>(tx, schema::RATES, &key)? {
+        if row.count == last {
+            return Ok(());
         }
-        None => tables::put(
+        tables::delete(
             tx,
             schema::RATES,
-            &key,
-            &ControlCounter {
-                bucket: today,
-                count: last,
-                ext: Default::default(),
-            },
-        ),
+            &counter_key(AGE_INDEX, u64::from(row.count), &[sender]),
+        )?;
+        row.count = last;
+        tables::put(tx, schema::RATES, &key, &row)?;
+        return tables::put(
+            tx,
+            schema::RATES,
+            &counter_key(AGE_INDEX, today, &[sender]),
+            &marker(today),
+        );
     }
+    for day in today.saturating_sub(SEEN_DAYS)..today {
+        if tables::raw_get(tx, schema::RATES, &counter_key(SEEN_DAY, day, &[sender]))?.is_some() {
+            tables::put(
+                tx,
+                schema::RATES,
+                &key,
+                &ControlCounter {
+                    bucket: day,
+                    count: last,
+                    ext: Default::default(),
+                },
+            )?;
+            return tables::put(
+                tx,
+                schema::RATES,
+                &counter_key(AGE_INDEX, today, &[sender]),
+                &marker(today),
+            );
+        }
+    }
+    let seen = counter_key(SEEN_DAY, today, &[sender]);
+    if tables::raw_get(tx, schema::RATES, &seen)?.is_none() {
+        tables::put(tx, schema::RATES, &seen, &marker(today))?;
+    }
+    Ok(())
+}
+
+/// Drops at most `budget` senders unseen for [`SENDER_AGE_RETENTION_DAYS`],
+/// in a front scan of the last-day index.
+pub(crate) fn sweep_ages(tx: &WriteTransaction, now: u64, budget: usize) -> Result<(usize, bool)> {
+    let cutoff = (now / DAY_MS).saturating_sub(SENDER_AGE_RETENTION_DAYS);
+    let rows = tables::scan_prefix(tx, schema::RATES, &[AGE_INDEX], None, budget + 1, 64 * 1024)?;
+    let mut removed = 0;
+    for (key, _) in rows {
+        let last = key_bucket(&key)?;
+        if last >= cutoff {
+            return Ok((removed, false));
+        }
+        if removed == budget {
+            return Ok((removed, true));
+        }
+        let sender: [u8; 32] = key
+            .get(9..)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or(StoreError::Integrity)?;
+        let row_key = age_key(&sender);
+        if tables::get::<ControlCounter>(tx, schema::RATES, &row_key)?
+            .is_some_and(|row| u64::from(row.count) == last)
+        {
+            tables::delete(tx, schema::RATES, &row_key)?;
+        }
+        tables::delete(tx, schema::RATES, &key)?;
+        removed += 1;
+    }
+    Ok((removed, false))
+}
+
+/// The age index tag and the first last-day that is kept.
+pub(crate) fn age_tags(now: u64) -> [(u8, u64); 1] {
+    [(
+        AGE_INDEX,
+        (now / DAY_MS).saturating_sub(SENDER_AGE_RETENTION_DAYS),
+    )]
+}
+
+/// The target allocation of the request entry `entry_id`, if any.
+pub(crate) fn entry_target(
+    tx: &impl ReadTables,
+    entry_id: [u8; 16],
+) -> Result<Option<AllocationId>> {
+    tables::raw_get(tx, schema::REQUEST_INDEX, &entry_id)?
+        .map(|owner| {
+            owner
+                .as_slice()
+                .try_into()
+                .map(AllocationId::from_bytes)
+                .map_err(|_| StoreError::Integrity)
+        })
+        .transpose()
 }
 
 /// The floor for a stranger request from `requester` to the entry
@@ -331,10 +502,10 @@ pub(crate) fn request_entry(
     requester: &[u8; 32],
     now: u64,
 ) -> Result<u8> {
-    if tables::raw_get(tx, schema::REQUEST_INDEX, &entry_id)?.is_none() {
-        return Ok(0);
+    match entry_target(tx, entry_id)? {
+        Some(target) => request(tx, target, requester, now),
+        None => Ok(0),
     }
-    request(tx, requester, now)
 }
 
 /// Refuses `proof` when it is missing or asks for less than `floor` bits.
@@ -390,10 +561,16 @@ pub(crate) fn signup_tags(now: u64) -> [(u8, u64); 2] {
     [(STORE_HOUR, now / HOUR_MS), (ENDPOINT_DAY, now / DAY_MS)]
 }
 
-/// The stranger counter tags and their current bucket.
-pub(crate) fn request_tags(now: u64) -> [(u8, u64); 2] {
+/// The stranger counter tags and their current buckets.
+pub(crate) fn request_tags(now: u64) -> [(u8, u64); 5] {
     let hour = now / HOUR_MS;
-    [(SENDER_HOUR, hour), (PAIR_HOUR, hour)]
+    [
+        (SENDER_HOUR, hour),
+        (TARGET_HOUR, hour),
+        (PAIR_HOUR, hour),
+        (INVITE_HOUR, hour),
+        (SEEN_DAY, (now / DAY_MS).saturating_sub(SEEN_DAYS)),
+    ]
 }
 
 #[cfg(test)]

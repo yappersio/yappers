@@ -43,6 +43,14 @@ impl Store {
         Ok(Some(account))
     }
 
+    /// The active grants an allocation with `plan` may hold: its plan, or
+    /// this service's current default when that is larger, so an allocation
+    /// certified under an older, smaller default is not walled in before
+    /// its certificate is renewed.
+    pub(crate) fn grant_ceiling(&self, plan: &Plan) -> u32 {
+        u32::from(plan.max_grants.max(self.config.initial_plan().max_grants))
+    }
+
     pub(crate) fn check_account_owner(
         &self,
         account: Option<hub_core::ids::AccountId>,
@@ -225,7 +233,12 @@ fn approved_plan(
     previous: Option<&Plan>,
     config: &crate::StoreConfig,
 ) -> Result<Plan> {
-    let baseline = previous.cloned().unwrap_or_else(|| config.initial_plan());
+    // The operator's current default is a floor: renewing an allocation
+    // certified under an older, smaller default raises it to today's.
+    let baseline = previous.map_or_else(
+        || config.initial_plan(),
+        |previous| raised(previous, &config.initial_plan()),
+    );
     let desired = signup
         .requested_plan
         .as_ref()
@@ -247,6 +260,24 @@ fn approved_plan(
         return Err(StoreError::Quota);
     }
     Ok(desired)
+}
+
+/// `plan` with each ceiling raised to at least `floor`'s.
+fn raised(plan: &Plan, floor: &Plan) -> Plan {
+    Plan {
+        retention_days: plan.retention_days.max(floor.retention_days),
+        max_items: plan.max_items.max(floor.max_items),
+        max_bytes: plan.max_bytes.max(floor.max_bytes),
+        max_grants: plan.max_grants.max(floor.max_grants),
+        recovery_budget_bytes: plan.recovery_budget_bytes.max(floor.recovery_budget_bytes),
+        authority_budget_bytes: plan
+            .authority_budget_bytes
+            .max(floor.authority_budget_bytes),
+        authority_max_snapshots: plan
+            .authority_max_snapshots
+            .max(floor.authority_max_snapshots),
+        ext: plan.ext.clone(),
+    }
 }
 
 pub(crate) fn within_plan(value: &Plan, ceiling: &Plan) -> bool {
