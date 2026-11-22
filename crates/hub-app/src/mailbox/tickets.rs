@@ -38,6 +38,10 @@ pub enum TicketIssueError {
     /// At most two named stores or a display/greeting bound was exceeded.
     #[error("ticket or request composition bound is invalid")]
     Bound,
+    /// Every own mailbox store's plan holds its most active grants: this contact gets no
+    /// offline reply grant there, and the store is never sent one it would refuse.
+    #[error("every own mailbox store holds its most contact grants")]
+    GrantsFull,
 }
 /// Signs an exact capability under the current device, with no root key or online root device.
 pub fn issue_contact_ticket(
@@ -82,15 +86,23 @@ pub fn issue_contact_ticket(
         return Err(hub_store::mailbox::MailboxError::PendingAuthority.into());
     }
     hub_crypto::mailbox::verify_certificate(account, certificate)?;
-    let capabilities = stores
-        .iter()
-        .map(|service| {
-            store
-                .mailbox()
-                .owned_contact_ticket(account, peer, *service)
-                .and_then(|ticket| CanonicalBytes::from_value(&ticket).map_err(Into::into))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut capabilities = Vec::new();
+    for service in stores {
+        match store
+            .mailbox()
+            .owned_contact_ticket(account, peer, *service)
+        {
+            Ok(ticket) => capabilities.push(CanonicalBytes::from_value(&ticket)?),
+            // A store whose plan is full holds no grant for this contact: the ticket names the
+            // other store alone.
+            Err(hub_store::mailbox::MailboxError::PendingAuthority)
+                if store.mailbox().own_grants_full(account, *service)? => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if capabilities.is_empty() {
+        return Err(TicketIssueError::GrantsFull);
+    }
     Ok(device.sign_mailbox_ticket(
         account,
         peer,

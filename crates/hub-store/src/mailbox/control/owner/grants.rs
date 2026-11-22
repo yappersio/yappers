@@ -38,6 +38,24 @@ impl MailboxRepository<'_> {
             .transpose()
             .map_err(Into::into)
     }
+    /// Whether `store`'s plan already holds its most active grants of `account`: a new grant
+    /// there would be refused by the store, so the client authors none (owner 2026-11-22: a full
+    /// plan is its own answer, never a stalled replay).
+    pub fn own_grants_full(&self, account: AccountId, store: StoreId) -> MailboxResult<bool> {
+        let Some(control) = self.store_control(account, store)? else {
+            return Ok(false);
+        };
+        let max_grants = control.roster.decode()?.plan.decode()?.max_grants;
+        let read = self.store.database().begin_read()?;
+        let count_key = [b"counts/".as_slice(), account.as_bytes(), store.as_bytes()].concat();
+        let active = read
+            .open_table(schema::MAILBOX_OWN_GRANTS)?
+            .get(count_key.as_slice())?
+            .map(|value| decode_canonical_body::<ClientGrantCounts>(value.value()))
+            .transpose()?
+            .map_or(0, |counts| counts.active);
+        Ok(active >= u32::from(max_grants))
+    }
     /// Reads one bounded grant page. Unknown entries are returned intact and grant no rights.
     pub fn own_grant_page(
         &self,
