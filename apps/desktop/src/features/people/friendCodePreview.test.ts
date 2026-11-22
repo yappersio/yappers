@@ -39,10 +39,14 @@ describe("what a looked-up code shows", () => {
   it("shows a friend code's owner with the name they signed, or none", () => {
     for (const displayName of ["Ayla", null]) {
       expect(
-        friendCodeLookup("4XH2K-9MQ7R", { kind: "friend", accountId: AYLA, displayName }, OWN),
+        friendCodeLookup(
+          "4XH2K-9MQ7R",
+          { kind: "friend", accountId: AYLA, displayName, requestNeedsWork: true },
+          OWN,
+        ),
       ).toEqual({
         kind: "preview",
-        preview: { code: "4XH2K-9MQ7R", accountId: AYLA, displayName },
+        preview: { code: "4XH2K-9MQ7R", accountId: AYLA, displayName, requestNeedsWork: true },
       });
     }
   });
@@ -55,17 +59,17 @@ describe("what a looked-up code shows", () => {
       });
     }
     expect(
-      friendCodeLookup("4XH2K-9MQ7R", { kind: "friend", accountId: OWN, displayName: "Me" }, OWN),
+      friendCodeLookup("4XH2K-9MQ7R", { kind: "friend", accountId: OWN, displayName: "Me", requestNeedsWork: false }, OWN),
     ).toEqual({ kind: "refused", errorCode: "own_friend_code" });
   });
 
   it("keeps a preview only while the field holds the code it was made of", () => {
-    const preview = { code: "4XH2K-9MQ7R", accountId: AYLA, displayName: "Ayla" };
+    const preview = { code: "4XH2K-9MQ7R", accountId: AYLA, displayName: "Ayla", requestNeedsWork: false };
     expect(previewStillShown(preview, parseInviteInput("4xh2k9mq7r"))).toBe(true);
     expect(previewStillShown(preview, parseInviteInput("4XH2K-9MQ7S"))).toBe(false);
     expect(previewStillShown(preview, parseInviteInput("4XH2K-9MQ7"))).toBe(false);
     expect(previewStillShown(null, parseInviteInput("4XH2K-9MQ7R"))).toBe(false);
-    const permanent = { code: PERMANENT, accountId: AYLA, displayName: null };
+    const permanent = { code: PERMANENT, accountId: AYLA, displayName: null, requestNeedsWork: false };
     expect(previewStillShown(permanent, parseInviteInput(PERMANENT))).toBe(true);
   });
 });

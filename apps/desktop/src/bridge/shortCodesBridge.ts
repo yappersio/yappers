@@ -47,7 +47,7 @@ export interface FriendShortCodeResponse {
 
 /** What a code stands for: the preview shown before a request or a join goes out. */
 export type ResolvedShortCode =
-  | { kind: "friend"; accountId: string; displayName: string | null }
+  | { kind: "friend"; accountId: string; displayName: string | null; requestNeedsWork: boolean }
   | { kind: "space_invite"; spaceId: string }
   | { kind: "space_join"; spaceId: string };
 
@@ -102,7 +102,10 @@ const DISPLAY_NAME_MAX_LENGTH = 128;
 function parseResolvedShortCode(value: unknown): ResolvedShortCode {
   const response = record(value, "Resolved short code");
   if (response.kind === "friend") {
-    exactKeys(response, ["kind", "accountId", "displayName"], "Resolved short code");
+    exactKeys(response, ["kind", "accountId", "displayName", "requestNeedsWork"], "Resolved short code");
+    if (typeof response.requestNeedsWork !== "boolean") {
+      throw new BridgeValidationError("Resolved short code requestNeedsWork is invalid");
+    }
     assertScopedId(response.accountId, "Resolved short code accountId");
     const name = response.displayName;
     if (
@@ -111,7 +114,12 @@ function parseResolvedShortCode(value: unknown): ResolvedShortCode {
     ) {
       throw new BridgeValidationError("Resolved short code displayName is invalid");
     }
-    return { kind: "friend", accountId: response.accountId, displayName: name };
+    return {
+      kind: "friend",
+      accountId: response.accountId,
+      displayName: name,
+      requestNeedsWork: response.requestNeedsWork,
+    };
   }
   exactKeys(response, ["kind", "spaceId"], "Resolved short code");
   assertClosedValue(response.kind, SPACE_CODE_KINDS, "Resolved short code kind");
