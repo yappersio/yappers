@@ -23,6 +23,14 @@ export const helpMessages = {
           q: "If no one else in a Space is online",
           a: "Space messages travel between members' devices, with no server in between. New ones reach you when a member who has them comes online. A device set as the Space's mirror keeps them available.",
         },
+        mailboxFull: {
+          q: "If a mailbox says it's full",
+          a: "You only see \"The mailbox is full.\" when that server really is out of space, not because many people signed up. Wait for its operator to free space, or switch mailbox in Settings.",
+        },
+        selfHostedPush: {
+          q: "If you use your own mailbox server",
+          a: "Wake-up push works with it too. Your server introduces itself to the push service with a message it signs, so nobody has to add it to a list. A push never carries message content.",
+        },
       },
     },
     devices: {
@@ -75,7 +83,15 @@ export const helpMessages = {
         },
         noBackup: {
           q: "If you restore without any backup",
-          a: "Friends you had before Yappers last started on your old device find you again when they come online within 7 days. A friend added after that may need a new request.",
+          a: "Friends you had before Yappers last started on your old device find you again when they open Yappers within 7 days: in about a minute, or up to 6 minutes if their app was already open. A friend added after that may need a new request.",
+        },
+        noBackupSpaces: {
+          q: "If you restore without a backup, what about your Spaces",
+          a: "They come back on their own: from a record kept on your mailbox, from friends when you reconnect, or from an encrypted copy in a public directory. Each shows as possible until the Space confirms you're still a member.",
+        },
+        restoreServersDown: {
+          q: "If Yappers' servers are down during a restore",
+          a: "Friends can still bring your Spaces back when you reconnect. The public directory copy lasts about 2 hours and is refreshed by one of your online devices. In Private mode it is only sent through Yappers' own relays.",
         },
         fileBackup: {
           q: "If you use a backup file",
@@ -93,6 +109,26 @@ export const helpMessages = {
         unblock: {
           q: "If you unblock someone",
           a: "You aren't friends again. Send a new request if you want to be.",
+        },
+        friendLimit: {
+          q: "How many friends you can have",
+          a: "There's no small limit: Yappers handles up to 16,384 friends. Restoring a very long list simply takes a little longer.",
+        },
+        requestBudget: {
+          q: "If you send many friend requests",
+          a: "An account can send about 200 an hour. A new account starts with fewer and gets more as it ages. Nobody has a limit on receiving requests.",
+        },
+        requestExpiry: {
+          q: "If a friend request goes unanswered",
+          a: "A request from someone you aren't connected with expires after 30 days if nobody answers it. You can send a new one any time.",
+        },
+        requestPreparing: {
+          q: "If a request says Preparing request",
+          a: "Your device is doing a little work to show the request isn't spam. It can take longer when many people are signing up. Keep the dialog open until it finishes.",
+        },
+        groupSize: {
+          q: "How many people a group holds",
+          a: "A group holds up to 1,000 people. For a bigger community, use a Space.",
         },
       },
     },
