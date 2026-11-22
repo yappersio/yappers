@@ -17,7 +17,9 @@
 //!   an accepted, unblocked contact ([`prune_held_grants`]).
 //! - Lookups. A friend's restore locator is looked up only with the grant that friend gave,
 //!   under the key the grant names, which no relay can link to the friend's account, and on:
-//!   a failed delivery to that accepted friend; a request from a friend that is already an
+//!   a failed delivery to that accepted friend (a failed route, or a direct send its devices did
+//!   not answer: a restored friend's old device never answers again, though its mailbox copy
+//!   goes); a request from a friend that is already an
 //!   accepted contact (`HubApp::signal_friend_recovery_probe_now`, which skips the friend's
 //!   wait: it is how a restored friend shows up); and once per network start for up to
 //!   [`MAX_STARTUP_PROBES`] held grants, spread over [`STARTUP_PROBE_DELAY`] and never counted as
