@@ -2,9 +2,9 @@
 
 use super::{FetchError, FetchLease, MAX_FETCH_BYTES, MAX_FETCH_TIME, budget::Budget};
 
-/// The most solving time one signup gives back to its opportunity: a service offer lives two
-/// minutes.
-const MAX_WORK_SOLVE_TIME: std::time::Duration = std::time::Duration::from_secs(110);
+/// The most solving time one signup gives back to its opportunity and its store turn: a
+/// service offer lives two minutes.
+pub(crate) const MAX_WORK_SOLVE_TIME: std::time::Duration = std::time::Duration::from_secs(110);
 use hub_core::{
     bounded::BoundedBytes,
     codec::{CanonicalBody, encode_canonical_body},

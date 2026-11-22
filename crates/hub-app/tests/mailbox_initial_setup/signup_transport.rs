@@ -1,7 +1,10 @@
 //! Explicit signup, durable MRS installation and root-free initial Allocate use the real loopback service.
 //! No external discovery, relay, push gateway or configured remote service participates.
 use super::*;
-use hub_app::mailbox::{fetch::FetchCoordinator, initial_setup::signup_on_session};
+use hub_app::mailbox::{
+    fetch::FetchCoordinator,
+    initial_setup::{SignupTurn, signup_on_session},
+};
 use hub_core::mailbox::{ops::FrameKind, replies::ControlState, requests::AuthRole};
 use hub_net::{EndpointMode, protocols::mailbox::MailboxClient};
 #[path = "../support/current_mailbox.rs"]
@@ -31,11 +34,13 @@ async fn real_signup_installs_fresh_control_before_allocate_then_root_can_close(
         .unwrap();
     let coordinator = FetchCoordinator::new(account.id);
     let mut opportunity = coordinator.begin().unwrap();
+    let mut turn = SignupTurn::new(opportunity.deadline());
     let initial = signup_on_session(
         &root,
         configured,
         &session,
         &mut opportunity,
+        &mut turn,
         hub_core::time::unix_now_ms_saturating(),
         &mut Entropy(91),
     )
@@ -198,11 +203,13 @@ async fn a_signup_solves_the_work_a_store_asks_once_its_day_runs_low() {
         .unwrap();
     let coordinator = FetchCoordinator::new(account.id);
     let mut opportunity = coordinator.begin().unwrap();
+    let mut turn = SignupTurn::new(opportunity.deadline());
     signup_on_session(
         &root,
         configured,
         &session,
         &mut opportunity,
+        &mut turn,
         hub_core::time::unix_now_ms_saturating(),
         &mut Entropy(92),
     )

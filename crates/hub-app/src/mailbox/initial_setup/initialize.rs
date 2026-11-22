@@ -6,7 +6,7 @@ use crate::{
     mailbox::{fetch::FetchError, resources::store_turn_deadline},
 };
 use hub_net::{IrohEndpoint, IrohEndpointAddr, mailbox_catalog::ConfiguredMailbox};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 #[cfg(test)]
 mod tests;
 
@@ -212,34 +212,38 @@ pub(in crate::mailbox) async fn admit(
             *candidate,
             configured.trusted_relays().iter().cloned(),
         );
-        let result = timeout_at(until, async {
-            let session = client
-                .connect(endpoint, destination)
-                .await
-                .map_err(FetchError::from)?;
+        // A store's turn bounds its round trips; work its signup must solve moves the turn
+        // (`SignupTurn`), so a slow device is not cut off mid-solve and its proof not lost.
+        let mut turn = super::SignupTurn::new(until);
+        let result = async {
+            let session = turn
+                .within(async {
+                    client
+                        .connect(endpoint, destination)
+                        .await
+                        .map_err(|error| Box::new(FetchError::from(error)))
+                })
+                .await?;
             signup_on_session(
                 root,
                 configured,
                 &session,
                 opportunity,
+                &mut turn,
                 now_ms.saturating_add(began.elapsed().as_millis() as u64),
                 &mut hub_crypto::OsEntropy,
             )
             .await
-        })
+        }
         .await;
         match result {
-            Ok(Ok(admitted)) => {
+            Ok(admitted) => {
                 tracing::info!(store = ?configured.pin().store_id(), "mailbox: signed up with a store");
                 return Ok(admitted);
             }
-            Ok(Err(error)) => {
+            Err(error) => {
                 tracing::info!(store = ?configured.pin().store_id(), %error, "mailbox: signup failed");
                 last = Some(error);
-            }
-            Err(_) => {
-                tracing::info!(store = ?configured.pin().store_id(), "mailbox: signup ran out of time");
-                last = Some(FetchError::Deadline.into());
             }
         }
         if Instant::now() >= deadline {

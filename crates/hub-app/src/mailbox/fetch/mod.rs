@@ -11,6 +11,7 @@ mod operations;
 mod opportunity;
 mod own;
 pub use opportunity::FetchOpportunity;
+pub(crate) use opportunity::MAX_WORK_SOLVE_TIME;
 mod run;
 
 pub use budget::{MAX_FETCH_BYTES, MAX_FETCH_ITEMS, MAX_FETCH_TIME};

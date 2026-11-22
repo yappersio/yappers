@@ -563,12 +563,25 @@ async fn signup_checked(
             *candidate,
             configured.trusted_relays().iter().cloned(),
         );
-        let result = tokio::time::timeout_at(until, async {
-            let session = client
-                .connect(endpoint, destination)
-                .await
-                .map_err(super::fetch::FetchError::from)?;
-            let reply = opportunity.describe(&session, id()?).await?;
+        // Work the signup must solve moves this store's turn (`SignupTurn`).
+        let mut turn = super::initial_setup::SignupTurn::new(until);
+        let result = async {
+            let session = turn
+                .within(async {
+                    client
+                        .connect(endpoint, destination)
+                        .await
+                        .map_err(|error| Box::new(super::fetch::FetchError::from(error)))
+                })
+                .await?;
+            let reply = turn
+                .within(async {
+                    opportunity
+                        .describe(&session, id()?)
+                        .await
+                        .map_err(InitialSetupError::from)
+                })
+                .await?;
             hub_net::mailbox_probe::verify_probe_description(
                 configured.pin(),
                 *session.binding().remote_endpoint(),
@@ -581,22 +594,22 @@ async fn signup_checked(
                 configured,
                 &session,
                 opportunity,
+                &mut turn,
                 now,
                 &mut hub_crypto::OsEntropy,
             )
             .await
-        })
+        }
         .await;
         match result {
-            Ok(Ok(admitted)) => {
+            Ok(admitted) => {
                 tracing::info!(store = ?configured.pin().store_id(), "mailbox: signed up with a new store");
                 return Ok(admitted);
             }
-            Ok(Err(error)) => {
+            Err(error) => {
                 tracing::info!(store = ?configured.pin().store_id(), %error, "mailbox: signup with a new store failed");
                 last = Some(error);
             }
-            Err(_) => last = Some(super::fetch::FetchError::Deadline.into()),
         }
     }
     Err(last.unwrap_or_else(|| super::fetch::FetchError::Deadline.into()))
