@@ -236,6 +236,9 @@ impl crate::HubApp {
         };
         self.account_restore.clear_credentials();
         self.account_restore.start_empty.set(false);
+        self.account_restore
+            .proven_holders
+            .clear(self.store().data_dir());
         for record in [dropped.root_vault(), dropped.device_vault()] {
             let _ = record.discard_platform_credential().await;
         }

@@ -98,7 +98,10 @@ impl Store {
             }
         }
         let totals = counters::global(&self.db.begin_read()?)?;
-        if totals.control_bytes >= self.config.control_bytes {
+        // Only real capacity refuses a signup, with its own STORE_FULL code.
+        if totals.control_bytes >= self.config.control_bytes
+            || (prior.is_none() && totals.record_bytes >= self.config.record_bytes)
+        {
             return Err(StoreError::Full);
         }
         if prior.is_some() && totals.record_bytes >= self.config.record_bytes.saturating_mul(3) / 4
@@ -113,9 +116,19 @@ impl Store {
         if let Some(proof) = &proof {
             crate::request_work::check_proof_nonce(tx, &self.config, proof, now)?;
         }
-        // MS-4: the store's daily signups cost work as they run out.
-        crate::work_floor::check(proof.as_ref(), crate::work_floor::signup(tx, now)?)?;
-        let counts = admission_counts(tx, context, now, prior.is_none())?;
+        // The source's own daily limit refuses before any work is asked.
+        let counts = crate::work_floor::signup_counts(
+            tx,
+            &context.remote_endpoint,
+            signup.allocation,
+            prior.is_none(),
+            now,
+        )?;
+        // MS-4: load and a repeating source cost work; nothing here refuses for load.
+        crate::work_floor::check(
+            proof.as_ref(),
+            crate::work_floor::signup(tx, &context.remote_endpoint, now)?,
+        )?;
         if signup.work.is_none() && options.require_work {
             return Err(StoreError::WorkRequired);
         }
@@ -125,44 +138,4 @@ impl Store {
             counts,
         }))
     }
-}
-
-fn admission_counts(
-    tx: &impl tables::ReadTables,
-    context: &RequestContext,
-    now: u64,
-    enrollment: bool,
-) -> Result<Vec<(Vec<u8>, ControlCounter)>> {
-    let day = now / 86_400_000;
-    let endpoint = [b"endpoint/".as_slice(), &context.remote_endpoint].concat();
-    let mut result = Vec::new();
-    for (key, bucket, limit, increase) in [
-        (b"enrolled".to_vec(), 0, 100_000, enrollment),
-        (
-            crate::work_floor::STORE_DAY_KEY.to_vec(),
-            day,
-            crate::work_floor::SIGNUPS_PER_DAY,
-            true,
-        ),
-        (endpoint, day, 2, true),
-    ] {
-        let mut row: ControlCounter =
-            tables::get(tx, schema::SIGNUP_COUNTS, &key)?.unwrap_or(ControlCounter {
-                bucket,
-                count: 0,
-                ext: Default::default(),
-            });
-        if row.bucket != bucket {
-            row.bucket = bucket;
-            row.count = 0;
-        }
-        if increase {
-            if row.count >= limit {
-                return Err(StoreError::RetryLater);
-            }
-            row.count += 1;
-        }
-        result.push((key, row));
-    }
-    Ok(result)
 }

@@ -19,9 +19,18 @@ impl super::super::limits::WireMaximum for PoolKind {
     const MAX: usize = 3;
 }
 
+crate::codec::extensions! {
+    /// Optional resident-metadata fields; every one is ignorable.
+    pub struct CopyMetaExtensions {
+        /// A public request's sender age in days when it was admitted; when
+        /// the target's pool is full the youngest sender's request goes first.
+        2 => sender_age: u16,
+    }
+}
+
 mailbox_body! {
     /// Mutable physical half of a resident copy; its immutable Copy is stored separately.
-    CopyMetaRow, max=282, ext=64, {
+    CopyMetaRow, max=282, ext=64, ext_type=CopyMetaExtensions, {
         /// Allocation owning the resident charge and pending positions.
         allocation: AllocationId,
         /// Exact immutable header for bounded Pending scans without loading ciphertext.

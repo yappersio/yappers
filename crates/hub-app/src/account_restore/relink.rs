@@ -14,6 +14,7 @@
 //! Nothing here marks a friendship accepted: only the friend's signed acceptance does, through
 //! the ordinary acceptance path. A request reaches only an account the root once granted, and a
 //! friend that no longer holds this account gets nothing it could accept unasked (NOT_HELD).
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -28,24 +29,83 @@ use crate::HubApp;
 const RELINK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The proven friends a restore met before its account was ready, kept for the backup search to
-/// re-link once the account network runs. In memory: a friend met again re-proves itself.
+/// re-link once the account network runs. Kept on disk as well as in memory: real-network
+/// rank 35 met two friends during the restore, then the app restarted (as it does after the
+/// recovery screen) before the search ran, and a friend whose lookup succeeded does not look
+/// again for half an hour, so a list kept only in memory lost them.
 #[derive(Default)]
 pub(crate) struct ProvenHolders(Mutex<Vec<(IrohEndpointAddr, AccountId)>>);
 
+/// The proven holders file, under the app's data directory.
+const PROVEN_HOLDERS_FILE: &str = "restore-proven-holders.bin";
+const STAGED_PROVEN_HOLDERS_FILE: &str = "restore-proven-holders.bin.tmp";
+
 impl ProvenHolders {
-    /// Keeps `holder`, reached at `address`, once; at most the rendezvous admits.
-    pub(crate) fn note(&self, address: IrohEndpointAddr, holder: AccountId) {
+    /// Keeps `holder`, reached at `address`, once; at most the rendezvous admits. The list is
+    /// saved under `data_dir` so a restart before the search keeps it.
+    pub(crate) fn note(&self, data_dir: &Path, address: IrohEndpointAddr, holder: AccountId) {
         let mut holders = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if holders.len() < super::friends::MAX_RENDEZVOUS_HOLDERS
             && !holders.iter().any(|(_, known)| *known == holder)
         {
             holders.push((address, holder));
+            if let Err(error) = save(data_dir, &holders) {
+                tracing::debug!(%error, "restore proven holders were not saved");
+            }
         }
     }
 
-    /// Every holder kept so far; the list is emptied.
-    pub(crate) fn take(&self) -> Vec<(IrohEndpointAddr, AccountId)> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    /// Every holder kept so far, in memory or saved by an earlier run; both are emptied.
+    pub(crate) fn take(&self, data_dir: &Path) -> Vec<(IrohEndpointAddr, AccountId)> {
+        let mut holders =
+            std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        for (address, holder) in load(data_dir) {
+            if holders.len() < super::friends::MAX_RENDEZVOUS_HOLDERS
+                && !holders.iter().any(|(_, known)| *known == holder)
+            {
+                holders.push((address, holder));
+            }
+        }
+        discard(data_dir);
+        holders
+    }
+
+    /// Forgets every kept holder: the restore they were met for was abandoned.
+    pub(crate) fn clear(&self, data_dir: &Path) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        discard(data_dir);
+    }
+}
+
+fn save(data_dir: &Path, holders: &[(IrohEndpointAddr, AccountId)]) -> std::io::Result<()> {
+    let rows = holders
+        .iter()
+        .map(|(address, holder)| (address.clone(), holder.into_bytes()))
+        .collect::<Vec<_>>();
+    let bytes = postcard::to_allocvec(&rows).map_err(std::io::Error::other)?;
+    let staged = data_dir.join(STAGED_PROVEN_HOLDERS_FILE);
+    std::fs::write(&staged, bytes)?;
+    std::fs::rename(staged, data_dir.join(PROVEN_HOLDERS_FILE))
+}
+
+/// The saved holders; none when the file is missing or unreadable.
+fn load(data_dir: &Path) -> Vec<(IrohEndpointAddr, AccountId)> {
+    std::fs::read(data_dir.join(PROVEN_HOLDERS_FILE))
+        .ok()
+        .and_then(|bytes| postcard::from_bytes::<Vec<(IrohEndpointAddr, [u8; 32])>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .take(super::friends::MAX_RENDEZVOUS_HOLDERS)
+        .map(|(address, holder)| (address, AccountId::from_bytes(holder)))
+        .collect()
+}
+
+fn discard(data_dir: &Path) {
+    for file in [PROVEN_HOLDERS_FILE, STAGED_PROVEN_HOLDERS_FILE] {
+        let _ = std::fs::remove_file(data_dir.join(file));
     }
 }
 
@@ -158,7 +218,37 @@ pub(crate) async fn relink_holder(
 
 #[cfg(test)]
 mod tests {
-    use super::{RELINK_RETRY_DELAYS, RelinkOutcome, retry_after};
+    use super::{ProvenHolders, RELINK_RETRY_DELAYS, RelinkOutcome, retry_after};
+
+    /// Real-network rank 35: holders met during the restore outlive a restart before the backup
+    /// search, are taken once, and an abandoned restore forgets them.
+    #[test]
+    fn proven_holders_survive_a_restart_until_taken() {
+        let directory = tempfile::tempdir().unwrap();
+        let address = |byte: u8| {
+            hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[byte; 32]).public())
+                .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap())
+        };
+        let holder = |byte: u8| hub_core::ids::AccountId::from_bytes([byte; 32]);
+        let before = ProvenHolders::default();
+        before.note(directory.path(), address(1), holder(11));
+        before.note(directory.path(), address(2), holder(12));
+        before.note(directory.path(), address(3), holder(11));
+        drop(before);
+
+        let restarted = ProvenHolders::default();
+        let taken = restarted.take(directory.path());
+        assert_eq!(
+            taken,
+            vec![(address(1), holder(11)), (address(2), holder(12))]
+        );
+        assert!(restarted.take(directory.path()).is_empty(), "taken once");
+
+        let abandoned = ProvenHolders::default();
+        abandoned.note(directory.path(), address(4), holder(14));
+        abandoned.clear(directory.path());
+        assert!(ProvenHolders::default().take(directory.path()).is_empty());
+    }
 
     /// A failed re-link is tried again a bounded twice; any other outcome stands at once.
     #[test]

@@ -833,12 +833,23 @@ impl Deref for RtWrapper {
 
 impl Drop for RtWrapper {
     fn drop(&mut self) {
+        // Yappers local patch: the actor that owns this runtime ends on one of the runtime's
+        // own worker threads, and a runtime dropped there (even in `block_in_place`) cannot
+        // join that thread, so one store thread outlived every stopped store. The runtime is
+        // dropped on a thread of its own instead, which joins every worker and then ends.
+        // Without a thread to drop it on, it shuts down in the background, which never blocks.
         if let Some(rt) = self.0.take() {
             trace!("dropping tokio runtime");
-            tokio::task::block_in_place(|| {
-                drop(rt);
-            });
-            trace!("dropped tokio runtime");
+            let held = std::sync::Arc::new(std::sync::Mutex::new(Some(rt)));
+            let moved = std::sync::Arc::clone(&held);
+            let spawned = std::thread::Builder::new()
+                .name("blob-store-runtime-drop".into())
+                .spawn(move || drop(moved.lock().ok().and_then(|mut rt| rt.take())));
+            if spawned.is_err() {
+                if let Some(rt) = held.lock().ok().and_then(|mut rt| rt.take()) {
+                    rt.shutdown_background();
+                }
+            }
         }
     }
 }

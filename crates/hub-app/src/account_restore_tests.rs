@@ -739,7 +739,7 @@ async fn a_friend_finds_the_restore_by_its_sealed_locator_for_the_whole_lifetime
             stranger,
         )
         .await,
-        Ok(false)
+        Ok(crate::account_restore::friends::ProbeOutcome::NoRestore)
     );
     let grant = secrets.grant_for(holder_identity.account_id()).unwrap();
     assert_eq!(
@@ -749,7 +749,7 @@ async fn a_friend_finds_the_restore_by_its_sealed_locator_for_the_whole_lifetime
             grant,
         )
         .await,
-        Ok(true)
+        Ok(crate::account_restore::friends::ProbeOutcome::Offered)
     );
     tokio::time::timeout(Duration::from_secs(90), async {
         while restored.store().local_identity().unwrap().is_none() {

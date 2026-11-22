@@ -31,7 +31,10 @@
 //!   [`PROBE_MAX_COOLDOWN_MS`], and at most [`probes_per_window`] lookups an hour across all
 //!   friends: [`MIN_PROBES_PER_WINDOW`], or one per four friends for a larger circle, so a
 //!   device with thousands of friends finds a restoring one in minutes, not days. The pkarr
-//!   relays' politeness stays per lookup ([`LOOKUP_SPACING`]), whatever the budget.
+//!   relays' politeness stays per lookup ([`LOOKUP_SPACING`]), whatever the budget. A lookup
+//!   that finds a live locator whose restoring device does not take the hint (it restarts, or
+//!   its network is still coming up) looks again [`UNDELIVERED_RETRY_DELAY`] later, up to
+//!   [`MAX_UNDELIVERED_RETRIES`] times, past the wait.
 //!
 //! The restoring side ([`RendezvousHandler`]) admits a hint only with its friend's holder proof,
 //! one candidate per friend account and at most [`MAX_RENDEZVOUS_HOLDERS`] of them (a full friend
@@ -631,18 +634,29 @@ pub(crate) const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 pub(crate) const WATCH_PROBE_DELAY: (Duration, Duration) =
     (Duration::ZERO, Duration::from_secs(30));
 
-/// When lookups run: after a random wait in `signal` (or `startup`), `spacing` apart.
+/// How long after a [`ProbeOutcome::Undelivered`] lookup the friend is looked up again. A
+/// restoring device that restarts answers again within seconds, though its first connections
+/// may take tens of seconds over a relay (real network, rank 35).
+pub(crate) const UNDELIVERED_RETRY_DELAY: Duration = Duration::from_secs(20);
+/// The most lookups again after undelivered hints in a row: past them the lookup counts as
+/// empty and the friend's wait runs as after any other.
+pub(crate) const MAX_UNDELIVERED_RETRIES: u8 = 3;
+
+/// When lookups run: after a random wait in `signal` (or `startup`), `spacing` apart, and
+/// `undelivered_retry` after an undelivered hint.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LookupPacing {
     pub(crate) signal: (Duration, Duration),
     pub(crate) startup: (Duration, Duration),
     pub(crate) spacing: Duration,
+    pub(crate) undelivered_retry: Duration,
 }
 
 pub(crate) const LOOKUP_PACING: LookupPacing = LookupPacing {
     signal: PROBE_DELAY,
     startup: STARTUP_PROBE_DELAY,
     spacing: LOOKUP_SPACING,
+    undelivered_retry: UNDELIVERED_RETRY_DELAY,
 };
 
 /// A wait drawn uniformly from `range` (see [`PROBE_DELAY`]); its upper end without entropy.
@@ -675,25 +689,44 @@ fn held_backup_owners(app: &crate::HubApp, local: AccountId) -> Vec<AccountId> {
         .collect()
 }
 
-/// Looks up the restore locator `grant` lets this device find and, when one is live, tells the
-/// restoring device where this holder answers. `Ok(false)`: no restore runs.
+/// What one lookup of a friend's restore locator came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProbeOutcome {
+    /// No live locator: the friend does not restore.
+    NoRestore,
+    /// The restoring device took this holder's hint.
+    Offered,
+    /// A live locator, but its restoring device did not take the hint, twice: it restarts or its
+    /// network is not up yet (real network, rank 35). The restore runs, so it is looked at again
+    /// soon ([`UNDELIVERED_RETRY_DELAY`]) rather than after a whole wait.
+    Undelivered,
+}
+
+/// [`probe_within`] bounded by [`PROBE_TIMEOUT`].
+#[cfg(test)]
 pub(crate) async fn probe(
     registry: Arc<dyn ShortCodeRegistry>,
     endpoint: IrohEndpoint,
     grant: RestoreRendezvousGrant,
-) -> Result<bool, ShortCodeRegistryError> {
-    let Some(packet) = registry.resolve_packet(&grant.locator_key).await? else {
-        return Ok(false);
+) -> Result<ProbeOutcome, ShortCodeRegistryError> {
+    probe_within(PROBE_TIMEOUT, registry, endpoint, grant).await
+}
+
+/// Looks up the restore locator `grant` lets this device find, given up on after `timeout` as
+/// unreachable, and, when one is live, tells the restoring device where this holder answers.
+/// The hint's own connect, write and read deadlines bound the rest.
+pub(crate) async fn probe_within(
+    timeout: Duration,
+    registry: Arc<dyn ShortCodeRegistry>,
+    endpoint: IrohEndpoint,
+    grant: RestoreRendezvousGrant,
+) -> Result<ProbeOutcome, ShortCodeRegistryError> {
+    let Some(locator) = tokio::time::timeout(timeout, live_locator(registry, &grant))
+        .await
+        .unwrap_or(Err(ShortCodeRegistryError::Unreachable))?
+    else {
+        return Ok(ProbeOutcome::NoRestore);
     };
-    let record = restore_locator_record(&packet, &grant.locator_key)?;
-    let locator = hub_crypto::open_restore_locator(&grant, &record.sealed)
-        .map_err(|_| ShortCodeRegistryError::Corrupt)?;
-    if locator.issued_at_ms != record.issued_at_ms {
-        return Err(ShortCodeRegistryError::Corrupt);
-    }
-    if locator.validate_at(unix_now_ms_saturating()).is_err() {
-        return Ok(false);
-    }
     let destination = hub_net::endpoint_addr_from_hints(
         locator.claimant_endpoint_id,
         &locator.direct_addresses,
@@ -710,24 +743,33 @@ pub(crate) async fn probe(
         .await
         .is_ok()
     {
-        return Ok(true);
+        return Ok(ProbeOutcome::Offered);
     }
     tokio::time::sleep(HINT_RETRY_DELAY).await;
-    send_hint(&endpoint, destination, &hint)
-        .await
-        .map(|()| true)
+    Ok(match send_hint(&endpoint, destination, &hint).await {
+        Ok(()) => ProbeOutcome::Offered,
+        Err(_) => ProbeOutcome::Undelivered,
+    })
 }
 
-/// [`probe`], given up on after `timeout` as unreachable.
-pub(crate) async fn probe_within(
-    timeout: Duration,
+/// The live restore locator `grant` opens, if one is published.
+async fn live_locator(
     registry: Arc<dyn ShortCodeRegistry>,
-    endpoint: IrohEndpoint,
-    grant: RestoreRendezvousGrant,
-) -> Result<bool, ShortCodeRegistryError> {
-    tokio::time::timeout(timeout, probe(registry, endpoint, grant))
-        .await
-        .unwrap_or(Err(ShortCodeRegistryError::Unreachable))
+    grant: &RestoreRendezvousGrant,
+) -> Result<Option<RestoreLocatorBody>, ShortCodeRegistryError> {
+    let Some(packet) = registry.resolve_packet(&grant.locator_key).await? else {
+        return Ok(None);
+    };
+    let record = restore_locator_record(&packet, &grant.locator_key)?;
+    let locator = hub_crypto::open_restore_locator(grant, &record.sealed)
+        .map_err(|_| ShortCodeRegistryError::Corrupt)?;
+    if locator.issued_at_ms != record.issued_at_ms {
+        return Err(ShortCodeRegistryError::Corrupt);
+    }
+    Ok(locator
+        .validate_at(unix_now_ms_saturating())
+        .is_ok()
+        .then_some(locator))
 }
 
 /// Sends `hint` to the restoring device at `destination` and waits for its acceptance.
@@ -967,6 +1009,10 @@ impl FriendRecoveryDiscovery {
             }
             let mut schedule = ProbeSchedule::load(&data_dir, unix_now_ms_saturating());
             let mut queued = BTreeMap::<AccountId, (RestoreRendezvousGrant, ProbeCause)>::new();
+            // Friends whose live locator's device did not take the hint: when each is looked up
+            // again, and the undelivered lookups in a row so far.
+            let mut retries = BTreeMap::<AccountId, tokio::time::Instant>::new();
+            let mut undelivered = BTreeMap::<AccountId, u8>::new();
             // #32: once per start, the held grants' owners, paced like every lookup.
             if registry.is_some()
                 && let Some(app) = weak.upgrade()
@@ -1001,6 +1047,11 @@ impl FriendRecoveryDiscovery {
                             probes_per_window(view.state().live_friend_slots as usize)
                         });
                     if !schedule.admit(peer, unix_now_ms_saturating(), cause, budget) {
+                        tracing::debug!(
+                            ?peer,
+                            ?cause,
+                            "restore: a friend's restore locator lookup waits"
+                        );
                         continue;
                     }
                     if !cause.keeps_wait()
@@ -1031,8 +1082,26 @@ impl FriendRecoveryDiscovery {
                         (peer, cause, lookup.await)
                     });
                 }
+                let next_retry = retries.values().min().copied();
                 tokio::select! {
                     _ = token.cancelled() => break,
+                    () = tokio::time::sleep_until(next_retry.unwrap_or_else(tokio::time::Instant::now)), if next_retry.is_some() => {
+                        let Some(app) = weak.upgrade() else { break };
+                        let now = tokio::time::Instant::now();
+                        let due = retries
+                            .iter()
+                            .filter(|(_, at)| **at <= now)
+                            .map(|(peer, _)| *peer)
+                            .collect::<Vec<_>>();
+                        for peer in due {
+                            retries.remove(&peer);
+                            // The restore runs: the friend's wait is skipped, as for a friend
+                            // that asks to be friends again.
+                            if let Some(grant) = probe_grant(&app, &device, local, peer) {
+                                queued.insert(peer, (grant, ProbeCause::Restoring));
+                            }
+                        }
+                    }
                     _ = watch.tick(), if registry.is_some() => {
                         let Some(app) = weak.upgrade() else { break };
                         for peer in held_backup_owners(&app, local) {
@@ -1073,14 +1142,24 @@ impl FriendRecoveryDiscovery {
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
                     Some(result) = active.join_next(), if !active.is_empty() => {
-                        if let Ok((peer, cause, found)) = result {
-                            if let Err(error) = &found {
-                                tracing::debug!(?error, "friend restore locator lookup failed");
+                        if let Ok((peer, cause, outcome)) = result {
+                            match &outcome {
+                                Ok(ProbeOutcome::Offered) => tracing::info!(?peer, ?cause, "restore: offered the held backup to a friend's restoring device"),
+                                Ok(ProbeOutcome::NoRestore) => tracing::info!(?peer, ?cause, "restore: a friend's restore locator shows no restore running"),
+                                Ok(ProbeOutcome::Undelivered) => tracing::info!(?peer, ?cause, "restore: a friend's restoring device did not take the hint"),
+                                Err(error) => tracing::info!(?peer, ?cause, ?error, "restore: looking up a friend's restore locator failed"),
                             }
-                            let found = matches!(found, Ok(true));
-                            if found {
-                                tracing::info!(?peer, ?cause, "restore: offered the held backup to a friend's restoring device");
+                            if outcome == Ok(ProbeOutcome::Undelivered) {
+                                let streak = undelivered.entry(peer).or_default();
+                                *streak = streak.saturating_add(1);
+                                if *streak <= MAX_UNDELIVERED_RETRIES {
+                                    tracing::info!(?peer, attempt = *streak, "restore: looking a friend's restore locator up again soon");
+                                    retries.insert(peer, tokio::time::Instant::now() + pacing.undelivered_retry);
+                                    continue;
+                                }
                             }
+                            undelivered.remove(&peer);
+                            let found = outcome == Ok(ProbeOutcome::Offered);
                             if cause.keeps_wait() && !found {
                                 continue;
                             }

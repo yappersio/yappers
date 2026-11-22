@@ -26,33 +26,6 @@ pub(crate) fn take(
     Ok(true)
 }
 
-pub(crate) fn available(
-    tx: &impl tables::ReadTables,
-    scope: Scope,
-    limit: Limit,
-    now: u64,
-    bytes: u64,
-) -> Result<bool> {
-    Ok(next(tx, scope, limit, now, bytes)?.is_some())
-}
-
-/// The entries taken in the current window of `limit` for `scope`.
-pub(crate) fn used(
-    tx: &impl tables::ReadTables,
-    scope: Scope,
-    limit: Limit,
-    now: u64,
-) -> Result<u32> {
-    let mut key = vec![limit.category];
-    key.extend_from_slice(&scope.key());
-    let window = now
-        .checked_div(limit.window_ms)
-        .ok_or(StoreError::Integrity)?;
-    Ok(tables::get::<RateRow>(tx, schema::RATES, &key)?
-        .filter(|row| row.window == window)
-        .map_or(0, |row| row.items))
-}
-
 fn next(
     tx: &impl tables::ReadTables,
     scope: Scope,

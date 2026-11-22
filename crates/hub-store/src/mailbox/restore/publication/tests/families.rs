@@ -71,7 +71,11 @@ fn exact_selected_authority_read_decision_is_part_of_the_authority_source_witnes
     update.payload = BoundedBytes::new(encode_canonical_body(&read).unwrap()).unwrap();
     updates[0] = CanonicalBytes::from_value(&update).unwrap();
     ledger.updates = BoundedVec::new(updates).unwrap();
-    ledgers[0] = CanonicalBytes::<StoreGrantState, 15395827>::from_value(&ledger).unwrap();
+    ledgers[0] = CanonicalBytes::<
+        StoreGrantState,
+        { hub_core::mailbox::grants::STORE_GRANT_STATE_MAX_BYTES },
+    >::from_value(&ledger)
+    .unwrap();
     image.grants = BoundedVec::new(ledgers).unwrap();
     let prepared = f
         .store

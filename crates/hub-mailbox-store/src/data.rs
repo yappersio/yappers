@@ -127,6 +127,7 @@ pub(crate) fn charge(tx: &WriteTransaction, row: &CopyMetaRow, adding: bool) -> 
         allocation.resident_items = value.items;
         allocation.resident_bytes = value.bytes;
     } else {
+        crate::pools::adjust(tx, row.charged_bytes, adding)?;
         allocation.request_bytes = value.bytes;
         let count = if row.pool == PoolKind::PUBLIC {
             &mut allocation.request_public_items
@@ -186,6 +187,7 @@ pub(crate) fn terminalize_copy_tx(
     let header = row.header.decode()?;
     update_slot_counts(tx, row.allocation, row.pending_bitmap, row.sequence, false)?;
     charge(tx, row, false)?;
+    crate::pools::unindex(tx, row)?;
     tables::delete(tx, schema::COPY_BODIES, header.copy_id.as_bytes())?;
     tables::remove(tx, schema::COPY_META, header.copy_id.as_bytes())?;
     tables::remove(

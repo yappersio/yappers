@@ -199,13 +199,25 @@ impl Store {
             return Err(StoreError::Quota);
         }
         let _guard = self.lock_writer()?;
-        let ledger = self.ledger.begin_read()?;
-        let floor: AdmissionLedger = tables::get(
+        let mut ledger = self.ledger.begin_read()?;
+        let mut floor: Option<AdmissionLedger> = tables::get(
             &ledger,
             schema::ADMISSION_LEDGER,
             roster.allocation.as_bytes(),
-        )?
-        .ok_or(StoreError::LedgerMissing)?;
+        )?;
+        if floor.is_none() && kind == FrameKind::ALLOCATE {
+            // A certified allocation reclaimed for never activating comes
+            // back on its first activation (orphans.rs).
+            drop(ledger);
+            self.readmit_locked(&roster, sample)?;
+            ledger = self.ledger.begin_read()?;
+            floor = tables::get(
+                &ledger,
+                schema::ADMISSION_LEDGER,
+                roster.allocation.as_bytes(),
+            )?;
+        }
+        let floor = floor.ok_or(StoreError::LedgerMissing)?;
         let decision = floor.check_roster(bytes).map_err(floor_error)?;
         let previous: Option<AllocationControlRow> =
             self.read(|tx| tables::get(tx, schema::ALLOCATIONS, roster.allocation.as_bytes()))?;
@@ -325,7 +337,7 @@ impl Store {
             )?;
         if usage.resident_items > plan.max_items
             || usage.resident_bytes > plan.max_bytes
-            || grants.is_some_and(|value| value.active > u32::from(plan.max_grants))
+            || grants.is_some_and(|value| value.active > self.grant_ceiling(&plan))
         {
             return Err(StoreError::Quota);
         }

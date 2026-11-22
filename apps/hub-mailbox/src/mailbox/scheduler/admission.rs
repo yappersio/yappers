@@ -24,13 +24,13 @@ impl Class {
     pub(super) const fn stranger(self) -> bool {
         matches!(self, Self::Public | Self::Invitation | Self::Signup)
     }
-    const fn cap(self) -> usize {
+    const fn cap(self, limits: &policy::Limits) -> usize {
         match self {
-            Self::Ordinary => policy::MAX_ORDINARY_OPERATIONS,
-            Self::Control => policy::MAX_CONTROL_OPERATIONS,
-            Self::Public => policy::MAX_PUBLIC_OPERATIONS,
-            Self::Invitation => policy::MAX_INVITATION_OPERATIONS,
-            Self::Signup => policy::MAX_SIGNUP_OPERATIONS,
+            Self::Ordinary => limits.ordinary,
+            Self::Control => limits.control,
+            Self::Public => limits.public,
+            Self::Invitation => limits.invitation,
+            Self::Signup => limits.signup,
         }
     }
     pub(super) const fn rank(self) -> u8 {
@@ -44,6 +44,7 @@ impl Class {
 
 #[derive(Default)]
 struct Counts {
+    limits: policy::Limits,
     total: usize,
     control: usize,
     public: usize,
@@ -51,6 +52,7 @@ struct Counts {
     signup: usize,
     ordinary: usize,
     sources: BTreeMap<hub_net::SourceAddress, usize>,
+    endpoints: BTreeMap<[u8; 32], usize>,
     stranger_classes: BTreeSet<(hub_net::SourceAddress, Class)>,
     allocations: BTreeMap<AllocationId, usize>,
     unauthenticated: BTreeMap<AllocationId, usize>,
@@ -69,41 +71,88 @@ impl Counts {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Admission(Arc<Mutex<Counts>>);
+#[cfg(test)]
+impl Default for Admission {
+    fn default() -> Self {
+        Self::new(policy::Limits::default())
+    }
+}
 impl Admission {
+    pub(super) fn new(limits: policy::Limits) -> Self {
+        Self(Arc::new(Mutex::new(Counts {
+            limits,
+            ..Counts::default()
+        })))
+    }
     /// An authenticated session is bound by its allocation and grant caps, not by its source: every
     /// relayed session shares one source, so a per-source count there would let one stranger
-    /// starve all relayed accounts.
+    /// starve all relayed accounts. For the same reason the per-source caps
+    /// apply to direct sources only: relayed strangers share one bucket, and
+    /// the store charges each relayed endpoint its own cost instead.
+    #[cfg(test)]
     pub(super) fn acquire(
         &self,
         source: Source,
         class: Class,
         authenticated: bool,
     ) -> Result<Lease, StoreError> {
+        // Each test lease comes from its own endpoint unless a test says otherwise.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut endpoint = [0xee; 32];
+        endpoint[..8].copy_from_slice(
+            &NEXT
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .to_be_bytes(),
+        );
+        self.acquire_from(source, endpoint, class, authenticated)
+    }
+
+    /// Unauthenticated operations also count against their remote
+    /// `endpoint`, relayed or direct: one client never holds more than
+    /// `MAX_ENDPOINT_OPERATIONS` of the stranger lanes.
+    pub(super) fn acquire_from(
+        &self,
+        source: Source,
+        endpoint: [u8; 32],
+        class: Class,
+        authenticated: bool,
+    ) -> Result<Lease, StoreError> {
         let mut counts = self.0.lock().map_err(|_| StoreError::Poisoned)?;
-        let cap = class.cap();
-        if counts.total >= policy::MAX_OPERATIONS
+        let cap = class.cap(&counts.limits);
+        let direct = source != Source::Relayed;
+        let counted = !authenticated && direct;
+        let stranger = class.stranger() && direct;
+        if counts.total >= counts.limits.operations
             || *counts.count(class) >= cap
-            || (!authenticated
+            || (counted
                 && counts.sources.get(&source).copied().unwrap_or(0)
                     >= policy::MAX_SOURCE_OPERATIONS)
-            || (class.stranger() && counts.stranger_classes.contains(&(source, class)))
+            || (stranger && counts.stranger_classes.contains(&(source, class)))
+            || (!authenticated
+                && counts.endpoints.get(&endpoint).copied().unwrap_or(0)
+                    >= policy::MAX_ENDPOINT_OPERATIONS)
         {
             return Err(StoreError::RetryLater);
         }
         counts.total += 1;
         *counts.count(class) += 1;
-        if !authenticated {
+        if counted {
             *counts.sources.entry(source).or_default() += 1;
         }
-        if class.stranger() {
+        if stranger {
             counts.stranger_classes.insert((source, class));
+        }
+        if !authenticated {
+            *counts.endpoints.entry(endpoint).or_default() += 1;
         }
         Ok(Lease {
             admission: self.clone(),
             source,
-            counted: !authenticated,
+            endpoint: (!authenticated).then_some(endpoint),
+            counted,
+            unauthenticated: !authenticated,
             class,
             allocation: None,
             grant: None,
@@ -114,7 +163,11 @@ impl Admission {
 pub(crate) struct Lease {
     admission: Admission,
     source: hub_net::SourceAddress,
+    /// Counted against its direct source's caps.
     counted: bool,
+    /// The remote endpoint an unauthenticated lease counts against.
+    endpoint: Option<[u8; 32]>,
+    unauthenticated: bool,
     pub(super) class: Class,
     pub(super) allocation: Option<AllocationId>,
     grant: Option<(GrantKind, GrantId)>,
@@ -139,7 +192,7 @@ impl Lease {
             let mut counts = self.admission.0.lock().map_err(|_| StoreError::Poisoned)?;
             if counts.allocations.get(&allocation).copied().unwrap_or(0)
                 >= policy::MAX_ALLOCATION_OPERATIONS
-                || (self.counted
+                || (self.unauthenticated
                     && counts
                         .unauthenticated
                         .get(&allocation)
@@ -153,7 +206,7 @@ impl Lease {
                 return Err(StoreError::RetryLater);
             }
             *counts.allocations.entry(allocation).or_default() += 1;
-            if self.counted {
+            if self.unauthenticated {
                 *counts.unauthenticated.entry(allocation).or_default() += 1;
             }
             if self.class.stranger() {
@@ -170,8 +223,11 @@ impl Drop for Lease {
             counts.total = counts.total.saturating_sub(1);
             let class = counts.count(self.class);
             *class = class.saturating_sub(1);
-            if self.class.stranger() {
+            if self.class.stranger() && self.source != Source::Relayed {
                 counts.stranger_classes.remove(&(self.source, self.class));
+            }
+            if let Some(endpoint) = self.endpoint {
+                decrement(&mut counts.endpoints, &endpoint);
             }
             if self.counted
                 && let Some(count) = counts.sources.get_mut(&self.source)
@@ -186,7 +242,7 @@ impl Drop for Lease {
                 self.allocation.take(),
                 self.grant.take(),
                 self.class,
-                self.counted,
+                self.unauthenticated,
             );
         }
     }

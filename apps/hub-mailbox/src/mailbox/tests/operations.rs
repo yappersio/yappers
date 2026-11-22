@@ -166,7 +166,8 @@ async fn all_nineteen_operations_have_bounded_store_backed_handlers() {
         },
     )
     .await;
-    assert_eq!(challenge.offer.decode().unwrap().bits, 0);
+    // The fixture signed up from this endpoint today: a repeat costs 4 bits.
+    assert_eq!(challenge.offer.decode().unwrap().bits, 4);
     let request = RequestPut {
         copy: CanonicalBytes::from_value(&f.copy(31, SizeClass::KIB_4)).unwrap(),
         admission: CanonicalBytes::from_value(&Admission {

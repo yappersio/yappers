@@ -241,13 +241,13 @@ fn unknown_update_is_retained_without_reinterpreting_a_known_grant() {
 
 #[test]
 fn revocation_and_new_admission_use_final_counts_independent_of_input_order() {
-    let current = state((1..=4_128).map(|id| update(id, 1, 0, false)).collect());
-    let addition = update(9_000, 1, 0, false);
+    let current = state((1..=32_768).map(|id| update(id, 1, 0, false)).collect());
+    let addition = update(90_000, 1, 0, false);
     let revocation = update(1, 2, 1, false);
     assert!(matches!(
         merge_grant_updates(&current, current.store_id, std::slice::from_ref(&addition)),
         Err(GrantMergeError::Capacity {
-            active: 4_129,
+            active: 32_769,
             retired: 0
         })
     ));
@@ -258,7 +258,7 @@ fn revocation_and_new_admission_use_final_counts_independent_of_input_order() {
     )
     .unwrap();
     let reverse = merge_grant_updates(&current, current.store_id, &[revocation, addition]).unwrap();
-    assert_eq!(merged.updates.len(), 4_129);
+    assert_eq!(merged.updates.len(), 32_769);
     assert_eq!(
         encode_canonical_body(&merged).unwrap(),
         encode_canonical_body(&reverse).unwrap()

@@ -71,7 +71,8 @@ fn duplicate_and_rate_refusal_do_not_create_work_jobs() {
         .request_put(f.clock, &f.context(0, 10), &public(&f, 10, 9, 10))
         .unwrap()
         .into_outcome();
-    fill_public_rate(&f, u32::from(crate::policy::PUBLIC_REQUESTS_PER_HOUR));
+    // This requester's own hourly budget to the target (6) is spent.
+    fill_requester(&f, f.context(0, 50).remote_endpoint, 5);
     let duplicate = bad_solution(public(&f, 10, 9, 40));
     assert!(
         f.store

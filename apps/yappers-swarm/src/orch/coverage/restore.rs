@@ -60,6 +60,17 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
     exec.log
         .write(&json!({"event":"coverage_issue_53_buddy_verified",
         "account":a.id,"peer":b.id,"held":exported}));
+    // The file restore (friend offline) reads the account's history from the mailbox's
+    // recovery record alone. A real device has published it long before it is lost; this
+    // fixture's device lives seconds, so wait for the record the real app would have
+    // (real-network ranks 9 and 20: the file half waited on history no source held).
+    poll(exec, source, "recovery_published", json!({}), |v| {
+        v["published"]
+            .as_u64()
+            .is_some_and(|published| published > 0)
+    })
+    .await
+    .map_err(|error| format!("the source never published its recovery record: {error}"))?;
     let slot = exec.fleet.slot(source).ok_or("restore slot missing")?;
     let mut failures = Vec::new();
     for file in [false, true] {

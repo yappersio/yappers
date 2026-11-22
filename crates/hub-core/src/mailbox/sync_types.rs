@@ -82,7 +82,7 @@ mailbox_body! {
         /// One preferred validated certificate per device, at most 32 devices.
         certificates: BoundedVec<CanonicalBytes<DeviceCertificate, 262>, 32>,
         /// Exact grant ledgers including retired decisions for each store.
-        grants: BoundedVec<CanonicalBytes<StoreGrantState, 15395827>, MAX_OWNED_STORES>,
+        grants: BoundedVec<CanonicalBytes<StoreGrantState, { super::grants::STORE_GRANT_STATE_MAX_BYTES }>, MAX_OWNED_STORES>,
         /// Exact authenticated received contact tickets.
         received: BoundedVec<CanonicalBytes<ReceivedTicket, 2551>, 4096>,
         /// Owning account's authority publication locator.

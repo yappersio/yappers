@@ -118,6 +118,7 @@ impl Store {
             || config.cache_bytes == 0
             || config.cache_bytes > 512 * 1024 * 1024
             || config.replacement_reserve > config.record_bytes
+            || config.request_pool_bytes > config.record_bytes
         {
             return Err(StoreError::Malformed);
         }
@@ -165,6 +166,7 @@ impl Store {
         } else {
             open_existing(&db, &config, schema::MESSAGE_TABLES, FormatImage::Message)?;
         }
+        crate::pools::ensure_total(&db)?;
         let read = db.begin_read()?;
         let bytes = tables::raw_get(&read, schema::META, IMAGE)?.ok_or(StoreError::Integrity)?;
         let incarnation = Incarnation(

@@ -71,7 +71,33 @@ impl PushGateway {
                 "gateway signer does not match this service".into(),
             ));
         }
+        self.introduce_if_due(service).await;
         flush_turn_with(&self.client, service).await
+    }
+
+    /// Introduces this store to the gateway with its signed service
+    /// description when it never has, when the gateway forgot it, or shortly
+    /// before the description expires. A failure only delays the next try:
+    /// a gateway that pins this mailbox serves it regardless.
+    async fn introduce_if_due(&self, service: &Service) {
+        if !self.client.introduction_due() {
+            return;
+        }
+        let Ok(reply) = service.public_description() else {
+            return;
+        };
+        let (Ok(descriptor), Ok(bytes)) = (
+            reply.descriptor.decode(),
+            hub_core::codec::encode_canonical_body(&reply),
+        ) else {
+            return;
+        };
+        if !self.client.introduce(&bytes, descriptor.expires_at).await {
+            tracing::debug!(
+                target: crate::PUSH_DISPATCH_TARGET,
+                "mailbox push: gateway introduction failed; retrying in a minute"
+            );
+        }
     }
 }
 
@@ -109,7 +135,10 @@ pub(super) async fn flush_turn_with(
         Ok(_) | Err(BatchError::Refused) => {
             (vec![PushWakeResult::RETRY; claims.len()], Some(60_000))
         }
-        Err(BatchError::Retry) => (vec![PushWakeResult::RETRY; claims.len()], Some(1_000)),
+        // An unknown store is introduced again before the next batch.
+        Err(BatchError::Retry | BatchError::Unintroduced) => {
+            (vec![PushWakeResult::RETRY; claims.len()], Some(1_000))
+        }
         Err(BatchError::RateLimited(wait)) => (
             vec![PushWakeResult::RETRY; claims.len()],
             Some(u32::try_from(wait.min(Duration::from_secs(60)).as_millis()).unwrap_or(60_000)),

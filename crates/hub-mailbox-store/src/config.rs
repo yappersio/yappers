@@ -26,6 +26,9 @@ pub struct StoreConfig {
     pub terminal_bytes: u64,
     /// Combined charged recovery/authority bytes, including candidates.
     pub record_bytes: u64,
+    /// Store-wide resident stranger request bytes (public and invitation
+    /// pools); records plus pools never pass `record_bytes` either.
+    pub request_pool_bytes: u64,
     /// Part of record_bytes reserved for replacement/revocation candidates.
     pub replacement_reserve: u64,
     /// Default maximum control metadata per allocation.
@@ -54,7 +57,7 @@ impl StoreConfig {
                 retention_days: 30,
                 max_items: 10_000,
                 max_bytes: 16 * 1024 * 1024,
-                max_grants: 4_128,
+                max_grants: hub_core::mailbox::grants::MAX_ACTIVE_GRANTS as u16,
                 recovery_budget_bytes: 256 * 1024 * 1024,
                 authority_budget_bytes: 256 * 1024 * 1024,
                 authority_max_snapshots: 32,
@@ -64,8 +67,11 @@ impl StoreConfig {
             terminal_entries: 100_000_000,
             terminal_bytes: 8 * 1024 * 1024 * 1024,
             record_bytes: 16 * 1024 * 1024 * 1024,
+            request_pool_bytes: 2 * 1024 * 1024 * 1024,
             replacement_reserve: 1024 * 1024 * 1024,
-            control_bytes_per_allocation: 8 * 1024 * 1024,
+            // Room for a full grant set (about 7 MiB at 32,768 grants)
+            // beside the roster, slots and usage rows.
+            control_bytes_per_allocation: 16 * 1024 * 1024,
             control_bytes: 8 * 1024 * 1024 * 1024,
             capacity_probe: None,
             inbox_reserve_bytes: 8 * 1024 * 1024 * 1024,

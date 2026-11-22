@@ -117,9 +117,12 @@ impl Signup {
         )
     }
     fn prepare(&self, f: &Fixture, proof: &WorkProof) -> Result<Prepared, StoreError> {
-        f.service
-            .shared
-            .prepare(&self.request(proof), &self.context, FrameKind::DESCRIBE)
+        f.service.shared.prepare(
+            &self.request(proof),
+            &self.context,
+            FrameKind::DESCRIBE,
+            crate::mailbox::scheduler::Source::Relayed,
+        )
     }
 }
 
@@ -195,7 +198,7 @@ async fn public_request(f: &Fixture) -> (Operation, RequestContext) {
     let challenge = f
         .service
         .shared
-        .work_offer(&context, binding.challenge(), f.clock.wall_ms)
+        .work_offer(&context, binding.challenge(), f.clock.wall_ms, None)
         .unwrap();
     assert_eq!(challenge.offer.decode().unwrap().bits, 0);
     let proof = WorkProof {
@@ -236,9 +239,12 @@ async fn full_public_failure_cache_still_verifies_valid_signup_work() {
     assert_eq!(f.service.shared.work.evaluations.load(Ordering::SeqCst), 1);
     let (request, context) = public_request(&f).await;
     assert!(matches!(
-        f.service
-            .shared
-            .prepare(&request, &context, FrameKind::REQUEST_PUT),
+        f.service.shared.prepare(
+            &request,
+            &context,
+            FrameKind::REQUEST_PUT,
+            crate::mailbox::scheduler::Source::Relayed
+        ),
         Err(StoreError::RetryLater)
     ));
     assert_eq!(f.service.shared.work.evaluations.load(Ordering::SeqCst), 1);
@@ -255,10 +261,13 @@ async fn full_signup_failure_cache_still_verifies_valid_public_work() {
         .populate_failed_offers(WorkPurpose::SIGNUP, f.clock.wall_ms)
         .unwrap();
     assert!(matches!(
-        f.service
-            .shared
-            .prepare(&request, &context, FrameKind::REQUEST_PUT),
-        Ok(Prepared::Request(Some(_)))
+        f.service.shared.prepare(
+            &request,
+            &context,
+            FrameKind::REQUEST_PUT,
+            crate::mailbox::scheduler::Source::Relayed
+        ),
+        Ok(Prepared::Request { work: Some(_), .. })
     ));
     assert_eq!(f.service.shared.work.evaluations.load(Ordering::SeqCst), 1);
     let signup = Signup::new(&f, 0);
