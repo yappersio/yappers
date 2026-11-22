@@ -594,9 +594,11 @@ fn friend_control_outbound_error(error: &FriendControlOutboundError) -> DesktopS
             _ => DesktopStateError::FriendRouteUnavailable,
         },
         FriendControlOutboundError::Authoring(error) => match error.as_ref() {
-            AcceptFriendRequestError::FriendLimitReached { .. } => {
-                DesktopStateError::FriendLimitReached
-            }
+            // The relationship store's representation bound (16,384 friends and requests), the
+            // only count that refuses a friend: shown as its own "full" answer.
+            AcceptFriendRequestError::Relationship(
+                hub_store::RelationshipStoreError::PeerQuotaExceeded,
+            ) => DesktopStateError::FriendLimitReached,
             AcceptFriendRequestError::PeerRouteUnavailable => {
                 DesktopStateError::FriendRouteUnavailable
             }
@@ -785,7 +787,9 @@ mod publication_error_tests {
 
         let limit = DesktopFriendNetworkError::Friend(
             FriendControlOutboundError::Authoring(Box::new(
-                AcceptFriendRequestError::FriendLimitReached { limit: 3_000 },
+                AcceptFriendRequestError::Relationship(
+                    hub_store::RelationshipStoreError::PeerQuotaExceeded,
+                ),
             ))
             .into(),
         );

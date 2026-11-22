@@ -65,12 +65,6 @@ pub enum AcceptFriendRequestError {
     #[error(transparent)]
     MailboxRequest(Box<crate::mailbox::requests::RequestAuthorError>),
 
-    /// Friend Limit Reached prevents completion of this friend action.
-    #[error("Friend limit reached ({limit}); remove a friend to add another")]
-    FriendLimitReached {
-        /// Current accepted-friend limit.
-        limit: usize,
-    },
     /// Friend Ingress prevents completion of this friend action.
     #[error(transparent)]
     FriendIngress(Box<crate::FriendIngressError>),

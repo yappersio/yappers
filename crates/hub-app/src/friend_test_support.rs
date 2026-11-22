@@ -166,7 +166,6 @@ pub fn admit_request(
         .unwrap();
     repo.commit_live_control(prepared).unwrap();
     let (view, receipt) = app.friend_view(local, crate::SettleWait::Wait).unwrap();
-    let _slot = app.reserve_friend_action(local, request.sender).unwrap();
     let prepared = repo
         .prepare_incoming_request(&event, &receipt, &view, now_ms, |_| {
             Some(owner_service().public_key())

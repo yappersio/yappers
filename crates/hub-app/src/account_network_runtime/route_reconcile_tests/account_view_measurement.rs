@@ -1,5 +1,6 @@
-//! Item 1 lane host-perf round 3: the per-peer account view at 1,000 / 2,000 / 3,000 real
-//! friends.
+//! Item 1 lane host-perf round 3: the per-peer account view at 1,000 / 3,000 / 10,000 real
+//! friends (owner 2026-11-22: a large circle never hits a wall, and one friend's action costs
+//! the same at 10,000 friends as at 1,000).
 //!
 //! A release `#[ignore]` measurement. It builds real accepted friendships -- a signed mailbox
 //! request and a signed CONTACT_ACCEPTED event per peer over that peer's verified root
@@ -36,7 +37,7 @@ use crate::profile_authoring::{ProfileAvatarUpdate, ProfileBannerUpdate, Profile
 
 use super::*;
 
-const SIZES: [usize; 3] = [1_000, 2_000, 3_000];
+const SIZES: [usize; 3] = [1_000, 3_000, 10_000];
 
 /// Friends blocked and unblocked per size; the median of their timings is reported.
 const DECISION_SAMPLES: usize = 5;
@@ -645,7 +646,7 @@ fn one_friend_request_reduces_one_peer_and_no_account_fold() {
 
 #[test]
 #[ignore = "release measurement: cargo test -p hub-app --release --lib account_view_measurement -- --ignored --nocapture"]
-fn account_view_at_1000_2000_and_3000_friends_reports_per_peer_cost() {
+fn account_view_at_1000_3000_and_10000_friends_reports_per_peer_cost() {
     let rows = SIZES.map(measure);
     println!(
         "| friends | cold full build ms | one contact ms | whole view ms | profile fold ms (peers) | Space join fold ms (peers) |"
@@ -694,13 +695,37 @@ fn account_view_at_1000_2000_and_3000_friends_reports_per_peer_cost() {
             row.size, row.block_ms, row.block_peers, row.unblock_ms, row.unblock_peers,
         );
     }
+    // The cost assertion, by count: at every size one friend request reduces one peer row and
+    // folds no account, and a block or unblock reduces at most the decided peer.
+    for row in &rows {
+        assert_eq!(
+            row.request_peers, 1,
+            "{} friends: one request, one row",
+            row.size
+        );
+        assert_eq!(
+            row.request_folds, 0,
+            "{} friends: no account fold",
+            row.size
+        );
+        assert!(
+            row.block_peers <= 1 && row.unblock_peers <= 1,
+            "{} friends",
+            row.size
+        );
+    }
     // Owner rule: 2x friends ~ 1x cost for one friend action. Each block and unblock above
     // already read no whole-account evidence; the timings must not grow with the friend count
-    // either. Three times the friends stays under twice the time (linear cost would be 3x).
+    // either. Ten times the friends stays under twice the time (linear cost would be 10x).
     let [small, _, large] = &rows;
     for (action, small_ms, large_ms) in [
         ("block", small.block_ms, large.block_ms),
         ("unblock", small.unblock_ms, large.unblock_ms),
+        (
+            "request",
+            small.request_commit_ms + small.request_refresh_ms,
+            large.request_commit_ms + large.request_refresh_ms,
+        ),
     ] {
         println!(
             "{action}: {} -> {} friends costs x{:.2}",

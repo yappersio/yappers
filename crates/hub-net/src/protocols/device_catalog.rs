@@ -42,15 +42,15 @@ const MAX_CATALOG_PAGE_OVERHEAD_BYTES: usize = 16 * 1024;
 const MAX_CATALOG_SUMMARY_FIXED_BYTES: usize = 112;
 // Summary-only CatalogPage: unsigned274 (empty region included) + outer97 =371; catalog envelope7
 // (three v1 codes, payload length at most3, absent authority1) + frame header16.
-// The page index is at most 3327 (two varint bytes), and the summary count at
-// most 1024 (two). Each summary page consumes at least one unique bounded peer.
+// The page index takes at most three varint bytes (a full friend list's pages), and the
+// summary count at most 1024 (two). Each summary page consumes at least one unique bounded peer.
 #[cfg(test)]
-const MAX_CATALOG_SUMMARY_FRAME_OVERHEAD_BYTES: usize = 394;
+const MAX_CATALOG_SUMMARY_FRAME_OVERHEAD_BYTES: usize = 395;
 #[cfg(test)]
 const MAX_CATALOG_SUMMARY_PAYLOAD_BYTES: usize = 1024 * MAX_CATALOG_SUMMARY_FIXED_BYTES
     + hub_core::device_catalog::MAX_PEER_GOVERNANCE_TARGETS
         * hub_core::ids::GovernanceOpId::BYTE_LEN;
-// CatalogIdBody bounds all entries, refs and summaries together at64MiB.
+// CatalogIdBody bounds all entries, refs and summaries together at32MiB.
 // The referenced manifest/card bodies add at most12MiB. Every legal page
 // consumes one unique element; its fixed signed framing/cursors fit768B.
 // Add the supported profile population, at most one frame per card and a terminal empty page.
@@ -698,7 +698,9 @@ fn prepare_profile_cards(
             // A card's bytes plus its length prefix.
             let len = card.len() + 3;
             if exchange_card_bytes + len > MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES {
-                return Err(DeviceCatalogServiceError::ResponseTooLarge);
+                // The exchange's card bytes are spent: the rest are left out.
+                cards = Vec::new().into_iter().peekable();
+                break;
             }
             if frame_bytes + len > MAX_CATALOG_FRAME_PROFILE_CARD_BYTES
                 || frame.len() == MAX_CATALOG_PROFILE_PAGE_ENTRIES

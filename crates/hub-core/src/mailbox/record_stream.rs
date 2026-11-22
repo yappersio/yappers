@@ -67,7 +67,7 @@ pub fn write_recovery_stream<'a>(
     pages: impl IntoIterator<Item = &'a GovernancePageBytes>,
     writer: &mut (impl Write + ?Sized),
 ) -> Result<usize, RecordFramingError> {
-    write_stream::<RecoveryStart, 77080259>(start, pages, writer)
+    write_stream::<RecoveryStart, 85558980>(start, pages, writer)
 }
 
 /// Writes CB<AccountAuthorityStart> followed by its declared governance CB pages.
@@ -87,7 +87,7 @@ pub fn read_recovery_stream<E>(
     reader: &mut (impl Read + ?Sized),
     stage: impl FnMut(&GovernancePageBytes) -> Result<(), E>,
 ) -> Result<RecoveryStart, RecordStreamError<E>> {
-    read_stream::<RecoveryStart, 77080259, E>(reader, stage)
+    read_stream::<RecoveryStart, 85558980, E>(reader, stage)
 }
 
 /// Reads a complete authority stream, staging pages without installing account state.
