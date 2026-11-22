@@ -1185,7 +1185,11 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     // REC-11: the proven friends the restore met before Ready, then each one this search meets.
     let mut relinks = JoinSet::new();
     if let Some(app) = app.upgrade() {
-        for (candidate, holder) in app.account_restore.proven_holders.take() {
+        for (candidate, holder) in app
+            .account_restore
+            .proven_holders
+            .take(app.store().data_dir())
+        {
             relinks.spawn(relink(
                 Arc::clone(&app),
                 search.endpoint.clone(),
