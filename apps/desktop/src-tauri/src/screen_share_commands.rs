@@ -88,6 +88,18 @@ pub async fn screen_share_set_help_relay(
         .map_err(Into::into)
 }
 
+/// Turns the built-in screen capture on or off (Windows, Settings > Voice).
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub fn screen_share_set_native_capture(
+    enabled: bool,
+    state: Active,
+) -> Result<ScreenShareSettingsResponse, CommandError> {
+    state
+        .screen_share_set_native_capture(enabled)
+        .map_err(Into::into)
+}
+
 /// Keeps the stream volume, a gain of `0..=200` percent and a mute.
 #[tauri::command]
 pub fn screen_share_set_stream_volume(

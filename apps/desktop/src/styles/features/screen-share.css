@@ -1099,6 +1099,19 @@
   font: var(--hub-type-caption);
 }
 
+/* "Built-in screen capture" (Windows) sits under it in the same group. */
+.hub-scope-native-capture.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin-block-start: var(--hub-space-4);
+}
+
+.hub-scope-native-capture.hub-part-failed {
+  margin: 0;
+  color: var(--hub-danger-ink);
+  font: var(--hub-type-caption);
+}
+
 /* ------------------------------------------------------------------------
  * Reduced motion and forced colours.
  */
@@ -1130,4 +1143,44 @@
   .hub-scope-stream-stage.hub-part-root {
     border: 1px solid CanvasText;
   }
+}
+
+/* The app's own source picker (Windows native capture): thumbnails in the Go Live card look. */
+.hub-scope-native-sources.hub-part-root {
+  min-width: 0;
+  max-block-size: min(46vh, 420px);
+  overflow-y: auto;
+  padding-block: var(--hub-space-1);
+}
+
+.hub-scope-native-sources.hub-part-thumbnail,
+.hub-scope-native-sources.hub-part-blank {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  max-block-size: 96px;
+  object-fit: contain;
+  border-radius: var(--hub-radius-sm);
+  background: var(--hub-surface-sunken);
+}
+
+.hub-scope-native-sources.hub-part-loading {
+  display: grid;
+  place-items: center;
+  min-block-size: 120px;
+}
+
+.hub-scope-native-sources.hub-part-empty {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-body);
+}
+
+/* A long window title stays within two lines; the whole title is its tooltip. */
+.hub-scope-native-sources.hub-part-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }

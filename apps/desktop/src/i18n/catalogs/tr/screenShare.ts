@@ -12,6 +12,15 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   stopLabel: "Ekran paylaşımını durdur",
   changeSource: "Kaynağı değiştir",
   changeSourceLabel: "Paylaşmak için başka bir ekran ya da pencere seç",
+  // The app's own source picker (Windows).
+  chooseScreen: "Bir ekran seç",
+  chooseWindow: "Bir pencere seç",
+  noScreens: "Paylaşılacak ekran bulunamadı.",
+  noWindows: "Paylaşılacak pencere yok. Önce paylaşmak istediğin uygulamayı aç.",
+  screenNumber: (number: number) => `Ekran ${number}`,
+  sourceMinimized: "Simge durumunda",
+  sourceSize: (width: number, height: number) => `${width}×${height}`,
+  shareThis: "Paylaş",
   qualityLabel: "Yayın kalitesi",
   qualityHint: "Değişiklik canlı uygulanır; yayın sürer.",
   previewLabel: "Paylaştığının önizlemesi",
@@ -40,6 +49,15 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   statsEncode: (fps: number, repeated: number, ms: string) =>
     `Kodlama ${fps} fps (${repeated} tekrar) · ${ms} ms`,
   statsSent: (fps: number) => `Gönderilen ${fps} fps`,
+  nativeCapture: "Yerleşik ekran yakalama",
+  nativeCaptureHint:
+    "Pencereleri ve oyunları akıcı paylaşır. Bu bilgisayarda ekran paylaşımı çalışmazsa kapat.",
+  nativeCaptureFailed: "Ayar değiştirilemedi. Yeniden dene.",
+  statsPathPage: "Yakalama: uygulamanın sayfasında",
+  statsPathNative: (way: "monitor" | "crop" | "window", encoder: "hardware" | "software") =>
+    `Yakalama: yerleşik, ${
+      way === "monitor" ? "tüm ekran" : way === "crop" ? "ekranından kesilen pencere" : "pencere"
+    } · ${encoder === "hardware" ? "GPU" : "yazılım"} kodlayıcı`,
   statsBitrate: (mbit: string, bpp: string) => `Bit hızı ${mbit} Mbit/s · ${bpp} bpp`,
   statsKeyframes: (count: number) => `Anahtar kareler ${count}`,
   statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>

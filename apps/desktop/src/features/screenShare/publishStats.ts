@@ -11,13 +11,19 @@
 //   - Captured, encoded (of which repeated by the pacer) and sent frames a second side by side
 //     tell where a low frame rate comes from: the source, the encoder or the way out.
 
-import type { MediaTrack } from "../../bridge/screenShareBridge";
+import type { MediaTrack, NativeShareStats, NativeWay } from "../../bridge/screenShareBridge";
 import type { EncodeEncodingStats } from "./encodeRuntime";
 import type { Size } from "./screenSharePresets";
 import type { PushPipelineStats } from "./pushPipeline";
 
+/** Which capture and encoder made a share's frames. */
+export type SharePath =
+  | { kind: "page" }
+  | { kind: "native"; way: NativeWay; encoder: NativeShareStats["encoder"] };
+
 /** One encoding's numbers for the last window. */
 export interface PublishStats {
+  path: SharePath;
   track: MediaTrack;
   encoding: number;
   captureFps: number;
@@ -137,6 +143,7 @@ export function publishStatsOf(
     const encoded = entry?.encoded ?? 0;
     const bitrateBps = entry === undefined ? 0 : Math.round((entry.bytes * 8) / seconds);
     return {
+      path: { kind: "page" } as const,
       track,
       encoding: plan.id,
       captureFps: captured / seconds,
@@ -162,4 +169,27 @@ export function publishStatsOf(
   next.seenHost = window.seenHost;
   next.seenSent = window.seenSent;
   return { stats, next };
+}
+
+/** A native capture's window (Windows) as the Stats show it: the screen track's one encoding. */
+export function nativePublishStats(stats: NativeShareStats, asked: Size): PublishStats {
+  const seconds = Math.max(0.001, stats.windowMs / 1_000);
+  return {
+    path: { kind: "native", way: stats.way, encoder: stats.encoder },
+    track: "screen",
+    encoding: 0,
+    captureFps: stats.captured / seconds,
+    delivered: null,
+    asked,
+    encodeFps: stats.encoded / seconds,
+    repeatedFps: stats.repeated / seconds,
+    sentFps: stats.sent / seconds,
+    encodeMs: 0,
+    bitrateBps: 0,
+    keyframes: 0,
+    droppedEncoderQueue: 0,
+    droppedPipeline: 0,
+    droppedHost: Math.max(0, stats.encoded - stats.sent),
+    bitsPerPixel: 0,
+  };
 }

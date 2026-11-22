@@ -75,6 +75,8 @@ function fakeRust() {
   } satisfies NativeShareHandle;
   let answer: () => Promise<NativeShareHandle> = async () => handle;
   const cancelPick = vi.fn(async () => undefined);
+  const pickSource = vi.fn(async (_surface: "monitor" | "window"): Promise<string | null> => "w:42");
+  const closePickSource = vi.fn();
   const dependencies: NativeShareDependencies = {
     start: (next, events) => {
       asked.push(next);
@@ -82,11 +84,15 @@ function fakeRust() {
       return answer();
     },
     cancelPick,
+    pickSource: (surface) => pickSource(surface),
+    closePickSource,
     errorCode: (error) => (error as { code: string }).code,
   };
   return {
     dependencies,
     cancelPick,
+    pickSource,
+    closePickSource,
     asked,
     handle,
     answer(next: () => Promise<NativeShareHandle>) {
@@ -128,6 +134,48 @@ describe("going live natively", () => {
     });
     expect(state.preview).toBeNull();
     expect(state.encoding).toBeNull();
+  });
+
+  it("hands the app's own picker's choice to Rust and changes source through that picker", async () => {
+    const rust = fakeRust();
+    const controller = createNativeShareController(rust.dependencies);
+    expect(await controller.start(request({ sourceId: "w:7" }))).toEqual({ ok: true });
+    expect(rust.asked).toEqual([{ surface: "window", quality: Q1080, sound: true, source: "w:7" }]);
+    expect(await controller.changeSource()).toEqual({ ok: true });
+    expect(rust.pickSource).toHaveBeenCalledExactlyOnceWith("window");
+    expect(rust.handle.changeSource).toHaveBeenCalledExactlyOnceWith("w:42");
+  });
+
+  it("changes nothing when the app's own picker is closed", async () => {
+    const rust = fakeRust();
+    const controller = createNativeShareController(rust.dependencies);
+    await controller.start(request({ sourceId: "w:7" }));
+    rust.pickSource.mockResolvedValueOnce(null);
+    expect(await controller.changeSource()).toEqual({ ok: false, reason: "cancelled" });
+    expect(rust.handle.changeSource).not.toHaveBeenCalled();
+    expect(controller.getState().phase).toBe("live");
+  });
+
+  it("closes an open Change source list when the share ends, and a late pick changes nothing", async () => {
+    const rust = fakeRust();
+    const controller = createNativeShareController(rust.dependencies);
+    await controller.start(request({ sourceId: "w:7" }));
+    let pick!: (id: string | null) => void;
+    rust.pickSource.mockImplementationOnce(() => new Promise((resolve) => (pick = resolve)));
+    const changing = controller.changeSource();
+    await Promise.resolve();
+    rust.events().onEnded("stopped");
+    expect(rust.closePickSource).toHaveBeenCalled();
+    pick("w:9");
+    expect(await changing).toEqual({ ok: false, reason: "cancelled" });
+    expect(rust.handle.changeSource).not.toHaveBeenCalled();
+  });
+
+  it("shows the system's picker again where the share started without its own", async () => {
+    const { rust, controller } = await live();
+    expect(await controller.changeSource()).toEqual({ ok: true });
+    expect(rust.pickSource).not.toHaveBeenCalled();
+    expect(rust.handle.changeSource).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
   it("changes Best for through the native update, without a restart", async () => {
@@ -174,7 +222,7 @@ describe("going live natively", () => {
     const cases = [
       ["screen_share_capture_cancelled", { reason: "cancelled" }],
       ["screen_share_capture_denied", { reason: "capture_denied" }],
-      ["screen_share_capture_failed", { reason: "capture_failed", name: "ScreenCaptureKit" }],
+      ["screen_share_capture_failed", { reason: "capture_failed", name: "NativeCapture" }],
       ["screen_share_not_in_call", { reason: "backend", code: "screen_share_not_in_call" }],
     ] as const;
     for (const [code, failure] of cases) {
@@ -424,6 +472,34 @@ describe("the routed controller", () => {
     await routed.start(request({ capabilities: nativeCapabilities(false) }));
     expect(webview.controller.start).toHaveBeenCalledOnce();
     expect(heard).toHaveBeenCalled();
+  });
+
+  it("falls back to the page's capture when the native one cannot start on this machine", async () => {
+    const webview = stub();
+    const native = stub();
+    native.controller.start.mockResolvedValueOnce({
+      ok: false,
+      reason: "capture_failed",
+      name: "NativeCapture",
+    } as never);
+    const routed = createRoutedShareController(webview.controller, native.controller);
+    expect(await routed.start(request({ sourceId: "w:7" }))).toEqual({ ok: true });
+    expect(webview.controller.start).toHaveBeenCalledOnce();
+    const asked = webview.controller.start.mock.calls[0] as unknown as [StartRequest];
+    expect(asked[0].sourceId).toBeUndefined();
+    expect(asked[0].capabilities.native).toBe(false);
+    webview.set("live");
+    await routed.stop();
+    expect(webview.controller.stop).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a cancelled native pick cancelled, without the page's picker", async () => {
+    const webview = stub();
+    const native = stub();
+    native.controller.start.mockResolvedValueOnce({ ok: false, reason: "cancelled" } as never);
+    const routed = createRoutedShareController(webview.controller, native.controller);
+    expect(await routed.start(request({ sourceId: "w:7" }))).toEqual({ ok: false, reason: "cancelled" });
+    expect(webview.controller.start).not.toHaveBeenCalled();
   });
 
   it("sends a video device to the page's own capture on a Mac", async () => {

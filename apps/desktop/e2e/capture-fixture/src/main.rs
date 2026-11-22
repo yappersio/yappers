@@ -11,6 +11,8 @@
 //!   uses on Windows 10 1903 and later).
 //! - `--target monitor`: DXGI Desktop Duplication of the primary monitor (what Chromium's screen
 //!   capture uses by default). It draws no border, unlike a WGC monitor capture on Windows 10.
+//! - `--target none`: no capture here; the first line names the source
+//!   window's handle for the app's own capture to measure (`native_measure`).
 //! - `--cover`: a topmost window, also off-screen, covers the source window.
 //! - `--item-check`: only says whether the foreground window can be a WGC capture item (no
 //!   capture starts), the control for the off-screen source window, which Windows 10 22H2
@@ -94,6 +96,9 @@ enum Content {
 enum Target {
     Window,
     Monitor,
+    /// No capture here: another process (the app's own capture) measures
+    /// the source window, whose handle the first line names.
+    None,
 }
 
 struct Options {
@@ -128,15 +133,15 @@ fn options() -> Options {
                 index += 1;
             }
             "--target" => {
-                options.target = if value == "monitor" {
-                    Target::Monitor
-                } else {
-                    Target::Window
+                options.target = match value {
+                    "monitor" => Target::Monitor,
+                    "none" => Target::None,
+                    _ => Target::Window,
                 };
                 index += 1;
             }
             "--seconds" => {
-                options.seconds = value.parse().unwrap_or(10).clamp(1, 60);
+                options.seconds = value.parse().unwrap_or(10).clamp(1, 600);
                 index += 1;
             }
             "--interval" => {
@@ -453,6 +458,7 @@ fn main() -> Result<()> {
     let (window_capture, monitor_thread) = match options.target {
         Target::Window => (Some(capture_window(hwnd, captured.clone())), None),
         Target::Monitor => (None, Some(capture_monitor(stop.clone(), captured.clone()))),
+        Target::None => (None, None),
     };
     if let Some(Err(error)) = &window_capture {
         eprintln!("window capture failed: {error}");
@@ -460,20 +466,21 @@ fn main() -> Result<()> {
     // SAFETY: a point query; the handle is only printed.
     let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
     println!(
-        "{{\"content\":\"{}\",\"target\":\"{}\",\"cover\":{},\"interval\":{},\"monitor\":{}}}",
+        "{{\"content\":\"{}\",\"target\":\"{}\",\"cover\":{},\"interval\":{},\"monitor\":{},\"window\":{}}}",
         if options.content == Content::D3d {
             "d3d"
         } else {
             "gdi"
         },
-        if options.target == Target::Window {
-            "window"
-        } else {
-            "monitor"
+        match options.target {
+            Target::Window => "window",
+            Target::Monitor => "monitor",
+            Target::None => "none",
         },
         options.cover,
         options.interval,
-        monitor.0 as isize
+        monitor.0 as isize,
+        hwnd.0 as isize
     );
     let start = Instant::now();
     let (mut last_made, mut last_captured) = (

@@ -191,6 +191,11 @@ function StatsPopover({ stats }: { stats: readonly PublishStats[] }) {
                 <p data-scope="share-stats" data-part="title" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-title">
                   {text.statsEncoding(entry.encoding)}
                 </p>
+                <p data-scope="share-stats" data-part="row" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {entry.path.kind === "page"
+                    ? text.statsPathPage
+                    : text.statsPathNative(entry.path.way, entry.path.encoder)}
+                </p>
                 <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
                   {text.statsCapture(Math.round(entry.captureFps), size(entry.delivered), size(entry.asked))}
                 </p>

@@ -142,12 +142,14 @@ impl CaptureConfig {
 /// Lets captured frames through at no more than a frame rate (see the module
 /// doc). A frame a little early still counts as on time, so a 60 fps capture
 /// paced to 30 fps passes every other frame however its timestamps jitter.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug)]
 pub(crate) struct FramePacer {
     interval_us: u64,
     last_us: Option<u64>,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl FramePacer {
     pub(crate) fn new(fps: u8) -> Self {
         Self {

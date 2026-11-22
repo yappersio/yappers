@@ -128,6 +128,8 @@ wry = { version = "=0.55.1", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# The native share picker's thumbnails: the PNG encoder hub-app already builds.
+png = "=0.18.1"
 # WebView2's browser accelerator keys off in release builds (owner decision
 # D17); the versions Tauri's runtime already uses.
 webview2-com = "=0.38.2"
@@ -145,9 +147,29 @@ windows-future = { version = "=0.3.2", default-features = false }
 # event: Win32_Security and Win32_System_Threading, which hub-audio-platform
 # already enables on this same crate.
 # The heap trim (heap_trim.rs): Win32_System_Memory's HeapSetInformation.
+# The native screen capture (state/screen_share/native/windows*, owner 2026-11-21):
+# Windows.Graphics.Capture, DXGI Desktop Duplication, the D3D11 video processor and
+# the Media Foundation H.264 encoder; features of this same crate, nothing fetched.
 windows = { workspace = true, features = [
     "Data_Xml_Dom",
     "Foundation",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_WindowsAndMessaging",
     "Networking_Connectivity",
     "Security_Credentials_UI",
     "UI_Notifications",
@@ -163,6 +185,7 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_System_WinRT",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
     "Win32_Foundation",
     "Win32_UI_Shell",
 ] }

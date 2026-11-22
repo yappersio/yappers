@@ -103,7 +103,7 @@ mod scoped_settings_commands;
 mod scoped_voice_commands;
 mod scoped_word_filter_commands;
 mod screen_share_commands;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod screen_share_native_commands;
 mod secret_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1024,6 +1024,8 @@ pub fn run() {
             screen_share_commands::screen_share_settings,
             screen_share_commands::screen_share_report_media_error,
             screen_share_commands::screen_share_set_help_relay,
+            #[cfg(target_os = "windows")]
+            screen_share_commands::screen_share_set_native_capture,
             screen_share_commands::screen_share_set_stream_volume,
             screen_share_commands::screen_share_state,
             screen_share_commands::screen_share_streamers,
@@ -1045,16 +1047,18 @@ pub fn run() {
             screen_share_commands::screen_share_unsubscribe,
             screen_share_commands::screen_share_unsubscribe_all,
             screen_share_commands::screen_share_report_stats,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_start_native,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_change_source_native,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_cancel_pick_native,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_update_native,
             #[cfg(target_os = "macos")]
             screen_share_native_commands::screen_share_open_capture_settings,
+            #[cfg(target_os = "windows")]
+            screen_share_native_commands::screen_share_native_sources,
             dm_attachment_commands::pick_dm_attachments,
             dm_attachment_commands::discard_dm_attachment_selection,
             dm_attachment_commands::remove_dm_attachment_selection_file,

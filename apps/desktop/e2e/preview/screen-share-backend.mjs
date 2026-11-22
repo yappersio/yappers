@@ -151,6 +151,7 @@ export function screenShareBackend(context, options = {}) {
     // The preview plays a Windows desktop, or a Mac where Rust captures (`capture: "native"`):
     // either captures the system's sound.
     capture: script?.capture ?? "webview",
+    nativeCapture: true,
     streamAudio: (script?.capture ?? "webview") !== "none",
     streamVolume: { gainPercent: 100, muted: false },
     live: null,
@@ -305,7 +306,52 @@ export function screenShareBackend(context, options = {}) {
         { id: 1, width: 320, height: 180, fps: 15, targetBps: 150_000, floorBps: 75_000 },
       ],
       camera: true,
+      ownPicker: state.capture === "native" && script?.ownPicker === true,
+      nativeCapture: script?.ownPicker === true ? state.nativeCapture : null,
     };
+  }
+
+  /** The app's own picker's sources (a Windows native capture): drawn pictures, no real screen. */
+  function nativeSources(surface) {
+    const draw = (hue, label) => {
+      if (typeof document === "undefined") return null;
+      const canvas = document.createElement("canvas");
+      canvas.width = 240;
+      canvas.height = 135;
+      const context = canvas.getContext("2d");
+      if (context === null) return null;
+      const sky = context.createLinearGradient(0, 0, 240, 135);
+      sky.addColorStop(0, `hsl(${hue} 55% 42%)`);
+      sky.addColorStop(1, `hsl(${(hue + 40) % 360} 60% 22%)`);
+      context.fillStyle = sky;
+      context.fillRect(0, 0, 240, 135);
+      context.fillStyle = "rgba(255,255,255,0.85)";
+      context.fillRect(0, 0, 240, 14);
+      context.fillStyle = "rgba(255,255,255,0.25)";
+      context.fillRect(16, 30, 120, 10);
+      context.fillRect(16, 48, 160, 8);
+      context.fillRect(16, 62, 140, 8);
+      context.fillStyle = `hsl(${(hue + 180) % 360} 70% 60%)`;
+      context.beginPath();
+      context.arc(196, 92, 22, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = "rgba(0,0,0,0.55)";
+      context.font = "bold 9px sans-serif";
+      context.fillText(label, 6, 10);
+      return canvas.toDataURL("image/png");
+    };
+    if (surface === "monitor") {
+      return [
+        { id: "m:0:0", surface, title: "", number: 1, width: 2560, height: 1440, minimized: false, thumbnail: draw(210, "") },
+        { id: "m:0:1", surface, title: "", number: 2, width: 1920, height: 1080, minimized: false, thumbnail: draw(150, "") },
+      ];
+    }
+    return [
+      { id: "w:101", surface, title: "Guild Wars 2", width: 1920, height: 1080, number: null, minimized: false, thumbnail: draw(28, "Guild Wars 2") },
+      { id: "w:102", surface, title: "Notes — trip plan.md", width: 1280, height: 860, number: null, minimized: false, thumbnail: draw(260, "Notes") },
+      { id: "w:103", surface, title: "Uzun pencere başlığı olan bir uygulama penceresi, kırpılması gerekir", width: 1600, height: 900, number: null, minimized: false, thumbnail: draw(330, "Browser") },
+      { id: "w:104", surface, title: "Music", width: 1024, height: 768, number: null, minimized: true, thumbnail: null },
+    ];
   }
 
   /** The voice channel a scripted streamer shares in changed: readers ask again who is live. */
@@ -574,6 +620,16 @@ export function screenShareBackend(context, options = {}) {
       const place = requireCall();
       if (state.live !== null) refuse("screen_share_already_live");
       return goLive(place, "screen", nativeSettings(args.request), args.events);
+    },
+    screen_share_set_native_capture(args) {
+      state.nativeCapture = args.enabled === true;
+      state.capture = state.nativeCapture ? "native" : "webview";
+      changed();
+      return settingsView();
+    },
+    screen_share_native_sources(args) {
+      if (state.capture !== "native") refuse("screen_share_capture_unavailable");
+      return nativeSources(args.request.surface);
     },
     screen_share_change_source_native() {
       if (state.live === null) refuse("screen_share_not_live");

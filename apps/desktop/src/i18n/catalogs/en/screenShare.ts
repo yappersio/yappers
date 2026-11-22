@@ -18,6 +18,15 @@ export const screenShareMessages = {
   stopLabel: "Stop sharing your screen",
   changeSource: "Change source",
   changeSourceLabel: "Choose another screen or window to share",
+  // The app's own source picker (Windows).
+  chooseScreen: "Choose a screen",
+  chooseWindow: "Choose a window",
+  noScreens: "No screen to share was found.",
+  noWindows: "No window to share. Open the app you want to share first.",
+  screenNumber: (number: number) => `Screen ${number}`,
+  sourceMinimized: "Minimized",
+  sourceSize: (width: number, height: number) => `${width}×${height}`,
+  shareThis: "Share",
   qualityLabel: "Stream quality",
   qualityHint: "Changes apply live; the stream keeps running.",
   previewLabel: "Preview of what you share",
@@ -46,6 +55,15 @@ export const screenShareMessages = {
   statsEncode: (fps: number, repeated: number, ms: string) =>
     `Encode ${fps} fps (${repeated} repeated) · ${ms} ms`,
   statsSent: (fps: number) => `Sent ${fps} fps`,
+  nativeCapture: "Built-in screen capture",
+  nativeCaptureHint:
+    "Shares windows and games smoothly. Turn it off if sharing your screen fails on this computer.",
+  nativeCaptureFailed: "The setting couldn't be changed. Try again.",
+  statsPathPage: "Capture: in the app's page",
+  statsPathNative: (way: "monitor" | "crop" | "window", encoder: "hardware" | "software") =>
+    `Capture: built-in, ${
+      way === "monitor" ? "whole screen" : way === "crop" ? "window cut from its screen" : "window"
+    } · ${encoder === "hardware" ? "GPU" : "software"} encoder`,
   statsBitrate: (mbit: string, bpp: string) => `Bitrate ${mbit} Mbit/s · ${bpp} bpp`,
   statsKeyframes: (count: number) => `Keyframes ${count}`,
   statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>

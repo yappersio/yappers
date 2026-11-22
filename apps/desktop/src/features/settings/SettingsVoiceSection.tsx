@@ -1,5 +1,6 @@
 import { useI18n } from "../../i18n/I18nProvider";
 import { HelpRelaySwitch } from "../screenShare/HelpRelaySwitch";
+import { NativeCaptureSwitch } from "../screenShare/NativeCaptureSwitch";
 import { ScopedVoiceMicTestPanel } from "../scopedSpaces/ScopedVoiceMicTestPanel";
 import { ScopedVoiceNoiseSuppression } from "../scopedSpaces/ScopedVoiceNoiseSuppression";
 import { ScopedVoiceSettings } from "../scopedSpaces/ScopedVoiceSettings";
@@ -35,6 +36,7 @@ export function SettingsVoiceSection() {
       </SettingsGroup>
       <SettingsGroup>
         <HelpRelaySwitch />
+        <NativeCaptureSwitch />
       </SettingsGroup>
       {/* Mute and deafen keys need a keyboard: a phone has none to bind (#30). */}
       {!isMobileRuntime() && <SettingsKeyboardGroup />}

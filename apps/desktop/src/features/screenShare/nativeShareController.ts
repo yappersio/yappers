@@ -32,6 +32,8 @@ import {
 } from "../../bridge/screenShareBridge";
 
 import { presetOf } from "./capabilityProbe";
+import { closeNativeSourcePicker, pickNativeSource } from "./NativeSourcePicker";
+import { nativePublishStats } from "./publishStats";
 import type {
   BestFor,
   ShareController,
@@ -47,6 +49,13 @@ export interface NativeShareDependencies {
   start(request: NativeShareRequest, handlers: SharerHandlers): Promise<NativeShareHandle>;
   /** Closes the system's picker, if one is open, as cancelled. */
   cancelPick(): Promise<void>;
+  /**
+   * The app's own picker for Change source (Windows): the chosen source's id, or `null` when it
+   * was closed.
+   */
+  pickSource(surface: "monitor" | "window"): Promise<string | null>;
+  /** Closes that picker, if open, as `null`: the share ended. */
+  closePickSource(): void;
   errorCode(error: unknown): string;
 }
 
@@ -87,7 +96,7 @@ function failureOf(code: string): ShareFailure {
     case "screen_share_capture_denied":
       return { reason: "capture_denied" };
     case "screen_share_capture_failed":
-      return { reason: "capture_failed", name: "ScreenCaptureKit" };
+      return { reason: "capture_failed", name: "NativeCapture" };
     default:
       return { reason: "backend", code };
   }
@@ -128,6 +137,8 @@ export function createNativeShareController(
   ): Promise<void> {
     if (candidate.over) return;
     candidate.over = true;
+    // A Change source list open for this share goes with it.
+    dependencies.closePickSource();
     const ended = reason === "stopped" ? null : { reason };
     const handle = stopBackend ? candidate.handle : null;
     if (handle === null) {
@@ -163,6 +174,16 @@ export function createNativeShareController(
       noticeSeq += 1;
       update({ notice: { kind: "sound_blocked", seq: noticeSeq } });
     },
+    onNativeStats: (stats) => {
+      if (!running(candidate)) return;
+      const preset = presetOf(
+        candidate.request.capabilities,
+        candidate.quality.resolution,
+        candidate.quality.frameRate,
+      );
+      const asked = { width: preset?.maxWidth ?? 0, height: preset?.maxHeight ?? 0 };
+      update({ stats: [nativePublishStats(stats, asked)] });
+    },
     onEnded: (reason) => void teardown(candidate, reason, false),
   });
 
@@ -196,7 +217,12 @@ export function createNativeShareController(
       let handle: NativeShareHandle;
       try {
         handle = await dependencies.start(
-          { surface, quality, sound: candidate.sound },
+          {
+            surface,
+            quality,
+            sound: candidate.sound,
+            ...(request.sourceId === undefined ? {} : { source: request.sourceId }),
+          },
           handlersOf(candidate),
         );
       } catch (error) {
@@ -244,8 +270,18 @@ export function createNativeShareController(
 
   const changeSource = (): Promise<ShareResult> =>
     change(async (candidate, handle) => {
+      // A share started from the app's own picker changes its source there too.
+      let source: string | undefined;
+      if (candidate.request.sourceId !== undefined) {
+        const picked = await dependencies.pickSource(
+          candidate.request.surface === "window" ? "window" : "monitor",
+        );
+        // Closed, or the share ended while the list was open: nothing changes.
+        if (picked === null || !running(candidate)) return { ok: false, reason: "cancelled" };
+        source = picked;
+      }
       try {
-        await handle.changeSource();
+        await handle.changeSource(source);
       } catch (error) {
         return failed(error);
       }
@@ -352,6 +388,8 @@ export function nativeShareDependencies(): NativeShareDependencies {
   return {
     start: startNativeScreenShare,
     cancelPick: cancelNativeScreenSharePick,
+    pickSource: pickNativeSource,
+    closePickSource: closeNativeSourcePicker,
     errorCode: commandErrorCode,
   };
 }
@@ -361,6 +399,15 @@ export function nativeShareDependencies(): NativeShareDependencies {
  * capabilities name (`capabilities.native`), and everything else to the one that started last.
  * Only one shares at a time.
  */
+/** Whether a native start failed in a way the page's capture may not (not a cancel or a refusal). */
+function nativeCannotStart(result: ShareResult): boolean {
+  if (result.ok) return false;
+  return (
+    result.reason === "capture_failed" ||
+    (result.reason === "backend" && result.code === "screen_share_capture_unavailable")
+  );
+}
+
 export function createRoutedShareController(
   webview: ShareController,
   native: ShareController,
@@ -387,7 +434,16 @@ export function createRoutedShareController(
         active = chosen;
         notify();
       }
-      return chosen.start(request);
+      const result = await chosen.start(request);
+      // A native capture that cannot start on this machine (Windows' own picker) gives way to the
+      // page's capture: the platform's picker opens for the same kind of source.
+      if (chosen === native && request.sourceId !== undefined && nativeCannotStart(result)) {
+        const { sourceId: _sourceId, ...rest } = request;
+        active = webview;
+        notify();
+        return webview.start({ ...rest, capabilities: { ...rest.capabilities, native: false } });
+      }
+      return result;
     },
     changeSource: () => active.changeSource(),
     setQuality: (quality) => active.setQuality(quality),

@@ -20,6 +20,13 @@ const SCREEN_SHARE_WORLDS = {
   "screen-share-unsupported": { streamers: LOUNGE_STREAM, viewers: [], capture: "none" },
   // A Mac: Rust captures natively behind the system's picker (SS8).
   "screen-share-native": { streamers: LOUNGE_STREAM, viewers: ["aiko", "kenji"], capture: "native" },
+  // A Windows PC whose native capture lists the screens and windows in the app's own picker.
+  "screen-share-native-picker": {
+    streamers: LOUNGE_STREAM,
+    viewers: ["aiko", "kenji"],
+    capture: "native",
+    ownPicker: true,
+  },
   // A Mac whose Screen Recording permission is off: the capture is refused.
   "screen-share-native-denied": {
     streamers: [],
