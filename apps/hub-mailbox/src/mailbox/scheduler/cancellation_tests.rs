@@ -65,7 +65,7 @@ async fn cancelled_blocking_preparation_keeps_its_source_lease_until_completion(
     }));
     let running = Arc::clone(&scheduler);
     let pending =
-        tokio::spawn(async move { running.submit(input(81).await, Source::Relayed).await });
+        tokio::spawn(async move { running.submit(input(81).await, direct_source()).await });
     tokio::time::timeout(Duration::from_secs(2), waiting)
         .await
         .unwrap()
@@ -77,11 +77,11 @@ async fn cancelled_blocking_preparation_keeps_its_source_lease_until_completion(
         executing.push(
             scheduler
                 .admission
-                .acquire(Source::Relayed, admission::Class::Ordinary, false)
+                .acquire(direct_source(), admission::Class::Ordinary, false)
                 .unwrap(),
         );
     }
-    let blocked_result = scheduler.submit(input(85).await, Source::Relayed).await;
+    let blocked_result = scheduler.submit(input(85).await, direct_source()).await;
     let retained = matches!(
         blocked_result,
         Err(SubmitError::Store(StoreError::RetryLater))
@@ -99,4 +99,9 @@ async fn cancelled_blocking_preparation_keeps_its_source_lease_until_completion(
         retained,
         "cancelled CPU work released its source lease too soon"
     );
+}
+
+/// A direct source: per-source caps apply to direct sources only.
+fn direct_source() -> Source {
+    Source::of(Some(std::net::Ipv4Addr::new(198, 51, 100, 1).into()))
 }

@@ -159,18 +159,33 @@ impl Shared {
                     Err(error) => error_reply(kind, id, error.code()),
                 })
                 .collect::<Result<Vec<_>, _>>()?,
-            Operation::Request(request) => one!(
-                self.store()?
-                    .request_put_verified(sample, context, &request, prepared.work())?
-                    .into_outcome()
-            ),
+            Operation::Request(request) => {
+                let result =
+                    self.store()?
+                        .request_put_verified(sample, context, &request, prepared.work());
+                // The spam signal counts admissions and spam-like refusals.
+                if result
+                    .as_ref()
+                    .err()
+                    .is_none_or(super::signals::spam_refusal)
+                {
+                    self.signals.record_request(
+                        &context.remote_endpoint,
+                        prepared.source(),
+                        result.is_ok(),
+                        sample.wall_ms,
+                    );
+                }
+                one!(result?.into_outcome())
+            }
             Operation::Challenge(request) => one!(
                 self.work_offer(
                     context,
                     &request,
                     self.store()?
                         .time_for_reply(sample)?
-                        .ok_or(StoreError::Clock)?
+                        .ok_or(StoreError::Clock)?,
+                    prepared.source(),
                 )?
             ),
             mutation => {

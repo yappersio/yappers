@@ -24,8 +24,8 @@ impl Shared {
     ) -> Result<DescribeReply, StoreError> {
         let server_time_ms = self.store()?.time_for_reply(sample)?;
         let certificate = if request.signup.is_some() {
-            let (mut options, verified) = prepared.signup()?;
-            options.require_work = self.work_bits(
+            let (mut options, verified, source) = prepared.signup()?;
+            options.require_work |= self.work_bits(
                 hub_core::mailbox::work::WorkPurpose::SIGNUP,
                 server_time_ms.ok_or(StoreError::Clock)?,
             )? > 0;
@@ -39,7 +39,8 @@ impl Shared {
                         options,
                         sample,
                         verified.as_ref(),
-                    )?
+                    )
+                    .inspect(|_| self.signals.record_signup(source, sample.wall_ms))?
                     .into_outcome(),
             )?)
         } else {

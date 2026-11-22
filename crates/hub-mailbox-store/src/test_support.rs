@@ -143,9 +143,13 @@ impl Fixture {
                 &contexts[0].request_id,
             )
             .unwrap();
+        // The fixture's own enrollment comes from an endpoint no test uses,
+        // so a test's first signup is its endpoint's first of the day.
+        let mut enrollment = contexts[0].clone();
+        enrollment.remote_endpoint = [250; 32];
         let certificate = store
             .signup(
-                &contexts[0],
+                &enrollment,
                 &signup,
                 &service,
                 SignupOptions {

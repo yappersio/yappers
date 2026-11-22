@@ -117,7 +117,7 @@ fn changing_129_entry_set_yields_at_the_bound_and_preserves_dirty_state() {
 
 #[test]
 fn digest_quantum_covers_the_complete_stable_protocol_bound() {
-    assert_eq!(MAX_DIGEST_TURNS, 545);
+    assert_eq!(MAX_DIGEST_TURNS, 768);
     const {
         assert!(MAX_DIGEST_TURNS * crate::grants::digest::ROWS_PER_TURN >= MAX_GRANT_DECISIONS);
         assert!(

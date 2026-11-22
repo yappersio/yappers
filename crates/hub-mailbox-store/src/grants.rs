@@ -233,7 +233,7 @@ impl Store {
                 ext: Default::default(),
             })?);
         }
-        if usage.active > u32::from(access.plan.max_grants)
+        if usage.active > self.grant_ceiling(&access.plan)
             || usize::try_from(usage.active).map_err(|_| StoreError::Quota)? > MAX_ACTIVE_GRANTS
             || usize::try_from(usage.retired).map_err(|_| StoreError::Quota)? > MAX_RETIRED_GRANTS
         {

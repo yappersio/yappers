@@ -24,7 +24,7 @@ pub(super) struct DiscoveryBinding {
     pub(super) authority: AuthorityLocator,
     pub(super) bootstrap: RequestBootstrap,
     pub(super) grants: BoundedVec<
-        CanonicalBytes<StoreGrantState, 15395827>,
+        CanonicalBytes<StoreGrantState, { hub_core::mailbox::grants::STORE_GRANT_STATE_MAX_BYTES }>,
         { hub_core::mailbox::sync_types::MAX_OWNED_STORES },
     >,
 }
@@ -42,7 +42,9 @@ pub(super) fn compose(
     request_epoch: u32,
     rosters: &[CanonicalBytes<RootSlotRoster, 11368>],
     sources: Vec<DiscoverySource>,
-    mut grants: Vec<CanonicalBytes<StoreGrantState, 15395827>>,
+    mut grants: Vec<
+        CanonicalBytes<StoreGrantState, { hub_core::mailbox::grants::STORE_GRANT_STATE_MAX_BYTES }>,
+    >,
 ) -> MailboxResult<DiscoveryBinding> {
     if !(1..=2).contains(&sources.len()) {
         return Err(MailboxError::InvalidInput("discovery store count"));
@@ -146,7 +148,9 @@ pub(super) fn compose(
 }
 
 fn retain_read_decision(
-    grants: &mut Vec<CanonicalBytes<StoreGrantState, 15395827>>,
+    grants: &mut Vec<
+        CanonicalBytes<StoreGrantState, { hub_core::mailbox::grants::STORE_GRANT_STATE_MAX_BYTES }>,
+    >,
     store: hub_core::mailbox::ids::StoreId,
     id: hub_core::mailbox::ids::GrantId,
     decision: CanonicalBytes<GrantUpdate, 219>,

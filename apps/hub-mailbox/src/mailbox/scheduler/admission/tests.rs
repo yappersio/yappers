@@ -88,6 +88,14 @@ fn public_saturation_preserves_invitation_signup_control_and_allocation_progress
             .is_err()
     );
     let other = admission.acquire(direct(2), Class::Public, false).unwrap();
+    // The public lane is sized from the cores (8 on the 4-core profile).
+    let rest: Vec<_> = (2..crate::mailbox::policy::Limits::default().public)
+        .map(|i| {
+            admission
+                .acquire(direct(100 + u8::try_from(i).unwrap()), Class::Public, false)
+                .unwrap()
+        })
+        .collect();
     assert!(admission.acquire(direct(3), Class::Public, false).is_err());
     let invitation = admission
         .acquire(direct(4), Class::Invitation, false)
@@ -99,7 +107,15 @@ fn public_saturation_preserves_invitation_signup_control_and_allocation_progress
         .bind(Some(id))
         .unwrap();
     let control = admission.acquire(direct(7), Class::Control, false).unwrap();
-    drop((public, other, invitation, signup, established, control));
+    drop((
+        public,
+        other,
+        rest,
+        invitation,
+        signup,
+        established,
+        control,
+    ));
     assert_eq!(admission.0.lock().unwrap().total, 0);
 }
 #[test]
@@ -116,21 +132,30 @@ fn a_shared_source_retains_one_established_permit_under_stranger_load() {
     assert!(admission.acquire(source, Class::Signup, false).is_ok());
 }
 
+/// Relayed connections share one source bucket (privacy mode is relay-only),
+/// so the per-source caps never apply to them: many relayed signups run at
+/// once, bounded only by the core-sized class lanes, and authenticated
+/// accounts still progress.
 #[test]
-fn strangers_on_the_shared_relayed_source_never_starve_authenticated_accounts() {
+fn relayed_strangers_run_in_parallel_without_starving_accounts() {
     let admission = Admission::default();
-    let strangers = [
-        Class::Public,
-        Class::Invitation,
-        Class::Signup,
-        Class::Control,
-    ]
-    .map(|class| admission.acquire(Source::Relayed, class, false).unwrap());
+    let limits = crate::mailbox::policy::Limits::default();
+    let signups: Vec<_> = (0..limits.signup)
+        .map(|_| {
+            admission
+                .acquire(Source::Relayed, Class::Signup, false)
+                .unwrap()
+        })
+        .collect();
     assert!(
         admission
-            .acquire(Source::Relayed, Class::Control, false)
-            .is_err()
+            .acquire(Source::Relayed, Class::Signup, false)
+            .is_err(),
+        "the signup lane itself is the only bound"
     );
+    let public = admission
+        .acquire(Source::Relayed, Class::Public, false)
+        .unwrap();
     let accounts: Vec<_> = (0..8)
         .map(|_| {
             admission
@@ -138,19 +163,9 @@ fn strangers_on_the_shared_relayed_source_never_starve_authenticated_accounts() 
                 .unwrap()
         })
         .collect();
-    drop(accounts);
-    // Authenticated leases never took the source's count, so releasing them frees nothing there.
-    assert!(
-        admission
-            .acquire(Source::Relayed, Class::Control, false)
-            .is_err()
-    );
-    drop(strangers);
-    assert!(
-        admission
-            .acquire(Source::Relayed, Class::Control, false)
-            .is_ok()
-    );
+    drop((signups, public, accounts));
+    assert_eq!(admission.0.lock().unwrap().total, 0);
+    assert!(admission.0.lock().unwrap().sources.is_empty());
 }
 
 #[test]
@@ -244,4 +259,38 @@ fn unauthenticated_requests_leave_the_owner_a_slot() {
     let counts = admission.0.lock().unwrap();
     assert!(counts.allocations.is_empty());
     assert!(counts.unauthenticated.is_empty());
+}
+
+/// One relayed client cannot take every stranger lane: its unauthenticated
+/// operations count against its endpoint, while other relayed clients and
+/// its own authenticated session still get through.
+#[test]
+fn one_endpoint_holds_at_most_two_unauthenticated_operations() {
+    let admission = Admission::default();
+    let spammer = [7; 32];
+    let held: Vec<_> = (0..crate::mailbox::policy::MAX_ENDPOINT_OPERATIONS)
+        .map(|_| {
+            admission
+                .acquire_from(Source::Relayed, spammer, Class::Signup, false)
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        admission
+            .acquire_from(Source::Relayed, spammer, Class::Public, false)
+            .is_err()
+    );
+    let other = admission
+        .acquire_from(Source::Relayed, [8; 32], Class::Signup, false)
+        .unwrap();
+    let session = admission
+        .acquire_from(Source::Relayed, spammer, Class::Ordinary, true)
+        .unwrap();
+    drop((held, other, session));
+    assert!(admission.0.lock().unwrap().endpoints.is_empty());
+    assert!(
+        admission
+            .acquire_from(Source::Relayed, spammer, Class::Public, false)
+            .is_ok()
+    );
 }

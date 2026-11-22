@@ -47,6 +47,8 @@ pub(super) struct Shared {
     pub(super) work: WorkPolicy,
     description: Mutex<(Descriptor, StoreIntroduction)>,
     pub(super) pools: Arc<WorkPools>,
+    pub(super) limits: super::policy::Limits,
+    pub(super) signals: super::signals::SenderSignals,
     frozen: AtomicBool,
     maintenance: Mutex<MaintenanceCursor>,
     #[cfg(test)]
@@ -100,6 +102,7 @@ impl Service {
         let sample = (config.clock)().ok_or(ServiceStartError::Clock)?;
         let now = store.time_for_reply(sample)?.unwrap_or(sample.wall_ms);
         let description = describe::describe_pair(&store, &config, now)?;
+        let limits = super::policy::Limits::host();
         let shared = Arc::new(Shared {
             store_id: store.config().store_id,
             store: Mutex::new(Some(store)),
@@ -107,7 +110,9 @@ impl Service {
             config,
             work: WorkPolicy::default(),
             description: Mutex::new(description),
-            pools: Arc::new(WorkPools::default()),
+            pools: Arc::new(WorkPools::new(limits)),
+            limits,
+            signals: Default::default(),
             frozen: AtomicBool::new(false),
             maintenance: Mutex::new(MaintenanceCursor::default()),
             #[cfg(test)]

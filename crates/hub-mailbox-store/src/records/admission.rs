@@ -303,7 +303,16 @@ impl Store {
                 } else {
                     replaced
                 },
-                &counters::global(tx)?,
+                // Resident request pools occupy the same record budget, so
+                // records and pools together never pass it from either side.
+                &{
+                    let mut global = counters::global(tx)?;
+                    global.record_bytes = global
+                        .record_bytes
+                        .checked_add(crate::pools::total(tx)?)
+                        .ok_or(StoreError::Full)?;
+                    global
+                },
                 &usage,
             )
         };

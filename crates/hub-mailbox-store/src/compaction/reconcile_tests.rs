@@ -283,3 +283,57 @@ fn an_orphan_evictable_index_cannot_be_certified_even_with_matching_totals() {
         Err(StoreError::Integrity)
     ));
 }
+
+/// The store-wide request reserve must equal every allocation's own charge:
+/// compaction refuses a wrong total, and a store whose image lacks one has it
+/// rebuilt exactly from the allocations' counters when it opens.
+#[test]
+fn the_request_pool_total_is_verified_and_rebuilt_on_open() {
+    let f = Fixture::new(1);
+    reconcile::verify(&f.store.db, &f.store.ledger, f.store.config()).unwrap();
+    let set_total = |f: &Fixture, total: Option<u64>| {
+        f.store
+            .write(f.clock, false, |tx, _| match total {
+                Some(total) => tables::raw_put(tx, schema::RATES, &[0xb9], &total.to_be_bytes()),
+                None => tables::delete(tx, schema::RATES, &[0xb9]),
+            })
+            .unwrap()
+            .into_outcome();
+    };
+    set_total(&f, Some(4608));
+    assert!(matches!(
+        reconcile::verify(&f.store.db, &f.store.ledger, f.store.config()),
+        Err(StoreError::Integrity)
+    ));
+    set_total(&f, None);
+    let f = f.reopen();
+    assert_eq!(f.store.read(crate::pools::total).unwrap(), 0);
+    reconcile::verify(&f.store.db, &f.store.ledger, f.store.config()).unwrap();
+}
+
+/// Record admission counts resident request pools against the record budget,
+/// so records and pools together never pass it from the record side either.
+#[test]
+fn record_admission_counts_request_pools_against_the_record_budget() {
+    let f = Fixture::new(1);
+    let budget = f.store.config().record_bytes;
+    let request = publication(&f, RecordKind::RECOVERY, 1, 1, None, &[vec![1; 49]]);
+    f.store
+        .write(f.clock, false, |tx, _| {
+            tables::raw_put(tx, schema::RATES, &[0xb9], &budget.to_be_bytes())
+        })
+        .unwrap()
+        .into_outcome();
+    assert!(matches!(
+        f.store
+            .record_put(f.clock, &f.actors[0], &f.context(0, 40), &request[0]),
+        Err(StoreError::Full)
+    ));
+    f.store
+        .write(f.clock, false, |tx, _| {
+            tables::raw_put(tx, schema::RATES, &[0xb9], &0_u64.to_be_bytes())
+        })
+        .unwrap()
+        .into_outcome();
+    publish(&f, &request);
+}
