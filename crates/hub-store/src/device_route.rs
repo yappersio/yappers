@@ -34,9 +34,11 @@ const MAX_VALUE_BYTES: usize = ROUTE_STATE_FIXED_BYTES + DEVICE_ROUTE_ENVELOPE_B
 pub use hub_core::device_route_state::{DeviceRouteInstallOutcome, DeviceRouteState};
 
 pub const MAX_DEVICE_ROUTES_PER_ACCOUNT: usize = 1_024;
-pub const MAX_DEVICE_ROUTES_TOTAL: usize = 4_096;
+/// Every relationship peer's devices (a few each): owner 2026-11-22, a full friend list never
+/// fills the route store.
+pub const MAX_DEVICE_ROUTES_TOTAL: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 pub const MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT: usize = 2 * 1024 * 1024;
-pub const MAX_DEVICE_ROUTE_BYTES_TOTAL: usize = 8 * 1024 * 1024;
+pub const MAX_DEVICE_ROUTE_BYTES_TOTAL: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DeviceRouteSelector {

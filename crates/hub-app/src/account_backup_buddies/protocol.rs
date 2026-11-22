@@ -835,7 +835,8 @@ async fn read_file(stream: &mut HubBiStream, length: u32) -> Result<Vec<u8>, Bac
         return Err(BackupExchangeError::Invalid);
     }
     let chunks = backup_file_chunks(length);
-    let mut file = Vec::with_capacity(length as usize);
+    // The buffer grows with each chunk received, never by the peer's declared length alone.
+    let mut file = Vec::new();
     for index in 0..chunks {
         let chunk: BackupFileChunk = read_wire_body(stream.recv_mut(), CHUNK_TIMEOUT).await?;
         let expected = if index + 1 == chunks {
@@ -843,12 +844,23 @@ async fn read_file(stream: &mut HubBiStream, length: u32) -> Result<Vec<u8>, Bac
         } else {
             BACKUP_FILE_CHUNK_BYTES
         };
-        if chunk.bytes.len() != expected {
-            return Err(BackupExchangeError::Invalid);
-        }
-        file.extend_from_slice(chunk.bytes.as_slice());
+        append_chunk(&mut file, chunk.bytes.as_slice(), expected)?;
     }
     Ok(file)
+}
+
+/// Appends one received chunk of `expected` bytes; the buffer reserves only what arrived.
+fn append_chunk(
+    file: &mut Vec<u8>,
+    chunk: &[u8],
+    expected: usize,
+) -> Result<(), BackupExchangeError> {
+    if chunk.len() != expected {
+        return Err(BackupExchangeError::Invalid);
+    }
+    file.reserve_exact(chunk.len());
+    file.extend_from_slice(chunk);
+    Ok(())
 }
 
 fn fresh_nonce() -> Result<[u8; 32], BackupExchangeError> {
@@ -861,6 +873,26 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod read_file_tests {
+    use super::*;
+
+    /// A peer that declares the largest file and sends one chunk costs one chunk of memory.
+    #[test]
+    fn the_file_buffer_grows_per_received_chunk() {
+        let mut file = Vec::new();
+        let chunk = vec![7_u8; 1_000];
+        append_chunk(&mut file, &chunk, 1_000).unwrap();
+        assert_eq!(file.len(), 1_000);
+        assert!(file.capacity() < BACKUP_FILE_CHUNK_BYTES);
+        assert!(matches!(
+            append_chunk(&mut file, &chunk, 999),
+            Err(BackupExchangeError::Invalid)
+        ));
+        assert_eq!(file.len(), 1_000);
+    }
 }
 
 #[cfg(test)]

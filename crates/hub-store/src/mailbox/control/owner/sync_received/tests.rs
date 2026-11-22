@@ -140,3 +140,42 @@ fn unresolved_recovered_alternatives_cannot_be_projected_as_one_ticket() {
         Err(MailboxError::PendingAuthority)
     ));
 }
+
+/// Owner 2026-11-22: a large circle's received tickets all sync. Past the old 4,096 rows the
+/// read keeps every current ticket, and only past one per relationship peer is it refused.
+#[test]
+fn received_tickets_of_a_full_friend_list_all_sync() {
+    let f = Fixture::new();
+    signed::install_ticket(&f);
+    let local = f.local.account();
+    let key = [local.as_bytes().as_slice(), f.peer.account().as_bytes()].concat();
+    let template = {
+        let read = f.store.database().begin_read().unwrap();
+        let table = read.open_table(schema::MAILBOX_TICKETS).unwrap();
+        let bytes = table.get(key.as_slice()).unwrap().unwrap().value().to_vec();
+        decode_canonical_body::<ClientTicketRow>(&bytes).unwrap()
+    };
+    let fill = |count: usize| {
+        let tx = crate::durable_write(&f.store.database()).unwrap();
+        for index in 0..count {
+            let mut peer = [0x5a_u8; 32];
+            peer[..4].copy_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
+            let mut row = template.clone();
+            row.peer = AccountId::from_bytes(peer);
+            persistence::put(
+                &tx,
+                schema::MAILBOX_TICKETS,
+                &[local.as_bytes().as_slice(), &peer].concat(),
+                &hub_core::codec::encode_canonical_body(&row).unwrap(),
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    };
+    // The installed ticket plus 4,200 more: past the old bound.
+    fill(4_200);
+    assert_eq!(read_current(&f).unwrap().len(), 4_201);
+    // One per relationship peer at most.
+    fill(MAX_RECEIVED_TICKETS);
+    assert!(read_current(&f).is_err());
+}

@@ -14,6 +14,8 @@ export interface FriendCodePreview {
   code: string;
   accountId: string;
   displayName: string | null;
+  /** The request first solves the work the code asks: Send shows "Preparing request". */
+  requestNeedsWork: boolean;
 }
 
 export type FriendCodeLookup =
@@ -44,7 +46,12 @@ export function friendCodeLookup(
   if (resolved.accountId === ownAccountId) return { kind: "refused", errorCode: "own_friend_code" };
   return {
     kind: "preview",
-    preview: { code, accountId: resolved.accountId, displayName: resolved.displayName },
+    preview: {
+      code,
+      accountId: resolved.accountId,
+      displayName: resolved.displayName,
+      requestNeedsWork: resolved.requestNeedsWork,
+    },
   };
 }
 

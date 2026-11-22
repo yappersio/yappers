@@ -11,9 +11,15 @@
 //!
 //! Every join through a link pays Argon2id work (`hub_crypto::work`), like
 //! Tor's onion services under load: [`CALM_JOIN_WORK_BITS`] (about a second
-//! on a mid-range phone) while calm, and one bit more for each doubling of
-//! the asks past [`WORK_TRIGGER_ASKS`] in the last ten minutes, up to
-//! [`MAX_JOIN_WORK_BITS`] (about a minute). A request without work is
+//! on a mid-range phone), and one bit more for each doubling of the asks one
+//! requester account (or one endpoint) made past [`WORK_TRIGGER_ASKS`] in the
+//! last ten minutes, up to [`MAX_JOIN_WORK_BITS`] (about a minute). The level
+//! is mostly the requester's own (owner 2026-11-22): only a requester that
+//! keeps asking pays its full rise. A Space-wide part stays, so a flood of
+//! fresh accounts still costs: the Space's level counts every ask past
+//! [`SPACE_WORK_TRIGGER_ASKS`] the same way, and a requester pays at least that
+//! level less [`SPACE_LEVEL_DISCOUNT`] bits, so a joiner holding a member's link
+//! pays a quarter of the flood's work. A request without work is
 //! answered with the difficulty and a seed (`WorkRequired`); the requester
 //! solves it and asks again. The seed is this device's keyed hash of the
 //! room and the hour, so it rotates by itself and a solve cannot be
@@ -46,15 +52,21 @@
 //!
 //! ## Surge mode
 //!
-//! More than [`SURGE_SHORT_JOINS`] joins admitted through this device's
-//! links in ten minutes, or more than [`SURGE_LONG_JOINS`] in an hour, turn
-//! surge mode on for the Space: for an hour after the last such join, every
+//! More than [`surge_short_joins`] joins admitted through this device's
+//! links in ten minutes, or more than [`surge_long_joins`] in an hour, turn
+//! surge mode on for the Space. Both grow slowly with the Space:
+//! [`SURGE_SHORT_JOINS`] plus one per 250 members, and [`SURGE_LONG_JOINS`]
+//! plus one per 50, so a 5,000-member Space takes 30 joins in ten minutes and
+//! 150 in an hour (3% growth an hour through one device's links, a large
+//! organic burst) before it queues them; a bigger wave is the shape of a leaked
+//! link, and approval is the right answer to it. For an hour after the last
+//! such join, every
 //! link join waits for approval like a request under the approval policy,
 //! and the Space's settings show the surge. A surge only queues joins; it
 //! removes nobody.
 //!
-//! Everything is in memory and bounded: per Space at most [`ASKS_KEPT`] ask
-//! times, [`JOINS_KEPT`] join times and a verification book of one minute, at
+//! Everything is in memory and bounded: per Space at most [`ASKS_KEPT`] asks,
+//! [`JOINS_KEPT`] join times and a verification book of one minute, at
 //! most [`ROOMS_KEPT`] Spaces, and a device-wide verification book of one
 //! minute.
 
@@ -79,11 +91,18 @@ use hub_crypto::{
 pub const CALM_JOIN_WORK_BITS: u8 = 8;
 /// The most work a link join is asked: about a minute on a mid-range phone.
 pub const MAX_JOIN_WORK_BITS: u8 = 13;
-/// The asks in the last ten minutes past which the work rises.
-pub const WORK_TRIGGER_ASKS: usize = 10;
-/// Link joins in ten minutes past which surge mode turns on.
+/// The asks one requester (or one endpoint) makes in the last ten minutes past
+/// which its work rises: an honest joiner asks once, and again after a stale
+/// seed or a dropped connection.
+pub const WORK_TRIGGER_ASKS: usize = 3;
+/// The asks of every requester together in the last ten minutes past which the
+/// Space's level rises.
+pub const SPACE_WORK_TRIGGER_ASKS: usize = 10;
+/// The bits a requester's floor sits below the Space's level.
+pub const SPACE_LEVEL_DISCOUNT: u8 = 2;
+/// The least link joins in ten minutes past which surge mode turns on.
 pub const SURGE_SHORT_JOINS: usize = 10;
-/// Link joins in an hour past which surge mode turns on.
+/// The least link joins in an hour past which surge mode turns on.
 pub const SURGE_LONG_JOINS: usize = 50;
 /// How long surge mode lasts after the last join that turned it on.
 pub const SURGE_MS: u64 = 60 * 60 * 1_000;
@@ -100,10 +119,24 @@ const LONG_WINDOW_MS: u64 = 60 * 60 * 1_000;
 const SEED_PERIOD_MS: u64 = 60 * 60 * 1_000;
 const VERIFICATION_WINDOW_MS: u64 = 60_000;
 const SEED_CONTEXT: &str = "hub.join-link-work-seed.v1";
-/// Ask times kept per Space: more than any level counts.
+/// Asks kept per Space: more than any level counts.
 const ASKS_KEPT: usize = 256;
-/// Join times kept per Space: enough to see the hour's trigger.
-const JOINS_KEPT: usize = SURGE_LONG_JOINS + 1;
+/// Join times kept per Space: enough to see the hour's trigger of the largest Space.
+const JOINS_KEPT: usize = SURGE_LONG_JOINS + hub_core::limits::MAX_SPACE_MEMBERS / 50 + 1;
+
+/// Link joins in ten minutes past which surge mode turns on in a Space of
+/// `members`: [`SURGE_SHORT_JOINS`] plus one per 250 members (see the module doc).
+#[must_use]
+pub fn surge_short_joins(members: usize) -> usize {
+    SURGE_SHORT_JOINS + members.min(hub_core::limits::MAX_SPACE_MEMBERS) / 250
+}
+
+/// Link joins in an hour past which surge mode turns on in a Space of
+/// `members`: [`SURGE_LONG_JOINS`] plus one per 50 members (see the module doc).
+#[must_use]
+pub fn surge_long_joins(members: usize) -> usize {
+    SURGE_LONG_JOINS + members.min(hub_core::limits::MAX_SPACE_MEMBERS) / 50
+}
 /// Spaces kept; the one touched longest ago, out of surge, makes room.
 const ROOMS_KEPT: usize = 256;
 
@@ -140,9 +173,12 @@ type LevelRetryKey = (
     [u8; 16],
 );
 
+/// One ask: when, by which requester, from which endpoint.
+type Ask = (u64, AccountId, IrohEndpointId);
+
 #[derive(Default)]
 struct RoomGuard {
-    asks: VecDeque<u64>,
+    asks: VecDeque<Ask>,
     joins: VecDeque<u64>,
     surge_until_ms: u64,
     touched_ms: u64,
@@ -229,7 +265,8 @@ pub(super) enum WorkCheck {
 /// What the Space's settings show of the guard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedJoinGuardStatus {
-    /// The work a link join through this device is asked now.
+    /// The most work a link join through this device is asked now: the calm
+    /// level, or the level of the requester that asked most.
     pub work_bits: u8,
     /// While surge mode is on, when it ends.
     pub surge_until_ms: Option<u64>,
@@ -283,14 +320,16 @@ impl JoinGuard {
         state.prune_refusals(now_ms);
         let Some(work) = accepted_seed else {
             let room = state.room(room_id, now_ms);
-            push_bounded(&mut room.asks, now_ms, ASKS_KEPT);
-            let bits = room.work_bits(now_ms);
+            push_bounded(&mut room.asks, (now_ms, requester, source), ASKS_KEPT);
+            let bits = room.work_bits(requester, source, now_ms);
             return Ok(WorkCheck::Ask(RoomJoinLinkWorkAsk {
                 bits,
                 seed: current,
             }));
         };
-        let asked = state.room(room_id, now_ms).work_bits(now_ms);
+        let asked = state
+            .room(room_id, now_ms)
+            .work_bits(requester, source, now_ms);
         let bits = asked.saturating_sub(1).max(CALM_JOIN_WORK_BITS);
         if state
             .verified
@@ -423,16 +462,16 @@ impl JoinGuard {
         true
     }
 
-    /// Notes one join admitted through a link of this device in `room_id`;
-    /// true when it turned surge mode on.
-    pub(super) fn note_link_join(&self, room_id: RoomId, now_ms: u64) -> bool {
+    /// Notes one join admitted through a link of this device in `room_id`, a
+    /// Space of `members` live members; true when it turned surge mode on.
+    pub(super) fn note_link_join(&self, room_id: RoomId, members: usize, now_ms: u64) -> bool {
         let mut state = self.lock();
         let room = state.room(room_id, now_ms);
         push_bounded(&mut room.joins, now_ms, JOINS_KEPT);
         let was_on = room.surge_until_ms > now_ms;
         let short = count_since(&room.joins, now_ms.saturating_sub(SHORT_WINDOW_MS));
         let long = count_since(&room.joins, now_ms.saturating_sub(LONG_WINDOW_MS));
-        if short > SURGE_SHORT_JOINS || long > SURGE_LONG_JOINS {
+        if short > surge_short_joins(members) || long > surge_long_joins(members) {
             room.surge_until_ms = now_ms.saturating_add(SURGE_MS);
             return !was_on;
         }
@@ -464,7 +503,7 @@ impl JoinGuard {
             };
         };
         ScopedJoinGuardStatus {
-            work_bits: room.work_bits(now_ms),
+            work_bits: room.highest_work_bits(now_ms),
             surge_until_ms: (room.surge_until_ms > now_ms).then_some(room.surge_until_ms),
             recent_joins: u32::try_from(count_since(
                 &room.joins,
@@ -542,21 +581,67 @@ impl GuardState {
 }
 
 impl RoomGuard {
-    /// The work asked now: calm, then a bit per doubling past the trigger.
-    fn work_bits(&self, now_ms: u64) -> u8 {
-        let asks = count_since(&self.asks, now_ms.saturating_sub(SHORT_WINDOW_MS));
-        let Some(excess) = asks
-            .checked_sub(WORK_TRIGGER_ASKS)
-            .filter(|excess| *excess > 0)
-        else {
-            return CALM_JOIN_WORK_BITS;
-        };
-        let doublings = usize::BITS - excess.leading_zeros();
-        let raised = u32::from(CALM_JOIN_WORK_BITS).saturating_add(doublings);
-        u8::try_from(raised)
-            .unwrap_or(MAX_JOIN_WORK_BITS)
-            .min(MAX_JOIN_WORK_BITS)
+    /// The asks of the last ten minutes, newest first.
+    fn recent_asks(&self, now_ms: u64) -> impl Iterator<Item = &Ask> {
+        let since = now_ms.saturating_sub(SHORT_WINDOW_MS);
+        self.asks.iter().rev().take_while(move |ask| ask.0 >= since)
     }
+
+    /// The Space-wide level: every ask of the last ten minutes past
+    /// [`SPACE_WORK_TRIGGER_ASKS`].
+    fn space_bits(&self, now_ms: u64) -> u8 {
+        level(self.recent_asks(now_ms).count(), SPACE_WORK_TRIGGER_ASKS)
+    }
+
+    /// The floor every requester pays: the Space's level less
+    /// [`SPACE_LEVEL_DISCOUNT`], at least calm.
+    fn space_floor(&self, now_ms: u64) -> u8 {
+        self.space_bits(now_ms)
+            .saturating_sub(SPACE_LEVEL_DISCOUNT)
+            .max(CALM_JOIN_WORK_BITS)
+    }
+
+    /// The work `requester` at `source` is asked now: calm, then a bit per
+    /// doubling of its own asks (by account or endpoint) past the trigger, and
+    /// never below the Space's floor.
+    fn work_bits(&self, requester: AccountId, source: IrohEndpointId, now_ms: u64) -> u8 {
+        let asks = self
+            .recent_asks(now_ms)
+            .filter(|(_, account, endpoint)| *account == requester || *endpoint == source)
+            .count();
+        level(asks, WORK_TRIGGER_ASKS).max(self.space_floor(now_ms))
+    }
+
+    /// The level of the requester or endpoint that asked most in the last ten
+    /// minutes; calm without asks.
+    fn highest_work_bits(&self, now_ms: u64) -> u8 {
+        let mut by_requester = BTreeMap::<AccountId, usize>::new();
+        let mut by_source = BTreeMap::<IrohEndpointId, usize>::new();
+        for (_, requester, source) in self.recent_asks(now_ms) {
+            *by_requester.entry(*requester).or_default() += 1;
+            *by_source.entry(*source).or_default() += 1;
+        }
+        let most = by_requester
+            .values()
+            .chain(by_source.values())
+            .copied()
+            .max()
+            .unwrap_or(0);
+        level(most, WORK_TRIGGER_ASKS).max(self.space_floor(now_ms))
+    }
+}
+
+/// The work asked after `asks` asks in ten minutes: calm up to `trigger`,
+/// then a bit per doubling of the excess, never past the cap.
+fn level(asks: usize, trigger: usize) -> u8 {
+    let Some(excess) = asks.checked_sub(trigger).filter(|excess| *excess > 0) else {
+        return CALM_JOIN_WORK_BITS;
+    };
+    let doublings = usize::BITS - excess.leading_zeros();
+    let raised = u32::from(CALM_JOIN_WORK_BITS).saturating_add(doublings);
+    u8::try_from(raised)
+        .unwrap_or(MAX_JOIN_WORK_BITS)
+        .min(MAX_JOIN_WORK_BITS)
 }
 
 impl Verifications {
@@ -633,12 +718,12 @@ pub(super) async fn solve_join_work(
     }
 }
 
-/// Appends `time`, dropping the oldest past `kept`.
-fn push_bounded(times: &mut VecDeque<u64>, time: u64, kept: usize) {
-    if times.len() >= kept {
-        times.pop_front();
+/// Appends `entry`, dropping the oldest past `kept`.
+fn push_bounded<T>(entries: &mut VecDeque<T>, entry: T, kept: usize) {
+    if entries.len() >= kept {
+        entries.pop_front();
     }
-    times.push_back(time);
+    entries.push_back(entry);
 }
 
 /// How many of `times` lie at or after `since`. Times arrive in this
@@ -1207,7 +1292,7 @@ mod tests {
             .await
             .unwrap();
         for _ in 0..WORK_TRIGGER_ASKS + 4 {
-            ask(&guard, 4, start + 1);
+            ask(&guard, 3, start + 1);
         }
         let WorkCheck::Verify {
             bits, retry_bits, ..
@@ -1308,18 +1393,80 @@ mod tests {
         );
     }
 
+    /// Owner 2026-11-22: a flood of other requesters raises the work an honest
+    /// joiner holding a member's link pays only to the Space's level less two
+    /// bits; its own asks take it to the most.
+    #[test]
+    fn join_work_rises_per_requester_with_a_space_floor() {
+        let start = 10 * SEED_PERIOD_MS;
+        let calm = JoinGuard::default();
+        assert_eq!(ask(&calm, 3, start).bits, CALM_JOIN_WORK_BITS);
+        let guard = JoinGuard::default();
+        for index in 0..200_u8 {
+            ask(&guard, index.wrapping_add(10), start + u64::from(index));
+        }
+        let space = guard.lock().rooms[&room()].space_bits(start + 300);
+        assert_eq!(space, MAX_JOIN_WORK_BITS);
+        let honest = ask(&guard, 3, start + 300).bits;
+        assert_eq!(honest, MAX_JOIN_WORK_BITS - SPACE_LEVEL_DISCOUNT);
+        // The requester that keeps asking pays the most.
+        for _ in 0..40 {
+            ask(&guard, 4, start + 301);
+        }
+        assert_eq!(ask(&guard, 4, start + 302).bits, MAX_JOIN_WORK_BITS);
+        // One endpoint cycling accounts is one asker.
+        for index in 0..WORK_TRIGGER_ASKS as u8 + 2 {
+            let check = guard
+                .check(
+                    room(),
+                    link(),
+                    requester(240 - index),
+                    source(7),
+                    None,
+                    start + 400,
+                )
+                .unwrap();
+            assert!(matches!(check, WorkCheck::Ask(_)));
+        }
+        let WorkCheck::Ask(cycled) = guard
+            .check(room(), link(), requester(99), source(7), None, start + 401)
+            .unwrap()
+        else {
+            panic!("expected an ask");
+        };
+        assert!(cycled.bits > CALM_JOIN_WORK_BITS);
+        assert!(guard.status(room(), start + 402).work_bits > CALM_JOIN_WORK_BITS);
+    }
+
+    #[test]
+    fn surge_thresholds_grow_slowly_with_the_space() {
+        assert_eq!(surge_short_joins(0), SURGE_SHORT_JOINS);
+        assert_eq!(surge_long_joins(0), SURGE_LONG_JOINS);
+        assert_eq!(surge_short_joins(5_000), 30);
+        assert_eq!(surge_long_joins(5_000), 150);
+        assert_eq!(surge_long_joins(1_000_000), 150, "bounded by the Space cap");
+        let guard = JoinGuard::default();
+        let start = 10 * SEED_PERIOD_MS;
+        // A 5,000-member Space takes 30 joins in ten minutes without a surge.
+        for index in 0..30_u64 {
+            assert!(!guard.note_link_join(room(), 5_000, start + index));
+        }
+        assert!(!guard.in_surge(room(), start + 30));
+        assert!(guard.note_link_join(room(), 5_000, start + 31));
+    }
+
     #[test]
     fn surge_turns_on_past_either_rate_and_ends_an_hour_after() {
         let guard = JoinGuard::default();
         let start = 10 * SEED_PERIOD_MS;
         for index in 0..SURGE_SHORT_JOINS {
-            assert!(!guard.note_link_join(room(), start + index as u64));
+            assert!(!guard.note_link_join(room(), 0, start + index as u64));
         }
         assert!(!guard.in_surge(room(), start + 100));
-        assert!(guard.note_link_join(room(), start + 100));
+        assert!(guard.note_link_join(room(), 0, start + 100));
         assert!(guard.in_surge(room(), start + 100));
         // Already on: a later join extends it without turning it on again.
-        assert!(!guard.note_link_join(room(), start + 200));
+        assert!(!guard.note_link_join(room(), 0, start + 200));
         assert!(guard.in_surge(room(), start + 200 + SURGE_MS - 1));
         assert!(!guard.in_surge(room(), start + 200 + SURGE_MS));
         let status = guard.status(room(), start + 300);
@@ -1331,7 +1478,7 @@ mod tests {
         let spread = 6 * MINUTE_MS / 5;
         let mut turned_on = false;
         for index in 0..=SURGE_LONG_JOINS as u64 {
-            turned_on |= guard.note_link_join(other, start + index * spread);
+            turned_on |= guard.note_link_join(other, 0, start + index * spread);
         }
         assert!(turned_on);
         assert!(guard.in_surge(other, start + SURGE_LONG_JOINS as u64 * spread));

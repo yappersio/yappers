@@ -1,16 +1,13 @@
 //! Local action admission only. Sync/ingress update occupancy but never consult soft caps.
+//! Friends have no soft cap (owner 2026-11-22: a large circle never hits a wall).
 use crate::{HubApp, RebuildAccountViewError, ScopedRoomError};
-use hub_core::{
-    ids::{AccountId, RoomId},
-    wire::ContactState,
-};
+use hub_core::ids::{AccountId, RoomId};
 use hub_viewbase::ValidatedAccountViewCheckpoint;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-pub const FRIEND_SOFT_CAP: usize = 3_000;
 pub const SPACE_SOFT_CAP: usize = 200;
 pub(crate) struct ActionCancellation(pub(crate) tokio_util::sync::CancellationToken);
 impl Drop for ActionCancellation {
@@ -69,21 +66,15 @@ struct AccountSlots {
     rooms: BTreeSet<RoomId>,
     facts: BTreeMap<RoomId, (u64, bool)>,
     pending_rooms: BTreeMap<RoomId, usize>,
-    pending_friends: BTreeMap<AccountId, usize>,
-}
-#[derive(Clone, Copy)]
-enum Target {
-    Room(RoomId),
-    Friend(AccountId),
 }
 pub(crate) struct ActionReservation {
     book: Arc<ActionSlots>,
     account: AccountId,
-    target: Option<Target>,
+    room: Option<RoomId>,
 }
 impl Drop for ActionReservation {
     fn drop(&mut self) {
-        let Some(target) = self.target else {
+        let Some(room) = self.room else {
             return;
         };
         let mut state = self
@@ -94,24 +85,10 @@ impl Drop for ActionReservation {
         let Some(account) = state.accounts.get_mut(&self.account) else {
             return;
         };
-        let counts = match target {
-            Target::Room(room) => {
-                if let Some(count) = account.pending_rooms.get_mut(&room) {
-                    *count -= 1;
-                    if *count == 0 {
-                        account.pending_rooms.remove(&room);
-                    }
-                }
-                return;
-            }
-            Target::Friend(_) => &mut account.pending_friends,
-        };
-        if let Target::Friend(peer) = target
-            && let Some(count) = counts.get_mut(&peer)
-        {
+        if let Some(count) = account.pending_rooms.get_mut(&room) {
             *count -= 1;
             if *count == 0 {
-                counts.remove(&peer);
+                account.pending_rooms.remove(&room);
             }
         }
     }
@@ -302,7 +279,7 @@ impl ActionSlots {
             return Ok(ActionReservation {
                 book: Arc::clone(self),
                 account,
-                target: None,
+                room: None,
             });
         }
         let reserved = account_state
@@ -324,7 +301,7 @@ impl ActionSlots {
         Ok(ActionReservation {
             book: Arc::clone(self),
             account,
-            target: Some(Target::Room(room)),
+            room: Some(room),
         })
     }
     pub(crate) fn check_space(
@@ -373,23 +350,6 @@ impl SpaceCommit<'_> {
     }
 }
 
-pub(crate) fn friend_counted(
-    view: &ValidatedAccountViewCheckpoint,
-    local: AccountId,
-    peer: AccountId,
-) -> bool {
-    let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
-    let Ok(index) = contacts.binary_search_by_key(&peer, |contact| contact.peer_account) else {
-        return false;
-    };
-    let contact = &contacts[index];
-    contact.state == ContactState::ACCEPTED
-        || contact.state == ContactState::PENDING
-            && contact
-                .requested
-                .as_ref()
-                .is_some_and(|request| request.event_account == local)
-}
 impl HubApp {
     pub(crate) fn action_projection(
         &self,
@@ -438,126 +398,5 @@ impl HubApp {
         Err(RebuildAccountViewError::Store(
             hub_store::AccountViewCheckpointStoreError::CandidateChanged,
         ))
-    }
-    pub(crate) fn reserve_friend_action(
-        &self,
-        account: AccountId,
-        peer: AccountId,
-    ) -> Result<ActionReservation, crate::AcceptFriendRequestError> {
-        for _ in 0..3 {
-            let (view, receipt) = self.friend_view(account, crate::SettleWait::Wait)?;
-            let mut state = self
-                .action_slots
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if !self
-                .store()
-                .account_views()
-                .receipt_is_current(&receipt)
-                .map_err(hub_store::AccountViewCheckpointStoreError::Store)?
-            {
-                continue;
-            }
-            let slots = state.accounts.entry(account).or_default();
-            if friend_counted(&view, account, peer) {
-                return Ok(ActionReservation {
-                    book: Arc::clone(&self.action_slots),
-                    account,
-                    target: None,
-                });
-            }
-            let pending = slots
-                .pending_friends
-                .keys()
-                .filter(|peer| !friend_counted(&view, account, **peer))
-                .count();
-            if !slots.pending_friends.contains_key(&peer)
-                && view.live_friend_slots() + pending >= FRIEND_SOFT_CAP
-            {
-                return Err(crate::AcceptFriendRequestError::FriendLimitReached {
-                    limit: FRIEND_SOFT_CAP,
-                });
-            }
-            let count = slots.pending_friends.entry(peer).or_default();
-            *count = count
-                .checked_add(1)
-                .ok_or(crate::AcceptFriendRequestError::RequestCoordinationUnavailable)?;
-            return Ok(ActionReservation {
-                book: Arc::clone(&self.action_slots),
-                account,
-                target: Some(Target::Friend(peer)),
-            });
-        }
-        Err(crate::AcceptFriendRequestError::RequestCoordinationUnavailable)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::friend_private_decision::lifecycle_tests::AcceptedFixture;
-
-    /// A genuine accepted pair plus simultaneous action reservations reaches
-    /// the real production boundary without inventing contact rows or accounts.
-    #[test]
-    fn friend_action_cap_counts_committed_and_unique_inflight_targets_and_releases_cancellation() {
-        assert_eq!(FRIEND_SOFT_CAP, 3_000);
-        let fixture = AcceptedFixture::new();
-        let account = fixture.local.account_id();
-        let peer = fixture.peer.account_id();
-        let (view, _) = fixture.app.action_projection(account).unwrap();
-        assert_eq!(view.live_friend_slots(), 1);
-        let mut held = Vec::new();
-        for index in 0..FRIEND_SOFT_CAP - 2 {
-            let mut bytes = [0x71; 32];
-            bytes[..8].copy_from_slice(&(index as u64).to_le_bytes());
-            let target = AccountId::from_bytes(bytes);
-            assert_ne!(target, peer);
-            held.push(fixture.app.reserve_friend_action(account, target).unwrap());
-        }
-        let final_target = AccountId::from_bytes([0x72; 32]);
-        let other_target = AccountId::from_bytes([0x73; 32]);
-        let last = fixture
-            .app
-            .reserve_friend_action(account, final_target)
-            .unwrap();
-        let duplicate = fixture
-            .app
-            .reserve_friend_action(account, final_target)
-            .unwrap();
-        // Existing accepted and same-target retries do not consume another slot.
-        drop(fixture.app.reserve_friend_action(account, peer).unwrap());
-        assert!(matches!(
-            fixture.app.reserve_friend_action(account, other_target),
-            Err(crate::AcceptFriendRequestError::FriendLimitReached {
-                limit: FRIEND_SOFT_CAP
-            })
-        ));
-        drop(last);
-        assert!(matches!(
-            fixture.app.reserve_friend_action(account, other_target),
-            Err(crate::AcceptFriendRequestError::FriendLimitReached { .. })
-        ));
-        drop(duplicate);
-        drop(
-            fixture
-                .app
-                .reserve_friend_action(account, other_target)
-                .unwrap(),
-        );
-        drop(held);
-        let (after, _) = fixture.app.action_projection(account).unwrap();
-        assert_eq!(
-            after.live_friend_slots(),
-            1,
-            "cancelled/sign-only actions must not create contacts"
-        );
-        drop(
-            fixture
-                .app
-                .reserve_friend_action(account, final_target)
-                .unwrap(),
-        );
     }
 }

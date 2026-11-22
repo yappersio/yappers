@@ -32,7 +32,7 @@ use crate::{
 pub const MAX_CATALOG_ENTRIES: usize =
     ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RELATIONSHIP_PEERS;
 /// Retained catalog evidence has its own representation ceiling, independent
-/// of the4096 live relationship reservation bound.
+/// of the live relationship reservation bound.
 pub const MAX_CATALOG_PEERS: usize = MAX_CATALOG_ENTRIES;
 pub const MAX_CATALOG_PAGE_ENTRIES: usize = 256;
 /// Every nonempty summary/data page consumes at least one globally unique
@@ -48,8 +48,9 @@ pub const MAX_CATALOG_MANIFESTS: usize = 256;
 pub const MAX_CATALOG_PAGE_MANIFESTS: usize = 256;
 pub const MAX_CATALOG_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 /// Accepted contacts' HubCards a catalog may carry on the wire at most; see
-/// [`MAX_CATALOG_MANIFESTS`].
-pub const MAX_CATALOG_HUB_CARDS: usize = crate::limits::MAX_RELATIONSHIP_PEERS;
+/// [`MAX_CATALOG_MANIFESTS`]. Fixed whatever the friend count: this build sends at most
+/// [`CATALOG_HUB_CARDS_PER_EXCHANGE`] in one exchange, and the next exchange carries more.
+pub const MAX_CATALOG_HUB_CARDS: usize = 4_096;
 /// The hub cards this build puts in one catalog exchange.
 pub const CATALOG_HUB_CARDS_PER_EXCHANGE: usize = 512;
 pub const MAX_CATALOG_PAGE_HUB_CARDS: usize = 256;
@@ -62,9 +63,12 @@ pub const MAX_DEVICE_CATALOG_WIRE_BODY_BYTES: usize = MAX_CATALOG_SELECTED_BODY_
     + DEVICE_CATALOG_EXTENSION_BYTES;
 /// Test round #13: the contact profile cards one catalog page frame may carry, in bytes.
 pub const MAX_CATALOG_FRAME_PROFILE_CARD_BYTES: usize = 64 * 1024;
-/// The contact profile cards one catalog exchange carries at most, in bytes.
+/// The contact profile cards one catalog exchange carries at most, in bytes: 4,097 cards of the
+/// largest size, and far more typical ones (a few hundred bytes each). It stays fixed whatever
+/// the friend count, so one exchange keeps within the authority session; a responder leaves out
+/// the cards past it, and a contact's own profile push still reaches the sibling.
 pub const MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES: usize =
-    MAX_CATALOG_PROFILE_REVISIONS * (crate::limits::PROFILE_CARD_BYTES + 3);
+    4_097 * (crate::limits::PROFILE_CARD_BYTES + 3);
 /// The profile revisions a catalog request may name: the profile cache's per-account bound.
 pub const MAX_CATALOG_PROFILE_REVISIONS: usize = crate::limits::MAX_VISIBLE_PROFILE_ACCOUNTS;
 pub const MAX_CATALOG_PROFILE_PAGE_ENTRIES: usize = 512;
@@ -72,7 +76,9 @@ pub const MAX_CATALOG_PROFILE_PAGE_ENTRIES: usize = 512;
 pub const MAX_CATALOG_PROFILE_PAGES: usize = MAX_CATALOG_PROFILE_REVISIONS + 1;
 /// A catalog body's extension region, its length prefix and field framing included.
 pub const DEVICE_CATALOG_EXTENSION_BYTES: usize = MAX_CATALOG_FRAME_PROFILE_CARD_BYTES + 64;
-pub const MAX_CATALOG_ID_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// A catalog's entries in bytes: a full friend list's relationship documents (a few hundred
+/// bytes each) many times over, while one exchange stays within the authority session.
+pub const MAX_CATALOG_ID_BODY_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_CATALOG_ENTRY_BYTES: usize = 35_000;
 
 pub type CatalogEntries = BoundedVec<CatalogEntry, MAX_CATALOG_ENTRIES>;

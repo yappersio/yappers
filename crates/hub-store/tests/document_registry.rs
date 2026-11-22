@@ -191,35 +191,46 @@ fn heads_and_document_size_are_bounded() {
     ));
 }
 
+/// Owner 2026-11-22: the store-wide total binds before one account's count, so creating a
+/// document reads one table length, never every document of its account. The account fills
+/// past one sync offer page through the API; filler rows of another account bring the table to
+/// its total.
 #[test]
-fn account_quota_is_independent_of_sync_offer_limit() {
+fn total_quota_binds_before_one_accounts_count() {
+    const _: () = assert!(hub_store::MAX_DOCUMENTS_TOTAL <= MAX_DOCUMENTS_PER_ACCOUNT);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    let capacity = MAX_DOCUMENTS_PER_ACCOUNT.min(hub_store::MAX_DOCUMENTS_TOTAL);
-    assert!(capacity > MAX_DOCUMENT_PAGE_RECORDS);
-    for partition in 0..capacity as u32 {
-        let descriptor = descriptor(4, partition);
+    let own = MAX_DOCUMENT_PAGE_RECORDS + 1;
+    for partition in 0..own as u32 {
         store
             .documents()
-            .compare_and_replace(&descriptor, None, &[], &[])
+            .compare_and_replace(&descriptor(4, partition), None, &[], &[])
             .unwrap();
     }
-    let over = descriptor(4, capacity as u32);
-    let error = store
-        .documents()
-        .compare_and_replace(&over, None, &[], &[])
-        .unwrap_err();
-    if hub_store::MAX_DOCUMENTS_TOTAL <= MAX_DOCUMENTS_PER_ACCOUNT {
-        assert!(matches!(
-            error,
-            DocumentStoreError::TotalDocumentQuotaExceeded
-        ));
-    } else {
-        assert!(matches!(
-            error,
-            DocumentStoreError::AccountDocumentQuotaExceeded
-        ));
+    drop(store);
+    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    let mut table = write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
+        .unwrap();
+    for index in own..hub_store::MAX_DOCUMENTS_TOTAL {
+        let mut key = [0xee_u8; 64];
+        key[32..40].copy_from_slice(&(index as u64).to_be_bytes());
+        table.insert(key.as_slice(), &[0_u8][..]).unwrap();
     }
+    drop(table);
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    let over = descriptor(4, own as u32);
+    assert!(matches!(
+        store
+            .documents()
+            .compare_and_replace(&over, None, &[], &[])
+            .unwrap_err(),
+        DocumentStoreError::TotalDocumentQuotaExceeded
+    ));
     assert!(
         store
             .documents()

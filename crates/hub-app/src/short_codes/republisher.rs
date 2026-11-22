@@ -137,6 +137,16 @@ pub(super) async fn republish_pass(
     only: Option<&[KeptKey]>,
     now_ms: u64,
 ) -> RepublishPass {
+    // Owner 2026-11-22: requests unanswered past their lifetime leave the pending window, so
+    // the level the codes publish below already reflects it.
+    match crate::run_store_work(|| {
+        app.friend_private_decisions()
+            .expire_unanswered_requests(device, now_ms)
+    }) {
+        Ok(0) => {}
+        Ok(expired) => tracing::info!(expired, "friend requests: unanswered requests expired"),
+        Err(error) => tracing::debug!(?error, "friend requests: the expiry pass was deferred"),
+    }
     let codes = app.short_codes();
     let mut pass = RepublishPass {
         failed_keys: Vec::new(),

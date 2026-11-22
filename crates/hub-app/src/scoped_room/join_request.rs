@@ -456,8 +456,9 @@ impl ScopedRoomUseCases {
             expires_at_ms,
             now_ms,
         )?;
+        let members = governance::state(&self.app, room_id)?.member_count();
         let guard = self.app.scoped_room_runtime.join_guard();
-        if guard.note_link_join(room_id, now_ms) {
+        if guard.note_link_join(room_id, members, now_ms) {
             let local_account_id = self.local_account_id()?;
             let _ = self.app.publish_state_invalidation(
                 local_account_id,

@@ -58,6 +58,7 @@ pub fn prepare_reply_grants(
         .iter()
         .map(|entry| entry.decode().map(|entry| entry.store_id))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut granted = Vec::with_capacity(sources.len());
     for source in &sources {
         let current = store
             .mailbox()
@@ -81,6 +82,7 @@ pub fn prepare_reply_grants(
                 store
                     .mailbox()
                     .owned_contact_ticket(account, peer, *source)?;
+                granted.push(*source);
                 continue;
             }
             if grant.state != GrantState::REVOKED {
@@ -104,6 +106,15 @@ pub fn prepare_reply_grants(
                 call_wakes_per_hour: grant.call_wakes_per_hour,
             }
         } else {
+            // A full plan takes no new grant: the store would refuse it and stall every later
+            // grant's replay. The contact keeps the other store, live delivery and its outbox.
+            if store.mailbox().own_grants_full(account, *source)? {
+                tracing::warn!(
+                    store = ?source,
+                    "mailbox: the store's plan holds its most contact grants; no grant added"
+                );
+                continue;
+            }
             let (max_items, max_bytes) =
                 contact_grant_share(&roster.plan.decode()?).ok_or(TicketIssueError::Bound)?;
             OwnGrantPolicy {
@@ -124,8 +135,12 @@ pub fn prepare_reply_grants(
                 OwnGrantChange::EnsureActive(policy)
             },
         )?;
+        granted.push(*source);
     }
-    Ok(sources)
+    if granted.is_empty() && !sources.is_empty() {
+        return Err(TicketIssueError::GrantsFull);
+    }
+    Ok(granted)
 }
 
 #[cfg(test)]

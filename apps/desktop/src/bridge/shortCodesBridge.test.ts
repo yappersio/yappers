@@ -74,12 +74,13 @@ describe("the permanent friend code", () => {
 
 describe("what a code stands for", () => {
   it("reads a friend preview with or without a name, and a Space preview", async () => {
-    for (const displayName of ["Ayla", null]) {
-      vi.mocked(invoke).mockResolvedValue({ kind: "friend", accountId: ACCOUNT_ID, displayName });
+    for (const [displayName, requestNeedsWork] of [["Ayla", false], [null, true]] as const) {
+      vi.mocked(invoke).mockResolvedValue({ kind: "friend", accountId: ACCOUNT_ID, displayName, requestNeedsWork });
       await expect(resolveShortCode("4xh2k 9mq7r")).resolves.toEqual({
         kind: "friend",
         accountId: ACCOUNT_ID,
         displayName,
+        requestNeedsWork,
       });
     }
     expect(invoke).toHaveBeenCalledWith("resolve_short_code", { code: "4xh2k 9mq7r" });
@@ -92,9 +93,10 @@ describe("what a code stands for", () => {
 
   it("rejects a preview of another shape", async () => {
     for (const response of [
-      { kind: "friend", accountId: "nope", displayName: null },
-      { kind: "friend", accountId: ACCOUNT_ID, displayName: "" },
-      { kind: "friend", accountId: ACCOUNT_ID },
+      { kind: "friend", accountId: "nope", displayName: null, requestNeedsWork: false },
+      { kind: "friend", accountId: ACCOUNT_ID, displayName: "", requestNeedsWork: false },
+      { kind: "friend", accountId: ACCOUNT_ID, displayName: null },
+      { kind: "friend", accountId: ACCOUNT_ID, displayName: null, requestNeedsWork: 1 },
       { kind: "space_join", spaceId: SPACE_ID, extra: 1 },
       { kind: "unknown", spaceId: SPACE_ID },
     ]) {

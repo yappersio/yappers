@@ -322,7 +322,9 @@ export function AddFriendDialog({
           : friend
             ? codes.messageFriend
             : busy
-            ? text.sendingRequest
+            ? shown?.requestNeedsWork === true
+              ? text.preparingRequest
+              : text.sendingRequest
             : text.sendRequest
       }
       submitDisabled={code.trim() === "" || connecting}

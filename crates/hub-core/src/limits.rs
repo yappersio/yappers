@@ -20,7 +20,7 @@ pub const SMALL_EXTENSION_BYTES: usize = 256;
 pub const MANIFEST_EXTENSION_BYTES: usize = 4_096;
 /// The extension region cap of a profile body.
 pub const PROFILE_EXTENSION_BYTES: usize = 512;
-/// Every live relationship plus the owner; 3,000 friends retain over 1,000 slots of headroom.
+/// Every live relationship plus the owner.
 pub const MAX_VISIBLE_PROFILE_ACCOUNTS: usize = MAX_RELATIONSHIP_PEERS + 1;
 /// The extension region cap of a session frame and a DM content body.
 pub const FRAME_EXTENSION_BYTES: usize = 1_024;
@@ -225,7 +225,10 @@ pub const PROFILE_CARD_BYTES: usize = 1
 /// C25: the longest built-in backdrop key a profile's banner may name
 /// (`crate::domain::ProfileBannerKey`).
 pub const PROFILE_BANNER_KEY_BYTES: usize = 40;
-pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 16_777_216;
+/// Device-local only. Sized so a full [`MAX_RELATIONSHIP_PEERS`] friend list (about 1.3 KiB a
+/// friend with two devices a side, 2.3 KiB with twelve lane heads) fits: the count binds, never
+/// the bytes.
+pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
 pub const RELATIONSHIP_EVENT_BODY_BYTES: usize = 512;
 pub const SIGNED_RELATIONSHIP_EVENT_BYTES: usize = 2_048 + SMALL_EXTENSION_BYTES + 1;
@@ -241,8 +244,8 @@ pub const TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES: usize = 256;
 pub const RELATIONSHIP_EVENT_PROVENANCE_BYTES: usize = 2_048;
 pub const CONTACT_VIEW_BYTES: usize = 4_096;
 pub const DOCUMENT_DESCRIPTOR_BYTES: usize = 1_024;
-pub const ACCOUNT_EVIDENCE_FRONTIER_BYTES: usize = 8_388_608;
-pub const ACCOUNT_VIEW_CHECKPOINT_BYTES: usize = 33_554_432;
+pub const ACCOUNT_EVIDENCE_FRONTIER_BYTES: usize = 32 * 1024 * 1024;
+pub const ACCOUNT_VIEW_CHECKPOINT_BYTES: usize = 128 * 1024 * 1024;
 
 pub const DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
 pub const PEER_GOVERNANCE_BODY_BYTES: usize = 262_144;
@@ -1648,7 +1651,9 @@ pub const MAX_SPACE_MEMBERS: usize = 5_000;
 /// The most live members of a group. Checked only by the device that adds a
 /// member (the invite, link or request issuer); never a governance verdict,
 /// so concurrent issuers may overshoot by a few.
-pub const MAX_GROUP_MEMBERS: usize = 50;
+/// A group runs on the Space engine (audience keys, latest-state governance, no per-member
+/// fan-out records), so a member costs what a Space member costs; 1,000 matches Signal.
+pub const MAX_GROUP_MEMBERS: usize = 1_000;
 /// Bound on the member device endpoint hints one `SPACE_DIRECTORY_JOINED`
 /// record carries (hints only, never authority).
 pub const SPACE_DIRECTORY_BOOTSTRAP_HINTS: usize = 4;
@@ -1711,18 +1716,23 @@ pub const RELATIONSHIP_DOCUMENT_RECORDS: usize = 67;
 pub const RELATIONSHIP_STAGING_GOVERNANCE: usize = 512;
 pub const RELATIONSHIP_LANE_OVERFLOW_EVENTS: usize = 65;
 pub const RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS: usize = 33;
-pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = 4_096 * 64;
+pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = MAX_RELATIONSHIP_PEERS * 64;
 /// The most relationship peers -- friends and pending or ignored requests -- one account holds
 /// at once. The store enforces it when it writes a relationship reservation, and it bounds every
 /// reader of them: the account view's contacts and peer-governance frontiers and the device
 /// catalog's peer summaries. Space members and other peers met without a relationship never count.
-pub const MAX_RELATIONSHIP_PEERS: usize = 4_096;
+///
+/// Owner 2026-11-22: a large circle never hits a wall. No action refuses a friend below this
+/// representation bound (the old 3,000 soft cap is gone), and it sits over three times above the
+/// largest comparable friend cap (5,000). Every per-friend cost is per peer row: one friend's
+/// change reduces and writes that friend's row alone (`hub-store` account view rows).
+pub const MAX_RELATIONSHIP_PEERS: usize = 16_384;
 /// Retained retired evidence has an independent storage bound. Canonical byte
 /// limits still apply; reaching this count is not an encoding guarantee.
 pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
     MAX_RELATIONSHIP_PEERS + MAX_RETIRED_RELATIONSHIP_PEERS;
-pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = 12 * 1024 * 1024;
+pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES / 4 * 3;
 /// The most account documents (account core, notes, activity) one account holds beside its
 /// relationship documents; a relationship reservation is refused once they exceed it.
 pub const ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS: usize = 512;

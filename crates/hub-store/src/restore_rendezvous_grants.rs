@@ -24,8 +24,8 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransact
 
 use crate::{Store, StoreResult, schema};
 
-/// Per-store cap on each table's rows: one per contact, far below this.
-pub const MAX_RESTORE_RENDEZVOUS_GRANTS: usize = 4_096;
+/// Per-store cap on each table's rows: one per contact of up to four accounts' full friend lists.
+pub const MAX_RESTORE_RENDEZVOUS_GRANTS: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
 const HELD_VALUE_VERSION: u16 = 1;
 /// version(2) + holder(32) + device(32) + generation(4) + locator key(32) + two sealed secrets,
