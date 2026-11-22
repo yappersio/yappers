@@ -590,7 +590,14 @@ mod tests {
         // encoder at the old maximum and a realistic 3000-peer projection.
         // P-2: the byte ceilings no longer admit or refuse a relationship;
         // the count limits bind, and the encoder still bounds the body.
-        for (peer_count, heads_per_pair) in [(1024usize, 64usize), (3000, 12), (3000, 32)] {
+        // Owner 2026-11-22: a full friend list (two devices a side) fits the snapshot bytes, so
+        // the count binds, never the encoder.
+        for (peer_count, heads_per_pair) in [
+            (1024usize, 64usize),
+            (3000, 12),
+            (3000, 32),
+            (hub_core::limits::MAX_RELATIONSHIP_PEERS, 4),
+        ] {
             use hub_core::{
                 bounded::BoundedVec,
                 codec::encode_canonical_body,

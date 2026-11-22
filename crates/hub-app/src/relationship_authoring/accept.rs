@@ -133,9 +133,6 @@ impl FriendRequestAuthoring<'_> {
         if verified_card.card().unsigned.account_id != local_account {
             return Err(AcceptFriendRequestError::LocalHubCardMismatch);
         }
-        let _slot = self
-            .app
-            .reserve_friend_action(local_account, peer_account)?;
         #[cfg(test)]
         crate::friend_test_hooks::here(crate::friend_test_hooks::Here::BetweenReads);
         let resyncing = resync.is_some();

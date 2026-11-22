@@ -147,16 +147,27 @@ fn view(count: usize) -> (ValidatedAccountViewCheckpoint, AccountId) {
 }
 
 #[test]
-fn the_128th_inbound_peer_fits_and_pending_peers_cannot_bypass_the_window() {
+fn the_last_inbound_peer_fits_and_pending_peers_cannot_bypass_the_window() {
+    // The rule under a 128-request window, which the fixture's accounts can fill.
     let (below, pending) = view(127);
     assert_eq!(below.pending_inbound_slots(), 127);
-    assert!(has_room(&below, AccountId::from_bytes([241; 32])));
+    assert!(has_room_within(
+        &below,
+        AccountId::from_bytes([241; 32]),
+        128
+    ));
     assert!(
-        !has_room(&below, pending),
+        !has_room_within(&below, pending, 128),
         "one pending inbound node keeps room for a local decision"
     );
     let (full, existing) = view(128);
     assert_eq!(full.pending_inbound_slots(), 128);
-    assert!(!has_room(&full, AccountId::from_bytes([241; 32])));
-    assert!(!has_room(&full, existing));
+    assert!(!has_room_within(
+        &full,
+        AccountId::from_bytes([241; 32]),
+        128
+    ));
+    assert!(!has_room_within(&full, existing, 128));
+    // Owner 2026-11-22: 128 unanswered requests no longer turn a distinct sender away.
+    assert!(has_room(&full, AccountId::from_bytes([241; 32])));
 }

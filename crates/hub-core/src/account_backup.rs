@@ -14,8 +14,11 @@ use crate::{
     wire::{Ed25519Signature, WireVersion},
 };
 
-/// An encrypted account backup file, header and envelope included, is at most 2 MiB.
-pub const MAX_ACCOUNT_BACKUP_BYTES: usize = 2 * 1024 * 1024;
+/// An encrypted account backup file, header and envelope included, is at most 16 MiB: sized so
+/// the recovery list of a full friend list (about 360 bytes a friend: contact, two route hints,
+/// last known name and backup-buddy statement) fits beside the fixed allocations of signed
+/// carry. A file is as large as its content; small accounts stay a few KiB.
+pub const MAX_ACCOUNT_BACKUP_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES: usize = 512;
 pub const ACCOUNT_BACKUP_HEADER_BYTES: usize = 12;
 pub const ACCOUNT_BACKUP_TAG_BYTES: usize = 16;

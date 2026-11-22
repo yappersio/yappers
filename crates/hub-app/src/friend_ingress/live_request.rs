@@ -19,10 +19,32 @@ impl FriendRequestIngress {
             .admit(crate::responder_work::ResponderProtocol::FriendRequest)
             .await
             .ok_or(FriendRequestServiceError::Rejected("responder is closing"))?;
+        // Owner 2026-11-22: work waits its turn at the device-wide Argon2 rate instead of being
+        // refused; a full queue drops a struck sender's work first.
+        if body.ext.work.is_some() {
+            let sender = body
+                .request
+                .decode()
+                .map_err(|_| FriendRequestServiceError::Rejected("invalid live request"))?
+                .sender;
+            let now = self.app.message_clock().now_ms((self.clock)());
+            let struck = self.app.friend_request_sender_struck(sender, now);
+            if !self.app.admit_friend_request_verification(struck).await {
+                tracing::info!(
+                    outcome = "dropped",
+                    reason = "verification_queue_full",
+                    "friend request: live intake"
+                );
+                return Err(FriendRequestServiceError::Rejected("busy"));
+            }
+        }
         crate::run_store_work(|| -> Result<(), hub_store::mailbox::MailboxError> {
+            // The source and work are judged once per request: a retry after a state change
+            // reuses the verdict, so it neither verifies again nor strikes twice.
+            let mut admitted = None;
             let mut attempts = 0;
             loop {
-                let result = self.stage_current_request(&body);
+                let result = self.stage_current_request(&body, &mut admitted);
                 attempts += 1;
                 if !matches!(&result, Err(hub_store::mailbox::MailboxError::StateChanged))
                     || attempts == 3
@@ -41,6 +63,7 @@ impl FriendRequestIngress {
     fn stage_current_request(
         &self,
         body: &hub_core::friend::FriendRequestBody,
+        admitted: &mut Option<bool>,
     ) -> Result<(), hub_store::mailbox::MailboxError> {
         let now = self.app.message_clock().now_ms((self.clock)());
         let request = body.request.decode()?;
@@ -53,13 +76,15 @@ impl FriendRequestIngress {
             .account_views()
             .accepted_contact_since_published(account, request.sender)?;
         let admit = known
-            || self.admits_request_source(
-                account,
-                request.sender,
-                body.ext.work.as_ref(),
-                (&request.request_id, request.created_at),
-                now,
-            );
+            || *admitted.get_or_insert_with(|| {
+                self.admits_request_source(
+                    account,
+                    request.sender,
+                    body.ext.work.as_ref(),
+                    (&request.request_id, request.created_at),
+                    now,
+                )
+            });
         let staged = repo.stage_live_request(prepared, admit)?;
         // Test 0.0.1 #62: every live request's intake shows in the log.
         let outcome = match staged {

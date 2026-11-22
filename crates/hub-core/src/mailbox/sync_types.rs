@@ -19,6 +19,9 @@ use crate::codec::CanonicalBytes;
 
 /// Bounded owned namespaces, including closed credentials needed for a device's final read.
 pub const MAX_OWNED_STORES: usize = 64;
+/// Received contact tickets one synchronized state carries: one per relationship peer, so
+/// mailbox sync never fails for a large circle (owner 2026-11-22).
+pub const MAX_RECEIVED_TICKETS: usize = crate::limits::MAX_RELATIONSHIP_PEERS;
 
 crate::codec::extensions! {
     /// Separates authority-access ordering from the KDF generation when a store is added.
@@ -84,7 +87,7 @@ mailbox_body! {
         /// Exact grant ledgers including retired decisions for each store.
         grants: BoundedVec<CanonicalBytes<StoreGrantState, { super::grants::STORE_GRANT_STATE_MAX_BYTES }>, MAX_OWNED_STORES>,
         /// Exact authenticated received contact tickets.
-        received: BoundedVec<CanonicalBytes<ReceivedTicket, 2551>, 4096>,
+        received: BoundedVec<CanonicalBytes<ReceivedTicket, 2551>, MAX_RECEIVED_TICKETS>,
         /// Owning account's authority publication locator.
         own_authority: CanonicalBytes<AuthorityLocator, 1419>,
         /// Root-signed current request bootstrap.

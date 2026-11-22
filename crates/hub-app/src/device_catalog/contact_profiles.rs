@@ -4,7 +4,10 @@
 //! lacks. The cards are the contacts' own, device-signed: the requester checks each against the
 //! contact's governance exactly as a pushed card ([`crate::ProfileSearchUseCases`]).
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, OnceLock, PoisonError},
+};
 
 use hub_core::{
     bounded::BoundedBytes,
@@ -35,18 +38,74 @@ fn cached_cards(
         .collect())
 }
 
-/// What a requesting sibling names: its cached revision per accepted contact. None (the field
-/// left out, so no cards come) while this device has no account view, as a joiner before its
-/// first sync.
+/// The revisions of cards that failed verification here, by local and contact account: named as
+/// known in the next request, so the responder never sends the same failing card again (and never
+/// first, ahead of cards that would verify). Bounded: a card past it is only skipped.
+type FailedCards = BTreeMap<(AccountId, AccountId), (u32, u64)>;
+
+fn failed_cards() -> &'static Mutex<FailedCards> {
+    static FAILED: OnceLock<Mutex<FailedCards>> = OnceLock::new();
+    FAILED.get_or_init(Mutex::default)
+}
+
+/// Remembers that `card` failed verification for `local`.
+fn note_failed_card(local: AccountId, card: &ProfileCard) {
+    let mut failed = failed_cards()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let key = (local, card.unsigned.account_id);
+    let revision = (
+        card.unsigned.manifest_generation,
+        card.unsigned.profile_revision,
+    );
+    if failed.contains_key(&key)
+        || failed.len() < hub_core::device_catalog::MAX_CATALOG_PROFILE_REVISIONS
+    {
+        let entry = failed.entry(key).or_insert(revision);
+        *entry = (*entry).max(revision);
+    }
+}
+
+/// What a requesting sibling names: its cached revision per accepted contact, or a newer one that
+/// failed verification here. None (the field left out, so no cards come) while this device has no
+/// account view, as a joiner before its first sync.
 pub(super) fn known_revisions(app: &HubApp, local: AccountId) -> Option<CatalogProfileRevisions> {
-    let known = cached_cards(app, local)
+    let contacts: std::collections::BTreeSet<AccountId> =
+        app.current_view(local).ok()?.accepted_contacts().collect();
+    let mut known: BTreeMap<AccountId, (u32, u64)> = cached_cards(app, local)
         .ok()?
         .into_iter()
-        .map(|(account_id, card)| CatalogProfileRevision {
-            account_id,
-            manifest_generation: card.unsigned.manifest_generation,
-            profile_revision: card.unsigned.profile_revision,
+        .map(|(account_id, card)| {
+            (
+                account_id,
+                (
+                    card.unsigned.manifest_generation,
+                    card.unsigned.profile_revision,
+                ),
+            )
         })
+        .collect();
+    for ((owner, account), revision) in failed_cards()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .range((local, AccountId::from_bytes([0; 32]))..=(local, AccountId::from_bytes([0xff; 32])))
+    {
+        debug_assert_eq!(*owner, local);
+        if !contacts.contains(account) {
+            continue;
+        }
+        let held = known.entry(*account).or_insert(*revision);
+        *held = (*held).max(*revision);
+    }
+    let known = known
+        .into_iter()
+        .map(
+            |(account_id, (manifest_generation, profile_revision))| CatalogProfileRevision {
+                account_id,
+                manifest_generation,
+                profile_revision,
+            },
+        )
         .take(hub_core::device_catalog::MAX_CATALOG_PROFILE_REVISIONS)
         .collect();
     CatalogProfileRevisions::new(known).ok()
@@ -101,6 +160,7 @@ pub(crate) fn adopt_cards(
             Ok(ProfileCachePutOutcome::Inserted | ProfileCachePutOutcome::Updated) => changed += 1,
             Ok(ProfileCachePutOutcome::AlreadyPresent) => {}
             Err(error) => {
+                note_failed_card(local, card);
                 tracing::debug!(?error, "account sync: a contact's profile card was skipped");
             }
         }
@@ -119,6 +179,43 @@ pub(super) fn decode_cards(cards: Vec<BoundedBytes<PROFILE_CARD_BYTES>>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A card that failed verification is named as known next time, so it is not sent again.
+    #[test]
+    fn a_card_that_failed_verification_is_named_known_and_not_sent_again() {
+        let (_dir, app, local) =
+            crate::limits_test_support::contacts_with_accounts(vec![AccountId::from_bytes(
+                [0x61; 32],
+            )]);
+        let before = known_revisions(&app, local).unwrap();
+        assert!(before.as_slice().is_empty());
+        let card = ProfileCard {
+            version: hub_core::wire::WireVersion::new(),
+            device_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+            unsigned: hub_core::profile_card::ProfileCardUnsigned {
+                version: hub_core::wire::WireVersion::new(),
+                account_id: AccountId::from_bytes([0x61; 32]),
+                manifest_id: hub_core::ids::ManifestId::from_bytes([1; 32]),
+                manifest_generation: 3,
+                signer_device_id: hub_core::ids::DeviceId::from_bytes([2; 32]),
+                signer_device_generation: 1,
+                signer_public_key: hub_core::wire::Ed25519PublicKey::from_bytes([3; 32]),
+                profile_revision: 9,
+                display_name: hub_core::domain::ProfileDisplayName::new("Forged".to_owned())
+                    .unwrap(),
+                about: None,
+                status: None,
+                issued_at_ms: 1,
+                ext: Default::default(),
+            },
+        };
+        assert_eq!(adopt_cards(&app, local, std::slice::from_ref(&card), 1), 0);
+        let after = known_revisions(&app, local).unwrap();
+        assert_eq!(after.as_slice().len(), 1);
+        let named = &after.as_slice()[0];
+        assert_eq!(named.account_id, card.unsigned.account_id);
+        assert_eq!((named.manifest_generation, named.profile_revision), (3, 9));
+    }
 
     #[test]
     fn three_thousand_cached_profiles_all_reach_the_account_projection_and_sibling() {

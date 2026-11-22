@@ -94,15 +94,19 @@ mailbox_body! {
 
 mailbox_body! {
     /// Bounded account recovery metadata, excluding the governance page stream.
-    RecoveryMetadata, max = 77079821, ext = 256, {
+    RecoveryMetadata, max = 85558542, ext = 256, {
         /// Exact synchronized mailbox state, including secrets and grant decisions.
         mailbox: CanonicalBytes<MailboxSyncState, 67108864>,
         /// Canonical current manifest bytes validated by the account consumer.
         manifest: BoundedBytes<262144>,
         /// Accepted governance closure heads.
         governance_heads: BoundedVec<[u8; 32], 32>,
-        /// Current and pending contact summaries.
-        contacts: BoundedVec<CanonicalBytes<RecoveryContactSummary, 688>, 4096>,
+        /// Current and pending contact summaries: one per relationship peer, so a full friend
+        /// list fits.
+        contacts: BoundedVec<
+            CanonicalBytes<RecoveryContactSummary, 688>,
+            { crate::limits::MAX_RELATIONSHIP_PEERS },
+        >,
         /// Bounded removed and blocked contact evidence.
         retired: BoundedVec<CanonicalBytes<RetiredContact, 104>, 65536>,
     }
@@ -110,9 +114,9 @@ mailbox_body! {
 
 mailbox_body! {
     /// Account-device-signed start of a sealed recovery plaintext stream.
-    RecoveryStart, max = 77080259, ext = 64, {
+    RecoveryStart, max = 85558980, ext = 64, {
         /// Exact canonical RecoveryMetadata, including extension bytes.
-        metadata: BoundedBytes<77079821>,
+        metadata: BoundedBytes<85558542>,
         /// Number of following bounded governance pages.
         governance_pages: u32,
         /// Total governance stream bytes, at most 64 MiB.

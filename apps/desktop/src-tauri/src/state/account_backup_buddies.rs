@@ -12,7 +12,7 @@ fn error(code: &'static str) -> Error {
 /// A buddy's proof counts as current for this long; older ones read as stale in the UI.
 const CHECK_CURRENT_MS: u64 = 14 * 24 * 60 * 60 * 1000;
 /// Friends one change names at most; turning backups to friends off names every trusted one.
-const MAX_PEERS_PER_CHANGE: usize = 4096;
+const MAX_PEERS_PER_CHANGE: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

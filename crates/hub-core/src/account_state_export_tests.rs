@@ -262,7 +262,7 @@ fn oversize_current_record_carry_is_refused_before_output_allocation() {
     };
     let encoded = encode_canonical_body(&payload).unwrap();
     let mut records = Vec::new();
-    for sequence in 1..=310 {
+    for sequence in 1..=2_100 {
         let body = OperationIdBody {
             ext: Default::default(),
             version: WireVersion::new(),

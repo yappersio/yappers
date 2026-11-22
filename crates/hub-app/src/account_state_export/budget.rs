@@ -59,7 +59,7 @@ pub(crate) fn fit(
     relationships.sort_by_key(|pair| pair.descriptor.peer_account);
     snapshot.relationships =
         BoundedVec::new(relationships).map_err(|_| AccountStateExportError::Snapshot)?;
-    // Route hints are advisory. Two independently addressable devices fit even at 4,096 peers.
+    // Route hints are advisory. Two independently addressable devices fit even at a full list.
     let mut routes = std::mem::take(&mut snapshot.contact_reachability).into_inner();
     for route in &mut routes {
         let mut endpoints = std::mem::take(&mut route.endpoints).into_inner();

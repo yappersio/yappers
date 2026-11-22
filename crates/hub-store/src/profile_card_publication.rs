@@ -17,9 +17,9 @@ const VALUE_VERSION: u16 = 1;
 /// Version, profile revision and manifest id.
 const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>() + ManifestId::BYTE_LEN;
 
-/// Per-store cap on publication rows: one per accepted contact, far below
-/// this, kept as a hard ceiling.
-pub const MAX_PROFILE_CARD_PUBLICATIONS: usize = 4_096;
+/// Per-store cap on publication rows: one per accepted contact of up to four accounts' full
+/// friend lists, kept as a hard ceiling.
+pub const MAX_PROFILE_CARD_PUBLICATIONS: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
 /// The card last queued for one contact: its profile revision and the
 /// manifest it names.

@@ -143,9 +143,6 @@ async fn admit_verified_request_once(
             Ok(None) => {},
             Err(error) => return state::failed(&app, &event, Some(inputs), error),
         }
-        let _slot = app
-            .reserve_friend_action(event.account, event.peer)
-            .map_err(Box::new)?;
         // Trusting a new historical anchor may invalidate this account-view proof once.
         let mut refresh = true;
         let result = loop {

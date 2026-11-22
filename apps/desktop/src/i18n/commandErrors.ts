@@ -136,7 +136,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["member_friend_requests_refused", "They don't take friend requests from Spaces. Ask them for a friend code.", "Space'lerden arkadaşlık isteği almıyor. Arkadaş kodunu iste."],
   ["member_invite_busy", "Already asking them. Wait a moment, then try again.", "Zaten soruluyor. Biraz bekleyip tekrar dene."],
   ["friend_invite_too_long invalid_friend_invite", "That friend invite is invalid. Ask for a new invite.", "Bu arkadaş daveti geçersiz. Yeni bir davet iste."],
-  ["friend_limit_reached", "The friend limit is 3,000. Remove a friend to add another.", "En fazla 3.000 arkadaş olabilir. Birini eklemek için bir arkadaşını çıkar."],
+  ["friend_limit_reached", "Your friend list is full (16,384 friends and requests). Remove one to add another.", "Arkadaş listen dolu (16.384 arkadaş ve istek). Yenisini eklemek için birini çıkar."],
   ["friend_network_unavailable scoped_network_unavailable dm_call_network_unavailable dm_attachment_network_unavailable", "The connection is not ready. Check your connection and try again.", "Bağlantı hazır değil. Bağlantını kontrol edip tekrar dene."],
   ["friend_invite_service_unreachable", "Your personal mailbox cannot be reached. Keep Yappers open and try again.", "Posta kutuna ulaşılamıyor. Yappers'ı açık tutup tekrar dene."],
   ["friend_invite_registration_rejected", "Your personal mailbox refused registration. Check its settings and try again later.", "Posta kutun kaydı reddetti. Ayarlarını kontrol edip sonra tekrar dene."],

@@ -90,7 +90,6 @@ impl FriendRequestAuthoring<'_> {
             .lock()
             .map_err(|_| AcceptFriendRequestError::RequestCoordinationUnavailable)?;
         let (view, _) = self.app.friend_view(account, crate::SettleWait::Wait)?;
-        let _slot = self.app.reserve_friend_action(account, peer)?;
         let existing = view
             .checkpoint()
             .snapshot

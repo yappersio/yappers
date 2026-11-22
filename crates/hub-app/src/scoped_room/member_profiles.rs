@@ -207,7 +207,7 @@ pub(crate) fn newcomer_until(
 /// doc's "Cards for the rows on screen").
 const CARD_REQUEST_PEERS: usize = 3;
 
-/// US-01: the most requests waiting here (of the 128-slot pending window) that the members of
+/// US-01: the most requests waiting here (of the pending window) that the members of
 /// one shared Space may hold before that Space no longer lets a request in without work.
 pub(crate) const SPACE_REQUEST_SHARE: usize = 32;
 
@@ -216,9 +216,10 @@ pub(crate) const SPACE_REQUEST_SHARE: usize = 32;
 pub(crate) const SPACE_REQUEST_TOTAL: usize = 64;
 
 /// F3: the no-work Space path closes once this many requests wait in all, whoever made them,
-/// so the last 32 slots of the 128-slot window only ever take a request with work: a full
-/// window can never be filled without work and refuse a request that brings it.
-pub(crate) const SPACE_REQUEST_WINDOW: usize = 96;
+/// so the last 32 slots of the window only ever take a request with work: a full window can
+/// never be filled without work and refuse a request that brings it.
+pub(crate) const SPACE_REQUEST_WINDOW: usize =
+    crate::friend_ingress::MAX_PENDING_INBOUND_REQUESTS - 32;
 
 /// F3: whether the no-work Space path still has room with `waiting` requests waiting, of which
 /// `space_waiting` were made by members of Spaces shared with this account.

@@ -88,6 +88,7 @@ export const peopleMessages = {
   requestSent: "Request sent",
   askForFriendCode: "Ask them for their friend code",
   sendingRequest: "Sending…",
+  preparingRequest: "Preparing request…",
   requestSources: {
     groupTitle: "Friend requests",
     withCode: "People who have my code",

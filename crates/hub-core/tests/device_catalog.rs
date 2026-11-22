@@ -521,10 +521,8 @@ fn identifiers_cursor_and_order_fail_closed() {
 
 #[test]
 fn hub_card_refs_and_pages_are_bounded_canonical_and_exclusive() {
-    assert_eq!(
-        MAX_CATALOG_HUB_CARDS,
-        hub_core::limits::MAX_RELATIONSHIP_PEERS
-    );
+    // The wire allowance stays fixed whatever the friend count; later exchanges carry the rest.
+    assert_eq!(MAX_CATALOG_HUB_CARDS, 4_096);
     assert_eq!(
         hub_core::device_catalog::CATALOG_HUB_CARDS_PER_EXCHANGE,
         512
@@ -639,8 +637,8 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
             head
         })
         .collect::<Vec<_>>();
-    // The original 1536-entry maximum-head proof remains valid. Widened
-    // catalog counts still obey the independent, unchanged 64 MiB byte guard.
+    // 960 maximum-head entries (1,024 heads each, never a realistic document) fit the 32 MiB byte
+    // guard; widened catalog counts still obey it.
     let entry_count = u32::try_from(hub_core::device_catalog::MAX_CATALOG_ENTRIES).unwrap();
     let entry = |partition| {
         let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
@@ -657,7 +655,7 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
             heads: SyncHeads::new(heads.clone()).unwrap(),
         }
     };
-    let mut entries = (0_u32..1536).map(entry).collect::<Vec<_>>();
+    let mut entries = (0_u32..960).map(entry).collect::<Vec<_>>();
     entries.sort_by_key(|entry| entry.document_id);
     let mut body = CatalogIdBody {
         ext: Default::default(),
@@ -673,7 +671,7 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
     derive_catalog_id(&body).unwrap();
     drop(encoded);
     let mut entries = body.entries.into_inner();
-    entries.extend((1536..entry_count).map(entry));
+    entries.extend((960..entry_count).map(entry));
     entries.sort_by_key(|entry| entry.document_id);
     body.entries = BoundedVec::new(entries).unwrap();
     assert!(matches!(

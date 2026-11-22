@@ -442,7 +442,7 @@ mod tests {
         assert!(encode_canonical_body(&refused_with_copy).is_err());
         assert_eq!(backup_file_chunks(1), 1);
         assert_eq!(backup_file_chunks(BACKUP_FILE_CHUNK_BYTES as u32), 1);
-        assert_eq!(backup_file_chunks(MAX_ACCOUNT_BACKUP_BYTES as u32), 4);
+        assert_eq!(backup_file_chunks(MAX_ACCOUNT_BACKUP_BYTES as u32), 32);
         const {
             assert!(BACKUP_FILE_CHUNK_BODY_BYTES <= crate::limits::ABSOLUTE_FRAME_BODY_BYTES);
         }

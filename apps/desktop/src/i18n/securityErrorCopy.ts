@@ -77,7 +77,7 @@ export const securityErrorCopy: readonly (readonly [string, string, string, stri
   ["people.error","invalid_friend_invite","Friend invite is invalid.","Arkadaş daveti geçersiz."],
   ["people.error","friend_network_unavailable","Connection is not ready.","Bağlantı hazır değil."],
   ["people.error","friend_request_retry_later","Their request list is full. Yappers sends yours again later.","İstek listesi dolu. İsteğin sonra tekrar gönderilecek."],
-  ["people.error","friend_limit_reached","Friend limit reached (3,000). Remove a friend to add another.","En fazla 3.000 arkadaş olabilir. Yenisi için bir arkadaşını çıkar."],
+  ["people.error","friend_limit_reached","Your friend list is full (16,384 friends and requests). Remove one to add another.","Arkadaş listen dolu (16.384 arkadaş ve istek). Yenisi için birini çıkar."],
   ["people.error","friend_invite_service_unreachable","Your personal mailbox could not be reached. Keep Yappers open and try again.","Posta kutuna ulaşılamadı. Yappers'ı açık tutup tekrar dene."],
   ["people.error","friend_invite_registration_rejected","Your personal mailbox rejected registration. Try again after it recovers.","Posta kutun kaydı reddetti. Birazdan tekrar dene."],
   ["people.error","friend_invite_preparation_failed","Friend invite could not be prepared.","Arkadaş daveti hazırlanamadı."],

@@ -112,11 +112,14 @@ pub struct RevokeSpaceShortCodeResponse {
     rename_all_fields = "camelCase"
 )]
 pub enum ResolvedShortCodeResponse {
-    /// A friend code: the account a friend request would go to, and the
-    /// display name its owner signed with the code, if any.
+    /// A friend code: the account a friend request would go to, the
+    /// display name its owner signed with the code, if any, and whether the
+    /// request first solves the work the code asks (owner 2026-11-22: the
+    /// sender pays it; the webview shows "preparing request" meanwhile).
     Friend {
         account_id: String,
         display_name: Option<String>,
+        request_needs_work: bool,
     },
     /// A Space code for an invite, which joins at once.
     SpaceInvite { space_id: String },
@@ -576,6 +579,7 @@ impl DesktopState {
                 ResolvedShortCodeResponse::Friend {
                     account_id: encode_id(account.as_bytes()),
                     display_name,
+                    request_needs_work: request_work_bits > 0,
                 }
             }
             ResolvedShortCode::SpaceInvite { link_text } => {
