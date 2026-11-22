@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn a_call_cannot_refill_or_evict_a_spent_message_profile_at_capacity() {
+fn a_spent_profile_cannot_be_replaced_and_a_full_table_evicts_the_nearest_refill() {
     let mut limiter = Limiter::new(2);
     let now = Instant::now();
     let message = [
@@ -12,23 +12,20 @@ fn a_call_cannot_refill_or_evict_a_spent_message_profile_at_capacity() {
         Rate::spaced(Duration::from_secs(2)),
         Rate::per(30, Duration::from_secs(3600)),
     ];
-    for key in [1, 2] {
-        limiter.take(key, &message, 1.0, now).unwrap();
-    }
+    limiter.take(1, &message, 1.0, now).unwrap();
+    limiter
+        .take(2, &message, 1.0, now + Duration::from_secs(1))
+        .unwrap();
     let later = now + Duration::from_secs(2);
-    assert!(limiter.take(3, &call, 1.0, later).is_err());
     assert!(limiter.take(1, &message, 1.0, later).is_err());
     assert!(
         limiter.take(1, &call, 1.0, later).is_err(),
         "profile cannot be replaced"
     );
+    assert!(limiter.take(3, &call, 1.0, later).is_ok(), "never refused");
+    assert!(!limiter.contains_key(&1), "key 1 was nearest to refilled");
     assert_eq!(limiter.buckets.len(), 2);
     assert_eq!(limiter.expiry.len(), 2);
-    assert!(
-        limiter
-            .take(3, &call, 1.0, now + Duration::from_secs(31))
-            .is_ok()
-    );
 }
 #[test]
 fn due_cleanup_is_bounded_and_repeated_takes_never_grow_stale_expiry_entries() {

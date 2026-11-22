@@ -1,8 +1,10 @@
-//! In-memory rate limits, bounded: per mailbox, per device token, and the
-//! nonce replay window. A restart forgets them.
+//! In-memory rate limits, bounded: per device token, per pinned mailbox, and
+//! the nonce replay window. A full table evicts; it never refuses a newcomer,
+//! so a real recipient never loses its push to a full table. A restart forgets
+//! them.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     hash::Hash,
     time::Duration,
 };
@@ -44,6 +46,8 @@ struct Bucket {
 
 /// One immutable profile per key and one expiry-index entry per bucket set.
 /// Maintenance visits at most 64 due entries per request, never the whole map.
+/// At capacity a new key evicts the bucket nearest to refilled: the one whose
+/// loss gives its key the least extra budget.
 #[derive(Debug)]
 struct Buckets {
     values: Vec<Bucket>,
@@ -112,7 +116,10 @@ impl<K: Eq + Hash + Copy + Ord> Limiter<K> {
     ) -> Result<(), Duration> {
         self.maintain(now);
         if !self.buckets.contains_key(&key) && self.buckets.len() >= self.capacity {
-            return Err(Duration::from_secs(1));
+            let Some((_, evicted)) = self.expiry.pop_first() else {
+                return Err(Duration::from_secs(1));
+            };
+            self.buckets.remove(&evicted);
         }
         let set = self.buckets.entry(key).or_insert_with(|| Buckets {
             values: rates
@@ -177,23 +184,39 @@ impl<K: Eq + Hash + Copy + Ord> Limiter<K> {
 /// What offering a nonce to the replay window found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Replay {
-    /// New, and there is room to remember it.
+    /// New: no batch of this source with this nonce was taken in the window.
     Fresh,
     /// Seen within the window.
     Replayed,
-    /// The window, or its source's share of it, is full.
-    Full,
+    /// Issued no later than a nonce of the same source the window had to
+    /// evict: it could be that batch again, so it is refused as stale.
+    Stale,
 }
 
-/// The nonces each source sent within `window`: at most `capacity` in all and
-/// `per_source` from one source, so no source can fill it for the others.
-/// Checking a nonce and remembering it are separate steps, so a request
-/// refused between them (past its source's rate) uses none of it.
+/// One source's remembered nonces, oldest first, and the issue time at or
+/// before which its batches are stale because one of its nonces was evicted.
+#[derive(Debug, Default)]
+struct Source {
+    nonces: VecDeque<([u8; 16], u64)>,
+    floor_ms: u64,
+    floor_set: Option<Instant>,
+}
+
+/// The nonces each source sent within `window`: `capacity` in all and
+/// `per_source` from one source. A full window, or a full share, evicts the
+/// oldest nonce and raises that source's stale floor to its issue time, so an
+/// evicted batch can never be replayed and nothing fresh is ever refused. An
+/// inflated issue time raises only its own source's floor. Checking a nonce
+/// and remembering it are separate steps, so a request refused between them
+/// uses none of it.
 #[derive(Debug)]
 pub struct ReplayWindow<S> {
-    seen: HashSet<(S, [u8; 16])>,
+    seen: HashMap<(S, [u8; 16]), Instant>,
+    /// Every record by time; entries evicted early are skipped when reached.
     order: VecDeque<(S, [u8; 16], Instant)>,
-    by_source: HashMap<S, usize>,
+    /// Each eviction's record time, so a source's floor is dropped once moot.
+    floors: VecDeque<(S, Instant)>,
+    sources: HashMap<S, Source>,
     window: Duration,
     capacity: usize,
     per_source: usize,
@@ -203,12 +226,26 @@ impl<S: Eq + Hash + Copy> ReplayWindow<S> {
     #[must_use]
     pub fn new(window: Duration, capacity: usize, per_source: usize) -> Self {
         Self {
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             order: VecDeque::new(),
-            by_source: HashMap::new(),
+            floors: VecDeque::new(),
+            sources: HashMap::new(),
             window,
-            capacity,
-            per_source,
+            capacity: capacity.max(1),
+            per_source: per_source.max(1),
+        }
+    }
+
+    /// Drops `source` once it holds no nonce and its floor is past the window:
+    /// a batch at or under the floor is then stale by its issue time anyway.
+    fn settle(&mut self, source: S, now: Instant) {
+        if self.sources.get(&source).is_some_and(|entry| {
+            entry.nonces.is_empty()
+                && entry
+                    .floor_set
+                    .is_none_or(|set| now.duration_since(set) >= self.window)
+        }) {
+            self.sources.remove(&source);
         }
     }
 
@@ -218,25 +255,51 @@ impl<S: Eq + Hash + Copy> ReplayWindow<S> {
                 break;
             }
             self.order.pop_front();
-            self.seen.remove(&(source, nonce));
-            if let Some(count) = self.by_source.get_mut(&source) {
-                *count -= 1;
-                if *count == 0 {
-                    self.by_source.remove(&source);
+            if self.seen.get(&(source, nonce)) == Some(&at) {
+                self.seen.remove(&(source, nonce));
+                if let Some(entry) = self.sources.get_mut(&source)
+                    && entry.nonces.front().map(|(front, _)| *front) == Some(nonce)
+                {
+                    entry.nonces.pop_front();
                 }
             }
+            self.settle(source, now);
+        }
+        while let Some((source, at)) = self.floors.front().copied() {
+            if now.duration_since(at) < self.window {
+                break;
+            }
+            self.floors.pop_front();
+            self.settle(source, now);
         }
     }
 
-    /// What `nonce` from `source` is at `now`; remembers nothing.
-    pub fn check(&mut self, source: S, nonce: [u8; 16], now: Instant) -> Replay {
+    /// Forgets `source`'s oldest nonce and raises its floor to that issue time.
+    fn evict_oldest_of(&mut self, source: S, now: Instant) {
+        let Some(entry) = self.sources.get_mut(&source) else {
+            return;
+        };
+        let Some((nonce, issued_at_ms)) = entry.nonces.pop_front() else {
+            return;
+        };
+        let recorded = self.seen.remove(&(source, nonce)).unwrap_or(now);
+        entry.floor_ms = entry.floor_ms.max(issued_at_ms);
+        entry.floor_set = Some(entry.floor_set.map_or(recorded, |set| set.max(recorded)));
+        self.floors.push_back((source, recorded));
+    }
+
+    /// What `nonce` from `source`, issued at `issued_at_ms`, is at `now`;
+    /// remembers nothing.
+    pub fn check(&mut self, source: S, nonce: [u8; 16], issued_at_ms: u64, now: Instant) -> Replay {
         self.expire(now);
-        if self.seen.contains(&(source, nonce)) {
+        if self.seen.contains_key(&(source, nonce)) {
             Replay::Replayed
-        } else if self.seen.len() >= self.capacity
-            || self.by_source.get(&source).copied().unwrap_or_default() >= self.per_source
+        } else if self
+            .sources
+            .get(&source)
+            .is_some_and(|entry| entry.floor_set.is_some() && issued_at_ms <= entry.floor_ms)
         {
-            Replay::Full
+            Replay::Stale
         } else {
             Replay::Fresh
         }
@@ -249,12 +312,34 @@ impl<S: Eq + Hash + Copy> ReplayWindow<S> {
     }
 
     /// Remembers `nonce` from `source`, which [`Self::check`] found fresh at
-    /// `now` under the same lock.
-    pub fn record(&mut self, source: S, nonce: [u8; 16], now: Instant) {
-        if self.seen.insert((source, nonce)) {
-            self.order.push_back((source, nonce, now));
-            *self.by_source.entry(source).or_default() += 1;
+    /// `now` under the same lock, evicting the oldest nonce first when its
+    /// source's share or the whole window is full.
+    pub fn record(&mut self, source: S, nonce: [u8; 16], issued_at_ms: u64, now: Instant) {
+        if self.seen.contains_key(&(source, nonce)) {
+            return;
         }
+        if self
+            .sources
+            .get(&source)
+            .is_some_and(|entry| entry.nonces.len() >= self.per_source)
+        {
+            self.evict_oldest_of(source, now);
+        }
+        while self.seen.len() >= self.capacity {
+            let Some((oldest, nonce, at)) = self.order.pop_front() else {
+                break;
+            };
+            if self.seen.get(&(oldest, nonce)) == Some(&at) {
+                self.evict_oldest_of(oldest, now);
+            }
+        }
+        self.seen.insert((source, nonce), now);
+        self.order.push_back((source, nonce, now));
+        self.sources
+            .entry(source)
+            .or_default()
+            .nonces
+            .push_back((nonce, issued_at_ms));
     }
 }
 
@@ -291,47 +376,85 @@ mod tests {
         );
     }
 
+    /// A full table evicts the bucket nearest to refilled; it never refuses a
+    /// new key.
     #[test]
-    fn a_full_limiter_drops_refilled_buckets_first() {
-        let mut limiter = Limiter::new(1);
+    fn a_full_limiter_evicts_instead_of_refusing() {
+        let mut limiter = Limiter::new(2);
         let start = Instant::now();
-        let rates = [Rate::spaced(Duration::from_secs(1))];
+        let rates = [Rate::spaced(Duration::from_secs(10))];
         limiter.take(1, &rates, 1.0, start).unwrap();
-        assert!(limiter.take(2, &rates, 1.0, start).is_err());
+        limiter
+            .take(2, &rates, 1.0, start + Duration::from_secs(1))
+            .unwrap();
+        assert!(
+            limiter
+                .take(3, &rates, 1.0, start + Duration::from_secs(2))
+                .is_ok(),
+            "a newcomer is served at capacity"
+        );
+        assert!(!limiter.contains_key(&1), "the oldest-spent bucket left");
+        assert!(limiter.contains_key(&2) && limiter.contains_key(&3));
         assert!(
             limiter
                 .take(2, &rates, 1.0, start + Duration::from_secs(2))
-                .is_ok()
+                .is_err(),
+            "a kept bucket keeps its spacing"
         );
     }
 
     #[test]
-    fn a_nonce_is_remembered_once_and_each_source_keeps_its_share() {
-        let mut window = ReplayWindow::new(Duration::from_secs(120), 3, 2);
+    fn a_nonce_is_remembered_once_per_source() {
+        let mut window = ReplayWindow::new(Duration::from_secs(120), 8, 8);
         let start = Instant::now();
-        assert_eq!(window.check(1, [1; 16], start), Replay::Fresh);
-        window.record(1, [1; 16], start);
-        assert_eq!(window.check(1, [1; 16], start), Replay::Replayed);
+        assert_eq!(window.check(1, [1; 16], 100, start), Replay::Fresh);
+        window.record(1, [1; 16], 100, start);
+        assert_eq!(window.check(1, [1; 16], 100, start), Replay::Replayed);
         assert_eq!(
-            window.check(2, [1; 16], start),
+            window.check(2, [1; 16], 100, start),
             Replay::Fresh,
             "nonces are per source"
         );
-        window.record(1, [2; 16], start);
+        let later = start + Duration::from_secs(121);
         assert_eq!(
-            window.check(1, [3; 16], start),
-            Replay::Full,
-            "source 1's share"
+            window.check(1, [1; 16], 100, later),
+            Replay::Fresh,
+            "aged out"
         );
-        assert_eq!(window.check(2, [3; 16], start), Replay::Fresh);
-        window.record(2, [3; 16], start);
+        assert_eq!(window.len(), 0);
+        assert!(window.sources.is_empty() && window.order.is_empty());
+    }
+
+    /// A full window or share evicts the oldest nonce and refuses only batches
+    /// of that same source issued no later than it: never a fresh batch, and
+    /// never another source's.
+    #[test]
+    fn a_full_window_evicts_and_keeps_evicted_batches_unreplayable() {
+        let mut window = ReplayWindow::new(Duration::from_secs(120), 3, 2);
+        let start = Instant::now();
+        window.record(1, [1; 16], 1_000, start);
+        window.record(1, [2; 16], 1_001, start);
+        assert_eq!(window.check(1, [3; 16], 1_002, start), Replay::Fresh);
+        window.record(1, [3; 16], 1_002, start);
+        assert_eq!(window.len(), 2, "source 1's share evicted its oldest");
         assert_eq!(
-            window.check(3, [3; 16], start),
-            Replay::Full,
-            "the whole window"
+            window.check(1, [1; 16], 1_000, start),
+            Replay::Stale,
+            "the evicted batch cannot come back"
+        );
+        window.record(2, [9; 16], 50_000, start);
+        window.record(3, [9; 16], 1, start);
+        assert_eq!(window.len(), 3, "the whole window evicted its oldest");
+        assert_eq!(window.check(1, [2; 16], 1_001, start), Replay::Stale);
+        assert_eq!(window.check(1, [4; 16], 1_003, start), Replay::Fresh);
+        assert_eq!(
+            window.check(3, [8; 16], 2, start),
+            Replay::Fresh,
+            "another source's floor never applies"
         );
         let later = start + Duration::from_secs(121);
-        assert_eq!(window.check(1, [1; 16], later), Replay::Fresh, "aged out");
+        assert_eq!(window.check(1, [1; 16], 1_000, later), Replay::Fresh);
+        assert!(window.sources.is_empty() && window.floors.is_empty());
     }
 
     /// A nonce checked but never recorded (its request refused) uses no room.
@@ -340,8 +463,8 @@ mod tests {
         let mut window = ReplayWindow::new(Duration::from_secs(120), 1, 1);
         let start = Instant::now();
         for nonce in 0..10_u8 {
-            assert_eq!(window.check(1, [nonce; 16], start), Replay::Fresh);
+            assert_eq!(window.check(1, [nonce; 16], 5, start), Replay::Fresh);
         }
-        assert_eq!(window.check(2, [9; 16], start), Replay::Fresh);
+        assert_eq!(window.len(), 0);
     }
 }

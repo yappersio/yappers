@@ -1,6 +1,7 @@
 //! Capacity is reserved before spawn and retained by each actual provider job.
-//! Mailboxes outside the allowlist share a small slice of it, so they can never
-//! take the in-flight capacity the allowlisted mailboxes rely on.
+//! New, unproven stores share a small slice of it, so they can never take the
+//! in-flight capacity pinned and proven stores rely on. It is concurrency, not
+//! a budget: every permit returns when its provider call ends.
 use hub_core::{ids::IrohEndpointId, push::PushPlatform};
 use std::{
     collections::HashMap,
@@ -10,24 +11,24 @@ use std::{
 const GLOBAL: usize = 256;
 const SOURCE: usize = 64;
 const PROVIDER: usize = 128;
-/// What unlisted mailboxes may hold together: one full batch. Allowlisted
-/// mailboxes keep the rest, `GLOBAL - UNLISTED` in all and at least
-/// `PROVIDER - UNLISTED` in each provider pool.
-const UNLISTED: usize = 64;
-const _: () = assert!(UNLISTED < PROVIDER && PROVIDER < GLOBAL);
+/// What new stores may hold together: one full batch. Pinned and proven
+/// stores keep the rest, `GLOBAL - NEWCOMERS` in all and at least
+/// `PROVIDER - NEWCOMERS` in each provider pool.
+const NEWCOMERS: usize = 64;
+const _: () = assert!(NEWCOMERS < PROVIDER && PROVIDER < GLOBAL);
 #[derive(Default)]
 pub(super) struct Admission(Mutex<Counts>);
 #[derive(Default)]
 struct Counts {
     total: usize,
-    unlisted: usize,
+    newcomers: usize,
     sources: HashMap<IrohEndpointId, usize>,
     providers: [usize; 2],
 }
 pub(super) struct Permit {
     owner: Arc<Admission>,
     source: IrohEndpointId,
-    listed: bool,
+    trusted: bool,
     provider: Option<usize>,
 }
 impl Admission {
@@ -38,7 +39,7 @@ impl Admission {
     pub(super) fn reserve(
         self: &Arc<Self>,
         source: IrohEndpointId,
-        listed: bool,
+        trusted: bool,
         count: usize,
     ) -> Option<Vec<Permit>> {
         let mut state = self
@@ -47,13 +48,13 @@ impl Admission {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if count > GLOBAL - state.total
             || count > SOURCE - state.sources.get(&source).copied().unwrap_or(0)
-            || (!listed && count > UNLISTED - state.unlisted)
+            || (!trusted && count > NEWCOMERS - state.newcomers)
         {
             return None;
         }
         state.total += count;
-        if !listed {
-            state.unlisted += count;
+        if !trusted {
+            state.newcomers += count;
         }
         *state.sources.entry(source).or_default() += count;
         Some(
@@ -61,7 +62,7 @@ impl Admission {
                 .map(|_| Permit {
                     owner: Arc::clone(self),
                     source,
-                    listed,
+                    trusted,
                     provider: None,
                 })
                 .collect(),
@@ -96,8 +97,8 @@ impl Drop for Permit {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.total -= 1;
-        if !self.listed {
-            state.unlisted -= 1;
+        if !self.trusted {
+            state.newcomers -= 1;
         }
         let count = state
             .sources

@@ -37,13 +37,19 @@ delivery checks happen on the host; this repository work does not deploy anythin
 
 ## The official gateway (eu-1, since 2026-11-02)
 
-- eu-1's nginx TLS server on 8443 routes `location = /v1/wake` to `127.0.0.1:8450`,
-  with its own per-IP limit (`/etc/nginx/conf.d/yappers-push-limits.conf`). Every other
-  path still goes to pkarr.
+- eu-1's nginx TLS server on 8443 routes `location = /v1/wake` and
+  `location = /v1/introduce` to `127.0.0.1:8450`, with its own per-IP limit
+  (`/etc/nginx/conf.d/yappers-push-limits.conf`). Every other path still goes to pkarr.
 - eu-1's mailbox calls `http://127.0.0.1:8450/`. Every other mailbox, self-hosted ones
   included, defaults to `https://eu-1.relay.yappers.io:8443/` (`OFFICIAL_PUSH_GATEWAY` in
   `apps/hub-mailbox/src/cli.rs`). us-1 sets it in the `zz-push.conf` drop-in.
-- The gateway's `[mailboxes]` table lists the eu-1 and us-1 mailbox endpoint ids.
+- The gateway's `[mailboxes]` table pins the eu-1 and us-1 mailbox endpoint ids. Every
+  other mailbox store introduces itself with its signed service description
+  (`POST /v1/introduce`, the Describe answer's descriptor and introduction) and is then
+  served on a per-store budget: one full batch and one wake a second at first, growing
+  with the wakes the providers accept for it, falling to a floor when most of its wakes
+  fail. An endpoint without a live introduction gets `401` before any registration is
+  opened; the mailbox introduces itself and retries. `{ block = true }` refuses one.
 - eu-1 was not set up by `relay-node.sh`, so re-running that script there would rewrite
   the nginx site and drop the `/v1/wake` location. Add the location back afterwards.
 
@@ -58,4 +64,7 @@ has one ten-second deadline including OAuth and any credential retry.
 
 FCM shares one four-second OAuth renewal across waiters. A failed renewal is
 cached for five seconds; rejecting an old token cannot invalidate a newer one.
-The shared unknown-source ingress rate counts wakes rather than batches.
+Store budgets count wakes rather than batches. A device token past its spacing or
+hourly budget gets `RETRY` for that wake, so the mailbox sends it again shortly; a wake
+is coalesced, never dropped. The token, store, introduction and replay tables are
+bounded and evict instead of refusing.
