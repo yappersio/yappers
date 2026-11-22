@@ -1,6 +1,7 @@
 //! Polls: three devices (the author's two and a member's), one group channel:
-//! create a 3-option multiple-choice poll, every device votes, one changes,
-//! one removes, the author ends it early, and every card converges. Restart
+//! create a 3-option multiple-choice poll, every device votes (the author's
+//! second device changing its account's vote), the member changes, withdraws
+//! and votes again, the author ends it early, and every card converges. Restart
 //! every device once and read the same counts. Assert no per-vote inbox
 //! event: the author's dashboard unread and mention counts do not move while
 //! votes arrive.
@@ -40,9 +41,9 @@ pub(super) async fn polls(exec: &Exec) -> Result<(), String> {
         return Err("poll_create answered no message".into());
     }
     let read = json!({"spaceId":space,"channelId":channel,"nonce":nonce});
-    // The author votes at once; the member and the observer device vote once the poll has
-    // reached them over the network (a vote before its definition arrives is refused).
-    for (device, choices) in [(&a.devices[0], 1), (&member, 2), (&observer, 4)] {
+    // The author votes at once; the member votes once the poll has reached it over the
+    // network (a vote before its definition arrives is refused).
+    for (device, choices) in [(&a.devices[0], 1), (&member, 2)] {
         poll(
             exec,
             device,
@@ -52,21 +53,33 @@ pub(super) async fn polls(exec: &Exec) -> Result<(), String> {
         )
         .await?;
     }
+    // A vote is one latest-state record per account, ordered by (revision, device): the
+    // author's second device changes the account's vote only once it holds the first, so its
+    // revision is the newer one. Voting before that leaves the winner to the device ids.
+    let want = read.clone();
+    poll(exec, &observer, "poll_read", want, |value| {
+        value["poll"]["myChoices"] == 1
+    })
+    .await
+    .map_err(|error| format!("the author's vote never reached its other device: {error}"))?;
+    call(
+        exec,
+        &observer,
+        "poll_vote",
+        json!({"spaceId":space,"channelId":channel,"nonce":nonce,"choices":4}),
+    )
+    .await?;
     let before = call(exec, &member, "dashboard", json!({"spaceId":space})).await?;
-    call(
-        exec,
-        &member,
-        "poll_vote",
-        json!({"spaceId":space,"channelId":channel,"nonce":nonce,"choices":3}),
-    )
-    .await?;
-    call(
-        exec,
-        &member,
-        "poll_vote",
-        json!({"spaceId":space,"channelId":channel,"nonce":nonce,"choices":0}),
-    )
-    .await?;
+    // The member changes its vote, withdraws it (an empty choice set) and votes again.
+    for choices in [3, 0, 2] {
+        call(
+            exec,
+            &member,
+            "poll_vote",
+            json!({"spaceId":space,"channelId":channel,"nonce":nonce,"choices":choices}),
+        )
+        .await?;
+    }
     call(
         exec,
         &a.devices[0],

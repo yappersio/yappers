@@ -239,15 +239,7 @@ impl DesktopState {
     ) -> Result<Vec<u8>, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let pack_item = parse_scoped_operation_id(&pack_item)?;
-        let channel_id = self
-            .app
-            .scoped_rooms()
-            .expressions_channel(room_id)
-            .map_err(map_scoped_projection_error)?;
-        if let Some(channel_id) = channel_id {
-            self.fetch_missing_scoped_sticker(room_id, channel_id, pack_item)
-                .await?;
-        }
+        self.fetch_missing_pack_item(room_id, pack_item).await?;
         let blobs = self
             .content_blobs
             .lock()
@@ -263,6 +255,25 @@ impl DesktopState {
             .expressions_item_bytes(device.signing_device(), &blobs, room_id, pack_item)
             .await
             .map_err(map_scoped_room_error)
+    }
+
+    /// Fetches a Space pack item's file when this device does not hold it yet, as a picker
+    /// tile and a send of that item both read it.
+    async fn fetch_missing_pack_item(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        pack_item: hub_core::ids::RoomOperationId,
+    ) -> Result<(), DesktopStateError> {
+        let channel_id = self
+            .app
+            .scoped_rooms()
+            .expressions_channel(room_id)
+            .map_err(map_scoped_projection_error)?;
+        if let Some(channel_id) = channel_id {
+            self.fetch_missing_scoped_sticker(room_id, channel_id, pack_item)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Fetches a sticker message's one file when this device does not hold
@@ -367,6 +378,16 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_operation_id)
             .transpose()?;
+        // Real-network rank 46: a pack item sent before its picker tile loaded is not held
+        // here yet; fetch it first, as the tile does, instead of failing the send.
+        let sticker = match sticker {
+            StickerSendInput::Space { pack_item } => {
+                let parsed = parse_scoped_operation_id(&pack_item)?;
+                self.fetch_missing_pack_item(room_id, parsed).await?;
+                StickerSendInput::Space { pack_item }
+            }
+            personal => personal,
+        };
         let now = now_ms()?;
         let blobs = self
             .content_blobs

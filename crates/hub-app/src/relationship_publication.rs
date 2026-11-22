@@ -735,13 +735,30 @@ pub(crate) fn reconcile_peer_retirement_after_write(
     account: AccountId,
     peer: AccountId,
 ) {
-    if let Err(error) = reconcile_peer_retirement(app, account, peer) {
-        tracing::warn!(
-            ?error,
-            "relationship: a re-friended peer's retirement was not reconciled"
-        );
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        match reconcile_peer_retirement(app, account, peer) {
+            Ok(()) => return,
+            // Another write moved the account evidence between the proof and its apply (the
+            // peer's own request publishing beside the acceptance, real-network swarm): read
+            // it again rather than leave the pair retired.
+            Err(error) if error.is_publication_race() && attempts < RECONCILE_ATTEMPTS => {}
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    attempts,
+                    "relationship: a re-friended peer's retirement was not reconciled"
+                );
+                return;
+            }
+        }
     }
 }
+
+/// How often [`reconcile_peer_retirement_after_write`] reads the evidence again after another
+/// write raced it.
+const RECONCILE_ATTEMPTS: u32 = 4;
 
 fn reconstruct_current_lane(
     store: &Store,

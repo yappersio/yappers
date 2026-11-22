@@ -10,7 +10,10 @@ use super::{call, pair, poll, spaces};
 use crate::orch::{exec::Exec, plan::PlanAccount};
 use serde_json::{Value, json};
 
-/// Every device of `accounts` runs the room's app in `epoch` holding exactly `expected`.
+/// Every device of `accounts` runs the room's app in `epoch` holding exactly `expected`, in
+/// any order: outside ledger mode (this room is not one) each device numbers updates in the
+/// order they reached it, so a member that joined late may hold the second writer's first
+/// (real-network rank 43).
 async fn converge(
     exec: &Exec,
     accounts: &[&PlanAccount],
@@ -18,16 +21,17 @@ async fn converge(
     epoch: u32,
     expected: &[&str],
 ) -> Result<(), String> {
+    let mut wanted: Vec<&str> = expected.to_vec();
+    wanted.sort_unstable();
     for account in accounts {
         for d in &account.devices {
             poll(exec, d, "webxdc_room_payloads", room.clone(), |v| {
                 v["epoch"] == epoch
                     && v["payloads"].as_array().is_some_and(|payloads| {
-                        payloads.len() == expected.len()
-                            && payloads
-                                .iter()
-                                .zip(expected)
-                                .all(|(have, want)| have == want)
+                        let mut held: Vec<&str> =
+                            payloads.iter().filter_map(Value::as_str).collect();
+                        held.sort_unstable();
+                        held.len() == payloads.len() && held == wanted
                     })
             })
             .await?;

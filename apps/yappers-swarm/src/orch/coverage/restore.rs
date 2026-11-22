@@ -145,6 +145,12 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
                 return Err("restore identity/profile/device authority mismatch".into());
             }
             online(exec, &b, true).await?;
+            // In the file restore the friend was away the whole time: send once its network
+            // runs, as the restored device's first DM otherwise races the friend's start.
+            poll(exec, buddy, "info", json!({}), |v| {
+                v["accountReady"] == true && v["network"] == "ready"
+            })
+            .await?;
             let nonce =
                 crate::nonce::item_nonce(exec.config.seed, &format!("coverage-restored-{file}"));
             let input = json!({"peer":bid,"text":crate::nonce::item_marker(&nonce)});

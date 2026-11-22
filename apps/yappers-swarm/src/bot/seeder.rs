@@ -243,7 +243,8 @@ async fn scale(bot: &Bot, args: &Value) -> CmdResult {
     }
     while stops.join_next().await.is_some() {}
     let stop_ms = now_ms().saturating_sub(stopping);
-    // Every stopped seeder's store runtime ends once its last handle goes: give that a moment.
+    // Every stopped seeder's store runtime ends once its last handle goes, and the blocking
+    // threads its work started idle out after tokio's keep-alive: wait past both.
     tokio::time::sleep(STOP_SETTLE).await;
     Ok(json!({
         "count": count,
@@ -256,8 +257,11 @@ async fn scale(bot: &Bot, args: &Value) -> CmdResult {
     }))
 }
 
-/// How long the scale step waits after the stops before it measures what they gave back.
-const STOP_SETTLE: Duration = Duration::from_secs(2);
+/// How long the scale step waits after the stops before it measures what they gave back:
+/// past tokio's ten-second blocking-thread keep-alive (`Builder::thread_keep_alive`), so a
+/// blocking thread a seeder's last store read started has gone (real-network rank 41: about one
+/// per seeder was still idle two seconds after the stop).
+const STOP_SETTLE: Duration = Duration::from_secs(11);
 
 /// This process's thread count and resident bytes, read as the light cost test reads them;
 /// `null` fields where the platform does not tell.

@@ -185,3 +185,63 @@ fn missing_service_pins_leave_slots_pending_without_blocking_root_pairing() {
             .into_bytes()
     );
 }
+
+/// Real-network swarm: the account's own mailbox control may move between the credentials read
+/// and the pairing commit (an equal-revision conflict). The root ceremony reads the control again
+/// and commits, a bounded few times; past the bound the conflict is the approval's error.
+#[test]
+fn the_root_ceremony_retries_a_raced_mailbox_commit_a_bounded_few_times() {
+    for (refusals, succeeds) in [(2, true), (3, false)] {
+        let f = Fixture::new();
+        let (proposal, _) = ceremony(&f);
+        let delta = f
+            .store
+            .governance()
+            .prepare_full_closure(
+                f.local.authority.operations(),
+                f.local.authority.governance_heads(),
+            )
+            .unwrap();
+        f.store.governance().apply_prepared(&delta).unwrap();
+        let prepared = crate::pairing_authorization::prepare_pairing_authorization(
+            &proposal,
+            &f.store,
+            &crate::pairing_comparison::unchecked_authority(),
+        )
+        .unwrap();
+        let password = hub_crypto::VaultPassword::new("root-pairing-retry-test");
+        let record = hub_crypto::VaultRecord::seal_root_password(
+            &f.local.mnemonic,
+            &password,
+            &mut hub_store::mailbox::test_support::Entropy(158),
+        )
+        .unwrap();
+        let vault = record
+            .unlock_root_password(&password, &mut hub_crypto::UnlockThrottle::default(), 0)
+            .unwrap();
+        crate::pairing_authorization::refuse_next_commits_for_test(refusals);
+        let outcome = crate::pairing_authorization::authorize_prepared_pairing_device_with_outcome(
+            vault,
+            prepared,
+            &f.store,
+            |_| Some(owner_service().public_key()),
+        );
+        crate::pairing_authorization::refuse_next_commits_for_test(0);
+        if succeeds {
+            assert!(
+                outcome.unwrap().0.changed,
+                "{refusals} refusals are retried past"
+            );
+        } else {
+            assert!(
+                matches!(
+                    outcome,
+                    Err(crate::pairing_authorization::PairingRootAuthorizationError::Mailbox(
+                        ref error
+                    )) if matches!(**error, hub_store::mailbox::MailboxError::Conflict)
+                ),
+                "{refusals} refusals exhaust the attempts"
+            );
+        }
+    }
+}

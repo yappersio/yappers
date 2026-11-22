@@ -111,7 +111,9 @@ pub(crate) fn plan_request(
 
 /// #182: a grant must start after the standing friendship and after the last block this
 /// account lifted; an old grant from before an unfriend, a re-friend or a block cycle is dead.
-/// Compared strictly and failed closed.
+/// Compared strictly and failed closed. The friendship starts at its earliest standing
+/// acceptance: a later one only re-synced the same friendship (a restored device's relink
+/// request), and must not void a grant issued before it (real-network rank 38).
 pub(crate) fn grant_after_friendship(
     app: &HubApp,
     local_account: AccountId,
@@ -124,7 +126,7 @@ pub(crate) fn grant_after_friendship(
     if friendships.is_empty() {
         return Ok(false);
     }
-    let mut accepted_at_ms = 0;
+    let mut accepted_at_ms = Vec::with_capacity(friendships.len());
     for (event_id, _) in friendships {
         let Some(event) = app
             .store()
@@ -134,7 +136,7 @@ pub(crate) fn grant_after_friendship(
             // A standing acceptance whose event is missing here is not a grant we can judge.
             return Ok(false);
         };
-        accepted_at_ms = accepted_at_ms.max(event.unsigned.id_body.created_at_ms);
+        accepted_at_ms.push(event.unsigned.id_body.created_at_ms);
     }
     let lifted_at_ms = app
         .store()
@@ -143,7 +145,38 @@ pub(crate) fn grant_after_friendship(
         .filter_map(|interval| interval.unblocked_at_ms)
         .max()
         .unwrap_or(0);
-    Ok(issued_at_ms > accepted_at_ms && issued_at_ms > lifted_at_ms)
+    Ok(issued_within_friendship(
+        issued_at_ms,
+        &accepted_at_ms,
+        lifted_at_ms,
+    ))
+}
+
+/// Whether a grant issued at `issued_at_ms` belongs to the standing friendship whose
+/// acceptances were signed at `accepted_at_ms`: after the earliest of them (the friendship's
+/// start; later ones re-synced it) and after the last lifted block. No acceptance, no grant.
+fn issued_within_friendship(issued_at_ms: u64, accepted_at_ms: &[u64], lifted_at_ms: u64) -> bool {
+    accepted_at_ms
+        .iter()
+        .min()
+        .is_some_and(|started| issued_at_ms > *started && issued_at_ms > lifted_at_ms)
+}
+
+#[cfg(test)]
+mod friendship_start_tests {
+    use super::issued_within_friendship;
+
+    /// A re-sync acceptance after the grant (a restored device's relink) keeps it; a grant from
+    /// before the friendship began, before a lifted block, or with no standing friendship is
+    /// dead.
+    #[test]
+    fn a_grant_counts_from_the_friendships_first_standing_acceptance() {
+        assert!(issued_within_friendship(2_000, &[1_000, 3_000], 0));
+        assert!(!issued_within_friendship(900, &[1_000, 3_000], 0));
+        assert!(!issued_within_friendship(1_000, &[1_000], 0));
+        assert!(!issued_within_friendship(2_000, &[1_000], 2_500));
+        assert!(!issued_within_friendship(2_000, &[], 0));
+    }
 }
 
 /// Plans the row for a decoded grant packet after the packet's contact and signature gates. The

@@ -55,6 +55,29 @@ pub enum ChannelHistory {
 }
 
 impl ChannelHistory {
+    /// Whether an item signed at `created_at_ms` must show (`Some(true)`), must not show
+    /// (`Some(false)`), or may show either way (`None`). The product's history floor is the
+    /// anchor less the allowed clock skew (`ScopedHistoryAnchor::floor_ms`): an item signed in
+    /// that window before the anchor may show to the joiner, one signed before it never does.
+    #[must_use]
+    pub fn judges(&self, created_at_ms: u64) -> Option<bool> {
+        match self {
+            Self::FromAnchor {
+                created_at_ms: anchor,
+                ..
+            } if created_at_ms < *anchor => {
+                let floor = anchor.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+                if created_at_ms >= floor {
+                    None
+                } else {
+                    Some(false)
+                }
+            }
+            _ => Some(self.shows(created_at_ms)),
+        }
+    }
+
+    /// Whether an item signed at `created_at_ms` is sure to show: from the anchor on.
     #[must_use]
     pub fn shows(&self, created_at_ms: u64) -> bool {
         match self {

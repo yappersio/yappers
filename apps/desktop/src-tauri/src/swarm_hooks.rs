@@ -185,6 +185,13 @@ pub fn spawn_network_start(state: Arc<DesktopState>) {
     });
 }
 
+/// The voice join commands' sound prefetch (`scoped_voice_join`, `scoped_join_group_call`):
+/// once joined, the Space's playable clips this device holds or lacks are fetched and decoded
+/// in the background, so a bot that joins a call plays and hears as the app does.
+pub fn prefetch_space_sounds(state: &Arc<DesktopState>, space_id: &str) {
+    state.prefetch_space_sounds(space_id);
+}
+
 /// One awaited startup for fixture actions; background services retain the retry owner.
 pub async fn network_start(state: &DesktopState) -> Option<u64> {
     let started = state.start_network().await;
