@@ -47,16 +47,13 @@
 
 /* GIPHY's official mark, shown unaltered: 140px wide (their 640px art scaled
    down, so it stays crisp on HiDPI), the variant for the current scheme. */
+/* GIPHY's own badge (white text on black): readable on every look and scheme, unchanged artwork. */
 .hub-giphy-mark {
-  display: none;
+  display: block;
   inline-size: 140px;
   block-size: auto;
   margin-inline: auto;
-}
-
-:root:not([data-hub-scheme="light"]) .hub-giphy-mark[data-variant="on-dark"],
-:root[data-hub-scheme="light"] .hub-giphy-mark[data-variant="on-light"] {
-  display: block;
+  border-radius: 4px;
 }
 
 .hub-scope-expression-picker.hub-part-gif-empty,
