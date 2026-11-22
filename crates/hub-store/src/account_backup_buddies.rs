@@ -40,6 +40,15 @@ pub enum BackupBuddyStoreError {
     NotDescendant,
 }
 
+impl BackupBuddyStoreError {
+    /// Whether the store refused the copy because the disk is full: the one refusal a holder
+    /// reports as its own (`BackupBuddyOutcome::FULL`), so the owner retries once there is room.
+    #[must_use]
+    pub fn is_disk_full(&self) -> bool {
+        matches!(self, Self::Store(error) if error.failure_kind() == crate::StoreFailureKind::DiskFull)
+    }
+}
+
 store_error_from_redb!(BackupBuddyStoreError);
 
 /// Both sides' standing statements between this account and one friend.
@@ -210,7 +219,10 @@ impl BackupBuddyRepository<'_> {
 
     /// Installs `file` as the copy of `owner`'s backup: `local`'s own newest backup, or a
     /// mutually trusted friend's. Only a verified higher version replaces the held copy. There
-    /// is no quota on friends; each copy is bounded by the backup file limit.
+    /// is no quota on friends, nor any total across them: the holder pays only for the friends
+    /// it chose to trust, one copy each (at most the backup file limit, 16 MiB), and the write
+    /// touches that owner's rows alone. Only a full disk refuses a copy
+    /// ([`BackupBuddyStoreError::is_disk_full`]); the last copy stays.
     pub fn hold(
         &self,
         local: AccountId,

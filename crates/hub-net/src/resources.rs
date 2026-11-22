@@ -553,9 +553,14 @@ impl ProtocolLimits {
         limits
     }
 
-    /// One short request per stream; a backup file of at most 2 MiB follows in chunk frames.
+    /// One short request per stream; a backup file of at most 16 MiB follows in chunk frames.
+    /// The connection lives as long as the largest file takes at each chunk's own 20-second
+    /// deadline (32 chunks), with room for the control frames; a stalled chunk still ends it
+    /// after 20 seconds.
     const fn account_backup() -> Self {
-        let mut limits = Self::new(8, 1, 1, 5, 60, 20, 20);
+        let connection_seconds =
+            60 + hub_core::account_backup_buddy::MAX_BACKUP_FILE_CHUNKS as u64 * 20;
+        let mut limits = Self::new(8, 1, 1, 5, connection_seconds, 20, 20);
         limits.max_inbound_connections_per_source = Some(4);
         limits.receive_window_bytes = Some(
             (2 * (hub_core::account_backup_buddy::BACKUP_FILE_CHUNK_BODY_BYTES + FRAME_HEADER_LEN))

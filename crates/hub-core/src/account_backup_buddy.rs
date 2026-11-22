@@ -40,6 +40,10 @@ pub const BACKUP_FILE_CHUNK_BYTES: usize = 512 * 1024;
 pub const BACKUP_FILE_CHUNK_BODY_BYTES: usize =
     BACKUP_FILE_CHUNK_BYTES + 16 + FRAME_EXTENSION_BYTES;
 
+/// The chunk frames that carry the largest backup file.
+pub const MAX_BACKUP_FILE_CHUNKS: usize =
+    crate::account_backup::MAX_ACCOUNT_BACKUP_BYTES.div_ceil(BACKUP_FILE_CHUNK_BYTES);
+
 /// The chunk frames that carry a file of `file_len` bytes.
 #[must_use]
 pub const fn backup_file_chunks(file_len: u32) -> usize {

@@ -111,6 +111,10 @@ pub struct SeedTable {
 
 const SMALL_ROWS: u64 = 65_536;
 const SMALL_BYTES: u64 = 256 * 1024 * 1024;
+/// Held backup copies: one per trusted owner, each up to the backup file limit, for every friend
+/// a full list can trust. A scan counts these bytes; it never holds them.
+const HELD_COPY_BYTES: u64 = hub_core::limits::MAX_RELATIONSHIP_PEERS as u64
+    * hub_core::account_backup::MAX_ACCOUNT_BACKUP_BYTES as u64;
 const ARCHIVE_ROWS: u64 = 4_000_000;
 const ARCHIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const OWNER_ROWS: u64 = 200_000;
@@ -317,7 +321,7 @@ pub const SEED_TABLES: &[SeedTable] = &[
         HELD,
         SeedDecoder::HeldCopy,
         SMALL_ROWS,
-        SMALL_BYTES
+        HELD_COPY_BYTES
     ),
     bytes_seed!(
         "backup_held_meta",

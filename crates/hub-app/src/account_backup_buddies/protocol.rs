@@ -35,6 +35,13 @@ use crate::HubApp;
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
+/// The longest one exchange carrying the largest backup takes: its control frames, and every
+/// chunk at its own deadline. Each chunk still has its own [`CHUNK_TIMEOUT`], so a stalled peer
+/// is dropped long before this.
+pub(crate) const FILE_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(
+    4 * CONTROL_TIMEOUT.as_secs()
+        + hub_core::account_backup_buddy::MAX_BACKUP_FILE_CHUNKS as u64 * CHUNK_TIMEOUT.as_secs(),
+);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BackupExchangeError {
@@ -95,6 +102,8 @@ pub(super) enum MeetOutcome {
     Exchanged,
     /// The buddy refused the newest backup or failed the challenge after receiving it.
     Refused,
+    /// The buddy's disk is full: it keeps its last copy, and the owner offers again later.
+    HolderFull,
 }
 
 pub(crate) struct BackupBuddyHandler {
@@ -247,8 +256,15 @@ fn admit(
     crate::profile_photo::authorize(app, local, local_endpoint, requester, remote)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
     let buddies = app.store().backup_buddies();
-    app.record_backup_trust(local, trust)
-        .map_err(|_| BackupExchangeError::Invalid)?;
+    match app.record_backup_trust(local, trust) {
+        Ok(_) => {}
+        // A full disk keeps the standing already stored; the statement comes again with the
+        // next meeting, and an offer is answered FULL by the hold below.
+        Err(error) if error.is_disk_full() => {
+            tracing::info!(peer = ?requester, "backup buddies: the disk is full; trust kept as stored");
+        }
+        Err(_) => return Err(BackupExchangeError::Invalid),
+    }
     let standing = buddies
         .trust(local, requester)
         .map_err(|_| BackupExchangeError::State)?;
@@ -293,7 +309,12 @@ fn answer(
             }
             Err(error) => {
                 tracing::info!(peer = ?requester, %error, "backup buddies: refused a friend's backup copy");
-                let refused = response(BackupBuddyOutcome::REFUSED, standing.own, None, 0);
+                let outcome = if error.is_disk_full() {
+                    BackupBuddyOutcome::FULL
+                } else {
+                    BackupBuddyOutcome::REFUSED
+                };
+                let refused = response(outcome, standing.own, None, 0);
                 return Ok((refused, None));
             }
         }
@@ -521,6 +542,12 @@ async fn meet_device(
             && proves(response.held, held, local, peer, &nonce, file)
         {
             MeetOutcome::Verified
+        } else if response.outcome == BackupBuddyOutcome::FULL {
+            tracing::info!(
+                ?peer,
+                "backup buddies: the buddy's disk is full; offered again later"
+            );
+            MeetOutcome::HolderFull
         } else {
             MeetOutcome::Refused
         },
@@ -567,7 +594,7 @@ fn root_signed_request(
     Ok(request(kind, None, nonce, 0, Some(signed)))
 }
 
-async fn fetch_held_copy(
+pub(crate) async fn fetch_held_copy(
     endpoint: &IrohEndpoint,
     candidate: IrohEndpointAddr,
     root: &RootSigningKey,
