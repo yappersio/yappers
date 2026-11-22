@@ -620,6 +620,16 @@ impl CachedMirrorRuntime {
                                 }
                             }
                         };
+                        // A changed source wakes the Space again itself; anything else leaves
+                        // it as it is until its next change, so the log says why.
+                        if let Err(error) = &outcome
+                            && !matches!(
+                                error,
+                                PassError::Source(MirrorBookkeepingError::SourceChanged)
+                            )
+                        {
+                            tracing::info!(?room, ?error, "mirror pass ended early");
+                        }
                         cooling.insert(room, Instant::now() + COOLDOWN);
                         pulse.flush(&app);
                         if !enabled {

@@ -926,3 +926,65 @@ async fn a_free_noted_again_after_a_restart_is_done_by_the_next_runtime() {
     );
     assert!(fixture.held_here(downloaded).await, "the download stays");
 }
+
+/// A file sent after a finished pass, while the mirror ran or while it was stopped, is fetched:
+/// the reference add moves the custody stamp, and the next pass judges it.
+#[tokio::test]
+async fn a_file_sent_after_a_finished_pass_is_fetched_running_or_restarted() {
+    for restart in [false, true] {
+        let fixture = MirrorFixture::new(&format!("mirror-fetch-later-{restart}"), 2).await;
+        let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+        fixture.mirror(true);
+        let mut runtime = Some(fixture.spawn(&source));
+        wait_until(|| fixture.all_mirror_owned()).await;
+        wait_cached_progress(&fixture.owner, fixture.room, |progress| {
+            progress.enabled && progress.complete
+        })
+        .await;
+        if restart {
+            runtime.take().unwrap().shutdown().await.unwrap();
+        }
+        let sent = fixture
+            .owner
+            .app
+            .scoped_rooms()
+            .send_with_attachments(
+                fixture.owner.device(),
+                &fixture.owner.blobs,
+                fixture.room,
+                fixture.channel,
+                "later",
+                vec![outgoing_attachment(
+                    fixture.owner.staging_dir(),
+                    "later.txt",
+                    "text/plain",
+                    &[9; 48],
+                )],
+                test_now_ms(),
+            )
+            .await
+            .unwrap();
+        while !fixture
+            .owner
+            .app
+            .scoped_rooms()
+            .run_decrypt_chunk(fixture.owner.device(), fixture.room)
+            .unwrap()
+            .emptied
+        {}
+        let later = message_reference(
+            &fixture.owner,
+            fixture.room,
+            fixture.channel,
+            sent.operation_id,
+        );
+        let runtime = runtime.unwrap_or_else(|| fixture.spawn(&source));
+        wait_until(|| fixture.mirror_owned(&later)).await;
+        runtime.shutdown().await.unwrap();
+        assert_eq!(
+            source.finished(),
+            3,
+            "restart {restart}: the later file fetched"
+        );
+    }
+}
