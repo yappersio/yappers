@@ -150,10 +150,6 @@ pub(crate) struct RecoverableSpace {
     pub(crate) joined_at_ms: u64,
 }
 
-/// One Space a restored device learned: the room, the account's incarnation and members to
-/// fetch it from (rank 35).
-pub(crate) type RecoveredSpace = (RoomId, RoomOperationId, Vec<(AccountId, IrohEndpointId)>);
-
 /// One record to author.
 enum DirectoryRecord {
     Joined(SpaceDirectoryJoined),
@@ -718,15 +714,35 @@ impl ScopedRoomUseCases {
                 },
             }));
         }
+        // Rank 35: a Space a words-only restore learned (`crate::account_restore::spaces`) is
+        // recorded only now that its governance shows the membership, at the join time its
+        // source named, so it keeps its place among the account's Spaces.
+        let (recovered, joins): (Vec<_>, Vec<_>) = joins.into_iter().partition(|record| {
+            let (room, incarnation, _) = record.key();
+            crate::account_restore::spaces::candidate_joined_at(&self.app, room, incarnation)
+                .is_some()
+        });
         let records: Vec<DirectoryRecord> = lefts
             .into_iter()
             .chain(joins)
             .filter(|record| !authored.contains(&record.key()))
             .collect();
         let keys: Vec<DirectoryRecordKey> = records.iter().map(DirectoryRecord::key).collect();
-        let count = self.author_directory_records(device, &records, now_ms)?;
+        let mut count = self.author_directory_records(device, &records, now_ms)?;
         authored.extend(keys);
+        for record in recovered {
+            let key = record.key();
+            if authored.contains(&key) {
+                continue;
+            }
+            let at = crate::account_restore::spaces::candidate_joined_at(&self.app, key.0, key.1)
+                .unwrap_or(now_ms)
+                .min(now_ms);
+            count += self.author_directory_records(device, &[record], at)?;
+            authored.insert(key);
+        }
         let restated = self.author_directory_records(device, &restated, restated_at)?;
+        self.settle_recovered_candidates();
         Ok(count + restated)
     }
 
@@ -912,6 +928,25 @@ impl ScopedRoomUseCases {
         Ok(true)
     }
 
+    /// Rank 35: drops the recovered Space candidates the directory lists (live, left or
+    /// dropped), or whose incarnation this device's state admitted -- the upkeep records a
+    /// live one, an ended one needs nothing -- and the expired ones (`crate::account_restore::spaces::settle`).
+    fn settle_recovered_candidates(&self) {
+        let Ok(directory) = self.space_directory() else {
+            return;
+        };
+        crate::account_restore::spaces::settle(&self.app, |room, incarnation| {
+            directory
+                .entries()
+                .iter()
+                .any(|entry| entry.room_id == room && entry.membership_operation_id == incarnation)
+                || directory.has_left(room, incarnation)
+                || directory.is_dropped(room, incarnation)
+                || governance::state(&self.app, room)
+                    .is_ok_and(|state| state.is_admitted(incarnation))
+        });
+    }
+
     /// Rank 35, a friend's side of a restored account's SPACES ask: the Spaces of this
     /// account's live directory whose governance here holds both this account and `peer` as
     /// live members, each under the incarnation of `peer`. A Space `peer` is not a member of
@@ -963,103 +998,6 @@ impl ScopedRoomUseCases {
             });
         }
         Ok(spaces)
-    }
-
-    /// Rank 35: lists the Spaces a restored device learned (from its mailbox recovery record,
-    /// a friend or the DHT) in the account's directory as `device` at `now_ms`, so the device
-    /// fetches them as syncing Spaces under the account's existing membership. Idempotent:
-    /// an incarnation a `LEFT` ended, one dropped past the directory's bound, or one this
-    /// device's own state shows ended is skipped, and one the directory lists already is
-    /// restated only when `hints` adds members its record does not hint at (a friend that
-    /// shares the Space must be hinted to bring its history). Returns how many records it
-    /// authored.
-    pub(crate) fn record_recovered_spaces(
-        &self,
-        device: &DeviceKeyBundle,
-        entries: &[RecoveredSpace],
-        now_ms: u64,
-    ) -> Result<usize, ScopedRoomError> {
-        self.record_recovered_spaces_inner(device, entries, now_ms)
-            .map_err(|error| match error {
-                SpaceDirectoryError::Room(error) => error,
-                error => {
-                    tracing::warn!(?error, "scoped rooms: recording recovered Spaces failed");
-                    ScopedRoomError::SpaceDirectoryUnavailable
-                }
-            })
-    }
-
-    fn record_recovered_spaces_inner(
-        &self,
-        device: &DeviceKeyBundle,
-        entries: &[RecoveredSpace],
-        now_ms: u64,
-    ) -> Result<usize, SpaceDirectoryError> {
-        let local_account_id = self.local_account_id()?;
-        let directory = self.space_directory()?;
-        let mut records = Vec::new();
-        let mut at = now_ms;
-        let mut keys = BTreeSet::new();
-        for (room_id, incarnation, hints) in entries {
-            let (room_id, incarnation) = (*room_id, *incarnation);
-            if !keys.insert((room_id, incarnation))
-                || directory.has_left(room_id, incarnation)
-                || directory.is_dropped(room_id, incarnation)
-            {
-                continue;
-            }
-            if let Ok(state) = governance::state(&self.app, room_id)
-                && state.is_admitted(incarnation)
-                && state.membership(local_account_id) != Some(incarnation)
-            {
-                continue;
-            }
-            let live = directory.entries().iter().find(|entry| {
-                entry.room_id == room_id && entry.membership_operation_id == incarnation
-            });
-            let mut chosen: BTreeMap<AccountId, IrohEndpointId> = BTreeMap::new();
-            for (account_id, endpoint_id) in hints {
-                if chosen.len() == SPACE_DIRECTORY_BOOTSTRAP_HINTS {
-                    break;
-                }
-                if *account_id != local_account_id {
-                    chosen.entry(*account_id).or_insert(*endpoint_id);
-                }
-            }
-            if let Some(entry) = live {
-                let known: BTreeSet<AccountId> = entry
-                    .bootstrap
-                    .as_slice()
-                    .iter()
-                    .map(|(account_id, _)| *account_id)
-                    .collect();
-                if chosen.keys().all(|account_id| known.contains(account_id)) {
-                    continue;
-                }
-                for (account_id, endpoint_id) in entry.bootstrap.as_slice() {
-                    if chosen.len() == SPACE_DIRECTORY_BOOTSTRAP_HINTS {
-                        break;
-                    }
-                    if *account_id != local_account_id {
-                        chosen.entry(*account_id).or_insert(*endpoint_id);
-                    }
-                }
-                // After the record it restates, which the directory then selects.
-                at = at.max(entry.joined_at_ms.saturating_add(1));
-            }
-            records.push(DirectoryRecord::Joined(SpaceDirectoryJoined {
-                version: WireVersion::new(),
-                room_id,
-                membership_operation_id: incarnation,
-                bootstrap: BoundedVec::new(chosen.into_iter().collect())?,
-                ext: Default::default(),
-            }));
-        }
-        let authored = self.author_directory_records(device, &records, at)?;
-        if authored > 0 {
-            self.app.scoped_room_runtime.membership_changes().publish();
-        }
-        Ok(authored)
     }
 
     /// ADR 0055 plan slice S37d: records how this device came to hold

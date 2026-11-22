@@ -80,8 +80,9 @@ fn join(
 }
 
 /// Path 1: the directory the recovery record carries brings a words-only restore its Spaces
-/// back as syncing; once their history arrives they are joined; merging again (or from another
-/// source) adds nothing.
+/// back as syncing candidates, signing nothing into the account's directory; once their
+/// history arrives the upkeep records them, at the join time the record named, and they are
+/// joined; merging again (or from another source) adds nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_words_only_restore_gets_its_spaces_back_from_the_recovery_record() {
     let (owner, _owner_dir) = account();
@@ -112,34 +113,26 @@ async fn a_words_only_restore_gets_its_spaces_back_from_the_recovery_record() {
 
     let (restored, _restored_dir) = fresh_sibling(&owner);
     let restored_server = bounded(BuddyServer::start(restored.clone())).await;
-    let restored_device = restored_server.node.shared_signing_device();
+    let restored_device = restored_server.node.signing_device();
     assert!(syncing(&restored).is_empty(), "nothing before the merge");
-    let merged = merge(
-        &restored,
-        &restored_device,
-        &carried,
-        SpacesSource::MailboxRecord,
-        None,
-    )
-    .unwrap();
+    let merged = merge(&restored, &carried, SpacesSource::MailboxRecord, None);
     assert_eq!(merged, 2);
+    assert!(
+        restored
+            .scoped_rooms()
+            .space_directory()
+            .unwrap()
+            .entries()
+            .is_empty(),
+        "nothing is signed before the history verifies"
+    );
     let mut back = syncing(&restored);
     back.sort();
     let mut expected = vec![first.room_id, second.room_id];
     expected.sort();
     assert_eq!(back, expected, "both Spaces come back as syncing");
     // Idempotent, and deduplicated against another source.
-    assert_eq!(
-        merge(
-            &restored,
-            &restored_device,
-            &carried,
-            SpacesSource::Dht,
-            None
-        )
-        .unwrap(),
-        0
-    );
+    assert_eq!(merge(&restored, &carried, SpacesSource::Dht, None), 0);
 
     // The history arrives (as the session runtime fetches it from a hinted member).
     for room in [first.room_id, second.room_id] {
@@ -154,6 +147,26 @@ async fn a_words_only_restore_gets_its_spaces_back_from_the_recovery_record() {
     assert!(syncing(&restored).is_empty());
     let joined = listed(&restored);
     assert!(joined.contains(&first.room_id) && joined.contains(&second.room_id));
+    // The upkeep records the verified memberships at the record's join times.
+    restored
+        .scoped_rooms()
+        .reconcile_space_directory_for_test(restored_device, now_ms());
+    let original = owner.scoped_rooms().space_directory().unwrap();
+    let recorded = restored.scoped_rooms().space_directory().unwrap();
+    for room in [first.room_id, second.room_id] {
+        let at = |directory: &hub_viewbase::SpaceDirectoryReduction| {
+            directory
+                .entries()
+                .iter()
+                .find(|entry| entry.room_id == room)
+                .map(|entry| entry.joined_at_ms)
+        };
+        assert_eq!(at(&recorded), at(&original), "the join time is kept");
+    }
+    assert!(
+        crate::account_restore::spaces::candidate_rooms(&restored).is_empty(),
+        "verified candidates settle"
+    );
     bounded(restored_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;
 }
@@ -252,21 +265,39 @@ async fn a_friend_gives_back_only_the_spaces_it_shares_with_the_restored_account
     assert_eq!(syncing(&restored), vec![shared.room_id]);
     assert!(!syncing(&restored).contains(&friends_own.room_id));
     assert!(!syncing(&restored).contains(&owners_own.room_id));
-    // The friend's own address is kept for the Space's hint dial.
+    // A friend's address is kept by relay only, never its direct addresses.
     let friend_endpoint = friend_server.node.identity().iroh_endpoint_id();
-    assert_eq!(
-        restored.account_restore.spaces.address(friend_endpoint),
-        Some(friend_addr)
+    assert!(
+        restored
+            .account_restore
+            .spaces
+            .address(friend_endpoint)
+            .is_none_or(|address| address.ip_addrs().count() == 0)
     );
-    let directory = restored.scoped_rooms().space_directory().unwrap();
-    assert!(directory.entries().iter().any(|entry| {
-        entry.room_id == shared.room_id
-            && entry
-                .bootstrap
-                .as_slice()
-                .iter()
-                .any(|(account, _)| *account == friend_server.account())
-    }));
+    // A candidate hinting the friend first; nothing signed into the directory yet.
+    let candidates = crate::account_restore::spaces::candidates_for(&restored, shared.room_id);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].1[0].0, friend_server.account());
+    assert!(
+        restored
+            .scoped_rooms()
+            .space_directory()
+            .unwrap()
+            .entries()
+            .is_empty()
+    );
+    // Asked once: a second re-link with the friend asks nothing more.
+    assert!(
+        !crate::account_restore::relink::holder_needs_anything(
+            &restored,
+            local,
+            friend_server.account()
+        ) || crate::account_restore::relink::needs_relink(
+            &restored,
+            local,
+            friend_server.account()
+        )
+    );
     bounded(stranger_server.shutdown()).await;
     bounded(restored_server.shutdown()).await;
     bounded(friend_server.shutdown()).await;
@@ -297,22 +328,65 @@ async fn a_words_only_restore_gets_its_spaces_back_from_the_dht_alone() {
             .space_directory_dht_keys()
     };
     let dht = FakeDht::at(now_ms());
-    let (plaintext, _) = space_dht::plaintext(&own_directory(&owner).unwrap(), |_| 0).unwrap();
-    space_dht::publish(&dht, &keys(), &plaintext, now_ms(), &mut OsEntropy)
+    let content = space_dht::content(&own_directory(&owner).unwrap(), 1).unwrap();
+    space_dht::publish(&dht, &keys(), &content, now_ms(), &mut OsEntropy)
         .await
         .unwrap();
 
     let (restored, _restored_dir) = fresh_sibling(&owner);
     let restored_server = bounded(BuddyServer::start(restored.clone())).await;
-    space_dht::restore(
-        &restored,
-        &dht,
-        &keys(),
-        restored_server.node.shared_signing_device(),
-    )
-    .await;
+    space_dht::restore(&restored, &dht, &keys()).await;
     assert_eq!(syncing(&restored), vec![space.room_id]);
     bounded(restored_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
+/// A blocked friend is asked for nothing: no Space ask and no re-link, and no root opens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocked_friend_is_not_asked_for_spaces() {
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let (restored, _restored_dir) = fresh_sibling(&owner);
+    let restored_server = bounded(BuddyServer::start(restored.clone())).await;
+    restored
+        .friend_private_decisions()
+        .block(
+            restored_server.node.signing_device(),
+            friend_server.account(),
+            now_ms(),
+        )
+        .unwrap();
+    assert!(!crate::account_restore::relink::holder_needs_anything(
+        &restored,
+        local,
+        friend_server.account()
+    ));
+    let outcome = relink_holder(
+        &restored,
+        restored_server.node.endpoint(),
+        restored_server.node.identity(),
+        &restored_server.node.shared_signing_device(),
+        root(&restored).root(),
+        friend_server.node.endpoint().addr(),
+        friend_server.account(),
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        crate::account_restore::relink::RelinkOutcome::NotNeeded
+    );
+    assert!(
+        !restored
+            .account_restore
+            .spaces
+            .was_asked(friend_server.account())
+    );
+    bounded(restored_server.shutdown()).await;
+    bounded(friend_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;
 }
 

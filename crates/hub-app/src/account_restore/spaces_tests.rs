@@ -1,19 +1,34 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 
-fn address() -> IrohEndpointAddr {
-    hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[3; 32]).public())
+fn address_at(key: u8, ip: &str) -> IrohEndpointAddr {
+    hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[key; 32]).public())
         .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap())
-        .with_ip_addr("192.0.2.7:4433".parse().unwrap())
+        .with_ip_addr(ip.parse().unwrap())
+}
+
+fn endpoint_of(address: &IrohEndpointAddr) -> IrohEndpointId {
+    IrohEndpointId::from_bytes(*address.id.as_bytes())
+}
+
+fn app() -> (Arc<HubApp>, tempfile::TempDir) {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    app.create_account(crate::InitialVaultProtector::Password(
+        &hub_crypto::VaultPassword::new("space-recovery"),
+    ))
+    .unwrap();
+    (app, directory)
 }
 
 /// A device in privacy mode shares where a member is by relay only; otherwise its direct
-/// addresses go too. Either way the restored side gets a dialable address back.
+/// addresses go too. A friend-sourced hint is read relay-only either way.
 #[test]
 fn privacy_mode_hints_are_relay_only() {
     let account = AccountId::from_bytes([1; 32]);
-    let endpoint = IrohEndpointId::from_bytes(*address().id.as_bytes());
-    let private = hint(account, endpoint, Some(&address()), true);
+    let remote = address_at(3, "192.0.2.7:4433");
+    let endpoint = endpoint_of(&remote);
+    let private = hint(account, endpoint, Some(&remote), true);
     assert!(private.direct_addresses.as_slice().is_empty());
     assert_eq!(
         private
@@ -22,24 +37,177 @@ fn privacy_mode_hints_are_relay_only() {
             .map(|url| url.as_str().to_owned()),
         Some("https://eu-1.relay.yappers.io/".to_owned())
     );
-    let open = hint(account, endpoint, Some(&address()), false);
+    let open = hint(account, endpoint, Some(&remote), false);
     assert_eq!(open.direct_addresses.len(), 1);
-    let back = super::address(&private).unwrap();
-    assert_eq!(back.ip_addrs().count(), 0);
-    assert_eq!(back.relay_urls().count(), 1);
-    assert!(super::address(&hint(account, endpoint, None, false)).is_none());
+    assert_eq!(super::address(&open, false).unwrap().ip_addrs().count(), 1);
+    let friendly = super::address(&open, true).unwrap();
+    assert_eq!(friendly.ip_addrs().count(), 0);
+    assert_eq!(friendly.relay_urls().count(), 1);
+    assert!(super::address(&hint(account, endpoint, None, false), false).is_none());
+}
+
+/// At the dial a recovered address keeps only what any stranger-named address may use: no
+/// private or LAN address, only trusted relays, and relays alone in privacy mode.
+#[test]
+fn recovered_addresses_are_filtered_at_the_dial() {
+    let trusted = |relay: &hub_net::IrohRelayUrl| relay.as_str().contains("yappers.io");
+    let public = address_at(4, "9.9.9.9:4433")
+        .with_ip_addr("192.168.1.20:4433".parse().unwrap())
+        .with_relay_url("https://evil.example/".parse().unwrap());
+    let open = dialable(public.clone(), false, trusted);
+    assert_eq!(
+        open.ip_addrs().copied().collect::<Vec<_>>(),
+        vec!["9.9.9.9:4433".parse().unwrap()],
+        "the LAN address is dropped"
+    );
+    assert_eq!(
+        open.relay_urls().count(),
+        1,
+        "the untrusted relay is dropped"
+    );
+    let private = dialable(public, true, trusted);
+    assert_eq!(private.ip_addrs().count(), 0);
+    assert_eq!(private.relay_urls().count(), 1);
+}
+
+/// Each source keeps to its share of the address map: a friend never replaces an address the
+/// account's own sources gave, and one friend cannot fill the friends' share.
+#[test]
+fn every_source_keeps_to_its_share_of_addresses() {
+    let state = SpaceRecoveryState::default();
+    let own = address_at(5, "203.0.113.5:1");
+    let endpoint = endpoint_of(&own);
+    state.remember(endpoint, own.clone(), Owner::Account);
+    let friend = Owner::Friend(AccountId::from_bytes([6; 32]));
+    state.remember(endpoint, address_at(5, "203.0.113.6:1"), friend);
+    assert_eq!(state.address(endpoint), Some(own));
+    for index in 0..(FRIEND_ADDRESSES as u32 + 10) {
+        let mut key = [7; 32];
+        key[..4].copy_from_slice(&index.to_be_bytes());
+        state.remember(
+            IrohEndpointId::from_bytes(key),
+            address_at(9, "203.0.113.9:1"),
+            friend,
+        );
+    }
+    let held = state.addresses.lock().unwrap();
+    assert_eq!(
+        held.values().filter(|(_, owner)| *owner == friend).count(),
+        FRIEND_ADDRESSES
+    );
+}
+
+fn entry(room: u8, first: AccountId) -> SpaceRecoveryEntry {
+    SpaceRecoveryEntry {
+        room_id: RoomId::from_bytes([room; 32]),
+        membership_operation_id: RoomOperationId::from_bytes([room; 32]),
+        kind: hub_core::room_scoped_control::SpaceKind::SPACE,
+        joined_at_ms: 0,
+        hints: BoundedVec::new(vec![hint(
+            first,
+            IrohEndpointId::from_bytes([room; 32]),
+            None,
+            true,
+        )])
+        .unwrap(),
+    }
+}
+
+/// A friend's answer becomes candidates only, never directory records: entries that do not
+/// name the friend first are refused, one friend holds at most its share, and nothing reaches
+/// the account's signed directory.
+#[test]
+fn a_friend_cannot_inject_more_than_its_share_or_touch_the_directory() {
+    let (app, _dir) = app();
+    let friend = AccountId::from_bytes([8; 32]);
+    let other = AccountId::from_bytes([9; 32]);
+    let flood = SpaceRecoveryDirectory::from_entries(
+        (0..=255_u8)
+            .map(|room| entry(room, friend))
+            .chain([{
+                // Names someone else first: refused.
+                let mut foreign = entry(1, other);
+                foreign.membership_operation_id = RoomOperationId::from_bytes([0xaa; 32]);
+                foreign
+            }])
+            .collect(),
+    )
+    .unwrap();
+    let added = merge(&app, &flood, SpacesSource::Friend(friend), None);
+    assert_eq!(added, FRIEND_CANDIDATES);
+    assert_eq!(candidates_for(&app, RoomId::from_bytes([1; 32])).len(), 1);
+    let more = SpaceRecoveryDirectory::from_entries(
+        (0..=255_u8)
+            .map(|room| {
+                let mut entry = entry(room, friend);
+                entry.membership_operation_id = RoomOperationId::from_bytes([room ^ 0xff; 32]);
+                entry
+            })
+            .collect(),
+    )
+    .unwrap();
+    assert_eq!(
+        merge(&app, &more, SpacesSource::Friend(friend), None),
+        0,
+        "the share is full"
+    );
+    assert!(
+        crate::scoped_room::local_space_directory(&app)
+            .unwrap()
+            .entries()
+            .is_empty(),
+        "no candidate is signed into the directory"
+    );
+}
+
+/// A candidate that never verifies expires, on disk too; one the directory settles goes.
+#[test]
+fn a_stale_candidate_expires() {
+    let (app, _dir) = app();
+    let directory = SpaceRecoveryDirectory::from_entries(vec![
+        entry(1, AccountId::from_bytes([2; 32])),
+        entry(2, AccountId::from_bytes([2; 32])),
+    ])
+    .unwrap();
+    merge(&app, &directory, SpacesSource::MailboxRecord, None);
+    assert_eq!(candidate_rooms(&app).len(), 2);
+    let data_dir = app.store().data_dir().to_path_buf();
+    app.account_restore
+        .spaces
+        .with_candidates(&data_dir, |candidates| {
+            candidates[0].added_at_ms = 0;
+        });
+    assert_eq!(
+        candidate_rooms(&app).len(),
+        1,
+        "an expired candidate is not fetched"
+    );
+    settle(&app, |room, _| room == RoomId::from_bytes([2; 32]));
+    assert!(candidate_rooms(&app).is_empty());
+    assert!(load(&data_dir).is_empty(), "the file follows");
+}
+
+/// Candidates outlive a restart before they verify.
+#[test]
+fn candidates_survive_a_restart() {
+    let (app, dir) = app();
+    let directory =
+        SpaceRecoveryDirectory::from_entries(vec![entry(3, AccountId::from_bytes([2; 32]))])
+            .unwrap();
+    merge(&app, &directory, SpacesSource::Dht, None);
+    drop(app);
+    let reopened = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    assert_eq!(
+        candidate_rooms(&reopened),
+        BTreeSet::from([RoomId::from_bytes([3; 32])])
+    );
 }
 
 /// However many directory changes come within the debounce window, the recovery record is
 /// republished once.
 #[tokio::test(start_paused = true)]
 async fn many_directory_changes_ask_for_one_republish() {
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    app.create_account(crate::InitialVaultProtector::Password(
-        &hub_crypto::VaultPassword::new("space-recovery-debounce"),
-    ))
-    .unwrap();
+    let (app, _dir) = app();
     let republishes = || {
         app.account_restore
             .spaces

@@ -34,9 +34,9 @@ pub const SPACE_RECOVERY_DIRECT_ADDRESSES: usize = 2;
 pub const SPACE_RECOVERY_HINT_BYTES: usize =
     32 + 32 + (1 + 2 + SPACE_RECOVERY_RELAY_URL_BYTES) + 1 + SPACE_RECOVERY_DIRECT_ADDRESSES * 20;
 /// Exact maximum canonical entry: 32-byte room + 32-byte incarnation + a three-byte kind
-/// varint + a one-byte hint count and the hints.
+/// varint + a ten-byte join time varint + a one-byte hint count and the hints.
 pub const SPACE_RECOVERY_ENTRY_BYTES: usize =
-    32 + 32 + 3 + 1 + SPACE_DIRECTORY_BOOTSTRAP_HINTS * SPACE_RECOVERY_HINT_BYTES;
+    32 + 32 + 3 + 10 + 1 + SPACE_DIRECTORY_BOOTSTRAP_HINTS * SPACE_RECOVERY_HINT_BYTES;
 /// Maximum canonical directory: the version byte, a three-byte entry count, every entry the
 /// account's own Space directory can list, and the extension region.
 pub const SPACE_RECOVERY_DIRECTORY_BYTES: usize =
@@ -61,7 +61,10 @@ pub struct SpaceRecoveryEntry {
     /// operation for anyone else.
     pub membership_operation_id: RoomOperationId,
     pub kind: SpaceKind,
-    /// Members to fetch it from, one endpoint each, never the account itself.
+    /// When the account joined, by its directory; 0 when the source does not know.
+    pub joined_at_ms: u64,
+    /// Members to fetch it from, one endpoint each, never the account itself. A friend's
+    /// answer names the friend first.
     pub hints: BoundedVec<SpaceRecoveryHint, SPACE_DIRECTORY_BOOTSTRAP_HINTS>,
 }
 
@@ -126,7 +129,8 @@ impl SpaceRecoveryDirectory {
 }
 
 /// The most chunk records one path-3 publication spans; with a chunk's plaintext about 600
-/// bytes, a directory of about 19 KB. A larger directory keeps its most recently joined Spaces.
+/// bytes, a directory of about 19 KB: about 50 Spaces with their hints. A larger directory
+/// keeps its most recently joined Spaces.
 pub const SPACE_DHT_MAX_CHUNKS: u16 = 32;
 
 /// Path 3's manifest: which chunk records, under a generation, carry one publication of the
@@ -137,12 +141,18 @@ pub struct SpaceDhtManifest {
     pub version: WireVersion,
     /// When the publishing device published it; the newest of two epochs' manifests wins.
     pub issued_at_ms: u64,
+    /// The account directory's revision it carries (its latest record's time): a device never
+    /// replaces a manifest of a higher revision.
+    pub revision: u64,
+    /// BLAKE3 of the directory without hint addresses: siblings holding the same Spaces skip
+    /// republishing while a copy is fresh, whatever addresses they know.
+    pub content: [u8; 32],
     /// Fresh random per publication: it places the chunk records.
     pub generation: [u8; 16],
     pub chunks: u16,
     /// Total plaintext bytes of the chunks.
     pub bytes: u32,
-    /// BLAKE3 of the concatenated chunk plaintexts.
+    /// BLAKE3 of the concatenated chunk plaintexts, before padding.
     pub digest: [u8; 32],
     pub ext: OpaqueExtensions,
 }
@@ -150,7 +160,7 @@ pub struct SpaceDhtManifest {
 impl private::Sealed for SpaceDhtManifest {}
 impl CanonicalBody for SpaceDhtManifest {
     const BODY_NAME: &'static str = "space-dht-manifest-v1";
-    const MAX_BODY_BYTES: usize = 1 + 10 + 16 + 3 + 5 + 32 + 64;
+    const MAX_BODY_BYTES: usize = 1 + 10 + 10 + 32 + 16 + 3 + 5 + 32 + 64;
     const MAX_EXTENSION_BYTES: usize = 64;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

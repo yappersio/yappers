@@ -62,6 +62,21 @@ pub(crate) enum BackupExchangeError {
 }
 
 impl BackupExchangeError {
+    /// Whether only an older or incompatible build fails this way: an answer this build cannot
+    /// read or that does not fit the ask, or a confirmed refusal of the protocol. Asking the
+    /// same device again would not change it.
+    pub(crate) fn is_from_older_build(&self) -> bool {
+        matches!(
+            self,
+            Self::Invalid
+                | Self::Frame(
+                    hub_net::FrameIoError::Canonical(_)
+                        | hub_net::FrameIoError::Frame(_)
+                        | hub_net::FrameIoError::UnexpectedMessageType { .. }
+                )
+        ) || self.refusal_block().is_some()
+    }
+
     /// How long a confirmed refusal of the protocol blocks dials of the device.
     fn refusal_block(&self) -> Option<std::time::Duration> {
         match self {
@@ -931,6 +946,23 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod read_file_tests {
     use super::*;
+
+    /// Rank 35: an older friend that cannot read a SPACES ask, or answers it in a way this
+    /// build cannot read, is done with, not asked again; a device that did not answer is.
+    #[test]
+    fn only_an_unreachable_friend_is_asked_for_spaces_again() {
+        assert!(BackupExchangeError::Invalid.is_from_older_build());
+        assert!(
+            BackupExchangeError::Frame(hub_net::FrameIoError::Canonical(
+                hub_core::codec::CanonicalWireError::NonCanonical
+            ))
+            .is_from_older_build()
+        );
+        assert!(!BackupExchangeError::Unreachable.is_from_older_build());
+        assert!(
+            !BackupExchangeError::Frame(hub_net::FrameIoError::ReadTimeout).is_from_older_build()
+        );
+    }
 
     /// A peer that declares the largest file and sends one chunk costs one chunk of memory.
     #[test]

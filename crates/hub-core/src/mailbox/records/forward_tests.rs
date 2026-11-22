@@ -275,6 +275,7 @@ fn the_space_directory_round_trips_in_the_metadata_extension_region() {
         room_id: crate::ids::RoomId::from_bytes([5; 32]),
         membership_operation_id: crate::ids::RoomOperationId::from_bytes([6; 32]),
         kind: crate::room_scoped_control::SpaceKind::SPACE,
+        joined_at_ms: 7,
         hints: BoundedVec::new(vec![]).unwrap(),
     }])
     .unwrap();

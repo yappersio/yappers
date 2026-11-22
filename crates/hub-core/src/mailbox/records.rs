@@ -105,8 +105,10 @@ crate::codec::extensions! {
     /// The recovery metadata's optional fields.
     pub struct RecoveryMetadataExtensions {
         /// Rank 35: the account's Space directory, so a device restored from the recovery
-        /// words alone gets its Spaces back. Older readers keep it as an ignorable field.
-        /// Field 2 stays unassigned: earlier golden records hold opaque bytes there.
+        /// words alone gets its Spaces back. The field is ignorable, but readers built before
+        /// it bound this region at 256 bytes, so they refuse a record carrying a larger
+        /// directory: accepted before the tag, since every client updates together. Field 2
+        /// stays unassigned: earlier golden records hold opaque bytes there.
         4 => spaces: CanonicalBytes<
             crate::space_recovery::SpaceRecoveryDirectory,
             { crate::space_recovery::SPACE_RECOVERY_DIRECTORY_BYTES },

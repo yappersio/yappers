@@ -2541,6 +2541,11 @@ impl ScopedRoomRuntime {
     ) -> &crate::scoped_session_priorities::ScopedSessionPriorityStore {
         &self.session_priorities
     }
+    /// Marks `room` for the next pass of every Space session runtime: a candidate a
+    /// words-only restore learned (`crate::account_restore::spaces`).
+    pub(crate) fn mark_room(&self, room: RoomId) {
+        self.runtime_events.publish(ScopedRuntimeEvent::Room(room));
+    }
     pub(crate) fn request_push_catchup(&self) {
         self.runtime_events.publish(ScopedRuntimeEvent::PushWake);
     }

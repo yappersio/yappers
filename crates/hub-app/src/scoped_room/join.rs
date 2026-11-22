@@ -1782,7 +1782,8 @@ fn awaited_history(
                 crate::account_restore::friends::accepted_contacts(app, identity.account_id())
             })
             .is_some_and(|friends| friends.contains(&peer));
-        app.scoped_rooms()
+        let mut required = app
+            .scoped_rooms()
             .space_directory()
             .ok()
             .map(|directory| {
@@ -1792,7 +1793,16 @@ fn awaited_history(
                     super::space_directory::bootstrap_memberships(directory.entries(), room, peer)
                 }
             })
-            .filter(|required| !required.is_empty())
+            .unwrap_or_default();
+        // Rank 35: a Space a words-only restore learned takes history from a member its
+        // sources hint at; that history must carry the incarnation they named.
+        required.extend(
+            crate::account_restore::spaces::candidates_for(app, room)
+                .into_iter()
+                .filter(|(_, hints)| hints.iter().any(|(account, _)| *account == peer))
+                .map(|(incarnation, _)| incarnation),
+        );
+        Some(required).filter(|required| !required.is_empty())
     };
     let Some(required) = awaited else {
         tracing::debug!(

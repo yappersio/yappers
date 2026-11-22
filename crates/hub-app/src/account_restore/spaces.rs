@@ -7,21 +7,36 @@
 //! 1. **The mailbox recovery record** (`crate::mailbox::restore::current`) carries the
 //!    account's directory in its metadata's extension region, encrypted like the rest of the
 //!    record. Every device republishes it once Spaces were joined or left, batched behind
-//!    [`REPUBLISH_DEBOUNCE`] ([`directory_changed`]), never per event.
+//!    [`REPUBLISH_DEBOUNCE`] ([`directory_changed`]), never per event. Only the records the
+//!    restore's history selection used are read.
 //! 2. **Friends** answer the restored device's root-signed SPACES ask
 //!    (`crate::account_backup_buddies`, from `super::relink`) with the Spaces both accounts are
 //!    members of: no project server takes part. A friend never names a Space the restored
-//!    account is not a member of.
+//!    account is not a member of, and names itself first.
 //! 3. **The mainline DHT** (`super::space_dht`) keeps the directory encrypted under keys only
 //!    the account root derives.
 //!
-//! Whatever arrives is merged ([`merge`]) as `SPACE_DIRECTORY_JOINED` records under the
-//! account's existing membership, idempotently and deduplicated across the sources: the
-//! session runtime then fetches each one as a syncing Space from the members hinted, and its
-//! history follows the Space's own policy. The hints' addresses -- relay-only from a device in
-//! privacy mode -- are kept in memory for those dials ([`SpaceRecoveryState::address`]).
+//! # Candidates, not records
+//!
+//! Nothing a source says is signed into the account's directory: a friend, or a stale or
+//! forged copy, could otherwise push the account's real Spaces out of it on every device.
+//! What arrives is kept as a local, bounded **candidate** ([`merge`]): the session runtime
+//! fetches a candidate Space from its hinted members as it fetches a directory Space it holds
+//! nothing of (it shows as syncing), and a member's history must carry the candidate's
+//! incarnation to be taken. Only once the fetched governance shows the account a member does
+//! the directory's own upkeep record it (`SPACE_DIRECTORY_JOINED`, at the source's join time
+//! when it named one), and the candidate goes ([`settle`]). A candidate that never verifies
+//! expires after [`CANDIDATE_LIFETIME`].
+//!
+//! Quotas keep every source to its share: the account's own sources (record, DHT) hold up to
+//! [`SPACE_DIRECTORY_ROOMS`] candidates, each friend up to [`FRIEND_CANDIDATES`] and all
+//! friends together up to [`SPACE_DIRECTORY_ROOMS`]; the hint addresses likewise
+//! ([`SpaceRecoveryState::address`]). A friend's entries must name the friend first, carry no
+//! direct address, and never replace an address the account's own sources gave. Every address
+//! is filtered again at the dial ([`dialable`]).
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -31,7 +46,7 @@ use std::{
 
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
-    ids::{AccountId, IrohEndpointId},
+    ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
     limits::{SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_ROOMS},
     manifest::DirectRouteAddress,
     space_recovery::{
@@ -39,15 +54,24 @@ use hub_core::{
         SpaceRecoveryEntry, SpaceRecoveryHint,
     },
 };
-use hub_crypto::DeviceKeyBundle;
 use hub_net::IrohEndpointAddr;
+use serde::{Deserialize, Serialize};
 
 use crate::{HubApp, scoped_room::RecoverableSpace};
 
 /// How long a directory change waits for more before the recovery record is republished.
 pub(crate) const REPUBLISH_DEBOUNCE: Duration = Duration::from_secs(30);
-/// The most hint addresses kept: every hint of a full directory.
-const MAX_ADDRESSES: usize = SPACE_DIRECTORY_ROOMS * SPACE_DIRECTORY_BOOTSTRAP_HINTS;
+/// How long a candidate waits to be verified before it is dropped.
+pub(crate) const CANDIDATE_LIFETIME: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// The most candidates one friend may hold.
+pub(crate) const FRIEND_CANDIDATES: usize = 256;
+/// The most hint addresses the account's own sources may hold, and all friends together.
+const SHARE_ADDRESSES: usize = SPACE_DIRECTORY_ROOMS * SPACE_DIRECTORY_BOOTSTRAP_HINTS / 2;
+/// The most hint addresses one friend may hold.
+const FRIEND_ADDRESSES: usize = FRIEND_CANDIDATES * SPACE_DIRECTORY_BOOTSTRAP_HINTS;
+/// The candidates file, under the app's data directory: a restart before they verify keeps them.
+const CANDIDATES_FILE: &str = "restore-space-candidates.bin";
+const STAGED_CANDIDATES_FILE: &str = "restore-space-candidates.bin.tmp";
 
 /// Where a restored device learned Spaces from, for its log line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,13 +84,50 @@ pub(crate) enum SpacesSource {
     Dht,
 }
 
+/// Whose share a candidate or an address counts against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+enum Owner {
+    /// The account's own sources: its recovery record and its DHT copy.
+    Account,
+    Friend(AccountId),
+}
+
+impl From<SpacesSource> for Owner {
+    fn from(source: SpacesSource) -> Self {
+        match source {
+            SpacesSource::Friend(friend) => Self::Friend(friend),
+            SpacesSource::MailboxRecord | SpacesSource::Dht => Self::Account,
+        }
+    }
+}
+
+/// One Space a source named and governance has not verified yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Candidate {
+    room: RoomId,
+    incarnation: RoomOperationId,
+    hints: Vec<(AccountId, IrohEndpointId)>,
+    owner: Owner,
+    /// The source's join time; 0 when it named none.
+    joined_at_ms: u64,
+    added_at_ms: u64,
+}
+
+impl Candidate {
+    fn live(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.added_at_ms) < CANDIDATE_LIFETIME.as_millis() as u64
+    }
+}
+
 /// The app's Space recovery state.
 #[derive(Default)]
 pub(crate) struct SpaceRecoveryState {
-    /// Addresses learned with recovered hints, by endpoint.
-    addresses: Mutex<BTreeMap<IrohEndpointId, IrohEndpointAddr>>,
-    /// Path 1 directories that could not be merged at once; the backup search merges them.
-    pending: Mutex<Vec<SpaceRecoveryDirectory>>,
+    /// Addresses learned with recovered hints, by endpoint, with whose share they count against.
+    addresses: Mutex<BTreeMap<IrohEndpointId, (IrohEndpointAddr, Owner)>>,
+    /// The candidates, read from disk on first use.
+    candidates: Mutex<Option<Vec<Candidate>>>,
+    /// Friends asked for their shared Spaces this run; each is asked once.
+    asked: Mutex<BTreeSet<AccountId>>,
     /// A recovery republish is waiting out [`REPUBLISH_DEBOUNCE`].
     republish_pending: AtomicBool,
     /// Path 3's publisher waits on this for a directory change.
@@ -77,34 +138,111 @@ pub(crate) struct SpaceRecoveryState {
 }
 
 impl SpaceRecoveryState {
-    /// The address a recovered hint gave for `endpoint`, if any.
+    /// The address a recovered hint gave for `endpoint`, if any; filter it with [`dialable`].
     pub(crate) fn address(&self, endpoint: IrohEndpointId) -> Option<IrohEndpointAddr> {
         self.addresses
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&endpoint)
-            .cloned()
+            .map(|(address, _)| address.clone())
     }
 
-    fn remember(&self, endpoint: IrohEndpointId, address: IrohEndpointAddr) {
+    /// Keeps `address` for `endpoint` within `owner`'s share. A friend's never replaces one the
+    /// account's own sources gave.
+    fn remember(&self, endpoint: IrohEndpointId, address: IrohEndpointAddr, owner: Owner) {
         let mut addresses = self
             .addresses
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if addresses.len() < MAX_ADDRESSES || addresses.contains_key(&endpoint) {
-            addresses.insert(endpoint, address);
+        if let Some((_, held)) = addresses.get(&endpoint) {
+            if *held == Owner::Account && owner != Owner::Account {
+                return;
+            }
+            if *held == owner || owner == Owner::Account {
+                addresses.insert(endpoint, (address, owner));
+                return;
+            }
+        }
+        let count = |matches: &dyn Fn(Owner) -> bool| {
+            addresses
+                .values()
+                .filter(|(_, held)| matches(*held))
+                .count()
+        };
+        let fits = match owner {
+            Owner::Account => count(&|held| held == Owner::Account) < SHARE_ADDRESSES,
+            Owner::Friend(_) => {
+                count(&|held| held == owner) < FRIEND_ADDRESSES
+                    && count(&|held| held != Owner::Account) < SHARE_ADDRESSES
+            }
+        };
+        if fits {
+            addresses.insert(endpoint, (address, owner));
         }
     }
 
-    pub(crate) fn keep_pending(&self, directory: SpaceRecoveryDirectory) {
-        self.pending
+    /// Whether `friend` was asked for its shared Spaces this run; marks it asked.
+    pub(crate) fn note_asked(&self, friend: AccountId) -> bool {
+        !self
+            .asked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(directory);
+            .insert(friend)
     }
 
-    fn take_pending(&self) -> Vec<SpaceRecoveryDirectory> {
-        std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner))
+    /// Forgets that `friend` was asked: its ask failed and is tried again.
+    pub(crate) fn forget_asked(&self, friend: AccountId) {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&friend);
+    }
+
+    /// Whether `friend` was asked already this run.
+    pub(crate) fn was_asked(&self, friend: AccountId) -> bool {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&friend)
+    }
+
+    fn with_candidates<T>(
+        &self,
+        data_dir: &Path,
+        work: impl FnOnce(&mut Vec<Candidate>) -> T,
+    ) -> T {
+        let mut held = self
+            .candidates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let candidates = held.get_or_insert_with(|| load(data_dir));
+        work(candidates)
+    }
+}
+
+fn load(data_dir: &Path) -> Vec<Candidate> {
+    std::fs::read(data_dir.join(CANDIDATES_FILE))
+        .ok()
+        .and_then(|bytes| postcard::from_bytes::<Vec<Candidate>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .take(SPACE_DIRECTORY_ROOMS * 2)
+        .collect()
+}
+
+fn save(data_dir: &Path, candidates: &[Candidate]) {
+    let saved = (|| {
+        if candidates.is_empty() {
+            let _ = std::fs::remove_file(data_dir.join(CANDIDATES_FILE));
+            return Ok(());
+        }
+        let bytes = postcard::to_allocvec(candidates).map_err(std::io::Error::other)?;
+        let staged = data_dir.join(STAGED_CANDIDATES_FILE);
+        std::fs::write(&staged, bytes)?;
+        std::fs::rename(staged, data_dir.join(CANDIDATES_FILE))
+    })();
+    if let Err(error) = saved {
+        tracing::debug!(%error, "restore: the Space candidates were not saved");
     }
 }
 
@@ -141,19 +279,19 @@ pub(crate) fn directory_changed(app: &Arc<HubApp>) {
 }
 
 /// The hint naming `account`'s device `endpoint`, with what `address` says of where it is:
-/// one relay and at most two direct addresses, relay-only when `privacy`.
+/// one relay and at most two direct addresses, relay-only when `relay_only`.
 pub(crate) fn hint(
     account: AccountId,
     endpoint: IrohEndpointId,
     address: Option<&IrohEndpointAddr>,
-    privacy: bool,
+    relay_only: bool,
 ) -> SpaceRecoveryHint {
     let relay_url = address
         .and_then(|address| address.relay_urls().next())
         .map(ToString::to_string)
         .filter(|url| url.len() <= SPACE_RECOVERY_RELAY_URL_BYTES)
         .and_then(|url| BoundedString::new(url).ok());
-    let direct = if privacy {
+    let direct = if relay_only {
         Vec::new()
     } else {
         address
@@ -184,11 +322,9 @@ pub(crate) fn hint(
     }
 }
 
-/// Where `hint` says its device is; `None` when it names no address.
-fn address(hint: &SpaceRecoveryHint) -> Option<IrohEndpointAddr> {
-    if hint.relay_url.is_none() && hint.direct_addresses.as_slice().is_empty() {
-        return None;
-    }
+/// Where `hint` says its device is, its direct addresses left out when `relay_only`; `None`
+/// when that leaves no address.
+fn address(hint: &SpaceRecoveryHint, relay_only: bool) -> Option<IrohEndpointAddr> {
     let mut address = hub_net::endpoint_addr_from_device_route(hint.endpoint_id, None).ok()?;
     if let Some(relay) = hint
         .relay_url
@@ -197,18 +333,51 @@ fn address(hint: &SpaceRecoveryHint) -> Option<IrohEndpointAddr> {
     {
         address = address.with_relay_url(relay);
     }
-    for direct in hint.direct_addresses.as_slice() {
-        let socket = match *direct {
-            DirectRouteAddress::Ipv4 { octets, port } => std::net::SocketAddr::from((octets, port)),
-            DirectRouteAddress::Ipv6 { octets, port } => std::net::SocketAddr::from((octets, port)),
-        };
-        address = address.with_ip_addr(socket);
+    if !relay_only {
+        for direct in hint.direct_addresses.as_slice() {
+            let socket = match *direct {
+                DirectRouteAddress::Ipv4 { octets, port } => {
+                    std::net::SocketAddr::from((octets, port))
+                }
+                DirectRouteAddress::Ipv6 { octets, port } => {
+                    std::net::SocketAddr::from((octets, port))
+                }
+            };
+            address = address.with_ip_addr(socket);
+        }
     }
-    Some(address)
+    (!address.is_empty()).then_some(address)
 }
 
-/// Whether this device's endpoint runs in privacy mode, so the hints it shares are relay-only.
-fn privacy(app: &HubApp) -> bool {
+/// What a dial toward a recovered hint may use of `remote`, as for any address a stranger
+/// named: no private or LAN address, only relays `relay_allowed` trusts, and relays alone
+/// while this device runs in privacy mode (`privacy`).
+pub(crate) fn dialable(
+    remote: IrohEndpointAddr,
+    privacy: bool,
+    relay_allowed: impl Fn(&hub_net::IrohRelayUrl) -> bool,
+) -> IrohEndpointAddr {
+    let mut remote = hub_net::without_private_addresses(remote);
+    let relays: Vec<_> = remote.relay_urls().cloned().collect();
+    let ips: Vec<_> = if privacy {
+        Vec::new()
+    } else {
+        remote.ip_addrs().copied().collect()
+    };
+    let mut kept = IrohEndpointAddr::new(remote.id);
+    for relay in relays.into_iter().filter(|relay| relay_allowed(relay)) {
+        kept = kept.with_relay_url(relay);
+    }
+    for ip in ips {
+        kept = kept.with_ip_addr(ip);
+    }
+    remote = kept;
+    remote
+}
+
+/// Whether this device's endpoint runs in privacy mode, so what it shares and dials of hints
+/// is relay-only.
+pub(crate) fn privacy(app: &HubApp) -> bool {
     app.store()
         .local_identity()
         .ok()
@@ -249,6 +418,7 @@ pub(crate) fn entries(
             room_id: space.room_id,
             membership_operation_id: space.membership_operation_id,
             kind: space.kind,
+            joined_at_ms: space.joined_at_ms,
             hints: BoundedVec::new(
                 space
                     .hints
@@ -276,7 +446,7 @@ pub(crate) fn own_directory(app: &HubApp) -> Option<SpaceRecoveryDirectory> {
 }
 
 /// Path 2, a friend's side: the Spaces this account shares with `peer`. Each names this
-/// device first; the asker knows its address already.
+/// device first, with no address: the asker knows where it reached it.
 pub(crate) fn shared_directory(
     app: &Arc<HubApp>,
     peer: AccountId,
@@ -285,10 +455,12 @@ pub(crate) fn shared_directory(
     SpaceRecoveryDirectory::from_entries(
         spaces
             .iter()
+            .take(FRIEND_CANDIDATES)
             .map(|space| SpaceRecoveryEntry {
                 room_id: space.room_id,
                 membership_operation_id: space.membership_operation_id,
                 kind: space.kind,
+                joined_at_ms: 0,
                 hints: BoundedVec::new(
                     space
                         .hints
@@ -302,75 +474,190 @@ pub(crate) fn shared_directory(
     )
 }
 
-/// Merges `directory`, learned from `source`, into the account's directory as `device` (see
-/// the module doc). `reached` is the address `source` answered at, given to its own hint.
-/// Returns how many directory records it authored; logs one line either way.
+/// Keeps `directory`, learned from `source`, as candidates within the source's share (see the
+/// module doc); `reached` is the address a friend answered at, given to its own hint, relay
+/// only. A friend's entry that does not name the friend first is refused. The session runtime
+/// is told of every candidate Space. Returns how many candidates are new; logs one line.
 pub(crate) fn merge(
     app: &Arc<HubApp>,
-    device: &DeviceKeyBundle,
     directory: &SpaceRecoveryDirectory,
     source: SpacesSource,
     reached: Option<&IrohEndpointAddr>,
-) -> Result<usize, ()> {
+) -> usize {
     let state = &app.account_restore.spaces;
-    let mut records = Vec::with_capacity(directory.entries.len());
-    let (mut spaces, mut groups) = (0_usize, 0_usize);
+    let owner = Owner::from(source);
+    let local = app
+        .store()
+        .local_identity()
+        .ok()
+        .flatten()
+        .map(|identity| identity.account_id());
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let mut incoming = Vec::new();
+    let mut refused = 0_usize;
     for entry in directory.entries.as_slice() {
-        if entry.kind == hub_core::room_scoped_control::SpaceKind::GROUP {
-            groups += 1;
-        } else {
-            spaces += 1;
+        let first = entry.hints.as_slice().first().map(|hint| hint.account_id);
+        if let SpacesSource::Friend(friend) = source
+            && first != Some(friend)
+        {
+            refused += 1;
+            continue;
         }
         let mut hints = Vec::with_capacity(entry.hints.len());
         for hint in entry.hints.as_slice() {
+            if Some(hint.account_id) == local {
+                continue;
+            }
             let address = match (source, reached) {
                 (SpacesSource::Friend(friend), Some(reached)) if friend == hint.account_id => {
-                    Some(reached.clone())
+                    let mut relayed = IrohEndpointAddr::new(reached.id);
+                    for relay in reached.relay_urls() {
+                        relayed = relayed.with_relay_url(relay.clone());
+                    }
+                    (!relayed.is_empty()).then_some(relayed)
                 }
-                _ => address(hint),
+                (SpacesSource::Friend(_), _) => address(hint, true),
+                _ => address(hint, false),
             };
             if let Some(address) = address {
-                state.remember(hint.endpoint_id, address);
+                state.remember(hint.endpoint_id, address, owner);
             }
             hints.push((hint.account_id, hint.endpoint_id));
         }
-        records.push((entry.room_id, entry.membership_operation_id, hints));
+        incoming.push(Candidate {
+            room: entry.room_id,
+            incarnation: entry.membership_operation_id,
+            hints,
+            owner,
+            joined_at_ms: entry.joined_at_ms,
+            added_at_ms: now_ms,
+        });
     }
-    let now_ms = hub_core::time::unix_now_ms_saturating();
-    match app
-        .scoped_rooms()
-        .record_recovered_spaces(device, &records, now_ms)
-    {
-        Ok(authored) => {
-            tracing::info!(
-                ?source,
-                spaces,
-                groups,
-                authored,
-                "restore: Spaces learned for a words-only restore were merged"
-            );
-            Ok(authored)
+    let data_dir = app.store().data_dir().to_path_buf();
+    let (added, over, rooms) = state.with_candidates(&data_dir, |candidates| {
+        candidates.retain(|candidate| candidate.live(now_ms));
+        let (mut added, mut over) = (0_usize, 0_usize);
+        let mut rooms = BTreeSet::new();
+        for candidate in incoming {
+            rooms.insert(candidate.room);
+            if let Some(held) = candidates.iter_mut().find(|held| {
+                held.room == candidate.room
+                    && held.incarnation == candidate.incarnation
+                    && held.owner == candidate.owner
+            }) {
+                held.hints = candidate.hints;
+                held.joined_at_ms = held.joined_at_ms.max(candidate.joined_at_ms);
+                continue;
+            }
+            let own = |held: &&Candidate| held.owner == candidate.owner;
+            let fits = match candidate.owner {
+                Owner::Account => candidates.iter().filter(own).count() < SPACE_DIRECTORY_ROOMS,
+                Owner::Friend(_) => {
+                    candidates.iter().filter(own).count() < FRIEND_CANDIDATES
+                        && candidates
+                            .iter()
+                            .filter(|held| held.owner != Owner::Account)
+                            .count()
+                            < SPACE_DIRECTORY_ROOMS
+                }
+            };
+            if fits {
+                candidates.push(candidate);
+                added += 1;
+            } else {
+                over += 1;
+            }
         }
-        Err(error) => {
-            tracing::info!(
-                ?source,
-                spaces,
-                groups,
-                ?error,
-                "restore: Spaces learned for a words-only restore were not merged yet"
-            );
-            Err(())
-        }
+        save(&data_dir, candidates);
+        (added, over, rooms)
+    });
+    for room in &rooms {
+        app.scoped_room_runtime.mark_room(*room);
     }
+    tracing::info!(
+        ?source,
+        named = directory.entries.len(),
+        added,
+        over_share = over,
+        refused,
+        "restore: Spaces learned for a words-only restore are kept until their history verifies"
+    );
+    added
 }
 
-/// Merges the path-1 directories an earlier attempt could not; failures stay kept.
-pub(crate) fn merge_pending(app: &Arc<HubApp>, device: &DeviceKeyBundle) {
-    for directory in app.account_restore.spaces.take_pending() {
-        if merge(app, device, &directory, SpacesSource::MailboxRecord, None).is_err() {
-            app.account_restore.spaces.keep_pending(directory);
-        }
-    }
+/// The unexpired candidate incarnations of `room`, each with its hinted members.
+pub(crate) fn candidates_for(
+    app: &HubApp,
+    room: RoomId,
+) -> Vec<(RoomOperationId, Vec<(AccountId, IrohEndpointId)>)> {
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    app.account_restore
+        .spaces
+        .with_candidates(app.store().data_dir(), |candidates| {
+            candidates
+                .iter()
+                .filter(|candidate| candidate.room == room && candidate.live(now_ms))
+                .map(|candidate| (candidate.incarnation, candidate.hints.clone()))
+                .collect()
+        })
+}
+
+/// The rooms of every unexpired candidate.
+pub(crate) fn candidate_rooms(app: &HubApp) -> BTreeSet<RoomId> {
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    app.account_restore
+        .spaces
+        .with_candidates(app.store().data_dir(), |candidates| {
+            candidates
+                .iter()
+                .filter(|candidate| candidate.live(now_ms))
+                .map(|candidate| candidate.room)
+                .collect()
+        })
+}
+
+/// The earliest join time a source named for `incarnation` of `room`, if any.
+pub(crate) fn candidate_joined_at(
+    app: &HubApp,
+    room: RoomId,
+    incarnation: RoomOperationId,
+) -> Option<u64> {
+    app.account_restore
+        .spaces
+        .with_candidates(app.store().data_dir(), |candidates| {
+            candidates
+                .iter()
+                .filter(|candidate| {
+                    candidate.room == room
+                        && candidate.incarnation == incarnation
+                        && candidate.joined_at_ms > 0
+                })
+                .map(|candidate| candidate.joined_at_ms)
+                .min()
+        })
+}
+
+/// Drops the candidates `settled` says are done -- verified and recorded, ended, or listed by
+/// the directory already -- and the expired ones.
+pub(crate) fn settle(app: &HubApp, settled: impl Fn(RoomId, RoomOperationId) -> bool) {
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let data_dir = app.store().data_dir().to_path_buf();
+    app.account_restore
+        .spaces
+        .with_candidates(&data_dir, |candidates| {
+            let before = candidates.len();
+            candidates.retain(|candidate| {
+                candidate.live(now_ms) && !settled(candidate.room, candidate.incarnation)
+            });
+            if candidates.len() != before {
+                tracing::info!(
+                    settled = before - candidates.len(),
+                    left = candidates.len(),
+                    "restore: recovered Space candidates settled"
+                );
+                save(&data_dir, candidates);
+            }
+        });
 }
 
 #[cfg(test)]

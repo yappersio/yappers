@@ -23,6 +23,7 @@ fn entry(room: u8, incarnation: u8) -> SpaceRecoveryEntry {
         room_id: RoomId::from_bytes([room; 32]),
         membership_operation_id: RoomOperationId::from_bytes([incarnation; 32]),
         kind: SpaceKind::GROUP,
+        joined_at_ms: u64::MAX,
         hints: BoundedVec::new(
             (0..SPACE_DIRECTORY_BOOTSTRAP_HINTS as u8)
                 .map(|index| hint(index + 1))
