@@ -13,6 +13,8 @@ pub(crate) mod relink;
 mod root_reconcile;
 mod runtime;
 pub(crate) mod service;
+pub(crate) mod space_dht;
+pub(crate) mod spaces;
 pub use backup_search::{
     BackupMergeReview, RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview,
     RestoreBackupSearchStatus,
@@ -107,6 +109,8 @@ pub(crate) struct AccountRestoreState {
     pub(crate) start_empty: StartEmpty,
     /// REC-11: proven friends the restore met, for the backup search to re-link.
     pub(crate) proven_holders: relink::ProvenHolders,
+    /// Rank 35: the Spaces a words-only restore learns, and the directory's republish debounce.
+    pub(crate) spaces: spaces::SpaceRecoveryState,
 }
 
 /// #179: "Start empty" -- the person enters as soon as the account's verified authority is

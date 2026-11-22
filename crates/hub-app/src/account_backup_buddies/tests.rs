@@ -644,6 +644,7 @@ mod refriend;
 mod relink;
 mod removal_cutoffs;
 mod restore;
+mod spaces;
 mod start_empty;
 
 /// Recovery/pairing installs signed own-account authority before any account-data restore.

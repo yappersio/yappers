@@ -46,6 +46,19 @@ impl RecoveryCandidate {
     pub const fn job(&self) -> [u8; 16] {
         self.job
     }
+    /// Rank 35: the account's Space directory this record carries, when it carries a readable
+    /// one. A directory this build cannot read never fails the record.
+    pub(crate) fn space_directory(
+        &self,
+    ) -> Option<hub_core::space_recovery::SpaceRecoveryDirectory> {
+        decode_canonical_body::<RecoveryMetadata>(self.start.metadata.as_slice())
+            .ok()?
+            .ext
+            .spaces?
+            .decode()
+            .map_err(|error| tracing::info!(%error, "restore: a recovery record's Spaces were unreadable"))
+            .ok()
+    }
 }
 /// Recovery cannot claim freshness or silently activate a noncurrent publisher.
 #[derive(Debug, thiserror::Error)]

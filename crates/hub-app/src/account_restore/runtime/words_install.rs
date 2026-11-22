@@ -134,6 +134,11 @@ fn install(
         _ => Reason::InvalidHistory,
     };
     let with_mailbox = !candidates.is_empty();
+    // Rank 35, path 1: the Spaces the account's recovery records carry.
+    let recovered_spaces: Vec<_> = candidates
+        .iter()
+        .filter_map(crate::mailbox::restore::RecoveryCandidate::space_directory)
+        .collect();
     let selected = match select_restore_history(
         app.store(),
         input.status.account_id,
@@ -168,6 +173,12 @@ fn install(
             .map_err(reason)?
         }
         Err(error) => return Err(reason(error)),
+    };
+    // Only records a current publisher signed (the mailbox control was selected) bring Spaces.
+    let recovered_spaces = if selected.control.is_some() {
+        recovered_spaces
+    } else {
+        Vec::new()
     };
     let history = selected.history;
     let complete =
@@ -241,5 +252,22 @@ fn install(
     }
     app.rebuild_account_view(input.status.account_id)
         .map_err(|_| Reason::ActivationFailed)?;
+    if recovered_spaces.is_empty() {
+        tracing::info!("restore: the mailbox recovery record brought no Spaces");
+    }
+    for directory in recovered_spaces {
+        // A merge that fails now is retried once the account network runs (backup search).
+        if crate::account_restore::spaces::merge(
+            app,
+            keys.device.device(),
+            &directory,
+            crate::account_restore::spaces::SpacesSource::MailboxRecord,
+            None,
+        )
+        .is_err()
+        {
+            app.account_restore.spaces.keep_pending(directory);
+        }
+    }
     Ok(finalized)
 }

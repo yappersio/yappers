@@ -24,7 +24,7 @@ mod runtime;
 
 pub(crate) use protocol::{
     BackupBuddyHandler, FetchedBackup, RetrieveOutcome, fetch_backup_copy, fetch_relink_invite,
-    retrieve_backup_for_restore,
+    fetch_shared_spaces, retrieve_backup_for_restore,
 };
 pub(crate) use runtime::BackupBuddyRuntime;
 

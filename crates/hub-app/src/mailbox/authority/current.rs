@@ -351,6 +351,11 @@ pub(crate) async fn publish(
         }
     }
     let remaining = supporting.len();
+    // Rank 35: the account's Space directory rides in each recovery record.
+    let spaces = (remaining > 0)
+        .then(|| crate::account_restore::spaces::own_directory(app))
+        .flatten()
+        .map(Arc::new);
     for (index, (service, now)) in supporting.into_iter().enumerate() {
         let until = store_turn_deadline(opportunity.deadline(), remaining.saturating_sub(index))?;
         if let Err(error) = timeout_at(
@@ -364,6 +369,7 @@ pub(crate) async fn publish(
                 &device,
                 &catalog,
                 service,
+                spaces.clone(),
                 now,
                 &mut report,
             ),

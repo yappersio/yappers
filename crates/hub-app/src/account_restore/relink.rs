@@ -157,7 +157,69 @@ pub(crate) fn needs_relink(app: &HubApp, local: AccountId, holder: AccountId) ->
     })
 }
 
-/// Re-links with the proven friend `holder` at `candidate` (see the module doc).
+/// Rank 35, path 2: asks the proven friend `holder` at `candidate` for the Spaces it shares
+/// with this account and merges them as syncing Spaces. Whether the ask is done: answered
+/// (with Spaces, with none, or not as a friend) and merged; `false` asks for a retry.
+async fn shared_spaces(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    identity: LocalIdentity,
+    device: &Arc<DeviceKeyBundle>,
+    root: &RootSigningKey,
+    candidate: IrohEndpointAddr,
+    holder: AccountId,
+) -> bool {
+    let asked = tokio::time::timeout(
+        RELINK_TIMEOUT,
+        crate::account_backup_buddies::fetch_shared_spaces(
+            endpoint,
+            candidate.clone(),
+            root,
+            identity.iroh_endpoint_id(),
+        ),
+    )
+    .await;
+    let directory = match asked {
+        Ok(Ok(Some(directory))) => directory,
+        Ok(Ok(None)) => {
+            tracing::info!(
+                ?holder,
+                "restore: a friend shares no Spaces with this account"
+            );
+            return true;
+        }
+        Ok(Err(error)) => {
+            tracing::info!(?holder, %error, "restore: asking a friend for shared Spaces failed");
+            return false;
+        }
+        Err(_) => {
+            tracing::info!(
+                ?holder,
+                "restore: asking a friend for shared Spaces timed out"
+            );
+            return false;
+        }
+    };
+    let (app, device) = (Arc::clone(app), Arc::clone(device));
+    tokio::task::spawn_blocking(move || {
+        super::spaces::merge(
+            &app,
+            &device,
+            &directory,
+            super::spaces::SpacesSource::Friend(holder),
+            Some(&candidate),
+        )
+        .is_ok()
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Re-links with the proven friend `holder` at `candidate` (see the module doc), after asking
+/// it for the Spaces both accounts share (rank 35), which a friend already back as a contact
+/// is asked for too. A failed Space ask makes the outcome [`RelinkOutcome::Failed`], so it is
+/// tried again; the friend request is not sent twice, since a pending contact needs no
+/// re-link.
 pub(crate) async fn relink_holder(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
@@ -168,8 +230,25 @@ pub(crate) async fn relink_holder(
     holder: AccountId,
 ) -> RelinkOutcome {
     let local = identity.account_id();
-    if root.account_id() != local || !needs_relink(app, local, holder) {
+    if root.account_id() != local {
         return RelinkOutcome::NotNeeded;
+    }
+    let spaces = shared_spaces(
+        app,
+        endpoint,
+        identity,
+        device,
+        root,
+        candidate.clone(),
+        holder,
+    )
+    .await;
+    if !needs_relink(app, local, holder) {
+        return if spaces {
+            RelinkOutcome::NotNeeded
+        } else {
+            RelinkOutcome::Failed
+        };
     }
     let attempt = async {
         let Some(invite) = crate::account_backup_buddies::fetch_relink_invite(
@@ -209,6 +288,7 @@ pub(crate) async fn relink_holder(
         Ok(RelinkOutcome::Requested)
     };
     let outcome = match tokio::time::timeout(RELINK_TIMEOUT, attempt).await {
+        Ok(Ok(RelinkOutcome::Requested)) if !spaces => RelinkOutcome::Failed,
         Ok(Ok(outcome)) => outcome,
         Ok(Err(())) | Err(_) => RelinkOutcome::Failed,
     };

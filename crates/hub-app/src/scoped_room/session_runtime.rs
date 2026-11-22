@@ -6945,6 +6945,14 @@ async fn run_outbound_attempt_inner(
                     peer_account_id,
                     endpoint_id,
                 ),
+                // Rank 35: a Space a words-only restore learned names where its hinted
+                // members were; the bare endpoint id otherwise.
+                (DialToward::Hint(_), _) => app
+                    .account_restore
+                    .spaces
+                    .address(endpoint_id)
+                    .map_or_else(|| endpoint_addr_from_device_route(endpoint_id, None), Ok)
+                    .map_err(OrdinaryMemberDestinationError::from),
                 _ => endpoint_addr_from_device_route(endpoint_id, None)
                     .map_err(OrdinaryMemberDestinationError::from),
             };

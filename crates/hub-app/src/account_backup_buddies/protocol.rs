@@ -14,10 +14,11 @@ use hub_core::{
         backup_file_chunks, backup_possession_proof,
     },
     bounded::BoundedBytes,
-    codec::{OpaqueExtensions, decode_canonical_body},
+    codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
     friend_invite::FriendInvite,
     ids::{AccountId, IrohEndpointId},
     mailbox::request::FriendDiscovery,
+    space_recovery::SpaceRecoveryDirectory,
     wire::{BackupBuddyOutcome, BackupBuddyRequestKind, WireVersion},
 };
 use hub_crypto::{
@@ -182,6 +183,8 @@ enum Admitted {
     Retrieve { owner: AccountId },
     /// A RELINK the owner's root signed for this claimant and holder.
     Relink { owner: AccountId },
+    /// A SPACES ask the owner's root signed for this claimant and holder (rank 35).
+    Spaces { owner: AccountId },
     /// A MEET or OFFER from a device of `requester`, an accepted and unblocked friend, whose
     /// trust statement is recorded; `standing` is the trust between the two accounts after it.
     Friend {
@@ -204,7 +207,9 @@ fn admit(
 ) -> Result<Admitted, BackupExchangeError> {
     if matches!(
         request.kind,
-        BackupBuddyRequestKind::RETRIEVE | BackupBuddyRequestKind::RELINK
+        BackupBuddyRequestKind::RETRIEVE
+            | BackupBuddyRequestKind::RELINK
+            | BackupBuddyRequestKind::SPACES
     ) {
         let retrieve = request
             .retrieve
@@ -213,10 +218,10 @@ fn admit(
         verify_backup_retrieve(retrieve, remote, local_endpoint)
             .map_err(|_| BackupExchangeError::Unauthorized)?;
         let owner = retrieve.unsigned.owner;
-        return Ok(if request.kind == BackupBuddyRequestKind::RELINK {
-            Admitted::Relink { owner }
-        } else {
-            Admitted::Retrieve { owner }
+        return Ok(match request.kind {
+            BackupBuddyRequestKind::RELINK => Admitted::Relink { owner },
+            BackupBuddyRequestKind::SPACES => Admitted::Spaces { owner },
+            _ => Admitted::Retrieve { owner },
         });
     }
     let trust = request.trust.as_ref().ok_or(BackupExchangeError::Invalid)?;
@@ -242,7 +247,7 @@ fn admit(
 }
 
 fn answer(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     device: &hub_crypto::DeviceKeyBundle,
     local: AccountId,
     admitted: Admitted,
@@ -254,6 +259,7 @@ fn answer(
     let (requester, standing) = match admitted {
         Admitted::Retrieve { owner } => return serve_retrieve(app, local, owner, &request),
         Admitted::Relink { owner } => return Ok(serve_relink(app, device, local, owner)),
+        Admitted::Spaces { owner } => return Ok(serve_spaces(app, local, owner)),
         Admitted::Friend {
             requester,
             standing,
@@ -625,6 +631,53 @@ fn serve_relink(
     );
     (
         response(BackupBuddyOutcome::INVITE, None, None, bytes.len()),
+        Some(bytes),
+    )
+}
+
+/// Rank 35, SPACES: asks the friend `holder` at `candidate` for the Spaces it shares with
+/// this account, with a request the root signs for this `claimant` endpoint, as RELINK does.
+/// `None` when the friend no longer holds this account as a friend.
+pub(crate) async fn fetch_shared_spaces(
+    endpoint: &IrohEndpoint,
+    candidate: IrohEndpointAddr,
+    root: &RootSigningKey,
+    claimant: IrohEndpointId,
+) -> Result<Option<SpaceRecoveryDirectory>, BackupExchangeError> {
+    let ask = root_signed_request(BackupBuddyRequestKind::SPACES, &candidate, root, claimant)?;
+    let (response, bytes) = exchange(endpoint, candidate, &ask, None).await?;
+    let Some(bytes) = bytes.filter(|_| response.outcome == BackupBuddyOutcome::SPACES) else {
+        return Ok(None);
+    };
+    decode_canonical_body::<SpaceRecoveryDirectory>(&bytes)
+        .map(Some)
+        .map_err(|_| BackupExchangeError::Invalid)
+}
+
+/// Answers a SPACES ask of `owner`: the Spaces this account and `owner` are both members of,
+/// while `owner` is this account's accepted, unblocked friend, else NOT_HELD. A Space `owner`
+/// is not a member of is never named (`crate::scoped_room`'s `spaces_shared_with`).
+fn serve_spaces(
+    app: &Arc<HubApp>,
+    local: AccountId,
+    owner: AccountId,
+) -> (BackupBuddyResponse, Option<Vec<u8>>) {
+    let not_held = || (response(BackupBuddyOutcome::NOT_HELD, None, None, 0), None);
+    if owner == local || !app.is_backup_friend(local, owner).unwrap_or(false) {
+        return not_held();
+    }
+    let Some(bytes) = crate::account_restore::spaces::shared_directory(app, owner)
+        .and_then(|directory| encode_canonical_body(&directory).ok())
+    else {
+        return not_held();
+    };
+    tracing::info!(
+        ?owner,
+        bytes = bytes.len(),
+        "backup buddies: a restored friend asked for the Spaces we share"
+    );
+    (
+        response(BackupBuddyOutcome::SPACES, None, None, bytes.len()),
         Some(bytes),
     )
 }

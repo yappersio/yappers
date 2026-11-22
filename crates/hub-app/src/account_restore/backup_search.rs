@@ -821,9 +821,7 @@ async fn relink(
     candidate: IrohEndpointAddr,
     holder: AccountId,
 ) -> Option<super::relink::RelinkOutcome> {
-    if !super::relink::needs_relink(&app, identity.account_id(), holder) {
-        return Some(super::relink::RelinkOutcome::NotNeeded);
-    }
+    // Rank 35: a friend that is a contact already is still asked for the Spaces it shares.
     let root = SearchRoot::open(&app, identity).await?;
     let mut attempt = 0;
     let outcome = loop {
@@ -1181,6 +1179,26 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let Some(mut renew_at) = or_cancel(&cancel, search.renew()).await else {
         return;
     };
+    // Rank 35: the Spaces the mailbox record brought that did not merge at the install, and
+    // path 3, the DHT copy of the directory, which needs no project server.
+    if let Some(app) = app.upgrade() {
+        let device = Arc::clone(&search.device);
+        let pending = Arc::clone(&app);
+        let _ = tokio::task::spawn_blocking(move || {
+            super::spaces::merge_pending(&pending, &device);
+        })
+        .await;
+        match search.registry.clone() {
+            Some(registry) => {
+                let keys = search.prepared.secrets.space_directory_dht_keys();
+                let device = Arc::clone(&search.device);
+                tokio::spawn(async move {
+                    super::space_dht::restore(&app, registry.as_ref(), &keys, device).await;
+                });
+            }
+            None => tracing::info!("restore: no registry to read the DHT Space directory from"),
+        }
+    }
     let mut retrieves = JoinSet::new();
     // REC-11: the proven friends the restore met before Ready, then each one this search meets.
     let mut relinks = JoinSet::new();
