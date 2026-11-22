@@ -403,6 +403,40 @@ pub async fn backup_export(
         .map_err(|e| e.code.to_owned())?;
     Ok(())
 }
+/// How many of the stores this device's account enrolled with hold this device's recovery
+/// record, confirmed by the store: what a restore from the words reads when no friend answers.
+pub fn recovery_published(state: &DesktopState) -> Result<serde_json::Value, String> {
+    let identity = state
+        .app
+        .store()
+        .local_identity()
+        .map_err(|error| error.to_string())?
+        .ok_or("no account")?;
+    let account = identity.account_id();
+    let mailbox = state.app.store().mailbox();
+    let stores = mailbox
+        .owned_store_headers(account)
+        .map_err(|error| error.to_string())?
+        .stores;
+    let mut published = 0;
+    for store in &stores {
+        let job = hub_store::mailbox::restore::publication_job(
+            account,
+            identity.device_id(),
+            identity.device_generation(),
+            *store,
+            hub_core::mailbox::records::RecordKind::RECOVERY,
+        );
+        if mailbox
+            .current_publication(account, job)
+            .map_err(|error| error.to_string())?
+            .is_some_and(|record| record.published())
+        {
+            published += 1;
+        }
+    }
+    Ok(serde_json::json!({"stores": stores.len(), "published": published}))
+}
 /// Stage the picked file through the normal restore binding and signature checks.
 pub async fn restore_file(
     state: &DesktopState,
