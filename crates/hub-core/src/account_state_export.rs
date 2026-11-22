@@ -58,7 +58,7 @@ pub const MAX_EXPORT_BUDDY_TRUST_BYTES: usize = crate::limits::MAX_RELATIONSHIP_
 /// #181: the encoded bytes all [`AccountStateExportExt::contact_names`] may take: about 45
 /// bytes a friend with a typical name (32-byte account, length, name), so every friend of a
 /// full list at typical lengths, and the most recently active ones beyond.
-pub const MAX_EXPORT_CONTACT_NAME_BYTES: usize = 256 * 1024;
+pub const MAX_EXPORT_CONTACT_NAME_BYTES: usize = crate::limits::MAX_RELATIONSHIP_PEERS * 64;
 
 /// #181: a friend's last known display name; never friendship authority.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +97,7 @@ pub struct ExportPreferences {
     pub requests_with_code: Option<bool>,
     pub requests_from_spaces: Option<bool>,
     pub protect_trusted_friends: Option<bool>,
-    pub nicknames: BoundedVec<ExportNickname, 4096>,
+    pub nicknames: BoundedVec<ExportNickname, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
     pub spaces: BoundedVec<ExportSpacePreference, 4096>,
     pub desktop_documents: BoundedVec<ExportPreferenceDocument, 32>,
     pub ext: OpaqueExtensions,
@@ -149,7 +149,8 @@ pub struct AccountStateExport {
     pub profile: Option<ProfileView>,
     pub photo: Option<ProfileAvatarBlobRef>,
     pub contacts: BoundedVec<ExportContact, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
-    pub contact_reachability: BoundedVec<ExportContactReachability, 4096>,
+    pub contact_reachability:
+        BoundedVec<ExportContactReachability, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
     pub blocks: BoundedVec<ExportBlock, 65536>,
     pub spaces: SpaceDirectoryViews,
     pub preferences: ExportPreferences,
