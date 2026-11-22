@@ -599,6 +599,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             Ok(json!({"started":true}))
         }
         "restore_status" => Ok(to_json(&bot.state.restore_backup_search().await?)?),
+        // How many enrolled stores hold this device's recovery record.
+        "recovery_published" => swarm_hooks::recovery_published(&bot.state)
+            .map_err(|error| CmdError::new("recovery_published", error)),
         "restore_confirm" => Ok(to_json(
             &bot.state.confirm_restore_backup(true, None).await?,
         )?),

@@ -904,7 +904,9 @@ impl HostedSeeder {
 
 pub use crate::state::swarm_coverage::{push_test_register, push_test_wake};
 
-pub use crate::state::swarm_coverage::{backup_export, restore_file, restore_finish};
+pub use crate::state::swarm_coverage::{
+    backup_export, recovery_published, restore_file, restore_finish,
+};
 
 /// The recovery journal, or the moved-aside source the startup screen would offer.
 pub fn salvage_status(state: &DesktopState) -> Result<serde_json::Value, String> {

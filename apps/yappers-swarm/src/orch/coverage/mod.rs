@@ -165,7 +165,7 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48]
+                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48]
             ) {
                 180
             } else {
