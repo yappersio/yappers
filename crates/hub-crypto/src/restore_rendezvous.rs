@@ -68,7 +68,7 @@ pub struct RestoreRendezvousSecrets {
     account: AccountId,
     locator: SigningSecret,
     seal_key: Zeroizing<[u8; 32]>,
-    holder_root: Zeroizing<[u8; 32]>,
+    pub(crate) holder_root: Zeroizing<[u8; 32]>,
 }
 
 impl RestoreRendezvousSecrets {

@@ -263,3 +263,31 @@ fn synced_received_tickets_require_distinct_peers() {
     state.received = BoundedVec::new(vec![received.clone(), received]).unwrap();
     assert!(encode_canonical_body(&state).is_err());
 }
+
+/// Rank 35: the account's Space directory rides in the metadata's extension region and comes
+/// back exactly; a metadata without it carries no region bytes for it.
+#[test]
+fn the_space_directory_round_trips_in_the_metadata_extension_region() {
+    use crate::space_recovery::{SpaceRecoveryDirectory, SpaceRecoveryEntry};
+    let plain = encode_canonical_body(&metadata()).unwrap();
+    let mut with_spaces = metadata();
+    let directory = SpaceRecoveryDirectory::from_entries(vec![SpaceRecoveryEntry {
+        room_id: crate::ids::RoomId::from_bytes([5; 32]),
+        membership_operation_id: crate::ids::RoomOperationId::from_bytes([6; 32]),
+        kind: crate::room_scoped_control::SpaceKind::SPACE,
+        hints: BoundedVec::new(vec![]).unwrap(),
+    }])
+    .unwrap();
+    with_spaces.ext.spaces = Some(CanonicalBytes::from_value(&directory).unwrap());
+    let raw = encode_canonical_body(&with_spaces).unwrap();
+    assert!(raw.len() > plain.len());
+    let decoded = decode_canonical_body::<RecoveryMetadata>(&raw).unwrap();
+    assert_eq!(decoded.ext.spaces.unwrap().decode().unwrap(), directory);
+    assert!(
+        decode_canonical_body::<RecoveryMetadata>(&plain)
+            .unwrap()
+            .ext
+            .spaces
+            .is_none()
+    );
+}

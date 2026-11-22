@@ -44,7 +44,11 @@ fn boundary<T: CanonicalBody, const N: usize>(exact: &[u8], over: &[u8]) {
 fn exact_and_one_byte_over_child_prefixes_are_bounded_before_body_allocation() {
     boundary::<GovernancePage, 262000>(&[0xf0, 0xfe, 0x0f], &[0xf1, 0xfe, 0x0f]);
     boundary::<AccountAuthorityStart, 328162>(&[0xe2, 0x83, 0x14], &[0xe3, 0x83, 0x14]);
-    boundary::<RecoveryStart, 85558980>(&[0xc4, 0x8d, 0xe6, 0x28], &[0xc5, 0x8d, 0xe6, 0x28]);
+    const START: usize = crate::mailbox::records::RECOVERY_START_BYTES;
+    boundary::<RecoveryStart, START>(
+        &postcard::to_allocvec(&(START as u64)).unwrap(),
+        &postcard::to_allocvec(&(START as u64 + 1)).unwrap(),
+    );
 }
 
 #[test]

@@ -12,7 +12,9 @@
 //! backup, OFFER hands over the requester's newest backup file, and RETRIEVE lets a device
 //! restored from the recovery words fetch the copy a friend holds. RELINK, signed by the root
 //! as RETRIEVE is, asks a friend that still holds the account as accepted for the friend's own
-//! invite ([`BackupBuddyOutcome::INVITE`]), so the restored device can ask it for a re-sync. A
+//! invite ([`BackupBuddyOutcome::INVITE`]), so the restored device can ask it for a re-sync, and
+//! SPACES, signed the same way, for the Spaces both accounts are members of
+//! ([`BackupBuddyOutcome::SPACES`]). A
 //! file (or the invite) follows its request or response as [`BackupFileChunk`] frames, so no
 //! frame exceeds the absolute frame body.
 use serde::{Deserialize, Serialize};
@@ -26,6 +28,7 @@ use crate::{
     ids::{AccountId, IrohEndpointId},
     limits::{FRAME_EXTENSION_BYTES, SMALL_EXTENSION_BYTES},
     message::MessageType,
+    space_recovery::SPACE_RECOVERY_DIRECTORY_BYTES,
     wire::{BackupBuddyOutcome, BackupBuddyRequestKind, Ed25519Signature, WireVersion},
 };
 
@@ -278,7 +281,9 @@ impl CanonicalBody for BackupBuddyRequest {
                     && (1..=MAX_ACCOUNT_BACKUP_BYTES).contains(&file)
                     && self.retrieve.is_none()
             }
-            BackupBuddyRequestKind::RETRIEVE | BackupBuddyRequestKind::RELINK => {
+            BackupBuddyRequestKind::RETRIEVE
+            | BackupBuddyRequestKind::RELINK
+            | BackupBuddyRequestKind::SPACES => {
                 self.trust.is_none() && file == 0 && self.retrieve.is_some()
             }
             _ => false,
@@ -328,6 +333,16 @@ impl CanonicalBody for BackupBuddyResponse {
                 || !(1..=MAX_RELINK_INVITE_BYTES).contains(&(self.file_len as usize))
             {
                 return Err(CanonicalShapeError::new("invalid backup buddy invite"));
+            }
+            return Ok(());
+        }
+        if self.outcome == BackupBuddyOutcome::SPACES {
+            // SPACES: only the shared Space directory follows.
+            if self.held.is_some()
+                || self.trust.is_some()
+                || !(1..=SPACE_RECOVERY_DIRECTORY_BYTES).contains(&(self.file_len as usize))
+            {
+                return Err(CanonicalShapeError::new("invalid backup buddy space list"));
             }
             return Ok(());
         }
