@@ -142,18 +142,19 @@ async fn a_signup_solves_the_work_a_store_asks_once_its_day_runs_low() {
     };
     use redb::{ReadableDatabase, TableDefinition};
     const COUNTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("mailbox.signup_counts");
-    let day_count = |path: &std::path::Path| -> u32 {
+    // The store-wide signups of this hour: tag 0xa1, then the hour bucket (big endian).
+    let hour = hub_core::time::unix_now_ms_saturating() / 3_600_000;
+    let mut hour_key = vec![0xa1_u8];
+    hour_key.extend_from_slice(&hour.to_be_bytes());
+    let hour_count = |path: &std::path::Path| -> u32 {
         let db = redb::Database::open(path).unwrap();
         let read = db.begin_read().unwrap();
         let table = read.open_table(COUNTS).unwrap();
-        table
-            .get(b"store/day".as_slice())
-            .unwrap()
-            .map_or(0, |row| {
-                decode_canonical_body::<ControlCounter>(row.value())
-                    .unwrap()
-                    .count
-            })
+        table.get(hour_key.as_slice()).unwrap().map_or(0, |row| {
+            decode_canonical_body::<ControlCounter>(row.value())
+                .unwrap()
+                .count
+        })
     };
     let directory = tempfile::tempdir().unwrap();
     let ledger = directory.path().join(hub_mailbox::hosting::LEDGER_FILE);
@@ -163,19 +164,20 @@ async fn a_signup_solves_the_work_a_store_asks_once_its_day_runs_low() {
         .await
         .unwrap();
     {
-        // 260 of the day's 1000 signups spent: the store's floor is 4 bits.
+        // 70 signups this hour, past a quarter of the hourly reference of 256: the store's
+        // floor is 4 bits.
         let db = redb::Database::open(&ledger).unwrap();
         let write = db.begin_write().unwrap();
         {
             let mut table = write.open_table(COUNTS).unwrap();
             let row = ControlCounter {
-                bucket: hub_core::time::unix_now_ms_saturating() / 86_400_000,
-                count: 260,
+                bucket: hour,
+                count: 70,
                 ext: Default::default(),
             };
             table
                 .insert(
-                    b"store/day".as_slice(),
+                    hour_key.as_slice(),
                     encode_canonical_body(&row).unwrap().as_slice(),
                 )
                 .unwrap();
@@ -214,10 +216,10 @@ async fn a_signup_solves_the_work_a_store_asks_once_its_day_runs_low() {
         &mut Entropy(92),
     )
     .await
-    .expect("a signup past a quarter of the day's budget solves the store's work");
+    .expect("a signup under hourly load solves the store's work");
     root.lock();
     drop(session);
     node.shutdown().await;
     service.shutdown().await.unwrap();
-    assert_eq!(day_count(&ledger), 261, "the signup with work committed");
+    assert_eq!(hour_count(&ledger), 71, "the signup with work committed");
 }
