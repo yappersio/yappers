@@ -673,9 +673,13 @@ async fn stopped_seeders_measured_alone() {
     settle().await;
     let stopped = blob_store_threads();
     println!("seeder threads: baseline {baseline}, four seeding {seeding}, stopped {stopped}");
-    assert!(
-        stopped <= baseline + 8,
-        "four stopped seeders kept {} threads ({baseline} -> {stopped})",
+    // Real-network rank 41: a stopped store's runtime used to be dropped on one of its own
+    // workers, which it could not join, so each stopped seeder kept one store thread. Now
+    // every store thread ends with its store.
+    assert_eq!(
+        stopped,
+        baseline,
+        "four stopped seeders kept {} store threads ({baseline} -> {stopped})",
         stopped.saturating_sub(baseline)
     );
 }
