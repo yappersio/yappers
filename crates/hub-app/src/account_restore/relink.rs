@@ -62,6 +62,19 @@ pub(crate) enum RelinkOutcome {
     Failed,
 }
 
+/// How long a failed re-link waits before each next attempt. Real-network rank 35: the friend's
+/// device answers the restoring device's backup ask at the same moment, and refuses or drops the
+/// re-link's second connection (its per-peer inbound limit); once the ask ended it answers.
+const RELINK_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(10)];
+
+/// The wait before re-linking again after `outcome` on the `attempt`-th try (from zero); `None`
+/// when the outcome stands: anything but a failure, or the last try.
+pub(crate) fn retry_after(outcome: RelinkOutcome, attempt: usize) -> Option<Duration> {
+    (outcome == RelinkOutcome::Failed)
+        .then(|| RELINK_RETRY_DELAYS.get(attempt).copied())
+        .flatten()
+}
+
 /// Whether `holder` needs a re-link: no contact row of any state here and no block.
 pub(crate) fn needs_relink(app: &HubApp, local: AccountId, holder: AccountId) -> bool {
     if holder == local
@@ -141,4 +154,30 @@ pub(crate) async fn relink_holder(
     };
     tracing::info!(?holder, ?outcome, "restore: re-link with a proven friend");
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RELINK_RETRY_DELAYS, RelinkOutcome, retry_after};
+
+    /// A failed re-link is tried again a bounded twice; any other outcome stands at once.
+    #[test]
+    fn only_a_failed_relink_is_tried_again_and_only_twice() {
+        assert_eq!(
+            retry_after(RelinkOutcome::Failed, 0),
+            Some(RELINK_RETRY_DELAYS[0])
+        );
+        assert_eq!(
+            retry_after(RelinkOutcome::Failed, 1),
+            Some(RELINK_RETRY_DELAYS[1])
+        );
+        assert_eq!(retry_after(RelinkOutcome::Failed, 2), None);
+        for outcome in [
+            RelinkOutcome::Requested,
+            RelinkOutcome::NotFriend,
+            RelinkOutcome::NotNeeded,
+        ] {
+            assert_eq!(retry_after(outcome, 0), None);
+        }
+    }
 }

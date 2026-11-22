@@ -825,16 +825,26 @@ async fn relink(
         return Some(super::relink::RelinkOutcome::NotNeeded);
     }
     let root = SearchRoot::open(&app, identity).await?;
-    let outcome = super::relink::relink_holder(
-        &app,
-        &endpoint,
-        identity,
-        &device,
-        root.session().root(),
-        candidate,
-        holder,
-    )
-    .await;
+    let mut attempt = 0;
+    let outcome = loop {
+        let outcome = super::relink::relink_holder(
+            &app,
+            &endpoint,
+            identity,
+            &device,
+            root.session().root(),
+            candidate.clone(),
+            holder,
+        )
+        .await;
+        match super::relink::retry_after(outcome, attempt) {
+            Some(delay) => {
+                attempt += 1;
+                tokio::time::sleep(delay).await;
+            }
+            None => break outcome,
+        }
+    };
     root.release();
     Some(outcome)
 }
