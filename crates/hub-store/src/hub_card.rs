@@ -50,6 +50,14 @@ const CURRENT_DESCRIPTOR_HEADER_BYTES: usize = 2 + 8;
 const CURRENT_DESCRIPTOR_REVISION_KEY: &[u8] = b"revision";
 const CURRENT_DESCRIPTOR_REVISION_DOMAIN: &str = "hub.hub-card-current-revision.v1";
 const CURRENT_DESCRIPTOR_REVISION_BYTES: usize = 2 + 8 + 32;
+/// The card table's row and byte totals, kept beside the descriptors and updated in the write
+/// that changes a card row, so a card write reads one row instead of summing the whole table
+/// (owner 2026-11-22: one friend's card costs the same at 10,000 friends as at 1,000).
+const CARD_TOTALS_KEY: &[u8] = b"totals";
+const CARD_TOTALS_VERSION: u16 = 1;
+const CARD_TOTALS_BYTES: usize = 2 + 8 + 8;
+/// The revision row and the totals row sit beside the per-account descriptors.
+const CURRENT_DESCRIPTOR_SPECIAL_ROWS: usize = 2;
 const PREPARED_MUTATION_DIGEST_DOMAIN: &str = "hub.prepared-hub-card-mutation.v1";
 const PREPARED_BATCH_DIGEST_DOMAIN: &str = "hub.prepared-hub-card-batch.v1";
 const PREPARED_CONTACT_DIGEST_DOMAIN: &str = "hub.prepared-hub-card-contact.v1";
@@ -520,10 +528,7 @@ impl<'store> HubCardRepository<'store> {
         let read = self.store.database().begin_read()?;
         let prepared_manifest =
             crate::manifest::prepare_trusted_in_read(&read, validated_manifest)?;
-        let audit = {
-            let table = read.open_table(schema::HUB_CARDS)?;
-            audit_table(&table, &[account_id])?
-        };
+        let audit = audit_accounts(&read, &[account_id])?;
         let existing = audit.accounts.get(&account_id).cloned().unwrap_or_default();
         let mut committed_error = None;
         match evaluate_proposed(&existing, card, &proposed_authority) {
@@ -699,10 +704,7 @@ impl<'store> HubCardRepository<'store> {
 
     pub fn remove_account(&self, account_id: AccountId) -> Result<usize, HubCardStoreError> {
         let read = self.store.database().begin_read()?;
-        let audit = {
-            let table = read.open_table(schema::HUB_CARDS)?;
-            audit_table(&table, &[account_id])?
-        };
+        let audit = audit_accounts(&read, &[account_id])?;
         let removed = audit.accounts.get(&account_id).map_or(0, Vec::len);
         let prepared = prepare_hub_card_rows(
             &read,
@@ -1002,8 +1004,30 @@ impl TableAudit {
     }
 }
 
+/// The decoded rows of `accounts` and the table's row and byte totals: the stored totals row
+/// when there is one, else every row counted by length. Rows of other accounts are never
+/// decoded.
+fn audit_accounts(
+    read: &redb::ReadTransaction,
+    accounts: &[AccountId],
+) -> Result<TableAudit, HubCardStoreError> {
+    let table = read.open_table(schema::HUB_CARDS)?;
+    let totals = read_card_totals(&read.open_table(schema::HUB_CARD_CURRENT)?)?;
+    let Some((cards, bytes)) = totals else {
+        return audit_table(&table, accounts);
+    };
+    let mut audit = TableAudit {
+        cards,
+        bytes,
+        ..TableAudit::default()
+    };
+    audit_account_rows(&table, accounts, &mut audit)?;
+    Ok(audit)
+}
+
 /// The table's row and byte totals, counted by length alone, and the decoded rows of
-/// `accounts`. Rows of other accounts are never decoded.
+/// `accounts`. Rows of other accounts are never decoded. Only the startup audit and its repair
+/// walk the whole table; writers read the totals row ([`audit_accounts`]).
 fn audit_table<T>(table: &T, accounts: &[AccountId]) -> Result<TableAudit, HubCardStoreError>
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
@@ -1023,6 +1047,19 @@ where
             .checked_add(value.value().len())
             .ok_or(HubCardStoreError::GlobalByteQuotaExceeded)?;
     }
+    audit_account_rows(table, accounts, &mut audit)?;
+    Ok(audit)
+}
+
+/// Adds the decoded rows of `accounts` to `audit`.
+fn audit_account_rows<T>(
+    table: &T,
+    accounts: &[AccountId],
+    audit: &mut TableAudit,
+) -> Result<(), HubCardStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
     for account_id in accounts {
         if audit.accounts.contains_key(account_id) {
             continue;
@@ -1033,7 +1070,90 @@ where
             audit.unreadable.insert(*account_id, unreadable);
         }
     }
-    Ok(audit)
+    Ok(())
+}
+
+/// The stored card totals: rows and bytes. `None` before the first write keeps them.
+fn read_card_totals<T>(descriptors: &T) -> Result<Option<(usize, usize)>, HubCardStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let Some(value) = descriptors.get(CARD_TOTALS_KEY)? else {
+        return Ok(None);
+    };
+    decode_card_totals(value.value()).map(Some)
+}
+
+fn decode_card_totals(value: &[u8]) -> Result<(usize, usize), HubCardStoreError> {
+    let invalid = || HubCardStoreError::Corrupt("HubCard totals row is invalid");
+    if value.len() != CARD_TOTALS_BYTES
+        || u16::from_be_bytes(value[..2].try_into().map_err(|_| invalid())?) != CARD_TOTALS_VERSION
+    {
+        return Err(invalid());
+    }
+    let cards = u64::from_be_bytes(value[2..10].try_into().map_err(|_| invalid())?);
+    let bytes = u64::from_be_bytes(value[10..].try_into().map_err(|_| invalid())?);
+    Ok((
+        usize::try_from(cards).map_err(|_| invalid())?,
+        usize::try_from(bytes).map_err(|_| invalid())?,
+    ))
+}
+
+fn encode_card_totals(cards: usize, bytes: usize) -> [u8; CARD_TOTALS_BYTES] {
+    let mut encoded = [0_u8; CARD_TOTALS_BYTES];
+    encoded[..2].copy_from_slice(&CARD_TOTALS_VERSION.to_be_bytes());
+    encoded[2..10].copy_from_slice(&(cards as u64).to_be_bytes());
+    encoded[10..].copy_from_slice(&(bytes as u64).to_be_bytes());
+    encoded
+}
+
+/// Every card row counted by length, the way [`audit_table`] counts them.
+fn scan_card_totals<T>(table: &T) -> Result<(usize, usize), HubCardStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let (mut cards, mut bytes) = (0_usize, 0_usize);
+    for entry in table.iter()? {
+        let (_, value) = entry?;
+        cards += 1;
+        bytes = bytes
+            .checked_add(value.value().len())
+            .ok_or(HubCardStoreError::GlobalByteQuotaExceeded)?;
+    }
+    Ok((cards, bytes))
+}
+
+/// Moves the stored totals by the card rows `guards` just applied, in the same write; a store
+/// without a totals row counts its rows once.
+fn apply_card_totals(
+    write: &redb::WriteTransaction,
+    guards: &[HubCardRawGuard],
+) -> Result<(), HubCardStoreError> {
+    let mut descriptors = write.open_table(schema::HUB_CARD_CURRENT)?;
+    let totals = match read_card_totals(&descriptors)? {
+        Some((mut cards, mut bytes)) => {
+            let corrupt = || HubCardStoreError::Corrupt("HubCard totals underflow");
+            for guard in guards {
+                if let Some(old) = &guard.expected {
+                    cards = cards.checked_sub(1).ok_or_else(corrupt)?;
+                    bytes = bytes.checked_sub(old.len()).ok_or_else(corrupt)?;
+                }
+                if let Some(new) = &guard.proposed {
+                    cards += 1;
+                    bytes = bytes
+                        .checked_add(new.len())
+                        .ok_or(HubCardStoreError::GlobalByteQuotaExceeded)?;
+                }
+            }
+            (cards, bytes)
+        }
+        None => scan_card_totals(&write.open_table(schema::HUB_CARDS)?)?,
+    };
+    descriptors.insert(
+        CARD_TOTALS_KEY,
+        encode_card_totals(totals.0, totals.1).as_slice(),
+    )?;
+    Ok(())
 }
 
 /// The decoded rows of one account, by a range over its key prefix, and the raw rows of that
@@ -1178,7 +1298,9 @@ fn prepare_hub_card_rows(
     }
 
     let descriptors = read.open_table(schema::HUB_CARD_CURRENT)?;
-    if descriptors.len()? > u64::try_from(MAX_HUB_CARDS_TOTAL + 1).unwrap_or(u64::MAX) {
+    if descriptors.len()?
+        > u64::try_from(MAX_HUB_CARDS_TOTAL + CURRENT_DESCRIPTOR_SPECIAL_ROWS).unwrap_or(u64::MAX)
+    {
         return Err(HubCardStoreError::GlobalCardQuotaExceeded);
     }
     let expected_descriptor =
@@ -1280,7 +1402,9 @@ fn prepare_hub_card_batch_rows(
     }
 
     let descriptors = read.open_table(schema::HUB_CARD_CURRENT)?;
-    if descriptors.len()? > u64::try_from(MAX_HUB_CARDS_TOTAL + 1).unwrap_or(u64::MAX) {
+    if descriptors.len()?
+        > u64::try_from(MAX_HUB_CARDS_TOTAL + CURRENT_DESCRIPTOR_SPECIAL_ROWS).unwrap_or(u64::MAX)
+    {
         return Err(HubCardStoreError::GlobalCardQuotaExceeded);
     }
     let expected_revision =
@@ -1461,6 +1585,7 @@ pub(crate) fn apply_checked_hub_card_batch_in_write(
     for guard in &prepared.rows {
         apply_hub_card_guard(checked.write, schema::HUB_CARDS, guard)?;
     }
+    apply_card_totals(checked.write, &prepared.rows)?;
     for guard in &prepared.descriptors {
         apply_hub_card_guard(checked.write, schema::HUB_CARD_CURRENT, guard)?;
     }
@@ -1528,6 +1653,7 @@ pub(crate) fn apply_checked_hub_card_in_write(
     for guard in &prepared.rows {
         apply_hub_card_guard(write, schema::HUB_CARDS, guard)?;
     }
+    apply_card_totals(write, &prepared.rows)?;
     apply_hub_card_guard(write, schema::HUB_CARD_CURRENT, &prepared.descriptor)?;
     apply_hub_card_guard(write, schema::HUB_CARD_CURRENT, &prepared.revision)?;
     Ok(prepared.outcome)
@@ -2127,12 +2253,11 @@ pub(crate) fn prepare_pairing_contacts_batch_in_read(
     contacts: &[PairingContactBatchInput<'_>],
 ) -> Result<PreparedHubCardBatch, HubCardStoreError> {
     let audit = {
-        let table = read.open_table(schema::HUB_CARDS)?;
         let accounts = contacts
             .iter()
             .map(|contact| contact.verified_card.card().unsigned.account_id)
             .collect::<Vec<_>>();
-        audit_table(&table, &accounts)?
+        audit_accounts(read, &accounts)?
     };
     let mut proposals = Vec::with_capacity(contacts.len());
     let mut accounts = BTreeSet::new();
@@ -2176,12 +2301,11 @@ pub(crate) fn prepare_accepted_contacts_batch_in_read(
     contacts: &[AcceptedContactBatchInput<'_>],
 ) -> Result<PreparedHubCardBatch, HubCardStoreError> {
     let audit = {
-        let table = read.open_table(schema::HUB_CARDS)?;
         let accounts = contacts
             .iter()
             .map(|contact| contact.verified_card.card().unsigned.account_id)
             .collect::<Vec<_>>();
-        audit_table(&table, &accounts)?
+        audit_accounts(read, &accounts)?
     };
     let mut proposals = Vec::with_capacity(contacts.len());
     let mut accounts = BTreeSet::new();
@@ -2225,10 +2349,7 @@ fn prepare_cross_account(
     canonical: &[u8],
     encoded: &[u8],
 ) -> Result<PreparedHubCardMutation, HubCardStoreError> {
-    let audit = {
-        let table = read.open_table(schema::HUB_CARDS)?;
-        audit_table(&table, &[card.unsigned.account_id])?
-    };
+    let audit = audit_accounts(read, &[card.unsigned.account_id])?;
     let proposal = propose_cross_account(&audit, card, authority, canonical, encoded)?;
     prepare_hub_card_batch_rows(read, &audit, vec![proposal])
         .map(|batch| {
@@ -2661,6 +2782,8 @@ pub(crate) fn repair_hub_cards(store: &Store) -> Result<(), StoreError> {
             let encoded = encode_current_revision(revision).map_err(to_store)?;
             descriptors.insert(CURRENT_DESCRIPTOR_REVISION_KEY, encoded.as_slice())?;
         }
+        let (count, bytes) = scan_card_totals(&cards).map_err(to_store)?;
+        descriptors.insert(CARD_TOTALS_KEY, encode_card_totals(count, bytes).as_slice())?;
     }
     write.commit()?;
     Ok(())
@@ -2685,7 +2808,9 @@ pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreErro
             _ => StoreError::Corrupt("HubCard startup audit failed"),
         })?;
     let descriptors = read.open_table(schema::HUB_CARD_CURRENT)?;
-    if descriptors.len()? > u64::try_from(MAX_HUB_CARDS_TOTAL + 1).unwrap_or(u64::MAX) {
+    if descriptors.len()?
+        > u64::try_from(MAX_HUB_CARDS_TOTAL + CURRENT_DESCRIPTOR_SPECIAL_ROWS).unwrap_or(u64::MAX)
+    {
         return Err(StoreError::Corrupt(
             "current HubCard descriptor quota exceeded",
         ));
@@ -2695,6 +2820,14 @@ pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreErro
     let mut maximum_descriptor_revision = 0_u64;
     for entry in descriptors.iter()? {
         let (key, value) = entry?;
+        if key.value() == CARD_TOTALS_KEY {
+            if decode_card_totals(value.value()).ok() != Some((audit.cards, audit.bytes)) {
+                return Err(StoreError::Corrupt(
+                    "HubCard totals row disagrees with its rows",
+                ));
+            }
+            continue;
+        }
         if key.value() == CURRENT_DESCRIPTOR_REVISION_KEY {
             global_revision = Some(
                 decode_current_revision(value.value())
@@ -3743,6 +3876,75 @@ mod tests {
             check_prepared_hub_card_batch_in_write(&write, &prepared),
             Err(HubCardStoreError::PreparedStateChanged)
         ));
+    }
+
+    /// Owner 2026-11-22: a card write reads the stored totals row, never the whole table, and
+    /// keeps it equal to the rows in the same write.
+    #[test]
+    fn card_writes_keep_the_totals_row_and_read_it_instead_of_the_table() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(Some(temp.path())).expect("store");
+        let (first_account, first) = prepared_batch_card(23);
+        let (second_account, second) = prepared_batch_card(53);
+        let first_bytes = first.encoded.len();
+        let second_bytes = second.encoded.len();
+        for (account, card) in [(first_account, first), (second_account, second)] {
+            let read = store.database().begin_read().expect("read");
+            let audit = audit_accounts(&read, &[account]).expect("audit");
+            let prepared = prepare_hub_card_batch_rows(
+                &read,
+                &audit,
+                vec![(account, vec![card], HubCardPutOutcome::Inserted)],
+            )
+            .expect("prepare");
+            drop(read);
+            let write = store.database().begin_write().expect("write");
+            let checked = check_prepared_hub_card_batch_in_write(&write, &prepared).expect("check");
+            apply_checked_hub_card_batch_in_write(checked).expect("apply");
+            write.commit().expect("commit");
+        }
+        let read = store.database().begin_read().expect("read");
+        let stored = read_card_totals(&read.open_table(schema::HUB_CARD_CURRENT).expect("current"))
+            .expect("totals");
+        assert_eq!(stored, Some((2, first_bytes + second_bytes)));
+        assert_eq!(
+            Some(
+                scan_card_totals(&read.open_table(schema::HUB_CARDS).expect("cards"))
+                    .expect("scan")
+            ),
+            stored
+        );
+        audit_hub_cards(&store.database()).expect("the startup audit agrees");
+        drop(read);
+
+        // A totals row at the quota refuses the next card although the table holds two: the
+        // writer read the row, not the table.
+        let write = store.database().begin_write().expect("write");
+        write
+            .open_table(schema::HUB_CARD_CURRENT)
+            .expect("current")
+            .insert(
+                CARD_TOTALS_KEY,
+                encode_card_totals(MAX_HUB_CARDS_TOTAL, first_bytes).as_slice(),
+            )
+            .expect("totals");
+        write.commit().expect("commit");
+        let (third_account, third) = prepared_batch_card(83);
+        let read = store.database().begin_read().expect("read");
+        let audit = audit_accounts(&read, &[third_account]).expect("audit");
+        assert!(matches!(
+            prepare_hub_card_batch_rows(
+                &read,
+                &audit,
+                vec![(third_account, vec![third], HubCardPutOutcome::Inserted)],
+            ),
+            Err(HubCardStoreError::GlobalCardQuotaExceeded)
+        ));
+        drop(read);
+        // The startup audit sees the drift, and its repair counts the rows again.
+        assert!(audit_hub_cards(&store.database()).is_err());
+        repair_hub_cards(&store).expect("repair");
+        audit_hub_cards(&store.database()).expect("repaired");
     }
 
     #[test]
