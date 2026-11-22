@@ -1267,3 +1267,49 @@ fn install_manifest(app: &HubApp, account: &AccountFixture) {
     )
     .unwrap();
 }
+
+/// Owner 2026-11-22: a stranger's request left unanswered for a month expires on its own,
+/// freeing its pending slot; one inside its lifetime stays.
+#[test]
+fn an_unanswered_request_expires_after_its_lifetime() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let decisions = pending.app.friend_private_decisions();
+    let (_, created_at) = decisions
+        .unanswered_request_created_at(account, peer)
+        .unwrap()
+        .expect("the request waits");
+    let device = pending.local.device(0);
+    let lifetime = crate::friend_private_decision::UNANSWERED_REQUEST_LIFETIME_MS;
+    assert_eq!(
+        decisions
+            .expire_unanswered_requests(&device, created_at + lifetime - 1)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        pending
+            .app
+            .action_projection(account)
+            .unwrap()
+            .0
+            .pending_inbound_slots(),
+        1
+    );
+    assert_eq!(
+        decisions
+            .expire_unanswered_requests(&device, created_at + lifetime)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        pending
+            .app
+            .action_projection(account)
+            .unwrap()
+            .0
+            .pending_inbound_slots(),
+        0
+    );
+}

@@ -42,6 +42,14 @@ pub enum FriendPrivateDecisionKind {
     Removed,
 }
 
+/// How long a stranger's request may wait unanswered before it expires (owner 2026-11-22): a
+/// month, the lifetime of a group invite sent to a friend, so a person away for a few weeks
+/// still finds the requests that came meanwhile, while a window that strangers filled frees
+/// itself within one month without the owner's action.
+pub const UNANSWERED_REQUEST_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+/// The most requests one expiry pass ignores; the next pass takes the rest.
+pub(crate) const EXPIRY_SWEEP_REQUESTS: usize = 32;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FriendPrivateDecisionWrite {
     Inserted,
@@ -576,6 +584,100 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 "relationship retirement deferred; signed history retained"
             );
         }
+    }
+
+    /// The signed creation time of `peer`'s request still waiting here, from its stored record.
+    pub(crate) fn unanswered_request_created_at(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+    ) -> Result<Option<(FriendRequestId, u64)>, FriendPrivateDecisionError> {
+        let view = self
+            .app
+            .current_view(account)
+            .map_err(|error| end_friendship_error(error.into()))?;
+        let Some(contact) = view.contact(peer).filter(|contact| {
+            contact.state == ContactState::PENDING
+                && contact
+                    .requested
+                    .as_ref()
+                    .is_some_and(|request| request.event_account == peer)
+        }) else {
+            return Ok(None);
+        };
+        let (Some(request_id), Some(node)) = (contact.request_id, contact.requested.as_ref())
+        else {
+            return Ok(None);
+        };
+        let Some(record) =
+            self.app
+                .store()
+                .relationships()
+                .requested_node(account, peer, node.event_id)?
+        else {
+            return Ok(None);
+        };
+        let request = record
+            .decode()
+            .map_err(|_| FriendPrivateDecisionError::RelationshipUnavailable)?;
+        Ok((request.sender == peer).then_some((request_id, request.created_at)))
+    }
+
+    /// Owner 2026-11-22: a stranger's request left unanswered for
+    /// [`UNANSWERED_REQUEST_LIFETIME_MS`] is ignored and retired, oldest arrival first, at most
+    /// [`EXPIRY_SWEEP_REQUESTS`] a pass, so the pending window frees itself without anyone's
+    /// action. The walk stops at the first request still inside its lifetime: arrival order
+    /// follows creation closely enough, and a request that arrived late only expires later.
+    /// Returns how many expired.
+    pub(crate) fn expire_unanswered_requests(
+        &self,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+    ) -> Result<usize, FriendPrivateDecisionError> {
+        let account = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        let mut expired = 0;
+        let mut after = None;
+        while expired < EXPIRY_SWEEP_REQUESTS {
+            let page = self.app.store().relationships().oldest_pending_inbound(
+                account,
+                after,
+                EXPIRY_SWEEP_REQUESTS,
+            )?;
+            for entry in &page.entries {
+                if expired == EXPIRY_SWEEP_REQUESTS {
+                    return Ok(expired);
+                }
+                let peer = entry.peer_account;
+                let Some((request, created_at)) =
+                    self.unanswered_request_created_at(account, peer)?
+                else {
+                    continue;
+                };
+                if now_ms.saturating_sub(created_at) < UNANSWERED_REQUEST_LIFETIME_MS {
+                    return Ok(expired);
+                }
+                self.apply(
+                    device,
+                    peer,
+                    Some(request),
+                    FriendPrivateDecisionKind::Ignored,
+                    now_ms,
+                    SettleWait::Wait,
+                )?;
+                self.retire_ended_settled(device, peer, now_ms, SettleWait::Wait)?;
+                expired += 1;
+            }
+            match page.next_sequence {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        Ok(expired)
     }
 
     /// R4 admits one replacement only after an actual local IGNORE+RETIRE.
