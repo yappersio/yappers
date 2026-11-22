@@ -39,11 +39,24 @@
 .hub-scope-expression-picker.hub-part-attribution {
   position: sticky;
   inset-block-end: 0;
-  padding-block: var(--hub-space-2);
+  padding-block: var(--hub-space-3);
   text-align: center;
-  color: var(--hub-text-secondary);
   background: var(--hub-surface-overlay-solid, var(--hub-surface-content));
   border-block-start: 1px solid var(--hub-border-subtle);
+}
+
+/* GIPHY's official mark, shown unaltered: 140px wide (their 640px art scaled
+   down, so it stays crisp on HiDPI), the variant for the current scheme. */
+.hub-giphy-mark {
+  display: none;
+  inline-size: 140px;
+  block-size: auto;
+  margin-inline: auto;
+}
+
+:root:not([data-hub-scheme="light"]) .hub-giphy-mark[data-variant="on-dark"],
+:root[data-hub-scheme="light"] .hub-giphy-mark[data-variant="on-light"] {
+  display: block;
 }
 
 .hub-scope-expression-picker.hub-part-gif-empty,
