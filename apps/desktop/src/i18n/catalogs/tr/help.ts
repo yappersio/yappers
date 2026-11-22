@@ -19,6 +19,14 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Space'te başka kimse çevrimiçi değilse",
           a: "Space mesajları arada sunucu olmadan üyelerin cihazları arasında dolaşır. Yeni mesajlar, onlara sahip bir üye çevrimiçi olunca sana ulaşır. Space'in aynası olan bir cihaz onları hep ulaşılabilir tutar.",
         },
+        mailboxFull: {
+          q: "Bir posta kutusu dolu diyorsa",
+          a: "\"Posta kutusu dolu.\" iletisini yalnızca o sunucunun yeri gerçekten bittiğinde görürsün; çok kişi kaydolduğu için değil. İşletmecisinin yer açmasını bekle ya da Ayarlar'dan posta kutusunu değiştir.",
+        },
+        selfHostedPush: {
+          q: "Kendi posta kutusu sunucunu kullanıyorsan",
+          a: "Uyandırma bildirimi onda da çalışır. Sunucun, kendi imzaladığı bir iletiyle bildirim servisine kendini tanıtır; kimsenin onu bir listeye eklemesi gerekmez. Bildirim hiçbir zaman mesaj içeriği taşımaz.",
+        },
       },
     },
     devices: {
@@ -71,7 +79,15 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         noBackup: {
           q: "Hiç yedek olmadan geri yüklersen",
-          a: "Yappers eski cihazında son açıldığında arkadaşın olanlar, 7 gün içinde çevrimiçi olunca seni yeniden bulur. Ondan sonra eklediğin bir arkadaşa yeni istek göndermen gerekebilir.",
+          a: "Yappers eski cihazında son açıldığında arkadaşın olanlar, 7 gün içinde Yappers'ı açınca seni yeniden bulur: yaklaşık bir dakikada ya da uygulaması zaten açıksa en fazla 6 dakikada. Ondan sonra eklediğin bir arkadaşa yeni istek göndermen gerekebilir.",
+        },
+        noBackupSpaces: {
+          q: "Yedek olmadan geri yüklersen Space'lerin ne olur",
+          a: "Kendiliğinden geri gelirler: posta kutunda tutulan bir kayıttan, yeniden bağlandığında arkadaşlarından ya da herkese açık bir dizindeki şifreli bir kopyadan. Space hâlâ üye olduğunu doğrulayana kadar her biri olası olarak görünür.",
+        },
+        restoreServersDown: {
+          q: "Geri yüklerken Yappers sunucuları kapalıysa",
+          a: "Arkadaşların yeniden bağlandığında Space'lerini yine de geri getirebilir. Herkese açık dizindeki kopya yaklaşık 2 saat durur ve çevrimiçi bir cihazın onu tazeler. Gizli modda bu kopya yalnızca Yappers'ın kendi röleleri üzerinden gönderilir.",
         },
         fileBackup: {
           q: "Yedek dosyası kullanırsan",
@@ -89,6 +105,26 @@ export const helpMessages: MessageCatalog["help"] = {
         unblock: {
           q: "Engeli kaldırırsan",
           a: "Yeniden arkadaş olmazsınız. İstersen yeni istek gönder.",
+        },
+        friendLimit: {
+          q: "Kaç arkadaşın olabilir",
+          a: "Küçük bir sınır yok: Yappers 16.384 arkadaşa kadar taşır. Çok uzun bir listeyi geri yüklemek yalnızca biraz daha sürer.",
+        },
+        requestBudget: {
+          q: "Çok arkadaşlık isteği gönderirsen",
+          a: "Bir hesap saatte yaklaşık 200 istek gönderebilir. Yeni hesap daha azıyla başlar, yaşlandıkça artar. İstek almanın bir sınırı yok.",
+        },
+        requestExpiry: {
+          q: "Bir arkadaşlık isteği cevapsız kalırsa",
+          a: "Bağlantın olmayan birinden gelen istek, kimse cevaplamazsa 30 gün sonra sona erer. İstediğin zaman yenisini gönderebilirsin.",
+        },
+        requestPreparing: {
+          q: "İstek hazırlanıyor yazıyorsa",
+          a: "Cihazın, isteğin spam olmadığını göstermek için küçük bir iş yapıyor. Çok kişi kaydolurken daha uzun sürebilir. Bitene kadar pencereyi açık tut.",
+        },
+        groupSize: {
+          q: "Bir grupta kaç kişi olabilir",
+          a: "Bir grupta 1.000 kişiye kadar olabilir. Daha büyük bir topluluk için Space kullan.",
         },
       },
     },
