@@ -180,7 +180,9 @@ fn native_measure_region() {
             && let Ok(Some(texture)) = duplicator.picture(&gpu)
         {
             let began = Instant::now();
-            converter.convert(&gpu, &texture, region).unwrap();
+            converter
+                .convert(&gpu, &texture, region, monitor.rotation)
+                .unwrap();
             converter.read(&gpu, &mut picture).unwrap();
             busy += began.elapsed();
             encoded += 1;

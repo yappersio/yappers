@@ -32,7 +32,7 @@ import {
 } from "../../bridge/screenShareBridge";
 
 import { presetOf } from "./capabilityProbe";
-import { pickNativeSource } from "./NativeSourcePicker";
+import { closeNativeSourcePicker, pickNativeSource } from "./NativeSourcePicker";
 import { nativePublishStats } from "./publishStats";
 import type {
   BestFor,
@@ -54,6 +54,8 @@ export interface NativeShareDependencies {
    * was closed.
    */
   pickSource(surface: "monitor" | "window"): Promise<string | null>;
+  /** Closes that picker, if open, as `null`: the share ended. */
+  closePickSource(): void;
   errorCode(error: unknown): string;
 }
 
@@ -135,6 +137,8 @@ export function createNativeShareController(
   ): Promise<void> {
     if (candidate.over) return;
     candidate.over = true;
+    // A Change source list open for this share goes with it.
+    dependencies.closePickSource();
     const ended = reason === "stopped" ? null : { reason };
     const handle = stopBackend ? candidate.handle : null;
     if (handle === null) {
@@ -272,7 +276,8 @@ export function createNativeShareController(
         const picked = await dependencies.pickSource(
           candidate.request.surface === "window" ? "window" : "monitor",
         );
-        if (picked === null) return { ok: false, reason: "cancelled" };
+        // Closed, or the share ended while the list was open: nothing changes.
+        if (picked === null || !running(candidate)) return { ok: false, reason: "cancelled" };
         source = picked;
       }
       try {
@@ -384,6 +389,7 @@ export function nativeShareDependencies(): NativeShareDependencies {
     start: startNativeScreenShare,
     cancelPick: cancelNativeScreenSharePick,
     pickSource: pickNativeSource,
+    closePickSource: closeNativeSourcePicker,
     errorCode: commandErrorCode,
   };
 }

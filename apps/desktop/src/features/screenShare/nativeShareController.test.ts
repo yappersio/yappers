@@ -76,6 +76,7 @@ function fakeRust() {
   let answer: () => Promise<NativeShareHandle> = async () => handle;
   const cancelPick = vi.fn(async () => undefined);
   const pickSource = vi.fn(async (_surface: "monitor" | "window"): Promise<string | null> => "w:42");
+  const closePickSource = vi.fn();
   const dependencies: NativeShareDependencies = {
     start: (next, events) => {
       asked.push(next);
@@ -84,12 +85,14 @@ function fakeRust() {
     },
     cancelPick,
     pickSource: (surface) => pickSource(surface),
+    closePickSource,
     errorCode: (error) => (error as { code: string }).code,
   };
   return {
     dependencies,
     cancelPick,
     pickSource,
+    closePickSource,
     asked,
     handle,
     answer(next: () => Promise<NativeShareHandle>) {
@@ -151,6 +154,21 @@ describe("going live natively", () => {
     expect(await controller.changeSource()).toEqual({ ok: false, reason: "cancelled" });
     expect(rust.handle.changeSource).not.toHaveBeenCalled();
     expect(controller.getState().phase).toBe("live");
+  });
+
+  it("closes an open Change source list when the share ends, and a late pick changes nothing", async () => {
+    const rust = fakeRust();
+    const controller = createNativeShareController(rust.dependencies);
+    await controller.start(request({ sourceId: "w:7" }));
+    let pick!: (id: string | null) => void;
+    rust.pickSource.mockImplementationOnce(() => new Promise((resolve) => (pick = resolve)));
+    const changing = controller.changeSource();
+    await Promise.resolve();
+    rust.events().onEnded("stopped");
+    expect(rust.closePickSource).toHaveBeenCalled();
+    pick("w:9");
+    expect(await changing).toEqual({ ok: false, reason: "cancelled" });
+    expect(rust.handle.changeSource).not.toHaveBeenCalled();
   });
 
   it("shows the system's picker again where the share started without its own", async () => {

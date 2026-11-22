@@ -12,7 +12,10 @@
 //! The hardware encoder comes first (the GPU vendor's MFT, asynchronous);
 //! where there is none, or it does not take this stream, the software one
 //! (Microsoft's, synchronous). A hardware encoder that fails mid-stream gives
-//! way to the software one, whose first frame is a keyframe.
+//! way to the software one, whose first frame is a keyframe: an error event
+//! (`MEError`, or an event with a failed status) is a failure, and so is an
+//! encoder that asks for no input within [`INPUT_WAIT`], so a stuck one never
+//! holds the capture's thread.
 
 use windows::{
     Win32::{
@@ -20,20 +23,19 @@ use windows::{
             CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate,
             CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
             CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
-            ICodecAPI, IMFActivate, IMFMediaEventGenerator, IMFSample, IMFTransform,
-            MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformHaveOutput, METransformNeedInput,
-            MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-            MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-            MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_LEVEL,
-            MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-            MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer,
-            MFCreateSample, MFMediaType_Video, MFSTARTUP_LITE, MFSampleExtension_CleanPoint,
-            MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
-            MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-            MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-            MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
-            MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
-            MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+            ICodecAPI, IMFActivate, IMFMediaEventGenerator, IMFSample, IMFTransform, MEError,
+            METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE,
+            MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
+            MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
+            MF_MT_MAJOR_TYPE, MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
+            MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+            MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
+            MFSTARTUP_LITE, MFSampleExtension_CleanPoint, MFShutdown, MFStartup,
+            MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
+            MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH,
+            MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+            MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
+            MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
             eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncH264VProfile_High,
         },
         System::{Com::CoTaskMemFree, Variant::VARIANT},
@@ -41,9 +43,90 @@ use windows::{
     core::{GUID, Interface},
 };
 
+use std::time::{Duration, Instant};
+
+use windows::{Win32::Foundation::E_FAIL, core::HRESULT};
+
 use super::super::{CaptureConfig, NativeFrame, RateTargets, plan::AvcLevel};
 use super::capture::Encode;
 use super::gpu::Nv12;
+
+/// How long the asynchronous encoder may take to ask for the next input.
+pub(crate) const INPUT_WAIT: Duration = Duration::from_millis(500);
+
+/// One event of the asynchronous (hardware) encoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MftEvent {
+    NeedInput,
+    HaveOutput,
+    /// `MEError`, or any event whose status failed.
+    Failed(HRESULT),
+    Other,
+}
+
+/// Where the asynchronous encoder's events come from (the encoder itself; a
+/// fake in the tests).
+pub(crate) trait MftEvents {
+    /// The next pending event, without waiting; `None` when there is none.
+    fn poll(&self) -> windows::core::Result<Option<MftEvent>>;
+}
+
+impl MftEvents for IMFMediaEventGenerator {
+    fn poll(&self) -> windows::core::Result<Option<MftEvent>> {
+        // SAFETY: reads an event of this encoder without waiting.
+        let event = match unsafe { self.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+            Ok(event) => event,
+            Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        // SAFETY: reads the type and the status of that event.
+        let (kind, status) = unsafe { (event.GetType()?, event.GetStatus()?) };
+        Ok(Some(if status.is_err() {
+            MftEvent::Failed(status)
+        } else if kind == MEError.0 as u32 {
+            MftEvent::Failed(E_FAIL)
+        } else if kind == METransformNeedInput.0 as u32 {
+            MftEvent::NeedInput
+        } else if kind == METransformHaveOutput.0 as u32 {
+            MftEvent::HaveOutput
+        } else {
+            MftEvent::Other
+        }))
+    }
+}
+
+/// Handles the asynchronous encoder's events: until it asks for input when
+/// `until_input` (failing after `wait` without one), else until none is
+/// pending. `wanted` counts the inputs asked for; `have_output` takes an
+/// output. A failed event is an error.
+pub(crate) fn drive_events(
+    events: &dyn MftEvents,
+    wanted: &mut u32,
+    until_input: bool,
+    wait: Duration,
+    mut have_output: impl FnMut() -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if until_input && *wanted > 0 {
+            return Ok(());
+        }
+        match events.poll()? {
+            Some(MftEvent::NeedInput) => *wanted += 1,
+            Some(MftEvent::HaveOutput) => have_output()?,
+            Some(MftEvent::Failed(code)) => return Err(windows::core::Error::from_hresult(code)),
+            Some(MftEvent::Other) => {}
+            None if !until_input => return Ok(()),
+            None if Instant::now() >= deadline => {
+                return Err(windows::core::Error::new(
+                    E_FAIL,
+                    "the hardware encoder asked for no input",
+                ));
+            }
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+}
 
 /// GOP lengths to ask for, longest first: keyframes only on demand. An
 /// encoder that refuses one (some cap the value) is asked for the next.
@@ -187,6 +270,9 @@ fn set_u32(codec: &ICodecAPI, api: &GUID, value: u32) -> windows::core::Result<(
 /// One running Media Foundation encoder.
 struct Mft {
     kind: Kind,
+    /// Its activation object, shut down with it: a hardware encoder's session
+    /// is let go only then.
+    activate: IMFActivate,
     transform: IMFTransform,
     codec: Option<ICodecAPI>,
     /// The hardware encoder's events; `None` for the synchronous one.
@@ -277,6 +363,7 @@ impl Mft {
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             Ok(Self {
                 kind,
+                activate: activate.clone(),
                 transform,
                 codec,
                 events,
@@ -398,47 +485,27 @@ impl Mft {
             }
             Some(events) => {
                 // The hardware encoder says when it takes input and when output is ready.
-                while self.wanted == 0 {
-                    self.event(&events, true, &mut out)?;
-                }
-                self.wanted -= 1;
+                let mut wanted = self.wanted;
+                drive_events(&events, &mut wanted, true, INPUT_WAIT, || {
+                    if let Some(frame) = self.output()? {
+                        out.push(frame);
+                    }
+                    Ok(())
+                })?;
+                self.wanted = wanted - 1;
                 // SAFETY: as above.
                 unsafe { self.transform.ProcessInput(0, &sample, 0)? };
-                while self.event(&events, false, &mut out)? {}
+                let mut wanted = self.wanted;
+                drive_events(&events, &mut wanted, false, INPUT_WAIT, || {
+                    if let Some(frame) = self.output()? {
+                        out.push(frame);
+                    }
+                    Ok(())
+                })?;
+                self.wanted = wanted;
             }
         }
         Ok(out)
-    }
-
-    /// Handles one event of the hardware encoder; waits for one if `wait`.
-    /// Whether there was one.
-    fn event(
-        &mut self,
-        events: &IMFMediaEventGenerator,
-        wait: bool,
-        out: &mut Vec<(bool, u64, Vec<u8>)>,
-    ) -> windows::core::Result<bool> {
-        let flags = if wait {
-            MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
-        } else {
-            MF_EVENT_FLAG_NO_WAIT
-        };
-        // SAFETY: reads an event of this encoder.
-        let event = match unsafe { events.GetEvent(flags) } {
-            Ok(event) => event,
-            Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        // SAFETY: as above.
-        let kind = unsafe { event.GetType()? };
-        if kind == METransformNeedInput.0 as u32 {
-            self.wanted += 1;
-        } else if kind == METransformHaveOutput.0 as u32
-            && let Some(frame) = self.output()?
-        {
-            out.push(frame);
-        }
-        Ok(true)
     }
 }
 
@@ -491,6 +558,7 @@ impl MfEncoder {
         let mut last = windows::core::Error::empty();
         for activate in encoders(kind) {
             match Mft::new(kind, &activate, config) {
+                // The encoder keeps its activation object and shuts it down when dropped.
                 Ok(mft) => return Ok(mft),
                 Err(error) => last = error,
             }
@@ -515,6 +583,8 @@ impl Encode for MfEncoder {
                 let mut config = self.config;
                 config.rate = self.rate;
                 self.mft = Self::best(config, Kind::Software)?;
+                // The software encoder's keyframe carries its own parameter sets.
+                self.sets.clear();
                 self.mft.encode(picture, timestamp_us, true)?
             }
             Err(error) => return Err(error),
@@ -549,14 +619,89 @@ impl Encode for MfEncoder {
 
 impl Drop for Mft {
     fn drop(&mut self) {
-        // SAFETY: tells the encoder its stream is over before it is let go.
-        let _ = unsafe { self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0) };
+        // SAFETY: tells the encoder its stream is over, then shuts down the
+        // object that made it, which lets a hardware session go.
+        unsafe {
+            let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            let _ = self.activate.ShutdownObject();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, collections::VecDeque};
+
     use super::*;
+
+    /// Events a test lines up; nothing more after them.
+    struct FakeEvents(RefCell<VecDeque<MftEvent>>);
+
+    impl FakeEvents {
+        fn of(events: &[MftEvent]) -> Self {
+            Self(RefCell::new(events.iter().copied().collect()))
+        }
+    }
+
+    impl MftEvents for FakeEvents {
+        fn poll(&self) -> windows::core::Result<Option<MftEvent>> {
+            Ok(self.0.borrow_mut().pop_front())
+        }
+    }
+
+    #[test]
+    fn an_error_event_fails_the_wait_for_input_at_once() {
+        let events = FakeEvents::of(&[MftEvent::HaveOutput, MftEvent::Failed(E_FAIL)]);
+        let mut wanted = 0;
+        let mut outputs = 0;
+        let started = Instant::now();
+        let waited = drive_events(&events, &mut wanted, true, Duration::from_secs(5), || {
+            outputs += 1;
+            Ok(())
+        });
+        assert!(waited.is_err());
+        assert_eq!(outputs, 1);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "no wait for the deadline"
+        );
+    }
+
+    #[test]
+    fn an_encoder_that_asks_for_nothing_fails_after_the_wait() {
+        let events = FakeEvents::of(&[]);
+        let mut wanted = 0;
+        let started = Instant::now();
+        let waited = drive_events(
+            &events,
+            &mut wanted,
+            true,
+            Duration::from_millis(30),
+            || Ok(()),
+        );
+        assert!(waited.is_err());
+        assert!(started.elapsed() >= Duration::from_millis(30));
+    }
+
+    #[test]
+    fn a_request_for_input_ends_the_wait_and_pending_outputs_are_taken() {
+        let events = FakeEvents::of(&[MftEvent::Other, MftEvent::NeedInput, MftEvent::HaveOutput]);
+        let mut wanted = 0;
+        let mut outputs = 0;
+        drive_events(&events, &mut wanted, true, INPUT_WAIT, || {
+            outputs += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((wanted, outputs), (1, 0));
+        // After the input: everything pending, then no waiting.
+        drive_events(&events, &mut wanted, false, INPUT_WAIT, || {
+            outputs += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((wanted, outputs), (1, 1));
+    }
 
     #[test]
     fn the_levels_are_media_foundations_numbers() {

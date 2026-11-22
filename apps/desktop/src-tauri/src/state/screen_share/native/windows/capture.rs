@@ -28,7 +28,11 @@ use std::{
 };
 
 use hub_core::sync::LockExt;
-use windows::{Win32::Foundation::HWND, Win32::Graphics::Direct3D11::ID3D11Texture2D};
+use windows::Win32::{
+    Foundation::HWND,
+    Graphics::Direct3D11::ID3D11Texture2D,
+    System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+};
 
 use super::super::{
     CaptureConfig, CaptureEnd, CaptureFailure, CaptureSink, FrameVerdict, NativeFrame, NativeStats,
@@ -36,7 +40,7 @@ use super::super::{
 };
 use super::gpu::{self, Converter, Duplicator, Gpu, Nv12, WindowSource};
 use super::pump::{Pump, Step};
-use super::select::{Monitor, Rect, Way, WaySelector};
+use super::select::{Monitor, Rect, Rotation, Way, WaySelector};
 
 /// How often the capture's numbers go to the share's Stats.
 const STATS_EVERY: Duration = Duration::from_secs(10);
@@ -55,6 +59,26 @@ pub(crate) fn way_of(target: Target, cropped: u64, steps: u64) -> NativeWay {
 const LOST_FOR: Duration = Duration::from_secs(2);
 /// How often the monitors' layout is read again.
 const MONITORS_EVERY: Duration = Duration::from_secs(2);
+
+/// This thread in COM's multithreaded apartment while held.
+struct Mta(bool);
+
+impl Mta {
+    fn join() -> Self {
+        // SAFETY: plain COM initialization of the calling thread, balanced in drop.
+        let joined = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self(joined.is_ok())
+    }
+}
+
+impl Drop for Mta {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: balances the successful CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
 
 /// What a capture shares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +196,9 @@ pub(crate) fn start(
     thread::Builder::new()
         .name("share-capture".into())
         .spawn(move || {
+            // Windows Graphics Capture and Media Foundation on this thread: COM's
+            // multithreaded apartment, joined here rather than assumed.
+            let _com = Mta::join();
             let setup = Setup::new(target, config, encoder);
             match setup {
                 Ok(setup) => {
@@ -355,10 +382,11 @@ impl Setup {
         timestamp_us: u64,
         keyframe: bool,
     ) -> windows::core::Result<Option<Vec<NativeFrame>>> {
-        let Some((texture, rect)) = self.sources.picture(&self.gpu)? else {
+        let Some((texture, rect, rotation)) = self.sources.picture(&self.gpu)? else {
             return Ok(None);
         };
-        self.converter.convert(&self.gpu, &texture, rect)?;
+        self.converter
+            .convert(&self.gpu, &texture, rect, rotation)?;
         self.converter.read(&self.gpu, picture)?;
         self.encoder
             .encode(picture, timestamp_us, keyframe)
@@ -425,7 +453,10 @@ impl Sources {
 
     fn has_picture(&self) -> bool {
         match self.way {
-            Some(Way::Crop { .. }) => self.duplicator.is_some(),
+            Some(Way::Crop { .. }) => self
+                .duplicator
+                .as_ref()
+                .is_some_and(Duplicator::has_picture),
             Some(Way::Window { .. }) => self
                 .window
                 .as_ref()
@@ -461,23 +492,44 @@ impl Sources {
         let switched = self
             .way
             .is_none_or(|before| std::mem::discriminant(&before) != std::mem::discriminant(&way));
-        let fresh = match way {
-            Way::Crop { monitor, rect } => self.poll_crop(gpu, monitor, rect)?,
-            Way::Window { .. } => self.poll_window(gpu)?,
-        };
-        if let Some(fallback) = fresh {
-            self.way = Some(way);
-            return Ok(fallback || switched);
+        let window_target = matches!(self.target, Target::Window(_));
+        match way {
+            Way::Window { .. } => {
+                let fresh = self.poll_window(gpu)?;
+                self.way = Some(way);
+                Ok(fresh || switched)
+            }
+            Way::Crop { monitor, rect } => match self.poll_crop(gpu, monitor, rect) {
+                // The crop shows only once its duplication has an image; until
+                // then a window keeps its own capture, so no step goes blank.
+                Some(fresh)
+                    if self
+                        .duplicator
+                        .as_ref()
+                        .is_some_and(Duplicator::has_picture) =>
+                {
+                    if window_target {
+                        // The crop runs alone: no window capture, no border.
+                        self.window = None;
+                    }
+                    self.way = Some(way);
+                    Ok(fresh || switched)
+                }
+                Some(_) if !window_target => Ok(false),
+                None if !window_target => Err(CaptureEnd::Failed),
+                waiting_or_failed => {
+                    if waiting_or_failed.is_none() {
+                        // It cannot run: not tried again for a while.
+                        self.selector.crop_failed(now_ms);
+                    }
+                    let fresh = self.poll_window(gpu)?;
+                    if let Some(window_way) = self.selector_window_rect(way) {
+                        self.way = Some(window_way);
+                    }
+                    Ok(fresh)
+                }
+            },
         }
-        // The crop could not run: the window's own capture this step.
-        let Target::Window(_) = self.target else {
-            return Err(CaptureEnd::Failed);
-        };
-        let fresh = self.poll_window(gpu)?;
-        if let Some(Way::Window { rect }) = self.selector_window_rect(way) {
-            self.way = Some(Way::Window { rect });
-        }
-        Ok(fresh.unwrap_or(false))
     }
 
     /// The window way's crop for a step whose crop failed.
@@ -495,18 +547,9 @@ impl Sources {
         })
     }
 
-    /// Polls `monitor`'s duplication for `rect`; `None` when it cannot run
-    /// (lost for too long, or not made).
-    fn poll_crop(
-        &mut self,
-        gpu: &Gpu,
-        monitor: Monitor,
-        rect: Rect,
-    ) -> Result<Option<bool>, CaptureEnd> {
-        if matches!(self.target, Target::Window(_)) {
-            // The crop runs alone: no window capture, no border.
-            self.window = None;
-        }
+    /// Polls `monitor`'s duplication for `rect`: whether a new picture came;
+    /// `None` when it cannot run (lost for too long, or not made).
+    fn poll_crop(&mut self, gpu: &Gpu, monitor: Monitor, rect: Rect) -> Option<bool> {
         if self
             .duplicator
             .as_ref()
@@ -520,23 +563,21 @@ impl Sources {
                     self.duplicator = Some(duplicator);
                     self.lost_since = None;
                 }
-                Err(_) => return Ok(self.still_lost()),
+                Err(_) => return self.still_lost(),
             }
         }
-        let Some(duplicator) = self.duplicator.as_mut() else {
-            return Ok(None);
-        };
+        let duplicator = self.duplicator.as_mut()?;
         match duplicator.poll(gpu, rect) {
             Ok(polled) => {
                 self.lost_since = None;
-                Ok(Some(polled.fresh))
+                Some(polled.fresh)
             }
             Err(error) => {
                 if !gpu::access_lost(&error) {
                     tracing::debug!(%error, "screen share: a duplicated frame failed");
                 }
                 self.duplicator = None;
-                Ok(self.still_lost())
+                self.still_lost()
             }
         }
     }
@@ -548,8 +589,9 @@ impl Sources {
         (since.elapsed() < LOST_FOR).then_some(false)
     }
 
-    /// Polls the window's own capture, making it first if needed.
-    fn poll_window(&mut self, gpu: &Gpu) -> Result<Option<bool>, CaptureEnd> {
+    /// Polls the window's own capture, making it first if needed: whether a
+    /// new picture came.
+    fn poll_window(&mut self, gpu: &Gpu) -> Result<bool, CaptureEnd> {
         let Target::Window(window) = self.target else {
             return Err(CaptureEnd::Failed);
         };
@@ -567,25 +609,39 @@ impl Sources {
         };
         source
             .poll(gpu)
-            .map(|polled| Some(polled.fresh))
+            .map(|polled| polled.fresh)
             .map_err(|error| {
                 tracing::warn!(%error, "screen share: a window frame failed");
                 CaptureEnd::Failed
             })
     }
 
-    /// The picture of the way in use and the part of it that is shared.
-    fn picture(&mut self, gpu: &Gpu) -> windows::core::Result<Option<(ID3D11Texture2D, Rect)>> {
+    /// The picture of the way in use, the part of it that is shared, and how
+    /// it is turned: a whole screen is all of its duplicated image, in the
+    /// monitor's native orientation.
+    fn picture(
+        &mut self,
+        gpu: &Gpu,
+    ) -> windows::core::Result<Option<(ID3D11Texture2D, Rect, Rotation)>> {
+        let whole_screen = matches!(self.target, Target::Monitor(_));
         match self.way {
-            Some(Way::Crop { rect, .. }) => match self.duplicator.as_mut() {
-                Some(duplicator) => Ok(duplicator.picture(gpu)?.map(|texture| (texture, rect))),
+            Some(Way::Crop { rect, monitor }) => match self.duplicator.as_mut() {
+                Some(duplicator) => Ok(duplicator.picture(gpu)?.map(|texture| {
+                    if whole_screen {
+                        let (width, height) = gpu::texture_size(&texture);
+                        let all = Rect::new(0, 0, width as i32, height as i32);
+                        (texture, all, monitor.rotation)
+                    } else {
+                        (texture, rect, Rotation::None)
+                    }
+                })),
                 None => Ok(None),
             },
             Some(Way::Window { rect }) => Ok(self
                 .window
                 .as_ref()
                 .and_then(WindowSource::picture)
-                .map(|texture| (texture, rect))),
+                .map(|texture| (texture, rect, Rotation::None))),
             None => Ok(None),
         }
     }
@@ -605,7 +661,7 @@ mod tests {
             output: 0,
             adapter: 0,
             desktop: Rect::new(0, 0, 10, 10),
-            rotated: false,
+            rotation: Rotation::None,
         });
         assert_eq!(way_of(monitor, 0, 60), NativeWay::Monitor);
     }

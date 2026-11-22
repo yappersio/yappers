@@ -779,6 +779,9 @@ pub(super) struct NativeSlot {
 impl Drop for NativeSlot {
     fn drop(&mut self) {
         self.share.close();
+        // The share is over: its picker's listing goes with it.
+        #[cfg(target_os = "windows")]
+        windows::forget_sources();
     }
 }
 
@@ -926,6 +929,9 @@ impl DesktopScreenShare {
         if let Some(capturer) = self.native.get() {
             capturer.cancel_pick();
         }
+        // Nothing listed before the lock can be shared after it.
+        #[cfg(target_os = "windows")]
+        windows::forget_sources();
         let native = lock(&self.publish)
             .get_mut(&TrackKind::SCREEN)
             .and_then(|slot| slot.native.take());
@@ -1173,9 +1179,15 @@ impl DesktopState {
         self.require_app_unlocked()?;
         self.screen_share.native_capturer()?;
         let surface = request.surface;
-        tokio::task::spawn_blocking(move || windows::list_sources(surface))
+        let sources = tokio::task::spawn_blocking(move || windows::list_sources(surface))
             .await
-            .map_err(|_| CaptureFailure::Failed.error())
+            .map_err(|_| CaptureFailure::Failed.error())?;
+        // The app locked while the list was drawn: nothing of it shows.
+        if let Err(error) = self.require_app_unlocked() {
+            windows::forget_sources();
+            return Err(error);
+        }
+        Ok(sources)
     }
 }
 

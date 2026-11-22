@@ -34,7 +34,9 @@ use windows::{
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
                 D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
                 D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
-                D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
+                D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_ROTATION_90,
+                D3D11_VIDEO_PROCESSOR_ROTATION_180, D3D11_VIDEO_PROCESSOR_ROTATION_270,
+                D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, D3D11_VIDEO_PROCESSOR_STREAM,
                 D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
                 D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice, ID3D11Device,
                 ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext,
@@ -43,8 +45,7 @@ use windows::{
             },
             Dxgi::{
                 Common::{
-                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_MODE_ROTATION_IDENTITY,
-                    DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
                 },
                 CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
                 DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
@@ -60,7 +61,7 @@ use windows::{
     core::{Interface, Result},
 };
 
-use super::select::{Monitor, Rect};
+use super::select::{Monitor, Rect, Rotation};
 
 /// The rectangle of `rect` as Win32 has it.
 const fn win32(rect: Rect) -> RECT {
@@ -154,8 +155,7 @@ impl Gpu {
                 output,
                 adapter: self.adapter_index,
                 desktop: Rect::new(rect.left, rect.top, rect.right, rect.bottom),
-                rotated: desc.Rotation != DXGI_MODE_ROTATION_IDENTITY
-                    && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED,
+                rotation: Rotation::of_dxgi(desc.Rotation.0),
             });
         }
         monitors
@@ -200,7 +200,7 @@ impl Gpu {
     }
 }
 
-fn texture_size(texture: &ID3D11Texture2D) -> (u32, u32) {
+pub(crate) fn texture_size(texture: &ID3D11Texture2D) -> (u32, u32) {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: reads the description of a live texture.
     unsafe { texture.GetDesc(&mut desc) };
@@ -388,6 +388,11 @@ impl Duplicator {
             self.pointer.x + shape.Width as i32,
             self.pointer.y + height as i32,
         ))
+    }
+
+    /// Whether the duplication has delivered an image yet.
+    pub(crate) fn has_picture(&self) -> bool {
+        self.last.is_some()
     }
 
     /// The last image with the pointer drawn in; `None` before the first.
@@ -784,13 +789,15 @@ impl Converter {
             .ok_or_else(windows::core::Error::empty)
     }
 
-    /// Crops `texture` to `rect`, scales it into the output keeping its
-    /// aspect, and converts it to NV12 on the GPU.
+    /// Crops `texture` to `rect`, turns it upright from `rotation` (a
+    /// rotated monitor's duplicated image), scales it into the output keeping
+    /// its aspect, and converts it to NV12 on the GPU.
     pub(crate) fn convert(
         &mut self,
         gpu: &Gpu,
         texture: &ID3D11Texture2D,
         rect: Rect,
+        rotation: Rotation,
     ) -> Result<()> {
         let size = texture_size(texture);
         let bounds = Rect::new(0, 0, size.0 as i32, size.1 as i32);
@@ -798,10 +805,12 @@ impl Converter {
         if source.is_empty() {
             return Ok(());
         }
-        let destination = letterbox(
-            (source.width(), source.height()),
-            (self.width as i32, self.height as i32),
-        );
+        let upright = if rotation.swaps_sides() {
+            (source.height(), source.width())
+        } else {
+            (source.width(), source.height())
+        };
+        let destination = letterbox(upright, (self.width as i32, self.height as i32));
         let (width, height) = (self.width, self.height);
         let processor = self.processor_for(gpu, size)?;
         let same = processor
@@ -852,6 +861,20 @@ impl Converter {
                 0,
                 true,
                 Some(&win32(source)),
+            );
+            // The duplicated image is in the monitor's native orientation:
+            // turned back by the rest of the turn the desktop has.
+            let turn = match rotation {
+                Rotation::None => D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY,
+                Rotation::Quarter => D3D11_VIDEO_PROCESSOR_ROTATION_270,
+                Rotation::Half => D3D11_VIDEO_PROCESSOR_ROTATION_180,
+                Rotation::ThreeQuarters => D3D11_VIDEO_PROCESSOR_ROTATION_90,
+            };
+            context.VideoProcessorSetStreamRotation(
+                &processor.processor,
+                0,
+                rotation != Rotation::None,
+                turn,
             );
             context.VideoProcessorSetStreamDestRect(
                 &processor.processor,

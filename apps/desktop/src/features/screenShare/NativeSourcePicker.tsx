@@ -1,7 +1,8 @@
 // Change source for a Windows native share (owner 2026-11-21): the app's own picker as a dialog
 // of its own. The share controller asks with `pickNativeSource`, which opens the dialog and
 // resolves with the chosen source's id, or `null` when it is closed. One pick at a time: a new
-// ask closes the open one as `null`. The Go Live modal shows the same list inline instead.
+// ask closes the open one as `null`, and the share's end closes it too (`closeNativeSourcePicker`),
+// so no list outlives its share. The Go Live modal shows the same list inline instead.
 
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -37,6 +38,11 @@ export function pickNativeSource(surface: "monitor" | "window"): Promise<string 
     current = { surface, chosen: null, resolve };
     notify();
   });
+}
+
+/** Closes an open pick as `null`: the share it was for ended. */
+export function closeNativeSourcePicker(): void {
+  settle(null);
 }
 
 function subscribe(listener: () => void): () => void {

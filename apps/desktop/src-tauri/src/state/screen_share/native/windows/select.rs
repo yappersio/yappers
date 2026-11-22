@@ -14,10 +14,41 @@
 //! capture. A window that gets covered leaves the crop at once, so another
 //! app's window is never shared; it comes back to the crop only after
 //! [`CROP_SETTLE_MS`] of being clear, so a passing tooltip or toast does not
-//! flip the capture back and forth.
+//! flip the capture back and forth. A crop that could not run (the monitor
+//! cannot be duplicated) is not tried again for [`CROP_RETRY_MS`].
 
 /// How long the window must stay clear before the crop is used again.
 pub(crate) const CROP_SETTLE_MS: u64 = 500;
+/// How long a crop that could not run is not tried again.
+pub(crate) const CROP_RETRY_MS: u64 = 8_000;
+
+/// How an output is turned against its native orientation (DXGI's
+/// `DXGI_MODE_ROTATION`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Rotation {
+    #[default]
+    None,
+    Quarter,
+    Half,
+    ThreeQuarters,
+}
+
+impl Rotation {
+    /// DXGI's value: 2 is 90 degrees, 3 is 180, 4 is 270; anything else none.
+    pub(crate) const fn of_dxgi(value: i32) -> Self {
+        match value {
+            2 => Self::Quarter,
+            3 => Self::Half,
+            4 => Self::ThreeQuarters,
+            _ => Self::None,
+        }
+    }
+
+    /// Whether the picture's sides swap when it is turned upright.
+    pub(crate) const fn swaps_sides(self) -> bool {
+        matches!(self, Self::Quarter | Self::ThreeQuarters)
+    }
+}
 
 /// A rectangle in pixels, right and bottom exclusive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,8 +125,9 @@ pub(crate) struct Monitor {
     pub(crate) output: u32,
     pub(crate) adapter: u32,
     pub(crate) desktop: Rect,
-    /// A rotated monitor's duplicated image is not upright: no crop.
-    pub(crate) rotated: bool,
+    /// A rotated monitor's duplicated image is not upright: a whole-screen
+    /// share turns it, a window is not cropped from it.
+    pub(crate) rotation: Rotation,
 }
 
 /// What the platform measured of the shared window this frame.
@@ -126,7 +158,7 @@ pub(crate) fn crop_monitor(client: Rect, monitors: &[Monitor]) -> Option<Monitor
     monitors
         .iter()
         .copied()
-        .find(|monitor| !monitor.rotated && monitor.desktop.contains(client))
+        .find(|monitor| monitor.rotation == Rotation::None && monitor.desktop.contains(client))
 }
 
 /// `rect` with even sides, shrunk at its right and bottom edges: a 4:2:0
@@ -146,6 +178,8 @@ pub(crate) struct WaySelector {
     /// Since when the crop has been possible without a break, in ms.
     clear_since: Option<u64>,
     cropping: bool,
+    /// Until when, in ms, the crop is not tried after it could not run.
+    retry_at: Option<u64>,
 }
 
 impl WaySelector {
@@ -163,7 +197,8 @@ impl WaySelector {
             self.cropping = false;
             return None;
         }
-        let monitor = (!geometry.covered)
+        let may_crop = !geometry.covered && self.retry_at.is_none_or(|at| now_ms >= at);
+        let monitor = may_crop
             .then(|| crop_monitor(geometry.client, monitors))
             .flatten();
         match monitor {
@@ -188,6 +223,14 @@ impl WaySelector {
         let rect = geometry.client.clamped(frame).relative_to(frame);
         (!rect.is_empty()).then_some(Way::Window { rect: even(rect) })
     }
+
+    /// The crop could not run at `now_ms`: the window's own capture until
+    /// [`CROP_RETRY_MS`] passed, then the crop settles again.
+    pub(crate) fn crop_failed(&mut self, now_ms: u64) {
+        self.cropping = false;
+        self.clear_since = None;
+        self.retry_at = Some(now_ms + CROP_RETRY_MS);
+    }
 }
 
 #[cfg(test)]
@@ -198,13 +241,13 @@ mod tests {
         output: 0,
         adapter: 0,
         desktop: Rect::new(0, 0, 2560, 1440),
-        rotated: false,
+        rotation: Rotation::None,
     };
     const RIGHT: Monitor = Monitor {
         output: 1,
         adapter: 0,
         desktop: Rect::new(2560, 0, 4480, 1080),
-        rotated: false,
+        rotation: Rotation::None,
     };
 
     fn window(client: Rect) -> WindowGeometry {
@@ -291,7 +334,7 @@ mod tests {
     #[test]
     fn a_window_across_two_monitors_or_off_screen_or_on_a_rotated_one_is_window_captured() {
         let rotated = Monitor {
-            rotated: true,
+            rotation: Rotation::Quarter,
             ..LEFT
         };
         for (client, monitors) in [
@@ -344,6 +387,48 @@ mod tests {
                 rect: Rect::new(8, 31, 808, 631),
             })
         );
+    }
+
+    #[test]
+    fn a_crop_that_could_not_run_is_not_tried_again_until_the_retry_passed() {
+        let mut selector = WaySelector::default();
+        let clear = window(Rect::new(100, 100, 900, 700));
+        selector.way(clear, &[LEFT], 0);
+        assert!(matches!(
+            selector.way(clear, &[LEFT], CROP_SETTLE_MS),
+            Some(Way::Crop { .. })
+        ));
+        let failed_at = CROP_SETTLE_MS + 16;
+        selector.crop_failed(failed_at);
+        for now in [
+            failed_at,
+            failed_at + CROP_SETTLE_MS * 2,
+            failed_at + CROP_RETRY_MS - 1,
+        ] {
+            assert!(
+                matches!(selector.way(clear, &[LEFT], now), Some(Way::Window { .. })),
+                "{now}"
+            );
+        }
+        // After the retry it settles again before cropping.
+        let retry = failed_at + CROP_RETRY_MS;
+        assert!(matches!(
+            selector.way(clear, &[LEFT], retry),
+            Some(Way::Window { .. })
+        ));
+        assert!(matches!(
+            selector.way(clear, &[LEFT], retry + CROP_SETTLE_MS),
+            Some(Way::Crop { .. })
+        ));
+    }
+
+    #[test]
+    fn rotations_read_dxgi_and_tell_when_the_sides_swap() {
+        assert_eq!(Rotation::of_dxgi(1), Rotation::None);
+        assert_eq!(Rotation::of_dxgi(0), Rotation::None);
+        assert!(Rotation::of_dxgi(2).swaps_sides());
+        assert!(!Rotation::of_dxgi(3).swaps_sides());
+        assert!(Rotation::of_dxgi(4).swaps_sides());
     }
 
     #[test]

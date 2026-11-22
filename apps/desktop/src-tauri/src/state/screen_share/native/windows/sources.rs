@@ -9,9 +9,14 @@
 //!   content flag, which draws DirectX windows too) or from the screen;
 //!   the platform keeps them for a few seconds, so the open picker's
 //!   refreshes stay cheap.
-//! - **Covered:** a window counts as covered when a visible, uncloaked,
-//!   not click-through window above it in the z-order, not one it owns,
-//!   overlaps its client area.
+//! - **Covered:** a window counts as covered when a visible, uncloaked
+//!   window above it in the z-order, not one it owns, overlaps its client
+//!   area. A click-through window counts too when another process shows it
+//!   (an overlay would otherwise be shared through the crop); only the shared
+//!   app's own click-through windows do not.
+//! - **Hung windows** get no thumbnail: `PrintWindow` would wait on them.
+//! - **Identity:** a listed window is kept with its process and class, so a
+//!   handle Windows gave to another window since is not shared.
 
 use std::ffi::c_void;
 
@@ -29,16 +34,16 @@ use windows::{
         },
         Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
         UI::WindowsAndMessaging::{
-            EnumWindows, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GetClientRect, GetWindow,
-            GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-            IsIconic, IsWindow, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-            WS_EX_TRANSPARENT,
+            EnumWindows, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetClientRect,
+            GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
+            GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
+            WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
         },
     },
     core::BOOL,
 };
 
-use super::select::{Monitor, Rect, WindowGeometry};
+use super::select::{Monitor, Rect, Rotation, WindowGeometry};
 
 /// `PW_RENDERFULLCONTENT`: draws windows whose content DWM composes too.
 const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
@@ -94,7 +99,7 @@ pub(crate) fn monitors() -> Vec<MonitorSource> {
                     output,
                     adapter,
                     desktop: Rect::new(rect.left, rect.top, rect.right, rect.bottom),
-                    rotated: desc.Rotation.0 > 1,
+                    rotation: Rotation::of_dxgi(desc.Rotation.0),
                 },
                 number: 0,
             });
@@ -235,6 +240,31 @@ pub(crate) fn windows() -> Vec<WindowSource> {
         .collect()
 }
 
+/// Who a window is: its process and its class. A handle reused for another
+/// window has another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WindowIdentity {
+    process: u32,
+    class: String,
+}
+
+/// `window`'s identity now; `None` once it is gone.
+pub(crate) fn identity(window: isize) -> Option<WindowIdentity> {
+    let window = HWND(window as *mut c_void);
+    // SAFETY: reads states of a window handle into a local buffer.
+    unsafe {
+        if !IsWindow(Some(window)).as_bool() {
+            return None;
+        }
+        let mut class = [0_u16; 256];
+        let length = GetClassNameW(window, &mut class);
+        Some(WindowIdentity {
+            process: process_of(window),
+            class: String::from_utf16_lossy(&class[..length.max(0) as usize]),
+        })
+    }
+}
+
 /// Whether the handle still names a window the picker would list.
 pub(crate) fn still_listable(window: isize) -> bool {
     let window = HWND(window as *mut c_void);
@@ -274,7 +304,11 @@ fn covered(window: HWND, client: Rect) -> bool {
         current = above;
         // SAFETY: reads states of a window handle.
         let shown = unsafe { IsWindowVisible(above).as_bool() && !IsIconic(above).as_bool() };
-        if !shown || cloaked(above) || ex_style(above) & WS_EX_TRANSPARENT.0 != 0 {
+        if !shown || cloaked(above) {
+            continue;
+        }
+        let click_through = ex_style(above) & WS_EX_TRANSPARENT.0 != 0;
+        if click_through && process_of(above) == process_of(window) {
             continue;
         }
         if owned_by(above, window) {
@@ -428,8 +462,8 @@ fn shrink(source: HDC, origin: (i32, i32), width: i32, height: i32) -> Option<Ve
 /// one that does not draw.
 pub(crate) fn window_thumbnail(window: isize) -> Option<Vec<u8>> {
     let window = HWND(window as *mut c_void);
-    // SAFETY: reads a state of a window handle.
-    if unsafe { IsIconic(window) }.as_bool() {
+    // SAFETY: reads states of a window handle.
+    if unsafe { IsIconic(window).as_bool() || IsHungAppWindow(window).as_bool() } {
         return None;
     }
     let mut client = RECT::default();
