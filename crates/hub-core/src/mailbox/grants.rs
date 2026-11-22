@@ -12,12 +12,18 @@ use super::ids::{GrantId, SlotId, StoreId};
 use super::mailbox_body;
 use crate::codec::CanonicalBytes;
 
-/// Maximum active write and authority-read grants in one store allocation.
-pub const MAX_ACTIVE_GRANTS: usize = 4_128;
+/// Maximum active write and authority-read grants in one store allocation:
+/// room for a large circle (owner decision 2026-11-22: no friend-count wall).
+/// The store charges every grant's bytes to the allocation's control budget,
+/// so bytes, not this count, are the working bound.
+pub const MAX_ACTIVE_GRANTS: usize = 32_768;
 /// Maximum retained revoked or opaque grant decisions in one store allocation.
 pub const MAX_RETIRED_GRANTS: usize = 65_536;
 /// Combined bounded grant ledger count, including opaque no-rights decisions.
 pub const MAX_GRANT_DECISIONS: usize = MAX_ACTIVE_GRANTS + MAX_RETIRED_GRANTS;
+/// Structural maximum of [`StoreGrantState`]: every decision at its 221-byte
+/// framed maximum, plus the store identity, count prefix and extension region.
+pub const STORE_GRANT_STATE_MAX_BYTES: usize = 21_725_267;
 
 crate::wire::open_u16_registry!(
     /// Store grant families; future kinds grant no rights in this build.
@@ -108,10 +114,10 @@ mailbox_body! {
 
 mailbox_body! {
     /// Store-scoped current and retired exact grant decisions.
-    StoreGrantState, max = 15395827, ext = 64, {
+    StoreGrantState, max = STORE_GRANT_STATE_MAX_BYTES, ext = 64, {
         /// Stable store identity for the enclosed grant namespace.
         store_id: StoreId,
-        /// At most 4,128 active plus 65,536 retired grant decisions.
+        /// At most 32,768 active plus 65,536 retired grant decisions.
         updates: BoundedVec<CanonicalBytes<GrantUpdate, 219>, MAX_GRANT_DECISIONS>,
     }; validate = validate_store_state
 }

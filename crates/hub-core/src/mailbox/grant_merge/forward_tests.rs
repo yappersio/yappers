@@ -89,7 +89,7 @@ fn unknown_entries_consume_retired_and_total_capacity() {
         })
     ));
     let mut all = retired.updates.into_inner();
-    all.extend((80_000..84_128).map(|id| update(id, 1, 0, false)));
+    all.extend((80_000..112_768).map(|id| update(id, 1, 0, false)));
     let full = state(all);
     assert!(matches!(
         merge_grant_updates(&full, full.store_id, &[extra]),
