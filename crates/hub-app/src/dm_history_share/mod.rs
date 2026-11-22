@@ -218,9 +218,6 @@ pub(crate) fn plan_grant(
     {
         return Ok(GrantOutcome::Dropped);
     }
-    if !grant_after_friendship(app, local_account, from_account, grant.issued_at_ms)? {
-        return Ok(GrantOutcome::Dropped);
-    }
     if grant.requester_device_id == local_device
         && grant.requester_device_generation == local_generation
     {
@@ -230,6 +227,10 @@ pub(crate) fn plan_grant(
         else {
             return Ok(GrantOutcome::Dropped);
         };
+        // This device's own live ask names the grant: unfriending or blocking deletes the ask, so
+        // the friendship stood since it was made, and a re-sync acceptance after the grant was
+        // signed (the friend answering a restored device's relink) does not void it (real
+        // network rank 38). No friendship check is owed here.
         if row.request_id != grant.grant_id || row.state != OutgoingShareState::Asked {
             return Ok(GrantOutcome::Dropped);
         }
@@ -240,6 +241,9 @@ pub(crate) fn plan_grant(
     }
     // A grant naming another device of this account. This device drops it silently: it cannot
     // use a grant bound to another device, and the round keeps no security row for it.
+    if !grant_after_friendship(app, local_account, from_account, grant.issued_at_ms)? {
+        return Ok(GrantOutcome::Dropped);
+    }
     let own = app.current_manifest_authority(local_account)?;
     let named_here = own
         .manifest()

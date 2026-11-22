@@ -65,7 +65,9 @@ pub fn modified_client() -> u8 {
 
 /// Read-only: the relationship lane events `owner`'s device holds for `peer`, grouped by the
 /// peer's author device. Two distinct events at one lane sequence are reported as a fork, which
-/// is what a recovery that reused the old device identity would leave at every friend.
+/// is what a recovery that reused the old device identity would leave at every friend. A
+/// friend request `peer` sent is kept as a request record, not a lane event, so `requests`
+/// counts those: a friend that only ever took `peer`'s requests holds none of its lane events.
 pub fn relationship_lane_evidence(
     app: &crate::HubApp,
     owner: hub_core::ids::AccountId,
@@ -82,6 +84,7 @@ pub fn relationship_lane_evidence(
 
     let mut lanes: BTreeMap<(String, u32), BTreeMap<u32, BTreeSet<String>>> = BTreeMap::new();
     let mut events = 0_u64;
+    let mut requests = 0_u64;
     for entry in app
         .store()
         .documents()
@@ -107,6 +110,16 @@ pub fn relationship_lane_evidence(
         let mut document = RelationshipDocument::load(id_body, &snapshot.bytes)
             .map_err(|error| error.to_string())?;
         for record in document.records().map_err(|error| error.to_string())? {
+            if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+                if decode_canonical_body::<hub_core::mailbox::request::RequestPlain>(
+                    record.value.as_slice(),
+                )
+                .is_ok_and(|request| request.sender == peer && request.recipient == owner)
+                {
+                    requests += 1;
+                }
+                continue;
+            }
             if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
                 continue;
             }
@@ -155,6 +168,7 @@ pub fn relationship_lane_evidence(
     Ok(serde_json::json!({
         "peer": sync_trace_hex(peer.as_bytes()),
         "events": events,
+        "requests": requests,
         "devices": devices,
         "forks": forked,
     }))

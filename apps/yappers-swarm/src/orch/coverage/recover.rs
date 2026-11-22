@@ -295,7 +295,12 @@ pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
             &peer.devices[0],
             "relationship_lane_evidence",
             json!({"peer":recovering_id}),
-            |value| value["events"].as_u64().is_some_and(|events| events > 0),
+            // Every friend here took the recovering account's request, so it holds that
+            // account's requests (the re-link's among them), and its lane events only once that
+            // account answered one of its own (real network round 6: 0 events, no fork).
+            |value| {
+                value["events"].as_u64().unwrap_or(0) + value["requests"].as_u64().unwrap_or(0) > 0
+            },
         )
         .await?;
         if !evidence["forks"].as_array().is_some_and(Vec::is_empty) {

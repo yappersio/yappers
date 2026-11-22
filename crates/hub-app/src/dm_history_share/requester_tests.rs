@@ -470,9 +470,10 @@ async fn the_next_device_is_dialed_when_the_signing_device_is_offline() {
     server.shutdown().await;
 }
 
-/// The friendship history is read once for the whole session on each side, not once per page.
+/// The friendship history is read at most once for the whole session, not once per page: the
+/// serving device reads it without an approval row, the requester never (rank 38).
 #[tokio::test(flavor = "current_thread")]
-async fn a_three_page_transfer_loads_the_friendship_evidence_once_on_each_side() {
+async fn a_three_page_transfer_loads_the_friendship_evidence_at_most_once() {
     use crate::account_view_publication::{evidence_loads_for_test, reset_evidence_loads_for_test};
 
     let requester = account(REQUESTER_WORDS, &[78]).await.pop().unwrap();
@@ -515,8 +516,8 @@ async fn a_three_page_transfer_loads_the_friendship_evidence_once_on_each_side()
     assert_eq!(report.imported, 130, "three pages: 64, 64 and 2");
     assert_eq!(
         evidence_loads_for_test(),
-        2,
-        "one friendship-history load on the requester and one on the serving device"
+        1,
+        "one friendship-history load on the serving device, which holds no approval row here; the requester's row was checked when its grant arrived"
     );
     server.shutdown().await;
 }

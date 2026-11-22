@@ -197,8 +197,10 @@ async fn pull_device(
     destination: hub_net::IrohEndpointAddr,
     cancel: &CancellationToken,
 ) -> Result<DeviceResult, dm_history::DmHistoryError> {
-    // The session's one friendship-history check; every page below keeps the cheap gate.
-    if !grant_is_current(app, identity, device, peer_account, grant)? {
+    // The grant is this row's, admitted against the friendship when it arrived; unfriending or
+    // blocking deletes the row, so only its binding and the current friend gate are checked
+    // again. A re-sync acceptance after the grant does not void it (real network rank 38).
+    if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
         return Ok(DeviceResult::Gone);
     }
     #[cfg(test)]
@@ -419,28 +421,8 @@ fn resume_cursor(
 
 /// Whether the stored grant still holds: this account's device signed it, this device asked,
 /// the friendship still stands, and the grant started after that friendship and any lifted block.
-fn grant_is_current(
-    app: &HubApp,
-    identity: LocalIdentity,
-    device: &DeviceKeyBundle,
-    peer_account: AccountId,
-    grant: &SignedDmHistoryShareGrant,
-) -> Result<bool, dm_history::DmHistoryError> {
-    if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
-        return Ok(false);
-    }
-    let unsigned = &grant.unsigned;
-    crate::dm_history_share::grant_after_friendship(
-        app,
-        identity.account_id(),
-        peer_account,
-        unsigned.issued_at_ms,
-    )
-    .map_err(|_| dm_history::DmHistoryError::Identity)
-}
-
-/// The cheap per-page part of [`grant_is_current`]: the grant's own binding and the current
-/// friend gate, without reading the account's friendship history again.
+/// The grant's own binding and the current friend gate, checked before the session and again
+/// before every page.
 fn grant_binding_is_current(
     app: &HubApp,
     identity: LocalIdentity,
