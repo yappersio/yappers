@@ -156,6 +156,10 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
     copies::verify_indexes(&tx)?;
     grants::verify_indexes(&tx)?;
     records::verify_indexes(&tx)?;
+    // The store-wide request reserve equals every allocation's own charge.
+    if crate::pools::total(&tx)? != crate::pools::sum_usage(&tx)? {
+        return Err(StoreError::Integrity);
+    }
     let global = counters::global(&tx)?;
     if u64::from(global.allocations) != allocations
         || global.control_bytes != control

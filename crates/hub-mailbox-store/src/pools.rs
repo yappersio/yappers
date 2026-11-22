@@ -35,15 +35,60 @@ pub(crate) fn total(tx: &impl ReadTables) -> Result<u64> {
     tables::raw_get(tx, schema::RATES, POOL_TOTAL)?.map_or(Ok(0), |bytes| tables::u64_value(&bytes))
 }
 
-/// Moves the store-wide total by one copy's charge.
+/// Moves the store-wide total by one copy's charge. It always equals the
+/// sum of every allocation's `request_bytes`; compaction verifies that.
 pub(crate) fn adjust(tx: &WriteTransaction, bytes: u64, adding: bool) -> Result<()> {
     let current = total(tx)?;
     let next = if adding {
         current.checked_add(bytes).ok_or(StoreError::Full)?
     } else {
-        current.saturating_sub(bytes)
+        current.checked_sub(bytes).ok_or(StoreError::Integrity)?
     };
     tables::raw_put(tx, schema::RATES, POOL_TOTAL, &next.to_be_bytes())
+}
+
+/// The sum of every allocation's resident request bytes, read in pages.
+pub(crate) fn sum_usage(tx: &impl ReadTables) -> Result<u64> {
+    let mut sum = 0_u64;
+    let mut after: Option<Vec<u8>> = None;
+    loop {
+        let rows = tables::scan_prefix(
+            tx,
+            schema::ALLOCATION_USAGE,
+            b"",
+            after.as_deref(),
+            4096,
+            4 * 1024 * 1024,
+        )?;
+        let Some((last, _)) = rows.last() else {
+            return Ok(sum);
+        };
+        let last = last.clone();
+        for (_, bytes) in &rows {
+            let usage: hub_core::mailbox::storage_types::counters::AllocationUsage =
+                hub_core::codec::decode_canonical_body(bytes)?;
+            sum = sum
+                .checked_add(usage.request_bytes)
+                .ok_or(StoreError::Integrity)?;
+        }
+        after = Some(last);
+    }
+}
+
+/// Writes the store-wide total once, from the allocations' own counters,
+/// for a store whose image predates it. Runs at open, before any request.
+pub(crate) fn ensure_total(db: &redb::Database) -> Result<()> {
+    use redb::ReadableDatabase;
+    if tables::raw_get(&db.begin_read()?, schema::RATES, POOL_TOTAL)?.is_some() {
+        return Ok(());
+    }
+    let mut tx = db.begin_write()?;
+    tx.set_durability(redb::Durability::Immediate)?;
+    let tx = WriteTransaction::new(tx)?;
+    let sum = sum_usage(&tx)?;
+    tables::raw_put(&tx, schema::RATES, POOL_TOTAL, &sum.to_be_bytes())?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Refuses a new resident request of `charge` bytes past the reserve.

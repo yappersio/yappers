@@ -166,6 +166,7 @@ impl Store {
         } else {
             open_existing(&db, &config, schema::MESSAGE_TABLES, FormatImage::Message)?;
         }
+        crate::pools::ensure_total(&db)?;
         let read = db.begin_read()?;
         let bytes = tables::raw_get(&read, schema::META, IMAGE)?.ok_or(StoreError::Integrity)?;
         let incarnation = Incarnation(
