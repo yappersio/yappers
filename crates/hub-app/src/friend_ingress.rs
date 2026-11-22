@@ -340,8 +340,10 @@ impl FriendRequestIngress {
     /// Backlog item 7h: whether the request setting lets `peer_account`'s new request in, and
     /// when it is a stranger's while work is asked, whether `work` makes it for that `request`
     /// (its id and signed creation time, L-05). Only then, and only within the sender's
-    /// verification budget, is the work verified.
-    fn admits_request_source(
+    /// verification budget, is the work verified. A request over the sender's rate, or with
+    /// forged work, strikes the sender; one without work or with honest work for a lower level
+    /// is only dropped (`friend_request_policy`). Runs once per received request.
+    pub(super) fn admits_request_source(
         &self,
         local_account: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
@@ -349,8 +351,8 @@ impl FriendRequestIngress {
         request: (&[u8; 16], u64),
         now_ms: u64,
     ) -> bool {
-        // Owner 2026-11-22: about 200 requests an hour per stranger sender; past it the sender's
-        // request is dropped and struck, never another sender's.
+        // Owner 2026-11-22: about 200 requests an hour per stranger sender, halved by each of its
+        // strikes; past it the sender's request is dropped and struck, never another sender's.
         if !self
             .app
             .take_friend_request_from_sender(peer_account, now_ms)
@@ -359,9 +361,7 @@ impl FriendRequestIngress {
             return false;
         }
         let sources = self.app.friend_request_sources();
-        let required = self
-            .app
-            .required_friend_request_work_bits(peer_account, now_ms);
+        let required = self.app.required_friend_request_work_bits(now_ms);
         // US-01: a shared Space admits without work only while that Space's members hold
         // fewer than `SPACE_REQUEST_SHARE` of the requests waiting here; past it the request
         // is a stranger's, which work (or a code, while none is asked) still lets in.
@@ -376,29 +376,51 @@ impl FriendRequestIngress {
             SourceVerdict::Admit => true,
             SourceVerdict::Refuse => false,
             SourceVerdict::NeedsWork(bits) => {
-                let admitted = work.is_some_and(|work| {
-                    self.app
-                        .take_friend_request_verification(peer_account, now_ms)
-                        && verify_friend_request_work(
-                            WorkParams::STANDARD,
-                            peer_account,
-                            local_account,
-                            request.0,
-                            request.1,
-                            work,
-                            bits,
-                        )
-                        .unwrap_or(false)
-                });
-                // Owner 2026-11-22: the work rises per spamming sender, never per target.
-                if !admitted {
+                // Missing work is only dropped: the sender's client solves the level it read.
+                let Some(work) = work else {
+                    return false;
+                };
+                if !self
+                    .app
+                    .take_friend_request_verification(peer_account, now_ms)
+                {
+                    self.app.strike_friend_request_sender(peer_account, now_ms);
+                    return false;
+                }
+                let verify = |bits| {
+                    verify_friend_request_work(
+                        WorkParams::STANDARD,
+                        peer_account,
+                        local_account,
+                        request.0,
+                        request.1,
+                        work,
+                        bits,
+                    )
+                    .unwrap_or(false)
+                };
+                if verify(bits) {
+                    return true;
+                }
+                if work_verdict_is_forged(bits, verify) {
                     self.app.strike_friend_request_sender(peer_account, now_ms);
                 }
-                admitted
+                false
             }
         }
     }
+}
 
+/// Whether work that missed `bits` is forged rather than honest work for a lower level: it
+/// misses even [`crate::friend_request_policy::BASE_WORK_BITS`], the least level ever published.
+/// `verify` evaluates the work at a level; it runs a second time only when `bits` is above the
+/// base.
+pub(crate) fn work_verdict_is_forged(bits: u8, verify: impl Fn(u8) -> bool) -> bool {
+    let base = crate::friend_request_policy::BASE_WORK_BITS;
+    bits <= base || !verify(base)
+}
+
+impl FriendRequestIngress {
     /// US-01: the accounts whose requests wait here, published (the view's pending inbound
     /// requests) or still staged from a live link. Each is bounded by the pending window.
     fn requests_waiting(
@@ -1210,5 +1232,23 @@ impl FriendIngressError {
 impl From<hub_store::RelationshipHubCardReceiveError> for FriendIngressError {
     fn from(error: hub_store::RelationshipHubCardReceiveError) -> Self {
         Self::RelationshipHubCardReceive(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod work_verdict_tests {
+    use super::work_verdict_is_forged;
+    use crate::friend_request_policy::BASE_WORK_BITS;
+
+    /// Owner 2026-11-22: honest work for a lower level is not a strike; work that misses even
+    /// the base level is.
+    #[test]
+    fn only_work_below_the_base_level_is_forged() {
+        // Honest work solved at the base level while the level rose to 12.
+        assert!(!work_verdict_is_forged(12, |bits| bits <= BASE_WORK_BITS));
+        // Garbage that makes no level.
+        assert!(work_verdict_is_forged(12, |_| false));
+        // At the base level a miss is forged without a second evaluation.
+        assert!(work_verdict_is_forged(BASE_WORK_BITS, |_| unreachable!()));
     }
 }

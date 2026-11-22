@@ -30,30 +30,37 @@
 //! with this account. While more than half of the pending window
 //! ([`crate::friend_ingress::MAX_PENDING_INBOUND_REQUESTS`]) is full, this device asks a
 //! stranger's request for Argon2id work ([`target_work_bits`], `hub_crypto::work`): from
-//! [`BASE_WORK_BITS`] (about a second) just past half to [`TARGET_MAX_WORK_BITS`] (about four
-//! seconds) at full, and nothing while calm. A popular account whose window fills with real
-//! requests never makes each requester pay more than that (owner 2026-11-22: cost rises per
-//! spamming sender, not per target). The friend codes publish the level in their
-//! tickets' extension region (`short_codes`), which is what a sender resolves before it
-//! sends; the republisher checks the level as requests arrive and, while work is asked, as
-//! the account's projection changes, so it falls back as the window empties.
+//! [`BASE_WORK_BITS`] (about a second) just past half to [`THIRD_QUARTER_WORK_BITS`] (about
+//! four seconds) at three quarters, then up to [`MAX_WORK_BITS`] (about half a minute) over the
+//! last quarter, and nothing while calm. A popular account whose real requests fill half the
+//! window asks each requester a few seconds; only a window filling toward its storage bound
+//! asks the most. The friend codes publish the level in their tickets' extension region
+//! (`short_codes`), which is what a sender resolves before it sends; the republisher checks the
+//! level as requests arrive and, while work is asked, as the account's projection changes, so it
+//! falls back as the window empties.
 //!
 //! A request is held to the level last published, never to one no sender could have read:
 //! a raised level applies [`RAISE_GRACE_MS`] after it was published, so a sender that resolved
 //! the code just before still gets in, and a lowered one at once. Nothing published, nothing is
-//! asked. Only the recipient verifies, after a cheap rate check: each sender account gets
-//! [`VERIFICATIONS_PER_SENDER`] verifications a minute, and past it the request is dropped
-//! unverified. There is no budget shared by all senders (owner 2026-11-22): a receiver never has
-//! a request budget of its own, so a popular person receives from any number of distinct
-//! senders; the sender pays the work. Each stranger sender also gets
-//! [`REQUESTS_PER_SENDER_PER_HOUR`] requests an hour here ([`SenderRequests`]). Requests with
-//! too little work, or work bound to another sender, recipient or request, or to a UTC day more
-//! than one away from the request's own (L-05), are dropped.
+//! asked. A sender's client solves exactly the published level, and a dropped request tells the
+//! sender nothing, so the level asked is the same for every stranger: a sender is never held to
+//! a level it cannot read.
 //!
-//! Per sender the work rises: each request a sender had dropped this UTC day for missing,
-//! failed or over-rate work is a strike ([`SenderStrikes`]), and its next request owes one bit
-//! more per strike ([`sender_work_bits`]), up to [`MAX_WORK_BITS`]. A sender that pays the
-//! published level is never struck, so an honest requester pays the published level alone.
+//! Per sender (owner 2026-11-22): a receiver has no request budget of its own, so a popular
+//! person receives from any number of distinct senders, and the sender pays the work. Each
+//! stranger sender gets [`REQUESTS_PER_SENDER_PER_HOUR`] requests an hour and
+//! [`VERIFICATIONS_PER_SENDER`] verifications a minute. A strike is a request with forged work
+//! (it misses even [`BASE_WORK_BITS`]) or one over either rate; a request without work, or with
+//! honest work for a lower level, is only dropped, never struck. Each strike of the UTC day
+//! halves the sender's hourly requests. The counters are fixed arrays indexed by a keyed hash of
+//! the sender ([`SenderCounters`]): no sender is evicted and none bypasses them; a collision only
+//! makes two senders share a counter.
+//!
+//! Device-wide, Argon2 verifications start at most [`VERIFICATIONS_PER_MINUTE`] a minute
+//! ([`VerificationGate`]); a request with work past that waits its turn instead of being
+//! refused. At most [`MAX_QUEUED_VERIFICATIONS`] wait; past that the oldest waiting request of a
+//! struck sender is dropped first, then the oldest of any. Free account rotation stays the real
+//! Sybil problem: each fresh account still pays the work of the level published.
 //!
 //! ## Newcomer probation
 //!
@@ -63,7 +70,6 @@
 //! (`scoped_room::member_profiles::on_newcomer_probation`).
 
 use std::{
-    collections::BTreeMap,
     io::Write,
     path::Path,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -75,26 +81,31 @@ use crate::HubApp;
 
 /// The work asked just past half the pending window: about a second.
 pub const BASE_WORK_BITS: u8 = 9;
-/// The most work a full pending window asks of every stranger: about four seconds.
-pub const TARGET_MAX_WORK_BITS: u8 = BASE_WORK_BITS + 2;
-/// The most work a request is ever asked, reached only by a sender's own strikes: about half a
-/// minute.
+/// The work asked at three quarters of the pending window: about four seconds.
+pub const THIRD_QUARTER_WORK_BITS: u8 = BASE_WORK_BITS + 2;
+/// The work asked of a full pending window: about half a minute.
 pub const MAX_WORK_BITS: u8 = 14;
-const _: () = assert!(TARGET_MAX_WORK_BITS < MAX_WORK_BITS);
+const _: () = assert!(THIRD_QUARTER_WORK_BITS < MAX_WORK_BITS);
 /// How long after a raised level is published it applies.
 pub const RAISE_GRACE_MS: u64 = 10 * 60 * 1_000;
 /// Verifications one sender account gets per window.
-pub const VERIFICATIONS_PER_SENDER: u8 = 4;
+pub const VERIFICATIONS_PER_SENDER: u16 = 4;
 const VERIFICATION_WINDOW_MS: u64 = 60_000;
-/// Requests one stranger sender gets here an hour (owner 2026-11-22: about 200 an hour per
-/// sender; the mailbox applies the same rule, with a smaller share for a new account).
+/// Requests one stranger sender gets here an hour without strikes (owner 2026-11-22: about 200
+/// an hour per sender; the mailbox applies the same rule, with a smaller share for a new
+/// account).
 pub const REQUESTS_PER_SENDER_PER_HOUR: u16 = 200;
 const SENDER_RATE_WINDOW_MS: u64 = 60 * 60 * 1_000;
 /// The window strikes count in: one UTC day.
 const STRIKE_WINDOW_MS: u64 = 24 * 60 * 60 * 1_000;
-/// Senders whose strikes are kept in one window; a sender past it is not recorded, so a flood of
-/// fresh accounts cannot evict a striking sender's count.
-const SENDERS_KEPT: usize = 4_096;
+/// The counters of each per-sender array (see [`SenderCounters`]).
+const COUNTER_SLOTS: usize = 4_096;
+/// Argon2 verifications this device starts a minute, all senders together.
+pub const VERIFICATIONS_PER_MINUTE: u32 = 120;
+/// Requests with work waiting for a verification at most.
+pub const MAX_QUEUED_VERIFICATIONS: usize = 256;
+/// How often a waiting verification looks for its turn.
+const VERIFICATION_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 const SOURCES_FILE: &str = "friend-request-sources.v1";
 const SOURCES_MAGIC: &[u8; 6] = b"hubfr1";
 const WITH_CODE: u8 = 1;
@@ -170,66 +181,197 @@ impl FriendRequestSources {
 }
 
 /// The work asked of a stranger with `pending` inbound requests waiting: none up to half the
-/// window, then [`BASE_WORK_BITS`] rising evenly to [`TARGET_MAX_WORK_BITS`] at the full window.
+/// window, then [`BASE_WORK_BITS`] rising evenly to [`THIRD_QUARTER_WORK_BITS`] at three
+/// quarters, and on to [`MAX_WORK_BITS`] at the full window.
 #[must_use]
 pub fn target_work_bits(pending: usize) -> u8 {
     let window = crate::friend_ingress::MAX_PENDING_INBOUND_REQUESTS;
     let half = window / 2;
+    let three_quarters = window - window / 4;
     if pending <= half {
         return 0;
     }
-    let past_half = (pending - half - 1).min(window - half - 1);
-    let span = usize::from(TARGET_MAX_WORK_BITS - BASE_WORK_BITS) + 1;
-    let step = past_half * span / (window - half);
-    BASE_WORK_BITS
-        + u8::try_from(step)
+    let rise = |from: u8, to: u8, past: usize, span: usize| {
+        let steps = usize::from(to - from) + 1;
+        from + u8::try_from(past * steps / span)
             .unwrap_or(u8::MAX)
-            .min(TARGET_MAX_WORK_BITS - BASE_WORK_BITS)
-}
-
-/// The work a request from a sender with `strikes` this window owes while `held` bits are
-/// asked of every stranger: `held` alone without strikes, else one bit more per strike above
-/// the calm base, at most [`MAX_WORK_BITS`].
-#[must_use]
-pub fn sender_work_bits(held: u8, strikes: u8) -> u8 {
-    if strikes == 0 {
-        return held;
+            .min(to - from)
+    };
+    if pending <= three_quarters {
+        return rise(
+            BASE_WORK_BITS,
+            THIRD_QUARTER_WORK_BITS,
+            pending - half - 1,
+            three_quarters - half,
+        );
     }
-    held.max(BASE_WORK_BITS - 1)
-        .saturating_add(strikes)
-        .min(MAX_WORK_BITS)
+    let past = (pending - three_quarters - 1).min(window - three_quarters - 1);
+    rise(
+        THIRD_QUARTER_WORK_BITS,
+        MAX_WORK_BITS,
+        past,
+        window - three_quarters,
+    )
 }
 
-/// Each sender's dropped requests in the current UTC day (see the module doc). Bounded:
-/// at most [`SENDERS_KEPT`] senders are counted in one window.
-#[derive(Debug, Default)]
-pub(crate) struct SenderStrikes {
+/// One per-sender counter: its window and the count taken in it.
+#[derive(Clone, Copy, Debug, Default)]
+struct CounterSlot {
     window: u64,
-    strikes: BTreeMap<AccountId, u8>,
+    count: u16,
 }
 
-impl SenderStrikes {
-    fn roll(&mut self, now_ms: u64) {
-        let window = now_ms / STRIKE_WINDOW_MS;
-        if window != self.window {
-            self.window = window;
-            self.strikes.clear();
+/// Per-sender counts in fixed windows, kept in [`COUNTER_SLOTS`] counters indexed by a keyed
+/// hash of the sender: a fixed footprint, no eviction and no bypass whatever the number of
+/// senders. Two senders whose hashes collide share a counter, which can only make them stricter.
+/// The key is this process's own, so no sender can pick an account that collides on purpose.
+pub(crate) struct SenderCounters {
+    key: [u8; 32],
+    window_ms: u64,
+    slots: Box<[CounterSlot]>,
+}
+
+impl SenderCounters {
+    fn new(window_ms: u64) -> Self {
+        let mut key = [0_u8; 32];
+        if hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut key).is_err() {
+            tracing::warn!("friend request counters: no entropy; an unkeyed hash spreads senders");
+        }
+        Self {
+            key,
+            window_ms,
+            slots: vec![CounterSlot::default(); COUNTER_SLOTS].into_boxed_slice(),
         }
     }
 
-    /// `sender`'s strikes at `now_ms`.
-    pub(crate) fn of(&mut self, sender: AccountId, now_ms: u64) -> u8 {
-        self.roll(now_ms);
-        self.strikes.get(&sender).copied().unwrap_or(0)
+    fn slot(&mut self, sender: AccountId, now_ms: u64) -> &mut CounterSlot {
+        let hash = blake3::keyed_hash(&self.key, sender.as_bytes());
+        let mut index = [0_u8; 8];
+        index.copy_from_slice(&hash.as_bytes()[..8]);
+        let index = (u64::from_le_bytes(index) % COUNTER_SLOTS as u64) as usize;
+        let window = now_ms / self.window_ms;
+        let slot = &mut self.slots[index];
+        if slot.window != window {
+            *slot = CounterSlot { window, count: 0 };
+        }
+        slot
     }
 
-    /// Counts one dropped request of `sender` at `now_ms`.
-    pub(crate) fn strike(&mut self, sender: AccountId, now_ms: u64) {
-        self.roll(now_ms);
-        if let Some(count) = self.strikes.get_mut(&sender) {
-            *count = count.saturating_add(1);
-        } else if self.strikes.len() < SENDERS_KEPT {
-            self.strikes.insert(sender, 1);
+    /// `sender`'s count in the window of `now_ms`.
+    fn count(&mut self, sender: AccountId, now_ms: u64) -> u16 {
+        self.slot(sender, now_ms).count
+    }
+
+    /// Takes one of `limit` for `sender` at `now_ms`; whether one was left.
+    fn take(&mut self, sender: AccountId, now_ms: u64, limit: u16) -> bool {
+        let slot = self.slot(sender, now_ms);
+        if slot.count >= limit {
+            return false;
+        }
+        slot.count += 1;
+        true
+    }
+
+    /// Counts one more for `sender` at `now_ms`.
+    fn add(&mut self, sender: AccountId, now_ms: u64) {
+        let slot = self.slot(sender, now_ms);
+        slot.count = slot.count.saturating_add(1);
+    }
+}
+
+/// The requests an hour a stranger sender with `strikes` today gets: halved by each strike, at
+/// least one.
+#[must_use]
+pub fn sender_requests_per_hour(strikes: u16) -> u16 {
+    (REQUESTS_PER_SENDER_PER_HOUR >> strikes.min(15)).max(1)
+}
+
+/// The device-wide verification rate (see the module doc): a token bucket of
+/// [`VERIFICATIONS_PER_MINUTE`] and a bounded queue of the requests waiting for a token.
+pub(crate) struct VerificationGate {
+    state: Mutex<GateState>,
+}
+
+struct GateState {
+    tokens: u32,
+    refilled_at: tokio::time::Instant,
+    next_id: u64,
+    /// The waiting requests in arrival order, and whether each one's sender is struck.
+    waiting: std::collections::VecDeque<(u64, bool)>,
+    /// Waiting requests that were dropped to make room; each learns it on its next look.
+    dropped: std::collections::BTreeSet<u64>,
+}
+
+impl Default for VerificationGate {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(GateState {
+                tokens: VERIFICATIONS_PER_MINUTE,
+                refilled_at: tokio::time::Instant::now(),
+                next_id: 0,
+                waiting: std::collections::VecDeque::new(),
+                dropped: std::collections::BTreeSet::new(),
+            }),
+        }
+    }
+}
+
+impl GateState {
+    fn refill(&mut self) {
+        let now = tokio::time::Instant::now();
+        let elapsed = now.saturating_duration_since(self.refilled_at).as_millis();
+        let earned = elapsed * u128::from(VERIFICATIONS_PER_MINUTE) / 60_000;
+        if earned > 0 {
+            self.tokens = self
+                .tokens
+                .saturating_add(u32::try_from(earned).unwrap_or(u32::MAX))
+                .min(VERIFICATIONS_PER_MINUTE);
+            self.refilled_at = now;
+        }
+    }
+}
+
+impl VerificationGate {
+    /// Waits for one verification start; false when this request was dropped from a full
+    /// queue (or, `struck`, never queued past one).
+    pub(crate) async fn admit(&self, struck: bool) -> bool {
+        let id = {
+            let mut state = lock(&self.state);
+            state.refill();
+            if state.waiting.is_empty() && state.tokens > 0 {
+                state.tokens -= 1;
+                return true;
+            }
+            if state.waiting.len() >= MAX_QUEUED_VERIFICATIONS {
+                let victim = state
+                    .waiting
+                    .iter()
+                    .position(|(_, waiting_struck)| *waiting_struck)
+                    .or((!struck).then_some(0));
+                let Some(victim) = victim else {
+                    return false;
+                };
+                if let Some((dropped, _)) = state.waiting.remove(victim) {
+                    state.dropped.insert(dropped);
+                }
+            }
+            let id = state.next_id;
+            state.next_id = state.next_id.wrapping_add(1);
+            state.waiting.push_back((id, struck));
+            id
+        };
+        loop {
+            tokio::time::sleep(VERIFICATION_POLL).await;
+            let mut state = lock(&self.state);
+            if state.dropped.remove(&id) {
+                return false;
+            }
+            state.refill();
+            if state.waiting.front().is_some_and(|(front, _)| *front == id) && state.tokens > 0 {
+                state.waiting.pop_front();
+                state.tokens -= 1;
+                return true;
+            }
         }
     }
 }
@@ -272,77 +414,29 @@ impl PublishedWork {
     }
 }
 
-/// The verifications each sender took in the current window (see the module doc). Per sender
-/// only: no total refuses a distinct sender. Bounded: at most [`SENDERS_KEPT`] senders are
-/// counted in one window, and a sender past it is verified without being counted.
-#[derive(Debug, Default)]
-pub(crate) struct VerificationBudget {
-    window_start_ms: u64,
-    per_sender: BTreeMap<AccountId, u8>,
-}
-
-impl VerificationBudget {
-    /// Takes one verification for `sender` at `now_ms`; whether one was left.
-    pub(crate) fn take(&mut self, sender: AccountId, now_ms: u64) -> bool {
-        let window_start_ms = now_ms - now_ms % VERIFICATION_WINDOW_MS;
-        if window_start_ms != self.window_start_ms {
-            self.window_start_ms = window_start_ms;
-            self.per_sender.clear();
-        }
-        take_counted(&mut self.per_sender, sender, VERIFICATIONS_PER_SENDER)
-    }
-}
-
-/// The requests each stranger sender made here in the current hour. Per sender only, bounded
-/// like [`VerificationBudget`].
-#[derive(Debug, Default)]
-pub(crate) struct SenderRequests {
-    window_start_ms: u64,
-    per_sender: BTreeMap<AccountId, u16>,
-}
-
-impl SenderRequests {
-    /// Takes one request of `sender` at `now_ms`; whether its hour had one left.
-    pub(crate) fn take(&mut self, sender: AccountId, now_ms: u64) -> bool {
-        let window_start_ms = now_ms - now_ms % SENDER_RATE_WINDOW_MS;
-        if window_start_ms != self.window_start_ms {
-            self.window_start_ms = window_start_ms;
-            self.per_sender.clear();
-        }
-        take_counted(&mut self.per_sender, sender, REQUESTS_PER_SENDER_PER_HOUR)
-    }
-}
-
-/// Counts one use of `sender` against `limit`; a sender past [`SENDERS_KEPT`] distinct ones is
-/// let through uncounted, so a flood of fresh accounts never refuses anyone else.
-fn take_counted<C>(counts: &mut BTreeMap<AccountId, C>, sender: AccountId, limit: C) -> bool
-where
-    C: Copy + Ord + From<u8> + std::ops::Add<Output = C>,
-{
-    match counts.get_mut(&sender) {
-        Some(taken) if *taken >= limit => false,
-        Some(taken) => {
-            *taken = *taken + C::from(1);
-            true
-        }
-        None => {
-            if counts.len() < SENDERS_KEPT {
-                counts.insert(sender, C::from(1));
-            }
-            true
-        }
-    }
-}
-
 /// This app's request setting, read from disk once, and the work state.
-#[derive(Default)]
 pub(crate) struct FriendRequestPolicyState {
     sources: Mutex<Option<FriendRequestSources>>,
     published: Mutex<PublishedWork>,
-    verifications: Mutex<VerificationBudget>,
-    requests: Mutex<SenderRequests>,
-    strikes: Mutex<SenderStrikes>,
+    verifications: Mutex<SenderCounters>,
+    requests: Mutex<SenderCounters>,
+    strikes: Mutex<SenderCounters>,
+    gate: VerificationGate,
     level_changed: tokio::sync::Notify,
+}
+
+impl Default for FriendRequestPolicyState {
+    fn default() -> Self {
+        Self {
+            sources: Mutex::default(),
+            published: Mutex::default(),
+            verifications: Mutex::new(SenderCounters::new(VERIFICATION_WINDOW_MS)),
+            requests: Mutex::new(SenderCounters::new(SENDER_RATE_WINDOW_MS)),
+            strikes: Mutex::new(SenderCounters::new(STRIKE_WINDOW_MS)),
+            gate: VerificationGate::default(),
+            level_changed: tokio::sync::Notify::new(),
+        }
+    }
 }
 
 impl HubApp {
@@ -371,17 +465,25 @@ impl HubApp {
         lock(&self.friend_request_policy.published).published(bits, now_ms);
     }
 
-    /// The work a stranger's request from `sender` received at `now_ms` is held to: the level
-    /// published, raised by the sender's own strikes.
-    pub(crate) fn required_friend_request_work_bits(&self, sender: AccountId, now_ms: u64) -> u8 {
-        let held = lock(&self.friend_request_policy.published).required(now_ms);
-        let strikes = lock(&self.friend_request_policy.strikes).of(sender, now_ms);
-        sender_work_bits(held, strikes)
+    /// The work a stranger's request received at `now_ms` is held to: the level published.
+    pub(crate) fn required_friend_request_work_bits(&self, now_ms: u64) -> u8 {
+        lock(&self.friend_request_policy.published).required(now_ms)
     }
 
-    /// Counts one request of `sender` dropped for its work at `now_ms`.
+    /// Counts one strike of `sender` at `now_ms`: forged work or a request over its rate.
     pub(crate) fn strike_friend_request_sender(&self, sender: AccountId, now_ms: u64) {
-        lock(&self.friend_request_policy.strikes).strike(sender, now_ms);
+        lock(&self.friend_request_policy.strikes).add(sender, now_ms);
+    }
+
+    /// Whether `sender` has a strike today.
+    pub(crate) fn friend_request_sender_struck(&self, sender: AccountId, now_ms: u64) -> bool {
+        lock(&self.friend_request_policy.strikes).count(sender, now_ms) > 0
+    }
+
+    /// Waits for a device-wide verification start for a request with work from a sender that
+    /// is (`struck`) or is not struck; false when it was dropped from the full queue.
+    pub(crate) async fn admit_friend_request_verification(&self, struck: bool) -> bool {
+        self.friend_request_policy.gate.admit(struck).await
     }
 
     /// The work the friend codes last published.
@@ -408,14 +510,24 @@ impl HubApp {
             .unwrap_or_else(|| self.published_friend_request_work_bits())
     }
 
-    /// Takes one of a stranger `sender`'s hourly requests at `now_ms`; whether one was left.
+    /// Takes one of a stranger `sender`'s hourly requests at `now_ms`, fewer for each of its
+    /// strikes today ([`sender_requests_per_hour`]); whether one was left.
     pub(crate) fn take_friend_request_from_sender(&self, sender: AccountId, now_ms: u64) -> bool {
-        lock(&self.friend_request_policy.requests).take(sender, now_ms)
+        let strikes = lock(&self.friend_request_policy.strikes).count(sender, now_ms);
+        lock(&self.friend_request_policy.requests).take(
+            sender,
+            now_ms,
+            sender_requests_per_hour(strikes),
+        )
     }
 
     /// Takes one work verification for `sender` at `now_ms`; whether one was left.
     pub(crate) fn take_friend_request_verification(&self, sender: AccountId, now_ms: u64) -> bool {
-        lock(&self.friend_request_policy.verifications).take(sender, now_ms)
+        lock(&self.friend_request_policy.verifications).take(
+            sender,
+            now_ms,
+            VERIFICATIONS_PER_SENDER,
+        )
     }
 
     /// Tells the republisher the pending window changed, so the level may have.
@@ -489,11 +601,13 @@ mod tests {
     fn the_level_is_zero_while_calm_and_rises_past_half_the_window_to_its_most() {
         let window = crate::friend_ingress::MAX_PENDING_INBOUND_REQUESTS;
         let half = window / 2;
+        let three_quarters = window - window / 4;
         assert_eq!(target_work_bits(0), 0);
         assert_eq!(target_work_bits(half), 0);
         assert_eq!(target_work_bits(half + 1), BASE_WORK_BITS);
-        assert_eq!(target_work_bits(window), TARGET_MAX_WORK_BITS);
-        assert_eq!(target_work_bits(window * 4), TARGET_MAX_WORK_BITS);
+        assert_eq!(target_work_bits(three_quarters), THIRD_QUARTER_WORK_BITS);
+        assert_eq!(target_work_bits(window), MAX_WORK_BITS);
+        assert_eq!(target_work_bits(window * 4), MAX_WORK_BITS);
         let mut previous = 0;
         for pending in 0..=window {
             let bits = target_work_bits(pending);
@@ -503,10 +617,11 @@ mod tests {
             );
             previous = bits;
         }
-        // Each step up is one bit at most.
+        // Each step up is one bit at most, and the last quarter alone reaches the most.
         for pending in half + 1..window {
             assert!(target_work_bits(pending + 1) - target_work_bits(pending) <= 1);
         }
+        assert!(target_work_bits(three_quarters) < MAX_WORK_BITS);
     }
 
     /// The required test: the difficulty rises under pressure and falls back. The level
@@ -651,85 +766,95 @@ mod tests {
 
     /// Owner 2026-11-22: verifications and requests are limited per sender only; any number of
     /// distinct senders are verified in the same minute.
+    fn account(marker: u32) -> AccountId {
+        let mut bytes = [0_u8; 32];
+        bytes[..4].copy_from_slice(&marker.to_le_bytes());
+        AccountId::from_bytes(bytes)
+    }
+
+    /// Owner 2026-11-22: verifications and requests are limited per sender only; any number of
+    /// distinct senders are counted, and none escapes its counter however many there are.
     #[test]
-    fn verifications_and_requests_are_limited_per_sender_never_in_all() {
-        let mut budget = VerificationBudget::default();
-        let sender = AccountId::from_bytes([1; 32]);
+    fn per_sender_counters_never_evict_or_let_a_sender_bypass() {
+        let mut counters = SenderCounters::new(VERIFICATION_WINDOW_MS);
+        let sender = account(1);
         for _ in 0..VERIFICATIONS_PER_SENDER {
-            assert!(budget.take(sender, NOW_MS));
+            assert!(counters.take(sender, NOW_MS, VERIFICATIONS_PER_SENDER));
         }
-        assert!(!budget.take(sender, NOW_MS));
-        assert!(budget.take(sender, NOW_MS + VERIFICATION_WINDOW_MS));
-
-        let mut budget = VerificationBudget::default();
-        for marker in 0..(SENDERS_KEPT as u32 + 1_000) {
-            let mut bytes = [0_u8; 32];
-            bytes[..4].copy_from_slice(&marker.to_le_bytes());
-            assert!(
-                budget.take(AccountId::from_bytes(bytes), NOW_MS),
-                "a distinct sender is never refused"
-            );
+        assert!(!counters.take(sender, NOW_MS, VERIFICATIONS_PER_SENDER));
+        // A flood of distinct senders, far past the counters' slots, never frees the sender's
+        // counter: no eviction, no bypass.
+        let mut admitted = 0;
+        for marker in 2..(COUNTER_SLOTS as u32 * 4) {
+            admitted +=
+                usize::from(counters.take(account(marker), NOW_MS, VERIFICATIONS_PER_SENDER));
         }
-        assert!(budget.per_sender.len() <= SENDERS_KEPT);
-
-        let mut requests = SenderRequests::default();
-        for _ in 0..REQUESTS_PER_SENDER_PER_HOUR {
-            assert!(requests.take(sender, NOW_MS));
-        }
-        assert!(!requests.take(sender, NOW_MS));
-        assert!(requests.take(AccountId::from_bytes([2; 32]), NOW_MS));
-        assert!(requests.take(sender, NOW_MS + SENDER_RATE_WINDOW_MS));
-    }
-
-    /// Owner 2026-11-22: a popular account whose window is full of distinct real requests asks
-    /// each of them the target ceiling, never the most; only a sender's own strikes reach it.
-    #[test]
-    fn work_rises_per_striking_sender_not_per_target() {
-        let full = target_work_bits(crate::friend_ingress::MAX_PENDING_INBOUND_REQUESTS);
-        assert_eq!(full, TARGET_MAX_WORK_BITS);
-        let mut strikes = SenderStrikes::default();
-        // A thousand distinct honest senders each pay the published level alone.
-        for marker in 0..1_000_u32 {
-            let mut bytes = [0_u8; 32];
-            bytes[..4].copy_from_slice(&marker.to_le_bytes());
-            let sender = AccountId::from_bytes(bytes);
-            assert_eq!(sender_work_bits(full, strikes.of(sender, NOW_MS)), full);
-        }
-        // One spamming sender climbs a bit per dropped request to the most, and only it.
-        let spammer = AccountId::from_bytes([0xaa; 32]);
-        let honest = AccountId::from_bytes([0xbb; 32]);
-        let mut previous = sender_work_bits(full, 0);
-        for _ in 0..8 {
-            strikes.strike(spammer, NOW_MS);
-            let bits = sender_work_bits(full, strikes.of(spammer, NOW_MS));
-            assert!(bits >= previous && bits <= MAX_WORK_BITS);
-            previous = bits;
-        }
-        assert_eq!(previous, MAX_WORK_BITS);
-        assert_eq!(sender_work_bits(full, strikes.of(honest, NOW_MS)), full);
-        // While calm a struck sender owes the base, then more; strikes end with the UTC day.
-        assert_eq!(sender_work_bits(0, 1), BASE_WORK_BITS);
-        assert_eq!(sender_work_bits(0, 2), BASE_WORK_BITS + 1);
-        assert_eq!(strikes.of(spammer, NOW_MS + STRIKE_WINDOW_MS), 0);
+        assert!(!counters.take(sender, NOW_MS, VERIFICATIONS_PER_SENDER));
+        // Collisions only share a counter: most distinct senders still got theirs.
+        assert!(admitted > COUNTER_SLOTS * 4 * 3 / 4);
+        assert!(counters.take(
+            sender,
+            NOW_MS + VERIFICATION_WINDOW_MS,
+            VERIFICATIONS_PER_SENDER
+        ));
     }
 
     #[test]
-    fn strikes_keep_a_bounded_sender_set() {
-        let mut strikes = SenderStrikes::default();
-        let striking = AccountId::from_bytes([0xcc; 32]);
-        strikes.strike(striking, NOW_MS);
-        for marker in 0..(SENDERS_KEPT as u32 + 100) {
-            let mut bytes = [0_u8; 32];
-            bytes[..4].copy_from_slice(&marker.to_le_bytes());
-            strikes.strike(AccountId::from_bytes(bytes), NOW_MS);
-        }
-        assert_eq!(strikes.strikes.len(), SENDERS_KEPT);
-        strikes.strike(striking, NOW_MS);
+    fn each_strike_halves_a_senders_hourly_requests_and_strikes_end_with_the_day() {
+        assert_eq!(sender_requests_per_hour(0), REQUESTS_PER_SENDER_PER_HOUR);
         assert_eq!(
-            strikes.of(striking, NOW_MS),
-            2,
-            "a flood never evicts a striking sender"
+            sender_requests_per_hour(1),
+            REQUESTS_PER_SENDER_PER_HOUR / 2
         );
+        assert_eq!(sender_requests_per_hour(30), 1);
+        let mut strikes = SenderCounters::new(STRIKE_WINDOW_MS);
+        let spammer = account(7);
+        strikes.add(spammer, NOW_MS);
+        strikes.add(spammer, NOW_MS);
+        assert_eq!(strikes.count(spammer, NOW_MS), 2);
+        let day_end = NOW_MS - NOW_MS % STRIKE_WINDOW_MS + STRIKE_WINDOW_MS;
+        assert_eq!(strikes.count(spammer, day_end), 0);
+    }
+
+    /// The device-wide Argon2 rate queues work rather than refusing it, and a full queue drops
+    /// the oldest waiting request of a struck sender first.
+    #[tokio::test(start_paused = true)]
+    async fn verifications_past_the_device_rate_wait_and_a_full_queue_drops_struck_work_first() {
+        let gate = std::sync::Arc::new(VerificationGate::default());
+        for _ in 0..VERIFICATIONS_PER_MINUTE {
+            assert!(gate.admit(false).await);
+        }
+        // The next one waits for a token instead of being refused.
+        let waiting = tokio::spawn({
+            let gate = std::sync::Arc::clone(&gate);
+            async move { gate.admit(false).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(waiting.await.unwrap(), "a token came within a second");
+
+        // Fill the queue with one struck request first, then honest ones.
+        let gate = std::sync::Arc::new(VerificationGate::default());
+        for _ in 0..VERIFICATIONS_PER_MINUTE {
+            assert!(gate.admit(false).await);
+        }
+        let struck = tokio::spawn({
+            let gate = std::sync::Arc::clone(&gate);
+            async move { gate.admit(true).await }
+        });
+        tokio::task::yield_now().await;
+        let mut honest = Vec::new();
+        for _ in 0..MAX_QUEUED_VERIFICATIONS {
+            let gate = std::sync::Arc::clone(&gate);
+            honest.push(tokio::spawn(async move { gate.admit(false).await }));
+            tokio::task::yield_now().await;
+        }
+        assert!(!struck.await.unwrap(), "the struck request made room");
+        // A struck newcomer to a queue full of honest work is refused at once.
+        assert!(!gate.admit(true).await);
+        tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
+        for waiter in honest {
+            assert!(waiter.await.unwrap(), "every honest request got its turn");
+        }
     }
 
     #[test]
