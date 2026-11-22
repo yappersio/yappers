@@ -167,6 +167,10 @@ pub(crate) async fn pull_share(
         .dm_history_share_outgoing(identity.account_id(), peer_account)?
         .unwrap_or(row);
     if every_device_gone {
+        tracing::info!(
+            imported = row.imported,
+            "dm history share: every friend device answered GONE; the transfer ends"
+        );
         finish_ended(app, &row)
     } else {
         Ok(Some(retry_report(&row, false)))
@@ -200,8 +204,31 @@ async fn pull_device(
     // The grant is this row's, admitted against the friendship when it arrived; unfriending or
     // blocking deletes the row, so only its binding and the current friend gate are checked
     // again. A re-sync acceptance after the grant does not void it (real network rank 38).
-    if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
-        return Ok(DeviceResult::Gone);
+    match grant_binding(app, identity, device, peer_account, grant)? {
+        Binding::Current => {}
+        Binding::Gone(reason) => {
+            tracing::info!(
+                reason,
+                "dm history share: the grant is not usable here; not dialing"
+            );
+            return Ok(DeviceResult::Gone);
+        }
+        Binding::Unsettled(reason) => {
+            tracing::info!(
+                reason,
+                "dm history share: the friend's state is settling; trying later"
+            );
+            let Some(row) = app
+                .store()
+                .dm_history_share_outgoing(identity.account_id(), peer_account)?
+            else {
+                return Ok(DeviceResult::Cancelled);
+            };
+            return Ok(DeviceResult::Retry {
+                row,
+                page_arrived: false,
+            });
+        }
     }
     #[cfg(test)]
     note_pull_attempt(grant.unsigned.grant_id);
@@ -254,8 +281,19 @@ async fn pull_device(
         else {
             return Ok(DeviceResult::Retry { row, page_arrived });
         };
-        if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
-            return Ok(DeviceResult::Gone);
+        match grant_binding(app, identity, device, peer_account, grant)? {
+            Binding::Current => {}
+            Binding::Gone(reason) => {
+                tracing::info!(reason, "dm history share: the grant ended mid-transfer");
+                return Ok(DeviceResult::Gone);
+            }
+            Binding::Unsettled(reason) => {
+                tracing::info!(
+                    reason,
+                    "dm history share: the friend's state is settling mid-transfer; trying later"
+                );
+                return Ok(DeviceResult::Retry { row, page_arrived });
+            }
         }
         let after = resume_cursor(&row, server_device_id);
         drop(_work);
@@ -309,7 +347,13 @@ async fn pull_device(
         match frame.payload()? {
             DmHistorySharePayload::Close(close) => {
                 return Ok(match close.code {
-                    DmHistoryShareCloseCode::GONE => DeviceResult::Gone,
+                    DmHistoryShareCloseCode::GONE => {
+                        tracing::info!(
+                            page_arrived,
+                            "dm history share: a friend device answered GONE"
+                        );
+                        DeviceResult::Gone
+                    }
                     _ => DeviceResult::Retry { row, page_arrived },
                 });
             }
@@ -330,6 +374,7 @@ async fn pull_device(
                     (false, Some(next))
                         if after.is_some_and(|after| !cursor_below(next, after)) =>
                     {
+                        tracing::info!("dm history share: a friend's page cursor did not move");
                         return Ok(DeviceResult::Gone);
                     }
                     _ => {}
@@ -341,8 +386,19 @@ async fn pull_device(
                 else {
                     return Ok(DeviceResult::Retry { row, page_arrived });
                 };
-                if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
-                    return Ok(DeviceResult::Gone);
+                match grant_binding(app, identity, device, peer_account, grant)? {
+                    Binding::Current => {}
+                    Binding::Gone(reason) => {
+                        tracing::info!(reason, "dm history share: the grant ended with a page");
+                        return Ok(DeviceResult::Gone);
+                    }
+                    Binding::Unsettled(reason) => {
+                        tracing::info!(
+                            reason,
+                            "dm history share: the friend's state is settling; trying later"
+                        );
+                        return Ok(DeviceResult::Retry { row, page_arrived });
+                    }
                 }
                 let page_entries = u32::try_from(page.entries.as_slice().len()).unwrap_or(u32::MAX);
                 if entries_pulled.saturating_add(page_entries) > MAX_PULL_ENTRIES {
@@ -421,15 +477,24 @@ fn resume_cursor(
 
 /// Whether the stored grant still holds: this account's device signed it, this device asked,
 /// the friendship still stands, and the grant started after that friendship and any lifted block.
+/// Whether the grant can be used now: [`Binding::Unsettled`] while the friend's manifest
+/// waits for a refresh or its contact state cannot be read, which a later pull clears; a
+/// restored device's friend often needs one (real network rank 38, round 9).
+enum Binding {
+    Current,
+    Gone(&'static str),
+    Unsettled(&'static str),
+}
+
 /// The grant's own binding and the current friend gate, checked before the session and again
 /// before every page.
-fn grant_binding_is_current(
+fn grant_binding(
     app: &HubApp,
     identity: LocalIdentity,
     device: &DeviceKeyBundle,
     peer_account: AccountId,
     grant: &SignedDmHistoryShareGrant,
-) -> Result<bool, dm_history::DmHistoryError> {
+) -> Result<Binding, dm_history::DmHistoryError> {
     let unsigned = &grant.unsigned;
     if unsigned.owner_account_id != peer_account
         || unsigned.requester_account_id != identity.account_id()
@@ -438,7 +503,7 @@ fn grant_binding_is_current(
         || unsigned.requester_device_id != device.device_id()
         || unsigned.requester_device_generation != device.generation()
     {
-        return Ok(false);
+        return Ok(Binding::Gone("grant binding"));
     }
     let manifest = match crate::delivery_retry::recipient_devices::current_manifest(
         app,
@@ -446,7 +511,7 @@ fn grant_binding_is_current(
         peer_account,
     ) {
         Ok(manifest) => manifest,
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(Binding::Unsettled("friend manifest not current")),
     };
     let Some(signer) = manifest
         .id_body
@@ -458,19 +523,20 @@ fn grant_binding_is_current(
                 && entry.device_generation == unsigned.signer_device_generation
         })
     else {
-        return Ok(false);
+        return Ok(Binding::Gone("grant signer not in the friend's manifest"));
     };
     if hub_crypto::verify_dm_history_share_grant_signature(signer.signing_public_key, grant)
         .is_err()
     {
-        return Ok(false);
+        return Ok(Binding::Gone("grant signature"));
     }
-    if !crate::dm_history_share::contact_is_friend(app, identity.account_id(), peer_account)
-        .unwrap_or(false)
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(
+        match crate::dm_history_share::contact_is_friend(app, identity.account_id(), peer_account) {
+            Ok(true) => Binding::Current,
+            Ok(false) => Binding::Gone("not a current friend"),
+            Err(_) => Binding::Unsettled("friend state unreadable"),
+        },
+    )
 }
 
 fn done_report(row: &OutgoingShare) -> PullReport {
