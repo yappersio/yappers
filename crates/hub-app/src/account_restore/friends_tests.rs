@@ -63,9 +63,19 @@ fn a_lookup_waits_and_backs_off_across_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let start = 1_000_000;
     let mut schedule = ProbeSchedule::load(directory.path(), start);
-    assert!(schedule.admit(peer(1), start, ProbeCause::FailedDelivery));
+    assert!(schedule.admit(
+        peer(1),
+        start,
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW
+    ));
     assert!(
-        !schedule.admit(peer(1), start + 1, ProbeCause::FailedDelivery),
+        !schedule.admit(
+            peer(1),
+            start + 1,
+            ProbeCause::FailedDelivery,
+            MIN_PROBES_PER_WINDOW
+        ),
         "a second failed delivery does not look the friend up again"
     );
     schedule.record(peer(1), false);
@@ -76,13 +86,24 @@ fn a_lookup_waits_and_backs_off_across_a_restart() {
         !restarted.admit(
             peer(1),
             start + PROBE_BASE_COOLDOWN_MS - 1,
-            ProbeCause::FailedDelivery
+            ProbeCause::FailedDelivery,
+            MIN_PROBES_PER_WINDOW,
         ),
         "a restart keeps the wait"
     );
-    assert!(restarted.admit(peer(2), start + 2, ProbeCause::FailedDelivery));
+    assert!(restarted.admit(
+        peer(2),
+        start + 2,
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW
+    ));
     let second = start + PROBE_BASE_COOLDOWN_MS;
-    assert!(restarted.admit(peer(1), second, ProbeCause::FailedDelivery));
+    assert!(restarted.admit(
+        peer(1),
+        second,
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW
+    ));
     restarted.record(peer(1), false);
     restarted.store(directory.path()).unwrap();
 
@@ -91,25 +112,38 @@ fn a_lookup_waits_and_backs_off_across_a_restart() {
         !restarted.admit(
             peer(1),
             second + 2 * PROBE_BASE_COOLDOWN_MS - 1,
-            ProbeCause::FailedDelivery
+            ProbeCause::FailedDelivery,
+            MIN_PROBES_PER_WINDOW,
         ),
         "an empty lookup doubled the next wait, and the restart kept it"
     );
     let third = second + 2 * PROBE_BASE_COOLDOWN_MS;
-    assert!(restarted.admit(peer(1), third, ProbeCause::FailedDelivery));
+    assert!(restarted.admit(
+        peer(1),
+        third,
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW
+    ));
     restarted.record(peer(1), true);
     assert!(!restarted.admit(
         peer(1),
         third + 4 * PROBE_BASE_COOLDOWN_MS - 1,
-        ProbeCause::FailedDelivery
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW,
     ));
     let fourth = third + 4 * PROBE_BASE_COOLDOWN_MS;
-    assert!(restarted.admit(peer(1), fourth, ProbeCause::FailedDelivery));
+    assert!(restarted.admit(
+        peer(1),
+        fourth,
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW
+    ));
     assert!(
         restarted.admit(
             peer(1),
             fourth + PROBE_BASE_COOLDOWN_MS,
-            ProbeCause::FailedDelivery
+            ProbeCause::FailedDelivery,
+            MIN_PROBES_PER_WINDOW,
         ),
         "a live locator found resets the wait to its base"
     );
@@ -124,7 +158,12 @@ fn the_wait_starts_at_six_locator_lifetimes_and_stays_capped() {
     let mut schedule = ProbeSchedule::default();
     let mut now = 0;
     for _ in 0..10 {
-        assert!(schedule.admit(peer(1), now, ProbeCause::FailedDelivery));
+        assert!(schedule.admit(
+            peer(1),
+            now,
+            ProbeCause::FailedDelivery,
+            MIN_PROBES_PER_WINDOW
+        ));
         schedule.record(peer(1), false);
         now += PROBE_MAX_COOLDOWN_MS;
     }
@@ -134,18 +173,43 @@ fn the_wait_starts_at_six_locator_lifetimes_and_stays_capped() {
 fn a_startup_lookup_keeps_the_wait_and_a_restoring_friend_skips_it() {
     let start = 10_000_000;
     let mut schedule = ProbeSchedule::default();
-    assert!(schedule.admit(peer(1), start, ProbeCause::FailedDelivery));
+    assert!(schedule.admit(
+        peer(1),
+        start,
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW
+    ));
     schedule.record(peer(1), false);
     let before = schedule.entries[&peer(1)];
-    assert!(schedule.admit(peer(1), start + 1, ProbeCause::Startup));
+    assert!(schedule.admit(
+        peer(1),
+        start + 1,
+        ProbeCause::Startup,
+        MIN_PROBES_PER_WINDOW
+    ));
     assert_eq!(
         schedule.entries[&peer(1)],
         before,
         "a startup lookup changes no wait"
     );
-    assert!(!schedule.admit(peer(1), start + 2, ProbeCause::FailedDelivery));
-    assert!(schedule.admit(peer(1), start + 3, ProbeCause::Restoring));
-    assert!(schedule.admit(peer(2), start + 4, ProbeCause::Startup));
+    assert!(!schedule.admit(
+        peer(1),
+        start + 2,
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW
+    ));
+    assert!(schedule.admit(
+        peer(1),
+        start + 3,
+        ProbeCause::Restoring,
+        MIN_PROBES_PER_WINDOW
+    ));
+    assert!(schedule.admit(
+        peer(2),
+        start + 4,
+        ProbeCause::Startup,
+        MIN_PROBES_PER_WINDOW
+    ));
     assert!(!schedule.entries.contains_key(&peer(2)));
 }
 
@@ -154,14 +218,52 @@ fn lookups_stay_within_the_window_budget() {
     let start = 5_000_000;
     let mut schedule = ProbeSchedule::default();
     let admitted = (0..=u8::MAX)
-        .filter(|byte| schedule.admit(peer(*byte), start, ProbeCause::FailedDelivery))
+        .filter(|byte| {
+            schedule.admit(
+                peer(*byte),
+                start,
+                ProbeCause::FailedDelivery,
+                MIN_PROBES_PER_WINDOW,
+            )
+        })
         .count();
-    assert_eq!(admitted, MAX_PROBES_PER_WINDOW as usize);
+    assert_eq!(admitted, MIN_PROBES_PER_WINDOW as usize);
     assert!(schedule.admit(
         peer(200),
         start + PROBE_WINDOW_MS,
-        ProbeCause::FailedDelivery
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW,
     ));
+}
+
+/// Owner 2026-11-22: a device with thousands of friends gets a lookup budget that grows with
+/// them, so a restoring friend among 3,000 is found within the hour, while a small circle keeps
+/// the old floor; the relays' spacing per lookup is unchanged.
+#[test]
+fn the_lookup_budget_scales_with_the_friend_count() {
+    assert_eq!(probes_per_window(0), MIN_PROBES_PER_WINDOW);
+    assert_eq!(probes_per_window(100), MIN_PROBES_PER_WINDOW);
+    assert_eq!(probes_per_window(3_000), 750);
+    assert!(probes_per_window(16_384) >= 4_096);
+    let start = 5_000_000;
+    let mut schedule = ProbeSchedule::default();
+    let budget = probes_per_window(3_000);
+    let admitted = (0..3_000_u32)
+        .filter(|index| {
+            let mut id = [9; 32];
+            id[..4].copy_from_slice(&index.to_be_bytes());
+            schedule.admit(
+                AccountId::from_bytes(id),
+                start,
+                ProbeCause::FailedDelivery,
+                budget,
+            )
+        })
+        .count();
+    assert_eq!(admitted, 750);
+    // Spaced by LOOKUP_SPACING, an hour's budget of 750 takes about an hour of lookups: the
+    // whole circle is looked up in about four hours instead of 94 (3,000 / 32).
+    assert!(u64::from(budget) * LOOKUP_SPACING.as_secs() <= 3_750);
 }
 
 #[test]
@@ -180,7 +282,12 @@ fn remembered_waits_stay_bounded() {
     }
     let mut schedule = ProbeSchedule::decode(&full, now_ms);
     assert_eq!(schedule.entries.len(), MAX_REMEMBERED_PROBES);
-    assert!(schedule.admit(peer(1), now_ms, ProbeCause::FailedDelivery));
+    assert!(schedule.admit(
+        peer(1),
+        now_ms,
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW
+    ));
     assert_eq!(schedule.entries.len(), MAX_REMEMBERED_PROBES);
     assert!(
         !schedule.entries.contains_key(&remembered(0)),
@@ -210,13 +317,15 @@ fn an_unreadable_torn_or_stretched_wait_file_is_tolerated() {
     assert!(!schedule.admit(
         peer(3),
         now_ms + PROBE_BASE_COOLDOWN_MS - 1,
-        ProbeCause::FailedDelivery
+        ProbeCause::FailedDelivery,
+        MIN_PROBES_PER_WINDOW,
     ));
     assert!(
         schedule.admit(
             peer(3),
             now_ms + PROBE_BASE_COOLDOWN_MS,
-            ProbeCause::FailedDelivery
+            ProbeCause::FailedDelivery,
+            MIN_PROBES_PER_WINDOW,
         ),
         "a clock set back cannot stretch a wait"
     );
@@ -350,9 +459,17 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
 
     // Friends past the limit are refused, and every admitted friend was queued.
     for index in 1..MAX_RENDEZVOUS_HOLDERS {
-        let index = u8::try_from(index).unwrap();
-        let grant = owner.grant_for(peer(100 + index)).unwrap();
-        let source = endpoint_id(index + 20);
+        let index = u16::try_from(index).unwrap().to_be_bytes();
+        let mut holder = [0xa0; 32];
+        holder[..2].copy_from_slice(&index);
+        let grant = owner.grant_for(AccountId::from_bytes(holder)).unwrap();
+        let mut seed = [0x5c; 32];
+        seed[..2].copy_from_slice(&index);
+        let source = IrohEndpointId::from_bytes(
+            *hub_net::IrohSecretKey::from_bytes(&seed)
+                .public()
+                .as_bytes(),
+        );
         handler
             .admit(
                 &holder_hint(&grant, &restore, source, routes()),

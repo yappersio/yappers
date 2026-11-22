@@ -28,12 +28,14 @@
 //!   bounded by [`PROBE_TIMEOUT`]. Each friend's next allowed lookup and its run of empty
 //!   lookups are kept on disk, so a restart resumes the wait: [`PROBE_BASE_COOLDOWN_MS`] (six
 //!   locator lifetimes) after a lookup, doubling with each empty one up to
-//!   [`PROBE_MAX_COOLDOWN_MS`], and at most [`MAX_PROBES_PER_WINDOW`] lookups an hour across
-//!   all friends.
+//!   [`PROBE_MAX_COOLDOWN_MS`], and at most [`probes_per_window`] lookups an hour across all
+//!   friends: [`MIN_PROBES_PER_WINDOW`], or one per four friends for a larger circle, so a
+//!   device with thousands of friends finds a restoring one in minutes, not days. The pkarr
+//!   relays' politeness stays per lookup ([`LOOKUP_SPACING`]), whatever the budget.
 //!
 //! The restoring side ([`RendezvousHandler`]) admits a hint only with its friend's holder proof,
-//! one candidate per friend account and at most [`MAX_RENDEZVOUS_HOLDERS`] of them, so no
-//! outsider takes a read slot.
+//! one candidate per friend account and at most [`MAX_RENDEZVOUS_HOLDERS`] of them (a full friend
+//! list), so no outsider takes a read slot and no friend is turned away.
 use super::*;
 use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
@@ -182,8 +184,9 @@ impl crate::HubApp {
 mod history;
 pub(crate) use history::history_handler;
 
-/// The friend accounts one restore attempt takes candidates from.
-pub(crate) const MAX_RENDEZVOUS_HOLDERS: usize = 64;
+/// The friend accounts one restore attempt takes candidates from: every friend it can have. Only
+/// a hint with a valid holder proof, which only a friend this account granted can make, takes one.
+pub(crate) const MAX_RENDEZVOUS_HOLDERS: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
 /// The restoring device's side of the rendezvous: admits a friend's hint as a history-read
 /// candidate only when the hint carries that friend's holder proof for this restore.
@@ -346,18 +349,27 @@ pub(crate) const PROBE_MAX_COOLDOWN_MS: u64 = 6 * 60 * 60 * 1_000;
 const MAX_COUNTED_MISSES: u8 = 4;
 /// The rolling window the lookup budget counts in.
 const PROBE_WINDOW_MS: u64 = 60 * 60 * 1_000;
-/// Lookups in one window, whichever friends they are for.
-pub(crate) const MAX_PROBES_PER_WINDOW: u32 = 32;
+/// The least lookups in one window, whichever friends they are for.
+pub(crate) const MIN_PROBES_PER_WINDOW: u32 = 32;
 /// Friends whose wait is kept; the one ending first is forgotten first.
-const MAX_REMEMBERED_PROBES: usize = 256;
+const MAX_REMEMBERED_PROBES: usize = 4_096;
 const MAX_ACTIVE_PROBES: usize = 4;
-const MAX_QUEUED_PROBES: usize = 128;
+const MAX_QUEUED_PROBES: usize = 1_024;
 const PROBES_FILE: &str = "friend-recovery-probes.bin";
 const STAGED_PROBES_FILE: &str = "friend-recovery-probes.bin.tmp";
 /// Version 2 adds each friend's run of empty lookups; a version 1 file reads as empty.
 const PROBES_MAGIC: &[u8; 8] = b"HUBFRP2\0";
 const PROBE_ENTRY_BYTES: usize = 32 + 8 + 1;
 const MAX_PROBES_FILE_BYTES: usize = PROBES_MAGIC.len() + MAX_REMEMBERED_PROBES * PROBE_ENTRY_BYTES;
+
+/// Lookups in one window for a device with `friends` accepted friends: [`MIN_PROBES_PER_WINDOW`],
+/// or one per four friends past that. [`LOOKUP_SPACING`] still spaces every lookup, so the relays
+/// never see more than one GET per spacing from this device.
+pub(crate) fn probes_per_window(friends: usize) -> u32 {
+    u32::try_from(friends.div_ceil(4))
+        .unwrap_or(u32::MAX)
+        .max(MIN_PROBES_PER_WINDOW)
+}
 
 /// The wait after a lookup that follows `misses` empty ones.
 fn probe_cooldown(misses: u8) -> u64 {
@@ -384,10 +396,10 @@ struct ProbeSchedule {
 }
 
 impl ProbeSchedule {
-    /// Admits one lookup of `peer` at `now_ms` for `cause` and starts its wait; refused while
-    /// the window's budget runs, or the friend's wait does unless the friend restores. A startup
-    /// lookup leaves the friend's wait as it was.
-    fn admit(&mut self, peer: AccountId, now_ms: u64, cause: ProbeCause) -> bool {
+    /// Admits one lookup of `peer` at `now_ms` for `cause` and starts its wait; refused once the
+    /// window's `budget` ([`probes_per_window`]) is spent, or while the friend's wait runs unless
+    /// the friend restores. A startup lookup leaves the friend's wait as it was.
+    fn admit(&mut self, peer: AccountId, now_ms: u64, cause: ProbeCause, budget: u32) -> bool {
         let misses = match self.entries.get(&peer) {
             Some(entry) if entry.until_ms > now_ms && cause == ProbeCause::FailedDelivery => {
                 return false;
@@ -399,7 +411,7 @@ impl ProbeSchedule {
             self.window_start_ms = now_ms;
             self.window_probes = 0;
         }
-        if self.window_probes >= MAX_PROBES_PER_WINDOW {
+        if self.window_probes >= budget {
             return false;
         }
         self.window_probes += 1;
@@ -982,7 +994,13 @@ impl FriendRecoveryDiscovery {
                     let Some(registry) = registry.as_ref() else {
                         continue;
                     };
-                    if !schedule.admit(peer, unix_now_ms_saturating(), cause) {
+                    let budget = weak
+                        .upgrade()
+                        .and_then(|app| app.current_view(local).ok())
+                        .map_or(MIN_PROBES_PER_WINDOW, |view| {
+                            probes_per_window(view.state().live_friend_slots as usize)
+                        });
+                    if !schedule.admit(peer, unix_now_ms_saturating(), cause, budget) {
                         continue;
                     }
                     if !cause.keeps_wait()
