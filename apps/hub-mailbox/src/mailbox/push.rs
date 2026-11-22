@@ -92,7 +92,7 @@ impl PushGateway {
         ) else {
             return;
         };
-        if !self.client.introduce(bytes, descriptor.expires_at).await {
+        if !self.client.introduce(&bytes, descriptor.expires_at).await {
             tracing::debug!(
                 target: crate::PUSH_DISPATCH_TARGET,
                 "mailbox push: gateway introduction failed; retrying in a minute"

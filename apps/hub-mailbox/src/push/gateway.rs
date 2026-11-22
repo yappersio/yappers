@@ -127,17 +127,45 @@ impl GatewayClient {
         system_now_ms().is_some_and(|now| now >= self.next_introduction_ms.load(Ordering::Relaxed))
     }
 
+    /// The store's canonical Describe answer in an introduction envelope
+    /// this mailbox's endpoint key signs, so only it can introduce itself.
+    fn signed_introduction(&self, description: &[u8]) -> Option<Vec<u8>> {
+        let mut nonce = [0_u8; 16];
+        getrandom::fill(&mut nonce).ok()?;
+        let introduction = hub_crypto::push::PushIntroduction {
+            endpoint: IrohEndpointId::from_bytes(*self.signer.public().as_bytes()),
+            issued_at_ms: system_now_ms()?,
+            nonce,
+            description,
+        };
+        let signature = self
+            .signer
+            .sign(&hub_crypto::push::push_introduction_signing_message(
+                introduction.endpoint,
+                introduction.issued_at_ms,
+                nonce,
+                description,
+            ));
+        Some(hub_crypto::push::encode_push_introduction(
+            introduction,
+            Ed25519Signature::from_bytes(signature.to_bytes()),
+        ))
+    }
+
     /// Sends the store's canonical Describe answer, whose descriptor expires
     /// at `expires_at_ms`. A failure waits a minute before the next try.
-    pub(crate) async fn introduce(&self, description: Vec<u8>, expires_at_ms: u64) -> bool {
-        let introduced = self
-            .http
-            .post(self.introduce_url.clone())
-            .header(reqwest::header::CONTENT_TYPE, CONTENT_TYPE)
-            .body(description)
-            .send()
-            .await
-            .is_ok_and(|response| response.status().is_success());
+    pub(crate) async fn introduce(&self, description: &[u8], expires_at_ms: u64) -> bool {
+        let introduced = match self.signed_introduction(description) {
+            Some(body) => self
+                .http
+                .post(self.introduce_url.clone())
+                .header(reqwest::header::CONTENT_TYPE, CONTENT_TYPE)
+                .body(body)
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success()),
+            None => false,
+        };
         let now = system_now_ms().unwrap_or(0);
         let next = if introduced {
             expires_at_ms.saturating_sub(REINTRODUCE_BEFORE_EXPIRY_MS)
@@ -352,7 +380,7 @@ Content-Length: 0
             Err(BatchError::Unintroduced)
         );
         assert!(client.introduction_due());
-        assert!(!client.introduce(vec![1], u64::MAX).await);
+        assert!(!client.introduce(&[1], u64::MAX).await);
         assert!(!client.introduction_due());
     }
 }

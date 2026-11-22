@@ -29,18 +29,40 @@ use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct GatewayConfig {
     pub listen: SocketAddr,
     pub hpke_keys: Vec<PathBuf>,
     pub apns: Option<ApnsSection>,
     pub fcm: Option<FcmSection>,
-    #[serde(default)]
     pub limits: LimitsSection,
-    #[serde(default)]
     pub mailboxes: BTreeMap<String, MailboxRate>,
+    /// What the gateway ignored in `[limits]`, to log at startup.
+    pub warnings: Vec<String>,
 }
+
+/// The file as written. `[limits]` is read key by key, so an old or
+/// mistyped key there is a warning, never a gateway that does not start.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    listen: SocketAddr,
+    hpke_keys: Vec<PathBuf>,
+    apns: Option<ApnsSection>,
+    fcm: Option<FcmSection>,
+    #[serde(default)]
+    limits: toml::Table,
+    #[serde(default)]
+    mailboxes: BTreeMap<String, MailboxRate>,
+}
+
+/// `[limits]` keys of the old static allowlist, now ignored.
+const RETIRED_LIMITS: [&str; 4] = [
+    "unknown_mailboxes",
+    "unknown_mailbox_per_second",
+    "unknown_mailbox_burst",
+    "unknown_mailbox_per_day",
+];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,8 +89,7 @@ pub struct MailboxRate {
     pub block: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Copy, Debug)]
 /// One device token's budget. Past it a wake is handed back for a retry,
 /// never dropped: the mailbox coalesces and sends it again.
 pub struct LimitsSection {
@@ -89,21 +110,64 @@ impl Default for LimitsSection {
     }
 }
 
+impl LimitsSection {
+    /// Reads `[limits]` key by key: a retired, unknown, mistyped or zero
+    /// value keeps its default and adds a warning naming the key (never the
+    /// value).
+    fn read(table: &toml::Table, warnings: &mut Vec<String>) -> Self {
+        let mut limits = Self::default();
+        for (key, value) in table {
+            let number = value
+                .as_integer()
+                .and_then(|value| u64::try_from(value).ok())
+                .filter(|value| *value > 0);
+            let set = match key.as_str() {
+                "message_spacing_ms" => number.map(|value| limits.message_spacing_ms = value),
+                "call_spacing_ms" => number.map(|value| limits.call_spacing_ms = value),
+                "messages_per_hour" => number
+                    .and_then(|value| u32::try_from(value).ok())
+                    .map(|value| limits.messages_per_hour = value),
+                "calls_per_hour" => number
+                    .and_then(|value| u32::try_from(value).ok())
+                    .map(|value| limits.calls_per_hour = value),
+                retired if RETIRED_LIMITS.contains(&retired) => {
+                    warnings.push(format!(
+                        "[limits] {retired} is retired and ignored: mailbox stores now introduce themselves; remove it"
+                    ));
+                    continue;
+                }
+                other => {
+                    warnings.push(format!("[limits] unknown key {other:?} ignored"));
+                    continue;
+                }
+            };
+            if set.is_none() {
+                warnings.push(format!(
+                    "[limits] {key} is not a positive whole number; its default is used"
+                ));
+            }
+        }
+        limits
+    }
+}
+
 impl GatewayConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Self =
+        let raw: RawConfig =
             toml::from_str(text).map_err(|_| "invalid gateway configuration".to_owned())?;
-        if config.hpke_keys.is_empty() || config.hpke_keys.len() > 2 {
+        if raw.hpke_keys.is_empty() || raw.hpke_keys.len() > 2 {
             return Err("hpke_keys names the current key, and at most one before it".to_owned());
         }
-        let limits = config.limits;
-        if limits.messages_per_hour == 0
-            || limits.calls_per_hour == 0
-            || limits.message_spacing_ms == 0
-            || limits.call_spacing_ms == 0
-        {
-            return Err("a [limits] value is zero".to_owned());
-        }
+        let mut warnings = Vec::new();
+        let config = Self {
+            limits: LimitsSection::read(&raw.limits, &mut warnings),
+            listen: raw.listen,
+            hpke_keys: raw.hpke_keys,
+            apns: raw.apns,
+            fcm: raw.fcm,
+            mailboxes: raw.mailboxes,
+            warnings,
+        };
         for (id, rate) in &config.mailboxes {
             if id.len() != 64 || data_encoding::HEXLOWER.decode(id.as_bytes()).is_err() {
                 return Err(format!("[mailboxes] {id:?} is not a 64-hex endpoint id"));
@@ -148,10 +212,24 @@ mod tests {
                 "{bad}"
             );
         }
+        let old = GatewayConfig::parse(&format!(
+            "{text}[limits]\nunknown_mailboxes = true\nunknown_mailbox_per_day = 5000\nmesages_per_hour = 9\ncalls_per_hour = 0\nmessages_per_hour = 600\n"
+        ))
+        .expect("old or mistyped [limits] keys never stop the gateway");
+        assert_eq!(old.limits.messages_per_hour, 600);
+        assert_eq!(old.limits.calls_per_hour, 120, "a zero keeps its default");
+        assert_eq!(old.warnings.len(), 4, "{:?}", old.warnings);
         assert!(
-            GatewayConfig::parse(&format!("{text}[limits]\nunknown_mailboxes = true\n")).is_err(),
-            "the old allowlist switch is gone"
+            old.warnings
+                .iter()
+                .any(|warning| warning.contains("calls_per_hour"))
         );
+        assert!(
+            old.warnings
+                .iter()
+                .any(|warning| warning.contains("mesages_per_hour"))
+        );
+        assert!(config.warnings.is_empty());
         assert!(GatewayConfig::parse("listen = \"127.0.0.1:1\"\nhpke_keys = []\n").is_err());
         assert!(
             GatewayConfig::parse("listen = \"127.0.0.1:1\"\nhpke_keys = [\"/k\"]\nother = 1\n")

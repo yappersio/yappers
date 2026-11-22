@@ -17,7 +17,7 @@ use hub_core::{
         PushRegistrationPlain, PushWakeBatchBody, SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES,
         SealedPushRegistration, SealedPushRegistrationExt, SignedPushWakeBatch,
     },
-    wire::{Ed25519PublicKey, WireVersion, X25519PublicKey},
+    wire::{Ed25519PublicKey, Ed25519Signature, WireVersion, X25519PublicKey},
 };
 use zeroize::Zeroizing;
 
@@ -163,6 +163,89 @@ pub fn verify_push_wake_batch(
         signed.signature,
     )?;
     Ok(body)
+}
+
+/// The context every push introduction signature starts with. No canonical
+/// transcript starts with it, so an endpoint signature over one can never be
+/// taken for another kind.
+const PUSH_INTRODUCTION_CONTEXT: &[u8] = b"hub.push-introduction.v1\0";
+/// Endpoint id, issue time, nonce and signature before the description.
+const PUSH_INTRODUCTION_HEADER_BYTES: usize = 32 + 8 + 16 + 64;
+
+/// A mailbox store's introduction to its push gateway: its signed service
+/// description, wrapped in an envelope its endpoint key signs, so only the
+/// endpoint's holder can introduce it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushIntroduction<'a> {
+    pub endpoint: IrohEndpointId,
+    pub issued_at_ms: u64,
+    pub nonce: [u8; 16],
+    /// The canonical Describe answer.
+    pub description: &'a [u8],
+}
+
+/// The message `endpoint` signs to introduce its store with `description`.
+#[must_use]
+pub fn push_introduction_signing_message(
+    endpoint: IrohEndpointId,
+    issued_at_ms: u64,
+    nonce: [u8; 16],
+    description: &[u8],
+) -> Vec<u8> {
+    let mut message = Vec::with_capacity(PUSH_INTRODUCTION_CONTEXT.len() + 32 + 8 + 16 + 32);
+    message.extend_from_slice(PUSH_INTRODUCTION_CONTEXT);
+    message.extend_from_slice(endpoint.as_bytes());
+    message.extend_from_slice(&issued_at_ms.to_be_bytes());
+    message.extend_from_slice(&nonce);
+    message.extend_from_slice(blake3::hash(description).as_bytes());
+    message
+}
+
+/// The request body of an introduction: endpoint id, issue time, nonce, the
+/// endpoint's signature, then the description.
+#[must_use]
+pub fn encode_push_introduction(
+    introduction: PushIntroduction<'_>,
+    signature: Ed25519Signature,
+) -> Vec<u8> {
+    let mut body =
+        Vec::with_capacity(PUSH_INTRODUCTION_HEADER_BYTES + introduction.description.len());
+    body.extend_from_slice(introduction.endpoint.as_bytes());
+    body.extend_from_slice(&introduction.issued_at_ms.to_be_bytes());
+    body.extend_from_slice(&introduction.nonce);
+    body.extend_from_slice(signature.as_bytes());
+    body.extend_from_slice(introduction.description);
+    body
+}
+
+/// `body`'s introduction, once its endpoint's signature checks out. Its
+/// freshness and its description are the caller's to check.
+pub fn verify_push_introduction(body: &[u8]) -> Result<PushIntroduction<'_>, CryptoError> {
+    if body.len() <= PUSH_INTRODUCTION_HEADER_BYTES {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let (header, description) = body.split_at(PUSH_INTRODUCTION_HEADER_BYTES);
+    let endpoint: [u8; 32] = header[..32].try_into().expect("32 bytes");
+    let issued_at: [u8; 8] = header[32..40].try_into().expect("8 bytes");
+    let nonce: [u8; 16] = header[40..56].try_into().expect("16 bytes");
+    let signature: [u8; 64] = header[56..].try_into().expect("64 bytes");
+    let introduction = PushIntroduction {
+        endpoint: IrohEndpointId::from_bytes(endpoint),
+        issued_at_ms: u64::from_be_bytes(issued_at),
+        nonce,
+        description,
+    };
+    verify_strict(
+        Ed25519PublicKey::from_bytes(endpoint),
+        &push_introduction_signing_message(
+            introduction.endpoint,
+            introduction.issued_at_ms,
+            nonce,
+            description,
+        ),
+        Ed25519Signature::from_bytes(signature),
+    )?;
+    Ok(introduction)
 }
 
 #[cfg(test)]

@@ -35,7 +35,7 @@ use tokio::time::Instant;
 mod admission;
 mod trust;
 use admission::Admission;
-use trust::{IntroduceError, Lru, StoreBudget, StoreKey};
+use trust::{IntroduceError, StoreKey, Trust};
 const WAKE_DEADLINE: Duration = Duration::from_secs(10);
 
 use crate::{
@@ -53,10 +53,18 @@ const REPLAY_CAPACITY: usize = 200_000;
 /// One mailbox's share of the replay window; past it the mailbox's own oldest
 /// nonce is evicted, never another mailbox's.
 const REPLAY_PER_MAILBOX: usize = 25_000;
-/// Introduced endpoints and store budgets held before the least recently used
-/// is evicted; an evicted store introduces itself again.
+/// Introduced endpoints and store budgets each tier holds before its least
+/// recently used is evicted; an evicted newcomer introduces itself again.
 const INTRODUCTION_CAPACITY: usize = 200_000;
 const STORE_CAPACITY: usize = 200_000;
+/// Wakes all unproven stores may send together, a second and in a burst:
+/// made-up stores are free, so this bounds how fast a flood of them can reach
+/// the providers. Pinned and proven stores never draw from it; a flood can
+/// only slow other newcomers' first wakes.
+const NEWCOMER_INGRESS: Rate = Rate {
+    per_second: 50.0,
+    burst: 128.0,
+};
 /// Device-token buckets held before the one nearest to refilled is evicted.
 const TOKEN_CAPACITY: usize = 1_000_000;
 const CONTENT_TYPE: &str = "application/x-hub-postcard";
@@ -94,9 +102,10 @@ struct Limits {
     replay: ReplayWindow<IrohEndpointId>,
     /// Pinned mailboxes, one bucket each: sized to the pins, so never full.
     pinned: Limiter<IrohEndpointId>,
-    /// Introduced endpoints: their store and the description's expiry.
-    introductions: Lru<IrohEndpointId, (StoreKey, u64)>,
-    stores: Lru<StoreKey, StoreBudget>,
+    /// Introductions and store budgets, in a proven and a newcomer tier.
+    trust: Trust,
+    /// Shared by unproven stores only.
+    newcomer_ingress: Limiter<()>,
     tokens: Limiter<[u8; 32]>,
 }
 
@@ -144,8 +153,8 @@ impl Gateway {
             state: Mutex::new(Limits {
                 replay: ReplayWindow::new(REPLAY_WINDOW, REPLAY_CAPACITY, REPLAY_PER_MAILBOX),
                 pinned: Limiter::new(pins.len().max(1)),
-                introductions: Lru::new(INTRODUCTION_CAPACITY),
-                stores: Lru::new(STORE_CAPACITY),
+                trust: Trust::new(INTRODUCTION_CAPACITY, STORE_CAPACITY),
+                newcomer_ingress: Limiter::new(1),
                 tokens: Limiter::new(TOKEN_CAPACITY),
             }),
             pins,
@@ -168,9 +177,9 @@ impl Gateway {
         match self.pins.get(&mailbox) {
             Some(Pin::Blocked) => Err((StatusCode::FORBIDDEN, "mailbox blocked")),
             Some(Pin::Rate(rates)) => Ok(Sender::Pinned(*rates)),
-            None => match self.limits().introductions.peek(&mailbox) {
-                Some((store, expires_at)) if *expires_at > now_ms => Ok(Sender::Store(*store)),
-                _ => Err((StatusCode::UNAUTHORIZED, "store not introduced")),
+            None => match self.limits().trust.store_of(&mailbox, now_ms) {
+                Some(store) => Ok(Sender::Store(store)),
+                None => Err((StatusCode::UNAUTHORIZED, "store not introduced")),
             },
         }
     }
@@ -260,25 +269,32 @@ fn retry_after(wait: Duration, reason: &'static str) -> Response {
         .into_response()
 }
 
-/// Takes a store's signed description; the store's endpoint may then send
-/// wakes until it expires. Nothing is charged: checking it costs two
-/// signature checks, the same as a wake batch's one.
+/// Takes a store's introduction: its signed description in an envelope its
+/// endpoint signed. The endpoint may then send wakes until the description
+/// expires. Nothing is charged: checking it costs three signature checks.
 async fn introduce(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     take_introduction(&gateway, &body)
 }
 
 fn take_introduction(gateway: &Gateway, body: &[u8]) -> Response {
-    match trust::verify_introduction(body, now_ms()) {
-        Ok((endpoint, _, _)) if matches!(gateway.pins.get(&endpoint), Some(Pin::Blocked)) => {
-            refuse(StatusCode::FORBIDDEN, "mailbox blocked")
+    let now_ms = now_ms();
+    let introduced = trust::verify_introduction(body, now_ms).and_then(|introduced| {
+        if matches!(gateway.pins.get(&introduced.endpoint), Some(Pin::Blocked)) {
+            return Ok(None);
         }
-        Ok((endpoint, store, expires_at)) => {
-            gateway
-                .limits()
-                .introductions
-                .insert(endpoint, (store, expires_at));
-            StatusCode::NO_CONTENT.into_response()
-        }
+        gateway
+            .limits()
+            .trust
+            .introduce(introduced, now_ms)
+            .map(|()| Some(introduced))
+    });
+    match introduced {
+        Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => refuse(StatusCode::FORBIDDEN, "mailbox blocked"),
+        Err(IntroduceError::Conflict) => refuse(
+            StatusCode::CONFLICT,
+            "endpoint introduced for another store",
+        ),
         Err(IntroduceError::Malformed) => {
             refuse(StatusCode::BAD_REQUEST, "not a service description")
         }
@@ -302,6 +318,7 @@ fn precheck(
     gateway: &Gateway,
     mailbox: IrohEndpointId,
     sender: Sender,
+    trusted: bool,
     nonce: [u8; 16],
     issued_at_ms: u64,
     wake_count: usize,
@@ -313,13 +330,18 @@ fn precheck(
     }
     let cost = wake_count as f64;
     let wait = match sender {
-        Sender::Pinned(rates) => limits.pinned.wait_existing(mailbox, &rates, cost, now),
-        Sender::Store(store) => limits
-            .stores
-            .peek(&store)
-            .map_or(Duration::ZERO, |budget| budget.wait(cost, now)),
+        Sender::Pinned(_) => limits.pinned.wait_existing(mailbox, cost, now),
+        Sender::Store(store) => limits.trust.wait(&store, cost, now),
     };
-    (!wait.is_zero()).then(|| retry_after(wait, "mailbox rate"))
+    if !wait.is_zero() {
+        return Some(retry_after(wait, "mailbox rate"));
+    }
+    let ingress = if trusted {
+        Duration::ZERO
+    } else {
+        limits.newcomer_ingress.wait_existing((), cost, now)
+    };
+    (!ingress.is_zero()).then(|| retry_after(ingress, "gateway busy"))
 }
 
 async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
@@ -342,11 +364,7 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     };
     let trusted = match sender {
         Sender::Pinned(_) => true,
-        Sender::Store(store) => gateway
-            .limits()
-            .stores
-            .peek(&store)
-            .is_some_and(StoreBudget::proven),
+        Sender::Store(store) => gateway.limits().trust.is_proven(&store),
     };
     let wakes = batch.wakes.into_inner();
     let wake_count = wakes.len();
@@ -363,6 +381,7 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
         &gateway,
         mailbox,
         sender,
+        trusted,
         batch.nonce,
         batch.issued_at_ms,
         wake_count,
@@ -379,8 +398,10 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
         }
         prepared.push((registration, wake.class, permit));
     }
-    // One lock: a replay refuses first, then the store's budget; only an
-    // admitted batch is remembered, so a refused one uses no replay room.
+    // One lock: a replay refuses first, then a store already past its budget
+    // (without charging the newcomers' ingress), then the ingress, then the
+    // budget is charged. Only an admitted batch is remembered, so a refused
+    // one uses no replay room.
     {
         let now = Instant::now();
         let mut limits = gateway.limits();
@@ -392,24 +413,30 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
         )) {
             return refused;
         }
-        let taken = match sender {
-            Sender::Pinned(rates) => limits.pinned.take(mailbox, &rates, wake_count as f64, now),
-            Sender::Store(store) => {
-                if let Some(introduced) = limits.introductions.peek(&mailbox).copied() {
-                    limits.introductions.insert(mailbox, introduced);
-                }
-                limits
-                    .stores
-                    .entry(store, || StoreBudget::new(now))
-                    .take(wake_count as f64, now)
+        let cost = wake_count as f64;
+        if let Sender::Store(store) = sender {
+            let wait = limits.trust.wait(&store, cost, now);
+            if !wait.is_zero() {
+                return retry_after(wait, "mailbox rate");
             }
+            if !trusted
+                && let Err(wait) = limits
+                    .newcomer_ingress
+                    .take((), &[NEWCOMER_INGRESS], cost, now)
+            {
+                return retry_after(wait, "gateway busy");
+            }
+        }
+        let taken = match sender {
+            Sender::Pinned(rates) => limits.pinned.take(mailbox, &rates, cost, now),
+            Sender::Store(store) => limits.trust.take(mailbox, store, cost, now),
         };
         if let Err(wait) = taken {
             return retry_after(wait, "mailbox rate");
         }
         limits
             .replay
-            .record(mailbox, batch.nonce, batch.issued_at_ms, now);
+            .record(mailbox, batch.nonce, batch.issued_at_ms, trusted, now);
     }
     let mut results = vec![PushWakeResult::RETRY; prepared.len()];
     // Whether each result tells of the store: a registration that did not
@@ -441,11 +468,15 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     }
     if let Sender::Store(store) = sender {
         let now = Instant::now();
-        let mut limits = gateway.limits();
-        let budget = limits.stores.entry(store, || StoreBudget::new(now));
-        for (result, _) in results.iter().zip(&counted).filter(|(_, counts)| **counts) {
-            budget.record(*result, now);
-        }
+        let counted_results = results
+            .iter()
+            .zip(&counted)
+            .filter(|(_, counts)| **counts)
+            .map(|(result, _)| *result);
+        gateway
+            .limits()
+            .trust
+            .record(mailbox, store, counted_results, now);
     }
     // One line per batch: the counts, never a token or a mailbox key (m12).
     let count = |kind: PushWakeResult| results.iter().filter(|result| **result == kind).count();
@@ -603,7 +634,17 @@ mod tests {
         /// This mailbox's store description, signed by its own service key,
         /// offering push when `flags` says so.
         fn description(&self, flags: u32, issued_at: u64) -> Vec<u8> {
-            let marker = self.signer.to_bytes()[0];
+            self.description_by(self.signer.to_bytes()[0], self.mailbox(), flags, issued_at)
+        }
+
+        /// A description of `endpoint` by service `marker`, any key may sign.
+        fn description_by(
+            &self,
+            marker: u8,
+            endpoint: IrohEndpointId,
+            flags: u32,
+            issued_at: u64,
+        ) -> Vec<u8> {
             let service = hub_crypto::mailbox::MailboxSigningKey::from_seed(
                 zeroize::Zeroizing::new([marker.wrapping_add(100); 32]),
             );
@@ -611,7 +652,7 @@ mod tests {
                 .sign_service_description(
                     hub_core::mailbox::service::Descriptor {
                         store_id: hub_core::mailbox::ids::StoreId::from_bytes([marker; 16]),
-                        endpoint: self.mailbox().as_bytes().to_owned(),
+                        endpoint: endpoint.as_bytes().to_owned(),
                         service_key: service.public_key().into_bytes(),
                         region: BoundedBytes::new(b"eu-1".to_vec()).unwrap(),
                         relays: BoundedVec::new(Vec::new()).unwrap(),
@@ -638,13 +679,38 @@ mod tests {
             .unwrap()
         }
 
+        /// `description` in an introduction envelope this mailbox's endpoint
+        /// key signs, naming `endpoint`.
+        fn envelope_for(&self, endpoint: IrohEndpointId, description: &[u8]) -> Vec<u8> {
+            let introduction = hub_crypto::push::PushIntroduction {
+                endpoint,
+                issued_at_ms: now_ms(),
+                nonce: [7; 16],
+                description,
+            };
+            let signature = ed25519_dalek::Signer::sign(
+                &self.signer,
+                &hub_crypto::push::push_introduction_signing_message(
+                    endpoint,
+                    introduction.issued_at_ms,
+                    introduction.nonce,
+                    description,
+                ),
+            );
+            hub_crypto::push::encode_push_introduction(
+                introduction,
+                Ed25519Signature::from_bytes(signature.to_bytes()),
+            )
+        }
+
+        fn envelope(&self, description: &[u8]) -> Vec<u8> {
+            self.envelope_for(self.mailbox(), description)
+        }
+
         /// Introduces this mailbox's store as the mailbox does.
         fn introduce(&self) -> StatusCode {
-            take_introduction(
-                &self.gateway,
-                &self.description(hub_core::mailbox::service::OPTIONAL_PUSH, now_ms()),
-            )
-            .status()
+            let description = self.description(hub_core::mailbox::service::OPTIONAL_PUSH, now_ms());
+            take_introduction(&self.gateway, &self.envelope(&description)).status()
         }
 
         fn introduced(self) -> Self {

@@ -45,10 +45,14 @@ delivery checks happen on the host; this repository work does not deploy anythin
   `apps/hub-mailbox/src/cli.rs`). us-1 sets it in the `zz-push.conf` drop-in.
 - The gateway's `[mailboxes]` table pins the eu-1 and us-1 mailbox endpoint ids. Every
   other mailbox store introduces itself with its signed service description
-  (`POST /v1/introduce`, the Describe answer's descriptor and introduction) and is then
-  served on a per-store budget: one full batch and one wake a second at first, growing
-  with the wakes the providers accept for it, falling to a floor when most of its wakes
-  fail. An endpoint without a live introduction gets `401` before any registration is
+  (`POST /v1/introduce`: the Describe answer's descriptor and introduction, in an
+  envelope its endpoint key signs with a fresh issue time) and is then served on a
+  per-store budget: one full batch and one wake a second at first, growing with the
+  wakes the providers accept for it, falling to a floor when most of its wakes fail. A
+  live introduction never moves to another store and its expiry never moves earlier.
+  Unproven stores also share one ingress of 50 wakes a second (burst 128); pinned and
+  proven stores never draw from it. Proven stores and their introductions live in their
+  own table tier, so a flood of new stores can only evict other newcomers. An endpoint without a live introduction gets `401` before any registration is
   opened; the mailbox introduces itself and retries. `{ block = true }` refuses one.
 - eu-1 was not set up by `relay-node.sh`, so re-running that script there would rewrite
   the nginx site and drop the `/v1/wake` location. Add the location back afterwards.
@@ -67,4 +71,5 @@ cached for five seconds; rejecting an old token cannot invalidate a newer one.
 Store budgets count wakes rather than batches. A device token past its spacing or
 hourly budget gets `RETRY` for that wake, so the mailbox sends it again shortly; a wake
 is coalesced, never dropped. The token, store, introduction and replay tables are
-bounded and evict instead of refusing.
+bounded and evict instead of refusing. Old or unknown `[limits]` keys (the retired
+`unknown_mailbox*` ones included) are logged as warnings at startup and ignored.
