@@ -227,7 +227,7 @@ impl Store {
                 return Err(MirrorBookkeepingError::Conflict);
             }
             let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-            if expected.epoch == 0 || state(&states, room)? != *expected {
+            if expected.epoch == 0 || !state(&states, room)?.stored_as(expected) {
                 return Err(MirrorBookkeepingError::Conflict);
             }
             bootstrap_in_table(&mut states, room)?;

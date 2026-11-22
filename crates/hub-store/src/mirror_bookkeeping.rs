@@ -45,6 +45,14 @@ impl MirrorRoomProgress {
     fn pending(&self) -> bool {
         self.enabled && !self.complete
     }
+    /// Whether the stored row reads as `expected`: `rejudge` is never stored, so a resumed
+    /// epoch with references to judge again still matches its own row.
+    fn stored_as(&self, expected: &Self) -> bool {
+        self.epoch == expected.epoch
+            && self.enabled == expected.enabled
+            && self.complete == expected.complete
+            && self.cursor == expected.cursor
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorContentBinding {
