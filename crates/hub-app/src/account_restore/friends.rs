@@ -200,6 +200,9 @@ pub(crate) struct RendezvousHandler {
     holders: Arc<Mutex<BTreeSet<AccountId>>>,
 }
 
+/// [`RendezvousHandler::admit`]'s refusal of a holder whose earlier hint is already queued.
+const HOLDER_ALREADY_QUEUED: &str = "restore hint holder already queued";
+
 impl RendezvousHandler {
     /// The handler of the restore of `secrets`' account at `claimant` under `nonce`, and the
     /// queue its admitted candidates arrive on. The queue holds every admissible holder, so an
@@ -268,7 +271,7 @@ impl RendezvousHandler {
         .map_err(|_| "restore hint route")?;
         let mut holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
         if holders.contains(&hint.holder_account_id) {
-            return Err("restore hint holder already queued");
+            return Err(HOLDER_ALREADY_QUEUED);
         }
         if holders.len() >= MAX_RENDEZVOUS_HOLDERS {
             return Err("restore hint holder limit");
@@ -301,8 +304,18 @@ impl HubProtocolHandler for RendezvousHandler {
             .require_request_end(limits.frame_read_timeout)
             .await
             .map_err(|_| refuse("restore hint end"))?;
-        self.admit(&hint, source, unix_now_ms_saturating())
-            .map_err(refuse)?;
+        match self.admit(&hint, source, unix_now_ms_saturating()) {
+            // The holder's earlier hint is queued: this one is taken too.
+            Ok(_) | Err(HOLDER_ALREADY_QUEUED) => {}
+            Err(reason) => {
+                // A refused hint resets the answer: a stream dropped unanswered finishes, which
+                // the holder would read as taken, and a holder that hinted at an older locator
+                // of a restore that restarted would never look again (real network rank 35).
+                let _ = stream.send_mut().reset(1_u8.into());
+                tracing::info!(reason, "restore: refused a friend's hint");
+                return Err(refuse(reason));
+            }
+        }
         stream
             .finish_response(limits.frame_write_timeout)
             .await

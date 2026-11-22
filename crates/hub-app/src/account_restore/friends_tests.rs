@@ -1374,3 +1374,47 @@ async fn an_undelivered_hint_is_looked_up_again_a_few_times_past_the_wait() {
     discovery.shutdown().await;
     endpoint.close().await;
 }
+
+/// Rank 35 (real network round 7): a restore that restarted serves its rendezvous under a new
+/// nonce while a friend still reads the old locator. The refused hint must read as undelivered,
+/// so the friend looks again, not as taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hint_for_an_older_locator_is_refused_as_undelivered() {
+    let registry = Arc::new(CountingRegistry::default());
+    let bind = |byte: u8| {
+        hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[byte; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+    };
+    let claimant = bind(0x67).await.unwrap();
+    let holder = bind(0x68).await.unwrap();
+    // The stale locator, published under [7; 32] by the restore's earlier process.
+    publish_live_locator(&registry.memory, &claimant).await;
+    let owner = Arc::new(secrets(ALICE_WORDS));
+    let (handler, mut candidates) = RendezvousHandler::new(
+        [8; 32],
+        IrohEndpointId::from_bytes(*claimant.id().as_bytes()),
+        Arc::clone(&owner),
+    );
+    let router = hub_net::HubRouterBuilder::new(claimant.clone())
+        .accept_handler(HubProtocol::RestoreRendezvous, handler)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let grant = owner.grant_for(peer(9)).unwrap();
+    assert_eq!(
+        probe(
+            Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>,
+            holder.clone(),
+            grant,
+        )
+        .await,
+        Ok(ProbeOutcome::Undelivered)
+    );
+    assert!(candidates.try_recv().is_err(), "no candidate was queued");
+    router.shutdown().await.unwrap();
+    holder.close().await;
+    claimant.close().await;
+}
