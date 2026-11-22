@@ -988,3 +988,91 @@ async fn a_file_sent_after_a_finished_pass_is_fetched_running_or_restarted() {
         );
     }
 }
+
+/// A pass error's wait doubles from the first to the longest and stays there, with no cap on
+/// the tries; a Space woken for its due time is not woken again; a completed pass or a change
+/// starts the wait over.
+#[test]
+fn a_pass_error_waits_doubling_up_to_the_longest_and_a_reset_starts_it_over() {
+    use crate::scoped_room::cached_mirror_runtime::PassRetries;
+    let room = RoomId::from_bytes([3; 32]);
+    let first = Duration::from_secs(30);
+    let longest = Duration::from_secs(30 * 60);
+    let mut retries = PassRetries::new(first, longest);
+    let start = tokio::time::Instant::now();
+    let mut now = start;
+    let mut waits = Vec::new();
+    for _ in 0..12 {
+        let due = retries.failed(room, now);
+        waits.push(due - now);
+        assert_eq!(retries.next_wake(), Some(due));
+        assert!(retries.wake(due - Duration::from_millis(1)).is_empty());
+        assert_eq!(retries.wake(due), vec![room]);
+        assert!(retries.wake(due).is_empty(), "woken once per due time");
+        assert_eq!(retries.next_wake(), None);
+        now = due;
+    }
+    let secs: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
+    assert_eq!(
+        secs,
+        [
+            30, 60, 120, 240, 480, 960, 1800, 1800, 1800, 1800, 1800, 1800
+        ]
+    );
+    retries.reset(Some(room));
+    assert_eq!(retries.failed(room, now) - now, first);
+    retries.reset(None);
+    assert_eq!(retries.next_wake(), None);
+}
+
+/// A pass that keeps ending in an error is passed again on its doubling wait, never in a loop,
+/// with nothing changing in the Space; once the error goes away the next retry fetches the file.
+#[tokio::test]
+async fn a_failed_pass_is_retried_with_backoff_and_then_fetches_the_file() {
+    let fixture = MirrorFixture::new("mirror-fetch-pass-retry", 1).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    let book = fixture.owner.app.scoped_room_runtime.cached_mirrors();
+    book.set_pass_retry_for_test(Duration::from_millis(2_500), Duration::from_secs(5));
+    book.fail_passes_for_test(u64::MAX);
+    fixture.mirror(true);
+    let runtime = fixture.spawn(&source);
+    // The passes the setup's own changes start end within a cooldown; after that only the
+    // retries pass the Space. Watch them, each start's time.
+    wait_until(|| book.pass_starts_for_test() >= 1).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut seen = book.pass_starts_for_test();
+    let mut starts = Vec::new();
+    let watch = tokio::time::Instant::now();
+    while watch.elapsed() < Duration::from_secs(16) {
+        let now = book.pass_starts_for_test();
+        if now != seen {
+            assert_eq!(now, seen + 1, "one pass at a time, never a burst");
+            starts.push(tokio::time::Instant::now());
+            seen = now;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(source.started(), 0, "no failing pass fetched anything");
+    // Waits of 2.5 s doubling to 5 s: three or four retries in 16 s, a loop would be dozens.
+    assert!(
+        (2..=4).contains(&starts.len()),
+        "{} retries in 16 s",
+        starts.len()
+    );
+    for pair in starts.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(
+            gap >= Duration::from_millis(4_500),
+            "retries {gap:?} apart; the wait reached its longest"
+        );
+    }
+    book.fail_passes_for_test(0);
+    let before = book.pass_starts_for_test();
+    wait_until(|| fixture.all_mirror_owned()).await;
+    runtime.shutdown().await.unwrap();
+    assert!(
+        book.pass_starts_for_test() > before,
+        "a retry passed the Space"
+    );
+    assert_eq!(source.finished(), 1, "the retry fetched the file");
+}

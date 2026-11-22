@@ -440,7 +440,7 @@ impl MirrorFetcher {
             }
         }
         for room in self.retries.wake(now) {
-            book.changed(Some(room));
+            book.rewalk(Some(room));
         }
     }
 

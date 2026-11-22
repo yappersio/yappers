@@ -56,6 +56,11 @@ const CANDIDATE_ATTEMPTS: usize = 3;
 /// The least time between two holder wakes of one mirrored Space: a busy Space's members
 /// coming and going never make its waiting files fetch more often than this.
 const HOLDER_WAKE_INTERVAL: Duration = Duration::from_secs(30);
+/// The wait before a Space whose pass ended in an error is passed again; each later error
+/// doubles it up to [`PASS_RETRY_LONGEST`]. A pass that completes, or a change of the Space,
+/// starts it over.
+const PASS_RETRY_FIRST: Duration = Duration::from_secs(30);
+const PASS_RETRY_LONGEST: Duration = Duration::from_secs(30 * 60);
 pub(super) struct MirrorJobControl {
     pub(super) cancelled: Arc<AtomicBool>,
     /// Cancelled with `cancelled`, for the job's awaits: a mirror fetch in flight.
@@ -142,8 +147,88 @@ struct Book {
     /// When each mirrored Space's holder wake last counted, at most one per
     /// [`HOLDER_WAKE_INTERVAL`].
     holder_wakes: BTreeMap<RoomId, Instant>,
+    /// The mirrored Spaces whose last pass ended in an error, waiting to be passed again.
+    pass_retries: PassRetries,
     #[cfg(test)]
     pause: Option<Arc<MirrorRuntimePause>>,
+}
+/// One Space's wait after its pass ended in an error (see [`PassRetries`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PassRetry {
+    wait: Duration,
+    due: Instant,
+    /// The Space was marked dirty for this due time already.
+    woken: bool,
+}
+/// The waits of the Spaces whose pass ended in an error other than a changed source, at
+/// most one per mirrored Space: the first wait doubles with each error that follows, up to
+/// the longest, with no cap on the tries. A completed pass or a change of the Space removes
+/// its wait, so the next error waits the first again.
+#[derive(Debug)]
+pub(super) struct PassRetries {
+    entries: BTreeMap<RoomId, PassRetry>,
+    first: Duration,
+    longest: Duration,
+}
+impl Default for PassRetries {
+    fn default() -> Self {
+        Self::new(PASS_RETRY_FIRST, PASS_RETRY_LONGEST)
+    }
+}
+impl PassRetries {
+    pub(super) fn new(first: Duration, longest: Duration) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            first,
+            longest,
+        }
+    }
+    /// `room`'s pass ended in an error at `now`: answers when it is passed again.
+    pub(super) fn failed(&mut self, room: RoomId, now: Instant) -> Instant {
+        let wait = self.entries.get(&room).map_or(self.first, |retry| {
+            retry.wait.saturating_mul(2).min(self.longest)
+        });
+        let due = now + wait;
+        self.entries.insert(
+            room,
+            PassRetry {
+                wait,
+                due,
+                woken: false,
+            },
+        );
+        due
+    }
+    /// `room`'s pass completed, or the Space changed (every Space for `None`).
+    pub(super) fn reset(&mut self, room: Option<RoomId>) {
+        match room {
+            Some(room) => {
+                self.entries.remove(&room);
+            }
+            None => self.entries.clear(),
+        }
+    }
+    /// The Spaces due by `now` not woken for yet; each keeps its wait for its next error.
+    pub(super) fn wake(&mut self, now: Instant) -> Vec<RoomId> {
+        let mut rooms = Vec::new();
+        for (room, retry) in &mut self.entries {
+            if !retry.woken && retry.due <= now {
+                retry.woken = true;
+                rooms.push(*room);
+            }
+        }
+        rooms
+    }
+    pub(super) fn next_wake(&self) -> Option<Instant> {
+        self.entries
+            .values()
+            .filter(|retry| !retry.woken)
+            .map(|retry| retry.due)
+            .min()
+    }
+    fn retain(&mut self, mut keep: impl FnMut(RoomId) -> bool) {
+        self.entries.retain(|room, _| keep(*room));
+    }
 }
 #[derive(Default)]
 pub(super) struct CachedMirrorBook {
@@ -165,6 +250,12 @@ pub(super) struct CachedMirrorBook {
     /// Test-only call with each pinned candidate's content, just before its promotion.
     #[cfg(test)]
     pin_hook: Mutex<Option<PinHook>>,
+    /// Test-only: how many next passes end in an injected error at their start (`u64::MAX`:
+    /// every one), and how many passes started.
+    #[cfg(test)]
+    failing_passes: AtomicU64,
+    #[cfg(test)]
+    pass_starts: AtomicU64,
 }
 #[cfg(test)]
 pub(super) type PinHook = Arc<dyn Fn(ContentId) + Send + Sync>;
@@ -201,6 +292,7 @@ impl CachedMirrorBook {
             // its limit.
             book.release.retain(|room| !rooms.contains(room));
             book.at_limit.retain(|room| rooms.contains(room));
+            book.pass_retries.retain(|room| rooms.contains(&room));
             let changed: Vec<_> = if owner_changed {
                 book.configured.union(&rooms).copied().collect()
             } else {
@@ -225,9 +317,36 @@ impl CachedMirrorBook {
         self.cancel_all();
         self.wake.notify_one();
     }
-    /// Marks `room` (every Space for `None`) dirty. Never cancels a running pass.
+    /// Marks `room` (every Space for `None`) dirty: it changed, so a wait after an error
+    /// starts over. Never cancels a running pass.
     pub(super) fn changed(&self, room: Option<RoomId>) {
+        self.state().pass_retries.reset(room);
         self.enqueue(room, false);
+    }
+    /// Marks `room` (every Space for `None`) dirty for another look, the Space unchanged: a
+    /// file or pass retry falling due, a holder back, an audit. Never cancels a running pass.
+    pub(super) fn rewalk(&self, room: Option<RoomId>) {
+        self.enqueue(room, false);
+    }
+    /// `room`'s pass ended in an error other than a changed source: it is passed again after
+    /// its wait ([`PassRetries`]).
+    fn pass_failed(&self, room: RoomId, now: Instant) -> Instant {
+        self.state().pass_retries.failed(room, now)
+    }
+    fn pass_completed(&self, room: RoomId) {
+        self.state().pass_retries.reset(Some(room));
+    }
+    /// Marks dirty each Space whose wait after an error is over; answers when the next ends.
+    fn wake_pass_retries(&self, now: Instant) -> Option<Instant> {
+        let (rooms, next) = {
+            let mut book = self.state();
+            let rooms = book.pass_retries.wake(now);
+            (rooms, book.pass_retries.next_wake())
+        };
+        for room in rooms {
+            self.rewalk(Some(room));
+        }
+        next
     }
     /// A settings change (`force`) cancels the Space's running job and skips its
     /// cooldown; anything else only marks it dirty for the next pass.
@@ -410,7 +529,7 @@ impl CachedMirrorBook {
             holder_wakes.insert(room, now);
             book.holders_back.insert(room);
         }
-        self.changed(Some(room));
+        self.rewalk(Some(room));
     }
     /// The mirrored Spaces where a holder came back since the last call.
     pub(super) fn take_holders_back(&self) -> BTreeSet<RoomId> {
@@ -444,6 +563,19 @@ impl CachedMirrorBook {
     #[cfg(test)]
     pub(super) fn set_pin_hook_for_test(&self, hook: Option<PinHook>) {
         *self.pin_hook.lock().unwrap() = hook;
+    }
+    /// The next `count` passes end in an error at their start (`u64::MAX`: every one).
+    #[cfg(test)]
+    pub(super) fn fail_passes_for_test(&self, count: u64) {
+        self.failing_passes.store(count, Ordering::Release);
+    }
+    #[cfg(test)]
+    pub(super) fn pass_starts_for_test(&self) -> u64 {
+        self.pass_starts.load(Ordering::Acquire)
+    }
+    #[cfg(test)]
+    pub(super) fn set_pass_retry_for_test(&self, first: Duration, longest: Duration) {
+        self.state().pass_retries = PassRetries::new(first, longest);
     }
     /// The first dirty Space that is urgent or not cooling down. Visits at most
     /// `DIRTY_BOUND` rows.
@@ -579,12 +711,13 @@ impl CachedMirrorRuntime {
                 }
                 if task_book.audit() {
                     audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
-                    task_book.changed(None);
+                    task_book.rewalk(None);
                 }
                 let now = Instant::now();
                 if let Some(fetcher) = fetcher.as_mut() {
                     fetcher.wake(&app, now);
                 }
+                let retry_wake = task_book.wake_pass_retries(now);
                 cooling.retain(|_, until| *until > now);
                 let wait = match task_book.next(now, &cooling) {
                     Due::Room(room) => {
@@ -620,15 +753,21 @@ impl CachedMirrorRuntime {
                                 }
                             }
                         };
-                        // A changed source wakes the Space again itself; anything else leaves
-                        // it as it is until its next change, so the log says why.
-                        if let Err(error) = &outcome
-                            && !matches!(
-                                error,
-                                PassError::Source(MirrorBookkeepingError::SourceChanged)
-                            )
-                        {
-                            tracing::info!(?room, ?error, "mirror pass ended early");
+                        match &outcome {
+                            Ok(Some(_)) => task_book.pass_completed(room),
+                            // A changed source wakes the Space again itself.
+                            Err(PassError::Source(MirrorBookkeepingError::SourceChanged))
+                            | Ok(None) => {}
+                            Err(error) => {
+                                let now = Instant::now();
+                                let due = task_book.pass_failed(room, now);
+                                tracing::info!(
+                                    ?room,
+                                    ?error,
+                                    retry_in = ?due.saturating_duration_since(now),
+                                    "mirror pass ended early; passed again later"
+                                );
+                            }
                         }
                         cooling.insert(room, Instant::now() + COOLDOWN);
                         pulse.flush(&app);
@@ -654,7 +793,7 @@ impl CachedMirrorRuntime {
                         }
                         if task_book.audit() {
                             audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
-                            task_book.changed(None);
+                            task_book.rewalk(None);
                         }
                         continue;
                     }
@@ -662,10 +801,7 @@ impl CachedMirrorRuntime {
                     Due::Idle => None,
                 };
                 let fetch_wake = fetcher.as_ref().and_then(MirrorFetcher::next_wake);
-                let wait = match (wait, fetch_wake) {
-                    (Some(wait), Some(fetch)) => Some(wait.min(fetch)),
-                    (wait, fetch) => wait.or(fetch),
-                };
+                let wait = [wait, fetch_wake, retry_wake].into_iter().flatten().min();
                 let cooled = async move {
                     match wait {
                         Some(until) => tokio::time::sleep_until(until).await,
@@ -928,6 +1064,18 @@ async fn run_pass(
     mut files: Option<&mut MirrorFetcher>,
     pulse: &mut StatusPulse,
 ) -> Result<Option<CompletedPass>, PassError> {
+    #[cfg(test)]
+    {
+        let book = app.scoped_room_runtime.cached_mirrors();
+        book.pass_starts.fetch_add(1, Ordering::AcqRel);
+        let failing = book.failing_passes.load(Ordering::Acquire);
+        if failing > 0 {
+            if failing != u64::MAX {
+                book.failing_passes.fetch_sub(1, Ordering::AcqRel);
+            }
+            return Err(PassError::Unavailable);
+        }
+    }
     let app_begin = Arc::clone(&app);
     let ctl = Arc::clone(&control);
     let Some((progress, initial)) = blocking(move || begin_epoch(&app_begin, room, &ctl)).await?
