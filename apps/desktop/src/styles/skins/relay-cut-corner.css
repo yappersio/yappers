@@ -152,6 +152,15 @@
   --_line-w: var(--hub-line-width);
   --hub-cut-paint-inset: var(--hub-line-width);
 }
+/* With no Space yet the "+" wears the accent (dock-actions.css) as its ring, not as a border:
+ * a border under the cut is clipped away on the diagonal. */
+.hub-exp-relay
+  .hub-scope-switcher.hub-part-root:not([data-has-spaces])
+  [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
+  [data-switcher-item][data-door="action"]:not(:focus-visible) {
+  --_line: var(--hub-accent);
+  border-color: transparent;
+}
 .hub-exp-relay .hub-scope-switcher.hub-part-item[data-door]:focus-visible {
   --_line: var(--hub-focus-ring);
   --_line-w: var(--hub-focus-width);
