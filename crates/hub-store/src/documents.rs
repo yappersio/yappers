@@ -40,7 +40,14 @@ pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_DOCUMENT_HEADS: usize = hub_core::limits::DOCUMENT_SYNC_HEADS;
 pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = hub_core::limits::ACCOUNT_DOCUMENT_FRONTIERS_;
-pub const MAX_DOCUMENTS_TOTAL: usize = 4_096;
+/// Every document of up to four accounts with full friend lists (each relationship is a
+/// document): owner 2026-11-22, a large circle never fills the document store.
+pub const MAX_DOCUMENTS_TOTAL: usize = 4
+    * (hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS
+        + hub_core::limits::MAX_RELATIONSHIP_PEERS);
+// The total binds before one account's count can, so creating a document reads one table
+// length, never every document of its account.
+const _: () = assert!(MAX_DOCUMENTS_TOTAL <= MAX_DOCUMENTS_PER_ACCOUNT);
 pub const MAX_DOCUMENT_PAGE_RECORDS: usize = 256;
 pub type DocumentHead = [u8; 32];
 
@@ -808,7 +815,7 @@ impl<'store> DocumentRepository<'store> {
                 return Err(DocumentStoreError::DescriptorConflict);
             }
             if current.is_none() {
-                enforce_create_quotas(&documents, descriptor.account_id)?;
+                enforce_create_quotas(&documents)?;
             }
             next_revision = current_revision
                 .unwrap_or(0)
@@ -1225,7 +1232,7 @@ pub(crate) fn replace_document_in_transaction(
             .map(|r| decode_document(descriptor.account_id, descriptor.document_id, r.value()))
             .transpose()?;
         if current.is_none() {
-            enforce_create_quotas(&documents, descriptor.account_id)?;
+            enforce_create_quotas(&documents)?;
         }
         current
     };
@@ -1291,7 +1298,7 @@ pub(crate) fn create_document_in_transaction(
             actual: Some(actual.revision),
         });
     }
-    enforce_create_quotas(&documents, descriptor.account_id)?;
+    enforce_create_quotas(&documents)?;
     let revision = 1;
     let encoded = encode_document(descriptor, revision, heads, bytes)?;
     drop(documents);
@@ -1340,7 +1347,7 @@ pub(crate) fn replace_relationship_document_in_transaction(
             return Err(DocumentStoreError::DescriptorConflict);
         }
     } else {
-        enforce_create_quotas(&documents, account_id)?;
+        enforce_create_quotas(&documents)?;
     }
     let revision = actual_revision
         .unwrap_or(0)
@@ -1898,22 +1905,9 @@ fn validate_bytes(
     Ok(())
 }
 
-fn enforce_create_quotas(
-    documents: &redb::Table<&[u8], &[u8]>,
-    account_id: AccountId,
-) -> Result<(), DocumentStoreError> {
+fn enforce_create_quotas(documents: &redb::Table<&[u8], &[u8]>) -> Result<(), DocumentStoreError> {
     if documents.len()? >= MAX_DOCUMENTS_TOTAL as u64 {
         return Err(DocumentStoreError::TotalDocumentQuotaExceeded);
-    }
-    let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
-    let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
-    let mut count = 0_usize;
-    for entry in documents.range(start.as_slice()..=end.as_slice())? {
-        entry?;
-        count += 1;
-        if count >= MAX_DOCUMENTS_PER_ACCOUNT {
-            return Err(DocumentStoreError::AccountDocumentQuotaExceeded);
-        }
     }
     Ok(())
 }

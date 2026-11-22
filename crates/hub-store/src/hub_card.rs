@@ -69,9 +69,11 @@ const MAX_STORED_HUB_CARD_BYTES: usize = VALUE_HEADER_BYTES
     + MAX_PEER_GOVERNANCE_RECORDS * 32;
 
 pub const MAX_HUB_CARDS_PER_ACCOUNT: usize = 128;
-pub const MAX_HUB_CARDS_TOTAL: usize = 4_096;
+/// Every relationship peer's cards (a few devices each) beside Space members met without one:
+/// owner 2026-11-22, a full friend list never fills the card store.
+pub const MAX_HUB_CARDS_TOTAL: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 pub const MAX_HUB_CARD_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
-pub const MAX_HUB_CARD_BYTES_TOTAL: usize = 64 * 1024 * 1024;
+pub const MAX_HUB_CARD_BYTES_TOTAL: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HubCardPutOutcome {
