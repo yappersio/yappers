@@ -1,15 +1,20 @@
 //! Admission starts before connection setup so Auth shares the complete phone opportunity.
 
 use super::{FetchError, FetchLease, MAX_FETCH_BYTES, MAX_FETCH_TIME, budget::Budget};
+
+/// The most solving time one signup gives back to its opportunity: a service offer lives two
+/// minutes.
+const MAX_WORK_SOLVE_TIME: std::time::Duration = std::time::Duration::from_secs(110);
 use hub_core::{
     bounded::BoundedBytes,
     codec::{CanonicalBody, encode_canonical_body},
     mailbox::{
         ops::{FrameKind, MailboxFrame},
-        replies::{ControlReply, DescribeReply},
+        replies::{ControlReply, DescribeReply, WorkChallengeReply},
         requests::Auth,
         requests::ControlMutation,
         requests::Describe,
+        requests::WorkChallenge,
     },
 };
 use hub_net::protocols::mailbox::{AUTH_REPLY_WIRE_BYTES, AuthenticatedReader, MailboxSession};
@@ -241,6 +246,41 @@ impl FetchOpportunity {
             .await
             .map_err(|_| FetchError::Deadline)?
             .map_err(Into::into)
+    }
+
+    /// MS-4: asks the service for the work offer a signup needs, within the same wire/time
+    /// allowance as the signup itself.
+    pub(crate) async fn work_challenge(
+        &mut self,
+        session: &MailboxSession,
+        id: [u8; 16],
+        request: &WorkChallenge,
+    ) -> Result<WorkChallengeReply, FetchError> {
+        if tokio::time::Instant::now() >= self.deadline {
+            return Err(FetchError::Deadline);
+        }
+        let frame = MailboxFrame {
+            kind: FrameKind::WORK_CHALLENGE,
+            request_id: id,
+            payload: BoundedBytes::new(encode_canonical_body(request)?)
+                .map_err(|_| FetchError::Budget)?,
+            ext: Default::default(),
+        };
+        self.budget.reserve(
+            &frame,
+            WorkChallengeReply::MAX_BODY_BYTES + MailboxFrame::MAX_WIRE_OVERHEAD_BYTES,
+        )?;
+        tokio::time::timeout_at(self.deadline, session.work_challenge(id, request))
+            .await
+            .map_err(|_| FetchError::Deadline)?
+            .map_err(Into::into)
+    }
+
+    /// Gives back the time the device spent solving work, which needs no wire or service
+    /// time, so a signup that had to solve work still gets its own network allowance;
+    /// never more than an offer lives.
+    pub(crate) fn allow_solved_work(&mut self, spent: std::time::Duration) {
+        self.deadline += spent.min(MAX_WORK_SOLVE_TIME);
     }
 
     /// Replays only Allocate/SlotSet within the original setup wire/time allowance.

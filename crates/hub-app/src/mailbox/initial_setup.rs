@@ -44,6 +44,12 @@ pub enum InitialSetupError {
     /// An existing protocol vector bound was exceeded.
     #[error(transparent)]
     Bound(#[from] hub_core::bounded::LimitError),
+    /// MS-4: the work a store asked of the signup could not be solved on this device.
+    #[error(transparent)]
+    Work(#[from] hub_crypto::WorkError),
+    /// The work solver gave up without a solution.
+    #[error("the work a mailbox asked of the signup was not solved")]
+    WorkUnsolved,
     /// Input is not one fresh root device or one/two distinct admitted stores.
     #[error("fresh mailbox setup does not match its root, device or selected stores")]
     Binding,
