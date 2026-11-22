@@ -1,8 +1,12 @@
-//! The mailbox's side of the push gateway's one call, `POST /v1/wake`: a
-//! batch of wakes signed by the mailbox's endpoint key, answered with what the
-//! gateway did with each.
+//! The mailbox's side of the push gateway: `POST /v1/introduce`, the store's
+//! signed service description, which lets the gateway take its wakes; and
+//! `POST /v1/wake`, a batch of wakes signed by the mailbox's endpoint key,
+//! answered with what the gateway did with each.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -21,6 +25,13 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// `429` without one.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(30);
+/// How long before its description expires the store introduces itself
+/// again: inside the service's own five-minute descriptor refresh margin, so
+/// the description it sends is the renewed one.
+const REINTRODUCE_BEFORE_EXPIRY_MS: u64 = 120_000;
+/// How long a failed introduction waits before the next try. A gateway that
+/// pins this mailbox serves it without one.
+const INTRODUCE_RETRY_MS: u64 = 60_000;
 pub(crate) const CONTENT_TYPE: &str = "application/x-hub-postcard";
 /// The largest answer the mailbox reads: a canonical wake batch response.
 /// Reading stops one byte past it (review F4), so a gateway can never make the
@@ -40,6 +51,8 @@ pub(crate) enum BatchError {
     RateLimited(Duration),
     /// The gateway refused the batch itself: retrying it would not help.
     Refused,
+    /// The gateway does not know this store yet: introduce it, then retry.
+    Unintroduced,
 }
 
 /// Where wakes go: the gateway, or a test's recorder.
@@ -54,7 +67,11 @@ pub(crate) trait WakeSink: Send + Sync + 'static {
 pub(crate) struct GatewayClient {
     http: reqwest::Client,
     url: reqwest::Url,
+    introduce_url: reqwest::Url,
     signer: iroh::SecretKey,
+    /// Unix milliseconds at which the store next introduces itself; zero
+    /// when it has to before its next batch.
+    next_introduction_ms: AtomicU64,
 }
 
 impl std::fmt::Debug for GatewayClient {
@@ -85,6 +102,9 @@ impl GatewayClient {
         let url = base
             .join("v1/wake")
             .map_err(|error| format!("{base}: {error}"))?;
+        let introduce_url = base
+            .join("v1/introduce")
+            .map_err(|error| format!("{base}: {error}"))?;
         let tls = hub_net::endpoint::web_tls_client_config()
             .map_err(|error| format!("push gateway TLS: {error}"))?;
         let http = reqwest::Client::builder()
@@ -93,7 +113,39 @@ impl GatewayClient {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|error| format!("push gateway client: {error}"))?;
-        Ok(Self { http, url, signer })
+        Ok(Self {
+            http,
+            url,
+            introduce_url,
+            signer,
+            next_introduction_ms: AtomicU64::new(0),
+        })
+    }
+
+    /// Whether the store should introduce itself before its next batch.
+    pub(crate) fn introduction_due(&self) -> bool {
+        system_now_ms().is_some_and(|now| now >= self.next_introduction_ms.load(Ordering::Relaxed))
+    }
+
+    /// Sends the store's canonical Describe answer, whose descriptor expires
+    /// at `expires_at_ms`. A failure waits a minute before the next try.
+    pub(crate) async fn introduce(&self, description: Vec<u8>, expires_at_ms: u64) -> bool {
+        let introduced = self
+            .http
+            .post(self.introduce_url.clone())
+            .header(reqwest::header::CONTENT_TYPE, CONTENT_TYPE)
+            .body(description)
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success());
+        let now = system_now_ms().unwrap_or(0);
+        let next = if introduced {
+            expires_at_ms.saturating_sub(REINTRODUCE_BEFORE_EXPIRY_MS)
+        } else {
+            now.saturating_add(INTRODUCE_RETRY_MS)
+        };
+        self.next_introduction_ms.store(next, Ordering::Relaxed);
+        introduced
     }
 
     fn signed_batch(&self, wakes: Vec<PushWake>) -> Option<Vec<u8>> {
@@ -147,6 +199,10 @@ impl WakeSink for GatewayClient {
         }
         if status.is_server_error() {
             return Err(BatchError::Retry);
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            self.next_introduction_ms.store(0, Ordering::Relaxed);
+            return Err(BatchError::Unintroduced);
         }
         if !status.is_success() {
             return Err(BatchError::Refused);
@@ -269,5 +325,34 @@ mod tests {
         )
         .await;
         assert_eq!(answer_of(&url).await, Err(BatchError::Refused));
+    }
+
+    /// A gateway that does not know the store answers 401: the batch waits
+    /// for a retry and the store introduces itself first; a failed
+    /// introduction waits a minute.
+    #[tokio::test]
+    async fn an_unknown_store_answer_asks_for_an_introduction() {
+        let url = serve(
+            "HTTP/1.1 401 Unauthorized
+Content-Length: 0
+
+"
+            .to_owned(),
+            Vec::new(),
+            false,
+        )
+        .await;
+        let client = GatewayClient::new(&url, iroh::SecretKey::from_bytes(&[7; 32])).unwrap();
+        client
+            .next_introduction_ms
+            .store(u64::MAX, Ordering::Relaxed);
+        assert!(!client.introduction_due());
+        assert_eq!(
+            client.send(vec![sealed_wake()]).await,
+            Err(BatchError::Unintroduced)
+        );
+        assert!(client.introduction_due());
+        assert!(!client.introduce(vec![1], u64::MAX).await);
+        assert!(!client.introduction_due());
     }
 }
