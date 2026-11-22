@@ -892,6 +892,8 @@ pub async fn info(bot: &Bot) -> CmdResult {
         "backupPending": account["backupPending"],
         "devices": account["devices"]["items"],
         "pairing": account["pairing"],
+        // A restore in progress shows as `recovery_required` with its phase and reason here.
+        "restore": account["restoreStatus"],
         "network": snapshot["backend"]["network"]["state"],
         "mailbox": snapshot["backend"]["mailbox"]["state"],
         "contentStorageDegraded": snapshot["backend"]["contentStorageDegraded"],

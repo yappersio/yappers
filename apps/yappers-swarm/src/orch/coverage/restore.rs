@@ -87,8 +87,10 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
                 online(exec, &b, false).await?;
                 online(exec, &b, true).await?;
             }
-            let deadline =
-                tokio::time::Instant::now() + Duration::from_secs(if file { 90 } else { 360 });
+            // Both restores first finish the account restore from the words (its history and
+            // device authorization over the network): on the real network that alone outlasts
+            // 90 s, so the file restore gets the same bound as the buddy one.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(360);
             let installed = loop {
                 let status = call(exec, source, "restore_status", json!({})).await?;
                 if status["kind"] == "confirm_install" {
