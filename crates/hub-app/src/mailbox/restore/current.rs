@@ -38,6 +38,7 @@ pub(crate) fn prepare(
     pin: Ed25519PublicKey,
     previous: Option<RecordHead>,
     predecessor: Option<&DurablePublication>,
+    spaces: Option<&hub_core::space_recovery::SpaceRecoveryDirectory>,
     now: u64,
 ) -> Result<DurablePublication, AuthorityPublishError> {
     let ownership = source(store, account, device, service)?;
@@ -67,7 +68,7 @@ pub(crate) fn prepare(
     let manifest = authority
         .manifest()
         .map_err(|_| MailboxError::PendingAuthority)?;
-    let metadata = metadata(store, state, manifest)?;
+    let metadata = metadata(store, state, manifest, spaces)?;
     let pages = governance_pages(authority.operations())?;
     let mut record = [0; 32];
     OsEntropy
@@ -131,6 +132,7 @@ fn metadata(
     store: &hub_store::Store,
     state: MailboxSyncState,
     manifest: &DeviceManifest,
+    spaces: Option<&hub_core::space_recovery::SpaceRecoveryDirectory>,
 ) -> Result<RecoveryMetadata, AuthorityPublishError> {
     let account = state.account;
     let view = store
@@ -216,7 +218,10 @@ fn metadata(
         .map_err(|_| AuthorityError::Capacity)?,
         contacts: BoundedVec::new(contacts).map_err(|_| AuthorityError::Capacity)?,
         retired: BoundedVec::new(retired).map_err(|_| AuthorityError::Capacity)?,
-        ext: Default::default(),
+        ext: hub_core::mailbox::records::RecoveryMetadataExtensions {
+            spaces: spaces.map(CanonicalBytes::from_value).transpose()?,
+            ..Default::default()
+        },
     })
 }
 fn grant_floors(

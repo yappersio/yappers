@@ -3191,6 +3191,8 @@ async fn run(
                             directory.entries().iter().map(|entry| entry.room_id)
                         }),
                 );
+                // Rank 35: the Spaces a words-only restore learned, until they verify.
+                known.extend(crate::account_restore::spaces::candidate_rooms(&app));
                 for room in &known {
                     priorities.refresh(&app, *room);
                 }
@@ -4558,6 +4560,14 @@ fn room_needs_sync(
         .iter()
         .any(|entry| !state.is_some_and(|state| state.is_admitted(entry.membership_operation_id)))
 }
+/// Rank 35: whether a Space a words-only restore learned
+/// (`crate::account_restore::spaces`) still waits for its history here: a candidate
+/// incarnation `state` has not admitted.
+fn candidate_needs_sync(app: &HubApp, room: RoomId, state: Option<&GovernanceState>) -> bool {
+    crate::account_restore::spaces::candidates_for(app, room)
+        .iter()
+        .any(|(incarnation, _)| !state.is_some_and(|state| state.is_admitted(*incarnation)))
+}
 fn room_hidden(
     directory: &SpaceDirectoryReduction,
     state: &GovernanceState,
@@ -5829,7 +5839,9 @@ fn reconcile_targets_with_budget(
                     ?error,
                     "scoped session runtime: reading space state failed; skipping this room"
                 );
-                if directory.is_some_and(|directory| room_needs_sync(directory, room_id, None)) {
+                if directory.is_some_and(|directory| room_needs_sync(directory, room_id, None))
+                    || candidate_needs_sync(app, room_id, None)
+                {
                     let siblings = sibling_ring(app, room_id, local_device);
                     plan.targets.extend(sibling_dial(
                         room_id,
@@ -5855,8 +5867,9 @@ fn reconcile_targets_with_budget(
                 continue;
             }
         };
-        let needs_sync =
-            directory.is_some_and(|directory| room_needs_sync(directory, room_id, Some(&state)));
+        let needs_sync = directory
+            .is_some_and(|directory| room_needs_sync(directory, room_id, Some(&state)))
+            || candidate_needs_sync(app, room_id, Some(&state));
         let hidden =
             directory.is_some_and(|directory| room_hidden(directory, &state, local_account_id));
         if hidden
@@ -6181,9 +6194,6 @@ fn bootstrap_hint_dials(
     plan: &mut PassPlan,
 ) {
     plan.bootstrapping.insert(room_id);
-    let Some(directory) = directory else {
-        return;
-    };
     let busy = sessions
         .iter()
         .chain(in_flight)
@@ -6204,13 +6214,22 @@ fn bootstrap_hint_dials(
         .then_some(key)
     };
     let mut hinted = false;
-    for entry in room_directory_entries(directory, room_id) {
-        for (account_id, endpoint_id) in entry.bootstrap.as_slice() {
-            hinted |= *account_id != local_account_id;
-            if let Some(key) = dialable(*account_id, &plan.targets) {
-                plan.hints.insert(key, *endpoint_id);
-                plan.targets.push(key);
-            }
+    // Rank 35: a Space a words-only restore learned is fetched from the members its sources
+    // hint at, as one the directory lists.
+    let candidates = crate::account_restore::spaces::candidates_for(app, room_id);
+    let listed = directory
+        .map(|directory| room_directory_entries(directory, room_id))
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|entry| entry.bootstrap.as_slice().iter().copied());
+    let recovered = candidates
+        .iter()
+        .flat_map(|(_, hints)| hints.iter().copied());
+    for (account_id, endpoint_id) in listed.chain(recovered) {
+        hinted |= account_id != local_account_id;
+        if let Some(key) = dialable(account_id, &plan.targets) {
+            plan.hints.insert(key, endpoint_id);
+            plan.targets.push(key);
         }
     }
     if hinted {
@@ -6945,6 +6964,12 @@ async fn run_outbound_attempt_inner(
                     peer_account_id,
                     endpoint_id,
                 ),
+                // Rank 35: a Space a words-only restore learned names where its hinted
+                // members were; the bare endpoint id otherwise.
+                (DialToward::Hint(_), _) => {
+                    recovered_hint_destination(&app, dialer.as_ref(), endpoint_id)
+                        .map_err(OrdinaryMemberDestinationError::from)
+                }
                 _ => endpoint_addr_from_device_route(endpoint_id, None)
                     .map_err(OrdinaryMemberDestinationError::from),
             };
@@ -7131,6 +7156,27 @@ fn ordinary_member_destination(
         selected.endpoint(),
         selected.route(),
     )?)
+}
+
+/// Rank 35: where a hint dial goes. A hint a words-only restore learned
+/// (`crate::account_restore::spaces`) names where its device was; what it names passes the
+/// filter any stranger-named address does (`crate::account_restore::spaces::dialable`):
+/// public addresses only, trusted relays only, relays only in privacy mode. The bare endpoint
+/// id otherwise.
+fn recovered_hint_destination(
+    app: &HubApp,
+    dialer: &dyn ScopedDialer,
+    endpoint_id: IrohEndpointId,
+) -> Result<IrohEndpointAddr, EndpointHintError> {
+    let bare = endpoint_addr_from_device_route(endpoint_id, None)?;
+    let Some(recovered) = app.account_restore.spaces.address(endpoint_id) else {
+        return Ok(bare);
+    };
+    let privacy = crate::account_restore::spaces::privacy(app);
+    let kept = crate::account_restore::spaces::dialable(recovered, privacy, |relay| {
+        dialer.may_dial_unasked(&bare.clone().with_relay_url(relay.clone()))
+    });
+    Ok(if kept.is_empty() { bare } else { kept })
 }
 
 /// Dials `remote` and runs the S11a handshake for `key`'s room. Defensive:

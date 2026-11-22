@@ -60,6 +60,21 @@ pub enum RestoreError {
     #[error("recovery source set is incomplete or exceeds its bound")]
     Sources,
 }
+/// The Space directory `start`'s metadata carries, when it carries a readable one.
+fn record_spaces(
+    start: &RecoveryStart,
+) -> Option<hub_core::space_recovery::SpaceRecoveryDirectory> {
+    decode_canonical_body::<RecoveryMetadata>(start.metadata.as_slice())
+        .ok()?
+        .ext
+        .spaces?
+        .decode()
+        .map_err(|error| {
+            tracing::info!(%error, "restore: a recovery record's Spaces were unreadable");
+        })
+        .ok()
+}
+
 /// A recovery record that does not bind, with its reason at INFO.
 fn binding(reason: &'static str) -> AuthorityError {
     tracing::info!(reason, "restore: a mailbox recovery record was refused");
@@ -201,8 +216,15 @@ pub fn read_recovery_staged_with_root(
 /// Prepared current account restore, after every gathered source has contributed accepted authority.
 pub struct PreparedRecovery {
     repository: hub_store::mailbox::restore::PreparedRecoveryInstall,
+    spaces: Vec<hub_core::space_recovery::SpaceRecoveryDirectory>,
 }
 impl PreparedRecovery {
+    /// Rank 35: the Space directories the selected records carry: only those of current
+    /// publishers, the records this install takes its state from. A directory this build
+    /// cannot read never fails the record.
+    pub(crate) fn spaces(&self) -> &[hub_core::space_recovery::SpaceRecoveryDirectory] {
+        &self.spaces
+    }
     /// Atomically installs checked owner components, authority and exact contact/ticket evidence.
     /// Existing root authorization/activation remains the account restore owner's next step.
     pub fn commit(self, store: &hub_store::Store) -> Result<(), RestoreError> {
@@ -226,12 +248,15 @@ pub fn prepare_recovery(
     let authority =
         selection::gather_authority(store, account, &candidates, gathered, devices_declared_lost)?;
     let mut sources = Vec::new();
+    let mut spaces = Vec::new();
     for candidate in candidates {
         if selection::current_publisher(&candidate, &authority)? {
+            spaces.extend(record_spaces(&candidate.start));
             sources.push((candidate.job, candidate.start));
         }
     }
     Ok(PreparedRecovery {
+        spaces,
         repository: store
             .mailbox()
             .prepare_recovery_install(account, sources, authority, pins)

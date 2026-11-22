@@ -111,6 +111,9 @@ pub struct AccountProtocolServer {
     friend_recovery: Option<crate::account_restore::friends::FriendRecoveryDiscovery>,
     /// #32: the trusted-friend backup search of a device restored from the words, while open.
     restore_search: Option<crate::account_restore::backup_search::RestoreBackupSearch>,
+    /// Rank 35, path 3: keeps the account's Space directory on the DHT, on a device that holds
+    /// the root's derived recovery material.
+    space_dht: Option<crate::account_restore::space_dht::SpaceDhtPublisher>,
     /// DM calls ring out from the router's endpoint until this is dropped
     /// (`crate::dm_call`): first thing at shutdown, so no clone of the
     /// endpoint outlives it and the next start binds the same port.
@@ -672,6 +675,19 @@ impl AccountProtocolServer {
         let restore_search = restore_search.map(|search| {
             search.spawn(&app, endpoint.clone(), mode, identity, Arc::clone(&device))
         });
+        let space_dht = recovery_material
+            .as_ref()
+            .filter(|material| material.account_id() == identity.account_id())
+            .zip(crate::account_restore::friends::locator_registry(
+                &app, &endpoint, mode,
+            ))
+            .map(|(material, registry)| {
+                crate::account_restore::space_dht::SpaceDhtPublisher::spawn(
+                    &app,
+                    registry,
+                    material.restore_rendezvous().space_directory_dht_keys(),
+                )
+            });
         Ok((
             Self {
                 app,
@@ -686,6 +702,7 @@ impl AccountProtocolServer {
                 recovery,
                 friend_recovery,
                 restore_search,
+                space_dht,
                 dm_call_network,
                 voice_link_transport,
                 #[cfg(all(test, windows))]
@@ -822,6 +839,9 @@ impl AccountProtocolServer {
         }
         if let Some(search) = self.restore_search {
             search.shutdown().await;
+        }
+        if let Some(publisher) = self.space_dht {
+            publisher.shutdown().await;
         }
         // The call in progress ends while the network still carries it, and
         // DM calls and voice links let go of the endpoint before it closes.

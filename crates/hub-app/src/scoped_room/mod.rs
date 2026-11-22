@@ -539,7 +539,9 @@ pub(crate) use session_runtime::{
 // holds only a `&HubApp` and compares the Space directory around a sync.
 pub use infrastructure::{SpaceRelayTrust, canonical_space_relays};
 pub(crate) use infrastructure::{space_relay_choice, space_relay_wakes};
-pub(crate) use space_directory::{departed_here, local_space_directory};
+pub(crate) use space_directory::{
+    RecoverableSpace, departed_here, local_space_directory, recoverable_spaces,
+};
 // `ScopedInviteRedemptionError` (unlike the runtime itself) is `pub`: ADR
 // 0055 plan slice S15's `ScopedRoomSessionRuntime::redeem_invite` has no
 // public caller yet (that is S7's desktop routing, still unbuilt -- see

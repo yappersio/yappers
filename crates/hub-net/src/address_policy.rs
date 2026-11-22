@@ -88,6 +88,13 @@ pub fn shareable_addr(endpoint: &Endpoint) -> EndpointAddr {
     )
 }
 
+/// Whether a bind of the local endpoint `local` runs in privacy mode now: what it shares of
+/// any address (its own, or a peer's it hands on) is then relay-only.
+#[must_use]
+pub fn runs_in_privacy_mode(local: iroh::EndpointId) -> bool {
+    crate::relays::trusted::runs_in_privacy_mode(local)
+}
+
 /// [`shareable_addr`] of `address`, for an endpoint in privacy mode or not.
 fn shareable(mut address: EndpointAddr, privacy: bool) -> EndpointAddr {
     if privacy {

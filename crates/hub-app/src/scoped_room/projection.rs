@@ -1388,6 +1388,49 @@ impl ScopedRoomUseCases {
                 known_members,
             });
         }
+        // Rank 35: the Spaces a words-only restore learned and is fetching, until their
+        // history verifies (`crate::account_restore::spaces`).
+        for room_id in crate::account_restore::spaces::candidate_rooms(&self.app) {
+            if leaving.contains(&room_id) || syncing.iter().any(|space| space.room_id == room_id) {
+                continue;
+            }
+            let state = governance::state(&self.app, room_id)?;
+            if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
+                || (state.genesis_operation_id().is_some() && state.is_member(local_account_id))
+            {
+                continue;
+            }
+            let candidates = crate::account_restore::spaces::candidates_for(&self.app, room_id);
+            if candidates
+                .iter()
+                .all(|(incarnation, _)| state.is_admitted(*incarnation))
+            {
+                continue;
+            }
+            let report = self.app.scoped_room_runtime.bootstrap_report(room_id);
+            syncing.push(ScopedSyncingSpace {
+                room_id,
+                since_ms: candidates
+                    .iter()
+                    .filter_map(|(incarnation, _)| {
+                        crate::account_restore::spaces::candidate_joined_at(
+                            &self.app,
+                            room_id,
+                            *incarnation,
+                        )
+                    })
+                    .min()
+                    .unwrap_or_default(),
+                state: report.map_or(ScopedSyncingState::NoPeerReachable, |report| report.state),
+                last_attempt_ms: report.and_then(|report| report.last_attempt_ms),
+                known_members: candidates
+                    .iter()
+                    .flat_map(|(_, hints)| hints.iter().map(|(account, _)| *account))
+                    .filter(|account| *account != local_account_id)
+                    .collect::<BTreeSet<AccountId>>()
+                    .len(),
+            });
+        }
         Ok(syncing)
     }
 

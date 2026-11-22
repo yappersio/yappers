@@ -54,9 +54,18 @@ pub struct SpaceDirectoryReduction {
     /// Each incarnation a left record ended, with its latest left record.
     left: BTreeMap<Incarnation, JoinedRank>,
     dropped: BTreeSet<Incarnation>,
+    /// The latest record's time: the directory's revision.
+    revision: u64,
 }
 
 impl SpaceDirectoryReduction {
+    /// The time of the latest joined or left record folded: the directory's revision, which
+    /// grows with every record whatever it changed.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The live incarnations the directory keeps, at most
     /// [`SPACE_DIRECTORY_ROOMS`], sorted and unique by `(room_id,
     /// membership_operation_id)`.
@@ -196,6 +205,7 @@ fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDi
     let mut latest_left = BTreeMap::<Incarnation, JoinedRank>::new();
     let mut left_records = BTreeMap::<OperationId, (Incarnation, JoinedRank)>::new();
     let mut relisted = Vec::<(Incarnation, OperationId)>::new();
+    let mut revision = 0_u64;
     for record in records {
         match record {
             DirectoryRecord::Joined {
@@ -204,6 +214,7 @@ fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDi
                 bootstrap,
                 relists_left,
             } => {
+                revision = revision.max(rank.0);
                 relisted.extend(relists_left.map(|left| (incarnation, left)));
                 let first = first_joined.entry(incarnation).or_insert(rank.0);
                 *first = (*first).min(rank.0);
@@ -215,6 +226,7 @@ fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDi
                 }
             }
             DirectoryRecord::Left { incarnation, rank } => {
+                revision = revision.max(rank.0);
                 let latest = latest_left.entry(incarnation).or_insert(rank);
                 *latest = (*latest).max(rank);
                 left_records.insert(rank.1, (incarnation, rank));
@@ -270,6 +282,7 @@ fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDi
         entries,
         left,
         dropped,
+        revision,
     }
 }
 

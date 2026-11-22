@@ -15,6 +15,7 @@ pub(super) async fn turn(
     device: &Arc<DeviceKeyBundle>,
     service: StoreId,
     pin: Ed25519PublicKey,
+    spaces: Option<Arc<hub_core::space_recovery::SpaceRecoveryDirectory>>,
     now: u64,
 ) -> Result<(bool, usize), AuthorityPublishError> {
     let account = opportunity.account();
@@ -50,6 +51,7 @@ pub(super) async fn turn(
             pin,
             current,
             previous.as_ref(),
+            spaces.as_deref(),
             now,
         )
     })

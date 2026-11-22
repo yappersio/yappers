@@ -814,6 +814,10 @@ open_u16_registry!(
         /// A device restored from the recovery words asks a friend that proved it still holds
         /// the account's restore grant for the friend's own invite, to ask it for a re-sync.
         RELINK = 4,
+        /// Rank 35: the same restored device asks a friend, with a request the root signs as
+        /// for RELINK, for the Spaces both accounts are members of
+        /// ([`BackupBuddyOutcome::SPACES`]).
+        SPACES = 5,
     }
 );
 open_u16_registry!(
@@ -825,6 +829,9 @@ open_u16_registry!(
         NOT_HELD = 4,
         /// RELINK: the responder's friend invite follows in chunks.
         INVITE = 5,
+        /// SPACES: the shared Spaces follow in chunks as one canonical
+        /// `space_recovery::SpaceRecoveryDirectory`.
+        SPACES = 6,
     }
 );
 pub use crate::governance::GovernanceActionKind;

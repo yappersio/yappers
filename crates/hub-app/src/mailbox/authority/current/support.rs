@@ -13,6 +13,7 @@ pub(super) async fn publish(
     device: &Arc<DeviceKeyBundle>,
     catalog: &MailboxCatalog,
     service: hub_core::mailbox::ids::StoreId,
+    spaces: Option<Arc<hub_core::space_recovery::SpaceRecoveryDirectory>>,
     now: u64,
     report: &mut AuthorityPublishReport,
 ) -> Result<(), AuthorityPublishError> {
@@ -48,6 +49,7 @@ pub(super) async fn publish(
             device,
             service,
             pin.service_key(),
+            spaces,
             now,
         )
         .await?;

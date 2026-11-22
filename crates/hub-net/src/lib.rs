@@ -65,7 +65,8 @@ pub type EndpointBindError = iroh::endpoint::BindError;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use address_policy::{
-    is_public_address, may_dial_unasked, shareable_addr, without_private_addresses,
+    is_public_address, may_dial_unasked, runs_in_privacy_mode, shareable_addr,
+    without_private_addresses,
 };
 pub use authenticated_peer::AuthenticatedTransportPeer;
 pub use blob_pool::{

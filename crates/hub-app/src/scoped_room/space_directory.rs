@@ -84,7 +84,8 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
     limits::SPACE_DIRECTORY_BOOTSTRAP_HINTS,
     room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomScopedDenialKind, decode_room_scoped_control_action,
+        DecodedRoomScopedControlAction, RoomScopedDenialKind, SpaceKind,
+        decode_room_scoped_control_action,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::{AccountOperationKind, DeviceOperationKind, SpaceDirectoryLeftReason, WireVersion},
@@ -137,6 +138,17 @@ pub(super) struct CachedSpaceDirectory {
 /// so a record whose effect this device somehow does not read back is never
 /// authored twice in one run.
 pub(super) type DirectoryRecordKey = (RoomId, RoomOperationId, bool);
+
+/// One live Space of a directory as a restored device needs it (rank 35): the incarnation,
+/// the Space's kind, members to fetch it from and when the account joined it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecoverableSpace {
+    pub(crate) room_id: RoomId,
+    pub(crate) membership_operation_id: RoomOperationId,
+    pub(crate) kind: SpaceKind,
+    pub(crate) hints: Vec<(AccountId, IrohEndpointId)>,
+    pub(crate) joined_at_ms: u64,
+}
 
 /// One record to author.
 enum DirectoryRecord {
@@ -388,6 +400,35 @@ pub(super) fn read_directory_with_reclaimer(
         directory: Arc::clone(&directory),
     });
     Ok(directory)
+}
+
+/// Rank 35: the local account's live Space directory as a device restored from the words
+/// alone needs it (`crate::account_restore::spaces`): every live incarnation with the Space's
+/// kind, its record's member hints and when it was joined. A Space this device holds nothing
+/// of reads as a Space. One state read per listed Space; no per-member work.
+pub(crate) fn recoverable_spaces(app: &HubApp) -> Result<Vec<RecoverableSpace>, ScopedRoomError> {
+    let local_account_id = app.scoped_room_runtime.local_account_id(app.store())?;
+    let directory = local_space_directory(app)?;
+    Ok(directory
+        .entries()
+        .iter()
+        .map(|entry| RecoverableSpace {
+            room_id: entry.room_id,
+            membership_operation_id: entry.membership_operation_id,
+            kind: governance::state(app, entry.room_id)
+                .ok()
+                .and_then(|state| state.space_kind())
+                .unwrap_or(SpaceKind::SPACE),
+            hints: entry
+                .bootstrap
+                .as_slice()
+                .iter()
+                .copied()
+                .filter(|(account_id, _)| *account_id != local_account_id)
+                .collect(),
+            joined_at_ms: entry.joined_at_ms,
+        })
+        .collect())
 }
 
 /// Whether `local_account_id` owns `state`'s Space and it is deleted: the
@@ -673,15 +714,35 @@ impl ScopedRoomUseCases {
                 },
             }));
         }
+        // Rank 35: a Space a words-only restore learned (`crate::account_restore::spaces`) is
+        // recorded only now that its governance shows the membership, at the join time its
+        // source named, so it keeps its place among the account's Spaces.
+        let (recovered, joins): (Vec<_>, Vec<_>) = joins.into_iter().partition(|record| {
+            let (room, incarnation, _) = record.key();
+            crate::account_restore::spaces::candidate_joined_at(&self.app, room, incarnation)
+                .is_some()
+        });
         let records: Vec<DirectoryRecord> = lefts
             .into_iter()
             .chain(joins)
             .filter(|record| !authored.contains(&record.key()))
             .collect();
         let keys: Vec<DirectoryRecordKey> = records.iter().map(DirectoryRecord::key).collect();
-        let count = self.author_directory_records(device, &records, now_ms)?;
+        let mut count = self.author_directory_records(device, &records, now_ms)?;
         authored.extend(keys);
+        for record in recovered {
+            let key = record.key();
+            if authored.contains(&key) {
+                continue;
+            }
+            let at = crate::account_restore::spaces::candidate_joined_at(&self.app, key.0, key.1)
+                .unwrap_or(now_ms)
+                .min(now_ms);
+            count += self.author_directory_records(device, &[record], at)?;
+            authored.insert(key);
+        }
         let restated = self.author_directory_records(device, &restated, restated_at)?;
+        self.settle_recovered_candidates();
         Ok(count + restated)
     }
 
@@ -865,6 +926,78 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         Ok(true)
+    }
+
+    /// Rank 35: drops the recovered Space candidates the directory lists (live, left or
+    /// dropped), or whose incarnation this device's state admitted -- the upkeep records a
+    /// live one, an ended one needs nothing -- and the expired ones (`crate::account_restore::spaces::settle`).
+    fn settle_recovered_candidates(&self) {
+        let Ok(directory) = self.space_directory() else {
+            return;
+        };
+        crate::account_restore::spaces::settle(&self.app, |room, incarnation| {
+            directory
+                .entries()
+                .iter()
+                .any(|entry| entry.room_id == room && entry.membership_operation_id == incarnation)
+                || directory.has_left(room, incarnation)
+                || directory.is_dropped(room, incarnation)
+                || governance::state(&self.app, room)
+                    .is_ok_and(|state| state.is_admitted(incarnation))
+        });
+    }
+
+    /// Rank 35, a friend's side of a restored account's SPACES ask: the Spaces of this
+    /// account's live directory whose governance here holds both this account and `peer` as
+    /// live members, each under the incarnation of `peer`. A Space `peer` is not a member of
+    /// is never named. This device itself is the first hint, then other members, never `peer`.
+    pub(crate) fn spaces_shared_with(
+        &self,
+        peer: AccountId,
+    ) -> Result<Vec<RecoverableSpace>, ScopedRoomError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(ScopedRoomError::AccountNotInitialized)?;
+        let local_account_id = identity.account_id();
+        if peer == local_account_id {
+            return Ok(Vec::new());
+        }
+        let directory = self.space_directory()?;
+        let mut spaces = Vec::new();
+        let mut seen = BTreeSet::new();
+        for entry in directory.entries() {
+            if !seen.insert(entry.room_id) {
+                continue;
+            }
+            let Ok(state) = governance::state(&self.app, entry.room_id) else {
+                continue;
+            };
+            let Some(incarnation) = state.membership(peer) else {
+                continue;
+            };
+            if !state.is_member(peer) || !state.is_member(local_account_id) {
+                continue;
+            }
+            let mut hints = vec![(local_account_id, identity.iroh_endpoint_id())];
+            hints.extend(
+                self.bootstrap_hints(&state, incarnation, &[])
+                    .map(BoundedVec::into_inner)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(account_id, _)| *account_id != peer),
+            );
+            hints.truncate(SPACE_DIRECTORY_BOOTSTRAP_HINTS);
+            spaces.push(RecoverableSpace {
+                room_id: entry.room_id,
+                membership_operation_id: incarnation,
+                kind: state.space_kind().unwrap_or(SpaceKind::SPACE),
+                hints,
+                joined_at_ms: entry.joined_at_ms,
+            });
+        }
+        Ok(spaces)
     }
 
     /// ADR 0055 plan slice S37d: records how this device came to hold
@@ -1168,6 +1301,8 @@ impl ScopedRoomUseCases {
         let _ = self
             .app
             .publish_state_invalidation(account_id, [crate::StateInvalidationScope::SpaceList]);
+        // Rank 35: the recovery record and path 3 carry the directory; one batched republish.
+        crate::account_restore::spaces::directory_changed(&self.app);
         Ok(published)
     }
 }

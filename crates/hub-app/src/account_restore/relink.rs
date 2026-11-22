@@ -157,7 +157,95 @@ pub(crate) fn needs_relink(app: &HubApp, local: AccountId, holder: AccountId) ->
     })
 }
 
-/// Re-links with the proven friend `holder` at `candidate` (see the module doc).
+/// Rank 35, path 2: asks the proven friend `holder` at `candidate` for the Spaces it shares
+/// with this account and keeps them as candidates (`super::spaces::merge`). Whether the ask is
+/// done: answered (with Spaces, with none, or not as a friend), or answered in a way only an
+/// older or incompatible build answers, which asking again would not change. `false` asks for
+/// a retry: the device did not answer. Each friend is asked once a run.
+async fn shared_spaces(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    identity: LocalIdentity,
+    root: &RootSigningKey,
+    candidate: IrohEndpointAddr,
+    holder: AccountId,
+) -> bool {
+    let state = &app.account_restore.spaces;
+    if state.note_asked(holder) {
+        return true;
+    }
+    let asked = tokio::time::timeout(
+        RELINK_TIMEOUT,
+        crate::account_backup_buddies::fetch_shared_spaces(
+            endpoint,
+            candidate.clone(),
+            root,
+            identity.iroh_endpoint_id(),
+        ),
+    )
+    .await;
+    let directory = match asked {
+        Ok(Ok(Some(directory))) => directory,
+        Ok(Ok(None)) => {
+            tracing::info!(
+                ?holder,
+                "restore: a friend shares no Spaces with this account"
+            );
+            return true;
+        }
+        Ok(Err(error)) if error.is_from_older_build() => {
+            tracing::info!(
+                ?holder,
+                %error,
+                "restore: a friend's device cannot answer a Space ask; not asked again"
+            );
+            return true;
+        }
+        Ok(Err(error)) => {
+            tracing::info!(?holder, %error, "restore: asking a friend for shared Spaces failed");
+            state.forget_asked(holder);
+            return false;
+        }
+        Err(_) => {
+            tracing::info!(
+                ?holder,
+                "restore: asking a friend for shared Spaces timed out"
+            );
+            state.forget_asked(holder);
+            return false;
+        }
+    };
+    let app = Arc::clone(app);
+    let _ = tokio::task::spawn_blocking(move || {
+        super::spaces::merge(
+            &app,
+            &directory,
+            super::spaces::SpacesSource::Friend(holder),
+            Some(&candidate),
+        )
+    })
+    .await;
+    true
+}
+
+/// Whether `holder` still needs anything of a re-link: not blocked here, and either no
+/// contact yet or not asked for its shared Spaces this run. A friend that needs nothing is
+/// left alone, and the root is not opened for it.
+pub(crate) fn holder_needs_anything(app: &HubApp, local: AccountId, holder: AccountId) -> bool {
+    !is_blocked(app, local, holder)
+        && (needs_relink(app, local, holder) || !app.account_restore.spaces.was_asked(holder))
+}
+
+fn is_blocked(app: &HubApp, local: AccountId, holder: AccountId) -> bool {
+    app.account_block(local, holder)
+        .is_ok_and(|block| block.is_some())
+}
+
+/// Re-links with the proven friend `holder` at `candidate` (see the module doc), after asking
+/// it for the Spaces both accounts share (rank 35), which a friend already back as a contact
+/// is asked for too. A blocked friend is asked nothing. A failed Space ask makes the outcome [`RelinkOutcome::Failed`], so it is
+/// tried again; the friend request is not sent twice, since a pending contact needs no
+/// re-link.
 pub(crate) async fn relink_holder(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
@@ -168,8 +256,16 @@ pub(crate) async fn relink_holder(
     holder: AccountId,
 ) -> RelinkOutcome {
     let local = identity.account_id();
-    if root.account_id() != local || !needs_relink(app, local, holder) {
+    if root.account_id() != local || is_blocked(app, local, holder) {
         return RelinkOutcome::NotNeeded;
+    }
+    let spaces = shared_spaces(app, endpoint, identity, root, candidate.clone(), holder).await;
+    if !needs_relink(app, local, holder) {
+        return if spaces {
+            RelinkOutcome::NotNeeded
+        } else {
+            RelinkOutcome::Failed
+        };
     }
     let attempt = async {
         let Some(invite) = crate::account_backup_buddies::fetch_relink_invite(
@@ -209,6 +305,7 @@ pub(crate) async fn relink_holder(
         Ok(RelinkOutcome::Requested)
     };
     let outcome = match tokio::time::timeout(RELINK_TIMEOUT, attempt).await {
+        Ok(Ok(RelinkOutcome::Requested)) if !spaces => RelinkOutcome::Failed,
         Ok(Ok(outcome)) => outcome,
         Ok(Err(())) | Err(_) => RelinkOutcome::Failed,
     };

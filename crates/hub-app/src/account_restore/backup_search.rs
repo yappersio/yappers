@@ -821,7 +821,9 @@ async fn relink(
     candidate: IrohEndpointAddr,
     holder: AccountId,
 ) -> Option<super::relink::RelinkOutcome> {
-    if !super::relink::needs_relink(&app, identity.account_id(), holder) {
+    // Rank 35: a friend that is a contact already is still asked for the Spaces it shares,
+    // once; a blocked one, or one that needs nothing more, opens no root.
+    if !super::relink::holder_needs_anything(&app, identity.account_id(), holder) {
         return Some(super::relink::RelinkOutcome::NotNeeded);
     }
     let root = SearchRoot::open(&app, identity).await?;
@@ -1181,6 +1183,18 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let Some(mut renew_at) = or_cancel(&cancel, search.renew()).await else {
         return;
     };
+    // Rank 35, path 3: the DHT copy of the directory, which needs no project server.
+    if let Some(app) = app.upgrade() {
+        match search.registry.clone() {
+            Some(registry) => {
+                let keys = search.prepared.secrets.space_directory_dht_keys();
+                tokio::spawn(async move {
+                    super::space_dht::restore(&app, registry.as_ref(), &keys).await;
+                });
+            }
+            None => tracing::info!("restore: no registry to read the DHT Space directory from"),
+        }
+    }
     let mut retrieves = JoinSet::new();
     // REC-11: the proven friends the restore met before Ready, then each one this search meets.
     let mut relinks = JoinSet::new();

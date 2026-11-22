@@ -169,6 +169,12 @@ fn install(
         }
         Err(error) => return Err(reason(error)),
     };
+    // Rank 35, path 1: the Spaces only the records this selection installs carry.
+    let recovered_spaces = selected
+        .control
+        .as_ref()
+        .map(|control| control.spaces().to_vec())
+        .unwrap_or_default();
     let history = selected.history;
     let complete =
         hub_viewbase::validate_complete_governance(input.status.account_id, history.governance())
@@ -241,5 +247,16 @@ fn install(
     }
     app.rebuild_account_view(input.status.account_id)
         .map_err(|_| Reason::ActivationFailed)?;
+    if recovered_spaces.is_empty() {
+        tracing::info!("restore: the mailbox recovery record brought no Spaces");
+    }
+    for directory in recovered_spaces {
+        crate::account_restore::spaces::merge(
+            app,
+            &directory,
+            crate::account_restore::spaces::SpacesSource::MailboxRecord,
+            None,
+        );
+    }
     Ok(finalized)
 }

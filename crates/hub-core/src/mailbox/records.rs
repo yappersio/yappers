@@ -18,6 +18,15 @@ use crate::codec::CanonicalBytes;
 pub const MAX_RECORD_PAGE_BYTES: usize = 262_000;
 /// Maximum total encrypted bytes in a recovery record.
 pub const MAX_RECORD_BYTES: usize = 128 * 1024 * 1024;
+/// The most bytes the account's Space directory adds to the recovery metadata's extension
+/// region: the canonical directory, its length prefix, the entry's field and length varints
+/// and the region's longer length prefix.
+pub const RECOVERY_SPACES_EXT_BYTES: usize =
+    crate::space_recovery::SPACE_RECOVERY_DIRECTORY_BYTES + 16;
+/// Maximum canonical [`RecoveryMetadata`].
+pub const RECOVERY_METADATA_BYTES: usize = 85_558_542 + RECOVERY_SPACES_EXT_BYTES;
+/// Maximum canonical [`RecoveryStart`]: its metadata's length prefix stays four bytes.
+pub const RECOVERY_START_BYTES: usize = 85_558_980 + RECOVERY_SPACES_EXT_BYTES;
 
 crate::wire::open_u16_registry!(
     /// Encrypted record publication families.
@@ -92,9 +101,36 @@ mailbox_body! {
     }; validate = validate_retired; retain_unknown = true
 }
 
+crate::codec::extensions! {
+    /// The recovery metadata's optional fields.
+    pub struct RecoveryMetadataExtensions {
+        /// Rank 35: the account's Space directory, so a device restored from the recovery
+        /// words alone gets its Spaces back. The field is ignorable, but readers built before
+        /// it bound this region at 256 bytes, so they refuse a record carrying a larger
+        /// directory: accepted before the tag, since every client updates together. Field 2
+        /// stays unassigned: earlier golden records hold opaque bytes there.
+        4 => spaces: CanonicalBytes<
+            crate::space_recovery::SpaceRecoveryDirectory,
+            { crate::space_recovery::SPACE_RECOVERY_DIRECTORY_BYTES },
+        >,
+    }
+}
+
+impl std::fmt::Debug
+    for CanonicalBytes<
+        crate::space_recovery::SpaceRecoveryDirectory,
+        { crate::space_recovery::SPACE_RECOVERY_DIRECTORY_BYTES },
+    >
+{
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("SpaceRecoveryDirectory([REDACTED])")
+    }
+}
+
 mailbox_body! {
     /// Bounded account recovery metadata, excluding the governance page stream.
-    RecoveryMetadata, max = 85558542, ext = 256, {
+    RecoveryMetadata, max = RECOVERY_METADATA_BYTES, ext = 256 + RECOVERY_SPACES_EXT_BYTES,
+        ext_type = RecoveryMetadataExtensions, {
         /// Exact synchronized mailbox state, including secrets and grant decisions.
         mailbox: CanonicalBytes<MailboxSyncState, 67108864>,
         /// Canonical current manifest bytes validated by the account consumer.
@@ -114,9 +150,9 @@ mailbox_body! {
 
 mailbox_body! {
     /// Account-device-signed start of a sealed recovery plaintext stream.
-    RecoveryStart, max = 85558980, ext = 64, {
+    RecoveryStart, max = RECOVERY_START_BYTES, ext = 64, {
         /// Exact canonical RecoveryMetadata, including extension bytes.
-        metadata: BoundedBytes<85558542>,
+        metadata: BoundedBytes<RECOVERY_METADATA_BYTES>,
         /// Number of following bounded governance pages.
         governance_pages: u32,
         /// Total governance stream bytes, at most 64 MiB.
