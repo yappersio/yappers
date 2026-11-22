@@ -26,6 +26,8 @@ import {
   useExpressionSession,
   type ExpressionTab,
 } from "./expressionSessionStore";
+import giphyMarkDark from "../../assets/giphy-powered-by-dark-bg.png";
+import giphyMarkLight from "../../assets/giphy-powered-by-light-bg.png";
 import "./expressions.css";
 
 /** One GIF the picker picked, as GIPHY named it. */
@@ -327,7 +329,18 @@ export function ExpressionPickerBody({
           data-part="attribution"
           className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-attribution"
         >
-          {text.gif.attribution}
+          <img
+            data-variant="on-dark"
+            className="hub-giphy-mark"
+            src={giphyMarkDark}
+            alt={text.gif.attribution}
+          />
+          <img
+            data-variant="on-light"
+            className="hub-giphy-mark"
+            src={giphyMarkLight}
+            alt={text.gif.attribution}
+          />
         </div>
       )}
       <GifPrivacyDialog
