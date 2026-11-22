@@ -7,8 +7,8 @@ use super::super::{
 };
 use super::{
     MAX_CANDIDATES_PER_CLASS_QUANTUM, PEER_DIRECT_RETRY_CAP, PEER_DIRECT_RETRY_FIRST,
-    PeerDirectBackoffs, PeerOwnerQueue, merge_report, observe_peer_flush, publish_snapshot,
-    run_cancellable_peer_work, skips_direct,
+    PeerDirectBackoffs, PeerOwnerQueue, asks_friend_recovery, merge_report, observe_peer_flush,
+    publish_snapshot, run_cancellable_peer_work, skips_direct,
 };
 
 #[test]
@@ -729,4 +729,33 @@ async fn the_first_six_failed_dials_keep_the_first_direct_wait() {
         backoffs[&key].retry_at - tokio::time::Instant::now() <= PEER_DIRECT_RETRY_CAP,
         "the wait never passes the cap"
     );
+}
+
+/// Real-network rank 35: a direct send the peer's devices never answered asks for the friend's
+/// restore locator, as a failed route does; a delivered flush, a flush the mailbox alone took,
+/// or one that found nothing due asks for nothing.
+#[test]
+fn an_unanswered_direct_send_asks_for_the_friends_restore_locator() {
+    let unreachable = DeliveryRetryRuntimeReport {
+        attempted: 1,
+        deferred: 1,
+        direct_unreachable: 1,
+        mailbox_acknowledged: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    };
+    assert!(asks_friend_recovery(&unreachable));
+    assert!(asks_friend_recovery(&DeliveryRetryRuntimeReport {
+        failed_routes: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    }));
+    assert!(!asks_friend_recovery(&DeliveryRetryRuntimeReport {
+        attempted: 1,
+        delivered: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    }));
+    assert!(!asks_friend_recovery(&DeliveryRetryRuntimeReport {
+        mailbox_acknowledged: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    }));
+    assert!(!asks_friend_recovery(&DeliveryRetryRuntimeReport::default()));
 }

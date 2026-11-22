@@ -311,6 +311,15 @@ fn skips_direct(peer_backoff: &PeerDirectBackoffs, key: &RetryRouteKey) -> bool 
         .is_some_and(|backoff| tokio::time::Instant::now() < backoff.retry_at)
 }
 
+/// Whether a finished flush is the failed delivery that has the peer's restore locator looked
+/// up (`crate::account_restore::friends`): the route failed, or its devices did not answer
+/// directly. Real-network rank 35: a restored friend's old device never answers again, while
+/// the mailbox copy keeps the delivery from failing, so an unanswered direct send is the one
+/// sign a friend that never restarts gets. The lookups keep their own per-friend pacing.
+fn asks_friend_recovery(report: &DeliveryRetryRuntimeReport) -> bool {
+    report.failed_routes > 0 || report.direct_unreachable > 0
+}
+
 /// Takes what one finished flush of `key` showed of the peer's reachability
 /// into `peer_backoff`, and says which flush follows at once, if any. A
 /// delivered packet shows the peer reachable: the next flush takes its
@@ -784,8 +793,8 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 }
             },
             Some(completed) = completion_rx.recv() => {
-                if !completed.cancelled&&completed.report.failed_routes>0 {
-                    app.signal_friend_recovery_probe(completed.key.0,completed.key.1);
+                if !completed.cancelled && asks_friend_recovery(&completed.report) {
+                    app.signal_friend_recovery_probe(completed.key.0, completed.key.1);
                 }
                 active_cancellations.remove(&completed.key);
                 owners.complete(completed.key);
