@@ -113,6 +113,12 @@ fn load_key(path: &Path) -> Result<PushGatewaySecret, String> {
 async fn serve(config_path: &Path) -> Result<(), String> {
     let config = config::GatewayConfig::parse(&read_text(config_path)?)
         .map_err(|error| format!("{}: {error}", config_path.display()))?;
+    for warning in &config.warnings {
+        eprintln!(
+            "hub-push-gateway: {}: warning: {warning}",
+            config_path.display()
+        );
+    }
     let keys = config
         .hpke_keys
         .iter()

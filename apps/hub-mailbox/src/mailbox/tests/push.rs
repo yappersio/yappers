@@ -209,6 +209,7 @@ impl WakeSink for Refusing {
 async fn gateway_batch_refusals_and_count_mismatches_preserve_the_bounded_durable_retry() {
     for (result, wait) in [
         (Err(BatchError::Retry), 1_000),
+        (Err(BatchError::Unintroduced), 1_000),
         (
             Err(BatchError::RateLimited(std::time::Duration::ZERO)),
             1_000,

@@ -26,16 +26,15 @@ pub async fn run() -> Result<Value, String> {
             hub_push_gateway::MailboxRate {
                 per_second: 100,
                 burst: 100,
+                block: false,
             },
         )
     });
     let limits = hub_push_gateway::LimitsSection {
-        unknown_mailboxes: true,
         message_spacing_ms: 60_000,
-        unknown_mailbox_per_day: 1,
         ..Default::default()
     };
-    let gateway = RecordingGateway::with_limits(limits, &allowlist, Some(4)).await?;
+    let gateway = RecordingGateway::with_limits(limits, &allowlist).await?;
     let mut failures = Vec::new();
     for (platform, token, environment) in [
         (PushPlatform::FCM, 1, PushEnvironment::SANDBOX),
@@ -50,30 +49,15 @@ pub async fn run() -> Result<Value, String> {
         )
         .await?;
         let alias = send(&gateway, &allowed, platform, token, environment).await?;
-        if first != json!([PushWakeResult::SENT.0])
-            || alias != json!([PushWakeResult::RATE_LIMITED.0])
-        {
+        if first != json!([PushWakeResult::SENT.0]) || alias != json!([PushWakeResult::RETRY.0]) {
             failures.push(format!(
                 "platform {} destination aliases: {first}, {alias}",
                 platform.0
             ));
         }
     }
-    for marker in 1..=4 {
-        let signer = iroh::SecretKey::from_bytes(&[marker; 32]);
-        let result = send(
-            &gateway,
-            &signer,
-            PushPlatform::FCM,
-            marker + 10,
-            PushEnvironment::PRODUCTION,
-        )
-        .await?;
-        if result != json!([PushWakeResult::SENT.0]) {
-            return Err(format!("pressure not admitted: {result}"));
-        }
-    }
-    let overflow = send(
+    // A store that never introduced itself is refused before any work.
+    let unintroduced = send(
         &gateway,
         &iroh::SecretKey::from_bytes(&[5; 32]),
         PushPlatform::FCM,
@@ -81,8 +65,8 @@ pub async fn run() -> Result<Value, String> {
         PushEnvironment::PRODUCTION,
     )
     .await?;
-    if overflow != json!(429) {
-        return Err(format!("unknown table was not full: {overflow}"));
+    if unintroduced != json!(401) {
+        return Err(format!("unintroduced store was served: {unintroduced}"));
     }
     let trusted = send(
         &gateway,
@@ -93,12 +77,12 @@ pub async fn run() -> Result<Value, String> {
     )
     .await?;
     if trusted != json!([PushWakeResult::SENT.0]) {
-        return Err(format!("allowlisted mailbox starved: {trusted}"));
+        return Err(format!("pinned mailbox starved: {trusted}"));
     }
     if !failures.is_empty() {
         return Err(failures.join("; "));
     }
-    Ok(json!({"aliasesShareBucket":true,"unknownTableFull":true,"allowlistedDelivered":true}))
+    Ok(json!({"aliasesShareBucket":true,"unintroducedRefused":true,"pinnedDelivered":true}))
 }
 
 async fn send(

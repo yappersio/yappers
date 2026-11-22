@@ -1,7 +1,9 @@
-//! `POST /v1/wake`: checks a mailbox's signed batch (signature, freshness,
-//! the allowlist, replay, the mailbox's rate), then opens each registration with the
-//! gateway key it names, bound to that mailbox, and pushes it within the
-//! device's rate. `GET /health` answers `ok`.
+//! `POST /v1/introduce`: a mailbox store's signed service description, which
+//! lets the gateway take its wakes ([`trust`]). `POST /v1/wake`: checks a
+//! mailbox's signed batch (signature, freshness, the store's trust, replay,
+//! the store's budget), then opens each registration with the gateway key it
+//! names, bound to that mailbox, and pushes it within the device's rate.
+//! `GET /health` answers `ok`.
 
 use std::{
     collections::HashMap,
@@ -31,7 +33,9 @@ use hub_crypto::push::{PushGatewaySecret, open_push_registration, verify_push_wa
 use tokio::time::Instant;
 
 mod admission;
+mod trust;
 use admission::Admission;
+use trust::{IntroduceError, StoreKey, Trust};
 const WAKE_DEADLINE: Duration = Duration::from_secs(10);
 
 use crate::{
@@ -43,31 +47,48 @@ use crate::{
 /// How far a batch's issue time may be from the gateway's clock.
 const MAX_CLOCK_SKEW_MS: u64 = 60_000;
 const REPLAY_WINDOW: Duration = Duration::from_secs(120);
+/// Nonces the replay window holds before it evicts its oldest (see
+/// [`ReplayWindow`]): nothing fresh is refused when it is full.
 const REPLAY_CAPACITY: usize = 200_000;
-/// One mailbox's share of the replay window: well above what the fastest
-/// allowlisted rate sends in a window, far below the whole (review F2).
+/// One mailbox's share of the replay window; past it the mailbox's own oldest
+/// nonce is evicted, never another mailbox's.
 const REPLAY_PER_MAILBOX: usize = 25_000;
-/// Wakes all mailboxes outside the allowlist may send together, a second
-/// and in a burst, when `[limits] unknown_mailboxes` lets them in at all:
-/// fresh endpoint keys each get their own rate, so this bounds them together
-/// to a small provider budget, and keeps what they can put in the replay
-/// window well under its capacity (120 s at 50/s is 6,000). Allowlisted
-/// mailboxes are outside it.
-const UNKNOWN_INGRESS: Rate = Rate {
+/// Introduced endpoints and store budgets each tier holds before its least
+/// recently used is evicted; an evicted newcomer introduces itself again.
+const INTRODUCTION_CAPACITY: usize = 200_000;
+const STORE_CAPACITY: usize = 200_000;
+/// Wakes all unproven stores may send together, a second and in a burst:
+/// made-up stores are free, so this bounds how fast a flood of them can reach
+/// the providers. Pinned and proven stores never draw from it; a flood can
+/// only slow other newcomers' first wakes.
+const NEWCOMER_INGRESS: Rate = Rate {
     per_second: 50.0,
     burst: 128.0,
 };
-const MAILBOX_CAPACITY: usize = 100_000;
+/// Device-token buckets held before the one nearest to refilled is evicted.
 const TOKEN_CAPACITY: usize = 1_000_000;
 const CONTENT_TYPE: &str = "application/x-hub-postcard";
+
+/// What the operator's `[mailboxes]` says of one endpoint.
+#[derive(Clone, Copy, Debug)]
+enum Pin {
+    /// Served without an introduction, at its own rate.
+    Rate([Rate; 1]),
+    /// Refused before anything else.
+    Blocked,
+}
+
+/// Who signed a batch, as far as its budget goes.
+#[derive(Clone, Copy, Debug)]
+enum Sender {
+    Pinned([Rate; 1]),
+    Store(StoreKey),
+}
 
 pub struct Gateway {
     keys: Vec<PushGatewaySecret>,
     pusher: Arc<dyn Pusher>,
-    mailbox_rates: HashMap<IrohEndpointId, [Rate; 1]>,
-    /// Whether mailboxes outside `mailbox_rates` are served at all.
-    unknown_mailboxes: bool,
-    unknown_mailbox_rates: [Rate; 2],
+    pins: HashMap<IrohEndpointId, Pin>,
     message_rates: [Rate; 2],
     call_rates: [Rate; 2],
     state: Mutex<Limits>,
@@ -79,12 +100,19 @@ pub struct Gateway {
 
 struct Limits {
     replay: ReplayWindow<IrohEndpointId>,
-    /// Allowlisted mailboxes, one bucket each: never full, so no stream of
-    /// new keys can crowd the operator's own mailboxes out of their rate.
-    allowlisted: Limiter<IrohEndpointId>,
-    mailboxes: Limiter<IrohEndpointId>,
-    unknown_ingress: Limiter<()>,
+    /// Pinned mailboxes, one bucket each: sized to the pins, so never full.
+    pinned: Limiter<IrohEndpointId>,
+    /// Introductions and store budgets, in a proven and a newcomer tier.
+    trust: Trust,
+    /// Shared by unproven stores only.
+    newcomer_ingress: Limiter<()>,
     tokens: Limiter<[u8; 32]>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| u64::try_from(now.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl Gateway {
@@ -94,32 +122,26 @@ impl Gateway {
         limits: LimitsSection,
         mailboxes: &[(IrohEndpointId, MailboxRate)],
     ) -> Self {
+        let pins: HashMap<_, _> = mailboxes
+            .iter()
+            .map(|(id, rate)| {
+                let pin = if rate.block {
+                    Pin::Blocked
+                } else {
+                    Pin::Rate([Rate {
+                        per_second: f64::from(rate.per_second),
+                        burst: f64::from(rate.burst),
+                    }])
+                };
+                (*id, pin)
+            })
+            .collect();
         Self {
             keys,
             pusher,
             admission: Arc::new(Admission::default()),
             #[cfg(test)]
             opened: std::sync::atomic::AtomicUsize::new(0),
-            mailbox_rates: mailboxes
-                .iter()
-                .map(|(id, rate)| {
-                    (
-                        *id,
-                        [Rate {
-                            per_second: f64::from(rate.per_second),
-                            burst: f64::from(rate.burst),
-                        }],
-                    )
-                })
-                .collect(),
-            unknown_mailboxes: limits.unknown_mailboxes,
-            unknown_mailbox_rates: [
-                Rate {
-                    per_second: f64::from(limits.unknown_mailbox_per_second),
-                    burst: f64::from(limits.unknown_mailbox_burst),
-                },
-                Rate::per(limits.unknown_mailbox_per_day, Duration::from_secs(86_400)),
-            ],
             message_rates: [
                 Rate::spaced(Duration::from_millis(limits.message_spacing_ms)),
                 Rate::per(limits.messages_per_hour, Duration::from_secs(3_600)),
@@ -130,27 +152,36 @@ impl Gateway {
             ],
             state: Mutex::new(Limits {
                 replay: ReplayWindow::new(REPLAY_WINDOW, REPLAY_CAPACITY, REPLAY_PER_MAILBOX),
-                allowlisted: Limiter::new(mailboxes.len().max(1)),
-                mailboxes: Limiter::new(MAILBOX_CAPACITY),
-                unknown_ingress: Limiter::new(1),
+                pinned: Limiter::new(pins.len().max(1)),
+                trust: Trust::new(INTRODUCTION_CAPACITY, STORE_CAPACITY),
+                newcomer_ingress: Limiter::new(1),
                 tokens: Limiter::new(TOKEN_CAPACITY),
             }),
+            pins,
         }
-    }
-
-    #[cfg(feature = "swarm-hooks")]
-    #[allow(
-        dead_code,
-        reason = "used by the swarm library surface, not the gateway binary"
-    )]
-    pub fn swarm_mailbox_capacity(&mut self, capacity: usize) {
-        self.limits().mailboxes = Limiter::new(capacity);
     }
 
     fn limits(&self) -> std::sync::MutexGuard<'_, Limits> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The batch signer's budget, or the refusal for an endpoint the operator
+    /// blocked or that has no live introduction.
+    fn sender(
+        &self,
+        mailbox: IrohEndpointId,
+        now_ms: u64,
+    ) -> Result<Sender, (StatusCode, &'static str)> {
+        match self.pins.get(&mailbox) {
+            Some(Pin::Blocked) => Err((StatusCode::FORBIDDEN, "mailbox blocked")),
+            Some(Pin::Rate(rates)) => Ok(Sender::Pinned(*rates)),
+            None => match self.limits().trust.store_of(&mailbox, now_ms) {
+                Some(store) => Ok(Sender::Store(store)),
+                None => Err((StatusCode::UNAUTHORIZED, "store not introduced")),
+            },
+        }
     }
 
     fn open_wake(
@@ -170,6 +201,9 @@ impl Gateway {
             .map_err(|_| PushWakeResult::REJECTED)
     }
 
+    /// Pushes one opened registration within its token's rate. A token still
+    /// within its spacing or hourly budget answers `RETRY`: the mailbox keeps
+    /// the wake and tries again, so a wake is coalesced, never lost.
     async fn wake(
         &self,
         registration: hub_core::push::PushRegistrationPlain,
@@ -195,7 +229,7 @@ impl Gateway {
             .take(token_key, rates, 1.0, Instant::now())
             .is_err()
         {
-            return PushWakeResult::RATE_LIMITED;
+            return PushWakeResult::RETRY;
         }
         self.pusher.push(&registration, class).await
     }
@@ -204,6 +238,7 @@ impl Gateway {
 pub fn router(gateway: Arc<Gateway>) -> Router {
     Router::new()
         .route("/v1/wake", post(wake))
+        .route("/v1/introduce", post(introduce))
         .route("/health", get(|| async { "ok\n" }))
         .layer(DefaultBodyLimit::max(
             MAX_PUSH_WAKE_BATCH_BODY_BYTES + 1_024,
@@ -213,7 +248,7 @@ pub fn router(gateway: Arc<Gateway>) -> Router {
 
 fn refuse(status: StatusCode, reason: &'static str) -> Response {
     eprintln!(
-        "push: wake batch refused status={} reason={reason}",
+        "push: request refused status={} reason={reason}",
         status.as_u16()
     );
     (status, reason).into_response()
@@ -234,42 +269,79 @@ fn retry_after(wait: Duration, reason: &'static str) -> Response {
         .into_response()
 }
 
+/// Takes a store's introduction: its signed description in an envelope its
+/// endpoint signed. The endpoint may then send wakes until the description
+/// expires. Nothing is charged: checking it costs three signature checks.
+async fn introduce(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
+    take_introduction(&gateway, &body)
+}
+
+fn take_introduction(gateway: &Gateway, body: &[u8]) -> Response {
+    let now_ms = now_ms();
+    let introduced = trust::verify_introduction(body, now_ms).and_then(|introduced| {
+        if matches!(gateway.pins.get(&introduced.endpoint), Some(Pin::Blocked)) {
+            return Ok(None);
+        }
+        gateway
+            .limits()
+            .trust
+            .introduce(introduced, now_ms)
+            .map(|()| Some(introduced))
+    });
+    match introduced {
+        Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => refuse(StatusCode::FORBIDDEN, "mailbox blocked"),
+        Err(IntroduceError::Conflict) => refuse(
+            StatusCode::CONFLICT,
+            "endpoint introduced for another store",
+        ),
+        Err(IntroduceError::Malformed) => {
+            refuse(StatusCode::BAD_REQUEST, "not a service description")
+        }
+        Err(IntroduceError::Forged) => refuse(StatusCode::FORBIDDEN, "bad signature"),
+        Err(IntroduceError::Stale) => refuse(StatusCode::BAD_REQUEST, "stale description"),
+        Err(IntroduceError::NoPush) => refuse(StatusCode::FORBIDDEN, "push not offered"),
+    }
+}
+
+fn replay_refusal(replay: Replay) -> Option<Response> {
+    match replay {
+        Replay::Fresh => None,
+        Replay::Replayed => Some(refuse(StatusCode::CONFLICT, "replayed batch")),
+        Replay::Stale => Some(refuse(StatusCode::BAD_REQUEST, "stale batch")),
+    }
+}
+
 /// The refusal the final check would give a batch now, from what is already
-/// known, without charging a rate or remembering the nonce.
+/// known, without charging a budget or remembering the nonce.
 fn precheck(
     gateway: &Gateway,
     mailbox: IrohEndpointId,
-    known: Option<&[Rate; 1]>,
+    sender: Sender,
+    trusted: bool,
     nonce: [u8; 16],
+    issued_at_ms: u64,
     wake_count: usize,
 ) -> Option<Response> {
     let now = Instant::now();
     let mut limits = gateway.limits();
-    match limits.replay.check(mailbox, nonce, now) {
-        Replay::Fresh => {}
-        Replay::Replayed => return Some(refuse(StatusCode::CONFLICT, "replayed batch")),
-        Replay::Full => {
-            return Some(retry_after(Duration::from_secs(10), "replay window full"));
-        }
+    if let Some(refused) = replay_refusal(limits.replay.check(mailbox, nonce, issued_at_ms, now)) {
+        return Some(refused);
     }
     let cost = wake_count as f64;
-    let mailbox_wait = match known {
-        Some(rates) => limits.allowlisted.wait_existing(mailbox, rates, cost, now),
-        None => limits
-            .mailboxes
-            .wait_existing(mailbox, &gateway.unknown_mailbox_rates, cost, now),
+    let wait = match sender {
+        Sender::Pinned(_) => limits.pinned.wait_existing(mailbox, cost, now),
+        Sender::Store(store) => limits.trust.wait(&store, cost, now),
     };
-    if !mailbox_wait.is_zero() {
-        return Some(retry_after(mailbox_wait, "mailbox rate"));
+    if !wait.is_zero() {
+        return Some(retry_after(wait, "mailbox rate"));
     }
-    let ingress_wait = if known.is_none() {
-        limits
-            .unknown_ingress
-            .wait_existing((), &[UNKNOWN_INGRESS], cost, now)
-    } else {
+    let ingress = if trusted {
         Duration::ZERO
+    } else {
+        limits.newcomer_ingress.wait_existing((), cost, now)
     };
-    (!ingress_wait.is_zero()).then(|| retry_after(ingress_wait, "gateway busy"))
+    (!ingress.is_zero()).then(|| retry_after(ingress, "gateway busy"))
 }
 
 async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
@@ -279,34 +351,41 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     let Ok(batch) = verify_push_wake_batch(&signed) else {
         return refuse(StatusCode::FORBIDDEN, "bad signature");
     };
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |now| u64::try_from(now.as_millis()).unwrap_or(u64::MAX));
+    let now_ms = now_ms();
     if batch.issued_at_ms.abs_diff(now_ms) > MAX_CLOCK_SKEW_MS {
         return refuse(StatusCode::BAD_REQUEST, "stale batch");
     }
     let mailbox = batch.mailbox_endpoint_id;
-    let known = gateway.mailbox_rates.get(&mailbox);
-    // A mailbox outside the allowlist gets no provider budget unless the
-    // operator opened one; refused before any registration is opened.
-    if known.is_none() && !gateway.unknown_mailboxes {
-        return refuse(StatusCode::FORBIDDEN, "mailbox not listed");
-    }
+    // A blocked or unintroduced endpoint is refused before any registration
+    // is opened or any budget is touched.
+    let sender = match gateway.sender(mailbox, now_ms) {
+        Ok(sender) => sender,
+        Err((status, reason)) => return refuse(status, reason),
+    };
+    let trusted = match sender {
+        Sender::Pinned(_) => true,
+        Sender::Store(store) => gateway.limits().trust.is_proven(&store),
+    };
     let wakes = batch.wakes.into_inner();
     let wake_count = wakes.len();
     // Reserve every wake before creating tasks. The guards move into the
     // tasks, so cancelling a request cannot free capacity before work stops.
     let deadline = Instant::now() + WAKE_DEADLINE;
-    let Some(permits) = gateway
-        .admission
-        .reserve(mailbox, known.is_some(), wakes.len())
-    else {
+    let Some(permits) = gateway.admission.reserve(mailbox, trusted, wakes.len()) else {
         return retry_after(Duration::from_secs(1), "gateway busy");
     };
-    // L13: a replayed batch, or one its mailbox or the shared ingress has no
-    // room for now, is refused before any registration is opened. Nothing is
-    // charged or remembered here; that waits for the final check below.
-    if let Some(refused) = precheck(&gateway, mailbox, known, batch.nonce, wake_count) {
+    // L13: a replayed batch, or one its store has no budget for now, is
+    // refused before any registration is opened. Nothing is charged or
+    // remembered here; that waits for the final check below.
+    if let Some(refused) = precheck(
+        &gateway,
+        mailbox,
+        sender,
+        trusted,
+        batch.nonce,
+        batch.issued_at_ms,
+        wake_count,
+    ) {
         return refused;
     }
     let mut prepared = Vec::with_capacity(wakes.len());
@@ -319,85 +398,98 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
         }
         prepared.push((registration, wake.class, permit));
     }
-    // One lock, in this order (review F2): a replay or a full window refuses
-    // first; refuse an already limited mailbox without charging shared ingress.
-    // New buckets/cleanup still follow ingress admission. Only admitted batches
-    // are remembered, so
-    // a refused one uses no room in the replay window.
+    // One lock: a replay refuses first, then a store already past its budget
+    // (without charging the newcomers' ingress), then the ingress, then the
+    // budget is charged. Only an admitted batch is remembered, so a refused
+    // one uses no replay room.
     {
         let now = Instant::now();
         let mut limits = gateway.limits();
-        match limits.replay.check(mailbox, batch.nonce, now) {
-            Replay::Fresh => {}
-            Replay::Replayed => return refuse(StatusCode::CONFLICT, "replayed batch"),
-            Replay::Full => return retry_after(Duration::from_secs(10), "replay window full"),
+        if let Some(refused) = replay_refusal(limits.replay.check(
+            mailbox,
+            batch.nonce,
+            batch.issued_at_ms,
+            now,
+        )) {
+            return refused;
         }
-        if known.is_none() {
-            let wait = limits.mailboxes.wait_existing(
-                mailbox,
-                &gateway.unknown_mailbox_rates,
-                wake_count as f64,
-                now,
-            );
+        let cost = wake_count as f64;
+        if let Sender::Store(store) = sender {
+            let wait = limits.trust.wait(&store, cost, now);
             if !wait.is_zero() {
                 return retry_after(wait, "mailbox rate");
             }
+            if !trusted
+                && let Err(wait) = limits
+                    .newcomer_ingress
+                    .take((), &[NEWCOMER_INGRESS], cost, now)
+            {
+                return retry_after(wait, "gateway busy");
+            }
         }
-        if known.is_none()
-            && let Err(wait) =
-                limits
-                    .unknown_ingress
-                    .take((), &[UNKNOWN_INGRESS], wake_count as f64, now)
-        {
-            return retry_after(wait, "gateway busy");
-        }
-        let taken = match known {
-            Some(rates) => limits
-                .allowlisted
-                .take(mailbox, rates, wake_count as f64, now),
-            None => limits.mailboxes.take(
-                mailbox,
-                &gateway.unknown_mailbox_rates,
-                wake_count as f64,
-                now,
-            ),
+        let taken = match sender {
+            Sender::Pinned(rates) => limits.pinned.take(mailbox, &rates, cost, now),
+            Sender::Store(store) => limits.trust.take(mailbox, store, cost, now),
         };
         if let Err(wait) = taken {
             return retry_after(wait, "mailbox rate");
         }
-        limits.replay.record(mailbox, batch.nonce, now);
+        limits
+            .replay
+            .record(mailbox, batch.nonce, batch.issued_at_ms, trusted, now);
     }
     let mut results = vec![PushWakeResult::RETRY; prepared.len()];
+    // Whether each result tells of the store: a registration that did not
+    // open, or a provider's answer. A gateway key the store cannot know about
+    // yet, a token's spacing and a timeout do not.
+    let mut counted = vec![false; prepared.len()];
     let mut tasks = tokio::task::JoinSet::new();
     for (index, (registration, class, permit)) in prepared.into_iter().enumerate() {
         let gateway = Arc::clone(&gateway);
         tasks.spawn(async move {
             let _permit = permit;
-            let result = match registration {
+            match registration {
                 Ok(registration) => {
-                    tokio::time::timeout_at(deadline, gateway.wake(registration, class))
-                        .await
-                        .unwrap_or(PushWakeResult::RETRY)
+                    let result =
+                        tokio::time::timeout_at(deadline, gateway.wake(registration, class))
+                            .await
+                            .unwrap_or(PushWakeResult::RETRY);
+                    (index, result, result != PushWakeResult::RETRY)
                 }
-                Err(result) => result,
-            };
-            (index, result)
+                Err(result) => (index, result, result == PushWakeResult::REJECTED),
+            }
         });
     }
     while let Some(done) = tasks.join_next().await {
-        if let Ok((index, result)) = done {
+        if let Ok((index, result, counts)) = done {
             results[index] = result;
+            counted[index] = counts;
         }
+    }
+    if let Sender::Store(store) = sender {
+        let now = Instant::now();
+        let counted_results = results
+            .iter()
+            .zip(&counted)
+            .filter(|(_, counts)| **counts)
+            .map(|(result, _)| *result);
+        gateway
+            .limits()
+            .trust
+            .record(mailbox, store, counted_results, now);
     }
     // One line per batch: the counts, never a token or a mailbox key (m12).
     let count = |kind: PushWakeResult| results.iter().filter(|result| **result == kind).count();
     eprintln!(
-        "push: wake batch listed_mailbox={} wakes={} sent={} gone={} rate_limited={} retry={} rejected={}",
-        known.is_some(),
+        "push: wake batch sender={} wakes={} sent={} gone={} retry={} rejected={}",
+        match sender {
+            Sender::Pinned(_) => "pinned",
+            Sender::Store(_) if trusted => "proven",
+            Sender::Store(_) => "new",
+        },
         results.len(),
         count(PushWakeResult::SENT),
         count(PushWakeResult::GONE),
-        count(PushWakeResult::RATE_LIMITED),
         count(PushWakeResult::RETRY),
         count(PushWakeResult::REJECTED),
     );
@@ -417,6 +509,7 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
 #[cfg(test)]
 mod tests {
     mod load_tests;
+    mod trust_tests;
     use hub_core::{
         bounded::BoundedBytes,
         push::{
@@ -455,18 +548,12 @@ mod tests {
         key: hub_core::wire::X25519PublicKey,
     }
 
-    /// A gateway serving unlisted mailboxes, the fixture's (marker 5) among them.
+    /// A gateway with no pins and the fixture's store (marker 5) introduced.
     fn fixture() -> Fixture {
-        fixture_with(
-            LimitsSection {
-                unknown_mailboxes: true,
-                ..LimitsSection::default()
-            },
-            &[],
-        )
+        fixture_with(LimitsSection::default(), &[]).introduced()
     }
 
-    /// A gateway with `limits` that allowlists the mailboxes of `listed` markers.
+    /// A gateway with `limits` that pins the mailboxes of `listed` markers.
     fn fixture_with(limits: LimitsSection, listed: &[u8]) -> Fixture {
         let secret = PushGatewaySecret::generate(&mut OsEntropy).unwrap();
         let key = secret.public_key();
@@ -480,6 +567,7 @@ mod tests {
                     MailboxRate {
                         per_second: 200,
                         burst: 400,
+                        block: false,
                     },
                 )
             })
@@ -541,6 +629,93 @@ mod tests {
                 )
                 .unwrap(),
             }
+        }
+
+        /// This mailbox's store description, signed by its own service key,
+        /// offering push when `flags` says so.
+        fn description(&self, flags: u32, issued_at: u64) -> Vec<u8> {
+            self.description_by(self.signer.to_bytes()[0], self.mailbox(), flags, issued_at)
+        }
+
+        /// A description of `endpoint` by service `marker`, any key may sign.
+        fn description_by(
+            &self,
+            marker: u8,
+            endpoint: IrohEndpointId,
+            flags: u32,
+            issued_at: u64,
+        ) -> Vec<u8> {
+            let service = hub_crypto::mailbox::MailboxSigningKey::from_seed(
+                zeroize::Zeroizing::new([marker.wrapping_add(100); 32]),
+            );
+            let (descriptor, introduction) = service
+                .sign_service_description(
+                    hub_core::mailbox::service::Descriptor {
+                        store_id: hub_core::mailbox::ids::StoreId::from_bytes([marker; 16]),
+                        endpoint: endpoint.as_bytes().to_owned(),
+                        service_key: service.public_key().into_bytes(),
+                        region: BoundedBytes::new(b"eu-1".to_vec()).unwrap(),
+                        relays: BoundedVec::new(Vec::new()).unwrap(),
+                        issued_at,
+                        expires_at: issued_at + hub_crypto::mailbox::DESCRIPTOR_LIFETIME_MS,
+                        optional_flags: flags,
+                        plan: hub_core::codec::CanonicalBytes::from_value(
+                            &hub_core::mailbox::provisioning::Plan::DEFAULT_CERTIFICATE,
+                        )
+                        .unwrap(),
+                        signature: Ed25519Signature::from_bytes([0; 64]),
+                        ext: Default::default(),
+                    },
+                    BoundedBytes::new(Vec::new()).unwrap(),
+                )
+                .unwrap();
+            encode_canonical_body(&hub_core::mailbox::replies::DescribeReply {
+                descriptor: hub_core::codec::CanonicalBytes::from_value(&descriptor).unwrap(),
+                introduction: hub_core::codec::CanonicalBytes::from_value(&introduction).unwrap(),
+                server_time_ms: Some(issued_at),
+                certificate: None,
+                ext: Default::default(),
+            })
+            .unwrap()
+        }
+
+        /// `description` in an introduction envelope this mailbox's endpoint
+        /// key signs, naming `endpoint`.
+        fn envelope_for(&self, endpoint: IrohEndpointId, description: &[u8]) -> Vec<u8> {
+            let introduction = hub_crypto::push::PushIntroduction {
+                endpoint,
+                issued_at_ms: now_ms(),
+                nonce: [7; 16],
+                description,
+            };
+            let signature = ed25519_dalek::Signer::sign(
+                &self.signer,
+                &hub_crypto::push::push_introduction_signing_message(
+                    endpoint,
+                    introduction.issued_at_ms,
+                    introduction.nonce,
+                    description,
+                ),
+            );
+            hub_crypto::push::encode_push_introduction(
+                introduction,
+                Ed25519Signature::from_bytes(signature.to_bytes()),
+            )
+        }
+
+        fn envelope(&self, description: &[u8]) -> Vec<u8> {
+            self.envelope_for(self.mailbox(), description)
+        }
+
+        /// Introduces this mailbox's store as the mailbox does.
+        fn introduce(&self) -> StatusCode {
+            let description = self.description(hub_core::mailbox::service::OPTIONAL_PUSH, now_ms());
+            take_introduction(&self.gateway, &self.envelope(&description)).status()
+        }
+
+        fn introduced(self) -> Self {
+            assert_eq!(self.introduce(), StatusCode::NO_CONTENT);
+            self
         }
 
         /// Another mailbox on the same gateway.
@@ -610,13 +785,11 @@ mod tests {
         ];
         let (status, results) = post(&fixture.gateway, fixture.batch(wakes, 1, now_ms())).await;
         assert_eq!(status, StatusCode::OK);
-        // The two wakes of one token race; one goes, the other meets its spacing.
+        // The two wakes of one token race; one goes, the other meets its
+        // spacing and is handed back for a retry, never dropped.
         let mut first_two = results[..2].to_vec();
         first_two.sort();
-        assert_eq!(
-            first_two,
-            vec![PushWakeResult::SENT, PushWakeResult::RATE_LIMITED]
-        );
+        assert_eq!(first_two, vec![PushWakeResult::SENT, PushWakeResult::RETRY]);
         assert_eq!(
             results[2..],
             [PushWakeResult::SENT, PushWakeResult::REJECTED]
@@ -625,7 +798,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unknown_home_mailbox_can_send_one_full_64_wake_batch() {
+    async fn a_new_store_can_send_one_full_64_wake_batch() {
         let fixture = fixture();
         let wakes = (0..64)
             .map(|token| fixture.wake(token, PushWakeClass::MESSAGE, fixture.mailbox()))
@@ -635,11 +808,10 @@ mod tests {
         assert_eq!(results, vec![PushWakeResult::SENT; 64]);
         assert_eq!(fixture.pushed.0.lock().unwrap().len(), 64);
         let defaults = LimitsSection::default();
-        assert_eq!(defaults.unknown_mailbox_per_day, 5_000);
         assert_eq!(defaults.message_spacing_ms, 3_000);
-        assert_eq!(defaults.messages_per_hour, 120);
+        assert_eq!(defaults.messages_per_hour, 1_200);
         assert_eq!(defaults.call_spacing_ms, 2_000);
-        assert_eq!(defaults.calls_per_hour, 30);
+        assert_eq!(defaults.calls_per_hour, 120);
     }
 
     #[tokio::test]
@@ -671,12 +843,11 @@ mod tests {
         assert!(fixture.pushed.0.lock().unwrap().len() <= 1);
     }
 
-    #[tokio::test]
-    async fn an_unknown_mailbox_meets_its_rate() {
+    #[tokio::test(start_paused = true)]
+    async fn a_new_store_meets_its_rate() {
         let fixture = fixture();
-        let limits = LimitsSection::default();
         let mut refused = false;
-        for nonce in 0..=limits.unknown_mailbox_burst as u8 {
+        for nonce in 0..=64_u8 {
             let wakes = vec![fixture.wake(nonce, PushWakeClass::MESSAGE, fixture.mailbox())];
             let (status, _) = post(&fixture.gateway, fixture.batch(wakes, nonce, now_ms())).await;
             refused |= status == StatusCode::TOO_MANY_REQUESTS;
@@ -689,7 +860,7 @@ mod tests {
     #[tokio::test]
     async fn refused_batches_use_no_replay_room_and_others_go_on() {
         let fixture = fixture();
-        let burst = LimitsSection::default().unknown_mailbox_burst as usize;
+        let burst = 64;
         let mut refused = 0;
         for nonce in 0..100_u8 {
             let wakes = vec![fixture.wake(nonce, PushWakeClass::MESSAGE, fixture.mailbox())];
@@ -703,164 +874,11 @@ mod tests {
             fixture.gateway.limits().replay.len() <= burst + 1,
             "only admitted batches are remembered"
         );
-        let other = fixture.other_mailbox(6);
+        let other = fixture.other_mailbox(6).introduced();
         let wakes = vec![other.wake(200, PushWakeClass::MESSAGE, other.mailbox())];
         let (status, results) = post(&other.gateway, other.batch(wakes, 1, now_ms())).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(results, vec![PushWakeResult::SENT]);
-    }
-
-    /// An allowlisted mailbox keeps its own bucket while the shared table of
-    /// unknown mailboxes is full and refusing new keys.
-    #[tokio::test]
-    async fn a_full_unknown_table_never_refuses_an_allowlisted_mailbox() {
-        let secret = PushGatewaySecret::generate(&mut OsEntropy).unwrap();
-        let key = secret.public_key();
-        let pushed = Arc::new(Counting::default());
-        let signer = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-        let ours = IrohEndpointId::from_bytes(signer.verifying_key().to_bytes());
-        let rate = MailboxRate {
-            per_second: 200,
-            burst: 400,
-        };
-        let gateway = Arc::new(Gateway::new(
-            vec![secret],
-            Arc::clone(&pushed) as Arc<dyn Pusher>,
-            LimitsSection {
-                unknown_mailboxes: true,
-                ..LimitsSection::default()
-            },
-            &[(ours, rate)],
-        ));
-        let fixture = Fixture {
-            gateway: Arc::clone(&gateway),
-            pushed,
-            signer,
-            key,
-        };
-        {
-            let mut limits = gateway.limits();
-            let now = Instant::now();
-            for index in 0..MAILBOX_CAPACITY as u32 {
-                let mut id = [0; 32];
-                id[..4].copy_from_slice(&index.to_le_bytes());
-                limits
-                    .mailboxes
-                    .take(
-                        IrohEndpointId::from_bytes(id),
-                        &gateway.unknown_mailbox_rates,
-                        LimitsSection::default().unknown_mailbox_burst as f64,
-                        now,
-                    )
-                    .unwrap();
-            }
-        }
-        let stranger = fixture.other_mailbox(8);
-        let wakes = vec![stranger.wake(9, PushWakeClass::MESSAGE, stranger.mailbox())];
-        let (status, _) = post(&gateway, stranger.batch(wakes, 1, now_ms())).await;
-        assert_eq!(
-            status,
-            StatusCode::TOO_MANY_REQUESTS,
-            "the shared table is full"
-        );
-        let wakes = vec![fixture.wake(10, PushWakeClass::MESSAGE, fixture.mailbox())];
-        let (status, results) = post(&gateway, fixture.batch(wakes, 2, now_ms())).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(results, vec![PushWakeResult::SENT]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_limited_existing_mailbox_cannot_drain_shared_ingress() {
-        let fixture = fixture();
-        fixture
-            .gateway
-            .limits()
-            .mailboxes
-            .take(
-                fixture.mailbox(),
-                &fixture.gateway.unknown_mailbox_rates,
-                LimitsSection::default().unknown_mailbox_burst as f64,
-                Instant::now(),
-            )
-            .unwrap();
-        for nonce in 0..20 {
-            let wakes = vec![fixture.wake(1, PushWakeClass::MESSAGE, fixture.mailbox())];
-            assert_eq!(
-                post(&fixture.gateway, fixture.batch(wakes, nonce, now_ms()))
-                    .await
-                    .0,
-                StatusCode::TOO_MANY_REQUESTS
-            );
-        }
-        assert_eq!(fixture.gateway.limits().replay.len(), 0);
-        let other = fixture.other_mailbox(6);
-        let wakes = vec![other.wake(2, PushWakeClass::MESSAGE, other.mailbox())];
-        assert_eq!(
-            post(&other.gateway, other.batch(wakes, 1, now_ms()))
-                .await
-                .0,
-            StatusCode::OK
-        );
-        assert!(
-            fixture
-                .gateway
-                .limits()
-                .unknown_ingress
-                .take(
-                    (),
-                    &[UNKNOWN_INGRESS],
-                    UNKNOWN_INGRESS.burst - 1.0,
-                    Instant::now(),
-                )
-                .is_ok(),
-            "only the other mailbox consumed ingress"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn exhausted_unknown_ingress_never_touches_mailbox_table() {
-        let fixture = fixture();
-        {
-            let mut limits = fixture.gateway.limits();
-            limits.mailboxes = Limiter::new(1);
-            // A refilled bucket would be removed by a full-table scan.
-            limits
-                .mailboxes
-                .take(
-                    IrohEndpointId::from_bytes([99; 32]),
-                    &fixture.gateway.unknown_mailbox_rates,
-                    0.0,
-                    Instant::now(),
-                )
-                .unwrap();
-            limits
-                .unknown_ingress
-                .take(
-                    (),
-                    &[UNKNOWN_INGRESS],
-                    UNKNOWN_INGRESS.burst,
-                    Instant::now(),
-                )
-                .unwrap();
-        }
-        let wakes = vec![fixture.wake(1, PushWakeClass::MESSAGE, fixture.mailbox())];
-        let body = fixture.batch(wakes, 1, now_ms());
-        assert_eq!(
-            post(&fixture.gateway, body.clone()).await.0,
-            StatusCode::TOO_MANY_REQUESTS
-        );
-        {
-            let limits = fixture.gateway.limits();
-            assert!(
-                limits
-                    .mailboxes
-                    .contains_key(&IrohEndpointId::from_bytes([99; 32]))
-            );
-            assert!(!limits.mailboxes.contains_key(&fixture.mailbox()));
-            assert_eq!(limits.replay.len(), 0);
-        }
-        tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(post(&fixture.gateway, body).await.0, StatusCode::OK);
     }
 
     /// review F3: a call's rate counts the VoIP token it goes to, so the same
@@ -873,7 +891,7 @@ mod tests {
         assert_eq!(results, vec![PushWakeResult::SENT]);
         let same_voip = vec![fixture.apns_wake(2, 9, PushWakeClass::CALL)];
         let (_, results) = post(&fixture.gateway, fixture.batch(same_voip, 2, now_ms())).await;
-        assert_eq!(results, vec![PushWakeResult::RATE_LIMITED]);
+        assert_eq!(results, vec![PushWakeResult::RETRY]);
         let other_voip = vec![fixture.apns_wake(2, 8, PushWakeClass::CALL)];
         let (_, results) = post(&fixture.gateway, fixture.batch(other_voip, 3, now_ms())).await;
         assert_eq!(results, vec![PushWakeResult::SENT]);
@@ -881,25 +899,6 @@ mod tests {
             fixture.pushed.0.lock().unwrap().as_slice(),
             [PushWakeClass::CALL, PushWakeClass::CALL]
         );
-    }
-
-    /// M-04: by default a self-made mailbox key gets no provider budget at all,
-    /// while an allowlisted mailbox is served.
-    #[tokio::test]
-    async fn an_unlisted_mailbox_is_refused_by_default() {
-        let listed = fixture_with(LimitsSection::default(), &[6]).other_mailbox(6);
-        let stranger = listed.other_mailbox(5);
-        let wakes = vec![stranger.wake(1, PushWakeClass::MESSAGE, stranger.mailbox())];
-        let (status, results) = post(&stranger.gateway, stranger.batch(wakes, 1, now_ms())).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(results.is_empty());
-        assert_eq!(stranger.gateway.admission.used(), 0);
-        assert_eq!(stranger.gateway.limits().replay.len(), 0);
-        let wakes = vec![listed.wake(2, PushWakeClass::MESSAGE, listed.mailbox())];
-        let (status, results) = post(&listed.gateway, listed.batch(wakes, 1, now_ms())).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(results, vec![PushWakeResult::SENT]);
-        assert_eq!(listed.pushed.0.lock().unwrap().len(), 1);
     }
 
     /// L13: a replayed batch, or one past its mailbox's rate, opens no
@@ -937,10 +936,10 @@ mod tests {
         assert_eq!(opened(), 64, "no refused batch opened a registration");
     }
 
-    /// M-04: unlisted mailboxes hold one full batch in flight between them;
-    /// the allowlisted mailboxes keep the rest of the global and provider pools.
+    /// M-04: new stores hold one full batch in flight between them; pinned and
+    /// proven stores keep the rest of the global and provider pools.
     #[test]
-    fn unlisted_mailboxes_never_take_the_listed_reserve() {
+    fn new_stores_never_take_the_trusted_reserve() {
         let admission = Arc::new(Admission::default());
         let source = |marker: u8| IrohEndpointId::from_bytes([marker; 32]);
         let mut unlisted = admission.reserve(source(1), false, 64).unwrap();

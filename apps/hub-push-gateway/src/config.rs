@@ -16,28 +16,53 @@
 //! service_account_path = "/etc/hub-push-gateway/fcm-service-account.json"
 //! project_id = "yappers-12345"
 //!
-//! # Mailboxes with their own rate. Every other mailbox is refused unless
-//! # [limits] unknown_mailboxes = true, and then gets [limits]' rate.
+//! # Optional overrides by endpoint id. Every other mailbox store is served
+//! # once it introduces itself with its signed service description, on a
+//! # budget that grows with its accepted wakes. A pinned mailbox needs no
+//! # introduction and has its own rate; a blocked one is refused.
 //! [mailboxes]
 //! "<64 hex: the mailbox's endpoint id>" = { per_second = 200, burst = 400 }
+//! "<64 hex>" = { block = true }
 //! ```
 
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct GatewayConfig {
     pub listen: SocketAddr,
     pub hpke_keys: Vec<PathBuf>,
     pub apns: Option<ApnsSection>,
     pub fcm: Option<FcmSection>,
-    #[serde(default)]
     pub limits: LimitsSection,
-    #[serde(default)]
     pub mailboxes: BTreeMap<String, MailboxRate>,
+    /// What the gateway ignored in `[limits]`, to log at startup.
+    pub warnings: Vec<String>,
 }
+
+/// The file as written. `[limits]` is read key by key, so an old or
+/// mistyped key there is a warning, never a gateway that does not start.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    listen: SocketAddr,
+    hpke_keys: Vec<PathBuf>,
+    apns: Option<ApnsSection>,
+    fcm: Option<FcmSection>,
+    #[serde(default)]
+    limits: toml::Table,
+    #[serde(default)]
+    mailboxes: BTreeMap<String, MailboxRate>,
+}
+
+/// `[limits]` keys of the old static allowlist, now ignored.
+const RETIRED_LIMITS: [&str; 4] = [
+    "unknown_mailboxes",
+    "unknown_mailbox_per_second",
+    "unknown_mailbox_burst",
+    "unknown_mailbox_per_day",
+];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,23 +80,19 @@ pub struct FcmSection {
     pub project_id: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One `[mailboxes]` override: a pin at its own rate, or a block.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct MailboxRate {
     pub per_second: u32,
     pub burst: u32,
+    pub block: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Copy, Debug)]
+/// One device token's budget. Past it a wake is handed back for a retry,
+/// never dropped: the mailbox coalesces and sends it again.
 pub struct LimitsSection {
-    /// Whether mailboxes outside `[mailboxes]` are served at all. Off by
-    /// default: their wakes are refused before any provider request. On, they
-    /// share a small budget and never the allowlisted mailboxes' capacity.
-    pub unknown_mailboxes: bool,
-    pub unknown_mailbox_per_second: u32,
-    pub unknown_mailbox_burst: u32,
-    pub unknown_mailbox_per_day: u32,
     pub message_spacing_ms: u64,
     pub messages_per_hour: u32,
     pub call_spacing_ms: u64,
@@ -81,45 +102,82 @@ pub struct LimitsSection {
 impl Default for LimitsSection {
     fn default() -> Self {
         Self {
-            unknown_mailboxes: false,
-            unknown_mailbox_per_second: 5,
-            unknown_mailbox_burst: 64,
-            unknown_mailbox_per_day: 5_000,
             message_spacing_ms: 3_000,
-            messages_per_hour: 120,
+            messages_per_hour: 1_200,
             call_spacing_ms: 2_000,
-            calls_per_hour: 30,
+            calls_per_hour: 120,
         }
+    }
+}
+
+impl LimitsSection {
+    /// Reads `[limits]` key by key: a retired, unknown, mistyped or zero
+    /// value keeps its default and adds a warning naming the key (never the
+    /// value).
+    fn read(table: &toml::Table, warnings: &mut Vec<String>) -> Self {
+        let mut limits = Self::default();
+        for (key, value) in table {
+            let number = value
+                .as_integer()
+                .and_then(|value| u64::try_from(value).ok())
+                .filter(|value| *value > 0);
+            let set = match key.as_str() {
+                "message_spacing_ms" => number.map(|value| limits.message_spacing_ms = value),
+                "call_spacing_ms" => number.map(|value| limits.call_spacing_ms = value),
+                "messages_per_hour" => number
+                    .and_then(|value| u32::try_from(value).ok())
+                    .map(|value| limits.messages_per_hour = value),
+                "calls_per_hour" => number
+                    .and_then(|value| u32::try_from(value).ok())
+                    .map(|value| limits.calls_per_hour = value),
+                retired if RETIRED_LIMITS.contains(&retired) => {
+                    warnings.push(format!(
+                        "[limits] {retired} is retired and ignored: mailbox stores now introduce themselves; remove it"
+                    ));
+                    continue;
+                }
+                other => {
+                    warnings.push(format!("[limits] unknown key {other:?} ignored"));
+                    continue;
+                }
+            };
+            if set.is_none() {
+                warnings.push(format!(
+                    "[limits] {key} is not a positive whole number; its default is used"
+                ));
+            }
+        }
+        limits
     }
 }
 
 impl GatewayConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Self =
+        let raw: RawConfig =
             toml::from_str(text).map_err(|_| "invalid gateway configuration".to_owned())?;
-        if config.hpke_keys.is_empty() || config.hpke_keys.len() > 2 {
+        if raw.hpke_keys.is_empty() || raw.hpke_keys.len() > 2 {
             return Err("hpke_keys names the current key, and at most one before it".to_owned());
         }
-        let limits = config.limits;
-        if [
-            limits.unknown_mailbox_per_second,
-            limits.unknown_mailbox_burst,
-            limits.unknown_mailbox_per_day,
-            limits.messages_per_hour,
-            limits.calls_per_hour,
-        ]
-        .contains(&0)
-            || limits.message_spacing_ms == 0
-            || limits.call_spacing_ms == 0
-        {
-            return Err("a [limits] value is zero".to_owned());
-        }
+        let mut warnings = Vec::new();
+        let config = Self {
+            limits: LimitsSection::read(&raw.limits, &mut warnings),
+            listen: raw.listen,
+            hpke_keys: raw.hpke_keys,
+            apns: raw.apns,
+            fcm: raw.fcm,
+            mailboxes: raw.mailboxes,
+            warnings,
+        };
         for (id, rate) in &config.mailboxes {
             if id.len() != 64 || data_encoding::HEXLOWER.decode(id.as_bytes()).is_err() {
                 return Err(format!("[mailboxes] {id:?} is not a 64-hex endpoint id"));
             }
-            if rate.per_second == 0 || rate.burst == 0 {
-                return Err(format!("[mailboxes] {id}: a zero rate"));
+            let pin = rate.per_second > 0 && rate.burst > 0;
+            let block = rate.block && rate.per_second == 0 && rate.burst == 0;
+            if !pin && !block || pin && rate.block {
+                return Err(format!(
+                    "[mailboxes] {id}: a pin needs a nonzero rate; a block has none"
+                ));
             }
         }
         Ok(config)
@@ -138,14 +196,40 @@ mod tests {
         );
         let config = GatewayConfig::parse(&text).unwrap();
         assert!(config.fcm.is_none());
-        assert_eq!(config.limits.messages_per_hour, 120);
+        assert_eq!(config.limits.messages_per_hour, 1_200);
+        assert!(!config.mailboxes[&id].block);
+        let blocked = "cd".repeat(32);
+        let with_block =
+            GatewayConfig::parse(&format!("{text}\"{blocked}\" = {{ block = true }}\n")).unwrap();
+        assert!(with_block.mailboxes[&blocked].block);
+        for bad in [
+            "{ block = true, per_second = 1, burst = 1 }",
+            "{ per_second = 1 }",
+            "{}",
+        ] {
+            assert!(
+                GatewayConfig::parse(&format!("{text}\"{blocked}\" = {bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+        let old = GatewayConfig::parse(&format!(
+            "{text}[limits]\nunknown_mailboxes = true\nunknown_mailbox_per_day = 5000\nmesages_per_hour = 9\ncalls_per_hour = 0\nmessages_per_hour = 600\n"
+        ))
+        .expect("old or mistyped [limits] keys never stop the gateway");
+        assert_eq!(old.limits.messages_per_hour, 600);
+        assert_eq!(old.limits.calls_per_hour, 120, "a zero keeps its default");
+        assert_eq!(old.warnings.len(), 4, "{:?}", old.warnings);
         assert!(
-            !config.limits.unknown_mailboxes,
-            "unlisted mailboxes are off by default"
+            old.warnings
+                .iter()
+                .any(|warning| warning.contains("calls_per_hour"))
         );
-        let opened =
-            GatewayConfig::parse(&format!("{text}[limits]\nunknown_mailboxes = true\n")).unwrap();
-        assert!(opened.limits.unknown_mailboxes);
+        assert!(
+            old.warnings
+                .iter()
+                .any(|warning| warning.contains("mesages_per_hour"))
+        );
+        assert!(config.warnings.is_empty());
         assert!(GatewayConfig::parse("listen = \"127.0.0.1:1\"\nhpke_keys = []\n").is_err());
         assert!(
             GatewayConfig::parse("listen = \"127.0.0.1:1\"\nhpke_keys = [\"/k\"]\nother = 1\n")

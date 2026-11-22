@@ -66,17 +66,12 @@ impl Drop for RecordingGateway {
 }
 impl RecordingGateway {
     pub async fn start() -> Result<Self, String> {
-        // Swarm mailboxes are fresh keys, outside any allowlist.
-        let limits = hub_push_gateway::LimitsSection {
-            unknown_mailboxes: true,
-            ..Default::default()
-        };
-        Self::with_limits(limits, &[], None).await
+        // Swarm mailboxes are fresh stores that introduce themselves.
+        Self::with_limits(hub_push_gateway::LimitsSection::default(), &[]).await
     }
     pub async fn with_limits(
         limits: hub_push_gateway::LimitsSection,
         mailboxes: &[(hub_core::ids::IrohEndpointId, hub_push_gateway::MailboxRate)],
-        capacity: Option<usize>,
     ) -> Result<Self, String> {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
@@ -86,12 +81,12 @@ impl RecordingGateway {
             .map_err(|e| e.to_string())?;
         let key = *secret.public_key().as_bytes();
         let recorder = Arc::new(Recorder::default());
-        let mut gateway =
-            hub_push_gateway::Gateway::new(vec![secret], recorder.clone(), limits, mailboxes);
-        if let Some(capacity) = capacity {
-            gateway.swarm_mailbox_capacity(capacity);
-        }
-        let gateway = Arc::new(gateway);
+        let gateway = Arc::new(hub_push_gateway::Gateway::new(
+            vec![secret],
+            recorder.clone(),
+            limits,
+            mailboxes,
+        ));
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, hub_push_gateway::router(gateway)).await;
         });
