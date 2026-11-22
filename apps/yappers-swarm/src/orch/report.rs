@@ -363,10 +363,12 @@ fn voice_section(md: &mut String, input: &ReportInput<'_>) {
     }
     let _ = writeln!(
         md,
-        "{} voice segments, {} census reads ({} failed). Times are seconds into the activity window.",
+        "{} voice segments, {} census reads ({} failed, {} on an observer within {} s of its own restart not judged). Times are seconds into the activity window.",
         voice.segments.len(),
         voice.census_rounds,
-        voice.census_errors
+        voice.census_errors,
+        voice.restarting_censuses,
+        input.config.voice.membership_converge_s
     );
     if !voice.census_error_kinds.is_empty() {
         let kinds: Vec<String> = voice

@@ -165,6 +165,9 @@ pub struct VoiceReport {
     /// `observer device at`: a census within `missed_change_s` of a change
     /// the observer was down for, still showing the old state (not judged).
     pub missed_change_lags: Vec<String>,
+    /// Censuses read on an observer that was down or had come back less
+    /// than `membership_converge_s` before (not judged).
+    pub restarting_censuses: usize,
 }
 
 fn percentile(sorted: &[u64], percent: usize) -> Option<u64> {
@@ -285,6 +288,16 @@ pub fn analyze(
                     .is_none_or(|ready| ready + converge >= change)
         })
     };
+    // An observer that was itself down, or came back less than `converge`
+    // ago, has not had the time any change gets: its sessions and the voice
+    // state reach it after its start, so that census is not judged.
+    let restarting = |observer: &str, at: u64| {
+        ledger.churn.iter().any(|churn| {
+            churn.device == observer
+                && churn.down_at.is_some_and(|down| down <= at)
+                && churn.ready_at.is_none_or(|ready| at < ready + converge)
+        })
+    };
     let mut mismatches: BTreeMap<(String, String, String, String), MembershipMismatch> =
         BTreeMap::new();
     for census in ledger
@@ -293,6 +306,10 @@ pub fn analyze(
         .filter(|census| census.error.is_none())
     {
         let at = census.at;
+        if restarting(&census.observer, at) {
+            report.restarting_censuses += 1;
+            continue;
+        }
         let in_channel: Vec<&VoiceSegment> = segments
             .iter()
             .filter(|segment| segment.space == census.space && segment.channel == census.channel)
@@ -740,6 +757,7 @@ pub fn analyze(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::orch::ledger::{ChurnRecord, VoiceCensus};
 
     fn line(t: u64, sent: u64, rx: u64, lost: u64) -> StatLine {
         StatLine {
@@ -803,5 +821,69 @@ mod tests {
         );
         assert_eq!(window.verdict, "ok");
         assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    /// The full run of 2026-11-22: an observer killed long after a member
+    /// joined lists nobody on its first census 213 ms after it came back,
+    /// and everyone 5 s later. Censuses within the convergence time of the
+    /// restart are not judged; a later one still missing the member is.
+    #[test]
+    fn a_census_right_after_the_observers_own_restart_is_not_judged() {
+        let config = Config::smoke();
+        let mut ledger = Ledger::default();
+        ledger.voice.push(VoiceSegment {
+            session: "listener".to_owned(),
+            role: "listener".to_owned(),
+            device: "m".to_owned(),
+            device_id: Some("M".to_owned()),
+            space: "s1".to_owned(),
+            channel: "general-voice".to_owned(),
+            join_started_at: 0,
+            joined_at: Some(1_000),
+            left_at: Some(600_000),
+            ended_by: "leave".to_owned(),
+            ..VoiceSegment::default()
+        });
+        ledger.churn.push(ChurnRecord {
+            device: "o".to_owned(),
+            mode: "kill".to_owned(),
+            down_at: Some(200_000),
+            restart_at: Some(299_000),
+            ready_at: Some(300_000),
+            ..ChurnRecord::default()
+        });
+        let census = |at: u64, devices: &[&str]| VoiceCensus {
+            at,
+            observer: "o".to_owned(),
+            space: "s1".to_owned(),
+            channel: "general-voice".to_owned(),
+            devices: devices.iter().map(|device| (*device).to_owned()).collect(),
+            links: BTreeMap::new(),
+            error: None,
+        };
+        ledger.voice_census = vec![
+            census(100_000, &["M"]),
+            census(300_213, &[]),
+            census(330_000, &["M"]),
+        ];
+        let (report, findings) = analyze(&config, &ledger, &BTreeMap::new(), 700_000);
+        assert_eq!(report.restarting_censuses, 1);
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| finding.category == "voice_membership_mismatch"),
+            "{findings:?}"
+        );
+        // Past the convergence time after the restart, a miss is judged.
+        let converged = 300_000 + config.voice.membership_converge_s * 1_000 + 1;
+        ledger.voice_census.push(census(converged, &[]));
+        let (report, findings) = analyze(&config, &ledger, &BTreeMap::new(), 700_000);
+        assert_eq!(report.restarting_censuses, 1);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.category == "voice_membership_mismatch"),
+            "{findings:?}"
+        );
     }
 }
