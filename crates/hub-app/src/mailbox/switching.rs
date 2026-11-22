@@ -581,7 +581,6 @@ async fn signup_checked(
                 configured,
                 &session,
                 opportunity,
-                None,
                 now,
                 &mut hub_crypto::OsEntropy,
             )
@@ -589,8 +588,14 @@ async fn signup_checked(
         })
         .await;
         match result {
-            Ok(Ok(admitted)) => return Ok(admitted),
-            Ok(Err(error)) => last = Some(error),
+            Ok(Ok(admitted)) => {
+                tracing::info!(store = ?configured.pin().store_id(), "mailbox: signed up with a new store");
+                return Ok(admitted);
+            }
+            Ok(Err(error)) => {
+                tracing::info!(store = ?configured.pin().store_id(), %error, "mailbox: signup with a new store failed");
+                last = Some(error);
+            }
             Err(_) => last = Some(super::fetch::FetchError::Deadline.into()),
         }
     }

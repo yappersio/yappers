@@ -36,7 +36,6 @@ async fn real_signup_installs_fresh_control_before_allocate_then_root_can_close(
         configured,
         &session,
         &mut opportunity,
-        None,
         hub_core::time::unix_now_ms_saturating(),
         &mut Entropy(91),
     )
@@ -124,4 +123,94 @@ async fn real_signup_installs_fresh_control_before_allocate_then_root_can_close(
     drop(session);
     node.shutdown().await;
     service.shutdown().await.unwrap();
+}
+
+/// Real-network round 4 (2026-11-22): a store asks work of every signup once a quarter of its
+/// daily signups are spent (MS-4), and a client that never solved it was locked out of that
+/// store until the day ended. With the day's signups past a quarter, a fresh account still
+/// signs up: it fetches the store's offer, solves its bits and signs up with the proof.
+#[tokio::test]
+async fn a_signup_solves_the_work_a_store_asks_once_its_day_runs_low() {
+    use hub_core::{
+        codec::{decode_canonical_body, encode_canonical_body},
+        mailbox::storage_types::control_rows::ControlCounter,
+    };
+    use redb::{ReadableDatabase, TableDefinition};
+    const COUNTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("mailbox.signup_counts");
+    let day_count = |path: &std::path::Path| -> u32 {
+        let db = redb::Database::open(path).unwrap();
+        let read = db.begin_read().unwrap();
+        let table = read.open_table(COUNTS).unwrap();
+        table
+            .get(b"store/day".as_slice())
+            .unwrap()
+            .map_or(0, |row| {
+                decode_canonical_body::<ControlCounter>(row.value())
+                    .unwrap()
+                    .count
+            })
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = directory.path().join(hub_mailbox::hosting::LEDGER_FILE);
+    current_mailbox::start(directory.path())
+        .await
+        .shutdown()
+        .await
+        .unwrap();
+    {
+        // 260 of the day's 1000 signups spent: the store's floor is 4 bits.
+        let db = redb::Database::open(&ledger).unwrap();
+        let write = db.begin_write().unwrap();
+        {
+            let mut table = write.open_table(COUNTS).unwrap();
+            let row = ControlCounter {
+                bucket: hub_core::time::unix_now_ms_saturating() / 86_400_000,
+                count: 260,
+                ext: Default::default(),
+            };
+            table
+                .insert(
+                    b"store/day".as_slice(),
+                    encode_canonical_body(&row).unwrap().as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+    }
+    let service = current_mailbox::start(directory.path()).await;
+    let server = service.service();
+    let pin = StorePin::configured(server.store_id(), server.service_key());
+    let catalog = current_mailbox::catalog(&service);
+    let configured = catalog.get(pin.store_id()).unwrap();
+    let account = Account::new_unconfigured(WORDS, 82);
+    let root = root(&account);
+    let node = account
+        .app
+        .unlock_local_device_password(&VaultPassword::new("current-first-contact-fixture"), 1000)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let client = MailboxClient::new();
+    let session = client
+        .connect(node.endpoint(), service.endpoint_addr())
+        .await
+        .unwrap();
+    let coordinator = FetchCoordinator::new(account.id);
+    let mut opportunity = coordinator.begin().unwrap();
+    signup_on_session(
+        &root,
+        configured,
+        &session,
+        &mut opportunity,
+        hub_core::time::unix_now_ms_saturating(),
+        &mut Entropy(92),
+    )
+    .await
+    .expect("a signup past a quarter of the day's budget solves the store's work");
+    root.lock();
+    drop(session);
+    node.shutdown().await;
+    service.shutdown().await.unwrap();
+    assert_eq!(day_count(&ledger), 261, "the signup with work committed");
 }

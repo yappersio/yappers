@@ -222,7 +222,6 @@ pub(in crate::mailbox) async fn admit(
                 configured,
                 &session,
                 opportunity,
-                None,
                 now_ms.saturating_add(began.elapsed().as_millis() as u64),
                 &mut hub_crypto::OsEntropy,
             )
@@ -230,9 +229,18 @@ pub(in crate::mailbox) async fn admit(
         })
         .await;
         match result {
-            Ok(Ok(admitted)) => return Ok(admitted),
-            Ok(Err(error)) => last = Some(error),
-            Err(_) => last = Some(FetchError::Deadline.into()),
+            Ok(Ok(admitted)) => {
+                tracing::info!(store = ?configured.pin().store_id(), "mailbox: signed up with a store");
+                return Ok(admitted);
+            }
+            Ok(Err(error)) => {
+                tracing::info!(store = ?configured.pin().store_id(), %error, "mailbox: signup failed");
+                last = Some(error);
+            }
+            Err(_) => {
+                tracing::info!(store = ?configured.pin().store_id(), "mailbox: signup ran out of time");
+                last = Some(FetchError::Deadline.into());
+            }
         }
         if Instant::now() >= deadline {
             break;
