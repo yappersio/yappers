@@ -714,11 +714,11 @@ fn account_view_at_1000_3000_and_10000_friends_reports_per_peer_cost() {
             row.size
         );
     }
-    // Owner rule: 2x friends ~ 1x cost for one friend action. Each block and unblock above
-    // already read no whole-account evidence; the timings must not grow with the friend count
-    // either. Ten times the friends stays under twice the time for a decision and three times
-    // for a received request, whose commit still sums the store's card and route rows by length
-    // (2026-11-22: 28 -> 62 ms); linear cost would be 10x.
+    // Owner rule: 2x friends ~ 1x cost for one friend action. Each block, unblock and received
+    // request above reads no whole-account evidence and, with the card totals row, no whole
+    // card table; the timings must not grow with the friend count either. Ten times the friends
+    // stays under twice the time (linear cost would be 10x). 2026-11-22: a received request took
+    // 29 ms at 1,000 friends and 34 ms at 10,000.
     let [small, _, large] = &rows;
     for (action, small_ms, large_ms, bound) in [
         ("block", small.block_ms, large.block_ms, 2.0),
@@ -727,7 +727,7 @@ fn account_view_at_1000_3000_and_10000_friends_reports_per_peer_cost() {
             "request",
             small.request_commit_ms + small.request_refresh_ms,
             large.request_commit_ms + large.request_refresh_ms,
-            3.0,
+            2.0,
         ),
     ] {
         println!(
