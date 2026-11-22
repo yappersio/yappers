@@ -14,6 +14,7 @@ use hub_core::mailbox::{
 use std::collections::BTreeMap;
 
 type Exact = CanonicalBytes<ReceivedTicket, 2551>;
+use hub_core::mailbox::sync_types::MAX_RECEIVED_TICKETS;
 
 #[cfg(test)]
 mod tests;
@@ -24,7 +25,7 @@ pub(super) fn read(read: &redb::ReadTransaction, account: AccountId) -> MailboxR
         schema::MAILBOX_TICKETS,
         account.as_bytes(),
         32,
-        4096,
+        MAX_RECEIVED_TICKETS,
         ClientTicketRow::MAX_BODY_BYTES,
         |key, bytes| {
             let row = decode_canonical_body::<ClientTicketRow>(bytes)?;
@@ -82,7 +83,7 @@ pub(super) fn read(read: &redb::ReadTransaction, account: AccountId) -> MailboxR
             return Err(MailboxError::PendingAuthority);
         }
         recovered.insert(row.peer, row.received);
-        if recovered.len() > 4096 {
+        if recovered.len() > MAX_RECEIVED_TICKETS {
             return Err(MailboxError::Capacity(MailboxPool::Control));
         }
     }
@@ -91,7 +92,7 @@ pub(super) fn read(read: &redb::ReadTransaction, account: AccountId) -> MailboxR
         current.insert(peer, Some(exact));
     }
     let values: Vec<_> = current.into_values().flatten().collect();
-    if values.len() > 4096 {
+    if values.len() > MAX_RECEIVED_TICKETS {
         return Err(MailboxError::Capacity(MailboxPool::Control));
     }
     Ok(values)
