@@ -18,8 +18,8 @@
 //!    process at once, as the desktop's swap does (the store must be free); then A2's own
 //!    process opens and pays the owed rotation.
 //! 6. Scale: the host seeds 1, 4 and 8 fresh accounts; beyond one seeder's threads each more
-//!    adds only its blob store's runtime (iroh-blobs builds one per store, a worker per CPU, and
-//!    takes no shared runtime), every thread goes again at the stop, and eight seeders cost
+//!    adds only its blob store's runtime (one per store, with a small fixed worker count, the
+//!    vendored iroh-blobs' patch), every thread goes again at the stop, and eight seeders cost
 //!    about twice the memory of four.
 //!
 //! Not driven here: the desktop host's own swap code (`AccountHost`, covered by its host tests

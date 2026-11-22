@@ -659,6 +659,14 @@ async fn stopped_seeders_measured_alone() {
         seeding > baseline,
         "the measurement must see the seeders' store threads"
     );
+    // Real-network rank 41: each store's runtime runs a small fixed worker count, not one per
+    // CPU, so four more seeders cost four small runtimes.
+    let per_store = u32::try_from(hub_net::blobs::BLOB_STORE_RUNTIME_WORKERS).unwrap();
+    assert!(
+        seeding <= baseline + 4 * per_store,
+        "four seeders started {} store threads ({baseline} -> {seeding}), at most {per_store} each",
+        seeding - baseline
+    );
     for seeder in running {
         seeder.stop().await;
     }

@@ -20,7 +20,7 @@
 //! - `seeder_scale { count, settleMs }`: creates `count` closed accounts in this bot's work
 //!   directory (once), seeds them all, and answers the process's threads and resident memory
 //!   before, while they seed and after their stop, the threads one blob store runtime starts
-//!   (`storeThreads`: iroh-blobs runs a worker per CPU for each store), and how long the starts
+//!   (`storeThreads`: the small fixed worker count of each store's runtime), and how long the starts
 //!   and the concurrent stop took.
 
 use std::{
@@ -251,7 +251,7 @@ async fn scale(bot: &Bot, args: &Value) -> CmdResult {
         "before": before,
         "seeding": seeding,
         "stopped": process_cost().await,
-        "storeThreads": std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        "storeThreads": hub_net::blobs::BLOB_STORE_RUNTIME_WORKERS,
         "startMs": start_ms,
         "stopMs": stop_ms,
     }))
