@@ -16,7 +16,8 @@ use tokio::time::Instant;
 use super::protocol::{BackupExchangeError, MeetOutcome, meet};
 use crate::HubApp;
 
-const MEETING_TIMEOUT: Duration = Duration::from_secs(120);
+/// A meeting carries at most one backup each way after its control frames.
+const MEETING_TIMEOUT: Duration = super::protocol::FILE_EXCHANGE_TIMEOUT;
 const VERIFIED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_MIN: Duration = Duration::from_secs(60);
 const RETRY_MAX: Duration = Duration::from_secs(6 * 60 * 60);
@@ -225,8 +226,9 @@ async fn meet_due(
                 verified: false,
                 refused: own_version,
             },
-            // A refusal or an unreachable buddy is retried later, never in a tight loop.
-            Ok(Ok(MeetOutcome::Refused) | Err(_)) | Err(_) => {
+            // A refusal, a buddy whose disk is full, or an unreachable buddy is retried later,
+            // never in a tight loop; a full disk never marks the version refused.
+            Ok(Ok(MeetOutcome::Refused | MeetOutcome::HolderFull) | Err(_)) | Err(_) => {
                 let failures = schedule
                     .get(&buddy.account)
                     .map_or(0, |due| due.failures)

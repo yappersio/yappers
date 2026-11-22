@@ -71,7 +71,8 @@ const REACHABLE_WAIT: Duration = Duration::from_secs(10);
 pub(crate) const RENEW_EVERY: (Duration, Duration) =
     (Duration::from_secs(50 * 60), Duration::from_secs(70 * 60));
 const PUBLISH_RETRY: Duration = Duration::from_secs(5 * 60);
-const RETRIEVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// One retrieve carries the largest backup at its chunks' own deadlines.
+const RETRIEVE_TIMEOUT: Duration = crate::account_backup_buddies::protocol::FILE_EXCHANGE_TIMEOUT;
 
 /// What the backup search is doing, for the restore step.
 #[derive(Clone, Debug, PartialEq, Eq)]

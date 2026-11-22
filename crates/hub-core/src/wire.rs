@@ -832,6 +832,9 @@ open_u16_registry!(
         /// SPACES: the shared Spaces follow in chunks as one canonical
         /// `space_recovery::SpaceRecoveryDirectory`.
         SPACES = 6,
+        /// The holder's disk is full: it keeps its last copy and takes this one once it has
+        /// room. An older owner reads the unknown code as a refusal.
+        FULL = 7,
     }
 );
 pub use crate::governance::GovernanceActionKind;

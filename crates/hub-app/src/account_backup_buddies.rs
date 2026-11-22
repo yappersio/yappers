@@ -19,7 +19,7 @@ use hub_store::{BackupBuddyStoreError, BackupHolderCheck, HeldBackupMeta, HoldOu
 
 use crate::HubApp;
 
-mod protocol;
+pub(crate) mod protocol;
 mod runtime;
 
 pub(crate) use protocol::{
