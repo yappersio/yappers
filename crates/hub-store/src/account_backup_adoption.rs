@@ -583,6 +583,49 @@ mod tests {
         assert_eq!(held(&store), Some(base));
     }
 
+    /// MEDIUM-5: beginning the install of a chosen copy must not drop its chosen flag, so a
+    /// newer friend offer arriving during the install still cannot replace it.
+    #[test]
+    fn a_chosen_copy_stays_chosen_when_its_install_begins() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, tie, next) = (hex_blob(BASE), hex_blob(TIE), hex_blob(NEXT));
+        {
+            let store = Store::open(Some(dir.path())).unwrap();
+            let adoptions = store.account_backup_adoptions();
+            assert_eq!(
+                adoptions.offer(owner(), &tie).unwrap(),
+                AccountBackupOffer::Started
+            );
+            let shown = adoptions.pending(owner()).unwrap().unwrap();
+            let chosen = adoptions
+                .confirm_older_selection(owner(), shown.ciphertext_hash, &base)
+                .unwrap()
+                .unwrap();
+            let begun = adoptions
+                .begin_if_current(owner(), &base, chosen.ciphertext_hash)
+                .unwrap()
+                .unwrap();
+            assert!(begun.chosen() && begun.begun());
+            assert_eq!(
+                adoptions.offer(owner(), &next).unwrap(),
+                AccountBackupOffer::HeldChosen,
+                "the begun chosen copy still stands against a newer offer"
+            );
+            assert_eq!(held(&store), Some(base.clone()));
+        }
+        let store = Store::open(Some(dir.path())).unwrap();
+        let pending = store
+            .account_backup_adoptions()
+            .pending(owner())
+            .unwrap()
+            .unwrap();
+        assert!(
+            pending.chosen() && pending.begun(),
+            "the chosen+begun row survives a restart"
+        );
+        assert_eq!(pending.blob(), base.as_slice());
+    }
+
     /// A warned, confirmed older choice stands for its restore: a newer or a still newer copy a
     /// friend serves is kept out, after a reopen too. The person's own newer pick replaces the
     /// choice, and friends' newer copies replace that pick again.
