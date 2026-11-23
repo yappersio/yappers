@@ -80,8 +80,15 @@ function jsxViolations(file: string, source: string, ast: AstNode): string[] {
     }
     if (node.type === "JSXAttribute" && node.name?.name !== undefined) {
       const name = node.name.name;
-      if (!COPY_ATTRIBUTES.has(name) || typeof node.value !== "string") return;
-      const text = node.value.trim();
+      if (!COPY_ATTRIBUTES.has(name)) return;
+      const value = node.value as AstNode | string | null | undefined;
+      const literal = typeof value === "string"
+        ? value
+        : value !== null && typeof value === "object" && value.type === "Literal" && typeof value.value === "string"
+          ? value.value
+          : null;
+      if (literal === null) return;
+      const text = literal.trim();
       if (!text || ALLOWED_TEXT.has(text) || !/[A-Za-z]/.test(text)) return;
       violations.push(`${file}:${lineAt(source, node.start ?? 0)}: ${name}="${text}"`);
     }
@@ -90,6 +97,15 @@ function jsxViolations(file: string, source: string, ast: AstNode): string[] {
 }
 
 describe("user-visible copy comes from a catalog", () => {
+  it("would reject a newly hard-coded sentence and label", () => {
+    const source = 'export const X = () => <div aria-label="Hard coded">Hello there</div>;';
+    const ast = parseAst(source, { lang: "tsx", sourceType: "module" }, "sample.tsx") as unknown as AstNode;
+    expect(jsxViolations("sample.tsx", source, ast)).toEqual([
+      'sample.tsx:1: aria-label="Hard coded"',
+      "sample.tsx:1: Hello there",
+    ]);
+  });
+
   it("has no hard-coded JSX text or copy-bearing attribute outside the allowlist", () => {
     const violations: string[] = [];
     for (const file of sourceFiles()) {
