@@ -70,9 +70,16 @@
     padding-block-start: 1px;
   }
 
+  /* A channel's glyph starts on the category name's first letter. */
   .hub-scope-channel-row.hub-part-link {
     margin-block: 0;
+    padding-inline-start: var(--hub-space-3);
     border-radius: var(--hub-radius-md);
+  }
+
+  .hub-scope-channel-row.hub-part-icon svg {
+    inline-size: 15px;
+    block-size: 15px;
   }
 
   /* .chead: 60 px under a line-1 rule; the title, then the tools (members), then the channel search field */
@@ -866,12 +873,12 @@
     block-size: 17px;
   }
 
-  /* .chlist: rows sit 10 in from the column's edges, a category's under the guide that
-     hangs from its engraving; the column inset and the category rhythm are shared by the
-     cover family (spaces.css) */
+  /* .chlist: a channel's glyph starts on its category's engraving, the guide just outside the
+     rows' fill; the column inset and the category rhythm are shared by the cover family
+     (spaces.css) */
   .hub-scope-channel-list.hub-part-root {
-    --hub-channel-nest: 18px;
-    --hub-channel-guide-x: 22px;
+    --hub-channel-nest: 4px;
+    --hub-channel-guide-x: 1px;
   }
 
   /* .cat: 30 px, the engraving, the chevron at the end in ink-4 */
@@ -915,13 +922,18 @@
   .hub-scope-channel-row.hub-part-link {
     gap: 10px;
     block-size: 32px;
-    margin: 0 10px;
-    padding: 0 12px;
+    margin: 0 10px 0 0;
+    padding: 0 12px 0 var(--hub-space-2);
     border-radius: var(--hub-radius-row);
     color: var(--hub-text-secondary);
     font: var(--hub-type-nav-item);
     font-stretch: var(--hub-type-nav-item-stretch);
     letter-spacing: var(--hub-type-nav-item-tracking);
+  }
+
+  .hub-scope-channel-row.hub-part-icon svg {
+    inline-size: 15px;
+    block-size: 15px;
   }
 
   .hub-scope-channel-row.hub-part-link:hover,
@@ -1288,7 +1300,7 @@
     gap: 10px;
     block-size: 34px;
     margin-block: 0;
-    padding: 0 7px 0 10px;
+    padding: 0 7px;
     border-radius: var(--hub-radius-row);
     color: var(--hub-text-secondary);
     font: var(--hub-type-nav-item);
@@ -1302,8 +1314,8 @@
   }
 
   .hub-scope-channel-row.hub-part-icon svg {
-    inline-size: 17px;
-    block-size: 17px;
+    inline-size: 16px;
+    block-size: 16px;
   }
 
   .hub-scope-channel-row.hub-part-link[aria-current="page"] .hub-part-icon {
