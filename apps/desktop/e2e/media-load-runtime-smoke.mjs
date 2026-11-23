@@ -55,6 +55,7 @@ import {
   prepareRuntimeClients,
   removeRuntimeRoot,
   stopDesktopClient,
+  stopRuntimeMailbox,
   withTimeout,
 } from "./runtime/harness.mjs";
 import {
@@ -73,6 +74,8 @@ const DEFAULT_MINUTES = 5;
 const DEFAULT_SEED = "media-load-2026-11-15";
 const DEFAULT_PORT_BASE = 9400;
 const DEFAULT_MAX_CAMERAS = 4;
+/** How long after a sharer's stop its viewers may still be told the stream ended. */
+const STOP_NOTICE_MS = 20_000;
 const DEFAULT_MAX_SCREENS = 2;
 const SAMPLE_INTERVAL_MS = 5_000;
 const ACTION_MIN_MS = 10_000;
@@ -1088,14 +1091,29 @@ async function watchScreen(list, sharerIndex, viewerIndexes) {
       const watchButton = () => tile().locator(
         'button[data-call-part="watch"], button[data-call-part="switch"]',
       ).first();
+      const watchingNow = async () => (await shareState(viewer)).watching.some((watched) =>
+        watched.track === "screen" &&
+        watched.sharer.accountId === sharer.accountId &&
+        watched.sharer.deviceId === sharer.deviceId);
+      // The first screen of a call opens on its own (owner rule) and fills the stage, so its
+      // tile has no Watch: a viewer already watching it is done, not a missing card.
+      const ready = async () => (await watchButton().count()) > 0 &&
+        await watchButton().isVisible().catch(() => false);
+      const readyOrWatching = async () => await watchingNow() || await ready();
       try {
-        await watchButton().waitFor({ timeout: 12_000 });
+        await waitFor(readyOrWatching, 12_000, "no Watch card");
       } catch {
         action.reopenedChannel = true;
         await reopenVoiceStage(viewer);
-        await watchButton().waitFor({ timeout: 12_000 });
+        await waitFor(readyOrWatching, 12_000,
+          `${viewer.displayName} had no Watch card for ${sharer.displayName}'s screen`);
       }
       action.badgeWaitMs = Date.now() - action.atMs;
+      if (await watchingNow()) {
+        action.autoOpened = true;
+        action.ok = true;
+        continue;
+      }
       action.clickedAt = Date.now();
       await watchButton().click({ force: true });
       await waitFor(async () => {
@@ -2013,6 +2031,7 @@ function analyzeStreams() {
   }));
 }
 
+
 function buildFindings() {
   const findings = [];
   const add = (severity, kind, text, evidenceAt, detail) => {
@@ -2096,16 +2115,26 @@ function buildFindings() {
         entry.at, { ...entry, text: entry.text.slice(0, 240) });
     }
   }
+  // "The stream ended" right after a sharer stopped is the app telling the truth, not a fault.
+  const stops = evidence.actions.filter((action) => action.ok &&
+    (action.kind === "screen_stop" || action.kind === "camera_off")).map((action) => action.atMs);
+  const afterStop = (text, atMs) => text.startsWith("The stream ended") &&
+    stops.some((stopAt) => stopAt <= atMs && atMs - stopAt <= STOP_NOTICE_MS);
   const toastSeen = new Set();
   for (const sample of evidence.samples) {
     for (const toast of sample.dom?.toasts ?? []) {
       const key = `${sample.client}|${toast.text}`;
       if (toast.text === "" || toastSeen.has(key)) continue;
       toastSeen.add(key);
+      if (afterStop(toast.text, sample.atMs)) {
+        add(1, "expected_notice", `${sample.name} was told: ${toast.text}`, sample.at, { tone: toast.tone });
+        continue;
+      }
       add(4, "toast", `${sample.name} was told: ${toast.text}`, sample.at, { tone: toast.tone });
     }
     for (const warning of sample.dom?.warnings ?? []) {
       if (warning === "Reconnecting" || warning === "Catching up") continue;
+      if (afterStop(warning, sample.atMs)) continue;
       add(4, "warning_text", `${sample.name}: ${warning}`, sample.at, { client: sample.client });
     }
     if (sample.voice?.mediaError !== null && sample.voice?.mediaError !== undefined) {
@@ -2380,6 +2409,12 @@ async function closeEverything() {
     }
   }
   if (runtimeOwner !== null && process.env.HUB_MEDIA_KEEP === "1") {
+    // The root stays for its logs; its local mailbox does not outlive the run.
+    try {
+      await stopRuntimeMailbox(runtimeOwner);
+    } catch (error) {
+      result.failures.push({ mailbox: exactError(error) });
+    }
     console.log(`kept runtime root: ${runtimeOwner.path}`);
   } else if (runtimeOwner !== null) {
     try {
