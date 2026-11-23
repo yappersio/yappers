@@ -128,6 +128,8 @@ mod friend_private_decision;
 mod friend_request_outbound;
 mod friend_request_policy;
 mod friend_resync;
+mod friend_safety;
+pub use friend_safety::FriendSafetyStatus;
 #[cfg(test)]
 mod friend_test_hooks;
 mod friends;

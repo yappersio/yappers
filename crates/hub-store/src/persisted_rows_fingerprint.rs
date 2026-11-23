@@ -437,6 +437,7 @@ const USER_DATA_TABLES: &[&str] = &[
     "document_origin_descriptors",
     "document_recovery",
     "documents",
+    "friend_safety_verifications",
     "governance",
     "governance_frontier",
     "governance_referenced",
@@ -691,6 +692,7 @@ fn hash_named_table(
         "account_evidence_revision"
         | "chat_locks"
         | "document_recovery"
+        | "friend_safety_verifications"
         | "message_archive_clear_through_ms"
         | "message_archive_copied_counts"
         | "message_archive_local_clear_jobs"
@@ -817,7 +819,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            244 + crate::mailbox::schema::TABLES.len()
+            245 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
