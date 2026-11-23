@@ -1640,9 +1640,11 @@ const _: () = assert!(ACCOUNT_DEVICE_NETWORK_CONCURRENCY < ACTIVE_DEVICES);
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
 pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
 pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
-/// ADR 0055 plan slice S37a, owner decision 61: bound on the live
-/// incarnations one account's Space directory lists; its reduction refuses
-/// more rather than truncating.
+/// ADR 0055 plan slice S37a, owner decision 61; owner decision 2026-11-23: bound on the live
+/// incarnations one account's Space directory lists. Local admission refuses to create or join
+/// past it with a clear error; sync is never refused. If an old or racing sibling nevertheless
+/// pushes more, the reduction keeps the newest entries and reports the rest as overflow, which
+/// the app surfaces to the user instead of hiding it.
 pub const SPACE_DIRECTORY_ROOMS: usize = 1_024;
 /// The most live members of a Space. Checked only by the device that adds a
 /// member (the invite, link or request issuer); never a governance verdict,

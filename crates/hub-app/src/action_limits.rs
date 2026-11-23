@@ -8,7 +8,6 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-pub const SPACE_SOFT_CAP: usize = 200;
 pub(crate) struct ActionCancellation(pub(crate) tokio_util::sync::CancellationToken);
 impl Drop for ActionCancellation {
     fn drop(&mut self) {
@@ -25,18 +24,18 @@ struct State {
     accounts: BTreeMap<AccountId, AccountSlots>,
     serial: u64,
     evictions: BTreeMap<AccountId, EvictionState>,
-    /// Test-only: the harness that measures idle Spaces at 200+ joins, where the product's
-    /// soft cap would otherwise refuse setup. Never compiled into a shipped build.
+    /// Test-only: a small limit for the admission tests, so they do not build the real 1,024
+    /// Spaces. Never compiled into a shipped build.
     #[cfg(test)]
-    space_soft_cap: Option<usize>,
+    space_limit_override: Option<usize>,
 }
 impl State {
     fn space_limit(&self) -> usize {
         #[cfg(test)]
-        if let Some(limit) = self.space_soft_cap {
+        if let Some(limit) = self.space_limit_override {
             return limit;
         }
-        SPACE_SOFT_CAP
+        hub_core::limits::SPACE_DIRECTORY_ROOMS
     }
 }
 struct EvictionState {
@@ -107,15 +106,14 @@ impl Drop for ActionReservation {
     }
 }
 impl ActionSlots {
-    /// Test-only seam for `scoped_room::idle_space_cost_tests`: the idle-Space harness must
-    /// join more Spaces than the product's soft cap admits. Removing `SPACE_SOFT_CAP` removes
-    /// this together with it.
+    /// Test-only: the admission tests exercise the same refusal at a small limit instead of
+    /// building 1,024 Spaces.
     #[cfg(test)]
-    pub(crate) fn set_space_soft_cap_for_test(&self, cap: Option<usize>) {
+    pub(crate) fn set_space_limit_for_test(&self, limit: Option<usize>) {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .space_soft_cap = cap;
+            .space_limit_override = limit;
     }
 
     pub(crate) fn reserve_eviction(
@@ -420,5 +418,18 @@ impl HubApp {
         Err(RebuildAccountViewError::Store(
             hub_store::AccountViewCheckpointStoreError::CandidateChanged,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::State;
+
+    #[test]
+    fn production_space_limit_is_the_directory_bound() {
+        assert_eq!(
+            State::default().space_limit(),
+            hub_core::limits::SPACE_DIRECTORY_ROOMS
+        );
     }
 }

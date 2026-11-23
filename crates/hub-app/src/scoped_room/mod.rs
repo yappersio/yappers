@@ -789,7 +789,7 @@ pub enum ScopedRoomError {
     /// ([`crate::HubApp::serving_only`]).
     #[error("this account is not in use here and authors nothing")]
     ServingOnly,
-    #[error("Space limit reached ({limit}); leave a Space to join another")]
+    #[error("The Space directory is full ({limit} Spaces). Leave a Space to join another.")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]
     ActionAdmissionUnavailable,

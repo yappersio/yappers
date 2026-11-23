@@ -200,7 +200,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_no_stream_access", "You can't turn on a camera or share here. Ask a Space admin.", "Burada kamera açamaz ya da paylaşım yapamazsın. Bir Space yöneticisine sor."],
   ["scoped_not_found", "That Space item is unavailable. Refresh the Space and choose again.", "Bu Space'te bu öğe artık yok. Space'i yenileyip tekrar seç."],
   ["scoped_space_full", "This Space is full. Ask an admin to make room before joining.", "Bu Space dolu. Bir yöneticiden yer açmasını iste."],
-  ["scoped_space_limit_reached", "The Space limit is 200. Leave a Space to join another.", "En fazla 200 Space'te olabilirsin. Yenisine katılmak için birinden ayrıl."],
+  ["scoped_space_limit_reached", "The Space directory is full (1,024 Spaces). Leave a Space to join another.", "Space dizini dolu (1.024 Space). Yenisine katılmak için birinden ayrıl."],
   ["scoped_join_links_full", "A Space can have at most 64 active links. Revoke one to create another.", "Bir Space'te en fazla 64 etkin bağlantı olabilir. Yenisini oluşturmak için birini iptal et."],
   ["scoped_join_requests_full", "The Space can't take more join requests right now. Try again later.", "Space şu an daha fazla katılma isteği alamıyor. Birazdan tekrar dene."],
   ["join_link_unavailable", "This Space invitation no longer works. Ask for a new code.", "Bu Space daveti artık çalışmıyor. Yeni bir kod iste."],

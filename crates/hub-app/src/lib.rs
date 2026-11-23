@@ -31,7 +31,6 @@ pub use hub_store::salvage::dm::{SalvageDmError, SalvageDmReport};
 pub use salvage::{SalvageAccountBody, SalvageAccountError, build_account_body};
 mod account_friendship;
 mod action_limits;
-pub use action_limits::SPACE_SOFT_CAP;
 pub use chat_lock::{
     CHAT_LOCK_CODE_MAX_CHARS, CHAT_LOCK_CODE_MIN_CHARS, ChatLockError, normalise_chat_lock_code,
 };

@@ -64,6 +64,8 @@ export interface ScopedSpacesDashboardProps {
   localName: string | null;
   loading: boolean;
   errorCode: string | null;
+  /** Live Spaces past the account directory bound that the list cannot show. */
+  directoryOverflow?: number;
   onRetry(): void;
   onCreate(): void;
   onJoin(): void;
@@ -86,7 +88,7 @@ export async function joinScopedDashboardVoice(accountId: string, spaceId: strin
 
 /** The overview fills the existing stage and nav slots, leaving the voice footer mounted. */
 export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, loading, errorCode,
-  onRetry, onCreate, onJoin, initialSort = "activity" }: ScopedSpacesDashboardProps) {
+  directoryOverflow = 0, onRetry, onCreate, onJoin, initialSort = "activity" }: ScopedSpacesDashboardProps) {
   const { messages, localeTag } = useI18n();
   const text = messages.scopedSpaces;
   const mobile = isMobileRuntime();
@@ -172,6 +174,9 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
         onCreate={onCreate} onJoin={onJoin} />}
       <ScopedPendingJoinsList />
       <div data-scope="spaces-dashboard" data-part="feedback" role={errorCode !== null ? "alert" : undefined} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
+        {directoryOverflow > 0 && <HubCallout tone="warning" title={text.directoryOverflowTitle}>
+          {text.directoryOverflow(directoryOverflow)}
+        </HubCallout>}
         {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
           actions={<HubButton type="button" variant="link" size="sm" icon={<RotateCcw />} onClick={onRetry}>
             {text.retry}

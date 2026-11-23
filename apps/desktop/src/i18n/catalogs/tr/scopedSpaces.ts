@@ -58,6 +58,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   dashboardNoVoice: "Canlı ses kanalı yok.",
   dashboardLoading: "Space'ler yükleniyor…",
   dashboardRefreshFailed: "Space'ler yenilenemedi.",
+  directoryOverflowTitle: "Space dizini dolu",
+  directoryOverflow: (count: number) =>
+    `Hesabın Space dizini dolu olduğu için ${count} Space listelenmiyor. Yeniden listelemek için bir Space'ten ayrıl.`,
   dashboardUnknown: "Henüz bilinmiyor",
   dashboardOnlineUnknown: "Çevrimiçi sayısı bilinmiyor",
   dashboardNoActivity: "Son etkinlik bilgisi yok",

@@ -137,9 +137,9 @@ impl HubApp {
         self.action_slots.check_space(account, room)
     }
 
-    /// Test-only seam for `scoped_room::idle_space_cost_tests`; removed with `SPACE_SOFT_CAP`.
+    /// Test-only: a small admission limit for the cap tests; no shipped build sees it.
     #[cfg(test)]
-    pub(crate) fn set_space_soft_cap_for_test(&self, cap: Option<usize>) {
-        self.action_slots.set_space_soft_cap_for_test(cap);
+    pub(crate) fn set_space_limit_for_test(&self, limit: Option<usize>) {
+        self.action_slots.set_space_limit_for_test(limit);
     }
 }

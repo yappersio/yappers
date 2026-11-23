@@ -33,10 +33,9 @@
 //! per Space, so the first-visit ramp (the runtime dials at a bounded rate)
 //! has finished for every Space before the window opens.
 //!
-//! The cap seam: [`crate::HubApp::set_space_soft_cap_for_test`] is compiled
-//! only under `cfg(test)`, because the product's 200-Space soft cap would
-//! refuse this harness's setup above 200. Removing `SPACE_SOFT_CAP` removes
-//! the seam with it.
+//! The directory bound is 1,024 Spaces, above every N this harness measures,
+//! so it needs no cap seam. (Phase 1 used one while the 200-Space soft cap
+//! still existed; that seam is gone.)
 //!
 //! Run one N per process, in release mode, so process CPU/RSS mean what
 //! they say:
@@ -102,7 +101,6 @@ impl TestAccount {
             .await
             .expect("bind a throwaway endpoint for its device key bundle");
         let device = node.shared_signing_device();
-        app.set_space_soft_cap_for_test(Some(10_000));
         Self {
             _dir: dir,
             app,
