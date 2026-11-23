@@ -186,6 +186,10 @@ export const helpMessages = {
           q: "If a friend code stops working",
           a: "A short friend code lasts 24 hours and changes daily. Your permanent code or QR works until you change it.",
         },
+        safetyWords: {
+          q: "If you want to be sure a friend is really them",
+          a: "Open their profile and choose Verify safety words. Compare the six words in person or on a call. If they match, nobody swapped their account key; if not, don't trust that chat and check how you got their code.",
+        },
       },
     },
     spaces: {

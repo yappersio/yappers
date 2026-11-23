@@ -5,8 +5,17 @@ import { TrustedFriendTag } from "../../shared/backup/BackupBuddyProfile";
 import { anatomyClass } from "../../shared/ui/anatomy";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useAccountHints } from "./useAccountHints";
+import { VerifiedFriendTag } from "../friendSafety/FriendSafetyWords";
 
-export function PersonProfileBadges({ accountId, name }: { accountId: string; name: string }) {
+export function PersonProfileBadges({
+  ownerAccountId,
+  accountId,
+  name,
+}: {
+  ownerAccountId: string;
+  accountId: string;
+  name: string;
+}) {
   const { messages } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const hints = useAccountHints(accountId);
@@ -22,6 +31,7 @@ export function PersonProfileBadges({ accountId, name }: { accountId: string; na
           {messages.people.contactState("accepted")}
         </li>
       )}
+      <VerifiedFriendTag accountId={ownerAccountId} peerAccountId={accountId} friend />
       <TrustedFriendTag peer={accountId} name={name} />
       {(expanded ? spaces : spaces.slice(0, 4)).map((space) => (
         <li key={space.spaceId} className={anatomyClass("account-identity", "hint")}>
