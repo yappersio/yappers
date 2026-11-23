@@ -1,0 +1,12 @@
+<resources>
+  <string name="voice_service_space">Yappers · Salon vocal</string>
+  <string name="voice_service_direct">Yappers · Appel</string>
+  <string name="voice_service_active">Appel en cours · Microphone activé</string>
+  <string name="voice_service_muted">Appel en cours · Microphone désactivé</string>
+  <string name="voice_service_idle_muted">Microphone désactivé après 10 minutes sans voix</string>
+  <string name="voice_service_end">Terminer l\'appel</string>
+  <string name="voice_service_mute">Couper le micro</string>
+  <string name="voice_service_unmute">Activer le micro</string>
+  <string name="voice_service_reconnecting">Connexion de l\'audio · Microphone désactivé</string>
+  <string name="voice_service_public">Appel en cours</string>
+</resources>

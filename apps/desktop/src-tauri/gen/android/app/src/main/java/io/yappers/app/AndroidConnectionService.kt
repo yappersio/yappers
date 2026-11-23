@@ -8,11 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import androidx.core.content.ContextCompat
-import java.util.Locale
 
 /**
  * Keeps the Hub process running while the app is in the background (#3), so the node keeps
@@ -50,7 +48,7 @@ class AndroidConnectionService : Service() {
 
   private fun notice(): Notification {
     val locale = getSharedPreferences("voice_ui", MODE_PRIVATE).getString("locale", null)
-    val strings = if (locale == "en" || locale == "tr") createConfigurationContext(Configuration(resources.configuration).apply { setLocale(Locale.forLanguageTag(locale)) }) else this
+    val strings = NativeLocale.context(this, locale)
     getSystemService(NotificationManager::class.java).createNotificationChannel(
       NotificationChannel(CHANNEL, strings.getString(R.string.connection_channel), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
     val open = PendingIntent.getActivity(this, ID, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
