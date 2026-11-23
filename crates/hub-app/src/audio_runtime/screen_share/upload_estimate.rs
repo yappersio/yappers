@@ -20,6 +20,9 @@ use tokio::time::Instant;
 use super::{RelaySettings, sender::UploadSnapshot};
 
 const CLEAN_RAISE: Duration = Duration::from_secs(10);
+/// How long an estimate below its seed waits, feeding no child and lowered no
+/// more, before it starts from its seed again.
+const IDLE_RESTART: Duration = Duration::from_secs(10);
 const FEEDBACK_GRACE: Duration = Duration::from_secs(2);
 const BACKLOG_AGE: Duration = Duration::from_millis(250);
 const MIN_ADMISSION_BPS: u64 = 64_000;
@@ -108,6 +111,8 @@ pub(super) struct UploadEstimate {
     observed: Option<(u64, Instant)>,
     proven_video_bps: u64,
     clean_since: Option<Instant>,
+    /// Since when no child was fed.
+    idle_since: Option<Instant>,
     last_sample: Instant,
     last_raise: Instant,
     bootstrap: bool,
@@ -166,6 +171,7 @@ impl UploadEstimate {
             observed: None,
             proven_video_bps: 0,
             clean_since: None,
+            idle_since: None,
             last_sample: now,
             last_raise: now,
             bootstrap: seed_bps > 0,
@@ -214,6 +220,25 @@ impl UploadEstimate {
             }
             self.last_raise = now;
             return self.admission_bps != previous;
+        }
+        if window.active_children == 0 {
+            // Feeding no child, nothing is measured, and nothing could raise
+            // an estimate a transient halved: a viewer whose estimate fell
+            // offers no places, so no child ever proves it wrong. Like a TCP
+            // sender after idle, it starts from its seed again.
+            let since = *self.idle_since.get_or_insert(now);
+            if self.admission_bps < self.seed_bps
+                && now.duration_since(since) >= IDLE_RESTART
+                && now.duration_since(self.last_raise) >= IDLE_RESTART
+            {
+                self.admission_bps = self.seed_bps;
+                self.last_raise = now;
+                self.clean_since = None;
+                self.observed = None;
+                return true;
+            }
+        } else {
+            self.idle_since = None;
         }
         if window.reset {
             self.clean_since = None;
