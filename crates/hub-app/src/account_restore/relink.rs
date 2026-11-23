@@ -75,6 +75,9 @@ impl ProvenHolders {
         let mut holders = merge(&held, load(data_dir));
         if let Some(known) = holders.iter_mut().find(|known| known.holder == holder) {
             known.address = address;
+            // A fresh proof starts a fresh seven-day window; only a holder with no settled
+            // outcome and no new proof for seven days expires.
+            known.since_ms = now_ms;
         } else if holders.len() < super::friends::MAX_RENDEZVOUS_HOLDERS {
             holders.push(ProvenHolder {
                 address,
@@ -493,6 +496,36 @@ mod tests {
             now.saturating_sub(8 * 24 * 60 * 60 * 1_000),
         );
         assert!(ProvenHolders::default().all(directory.path()).is_empty());
+    }
+
+    /// LOW-5: a holder re-proven with a newer address gets a fresh seven-day window instead of
+    /// expiring on the old proof's schedule.
+    #[test]
+    fn a_fresh_proof_restarts_the_seven_day_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let address = |byte: u8| {
+            hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[byte; 32]).public())
+                .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap())
+        };
+        let holder = hub_core::ids::AccountId::from_bytes([16; 32]);
+        let now = hub_core::time::unix_now_ms_saturating();
+        ProvenHolders::default().note_at(
+            directory.path(),
+            address(5),
+            holder,
+            now.saturating_sub(8 * 24 * 60 * 60 * 1_000),
+        );
+        ProvenHolders::default().note_at(
+            directory.path(),
+            address(6),
+            holder,
+            now.saturating_sub(60 * 60 * 1_000),
+        );
+        assert_eq!(
+            ProvenHolders::default().all(directory.path()),
+            vec![(address(6), holder)],
+            "the newer proof keeps the holder past the old expiry"
+        );
     }
 
     /// A failed re-link is tried again a bounded twice; any other outcome stands at once.
