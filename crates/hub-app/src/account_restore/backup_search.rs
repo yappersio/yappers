@@ -868,13 +868,22 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
     };
     let adopted = crate::run_store_work(move || {
         let result = (|| {
-            let Some(pending) = worker.pending_account_backup_adoption().ok().flatten() else {
-                return Ok(None);
-            };
-            worker
-                .adopt_account_backup(Some(&session), pending.blob())
-                .map(Some)
-                .map_err(|error| (error, pending.ciphertext_hash))
+            let mut last_hash = None;
+            for _ in 0..4 {
+                let Some(pending) = worker.pending_account_backup_adoption().ok().flatten() else {
+                    return Ok(None);
+                };
+                last_hash = Some(pending.ciphertext_hash);
+                match worker.adopt_account_backup(Some(&session), pending.blob()) {
+                    Ok(adoption) => return Ok(Some(adoption)),
+                    Err(crate::AccountBackupImportError::Changed) => continue,
+                    Err(error) => return Err((error, pending.ciphertext_hash)),
+                }
+            }
+            Err((
+                crate::AccountBackupImportError::Changed,
+                last_hash.unwrap_or_default(),
+            ))
         })();
         session.lock();
         result
@@ -1487,7 +1496,6 @@ mod tests {
     /// newer copy B offered before its journal write and install A; the journal is the
     /// newest-copy rule's source of truth.
     #[test]
-    #[ignore = "HUNT-sync-backup-4: an older adoption overwrites a newer offer in the journal"]
     fn an_older_adoption_never_overwrites_a_newer_offer() {
         use hub_core::account_state_export::ExportPreferences;
         use hub_core::bounded::{BoundedString, BoundedVec};
@@ -1547,7 +1555,10 @@ mod tests {
             "the newer copy is journaled"
         );
         release.send(()).unwrap();
-        adoption.join().unwrap().unwrap();
+        assert!(matches!(
+            adoption.join().unwrap(),
+            Err(crate::AccountBackupImportError::Changed)
+        ));
         let held = app.pending_account_backup_adoption().unwrap().unwrap();
         assert_eq!(
             held.backup_version, newer_version,

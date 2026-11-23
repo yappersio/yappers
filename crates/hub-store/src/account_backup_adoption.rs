@@ -33,6 +33,8 @@ pub enum AccountBackupAdoptionError {
     Store(#[from] StoreError),
     #[error("account backup file is not a verified backup of this account")]
     Unverified,
+    #[error("a newer or chosen adoption is held")]
+    Superseded,
 }
 
 store_error_from_redb!(AccountBackupAdoptionError);
@@ -120,7 +122,8 @@ impl AccountBackupAdoptionRepository<'_> {
 
     /// Durably records the exact file of an adoption before any record is merged. Default
     /// restore selection uses `offer`; deliberate older selection uses the warned-row CAS.
-    /// The file must verify as `owner`'s root-signed backup.
+    /// The file must verify as `owner`'s root-signed backup. A strictly newer held row, or a
+    /// row the person chose, is never replaced.
     pub fn begin(
         &self,
         owner: AccountId,
@@ -128,11 +131,59 @@ impl AccountBackupAdoptionRepository<'_> {
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
         let (pending, value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
         let write = crate::durable_write(&self.store.database())?;
-        write
-            .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
-            .insert(owner.as_bytes().as_slice(), value.as_slice())?;
+        let begun = {
+            let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
+            let held = table
+                .get(owner.as_bytes().as_slice())?
+                .and_then(|row| decode(owner, row.value()));
+            let allowed = held.is_none_or(|held| {
+                !held.chosen
+                    && (held.backup_version < pending.backup_version
+                        || held.ciphertext_hash == pending.ciphertext_hash)
+            });
+            if allowed {
+                table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
+            }
+            allowed
+        };
+        if !begun {
+            write.abort()?;
+            return Err(AccountBackupAdoptionError::Superseded);
+        }
         write.commit()?;
         Ok(pending)
+    }
+
+    /// Records `blob` as the begun adoption only while the journal still holds the exact copy
+    /// this caller read. A row that changed -- a newer offer or a person's choice -- is left
+    /// alone and reads as `None`, so the caller can switch to the current row instead of
+    /// installing an older copy.
+    pub fn begin_if_current(
+        &self,
+        owner: AccountId,
+        blob: &[u8],
+        expected_ciphertext_hash: [u8; 32],
+    ) -> Result<Option<PendingAccountBackupAdoption>, AccountBackupAdoptionError> {
+        let (pending, value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
+        let write = crate::durable_write(&self.store.database())?;
+        let matched = {
+            let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
+            let held = table
+                .get(owner.as_bytes().as_slice())?
+                .and_then(|row| decode(owner, row.value()));
+            let matched = pending.ciphertext_hash == expected_ciphertext_hash
+                && held.is_some_and(|held| held.ciphertext_hash == expected_ciphertext_hash);
+            if matched {
+                table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
+            }
+            matched
+        };
+        if !matched {
+            write.abort()?;
+            return Ok(None);
+        }
+        write.commit()?;
+        Ok(Some(pending))
     }
 
     /// An explicitly confirmed older local file replaces only the exact copy shown in the
@@ -425,10 +476,10 @@ mod tests {
         assert_eq!(held(&store), Some(conflict));
     }
 
-    /// The explicit manual-import contract: a picked file replaces any held row, older or
-    /// newer; a newer served copy then replaces the pick, an older one does not.
+    /// The manual-import path may not bypass the newest-copy rule by calling `begin` directly:
+    /// a strictly newer held row stands. A later offer still compares against the held row.
     #[test]
-    fn a_picked_file_replaces_any_held_copy_and_offers_still_compare_with_it() {
+    fn a_direct_begin_never_replaces_a_newer_held_copy() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let adoptions = store.account_backup_adoptions();
@@ -437,17 +488,50 @@ mod tests {
             adoptions.offer(owner(), &next).unwrap(),
             AccountBackupOffer::Started
         );
-        adoptions.begin(owner(), &base).unwrap();
-        assert_eq!(held(&store), Some(base.clone()));
+        assert!(matches!(
+            adoptions.begin(owner(), &base),
+            Err(AccountBackupAdoptionError::Superseded)
+        ));
+        assert_eq!(held(&store), Some(next.clone()));
         assert_eq!(
             adoptions.offer(owner(), &base).unwrap(),
-            AccountBackupOffer::AlreadyHeld
+            AccountBackupOffer::HeldNewer
         );
         assert_eq!(
             adoptions.offer(owner(), &tie).unwrap(),
-            AccountBackupOffer::Replaced
+            AccountBackupOffer::HeldNewer
         );
-        assert_eq!(held(&store), Some(tie));
+        assert_eq!(held(&store), Some(next));
+    }
+
+    /// HUNT-sync-backup-4: the install's journal write is a CAS on the copy it read. A newer
+    /// row that arrived meanwhile is left in place and the caller gets `None`.
+    #[test]
+    fn begin_if_current_never_replaces_a_row_that_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let adoptions = store.account_backup_adoptions();
+        let (base, next) = (hex_blob(BASE), hex_blob(NEXT));
+        assert_eq!(
+            adoptions.offer(owner(), &next).unwrap(),
+            AccountBackupOffer::Started
+        );
+        let expected = adoptions.pending(owner()).unwrap().unwrap();
+        assert_eq!(
+            adoptions
+                .begin_if_current(owner(), &base, expected.ciphertext_hash)
+                .unwrap(),
+            None
+        );
+        assert_eq!(held(&store), Some(next.clone()));
+        assert_eq!(
+            adoptions
+                .begin_if_current(owner(), &next, expected.ciphertext_hash)
+                .unwrap()
+                .map(|pending| pending.ciphertext_hash),
+            Some(expected.ciphertext_hash),
+            "the current copy's own CAS succeeds"
+        );
     }
 
     /// A warned, confirmed older choice stands for its restore: a newer or a still newer copy a

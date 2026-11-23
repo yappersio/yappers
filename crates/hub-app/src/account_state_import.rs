@@ -415,7 +415,10 @@ impl HubApp {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .recv();
             }
-            self.store().account_backup_adoptions().begin(owner, blob)?;
+            self.store()
+                .account_backup_adoptions()
+                .begin_if_current(owner, blob, ciphertext_hash)?
+                .ok_or(AccountBackupImportError::Changed)?;
             if let Some(generation) = backup_anchor_generation(owner, &snapshot) {
                 self.store()
                     .account_views()
