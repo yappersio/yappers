@@ -5,44 +5,59 @@
 
 export const experienceHorizonMessages = {
   header: {
-    refreshing: "Refreshing",
-    failed: "Couldn't refresh",
+    refreshing: "Atualizando",
+    failed: "Não foi possível atualizar",
   },
   peek: {
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
-    unread: (count: number) => `${count} unread`,
-    voiceHere: "You're in voice here",
-    owner: "You own this Space",
-    here: "You are here",
-    travel: "Click to travel",
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return `${count} ${plural.select(count) === "one" ? "canal" : "canais"}`;
+    },
+    unread: (count: number) => `${count} não lidas`,
+    voiceHere: "Você está na voz aqui",
+    owner: "Este Space é seu",
+    here: "Você está aqui",
+    travel: "Clique para viajar",
   },
   network: {
     /** The Network card's title in a call: "Voice with 4 peers". */
-    voice: (count: number) => `Voice with ${count} ${count === 1 ? "person" : "people"}`,
-    direct: (count: number) => `${count} direct`,
-    relayed: (count: number) => `${count} through a relay`,
-    connecting: (count: number) => `${count} connecting`,
-    online: "Online",
-    starting: "Connecting",
-    offline: "Offline",
-    error: "Network error",
-    notConfigured: "Not set up",
-    devices: (count: number) => `${count} device${count === 1 ? "" : "s"}`,
-    thisDevice: "This device only",
-    storage: "Storage needs attention",
+    voice: (count: number) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return `Voz com ${count} ${plural.select(count) === "one" ? "pessoa" : "pessoas"}`;
+    },
+    direct: (count: number) => `${count} diretos`,
+    relayed: (count: number) => `${count} via relay`,
+    connecting: (count: number) => `${count} conectando`,
+    online: "On-line",
+    starting: "Conectando",
+    offline: "Off-line",
+    error: "Erro de rede",
+    notConfigured: "Não configurado",
+    devices: (count: number) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return `${count} ${plural.select(count) === "one" ? "dispositivo" : "dispositivos"}`;
+    },
+    thisDevice: "Somente este dispositivo",
+    storage: "O armazenamento precisa de atenção",
   },
   linkMap: {
-    you: "You",
-    more: (count: number) => `+${count} more`,
-    pathDirect: "direct",
-    pathRelayed: "through a relay",
-    pathConnecting: "connecting",
-    pathOnline: "online, no live link",
-    yourDevice: "your device",
+    you: "Você",
+    more: (count: number) => `+${count} mais`,
+    pathDirect: "direta",
+    pathRelayed: "por um relay",
+    pathConnecting: "conectando",
+    pathOnline: "on-line, sem conexão ativa",
+    yourDevice: "seu dispositivo",
   },
   portal: {
-    members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
+    members: (count: number) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return `${count} ${plural.select(count) === "one" ? "membro" : "membros"}`;
+    },
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return `${count} ${plural.select(count) === "one" ? "canal" : "canais"}`;
+    },
   },
   home: {
     /** The artworks' names, set in caps on the hero with their coordinates. */

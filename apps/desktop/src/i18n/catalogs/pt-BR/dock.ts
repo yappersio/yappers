@@ -1,35 +1,35 @@
 import type { DeviceSnapshot } from "../../../bridge/backend";
 
 export const dockMessages = {
-  devices: "People and devices",
-  localDevice: "This device",
+  devices: "Pessoas e dispositivos",
+  localDevice: "Este dispositivo",
   deviceState: (state: DeviceSnapshot["status"]): string => {
     switch (state) {
       case "active":
-        return "Active";
+        return "Ativo";
       case "pending":
-        return "Not paired";
+        return "Não pareado";
       case "revoked":
-        return "Revoked";
+        return "Revogado";
       case "conflict":
-        return "Conflict";
+        return "Conflito";
       case "inactive":
-        return "Inactive";
+        return "Inativo";
     }
   },
-  newGroup: "New group",
-  renameGroupTitle: "Group name",
-  groupName: "Group name",
-  groupNameInvalid: "Enter a group name.",
-  groupRenameFailed: "Group name could not be saved on this device.",
-  saveGroupName: "Save group name",
-  folderArt: "Change folder icon or photo",
-  folderArtTitle: (name: string): string => `Folder image: ${name}`,
-  folderArtLocal: "Saved on this device.",
-  folderUseIcon: "Use icon",
-  folderChoosePhoto: "Choose photo",
-  folderUsePhoto: "Use photo",
-  folderArtFailed: "The folder image could not be saved on this device.",
-  folderResetArt: "Reset folder image",
-  folderResetArtDetail: "Remove this folder's custom icon or photo on this device?",
+  newGroup: "Novo grupo",
+  renameGroupTitle: "Nome do grupo",
+  groupName: "Nome do grupo",
+  groupNameInvalid: "Digite um nome para o grupo.",
+  groupRenameFailed: "Não foi possível salvar o nome do grupo neste dispositivo.",
+  saveGroupName: "Salvar nome do grupo",
+  folderArt: "Mudar ícone ou foto da pasta",
+  folderArtTitle: (name: string): string => `Imagem da pasta: ${name}`,
+  folderArtLocal: "Salva neste dispositivo.",
+  folderUseIcon: "Usar ícone",
+  folderChoosePhoto: "Escolher foto",
+  folderUsePhoto: "Usar foto",
+  folderArtFailed: "Não foi possível salvar a imagem da pasta neste dispositivo.",
+  folderResetArt: "Redefinir imagem da pasta",
+  folderResetArtDetail: "Remover o ícone ou a foto personalizada desta pasta neste dispositivo?",
 } as const;

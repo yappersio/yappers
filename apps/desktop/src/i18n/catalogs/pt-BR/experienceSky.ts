@@ -5,12 +5,17 @@
 export const experienceSkyMessages = {
   /** The Space header's sync strip, which says something only when it is true. */
   header: {
-    refreshing: "Catching up\u2026",
-    failed: "Couldn't refresh",
+    refreshing: "Atualizando\u2026",
+    failed: "Não foi possível atualizar",
   },
   /** The portal's title card: the destination's facts, only when the backend reported them. */
   portal: {
-    members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
-  },
+    members: (count: number) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return `${count} ${plural.select(count) === "one" ? "membro" : "membros"}`;
+    },
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return `${count} ${plural.select(count) === "one" ? "canal" : "canais"}`;
+    },  },
 } as const;

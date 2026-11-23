@@ -10,28 +10,28 @@ export const presenceMessages = {
    * `<name>` + `two`; more than three typers are not named.
    */
   typing: {
-    one: " is typing…",
+    one: " está digitando…",
     comma: ", ",
-    and: " and ",
-    two: " are typing…",
-    several: "Several people are typing…",
+    and: " e ",
+    two: " estão digitando…",
+    several: "Várias pessoas estão digitando…",
   },
   settings: {
-    groupTitle: "Presence & typing",
-    groupDescription: "This device only.",
-    shareStatus: "Show when I'm online",
+    groupTitle: "Presença e digitação",
+    groupDescription: "Somente este dispositivo.",
+    shareStatus: "Mostrar quando eu estiver on-line",
     shareStatusDescription:
-      "Space members see when you're online and last seen.",
-    typingIndicators: "Typing indicators",
+      "Membros do Space veem quando você está on-line e quando foi visto por último.",
+    typingIndicators: "Indicadores de digitação",
     typingIndicatorsDescription:
-      "See when others type, and let them see you.",
+      "Veja quando os outros digitam e deixe que vejam você.",
     hiddenNote:
-      "People connected directly can still tell you're online.",
-    loadFailedTitle: "Couldn't load these settings",
-    loadFailed: "This device's presence settings could not be read.",
-    saveFailedTitle: "That change was not saved",
-    saveFailedApplied: "It applies until Yappers restarts.",
-    saveFailedUnchanged: "Nothing was changed.",
-    saveFailedUnknown: "These switches may be out of date. Reopen this page.",
+      "Pessoas conectadas diretamente ainda podem perceber que você está on-line.",
+    loadFailedTitle: "Não foi possível carregar estas configurações",
+    loadFailed: "Não foi possível ler as configurações de presença deste dispositivo.",
+    saveFailedTitle: "Essa mudança não foi salva",
+    saveFailedApplied: "Ela vale até o Yappers reiniciar.",
+    saveFailedUnchanged: "Nada foi alterado.",
+    saveFailedUnknown: "Estes controles podem estar desatualizados. Abra esta página de novo.",
   },
 } as const;

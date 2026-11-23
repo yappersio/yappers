@@ -6,109 +6,116 @@
  * errors' own, in `scopedSpaces.errorMessage`.
  */
 const EMOJI_CATEGORY_LABELS: Readonly<Record<string, string>> = {
-  "smileys-emotion": "Smileys & emotion", "people-body": "People & body",
-  component: "Components", "animals-nature": "Animals & nature", "food-drink": "Food & drink",
-  "travel-places": "Travel & places", activities: "Activities", objects: "Objects",
-  symbols: "Symbols", flags: "Flags",
+  "smileys-emotion": "Carinhas e emoções", "people-body": "Pessoas e corpo",
+  component: "Componentes", "animals-nature": "Animais e natureza", "food-drink": "Comida e bebida",
+  "travel-places": "Viagem e lugares", activities: "Atividades", objects: "Objetos",
+  symbols: "Símbolos", flags: "Bandeiras",
 };
 
 export const composerMessages = {
   // A reply (T20).
-  reply: "Reply",
-  replyingTo: (name: string) => `Replying to ${name}`,
-  replyingToSelf: "Replying to yourself",
-  replyAttachment: "Attachment",
-  cancelReply: "Cancel reply",
+  reply: "Responder",
+  replyingTo: (name: string) => `Respondendo a ${name}`,
+  replyingToSelf: "Respondendo a você",
+  replyAttachment: "Anexo",
+  cancelReply: "Cancelar resposta",
   replyKeyEscape: "Esc",
-  replyHintCancel: "to cancel",
+  replyHintCancel: "para cancelar",
   /** Read out when a reply begins. */
-  replyStarted: (name: string) => `Replying to ${name}. Type your answer.`,
-  replyStartedToSelf: "Replying to yourself. Type your answer.",
+  replyStarted: (name: string) => `Respondendo a ${name}. Digite sua resposta.`,
+  replyStartedToSelf: "Respondendo a você. Digite sua resposta.",
   /** A reply asked for while an edit with unsaved changes is open. */
-  replyDropsEditTitle: "Discard your changes?",
+  replyDropsEditTitle: "Descartar suas mudanças?",
   replyDropsEditDescription:
-    "Replying closes the edit and drops your changes.",
-  replyDropsEditConfirm: "Discard and reply",
+    "Responder fecha a edição e descarta suas mudanças.",
+  replyDropsEditConfirm: "Descartar e responder",
 
   // Discarding a message that failed to send (the last UI step).
-  discardSendTitle: "Discard this message?",
+  discardSendTitle: "Descartar esta mensagem?",
   discardSendDetail:
-    "It wasn't sent and has no other copy. This can't be undone.",
-  discardSendConfirm: "Discard message",
-  discardSendFailed: "Could not discard. Try discarding this message again.",
-  discardSendPending: "Discarding message…",
-  discardSendRetry: "Retry discard",
-  discardSendChanged: "That message changed while you were deciding.",
+    "Ela não foi enviada e não tem outra cópia. Isso não pode ser desfeito.",
+  discardSendConfirm: "Descartar mensagem",
+  discardSendFailed: "Não foi possível descartar. Tente descartar esta mensagem de novo.",
+  discardSendPending: "Descartando mensagem…",
+  discardSendRetry: "Tentar descartar de novo",
+  discardSendChanged: "Essa mensagem mudou enquanto você decidia.",
 
   // Mentions (T22).
-  mentionListLabel: "People you can mention",
-  channelListLabel: "Channels you can mention",
-  mentionOnline: "Online",
-  emojiSuggestionLabel: "Emoji suggestions",
+  mentionListLabel: "Pessoas que você pode mencionar",
+  channelListLabel: "Canais que você pode mencionar",
+  mentionOnline: "On-line",
+  emojiSuggestionLabel: "Sugestões de emoji",
 
   // Files that are pasted or dropped (X4, B4).
-  attachmentWaiting: "Retry or discard the earlier failed message first. Your files and caption are still here.",
-  filesBusy: "Another file action is still running. Try again in a moment.",
+  attachmentWaiting: "Tente de novo ou descarte a mensagem com falha anterior primeiro. Seus arquivos e sua legenda ainda estão aqui.",
+  filesBusy: "Outra ação de arquivo ainda está em andamento. Tente de novo em um instante.",
   // A file whose author, location or dates could not be removed before sending.
   unstrippedAttachments: {
-    title: "This file's details can't be removed. Send it as it is?",
-    description: (names: string) => `${names} may still show who made it, where it came from and when.`,
-    confirmLabel: "Send as it is",
+    title: "Não é possível remover os detalhes deste arquivo. Enviar como está?",
+    description: (names: string) => `Detalhes em ${names} ainda podem mostrar quem criou, de onde veio e quando.`,
+    confirmLabel: "Enviar como está",
   },
   // The hidden "/send-diags" (test 0.0.1 #68): the diagnostics and the log as one file in the tray.
   sendDiagnostics: {
-    title: "Add your diagnostics to this chat?",
-    description: "The app's report and recent log join the message as one file. Keys and message text are never in it.",
-    confirmLabel: "Add file",
+    title: "Adicionar seus diagnósticos a esta conversa?",
+    description: "O relatório do app e o log recente entram na mensagem como um arquivo. Chaves e texto de mensagens nunca estão nele.",
+    confirmLabel: "Adicionar arquivo",
   },
   // The hidden "/perf-diags" (test 0.0.1, m6): a timed tour of every look, its report in the tray.
   perfDiagnostics: {
-    title: "Measure how smoothly the app moves?",
-    description: "For about two minutes the app goes through every look and its main pages on its own, then adds a report to this chat. It holds no names or messages.",
-    confirmLabel: "Start",
-    progressTitle: "Measuring",
-    cancel: "Stop",
-    cancelled: "Measuring stopped",
-    saved: "Report saved",
-    failed: "Couldn't finish the measurement",
+    title: "Medir a fluidez dos movimentos do app?",
+    description: "Por cerca de dois minutos, o app percorre todos os visuais e suas páginas principais sozinho e depois adiciona um relatório a esta conversa. Ele não contém nomes nem mensagens.",
+    confirmLabel: "Iniciar",
+    progressTitle: "Medindo",
+    cancel: "Parar",
+    cancelled: "Medição interrompida",
+    saved: "Relatório salvo",
+    failed: "Não foi possível concluir a medição",
   },
-  filesNotWhileEditing: "Files can't be added while you edit a message.",
-  dropTitle: (count: number) =>
-    count === 1 ? "Drop the file to add it to your message" : `Drop ${count} files to add them to your message`,
-  dropHint: (max: number) => `A message can carry up to ${max} files`,
+  filesNotWhileEditing: "Não é possível adicionar arquivos enquanto você edita uma mensagem.",
+  dropTitle: (count: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return plural.select(count) === "one"
+      ? "Solte o arquivo para adicioná-lo à sua mensagem"
+      : `Solte ${count} arquivos para adicioná-los à sua mensagem`;
+  },
+  dropHint: (max: number) => `Uma mensagem pode levar até ${max} arquivos`,
 
   // A long text pasted into the composer.
-  longTextTitle: "Send this as a file?",
+  longTextTitle: "Enviar isto como arquivo?",
   longTextDescription: (characters: string) =>
-    `Your message would be ${characters} characters long.`,
+    `Sua mensagem teria ${characters} caracteres.`,
   longTextDescriptionOverLimit: (characters: string, limit: string) =>
-    `That's ${characters} characters, over the ${limit} limit. Send it as a file.`,
+    `São ${characters} caracteres, acima do limite de ${limit}. Envie como arquivo.`,
   /** A message limit as a phrase, for the prompt that says a text is over it. */
-  limitCharacters: (count: string) => `${count} characters`,
-  longTextPreviewLabel: "Start of the text",
-  sendAsFile: "Send as message.txt",
-  keepAsText: "Keep as text",
-  dontPaste: "Don't paste",
+  limitCharacters: (count: string) => `${count} caracteres`,
+  longTextPreviewLabel: "Início do texto",
+  sendAsFile: "Enviar como mensagem.txt",
+  keepAsText: "Manter como texto",
+  dontPaste: "Não colar",
 
   // The emoji picker (B4).
   emojiButton: "Emoji",
-  emojiPickerLabel: "Emoji picker",
-  emojiSearchLabel: "Search emoji",
-  emojiSearchPlaceholder: "Search emoji",
-  emojiClearSearch: "Clear the search",
-  emojiRecent: "Recently used",
-  emojiAll: "All emoji",
-  emojiResults: (count: number) => (count === 1 ? "1 emoji" : `${count} emoji`),
-  emojiNone: "No emoji match that.",
-  emojiLoading: "Loading emoji\u2026",
-  emojiLoadFailed: "Emoji couldn't be loaded.",
-  emojiRetry: "Retry emoji",
-  emojiCategories: "Emoji categories",
+  emojiPickerLabel: "Seletor de emoji",
+  emojiSearchLabel: "Buscar emoji",
+  emojiSearchPlaceholder: "Buscar emoji",
+  emojiClearSearch: "Limpar a busca",
+  emojiRecent: "Usados recentemente",
+  emojiAll: "Todos os emojis",
+  emojiResults: (count: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${count} ${plural.select(count) === "one" ? "emoji" : "emojis"}`;
+  },
+  emojiNone: "Nenhum emoji corresponde.",
+  emojiLoading: "Carregando emojis\u2026",
+  emojiLoadFailed: "Não foi possível carregar os emojis.",
+  emojiRetry: "Tentar carregar emojis de novo",
+  emojiCategories: "Categorias de emoji",
   emojiCategoryLabel: (key: string) => EMOJI_CATEGORY_LABELS[key] ?? key,
-  emojiTone: "Skin tone",
-  emojiToneLabels: ["Default tone", "Light skin tone", "Medium-light skin tone", "Medium skin tone",
-    "Medium-dark skin tone", "Dark skin tone"] as const,
-  emojiVariantsTitle: (name: string) => `Variants of ${name}`,
-  emojiBack: "Back to emoji",
-  pickEmoji: (name: string) => `Add ${name}`,
+  emojiTone: "Tom de pele",
+  emojiToneLabels: ["Tom padrão", "Pele clara", "Pele morena clara", "Pele morena",
+    "Pele morena escura", "Pele escura"] as const,
+  emojiVariantsTitle: (name: string) => `Variações de ${name}`,
+  emojiBack: "Voltar aos emojis",
+  pickEmoji: (name: string) => `Adicionar ${name}`,
 } as const;
