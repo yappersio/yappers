@@ -136,9 +136,10 @@ impl BackupBuddyRepository<'_> {
         self.record_trust_at(local, trust, hub_core::time::unix_now_ms_saturating())
     }
 
-    /// [`Self::record_trust`] at `now_ms`: a sequence beyond the allowed clock skew is compared
-    /// at `now_ms + ALLOWED_CLOCK_SKEW_MS`, so a clock far ahead cannot freeze trust forever. A
-    /// revocation at the same effective sequence still wins.
+    /// [`Self::record_trust`] at `now_ms`: a grant beyond `now_ms + ALLOWED_CLOCK_SKEW_MS` is
+    /// refused, so a clock far ahead cannot freeze trust. A revocation beyond that bound is
+    /// accepted, because it fails closed. A stored statement stands at face value, even after
+    /// this device's clock rolls back, so a replayed older grant cannot revive trust.
     pub fn record_trust_at(
         &self,
         local: AccountId,
@@ -161,14 +162,15 @@ impl BackupBuddyRepository<'_> {
         } else {
             standing.peer
         };
-        if unsigned.sequence > limit {
+        let far_future = unsigned.sequence > limit;
+        if far_future && unsigned.granted {
             return Ok(BackupTrustRecordOutcome::Stale {
                 held_sequence: previous
                     .as_ref()
                     .map_or(0, |previous| previous.unsigned.sequence.min(limit)),
             });
         }
-        if let Some(previous) = previous.filter(|previous| previous.unsigned.sequence <= limit) {
+        if !far_future && let Some(previous) = previous {
             let held_sequence = previous.unsigned.sequence;
             if unsigned.sequence < previous.unsigned.sequence {
                 return Ok(BackupTrustRecordOutcome::Stale { held_sequence });
@@ -184,15 +186,17 @@ impl BackupBuddyRepository<'_> {
             let mut table = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
             let key = trust_key(unsigned.grantor, unsigned.grantee);
             let previous = read_trust(&table, &key)?;
-            if unsigned.sequence > limit {
+            if far_future && unsigned.granted {
                 BackupTrustRecordOutcome::Stale {
                     held_sequence: previous
                         .as_ref()
                         .map_or(0, |previous| previous.unsigned.sequence.min(limit)),
                 }
-            } else if let Some(previous) =
-                previous.filter(|previous| previous.unsigned.sequence <= limit)
-            {
+            } else if far_future {
+                // A revocation from a fast clock fails closed and stands at face value.
+                table.insert(key.as_slice(), encoded.as_slice())?;
+                BackupTrustRecordOutcome::Recorded
+            } else if let Some(previous) = previous {
                 if unsigned.sequence < previous.unsigned.sequence {
                     BackupTrustRecordOutcome::Stale {
                         held_sequence: previous.unsigned.sequence,

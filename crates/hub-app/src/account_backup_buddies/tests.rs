@@ -566,8 +566,8 @@ async fn a_stale_grant_is_not_renewed_above_the_holder_sequence() {
 }
 
 /// HIGH and MEDIUM-1: `set_backup_buddy` returns the record outcome, refuses a far-future
-/// statement, and its own sequence never exceeds `now + ALLOWED_CLOCK_SKEW_MS`. A repeated
-/// capped statement reaches the caller as `AlreadyKnown`.
+/// grant, and its own sequence never exceeds `now + ALLOWED_CLOCK_SKEW_MS`. A repeated capped
+/// statement reaches the caller as `AlreadyKnown`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn set_backup_buddy_reports_the_outcome_and_caps_its_sequence() {
     use hub_core::account_backup_buddy::BackupTrustUnsigned;
@@ -593,23 +593,25 @@ async fn set_backup_buddy_reports_the_outcome_and_caps_its_sequence() {
         .own
         .unwrap();
     assert!(own.unsigned.sequence <= now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-    let revoked = owner_root
+    let future_grant = owner_root
         .root()
         .sign_backup_trust(BackupTrustUnsigned {
             version: hub_core::wire::WireVersion::new(),
             grantor: local,
             grantee: friend_account,
             sequence: u64::MAX,
-            granted: false,
+            granted: true,
             ext: Default::default(),
         })
         .unwrap();
     assert_eq!(
-        owner.record_backup_trust_at(local, &revoked, now).unwrap(),
+        owner
+            .record_backup_trust_at(local, &future_grant, now)
+            .unwrap(),
         hub_store::BackupTrustRecordOutcome::Stale {
             held_sequence: own.unsigned.sequence
         },
-        "a far-future statement is refused, not stored"
+        "a far-future grant is refused, not stored"
     );
     assert!(
         owner
@@ -618,7 +620,7 @@ async fn set_backup_buddy_reports_the_outcome_and_caps_its_sequence() {
             .trust(local, friend_account)
             .unwrap()
             .own_granted(),
-        "the refused revocation did not replace the grant"
+        "the refused grant did not replace the standing grant"
     );
     // A remote floor at u64::MAX drives the statement to the capped sequence.
     owner.note_backup_trust_floor(local, friend_account, u64::MAX);
