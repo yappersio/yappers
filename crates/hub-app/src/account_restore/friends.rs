@@ -250,7 +250,15 @@ pub(crate) struct RendezvousHandler {
     candidates: mpsc::Sender<(IrohEndpointAddr, AccountId)>,
     /// The friend accounts this attempt already queued a candidate of, with the newest address
     /// each answered from. One active candidate per holder; a later hint updates this map.
-    holders: Arc<Mutex<BTreeMap<AccountId, IrohEndpointAddr>>>,
+    holders: Arc<Mutex<BTreeMap<AccountId, HolderRoute>>>,
+}
+
+/// One friend's queued candidate: the newest proved address and whether a hint newer than the
+/// address the search took for its dial has arrived since.
+#[derive(Clone, Debug)]
+struct HolderRoute {
+    address: IrohEndpointAddr,
+    updated: bool,
 }
 
 /// [`RendezvousHandler::admit`]'s refusal of a holder whose earlier hint is already queued.
@@ -280,21 +288,36 @@ impl RendezvousHandler {
     }
 
     /// #2: admits `holder`'s next hint again: its retrieve kept nothing, so its device may
-    /// have gone or the root was locked, and a later hint can still find the backup.
+    /// have gone or the root was locked, and a later hint can still find the backup. A hint
+    /// that arrived after the search took this candidate to dial is queued once with the newer
+    /// address, so a sibling's fresh route is not lost with the failed dial.
     pub(crate) fn release(&self, holder: AccountId) {
-        self.holders
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&holder);
+        let mut holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut route) = holders.remove(&holder) else {
+            return;
+        };
+        if route.updated
+            && self
+                .candidates
+                .try_send((route.address.clone(), holder))
+                .is_ok()
+        {
+            route.updated = false;
+            holders.insert(holder, route);
+        }
     }
 
-    /// The newest address `holder` proved, for a candidate the search is about to dial.
+    /// The newest address `holder` proved, for a candidate the search is about to dial. Taking
+    /// it marks the current address as dialed, so only a hint newer than this is re-queued.
     pub(crate) fn current(&self, holder: AccountId) -> Option<IrohEndpointAddr> {
         self.holders
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&holder)
-            .cloned()
+            .get_mut(&holder)
+            .map(|route| {
+                route.updated = false;
+                route.address.clone()
+            })
     }
 
     fn holders_full(&self) -> bool {
@@ -340,11 +363,12 @@ impl RendezvousHandler {
         )
         .ok_or("restore hint route")?;
         let mut holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(held) = holders.get(&hint.holder_account_id) {
-            if *held == destination {
+        if let Some(held) = holders.get_mut(&hint.holder_account_id) {
+            if held.address == destination {
                 return Err(HOLDER_ALREADY_QUEUED);
             }
-            holders.insert(hint.holder_account_id, destination.clone());
+            held.address = destination.clone();
+            held.updated = true;
             return Ok(destination);
         }
         if holders.len() >= MAX_RENDEZVOUS_HOLDERS {
@@ -353,7 +377,13 @@ impl RendezvousHandler {
         self.candidates
             .try_send((destination.clone(), hint.holder_account_id))
             .map_err(|_| "restore hint queue closed")?;
-        holders.insert(hint.holder_account_id, destination.clone());
+        holders.insert(
+            hint.holder_account_id,
+            HolderRoute {
+                address: destination.clone(),
+                updated: false,
+            },
+        );
         Ok(destination)
     }
 }

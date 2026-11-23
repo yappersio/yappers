@@ -571,6 +571,46 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
     assert_eq!(queued, MAX_RENDEZVOUS_HOLDERS - 1);
 }
 
+/// LOW-2: a hint newer than the address a failing dial took is queued again once, so a
+/// sibling's fresh route is not lost when `release` clears the holder.
+#[test]
+fn a_newer_hint_survives_a_failed_dial_release() {
+    let owner = Arc::new(secrets(ALICE_WORDS));
+    let (claimant, nonce) = (endpoint_id(1), [0x44; 32]);
+    let (handler, mut candidates) = RendezvousHandler::new(nonce, claimant, Arc::clone(&owner));
+    let now = unix_now_ms_saturating();
+    let restore = locator(owner.account_id(), nonce, claimant, now);
+    let friend = owner.grant_for(peer(9)).unwrap();
+    let hint = holder_hint(&friend, &restore, endpoint_id(10), routes());
+    handler.admit(&hint, endpoint_id(10), now).unwrap();
+    let (first, holder) = candidates.try_recv().unwrap();
+    assert_eq!(handler.current(holder).unwrap(), first);
+    // The same device answers from a new address while the first dial is in flight.
+    let moved = holder_hint(
+        &friend,
+        &restore,
+        endpoint_id(10),
+        routes_at("127.0.0.1:4001"),
+    );
+    handler.admit(&moved, endpoint_id(10), now).unwrap();
+    assert!(
+        candidates.try_recv().is_err(),
+        "a hint updates, it does not add"
+    );
+    handler.release(holder);
+    let (requeued, requeued_holder) = candidates.try_recv().unwrap();
+    assert_eq!(requeued_holder, holder);
+    assert_eq!(
+        requeued.ip_addrs().next().map(|socket| socket.to_string()),
+        Some("127.0.0.1:4001".to_owned()),
+        "the newer address is dialed instead of the failed one"
+    );
+    // After the retry is taken, a second failure with no newer hint is not queued again.
+    assert_eq!(handler.current(holder).unwrap(), requeued);
+    handler.release(holder);
+    assert!(candidates.try_recv().is_err(), "requeued only once");
+}
+
 /// #2: a friend whose retrieve kept nothing is released, so its next hint is admitted again
 /// instead of being refused for the rest of the search.
 #[test]
