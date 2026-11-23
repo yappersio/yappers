@@ -74,6 +74,7 @@ const DEFAULT_MINUTES = 5;
 const DEFAULT_SEED = "media-load-2026-11-15";
 const DEFAULT_PORT_BASE = 9400;
 const DEFAULT_MAX_CAMERAS = 4;
+const STOP_NOTICE_MS = 20_000;
 const DEFAULT_MAX_SCREENS = 2;
 const SAMPLE_INTERVAL_MS = 5_000;
 const ACTION_MIN_MS = 10_000;
@@ -2030,7 +2031,6 @@ function analyzeStreams() {
 }
 
 /** How long after a sharer's stop its viewers may still be told the stream ended. */
-const STOP_NOTICE_MS = 20_000;
 
 function buildFindings() {
   const findings = [];
