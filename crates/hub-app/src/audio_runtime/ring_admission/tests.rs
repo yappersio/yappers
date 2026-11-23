@@ -307,6 +307,24 @@ async fn offline_sibling_the_retry_never_outlasts_the_ring() {
     );
 }
 
+/// The ring this build authors keeps the 24-hour product cap even though the
+/// signed wire ceiling is seven days.
+#[test]
+fn a_ring_is_authored_with_the_24_hour_product_cap() {
+    let (caller, callee) = contacts("ring-authoring-cap", 171);
+    let now = clock();
+    let parameters = ring_from(&caller, &caller.device, &callee, now);
+    assert_eq!(
+        parameters.context.max_duration_ms,
+        AUDIO_AUTHORING_MAX_DURATION_MS
+    );
+    assert_eq!(
+        parameters.absolute_deadline_ms,
+        now + AUDIO_AUTHORING_MAX_DURATION_MS
+    );
+    assert!(AUDIO_AUTHORING_MAX_DURATION_MS < hub_core::limits::AUDIO_MAX_DURATION_MS);
+}
+
 #[test]
 fn offline_sibling_own_refresh_runs_once_per_account_per_interval() {
     let gate = RefreshGate::new();

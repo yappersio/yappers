@@ -354,7 +354,7 @@ mod tests {
                         frame_duration_ms: hub_core::limits::AUDIO_FRAME_DURATION_MS,
                         min_bitrate_bps: hub_core::limits::AUDIO_MIN_BITRATE_BPS,
                         max_bitrate_bps: hub_core::limits::AUDIO_MAX_BITRATE_BPS,
-                        max_duration_ms: hub_core::limits::AUDIO_MAX_DURATION_MS,
+                        max_duration_ms: hub_core::limits::AUDIO_AUTHORING_MAX_DURATION_MS,
                     },
                     created_at_ms: now_ms - 1_000,
                     expires_at_ms: now_ms + 10_000,
