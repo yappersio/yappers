@@ -1,0 +1,12 @@
+/* The pairing offer: the QR, its countdown and the short code, centred as one block. */
+.hub-scope-pairing.hub-part-offer {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-2);
+  text-align: center;
+}
+
+.hub-scope-pairing.hub-part-offer > .hub-scope-copy-field.hub-part-root {
+  justify-self: center;
+  max-inline-size: 100%;
+}
