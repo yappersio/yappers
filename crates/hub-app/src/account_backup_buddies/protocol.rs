@@ -10,8 +10,8 @@ use hub_core::{
     account_backup::MAX_ACCOUNT_BACKUP_BYTES,
     account_backup_buddy::{
         BACKUP_FILE_CHUNK_BYTES, BackupBuddyRequest, BackupBuddyResponse, BackupFileChunk,
-        BackupHeldCopy, BackupRetrieveUnsigned, MAX_RELINK_INVITE_BYTES, SignedBackupTrust,
-        backup_file_chunks, backup_possession_proof,
+        BackupHeldCopy, BackupRetrieveUnsigned, BackupTrustUnsigned, MAX_RELINK_INVITE_BYTES,
+        SignedBackupTrust, backup_file_chunks, backup_possession_proof,
     },
     bounded::BoundedBytes,
     codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
@@ -22,14 +22,15 @@ use hub_core::{
     wire::{BackupBuddyOutcome, BackupBuddyRequestKind, WireVersion},
 };
 use hub_crypto::{
-    EntropySource, OsEntropy, RootSigningKey,
+    EntropySource, OsEntropy, RootSigningKey, RootVaultSession, VaultProtectorKind,
+    VaultRecordKind,
     account_backup::{verify_account_backup, verify_backup_retrieve},
 };
 use hub_net::{
     HubBiStream, HubConnection, HubDialer, HubProtocol, HubProtocolHandler, IrohEndpoint,
     IrohEndpointAddr, ProtocolAcceptError, read_wire_body, write_wire_body,
 };
-use hub_store::{BackupHolderCheck, HeldBackupMeta};
+use hub_store::{BackupHolderCheck, HeldBackupMeta, VaultKey};
 
 use crate::HubApp;
 
@@ -156,7 +157,7 @@ impl BackupBuddyHandler {
         let work = self.admit_work().await?;
         let admitted = tokio::task::spawn_blocking(move || {
             let _work = work;
-            admit(&app, local, local_endpoint, remote, &asked)
+            admit(&app, local, local_endpoint, remote, &asked, now_ms())
         })
         .await
         .map_err(|_| BackupExchangeError::State)??;
@@ -215,6 +216,12 @@ enum Admitted {
         requester: AccountId,
         standing: Box<hub_store::BackupTrustStanding>,
     },
+    /// A MEET or OFFER whose trust statement is older than the holder's; the reply names the
+    /// sequence the holder has so the owner can re-sign above it.
+    Stale {
+        requester: AccountId,
+        held_sequence: u64,
+    },
 }
 
 /// TH-34: judges `request` from the authenticated `remote` endpoint and the request alone:
@@ -228,6 +235,7 @@ fn admit(
     local_endpoint: IrohEndpointId,
     remote: IrohEndpointId,
     request: &BackupBuddyRequest,
+    now_ms: u64,
 ) -> Result<Admitted, BackupExchangeError> {
     if matches!(
         request.kind,
@@ -256,7 +264,13 @@ fn admit(
     crate::profile_photo::authorize(app, local, local_endpoint, requester, remote)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
     let buddies = app.store().backup_buddies();
-    match app.record_backup_trust(local, trust) {
+    match app.record_backup_trust_at(local, trust, now_ms) {
+        Ok(hub_store::BackupTrustRecordOutcome::Stale { held_sequence }) => {
+            return Ok(Admitted::Stale {
+                requester,
+                held_sequence,
+            });
+        }
         Ok(_) => {}
         // A full disk keeps the standing already stored; the statement comes again with the
         // next meeting, and an offer is answered FULL by the hold below.
@@ -291,6 +305,22 @@ fn answer(
         Admitted::Retrieve { owner } => return serve_retrieve(app, local, owner, &request),
         Admitted::Relink { owner } => return Ok(serve_relink(app, device, local, owner)),
         Admitted::Spaces { owner } => return Ok(serve_spaces(app, local, owner)),
+        Admitted::Stale {
+            requester,
+            held_sequence,
+        } => {
+            let standing = buddies
+                .trust(local, requester)
+                .map_err(|_| BackupExchangeError::State)?;
+            let refused = response_with_held_sequence(
+                BackupBuddyOutcome::NOT_TRUSTED,
+                standing.own,
+                None,
+                0,
+                held_sequence,
+            );
+            return Ok((refused, None));
+        }
         Admitted::Friend {
             requester,
             standing,
@@ -395,8 +425,21 @@ fn response(
         trust,
         held,
         file_len: file_len as u32,
-        ext: OpaqueExtensions::default(),
+        ext: Default::default(),
     }
+}
+
+/// [`response`] telling the owner which trust sequence this holder already has.
+fn response_with_held_sequence(
+    outcome: BackupBuddyOutcome,
+    trust: Option<SignedBackupTrust>,
+    held: Option<BackupHeldCopy>,
+    file_len: usize,
+    held_sequence: u64,
+) -> BackupBuddyResponse {
+    let mut response = response(outcome, trust, held, file_len);
+    response.ext.held_sequence = Some(held_sequence);
+    response
 }
 
 /// Meets `peer`: exchanges trust statements, challenges the copy it holds of this account's
@@ -482,7 +525,7 @@ async fn meet_device(
     own_copy: Option<&(HeldBackupMeta, Vec<u8>)>,
 ) -> Result<MeetOutcome, BackupExchangeError> {
     let nonce = fresh_nonce()?;
-    let (response, _) = exchange(
+    let (mut response, _) = exchange(
         endpoint,
         address.clone(),
         &request(
@@ -495,6 +538,21 @@ async fn meet_device(
         None,
     )
     .await?;
+    // A holder whose stored statement is ahead of ours names that sequence. Re-sign above it
+    // once under an available root, then retry the meeting; no old trust statement is dropped.
+    if let Some(held_sequence) = response.ext.held_sequence
+        && let Some(renewed) = refreshed_trust(app, local, peer, own, held_sequence).await
+    {
+        let nonce = fresh_nonce()?;
+        response = exchange(
+            endpoint,
+            address.clone(),
+            &request(BackupBuddyRequestKind::MEET, Some(renewed), nonce, 0, None),
+            None,
+        )
+        .await?
+        .0;
+    }
     if let Some(trust) = &response.trust {
         if trust.unsigned.grantor != peer || trust.unsigned.grantee != local {
             return Err(BackupExchangeError::Invalid);
@@ -860,6 +918,55 @@ fn current_offer_trust(
         return Err(BackupExchangeError::Unauthorized);
     }
     standing.own.ok_or(BackupExchangeError::Unauthorized)
+}
+
+/// The root a stale trust reply may re-sign under: an app-password session when one is open,
+/// else the platform credential the vault already uses (never a password prompt).
+async fn retry_root(app: &HubApp, account: AccountId) -> Option<RootVaultSession> {
+    if let Ok(Some(root)) = app.app_password_open_root(account) {
+        return Some(root);
+    }
+    let key = VaultKey::new(account, VaultRecordKind::Root);
+    let record = app.store().vault().load(key).ok()?;
+    if record.record().protector_kind() == VaultProtectorKind::PasswordArgon2id {
+        return None;
+    }
+    app.store()
+        .vault()
+        .unlock_root_platform_user(key)
+        .await
+        .ok()
+}
+
+/// Re-signs `own` above `held_sequence` after the holder reported it as stale, so the owner
+/// can retry once. A revocation keeps its equal-sequence precedence.
+async fn refreshed_trust(
+    app: &HubApp,
+    local: AccountId,
+    peer: AccountId,
+    own: &SignedBackupTrust,
+    held_sequence: u64,
+) -> Option<SignedBackupTrust> {
+    let now = now_ms();
+    let root = retry_root(app, local).await?;
+    let sequence = held_sequence
+        .saturating_add(1)
+        .max(now)
+        .max(own.unsigned.sequence.saturating_add(1));
+    let statement = root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: WireVersion::new(),
+            grantor: local,
+            grantee: peer,
+            sequence,
+            granted: own.unsigned.granted,
+            ext: own.unsigned.ext.clone(),
+        })
+        .ok()?;
+    root.lock();
+    app.record_backup_trust_at(local, &statement, now).ok()?;
+    Some(statement)
 }
 
 async fn exchange(

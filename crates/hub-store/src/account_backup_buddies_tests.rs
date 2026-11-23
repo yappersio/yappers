@@ -241,36 +241,96 @@ fn holder_checks_keep_the_newest_verified_version() {
     assert_eq!(buddies.holder_checks().unwrap(), vec![check(2, 300)]);
 }
 
-/// HUNT-sync-backup-6: the sequence is allocated from the wall clock, so a restored or
-/// repaired device with a clock behind signs a revocation the holder must ignore as "older".
-/// The holder then keeps and serves the account's backup after trust was revoked.
+/// HUNT-sync-backup-6: a holder reports the sequence it holds when a revocation is stale, and
+/// the owner's re-signed statement at held + 1 then lands.
 #[test]
-#[ignore = "HUNT-sync-backup-6: a slow-clock revocation is ignored, so the holder keeps the copy"]
-fn a_holder_ignores_a_revocation_from_a_device_with_a_slow_clock() {
+fn a_holder_reports_the_held_sequence_and_accepts_the_re_signed_revocation() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
     let local = holder_root();
     let owner_key = owner_root();
     let buddies = store.backup_buddies();
+    let now = 1_700_000_000_000;
+    let grant_sequence = 1_700_000_000_000;
     buddies
-        .record_trust(
+        .record_trust_at(
             local.account_id(),
-            &statement(&owner_key, local.account_id(), 1_700_000_000_000, true),
+            &statement(&owner_key, local.account_id(), grant_sequence, true),
+            now,
         )
         .unwrap();
-    buddies
-        .record_trust(
-            local.account_id(),
-            &statement(&owner_key, local.account_id(), 1_000, false),
-        )
-        .unwrap();
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), 1_000, false),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale {
+            held_sequence: grant_sequence
+        }
+    );
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), grant_sequence + 1, false),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
     let standing = buddies.trust(local.account_id(), owner()).unwrap();
     assert!(
         !standing
             .peer
             .as_ref()
             .is_some_and(|statement| statement.unsigned.granted),
-        "the owner's later revocation was ignored because its clock was behind"
+        "the re-signed revocation replaced the grant"
+    );
+}
+
+/// HUNT-sync-backup-6: clamping a far-future sequence to the accepted clock window means an
+/// equal-sequence revocation still wins, so trust cannot be frozen forever by a wrong clock.
+#[test]
+fn a_far_future_statement_cannot_freeze_trust() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let now = 1_000_000;
+    let future = now + 60 * 60 * 1_000;
+    buddies
+        .record_trust_at(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), future, true),
+            now,
+        )
+        .unwrap();
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(
+                    &owner_key,
+                    local.account_id(),
+                    now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1,
+                    false,
+                ),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
+    assert!(
+        !buddies
+            .trust(local.account_id(), owner())
+            .unwrap()
+            .peer
+            .as_ref()
+            .is_some_and(|statement| statement.unsigned.granted)
     );
 }
 

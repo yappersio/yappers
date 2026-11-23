@@ -101,11 +101,12 @@ impl HubApp {
         // RS-8: a restored device does not hold its earlier statements; a sequence that
         // restarted at 1 would lose to them at the friend. The wall clock in milliseconds
         // carries it past any earlier one, and the stored statement keeps it rising.
+        let now_ms = hub_core::time::unix_now_ms_saturating();
         let sequence = standing
             .own
             .as_ref()
             .map_or(1, |own| own.unsigned.sequence.saturating_add(1))
-            .max(hub_core::time::unix_now_ms_saturating());
+            .max(now_ms);
         let statement = root.root().sign_backup_trust(BackupTrustUnsigned {
             version: WireVersion::new(),
             grantor: local,
@@ -114,7 +115,7 @@ impl HubApp {
             granted,
             ext: OpaqueExtensions::default(),
         })?;
-        self.record_backup_trust(local, &statement)?;
+        self.record_backup_trust_at(local, &statement, now_ms)?;
         Ok(())
     }
 
@@ -123,10 +124,20 @@ impl HubApp {
         local: AccountId,
         statement: &hub_core::account_backup_buddy::SignedBackupTrust,
     ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
+        self.record_backup_trust_at(local, statement, hub_core::time::unix_now_ms_saturating())
+    }
+
+    /// [`Self::record_backup_trust`] at the time the statement was received.
+    pub(crate) fn record_backup_trust_at(
+        &self,
+        local: AccountId,
+        statement: &hub_core::account_backup_buddy::SignedBackupTrust,
+        now_ms: u64,
+    ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
         let outcome = self
             .store()
             .backup_buddies()
-            .record_trust(local, statement)?;
+            .record_trust_at(local, statement, now_ms)?;
         if outcome == hub_store::BackupTrustRecordOutcome::Recorded {
             self.backup_buddy_wake.notify_one();
             self.notify_account_projection_changed(local);

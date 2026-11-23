@@ -11,6 +11,7 @@ use hub_core::{
     account_backup_buddy::SignedBackupTrust,
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
 };
 use hub_crypto::account_backup::{verify_account_backup, verify_backup_trust};
 use redb::{ReadableDatabase, ReadableTable};
@@ -78,6 +79,11 @@ pub enum BackupTrustRecordOutcome {
     Recorded,
     /// An equal or later statement already stands.
     AlreadyKnown,
+    /// The incoming statement is older than the held one; the held sequence is returned so the
+    /// grantor can re-sign above it.
+    Stale {
+        held_sequence: u64,
+    },
 }
 
 /// What this device holds of one account's backup, without the file.
@@ -121,11 +127,23 @@ impl BackupBuddyRepository<'_> {
     /// Records a verified statement made by or about `local`, unless an equal or later one of
     /// the same grantor about the same grantee stands. Any number of friends may be trusted. A
     /// statement that ends mutual trust drops the copy held for the friend and the friend's
-    /// possession check.
+    /// possession check. A stale statement reports the held sequence instead of being lost.
     pub fn record_trust(
         &self,
         local: AccountId,
         trust: &SignedBackupTrust,
+    ) -> Result<BackupTrustRecordOutcome, BackupBuddyStoreError> {
+        self.record_trust_at(local, trust, hub_core::time::unix_now_ms_saturating())
+    }
+
+    /// [`Self::record_trust`] at `now_ms`: a sequence beyond the allowed clock skew is compared
+    /// at `now_ms + ALLOWED_CLOCK_SKEW_MS`, so a clock far ahead cannot freeze trust forever. A
+    /// revocation at the same effective sequence still wins.
+    pub fn record_trust_at(
+        &self,
+        local: AccountId,
+        trust: &SignedBackupTrust,
+        now_ms: u64,
     ) -> Result<BackupTrustRecordOutcome, BackupBuddyStoreError> {
         verify_backup_trust(trust).map_err(|_| BackupBuddyStoreError::Unverified)?;
         let unsigned = &trust.unsigned;
@@ -136,17 +154,21 @@ impl BackupBuddyRepository<'_> {
         } else {
             return Err(BackupBuddyStoreError::NotInvolved);
         };
+        let limit = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
         let standing = self.trust(local, peer)?;
         let previous = if unsigned.grantor == local {
             standing.own
         } else {
             standing.peer
         };
-        if previous
-            .as_ref()
-            .is_some_and(|previous| previous.precedence() >= trust.precedence())
-        {
-            return Ok(BackupTrustRecordOutcome::AlreadyKnown);
+        if let Some(previous) = previous {
+            let held_sequence = previous.unsigned.sequence;
+            if unsigned.sequence.min(limit) < previous.unsigned.sequence.min(limit) {
+                return Ok(BackupTrustRecordOutcome::Stale { held_sequence });
+            }
+            if statement_rank(&previous, limit) >= statement_rank(trust, limit) {
+                return Ok(BackupTrustRecordOutcome::AlreadyKnown);
+            }
         }
         let encoded =
             encode_canonical_body(trust).map_err(|_| BackupBuddyStoreError::Unverified)?;
@@ -155,14 +177,23 @@ impl BackupBuddyRepository<'_> {
             let mut table = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
             let key = trust_key(unsigned.grantor, unsigned.grantee);
             let previous = read_trust(&table, &key)?;
-            if previous
-                .as_ref()
-                .is_some_and(|previous| previous.precedence() >= trust.precedence())
-            {
-                BackupTrustRecordOutcome::AlreadyKnown
-            } else {
-                table.insert(key.as_slice(), encoded.as_slice())?;
-                BackupTrustRecordOutcome::Recorded
+            match previous {
+                Some(previous)
+                    if unsigned.sequence.min(limit) < previous.unsigned.sequence.min(limit) =>
+                {
+                    BackupTrustRecordOutcome::Stale {
+                        held_sequence: previous.unsigned.sequence,
+                    }
+                }
+                Some(previous)
+                    if statement_rank(&previous, limit) >= statement_rank(trust, limit) =>
+                {
+                    BackupTrustRecordOutcome::AlreadyKnown
+                }
+                _ => {
+                    table.insert(key.as_slice(), encoded.as_slice())?;
+                    BackupTrustRecordOutcome::Recorded
+                }
             }
         };
         if outcome == BackupTrustRecordOutcome::Recorded && !unsigned.granted {
@@ -407,6 +438,16 @@ fn trust_key(grantor: AccountId, grantee: AccountId) -> [u8; 64] {
     key[..32].copy_from_slice(grantor.as_bytes());
     key[32..].copy_from_slice(grantee.as_bytes());
     key
+}
+
+/// Order of one grantor's statements after clamping the signed sequence to the accepted clock
+/// window: the effective sequence, a revocation before a grant at a tie, then signature bytes.
+fn statement_rank(statement: &SignedBackupTrust, limit: u64) -> (u64, bool, [u8; 64]) {
+    (
+        statement.unsigned.sequence.min(limit),
+        !statement.unsigned.granted,
+        *statement.root_signature.as_bytes(),
+    )
 }
 
 fn read_trust(

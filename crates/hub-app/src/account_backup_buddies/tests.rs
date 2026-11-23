@@ -298,6 +298,78 @@ pub(super) async fn befriend(
         .unwrap();
 }
 
+/// HUNT-sync-backup-6: the holder reports the sequence it holds, the owner re-signs above it
+/// once under its open root, and the revocation lands even though the owner's clock is behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_clock_revocation_is_renewed_above_the_holders_sequence() {
+    use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let friend_account = friend_server.account();
+    let owner_root = root(&owner);
+    let friend_root = root(&friend);
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    friend
+        .set_backup_buddy(Some(&friend_root), local, true)
+        .unwrap();
+
+    // The holder already has an owner grant from a clock that ran ahead.
+    let high = now_ms() + 60 * 60 * 1_000;
+    let future_grant = owner_root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grantor: local,
+            grantee: friend_account,
+            sequence: high,
+            granted: true,
+            ext: Default::default(),
+        })
+        .unwrap();
+    friend
+        .store()
+        .backup_buddies()
+        .record_trust_at(friend_account, &future_grant, now_ms())
+        .unwrap();
+
+    // The owner's clock is now behind that grant, so its plain revocation is stale.
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, false)
+        .unwrap();
+    owner.replace_app_password_open_root(Some(root(&owner)));
+    bounded(protocol::meet(
+        &owner,
+        owner_server.node.endpoint(),
+        friend_account,
+        now_ms(),
+    ))
+    .await
+    .unwrap();
+
+    let standing = friend
+        .store()
+        .backup_buddies()
+        .trust(friend_account, local)
+        .unwrap();
+    let held = standing
+        .peer
+        .expect("the holder keeps the owner's statement");
+    assert!(!held.unsigned.granted, "the renewal carried the revocation");
+    assert!(
+        held.unsigned.sequence > high,
+        "the owner re-signed above the sequence the holder reported"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mutual_buddies_hold_challenge_and_return_a_backup_and_revocation_drops_it() {
     let (owner, _owner_directory) = account();
