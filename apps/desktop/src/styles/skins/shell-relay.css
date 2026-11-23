@@ -941,6 +941,12 @@
     grid-area: 3 / 4 / 4 / -1;
     margin-inline-start: 0;
   }
+
+  /* Closed, the drawer clears the door column it opens beside, panel edge included. */
+  .hub-exp-relay [data-layout="relay"]
+    .hub-scope-shell.hub-part-nav[data-drawer="closed"] {
+    transform: translateX(calc(-100% - var(--_doors-w) - 2 * var(--hub-shell-gutter)));
+  }
 }
 
 /* The identity strip (the mockup's .me): full bleed, 60 tall, on black. */

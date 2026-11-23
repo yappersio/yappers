@@ -295,6 +295,12 @@
     .hub-scope-shell.hub-part-nav[data-drawer] {
       margin-inline-start: var(--_lead);
     }
+
+    /* Closed, the whole drawer travels past the lane and its ornament: no panel edge may
+       peek out under the floating pill. */
+    .hub-scope-shell.hub-part-nav[data-drawer="closed"] {
+      transform: translateX(calc(-100% - var(--_lead)));
+    }
   }
 
   /* ---------------------------------------------------------------------------------------- */
