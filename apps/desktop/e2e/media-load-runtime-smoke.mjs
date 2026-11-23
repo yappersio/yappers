@@ -2497,8 +2497,7 @@ function exactError(error) {
   if (error !== null && typeof error === "object") {
     return {
       name: error.name ?? null,
-      message: String(error.message ?? error).split("
-")[0].slice(0, 300),
+      message: String(error.message ?? error).split("\n")[0].slice(0, 300),
       code: error.code ?? error.cause?.code ?? null,
       stack: typeof error.stack === "string" ? error.stack.split("\n").slice(0, 4).join("\n") : null,
     };
