@@ -10,6 +10,9 @@
 //!   against its ledger and writes the report.
 //!
 //! `docs/operations/bot-swarm.md` explains how to run it and read the report.
+// Linux: the netlink types under the network stack nest deep enough that a bot
+// command future's Send check passes rustc's default limit of 128 (E0275).
+#![recursion_limit = "256"]
 
 pub mod bot;
 pub mod config;
