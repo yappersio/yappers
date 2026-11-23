@@ -1,10 +1,52 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { shellMessages as enShell } from "../../i18n/catalogs/en/shell";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
-import { HeaderActivityToggle } from "./TitleStrip";
+import { HeaderDownloads } from "./HeaderDownloads";
+import { HeaderActivityToggle, HeaderSearch } from "./TitleStrip";
+
+vi.mock("../../features/downloads/DownloadsWindow", () => ({ DownloadsWindow: () => null }));
+vi.mock("../../features/downloads/downloadsWindowStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../features/downloads/downloadsWindowStore")>();
+  return { ...actual, useListedDownloads: () => [{ state: "done" }] };
+});
+
+function topBar(hidden: boolean): string {
+  return renderToStaticMarkup(
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <div>
+        <HeaderSearch />
+        <HeaderDownloads accountId="account-a" />
+        <HeaderActivityToggle shown={false} docked={false} onToggle={() => undefined} hidden={hidden} />
+      </div>
+    </I18nProvider>,
+  );
+}
+
+function shellParts(html: string): string[] {
+  return [...html.matchAll(/data-shell-part="([^"]+)"/g)].map((match) => match[1]);
+}
+
+/** A route with its own control fades the shell's toggle in place: the same DOM order and slot. */
+it("keeps the toggle mounted between search and downloads when a route owns the control", () => {
+  const visible = topBar(false);
+  const hidden = topBar(true);
+  expect(shellParts(visible)).toEqual(["search", "downloads", "context-toggle"]);
+  expect(shellParts(hidden)).toEqual(["search", "downloads", "context-toggle"]);
+  expect(visible).not.toContain("data-hidden");
+  expect(visible).not.toContain("context-toggle-placeholder");
+
+  const toggle = byRole(hidden, "button", enShell.context.show);
+  expect(toggle).not.toBeNull();
+  expect(toggle?.attrs["data-shell-part"]).toBe("context-toggle");
+  expect(toggle?.attrs["data-hidden"]).toBe("");
+  expect(toggle?.attrs["aria-hidden"]).toBe("true");
+  expect(toggle?.attrs.tabindex).toBe("-1");
+  expect("inert" in (toggle?.attrs ?? {})).toBe(true);
+  expect(hidden).not.toContain("context-toggle-placeholder");
+});
 
 /** The context toggle states its pressed state where `revealContextColumn` reads it. */
 it("states whether the context column is shown", () => {
@@ -25,18 +67,4 @@ it("states whether the context column is shown", () => {
   expect(byRole(hidden, "button", enShell.context.show)).not.toBeNull();
   expect(hidden).toContain('aria-pressed="false"');
   expect(hidden).not.toContain('data-pressed=""');
-});
-
-/** A route with its own control hides the shell's toggle but keeps the slot's box. */
-it("leaves an empty slot where a route owns the context control", () => {
-  const html = renderToStaticMarkup(
-    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-      <HeaderActivityToggle shown={false} docked={false} onToggle={() => undefined} hidden />
-    </I18nProvider>,
-  );
-  expect(byRole(html, "button", enShell.context.show)).toBeNull();
-  expect(byRole(html, "button", enShell.context.hide)).toBeNull();
-  expect(html).toContain('data-shell-part="context-toggle-placeholder"');
-  expect(html).not.toContain('data-shell-part="context-toggle"');
-  expect(html).not.toContain("aria-pressed");
 });

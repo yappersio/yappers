@@ -105,29 +105,23 @@ export function HeaderSearch() {
  * shows and hides the context column, the route's own panel where it has one, else the shell's
  * network panel (the connection, the devices, the recent activity). Its panel glyph and pressed
  * fill name the column it controls. It never comes and goes, so the title bar keeps one layout on
- * every route; on a route that draws its own control (a Space channel's room header) it leaves its
- * box empty instead.
+ * every route. A route with its own control (a Space channel's room header) hides it in place:
+ * the button stays mounted in its slot, fades with the page transition, and is neither focusable
+ * nor exposed to assistive technology.
  */
 export function HeaderActivityToggle({ shown, docked, onToggle, hidden = false }: {
   shown: boolean; docked: boolean; onToggle(): void; hidden?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.shell.context;
-  if (hidden) {
-    return (
-      <span
-        data-shell-part="context-toggle-placeholder"
-        aria-hidden="true"
-        data-scope="shell"
-        data-part="context-toggle-placeholder"
-        className="hub-has-scope hub-scope-shell hub-has-part hub-part-context-toggle-placeholder"
-      />
-    );
-  }
   return (
     <HubIconButton
       data-shell-part="context-toggle"
       data-chrome="plain"
+      data-hidden={hidden ? "" : undefined}
+      aria-hidden={hidden || undefined}
+      tabIndex={hidden ? -1 : undefined}
+      inert={hidden || undefined}
       label={shown ? text.hide : text.show}
       pressed={shown}
       aria-expanded={shown}

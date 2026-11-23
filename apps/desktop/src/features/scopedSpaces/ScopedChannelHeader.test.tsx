@@ -1,6 +1,7 @@
 // The Space room header and the shell's title bar share one context column (owner report
-// 2026-11-23): on a text channel the room header's people icon is the only control, its pressed
-// and expanded state follows the panel, and the title bar keeps the toggle's box empty.
+// 2026-11-23): on a text channel the room header's people icon is the only visible control, its
+// pressed and expanded state follows the panel, and the shell's title-bar toggle stays mounted
+// in its slot, hidden, so nothing moves.
 
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
@@ -9,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { shellMessages as enShell } from "../../i18n/catalogs/en/shell";
 import { scopedSpacesMessages as enSpaces } from "../../i18n/catalogs/en/scopedSpaces";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, countRole, isExpanded, isPressed } from "../../test/markup";
+import { byRole, isExpanded, isPressed } from "../../test/markup";
 import { HeaderActivityToggle } from "../../app/shell/TitleStrip";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { ScopedChannelHeader } from "./ScopedChannelHeader";
@@ -60,7 +61,7 @@ function render(element: ReactElement): string {
 }
 
 describe("one control for the members panel", () => {
-  it("renders only the room header's people icon on a Space text channel", () => {
+  it("shows only the room header's people icon but keeps the shell toggle in its slot", () => {
     const owns = channelHeaderOwnsContextToggle("text");
     expect(owns).toBe(true);
     const html = render(
@@ -70,13 +71,16 @@ describe("one control for the members panel", () => {
       </>,
     );
     expect(byRole(html, "button", enSpaces.members)).not.toBeNull();
-    expect(byRole(html, "button", enShell.context.hide)).toBeNull();
-    expect(byRole(html, "button", enShell.context.show)).toBeNull();
-    expect(countRole(html, "button")).toBeGreaterThan(0);
-    expect(html).toContain('data-shell-part="context-toggle-placeholder"');
+    const shellToggle = byRole(html, "button", enShell.context.hide);
+    expect(shellToggle).not.toBeNull();
+    expect(shellToggle?.attrs["data-shell-part"]).toBe("context-toggle");
+    expect(shellToggle?.attrs["data-hidden"]).toBe("");
+    expect(shellToggle?.attrs["aria-hidden"]).toBe("true");
+    expect(shellToggle?.attrs.tabindex).toBe("-1");
+    expect(html).not.toContain("context-toggle-placeholder");
   });
 
-  it("keeps the shell's title-bar toggle where no room header draws one", () => {
+  it("keeps the shell's title-bar toggle visible where no room header draws one", () => {
     for (const type of ["voice", "app", null] as const) {
       expect(channelHeaderOwnsContextToggle(type)).toBe(false);
     }
@@ -84,8 +88,11 @@ describe("one control for the members panel", () => {
       <HeaderActivityToggle shown={false} docked={false} onToggle={() => undefined}
         hidden={channelHeaderOwnsContextToggle(null)} />,
     );
-    expect(byRole(shown, "button", enShell.context.show)).not.toBeNull();
-    expect(shown).not.toContain('data-shell-part="context-toggle-placeholder"');
+    const toggle = byRole(shown, "button", enShell.context.show);
+    expect(toggle).not.toBeNull();
+    expect(toggle?.attrs["data-hidden"]).toBeUndefined();
+    expect(toggle?.attrs["aria-hidden"]).toBeUndefined();
+    expect(toggle?.attrs.tabindex).toBeUndefined();
   });
 
   it("keeps the room icon's active state and its expanded column in step with the panel", () => {
