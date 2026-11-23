@@ -329,9 +329,17 @@ async fn a_words_only_restore_gets_its_spaces_back_from_the_dht_alone() {
     };
     let dht = FakeDht::at(now_ms());
     let content = space_dht::content(&own_directory(&owner).unwrap(), 1).unwrap();
-    space_dht::publish(&dht, &keys(), &content, now_ms(), &mut OsEntropy)
-        .await
-        .unwrap();
+    space_dht::publish(
+        &dht,
+        &keys(),
+        &content,
+        now_ms(),
+        &mut OsEntropy,
+        &mut std::collections::HashMap::new(),
+        true,
+    )
+    .await
+    .unwrap();
 
     let (restored, _restored_dir) = fresh_sibling(&owner);
     let restored_server = bounded(BuddyServer::start(restored.clone())).await;
