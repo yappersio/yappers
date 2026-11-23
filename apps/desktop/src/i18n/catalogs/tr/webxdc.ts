@@ -23,7 +23,7 @@ export const webxdcMessages = {
   paneWarning: "Mini uygulama: kurtarma ifadeni asla buraya yazma",
   // Mini uygulama açılmadan önceki güvenlik kapısı (2026-11-23): tek seferlik tanıtım, sonra her
   // yeni paket karma değeri için bir güven kartı.
-  introTitle: "Mini uygulama güvenliği",
+  introTitle: "Uygulama güvenliği",
   introMadeBy: "Mini uygulamalar Yappers tarafından değil, başka insanlar tarafından yapılır.",
   introNeverTitle: "Bunları asla paylaşma",
   introNever:
@@ -32,7 +32,7 @@ export const webxdcMessages = {
   introWord: "anladım",
   introTypeLabel: "Devam etmek için “anladım” yaz",
   introConfirm: "Devam et",
-  trustTitle: "Bu uygulama açılsın mı?",
+  trustTitle: "Açılsın mı?",
   trustFromLabel: "Gönderen",
   trustSizeLabel: "Boyut",
   trustCanLabel: "Neler yapar",

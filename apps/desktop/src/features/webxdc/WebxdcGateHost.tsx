@@ -117,7 +117,7 @@ export function WebxdcGateHost() {
           <Fact label={text.trustSizeLabel}>{size}</Fact>
           <Fact label={text.trustCanLabel}>{text.trustCan}</Fact>
         </dl>
-        {gate.changed && <HubCallout tone="warning" title={text.trustChanged} />}
+        {gate.changed && <HubCallout tone="warning">{text.trustChanged}</HubCallout>}
       </div>
     </HubDialog>
   );
