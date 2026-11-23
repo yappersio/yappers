@@ -370,6 +370,103 @@ async fn a_slow_clock_revocation_is_renewed_above_the_holders_sequence() {
     bounded(owner_server.shutdown()).await;
 }
 
+/// HIGH: a grant from a clock an hour ahead is refused when it arrives, so the owner's later
+/// revocation is recorded at once and the pair never freezes. The grant is signed at one time
+/// and offered at another, so this exercises two clocks end to end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_far_future_grant_never_freezes_a_revocation() {
+    use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let friend_account = friend_server.account();
+    let owner_root = root(&owner);
+    let friend_root = root(&friend);
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    friend
+        .set_backup_buddy(Some(&friend_root), local, true)
+        .unwrap();
+    // Exchange the standing grants once, so the holder has the owner's statement to compare.
+    owner.replace_app_password_open_root(Some(root(&owner)));
+    bounded(protocol::meet(
+        &owner,
+        owner_server.node.endpoint(),
+        friend_account,
+        now_ms(),
+    ))
+    .await
+    .unwrap();
+    let held_before = friend
+        .store()
+        .backup_buddies()
+        .trust(friend_account, local)
+        .unwrap()
+        .peer
+        .unwrap()
+        .unsigned
+        .sequence;
+
+    // The owner's clock an hour ahead signs a grant the holder receives now.
+    let future_grant = owner_root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grantor: local,
+            grantee: friend_account,
+            sequence: now_ms() + 60 * 60 * 1_000,
+            granted: true,
+            ext: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(
+        friend
+            .store()
+            .backup_buddies()
+            .record_trust_at(friend_account, &future_grant, now_ms())
+            .unwrap(),
+        hub_store::BackupTrustRecordOutcome::Stale {
+            held_sequence: held_before
+        },
+        "a far-future grant is refused, not stored"
+    );
+
+    // The owner revokes; the holder records it without any renewal.
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, false)
+        .unwrap();
+    owner.replace_app_password_open_root(Some(root(&owner)));
+    bounded(protocol::meet(
+        &owner,
+        owner_server.node.endpoint(),
+        friend_account,
+        now_ms(),
+    ))
+    .await
+    .unwrap();
+
+    let standing = friend
+        .store()
+        .backup_buddies()
+        .trust(friend_account, local)
+        .unwrap();
+    let held = standing
+        .peer
+        .expect("the holder keeps the owner's statement");
+    assert!(!held.unsigned.granted, "the revocation landed");
+    assert!(
+        held.unsigned.sequence > held_before,
+        "the revocation is above the earlier grant"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
 /// LOW-3: a remote trust reply may trigger at most one automatic root renewal per peer in ten
 /// minutes.
 #[test]
@@ -468,8 +565,9 @@ async fn a_stale_grant_is_not_renewed_above_the_holder_sequence() {
     bounded(owner_server.shutdown()).await;
 }
 
-/// MEDIUM-1: `set_backup_buddy` returns the record outcome, and its own sequence never exceeds
-/// `now + ALLOWED_CLOCK_SKEW_MS` even when the stored one is u64::MAX.
+/// HIGH and MEDIUM-1: `set_backup_buddy` returns the record outcome, refuses a far-future
+/// statement, and its own sequence never exceeds `now + ALLOWED_CLOCK_SKEW_MS`. A repeated
+/// capped statement reaches the caller as `AlreadyKnown`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn set_backup_buddy_reports_the_outcome_and_caps_its_sequence() {
     use hub_core::account_backup_buddy::BackupTrustUnsigned;
@@ -506,14 +604,42 @@ async fn set_backup_buddy_reports_the_outcome_and_caps_its_sequence() {
             ext: Default::default(),
         })
         .unwrap();
-    owner.record_backup_trust_at(local, &revoked, now).unwrap();
-    let outcome = owner
-        .set_backup_buddy(Some(&owner_root), friend_account, true)
-        .unwrap();
     assert_eq!(
-        outcome,
+        owner.record_backup_trust_at(local, &revoked, now).unwrap(),
+        hub_store::BackupTrustRecordOutcome::Stale {
+            held_sequence: own.unsigned.sequence
+        },
+        "a far-future statement is refused, not stored"
+    );
+    assert!(
+        owner
+            .store()
+            .backup_buddies()
+            .trust(local, friend_account)
+            .unwrap()
+            .own_granted(),
+        "the refused revocation did not replace the grant"
+    );
+    // A remote floor at u64::MAX drives the statement to the capped sequence.
+    owner.note_backup_trust_floor(local, friend_account, u64::MAX);
+    assert_eq!(
+        owner
+            .set_backup_buddy(Some(&owner_root), friend_account, true)
+            .unwrap(),
+        hub_store::BackupTrustRecordOutcome::Recorded
+    );
+    let own = owner
+        .store()
+        .backup_buddies()
+        .trust(local, friend_account)
+        .unwrap()
+        .own
+        .unwrap();
+    assert!(own.unsigned.sequence <= now_ms() + hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    assert_eq!(
+        owner.record_backup_trust_at(local, &own, now_ms()).unwrap(),
         hub_store::BackupTrustRecordOutcome::AlreadyKnown,
-        "the capped grant cannot pass the clamped revocation"
+        "the store's AlreadyKnown outcome reaches the app caller"
     );
     bounded(friend_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;

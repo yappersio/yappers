@@ -161,12 +161,19 @@ impl BackupBuddyRepository<'_> {
         } else {
             standing.peer
         };
-        if let Some(previous) = previous {
+        if unsigned.sequence > limit {
+            return Ok(BackupTrustRecordOutcome::Stale {
+                held_sequence: previous
+                    .as_ref()
+                    .map_or(0, |previous| previous.unsigned.sequence.min(limit)),
+            });
+        }
+        if let Some(previous) = previous.filter(|previous| previous.unsigned.sequence <= limit) {
             let held_sequence = previous.unsigned.sequence;
-            if unsigned.sequence.min(limit) < previous.unsigned.sequence.min(limit) {
+            if unsigned.sequence < previous.unsigned.sequence {
                 return Ok(BackupTrustRecordOutcome::Stale { held_sequence });
             }
-            if statement_rank(&previous, limit) >= statement_rank(trust, limit) {
+            if previous.precedence() >= trust.precedence() {
                 return Ok(BackupTrustRecordOutcome::AlreadyKnown);
             }
         }
@@ -177,23 +184,28 @@ impl BackupBuddyRepository<'_> {
             let mut table = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
             let key = trust_key(unsigned.grantor, unsigned.grantee);
             let previous = read_trust(&table, &key)?;
-            match previous {
-                Some(previous)
-                    if unsigned.sequence.min(limit) < previous.unsigned.sequence.min(limit) =>
-                {
+            if unsigned.sequence > limit {
+                BackupTrustRecordOutcome::Stale {
+                    held_sequence: previous
+                        .as_ref()
+                        .map_or(0, |previous| previous.unsigned.sequence.min(limit)),
+                }
+            } else if let Some(previous) =
+                previous.filter(|previous| previous.unsigned.sequence <= limit)
+            {
+                if unsigned.sequence < previous.unsigned.sequence {
                     BackupTrustRecordOutcome::Stale {
                         held_sequence: previous.unsigned.sequence,
                     }
-                }
-                Some(previous)
-                    if statement_rank(&previous, limit) >= statement_rank(trust, limit) =>
-                {
+                } else if previous.precedence() >= trust.precedence() {
                     BackupTrustRecordOutcome::AlreadyKnown
-                }
-                _ => {
+                } else {
                     table.insert(key.as_slice(), encoded.as_slice())?;
                     BackupTrustRecordOutcome::Recorded
                 }
+            } else {
+                table.insert(key.as_slice(), encoded.as_slice())?;
+                BackupTrustRecordOutcome::Recorded
             }
         };
         if outcome == BackupTrustRecordOutcome::Recorded && !unsigned.granted {
@@ -438,16 +450,6 @@ fn trust_key(grantor: AccountId, grantee: AccountId) -> [u8; 64] {
     key[..32].copy_from_slice(grantor.as_bytes());
     key[32..].copy_from_slice(grantee.as_bytes());
     key
-}
-
-/// Order of one grantor's statements after clamping the signed sequence to the accepted clock
-/// window: the effective sequence, a revocation before a grant at a tie, then signature bytes.
-fn statement_rank(statement: &SignedBackupTrust, limit: u64) -> (u64, bool, [u8; 64]) {
-    (
-        statement.unsigned.sequence.min(limit),
-        !statement.unsigned.granted,
-        *statement.root_signature.as_bytes(),
-    )
 }
 
 fn read_trust(

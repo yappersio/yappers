@@ -291,8 +291,8 @@ fn a_holder_reports_the_held_sequence_and_accepts_the_re_signed_revocation() {
     );
 }
 
-/// HUNT-sync-backup-6: clamping a far-future sequence to the accepted clock window means an
-/// equal-sequence revocation still wins, so trust cannot be frozen forever by a wrong clock.
+/// HIGH: a statement beyond `now + ALLOWED_CLOCK_SKEW_MS` is refused outright, so a wrong
+/// clock cannot store a floor at all; a valid revocation then lands normally.
 #[test]
 fn a_far_future_statement_cannot_freeze_trust() {
     let dir = tempfile::tempdir().unwrap();
@@ -301,24 +301,30 @@ fn a_far_future_statement_cannot_freeze_trust() {
     let owner_key = owner_root();
     let buddies = store.backup_buddies();
     let now = 1_000_000;
-    let future = now + 60 * 60 * 1_000;
-    buddies
-        .record_trust_at(
-            local.account_id(),
-            &statement(&owner_key, local.account_id(), future, true),
-            now,
-        )
-        .unwrap();
+    let limit = now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
     assert_eq!(
         buddies
             .record_trust_at(
                 local.account_id(),
-                &statement(
-                    &owner_key,
-                    local.account_id(),
-                    now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1,
-                    false,
-                ),
+                &statement(&owner_key, local.account_id(), limit + 1, true),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale { held_sequence: 0 }
+    );
+    assert!(
+        buddies
+            .trust(local.account_id(), owner())
+            .unwrap()
+            .peer
+            .is_none(),
+        "the far-future statement was never stored"
+    );
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), limit, false),
                 now,
             )
             .unwrap(),
@@ -378,8 +384,56 @@ fn a_stale_grant_never_undoes_a_later_revocation() {
     );
 }
 
-/// MEDIUM-1: even u64::MAX cannot freeze the pair; a revocation at the clamped limit wins and
-/// a later grant, once time moves on, is recorded again.
+/// HIGH, two clocks: the owner signs a grant while its clock is one hour ahead; the holder
+/// refuses it at its earlier now, then accepts the same statement once its own clock reaches
+/// the signed time. The owner's later revocation lands above it.
+#[test]
+fn a_one_hour_ahead_statement_is_refused_until_its_time_arrives() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let owner_now = 1_700_000_000_000;
+    let high = owner_now + 60 * 60 * 1_000;
+    let grant = statement(&owner_key, local.account_id(), high, true);
+    assert_eq!(
+        buddies
+            .record_trust_at(local.account_id(), &grant, owner_now)
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale { held_sequence: 0 }
+    );
+    assert_eq!(
+        buddies
+            .record_trust_at(local.account_id(), &grant, high)
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded,
+        "the same statement is accepted once the holder's clock reaches it"
+    );
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), high + 1, false),
+                high + 1,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded,
+        "the owner's revocation above the held grant lands"
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        standing
+            .peer
+            .as_ref()
+            .is_some_and(|statement| !statement.unsigned.granted),
+        "the revocation is the standing statement"
+    );
+}
+
+/// HIGH: two real clocks. The owner revokes at its own `t_o + skew`; the holder records that
+/// later, at `t_h`. The holder never stored the u64::MAX grant in the first place, so the
+/// revocation lands and the pair is not frozen. A later re-grant still works.
 #[test]
 fn a_u64_max_statement_cannot_freeze_the_pair() {
     let dir = tempfile::tempdir().unwrap();
@@ -387,26 +441,31 @@ fn a_u64_max_statement_cannot_freeze_the_pair() {
     let local = holder_root();
     let owner_key = owner_root();
     let buddies = store.backup_buddies();
-    let now = 1_000_000;
-    let limit = now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
-    buddies
-        .record_trust_at(
-            local.account_id(),
-            &statement(&owner_key, local.account_id(), u64::MAX, true),
-            now,
-        )
-        .unwrap();
+    let owner_now = 1_700_000_000_000;
+    let holder_now = owner_now + 60_000;
     assert_eq!(
         buddies
             .record_trust_at(
                 local.account_id(),
-                &statement(&owner_key, local.account_id(), limit, false),
-                now,
+                &statement(&owner_key, local.account_id(), u64::MAX, true),
+                holder_now,
             )
             .unwrap(),
-        BackupTrustRecordOutcome::Recorded
+        BackupTrustRecordOutcome::Stale { held_sequence: 0 }
     );
-    let later = now + 1_000;
+    let owner_limit = owner_now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), owner_limit, false),
+                holder_now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded,
+        "the owner's revocation at its own accepted limit lands on the holder"
+    );
+    let later = holder_now + 10 * hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
     assert_eq!(
         buddies
             .record_trust_at(
@@ -429,6 +488,55 @@ fn a_u64_max_statement_cannot_freeze_the_pair() {
             .as_ref()
             .is_some_and(|statement| statement.unsigned.granted),
         "a later re-grant after the revoke works"
+    );
+}
+
+/// HIGH, existing-data path: a row written by an older build can already hold a far-future
+/// statement. It is ignored when comparing, so a valid revocation replaces it instead of
+/// waiting forever.
+#[test]
+fn a_stored_far_future_statement_never_blocks_a_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let now = 1_700_000_000_000;
+    let far_future = statement(&owner_key, local.account_id(), u64::MAX, true);
+    let encoded = encode_canonical_body(&far_future).unwrap();
+    let write = crate::durable_write(&store.database()).unwrap();
+    {
+        let mut table = write.open_table(schema::BACKUP_TRUST_RECORDS).unwrap();
+        let key = trust_key(owner_key.account_id(), local.account_id());
+        table.insert(key.as_slice(), encoded.as_slice()).unwrap();
+    }
+    write.commit().unwrap();
+    let buddies = store.backup_buddies();
+    assert!(
+        buddies
+            .trust(local.account_id(), owner())
+            .unwrap()
+            .peer
+            .is_some_and(|statement| statement.unsigned.granted),
+        "the legacy row is readable before the revocation"
+    );
+    let limit = now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), limit, false),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        standing
+            .peer
+            .as_ref()
+            .is_some_and(|statement| !statement.unsigned.granted),
+        "the revocation replaced the ignored far-future row"
     );
 }
 
