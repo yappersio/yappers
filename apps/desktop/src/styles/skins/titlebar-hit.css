@@ -100,6 +100,17 @@ header.hub-scope-shell.hub-part-titlebar :is(
   color: var(--hub-titlebar-hit-ink, var(--hub-text-secondary));
 }
 
+/* A route with its own context control (a Space room header's people icon) leaves this box
+   empty: the title bar keeps exactly the same geometry, so no icon moves between pages. */
+header.hub-scope-shell.hub-part-titlebar [data-shell-part="context-toggle-placeholder"] {
+  display: block;
+  flex: none;
+  align-self: center;
+  inline-size: var(--_hit);
+  min-inline-size: var(--_hit);
+  block-size: var(--_hit);
+}
+
 header.hub-scope-shell.hub-part-titlebar :is(
   [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
 ):hover:not(:disabled) {

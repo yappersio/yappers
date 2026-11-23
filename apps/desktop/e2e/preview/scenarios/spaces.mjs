@@ -139,6 +139,16 @@ export const SPACES_SCENARIOS = [
       { kind: "wait", ms: 600 },
     ],
   },
+  // The same channel with the side column closed, for shots of the room header's one control.
+  {
+    id: "spaces-text-members-closed",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "ensure-context-closed" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
   {
     id: "space-member-profile-offline",
     world: "link-map-mixed",
