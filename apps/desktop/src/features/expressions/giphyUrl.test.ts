@@ -56,6 +56,23 @@ describe("GIPHY media URLs", () => {
       "https://media.giphy.com/media/abc/giphy.gif",
     );
     expect(GIPHY_MEDIA_HOSTS).toHaveLength(7);
+  });
+
+  // The live API (2026-11) answers four-segment paths with a per-request tracking segment.
+  it("drops the API's v1 tracking segment to the classic rendition path", () => {
+    const token = `v1.${"Y2lkPTc5MGI3NjEx".repeat(6)}`;
+    expect(giphyMediaUrl(`https://media1.giphy.com/media/${token}/R7m04yMaGWVeE/200.gif?cid=x&ct=g`))
+      .toBe("https://media1.giphy.com/media/R7m04yMaGWVeE/200.gif");
+    expect(giphyMediaUrl(`https://media4.giphy.com/media/${token}/3o85g5Tyn7isD1OOre/200_s.gif`, "still"))
+      .toBe("https://media4.giphy.com/media/3o85g5Tyn7isD1OOre/200_s.gif");
+    for (const value of [
+      `https://media1.giphy.com/media/${token}/../200.gif`,
+      `https://media1.giphy.com/media/v2.abc/R7m04yMaGWVeE/200.gif`,
+      `https://media1.giphy.com/media/${token}/R7m04yMaGWVeE/200.mp4`,
+      `https://media1.giphy.com/other/${token}/R7m04yMaGWVeE/200.gif`,
+    ]) {
+      expect(giphyMediaUrl(value), value).toBeNull();
+    }
     expect(GIPHY_MEDIA_HOSTS).toContain("i.giphy.com");
   });
 });
