@@ -2,7 +2,9 @@
 //! revocation, and the invites minted through it, judged by what each invite
 //! had seen. Linked as a child of governance/tests.rs.
 use hub_core::{
-    room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction},
+    room_join_link::{
+        RoomJoinLinkCreatedAction, RoomJoinLinkCreatedExt, RoomJoinLinkRevokedAction,
+    },
     room_scoped_control::RoomTargetInviteExt,
     wire::Ed25519PublicKey,
 };
@@ -67,6 +69,37 @@ fn link_invite(
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     story.space_record(author, &control, parents)
+}
+
+/// The server mirror role is critical field 3 of the link record, but its
+/// presence grants nothing yet: the evaluator applies the link exactly as one
+/// without it.
+#[test]
+fn a_mirror_role_extension_does_not_change_the_link() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 607, member_bits());
+    story.tick();
+    let action = RoomJoinLinkCreatedAction {
+        version: WireVersion::new(),
+        link_key: Ed25519PublicKey::from_bytes(story.builder.nonce()),
+        expires_at_ms: None,
+        max_uses: Some(3),
+        requires_approval: true,
+        ext: RoomJoinLinkCreatedExt {
+            mirror_role: Some(RoomOperationId::from_bytes([0x44; 32])),
+            ..RoomJoinLinkCreatedExt::default()
+        },
+    };
+    let control = RoomScopedControlAction::join_link_created(&action).unwrap();
+    let link = story.space_record(0, &control, vec![story.genesis]);
+    let evaluator = assert_order_independent(&story, 607);
+    assert_eq!(verdict(&evaluator, link), GovernanceVerdict::Effective);
+    let state = evaluator.state();
+    let created = state.join_link(link).expect("the link stands");
+    assert_eq!(created.creator_account_id, OWNER);
+    assert_eq!(created.max_uses, Some(3));
+    assert!(created.requires_approval);
+    assert!(state.join_link_admits(link, NOW_MS));
 }
 
 /// A revocation takes a link's effect from every invite that had seen it

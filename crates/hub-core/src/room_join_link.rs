@@ -39,7 +39,7 @@ use crate::codec::canonical_body;
 use crate::{
     codec::{
         CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions,
-        decode_canonical_body, private,
+        decode_canonical_body, extensions, private,
     },
     governance::{
         DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceSigner,
@@ -66,6 +66,17 @@ use serde::{Deserialize, Serialize};
 pub const JOIN_LINK_CREATED_KIND_CODE: u16 = 42;
 pub const JOIN_LINK_REVOKED_KIND_CODE: u16 = 44;
 
+extensions! {
+    /// A join link's extension region. Field 3 is critical: a build that does
+    /// not know it cannot read the link as a plain one. It is used by the
+    /// server mirror feature to name the exact least-privilege role the link
+    /// grants; today its presence grants nothing, and every evaluator treats
+    /// the link exactly as one without it.
+    pub struct RoomJoinLinkCreatedExt {
+        3 => mirror_role: RoomOperationId,
+    }
+}
+
 /// `JOIN_LINK_CREATED`, in the Space scope: a join link keyed by
 /// `link_key`. A join through it has effect only before `expires_at_ms`,
 /// judged by the invite's signed time, and only while fewer than `max_uses`
@@ -80,7 +91,7 @@ pub struct RoomJoinLinkCreatedAction {
     pub expires_at_ms: Option<u64>,
     pub max_uses: Option<u16>,
     pub requires_approval: bool,
-    pub ext: OpaqueExtensions,
+    pub ext: RoomJoinLinkCreatedExt,
 }
 
 /// `JOIN_LINK_REVOKED`, in the Space scope: the link `link_operation_id`
@@ -105,6 +116,13 @@ impl RoomJoinLinkCreatedAction {
             return Err(CanonicalShapeError::new(
                 "join link use limit is out of range",
             ));
+        }
+        if self
+            .ext
+            .mirror_role
+            .is_some_and(|role| role.as_bytes() == &[0; 32])
+        {
+            return Err(CanonicalShapeError::new("join link mirror role is zero"));
         }
         Ok(())
     }
