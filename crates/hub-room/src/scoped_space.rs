@@ -744,6 +744,11 @@ pub enum ScopedRejectReason {
     JoinLinkUsedUp,
     #[error("the join link's creator lost the right to invite before the invite")]
     JoinLinkCreatorLostRight,
+    /// The link carries the server-mirror role field. Until the mirror
+    /// feature defines that role, every join through the link is refused so
+    /// this build and a later one cannot reduce the same record differently.
+    #[error("a join through a server-mirror link is not supported yet")]
+    MirrorRoleUnsupported,
     /// Soundboard design 3.3: adding, renaming or removing a sound of the
     /// Space's pack needs `manage_sounds`, which `manage_space` does not
     /// imply.

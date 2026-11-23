@@ -210,6 +210,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_prune_pins_exceeded", "Too many pinned messages to keep. Nothing was deleted. Try a narrower date range.", "Korunacak çok fazla sabitlenmiş mesaj var. Hiçbir şey silinmedi. Daha dar bir tarih aralığı dene."],
   ["scoped_change_too_large", "This change affects too many members. Wait for an app update before trying it again.", "Bu değişiklik çok fazla üyeyi etkiliyor. Bir uygulama güncellemesini bekle."],
   ["scoped_update_required", "This Space needs a newer app. Update Yappers before managing it.", "Bu Space daha yeni bir Yappers istiyor. Yönetmek için güncelle."],
+  ["scoped_link_needs_newer_app", "This link needs a newer app. Update Yappers to open it.", "Bu bağlantı daha yeni bir Yappers istiyor. Açmak için güncelle."],
   ["scoped_send_paced", "Messages are being sent too fast. Wait before sending again.", "Çok hızlı mesaj gönderiyorsun. Biraz bekle."],
   ["scoped_busy", "This Space is still updating. Try again in a moment.", "Bu Space hâlâ güncelleniyor. Birazdan tekrar dene."],
   ["scoped_newcomer_probation", "New members can't send links, files or 3+ mentions on day one. Remove them or wait.", "İlk gün yeni üyeler bağlantı, dosya ya da çok bahsetme gönderemez. Kaldır ya da bekle."],

@@ -71,8 +71,8 @@ describe("the https share link to app open intent", () => {
       "yapinvite1:%0Aevil",
       "yapjoin1:abc&invite=x#y",
       `hubfriend1:${"A".repeat(2_815)}`,
-      `yapjoin1:${"A".repeat(5_933)}`,
-      `yapinvite1:${"A".repeat(8_183)}`,
+      `yapjoin1:${"A".repeat(6_963)}`,
+      `yapinvite1:${"A".repeat(8_960)}`,
       `${lookupBody.slice(0, 25)}5`,
       `${lookupBody}A`,
       "4XH2K-9MQ7",
@@ -87,8 +87,8 @@ describe("the https share link to app open intent", () => {
 
   it("accepts the longest body of every long kind and one character more is refused", () => {
     const longestFriend = `hubfriend1:${"A".repeat(2_814)}`;
-    const longestInvite = `yapinvite1:${"A".repeat(8_181)}`;
-    const longestJoin = `yapjoin1:${"B".repeat(5_932)}`;
+    const longestInvite = `yapinvite1:${"A".repeat(8_959)}`;
+    const longestJoin = `yapjoin1:${"B".repeat(6_962)}`;
     for (const fragment of [longestFriend, longestInvite, longestJoin]) {
       expect(openIntentFromShareLink(shareLink(fragment))).not.toBeNull();
     }
@@ -117,7 +117,7 @@ describe("the https share link to app open intent", () => {
   });
 
   it("parses the page's longest join link straight from the https form", () => {
-    const longestJoin = `yapjoin1:${"B".repeat(5_932)}`;
+    const longestJoin = `yapjoin1:${"B".repeat(6_962)}`;
     expect(parseOpenIntent(shareLink(longestJoin))).toEqual({
       ok: true, intent: { kind: "join-space", link: longestJoin },
     });

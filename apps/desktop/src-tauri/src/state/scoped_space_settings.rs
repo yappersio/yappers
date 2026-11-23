@@ -530,11 +530,12 @@ pub(super) fn map_scoped_join_request_error(error: ScopedJoinRequestError) -> De
 /// text (every variant but `OutputTooLong`, an unusable endpoint hint
 /// included) is a malformed-text shape, the same folding
 /// [`super::scoped_spaces`]'s own invite-link mapping already gives
-/// [`hub_app::ScopedInviteLinkError`]'s own parse shapes.
-/// [`ScopedJoinLinkError::OutputTooLong`] only occurs encoding a link this
-/// device just built from its own bounded endpoint hint (per that type's
-/// own doc), never from caller input, so it is bucketed separately rather
-/// than folded in with the rest.
+/// [`hub_app::ScopedInviteLinkError`]'s own parse shapes; a critical
+/// extension field this build does not know instead says the link needs a
+/// newer app. [`ScopedJoinLinkError::OutputTooLong`] only occurs encoding a
+/// link this device just built from its own bounded endpoint hint (per that
+/// type's own doc), never from caller input, so it is bucketed separately
+/// rather than folded in with the rest.
 fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
     use ScopedJoinLinkError as E;
     let kind = match error {
@@ -545,7 +546,9 @@ fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
         | E::UnsupportedVersion
         | E::ChecksumMismatch
         | E::InvalidEndpointHint
-        | E::InvalidDisplayHint => ScopedErrorKind::InvalidInput,
+        | E::InvalidDisplayHint
+        | E::ExtensionTooLarge => ScopedErrorKind::InvalidInput,
+        E::UnknownCriticalExtension { .. } => ScopedErrorKind::LinkNeedsNewerApp,
         E::OutputTooLong => ScopedErrorKind::Internal,
     };
     DesktopStateError::Scoped(kind)
@@ -622,6 +625,12 @@ fn scoped_join_link_redemption_error_kind(
                 == hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL =>
         {
             ScopedErrorKind::JoinRequestsFull
+        }
+        E::JoinRefused(hub_app::ScopedJoinError::LinkRefused(code))
+            if *code
+                == hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::MIRROR_ROLE_UNSUPPORTED =>
+        {
+            ScopedErrorKind::LinkNeedsNewerApp
         }
         // The link device's own admission refused: revoked, expired, used up, its creator lost
         // the right, or the policy no longer takes requests. This is also what a joiner holding
@@ -1780,6 +1789,13 @@ mod tests {
         let kind = scoped_join_link_redemption_error_kind(&full);
         assert_eq!(kind, ScopedErrorKind::JoinRequestsFull);
         assert_eq!(kind.code(), "scoped_join_requests_full");
+        let mirror = hub_app::ScopedJoinError::LinkRefused(
+            hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::MIRROR_ROLE_UNSUPPORTED,
+        )
+        .into();
+        let kind = scoped_join_link_redemption_error_kind(&mirror);
+        assert_eq!(kind, ScopedErrorKind::LinkNeedsNewerApp);
+        assert_eq!(kind.code(), "scoped_link_needs_newer_app");
         let banned = ScopedJoinLinkRedemptionError::HandshakeFailed(
             hub_app::ScopedSessionError::ClosedByPeer {
                 code: hub_core::room_scoped_session::RoomScopedCloseCode::UNAUTHORIZED.code(),
@@ -2436,6 +2452,10 @@ mod tests {
         assert!(matches!(
             map_scoped_join_link_error(ScopedJoinLinkError::InvalidEndpointHint),
             DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
+        ));
+        assert!(matches!(
+            map_scoped_join_link_error(ScopedJoinLinkError::UnknownCriticalExtension { field: 5 }),
+            DesktopStateError::Scoped(ScopedErrorKind::LinkNeedsNewerApp)
         ));
     }
 
