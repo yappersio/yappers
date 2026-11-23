@@ -276,6 +276,35 @@ describe("the subscription registry", () => {
     expect(h.subscriptions).toHaveLength(3);
   });
 
+  it("gives a full sharer's second ask a new canvas, never the one the first decoder took", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    const first = h.decoders.at(-1)!.options.canvas;
+    const session = h.registry.getState(CAMERA).session;
+    subscription.handlers.onEnded("full");
+    await settle();
+    h.advance(15_000);
+    await settle();
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.registry.getState(CAMERA).session).toBeGreaterThan(session);
+    expect(h.decoders.at(-1)!.options.canvas).not.toBe(first);
+    expect(h.canvases).toHaveLength(2);
+    expect(h.canvases[0]!.remove).toHaveBeenCalled();
+  });
+
+  it("gives a lost link's second watch a new canvas too", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    const first = h.decoders.at(-1)!.options.canvas;
+    subscription.handlers.onInfo(info());
+    subscription.handlers.onEnded("link_lost");
+    await settle();
+    h.advance(750);
+    await settle();
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.decoders.at(-1)!.options.canvas).not.toBe(first);
+  });
+
   it("makes a lost link again on its own after a random moment, if the sharer is live", async () => {
     const h = harness();
     const subscription = await start(h, CAMERA);
@@ -375,7 +404,7 @@ describe("the subscription registry", () => {
     const shown = h.registry.canvasOf(CAMERA);
     subscription.handlers.onServing?.({ generation: "7", encoding: 1, reason: 1 });
     await settle();
-    expect(h.registry.getState(CAMERA).serving).toBe(1);
+    expect(h.registry.getState(CAMERA).video).toBe(true);
     expect(h.decoders.at(-1)?.options.encoding).toBe(1);
     expect(h.decoders.at(-1)?.options.software).toBe(true);
     // The platform refused the hand-back: a fresh canvas waits for the first drawn frame.

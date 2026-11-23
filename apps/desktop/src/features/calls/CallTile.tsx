@@ -4,6 +4,9 @@
 //
 // A remote picture's canvas is the registry's kept element for its media key, so a tile that moves
 // between the grid, the focus slot, a page and another host never re-attaches the stream (#189).
+// A drawn tile holds its subscription's stage (`holdStage`), whatever its state: the registry asks
+// the sharer to stop sending video once no stage held it for ten seconds, and to send it again
+// when one does. An off-page tile is kept for the page count only and holds nothing.
 // The name and marks sit on the tile's own scrim, never on the raw video or backdrop. A screen
 // opens on its own, so its tile is the picture with Watch only enlarging it; a second live screen
 // is a Switch card, and a share this device stopped is a card with Watch. The card's gentle pulse
@@ -25,7 +28,7 @@ import { mediaRegistry } from "../screenShare/watchController";
 import { useMediaStats, useShareState } from "../screenShare/useScreenShare";
 import { callMediaRuntime } from "./callMediaRuntime";
 import type { CallTile } from "./callStageModel";
-import { tileFlipKey } from "./callStageModel";
+import { stageHoldKey, tileFlipKey } from "./callStageModel";
 import { SelfCameraControls, SelfCameraPicture } from "./CameraViews";
 import { useFullscreenStage } from "./StreamStage";
 
@@ -185,6 +188,8 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
   useEffect(() => {
     if (tile.state === "screen-watched") opened.add(tile.id);
   }, [tile.state, tile.id]);
+  const held = stageHoldKey(tile);
+  useEffect(() => (held === null ? undefined : mediaRegistry.holdStage(held)), [held]);
   const share = useShareState(screenPublisher);
   const screenStream = tile.state === "own-screen" ? share.preview : null;
   const picture = (() => {

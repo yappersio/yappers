@@ -22,7 +22,6 @@ function entry(peer: typeof AIKO | null, phase: MediaEntryState["phase"]): Media
     notice: null,
     catchingUp: false,
     video: true,
-    serving: null,
     ended: null,
     stats: null,
   };

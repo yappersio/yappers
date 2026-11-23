@@ -47,7 +47,6 @@ const WATCH_IDLE: MediaEntryState = {
   notice: null,
   catchingUp: false,
   video: true,
-  serving: null,
   ended: null,
   stats: null,
 };

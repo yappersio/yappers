@@ -17,7 +17,7 @@ import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { anatomyProps } from "../../shared/ui/anatomy";
 
-import { mediaKey, mediaRegistry } from "../screenShare/watchController";
+import { mediaKey } from "../screenShare/watchController";
 import { useMediaEntryState } from "../screenShare/useScreenShare";
 import { CallTileView } from "./CallTile";
 import type { CallTile } from "./callStageModel";
@@ -144,18 +144,14 @@ function trapTab(event: ReactKeyboardEvent<HTMLElement>, layer: HTMLElement | nu
 
 /**
  * One watched screen outside the call, for a Canvas share window: the same tile the stage draws,
- * taking the registry's canvas by key and holding its video while it shows. The host asks the
- * registry for the watch (`WorkspaceVoiceContent.tsx`).
+ * taking the registry's canvas by key and holding its video while it shows (`CallTileView`). The
+ * host asks the registry for the watch (`WorkspaceVoiceContent.tsx`).
  */
 export function WatchedScreenStage({ peer, name, onStopWatching }: {
   peer: StreamPeer; name: string; onStopWatching(): void;
 }) {
   const key = mediaKey(peer, "screen");
   const state = useMediaEntryState(peer, "screen");
-  useEffect(() => {
-    const release = mediaRegistry.holdStage(key);
-    return release;
-  }, [key]);
   const tile: CallTile = {
     id: key,
     kind: "screen",

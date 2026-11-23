@@ -53,7 +53,6 @@ export interface StageMedia {
   playing: boolean;
   notice: "reconnecting" | "catching_up" | null;
   video: boolean;
-  serving: number | null;
   ended: { reason: string; seq: number } | null;
   session: number;
   canvasVersion: number;
@@ -124,7 +123,6 @@ const NO_MEDIA: StageMedia = {
   playing: false,
   notice: null,
   video: true,
-  serving: null,
   ended: null,
   session: 0,
   canvasVersion: 0,
@@ -168,7 +166,6 @@ export function cameraTileState(media: StageMedia | undefined, announced: boolea
   if (media.phase === "watching") {
     if (!media.video) return "paused";
     if (media.notice === "reconnecting") return "reconnecting";
-    if (media.serving !== null && media.serving !== 0) return "paused";
     if (media.playing) return "live";
     return "connecting";
   }
@@ -421,6 +418,15 @@ export function tileHasPicture(tile: Pick<CallTile, "state">): boolean {
   return tile.state === "live" || tile.state === "screen-watched" ||
     tile.state === "own-camera" || tile.state === "own-screen" ||
     tile.state === "reconnecting";
+}
+
+/**
+ * The registry key a drawn tile holds the stage of, whatever its state, so its video keeps coming
+ * and a paused one resumes; `null` for an off-page camera, this device's own tiles and a camera
+ * that is off.
+ */
+export function stageHoldKey(tile: CallTile): string | null {
+  return tile.offPage ? null : tile.key;
 }
 
 /** The tile's stable FLIP key, so a tile moving between the grid and the focus slot animates. */

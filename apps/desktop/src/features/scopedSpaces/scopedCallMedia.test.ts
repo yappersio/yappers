@@ -18,7 +18,7 @@ function fakeRegistry() {
     want: async (key, ask) => { wants.push({ key, ask }); return { ok: true }; },
     getState: (key) => ({ key, peer: null, track: "camera", phase: "idle", session: 0,
       canvasVersion: 0, info: null, playing: false, size: null, notice: null,
-      catchingUp: false, video: true, serving: null, ended: null, stats: null }) as MediaEntryState,
+      catchingUp: false, video: true, ended: null, stats: null }) as MediaEntryState,
     states: () => [],
     version: () => wants.length,
     subscribe: () => () => undefined,

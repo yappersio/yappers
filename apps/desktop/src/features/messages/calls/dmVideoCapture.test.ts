@@ -16,13 +16,13 @@ function fakeRegistry() {
       wants.push({ key, ask });
       entries.set(key, { ...({ key, peer: null, track: "camera", phase: "watching", session: 0,
         canvasVersion: 0, info: null, playing: false, size: null, notice: null,
-        catchingUp: false, video: true, serving: null, ended: null, stats: null } as MediaEntryState),
+        catchingUp: false, video: true, ended: null, stats: null } as MediaEntryState),
         phase: ask === null ? "idle" : "watching" });
       return { ok: true };
     },
     getState: (key) => entries.get(key) ?? ({ key, peer: null, track: "camera", phase: "idle", session: 0,
       canvasVersion: 0, info: null, playing: false, size: null, notice: null,
-      catchingUp: false, video: true, serving: null, ended: null, stats: null }) as MediaEntryState,
+      catchingUp: false, video: true, ended: null, stats: null }) as MediaEntryState,
     states: () => [...entries.values()],
     version: () => wants.length,
     subscribe: () => () => undefined,

@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import {
-  callGridFit, callStageLayout, callStageTiles, callStripFit, screenTileState, stripColumnCount,
-  tileFlipKey, tileHasPicture,
+  callGridFit, callStageLayout, callStageTiles, callStripFit, screenTileState, stageHoldKey,
+  stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StageMedia, type StagePerson,
 } from "./callStageModel";
 import type { MediaEntryState } from "../screenShare/watchController";
@@ -30,7 +30,7 @@ function screen(peer: StreamPeer, generation = "1"): AnnouncedStream {
 function media(key: string, track: "camera" | "screen",
   change: Partial<StageMedia> = {}): StageMedia {
   return { key, track, phase: "watching", info: null, playing: true, notice: null,
-    video: true, serving: null, ended: null, session: 1, canvasVersion: 0, ...change };
+    video: true, ended: null, session: 1, canvasVersion: 0, ...change };
 }
 
 function input(overrides: Partial<CallStageInput> = {}): CallStageInput {
@@ -59,13 +59,10 @@ describe("every tile state of the design's table", () => {
     expect(stateOf(callStageTiles(input({ streams: [camera(AIKO)] })), "1:d")).toBe("connecting");
   });
 
-  it("shows the picture when live, and a paused mark for the sender's budget or a full refusal", () => {
+  it("shows the picture when live, and a paused mark when no video comes or a full refusal", () => {
     const key = "1:d:camera";
     expect(stateOf(callStageTiles(input({ streams: [camera(AIKO)],
       media: new Map([[key, media(key, "camera")]]) })), "1:d")).toBe("live");
-    expect(stateOf(callStageTiles(input({ streams: [camera(AIKO)],
-      media: new Map([[key, media(key, "camera", { playing: false, serving: 1 })]]) })),
-      "1:d")).toBe("paused");
     expect(stateOf(callStageTiles(input({ streams: [camera(AIKO)],
       media: new Map([[key, media(key, "camera", { phase: "idle", playing: false,
         ended: { reason: "full", seq: 1 } })]]) })), "1:d")).toBe("paused");
@@ -263,6 +260,27 @@ it("knows which tiles show a picture, so the strip grows to show it", () => {
   expect(tileHasPicture({ state: "screen-not-watched" })).toBe(false);
 });
 
+it("holds the stage of every drawn remote tile, paused or live, and of no off-page camera", () => {
+  const cameraKey = "1:d:camera";
+  const screenKey = "1:d:screen";
+  const tiles = callStageTiles(input({
+    ownCamera: true,
+    streams: [camera(AIKO), screen(AIKO), camera(KENJI)],
+    people: [person(SELF, "You", true), person(AIKO, "Aiko"), person(KENJI, "Kenji")],
+    media: new Map([[cameraKey, media(cameraKey, "camera", { video: false })],
+      [screenKey, media(screenKey, "screen")]]),
+    watchedScreen: screenKey,
+    visibleCameras: new Set([cameraKey]),
+  }));
+  const tile = (id: string) => tiles.find(each => each.id === id)!;
+  expect(tile(cameraKey).state).toBe("paused");
+  expect(stageHoldKey(tile(cameraKey))).toBe(cameraKey);
+  expect(stageHoldKey(tile(screenKey))).toBe(screenKey);
+  expect(tile("2:d:camera").offPage).toBe(true);
+  expect(stageHoldKey(tile("2:d:camera"))).toBeNull();
+  expect(stageHoldKey(tile("self:camera"))).toBeNull();
+});
+
 it("keeps a tile's FLIP key stable when it moves between the grid and the focus slot", () => {
   const key = "1:d:camera";
   const tile = callStageTiles(input({ streams: [camera(AIKO)],
@@ -275,7 +293,7 @@ it("reports a media entry's state through the same shape the registry has", () =
   const entry: MediaEntryState = {
     key: "1:d:camera", peer: AIKO, track: "camera", phase: "watching", session: 3,
     canvasVersion: 2, info: null, playing: true, size: null, notice: null, catchingUp: false,
-    video: true, serving: null, ended: null, stats: null,
+    video: true, ended: null, stats: null,
   };
   const view: StageMedia = entry;
   expect(view.session).toBe(3);
