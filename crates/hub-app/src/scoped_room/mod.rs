@@ -96,6 +96,10 @@ mod revoked_local_authoring_tests;
 // hand with `--ignored --exact`, one test at a time.
 #[cfg(test)]
 mod b1_measurement_tests;
+// PERF lane 2026-11-23: the idle-Space cost measurement, run by hand with
+// `--ignored --exact`, one Space count per process.
+#[cfg(test)]
+mod idle_space_cost_tests;
 // Plan slice S40: the local account's blocks, as sessions, messages, voice,
 // presence and typing read them.
 mod blocks;

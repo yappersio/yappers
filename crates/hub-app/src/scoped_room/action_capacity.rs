@@ -136,4 +136,10 @@ impl HubApp {
         let account = self.refresh_space_action_occupancy()?;
         self.action_slots.check_space(account, room)
     }
+
+    /// Test-only seam for `scoped_room::idle_space_cost_tests`; removed with `SPACE_SOFT_CAP`.
+    #[cfg(test)]
+    pub(crate) fn set_space_soft_cap_for_test(&self, cap: Option<usize>) {
+        self.action_slots.set_space_soft_cap_for_test(cap);
+    }
 }

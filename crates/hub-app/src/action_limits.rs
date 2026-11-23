@@ -25,6 +25,19 @@ struct State {
     accounts: BTreeMap<AccountId, AccountSlots>,
     serial: u64,
     evictions: BTreeMap<AccountId, EvictionState>,
+    /// Test-only: the harness that measures idle Spaces at 200+ joins, where the product's
+    /// soft cap would otherwise refuse setup. Never compiled into a shipped build.
+    #[cfg(test)]
+    space_soft_cap: Option<usize>,
+}
+impl State {
+    fn space_limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.space_soft_cap {
+            return limit;
+        }
+        SPACE_SOFT_CAP
+    }
 }
 struct EvictionState {
     tokens: u32,
@@ -94,6 +107,17 @@ impl Drop for ActionReservation {
     }
 }
 impl ActionSlots {
+    /// Test-only seam for `scoped_room::idle_space_cost_tests`: the idle-Space harness must
+    /// join more Spaces than the product's soft cap admits. Removing `SPACE_SOFT_CAP` removes
+    /// this together with it.
+    #[cfg(test)]
+    pub(crate) fn set_space_soft_cap_for_test(&self, cap: Option<usize>) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .space_soft_cap = cap;
+    }
+
     pub(crate) fn reserve_eviction(
         self: &Arc<Self>,
         account: AccountId,
@@ -274,6 +298,7 @@ impl ActionSlots {
         room: RoomId,
     ) -> Result<ActionReservation, ScopedRoomError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let limit = state.space_limit();
         let account_state = state.accounts.entry(account).or_default();
         if account_state.rooms.contains(&room) {
             return Ok(ActionReservation {
@@ -288,11 +313,9 @@ impl ActionSlots {
             .filter(|room| !account_state.rooms.contains(room))
             .count();
         if !account_state.pending_rooms.contains_key(&room)
-            && account_state.rooms.len() + reserved >= SPACE_SOFT_CAP
+            && account_state.rooms.len() + reserved >= limit
         {
-            return Err(ScopedRoomError::SpaceLimitReached {
-                limit: SPACE_SOFT_CAP,
-            });
+            return Err(ScopedRoomError::SpaceLimitReached { limit });
         }
         let count = account_state.pending_rooms.entry(room).or_default();
         *count = count
@@ -310,6 +333,7 @@ impl ActionSlots {
         room: RoomId,
     ) -> Result<(), ScopedRoomError> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let limit = state.space_limit();
         let account = state
             .accounts
             .get(&account)
@@ -323,11 +347,9 @@ impl ActionSlots {
                 .keys()
                 .filter(|room| !account.rooms.contains(room))
                 .count()
-            >= SPACE_SOFT_CAP
+            >= limit
         {
-            return Err(ScopedRoomError::SpaceLimitReached {
-                limit: SPACE_SOFT_CAP,
-            });
+            return Err(ScopedRoomError::SpaceLimitReached { limit });
         }
         Ok(())
     }
