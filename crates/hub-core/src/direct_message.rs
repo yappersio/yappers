@@ -609,8 +609,10 @@ extensions! {
         /// match it.
         2 => sticker: StickerMarker,
         /// The mini app instance this DM starts (note 33, S3): one of its
-        /// files is the bundle. Even: a build that does not know it keeps the
-        /// DM and shows the bundle as a plain attachment.
+        /// files is the bundle, named by the BLAKE3 hash of its plaintext bytes.
+        /// Even: a build that does not know it keeps the DM and shows the bundle
+        /// as a plain attachment. Field 6 and above stay reserved for future
+        /// app metadata.
         4 => app: crate::webxdc::WebxdcAppMeta,
     }
 }

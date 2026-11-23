@@ -103,6 +103,48 @@ describe("the mini app gate", () => {
     });
   });
 
+  it("opens without asking when the same app hash arrives from another delivery or chat", () => {
+    const trust = freshTrust();
+    trust.acceptIntro();
+    trust.trust(HASH, NAME);
+    const channelRequest: WebxdcOpenRequest = {
+      instance: {
+        instance: "9".repeat(32),
+        roomId: "8".repeat(64),
+        channelId: "7".repeat(64),
+        operationId: "6".repeat(64),
+        createdBy: "5".repeat(64),
+        context: "group",
+        manifestName: NAME,
+        iconHash: null,
+        bundleHash: HASH,
+        bundleOriginId: "4".repeat(64),
+        bundleFileName: "checklist.xdc",
+        bundleBytes: 3_412,
+        lastSerial: 0,
+        lastSeenSerial: 0,
+        summary: null,
+      },
+      chat: { kind: "channel", roomId: "8".repeat(64), channelId: "7".repeat(64), name: "general" },
+      selfName: "Deniz",
+      senderName: "Aiko",
+      bundle: {
+        originOperationId: "4".repeat(64),
+        fileName: "checklist.xdc",
+        mediaType: "application/zip",
+        ciphertextBytes: 3_500,
+        plaintextBytes: 3_412,
+        state: "available",
+      },
+    };
+    expect(decideWebxdcGate({
+      introAccepted: trust.introAccepted(),
+      trusted: trust.isTrusted(channelRequest.instance.bundleHash),
+      changed: trust.changed(channelRequest.instance.bundleHash, NAME),
+      official: false,
+    })).toEqual({ kind: "open" });
+  });
+
   it("marks an app from the signed catalog", () => {
     expect(decideWebxdcGate({
       introAccepted: true,

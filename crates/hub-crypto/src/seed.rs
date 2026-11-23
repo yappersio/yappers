@@ -19,6 +19,9 @@ const RECOVERY_TOPIC_HKDF_INFO: &[u8] = b"m/hub/1/recovery-topic";
 // Proposed v1 allocations for Root review; unrelated to recovery capabilities.
 const ACCOUNT_BACKUP_HKDF_SALT: &[u8] = b"hub.account-backup.v1";
 const ACCOUNT_BACKUP_HKDF_INFO: &[u8] = b"m/hub/1/account-backup-encryption";
+// Reserved before the tag (B4, 2026-11-23): the future mini app wallet derives
+// from this salt. Nothing uses it in 0.0.2.
+// const MINIAPP_WALLET_HKDF_SALT: &[u8] = b"hub.miniapp-wallet.v1";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct AccountRecoveryMaterial {

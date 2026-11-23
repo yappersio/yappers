@@ -8,6 +8,7 @@ use std::{
     path::Path,
 };
 
+use serde::Deserialize;
 use tauri::http::{Method, Request, Response, StatusCode, Uri, header};
 use zip::ZipArchive;
 
@@ -18,7 +19,9 @@ pub(crate) const MAX_ENTRIES: usize = 500;
 pub(crate) const MAX_ARCHIVE_BYTES: usize = 10 * 1024 * 1024;
 pub(crate) const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const MAX_TOTAL_BYTES: u64 = 30 * 1024 * 1024;
+pub(crate) const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 200;
+const MAX_NAME_CHARS: usize = 80;
 
 /// The scheme wry serves the desktop view from; Tauri never registers it. The
 /// mobile views serve the same origin natively.
@@ -39,20 +42,35 @@ accelerometer=(), gyroscope=(), magnetometer=()";
 #[derive(Debug)]
 pub(crate) struct XdcArchive {
     entries: BTreeMap<String, Vec<u8>>,
+    manifest: Option<MiniAppManifest>,
     initial: js::InitialData,
 }
 
 impl XdcArchive {
     /// Parse and verify a `.xdc` zip. The directory is checked completely before
-    /// any entry is inflated.
+    /// any entry is inflated. A manifest that requires a newer host refuses the
+    /// archive before a view exists.
     pub(crate) fn load(bytes: &[u8], initial: js::InitialData) -> Result<Self, XdcError> {
         let entries = parse_entries(bytes)?;
-        Ok(Self { entries, initial })
+        let manifest = parse_manifest(&entries);
+        if manifest
+            .as_ref()
+            .is_some_and(MiniAppManifest::needs_newer_app)
+        {
+            return Err(XdcError::NeedsNewerApp);
+        }
+        Ok(Self {
+            entries,
+            manifest,
+            initial,
+        })
     }
 
     /// The manifest line the host chrome shows, read as plain clipped text.
     pub(crate) fn manifest_name(&self) -> Option<String> {
-        manifest_name_of(&self.entries)
+        self.manifest
+            .as_ref()
+            .and_then(|manifest| manifest.name.clone())
     }
 
     /// The engine self-test's one-page archive. It carries an empty initial
@@ -60,6 +78,7 @@ impl XdcArchive {
     pub(crate) fn self_test(page: &str) -> Self {
         Self {
             entries: BTreeMap::from([("index.html".to_owned(), page.as_bytes().to_vec())]),
+            manifest: None,
             initial: js::InitialData::new(
                 String::new(),
                 String::new(),
@@ -82,12 +101,14 @@ impl XdcArchive {
     /// verifies the bytes when it opens the bundle.
     pub(crate) fn summary(bytes: &[u8]) -> Result<XdcSummary, XdcError> {
         let entries = parse_entries(bytes)?;
+        let manifest = parse_manifest(&entries);
         Ok(XdcSummary {
-            manifest_name: manifest_name_of(&entries),
+            manifest_name: manifest.as_ref().and_then(|manifest| manifest.name.clone()),
             icon_hash: entries
                 .get("icon.png")
                 .or_else(|| entries.get("icon.jpg"))
                 .map(|icon| *blake3::hash(icon).as_bytes()),
+            bundle_hash: hub_core::webxdc::app_bundle_hash(bytes),
         })
     }
 }
@@ -96,6 +117,113 @@ impl XdcArchive {
 pub(crate) struct XdcSummary {
     pub(crate) manifest_name: Option<String>,
     pub(crate) icon_hash: Option<[u8; 32]>,
+    /// BLAKE3 of the plaintext bundle: the same hash an app room pin names.
+    pub(crate) bundle_hash: [u8; 32],
+}
+
+/// The parts of `manifest.toml` this host reads. Unknown keys anywhere are
+/// ignored: a newer manifest stays a standard app until `[yappers]` asks for a
+/// newer host.
+#[derive(Debug, Default, Deserialize)]
+struct ManifestFile {
+    name: Option<String>,
+    yappers: Option<YappersManifest>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct YappersManifest {
+    /// The host API this app needs; `min_api` is the published spelling.
+    api: Option<u16>,
+    min_api: Option<u16>,
+    /// `true` for a newer API, or a non-empty list of capabilities this host
+    /// does not grant (the design's later v1 shape); `false` or an empty list
+    /// leaves the switch off.
+    required: Option<RequiredSpec>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RequiredSpec {
+    Flag(bool),
+    Ids(Vec<String>),
+}
+
+impl RequiredSpec {
+    fn is_required(&self) -> bool {
+        match self {
+            Self::Flag(required) => *required,
+            Self::Ids(ids) => !ids.is_empty(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct MiniAppManifest {
+    name: Option<String>,
+    min_api: u16,
+    required: bool,
+}
+
+impl MiniAppManifest {
+    fn needs_newer_app(&self) -> bool {
+        self.required && self.min_api > hub_core::webxdc::MINIAPP_HOST_API
+    }
+}
+
+/// Parse `manifest.toml` with the workspace TOML reader. An absent, oversized
+/// or broken manifest is a standard app with no claims: the file name stands in.
+/// A valid file whose `[yappers]` table has the wrong shape keeps its top-level
+/// name and is treated as having no Yappers table.
+fn parse_manifest(entries: &BTreeMap<String, Vec<u8>>) -> Option<MiniAppManifest> {
+    let bytes = entries.get("manifest.toml")?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let file: ManifestFile = match toml::from_str(text) {
+        Ok(file) => file,
+        Err(_) => {
+            let name = toml::from_str::<ManifestName>(text).ok()?.name;
+            return Some(MiniAppManifest {
+                name: name.and_then(plain_manifest_name),
+                min_api: 0,
+                required: false,
+            });
+        }
+    };
+    let yappers = file.yappers.unwrap_or_default();
+    let required_ids = matches!(
+        yappers.required.as_ref(),
+        Some(RequiredSpec::Ids(ids)) if !ids.is_empty()
+    );
+    Some(MiniAppManifest {
+        name: file.name.and_then(plain_manifest_name),
+        // A later manifest's required capability list names something this host
+        // does not grant, so it is as binding as a higher API number.
+        min_api: if required_ids {
+            u16::MAX
+        } else {
+            yappers.min_api.or(yappers.api).unwrap_or(0)
+        },
+        required: yappers
+            .required
+            .as_ref()
+            .is_some_and(RequiredSpec::is_required),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct ManifestName {
+    name: Option<String>,
+}
+
+fn plain_manifest_name(name: String) -> Option<String> {
+    let name: String = name
+        .chars()
+        .filter(|character| super::shown_in_a_name(*character))
+        .take(MAX_NAME_CHARS)
+        .collect();
+    (!name.trim().is_empty()).then_some(name)
 }
 
 /// Verify and read every entry of a bundle, checking the directory completely
@@ -169,26 +297,6 @@ fn parse_entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, XdcError> {
     Ok(entries)
 }
 
-fn manifest_name_of(entries: &BTreeMap<String, Vec<u8>>) -> Option<String> {
-    let manifest = entries.get("manifest.toml")?;
-    let text = std::str::from_utf8(manifest).ok()?;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(value) = line.strip_prefix("name") {
-            let value = value.trim_start().strip_prefix('=')?.trim();
-            let value = value.strip_prefix('"')?.strip_suffix('"')?;
-            return Some(
-                value
-                    .chars()
-                    .filter(|character| super::shown_in_a_name(*character))
-                    .take(80)
-                    .collect(),
-            );
-        }
-    }
-    None
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum XdcError {
     #[error("the mini app zip could not be read: {0}")]
@@ -213,6 +321,8 @@ pub(crate) enum XdcError {
     MissingIndex,
     #[error("the mini app entry is encrypted")]
     Encrypted,
+    #[error("the mini app needs a newer Yappers")]
+    NeedsNewerApp,
 }
 
 /// Serve one request from the verified archive. `webxdc.js` is the host's own
@@ -1105,5 +1215,46 @@ mod tests {
             ("manifest.toml", manifest.as_bytes(), None),
         ]);
         assert_eq!(archive.manifest_name().as_deref(), Some("Poll"));
+    }
+
+    #[test]
+    fn a_manifest_that_requires_a_newer_host_is_refused() {
+        let manifest = "name = \"Future\"\n[yappers]\nmin_api = 2\nrequired = true\n";
+        let entries = [
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", manifest.as_bytes(), None),
+        ];
+        assert!(matches!(
+            XdcArchive::load(&zip_with(&entries), initial()),
+            Err(XdcError::NeedsNewerApp)
+        ));
+    }
+
+    #[test]
+    fn a_newer_manifest_that_is_not_required_opens() {
+        let manifest = "name = \"Future\"\n[yappers]\nmin_api = 2\nrequired = false\n";
+        let archive = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", manifest.as_bytes(), None),
+        ]);
+        assert_eq!(archive.manifest_name().as_deref(), Some("Future"));
+    }
+
+    #[test]
+    fn a_plain_manifest_and_a_broken_one_still_open() {
+        let plain = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            (
+                "manifest.toml",
+                b"name = \"Plain\"\nsource_code_url = \"https://example.org\"\n".as_slice(),
+                None,
+            ),
+        ]);
+        assert_eq!(plain.manifest_name().as_deref(), Some("Plain"));
+        let broken = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", b"name = [not toml\n".as_slice(), None),
+        ]);
+        assert_eq!(broken.manifest_name(), None);
     }
 }

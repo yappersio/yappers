@@ -45,6 +45,7 @@ fn record(salt: WebxdcSalt, delivery: u8) -> WebxdcInstance {
         salt,
         manifest_name: "Shared list".to_owned(),
         icon_hash: None,
+        bundle_hash: [0x12; 32],
         bundle: WebxdcBundleRef {
             content_id: ContentId::from_bytes([0x13; 32]),
             ciphertext_blob_hash: CiphertextBlobHash::from_bytes([0x14; 32]),

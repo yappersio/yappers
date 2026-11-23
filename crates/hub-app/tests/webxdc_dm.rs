@@ -189,6 +189,7 @@ impl Fixture {
                     manifest_name: hub_core::bounded::BoundedString::new("Shared list".to_owned())
                         .unwrap(),
                     icon_hash: Some([0x94; 32]),
+                    bundle_hash: [0x95; 32],
                 }),
                 ..Default::default()
             },

@@ -123,6 +123,7 @@ fn an_app_instance_is_a_plain_attachment_to_a_build_that_ignores_its_extension()
         content_id: attachment.content_id,
         manifest_name: hub_core::bounded::BoundedString::new("Shared list".to_owned()).unwrap(),
         icon_hash: Some([15; 32]),
+        bundle_hash: [16; 32],
     };
     let body = DirectMessageAttachments {
         version: WireVersion::new(),
@@ -150,6 +151,23 @@ fn an_app_instance_is_a_plain_attachment_to_a_build_that_ignores_its_extension()
         ..missing_bundle.ext.app.clone().unwrap()
     });
     assert!(encode_canonical_body(&missing_bundle).is_err());
+}
+
+#[test]
+fn the_meta_carries_the_plaintext_bundle_hash_and_rejects_a_zero_one() {
+    let mut app = WebxdcAppMeta {
+        instance: [13; 16],
+        salt: [14; 32],
+        content_id: ContentId::from_bytes([9; 32]),
+        manifest_name: hub_core::bounded::BoundedString::new("Shared list".to_owned()).unwrap(),
+        icon_hash: None,
+        bundle_hash: [0x42; 32],
+    };
+    let bytes = postcard::to_allocvec(&app).unwrap();
+    let decoded: WebxdcAppMeta = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(decoded.bundle_hash, [0x42; 32]);
+    app.bundle_hash = [0; 32];
+    assert!(app.validate_shape().is_err());
 }
 
 #[test]

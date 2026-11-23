@@ -365,6 +365,12 @@ impl DesktopState {
                 return Err(error);
             }
         };
+        // B1: the bytes must be the app the message named, not another file served under it.
+        if !bundle_matches_hash(&bundle, record.bundle_hash) {
+            drop(operation);
+            device.lock();
+            return Err(WebxdcHostError::BundleMismatch);
+        }
         let key = WebxdcStorageKey::for_device(device.signing_device());
         let address_key = hub_crypto::WebxdcAddressKey::for_instance_salt(&record.salt);
         let self_addr = address_key.account_addr(account);
@@ -756,7 +762,7 @@ impl DesktopState {
     ) -> Result<String, DesktopStateError> {
         let room_id = super::scoped_spaces::parse_scoped_room_id(change.room_id)?;
         let channel_id = super::scoped_spaces::parse_scoped_channel_id(change.channel_id)?;
-        let bundle_hash = hub_app::app_bundle_hash(&change.bundle);
+        let bundle_hash = hub_core::webxdc::app_bundle_hash(&change.bundle);
         let size = change.bundle.len() as u64;
         // Refused before the file is published: no `install_app`, or a reset in ledger mode.
         let scoped = self.app.scoped_rooms();
@@ -1178,6 +1184,7 @@ fn probe_record(
         salt,
         manifest_name: "Hostile probe".to_owned(),
         icon_hash: None,
+        bundle_hash: [0x5f; 32],
         bundle: hub_store::WebxdcBundleRef {
             content_id: hub_core::ids::ContentId::from_bytes([0x5d; 32]),
             ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x5e; 32]),
@@ -1220,11 +1227,28 @@ pub(crate) fn storage_bytes(local: &BTreeMap<String, String>) -> usize {
         .fold(0_usize, usize::saturating_add)
 }
 
+/// Whether `bundle` is the app content `expected` names. One BLAKE3 function
+/// serves the wire, the pin and this check.
+fn bundle_matches_hash(bundle: &[u8], expected: [u8; 32]) -> bool {
+    hub_core::webxdc::app_bundle_hash(bundle) == expected
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hub_app::webxdc::encode_instance_hex;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_bundle_whose_bytes_do_not_match_the_named_hash_is_refused() {
+        let bytes = b"PK\x05\x06 a bundle";
+        let expected = hub_core::webxdc::app_bundle_hash(bytes);
+        assert!(bundle_matches_hash(bytes, expected));
+        assert!(!bundle_matches_hash(
+            b"PK\x05\x06 a changed bundle",
+            expected
+        ));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_close_save_for_a_deleted_instance_writes_no_orphan_row() {

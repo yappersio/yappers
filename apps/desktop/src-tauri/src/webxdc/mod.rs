@@ -271,7 +271,8 @@ pub(crate) struct WebxdcInstanceDto {
     pub(crate) context: String,
     pub(crate) manifest_name: String,
     pub(crate) icon_hash: Option<String>,
-    /// The bundle's content hash: what the UI's trust gate keys an app by.
+    /// BLAKE3 of the plaintext `.xdc` bytes: the same hash an app room pin names,
+    /// and what the UI's trust gate keys an app by across chats.
     pub(crate) bundle_hash: String,
     pub(crate) delivery_id: String,
     pub(crate) bundle_content_id: String,
@@ -297,8 +298,7 @@ impl WebxdcInstanceDto {
             icon_hash: record
                 .icon_hash
                 .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
-            bundle_hash: data_encoding::HEXLOWER
-                .encode(record.bundle.ciphertext_blob_hash.as_bytes()),
+            bundle_hash: data_encoding::HEXLOWER.encode(&record.bundle_hash),
             delivery_id: crate::state::encode_id(delivery.as_bytes()),
             bundle_content_id: crate::state::encode_id(record.bundle.content_id.as_bytes()),
             bundle_file_name: record.bundle.file_name.clone(),
@@ -455,7 +455,8 @@ pub(crate) struct WebxdcChannelInstanceDto {
     pub(crate) context: String,
     pub(crate) manifest_name: String,
     pub(crate) icon_hash: Option<String>,
-    /// The bundle's content hash: what the UI's trust gate keys an app by.
+    /// BLAKE3 of the plaintext `.xdc` bytes: the same hash an app room pin names,
+    /// and what the UI's trust gate keys an app by across chats.
     pub(crate) bundle_hash: String,
     /// The bundle file's attachment origin, what a download of it names.
     pub(crate) bundle_origin_id: String,
@@ -489,8 +490,7 @@ impl WebxdcChannelInstanceDto {
             icon_hash: record
                 .icon_hash
                 .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
-            bundle_hash: data_encoding::HEXLOWER
-                .encode(record.bundle.ciphertext_blob_hash.as_bytes()),
+            bundle_hash: data_encoding::HEXLOWER.encode(&record.bundle_hash),
             bundle_origin_id: crate::state::encode_id(bundle_origin.as_bytes()),
             bundle_file_name: record.bundle.file_name.clone(),
             bundle_bytes: record.bundle.plaintext_bytes,
@@ -554,7 +554,7 @@ pub(crate) async fn webxdc_send_channel_instance(
             &request.channel_id,
             request.file_name,
             request.bundle,
-            Some((manifest_name, summary.icon_hash)),
+            Some((manifest_name, summary.icon_hash, summary.bundle_hash)),
         )
         .await
         .map_err(CommandError::from)
@@ -738,6 +738,7 @@ pub(crate) async fn webxdc_send_instance(
             request.bundle,
             manifest_name,
             summary.icon_hash,
+            summary.bundle_hash,
         )
         .await
         .map_err(CommandError::from)?;
