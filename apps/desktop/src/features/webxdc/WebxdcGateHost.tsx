@@ -3,7 +3,7 @@
 // one open path (`requestWebxdcOpen`); Cancel closes without opening anything.
 
 import { TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -39,6 +39,10 @@ function Fact({ label, children }: { label: string; children: string }) {
   );
 }
 
+function Actions({ children }: { children: ReactNode }) {
+  return <div {...scope("actions")}>{children}</div>;
+}
+
 export function WebxdcGateHost() {
   const { messages, locale, localeTag } = useI18n();
   const text = messages.webxdc;
@@ -61,10 +65,10 @@ export function WebxdcGateHost() {
       <HubDialog open onClose={cancelWebxdcGate} size="sm" title={text.introTitle} titleWrap
         closeLabel={messages.common.close}
         footer={
-          <>
+          <Actions>
             <HubButton variant="secondary" onClick={cancelWebxdcGate}>{messages.common.cancel}</HubButton>
             <HubButton variant="primary" disabled={!ready} onClick={submit}>{text.introConfirm}</HubButton>
-          </>
+          </Actions>
         }
       >
         <div {...scope("intro")}>
@@ -96,10 +100,10 @@ export function WebxdcGateHost() {
     <HubDialog open onClose={cancelWebxdcGate} size="sm" title={text.trustTitle} titleWrap
       closeLabel={messages.common.close}
       footer={
-        <>
+        <Actions>
           <HubButton variant="secondary" onClick={cancelWebxdcGate}>{messages.common.cancel}</HubButton>
           <HubButton variant="primary" onClick={trustWebxdcApp}>{text.trustOpen}</HubButton>
-        </>
+        </Actions>
       }
     >
       <div {...scope("trust")}>

@@ -494,3 +494,22 @@
 .hub-scope-webxdc-gate.hub-part-trust .hub-scope-message-info.hub-part-row > dd {
   overflow-wrap: anywhere;
 }
+
+/* A narrow dialog stacks its actions and gives each the full width: no clipped button labels. */
+.hub-scope-webxdc-gate.hub-part-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hub-space-2);
+  inline-size: 100%;
+}
+
+@media (max-width: 480px) {
+  .hub-scope-webxdc-gate.hub-part-actions {
+    flex-direction: column;
+  }
+
+  .hub-scope-webxdc-gate.hub-part-actions > [data-scope="button"] {
+    inline-size: 100%;
+  }
+}

@@ -40,7 +40,7 @@ export const webxdcMessages = {
   trustDirect: "Özel mesaj",
   trustChanged: "Bu, güvendiğin sürümden farklı.",
   trustOfficial: "Resmî katalog ✓",
-  trustOpen: "Bu uygulamaya güveniyorum — aç",
+  trustOpen: "Güveniyorum — aç",
   paneOpening: "Uygulama başlatılıyor",
   paneFailed: "Uygulama başlamadı",
   paneRetry: "Tekrar dene",
