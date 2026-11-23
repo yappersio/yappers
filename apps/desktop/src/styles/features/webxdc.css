@@ -199,8 +199,9 @@
 
 .hub-scope-webxdc-pane.hub-part-warning {
   margin: 0;
-  padding: 0 var(--hub-space-3) var(--hub-space-2);
-  color: var(--hub-text-muted);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  color: var(--hub-warning-ink);
+  background: var(--hub-warning-soft);
   border-block-end: 1px solid var(--hub-border-subtle);
 }
 
@@ -417,7 +418,17 @@
 
 .hub-scope-webxdc-room:is(.hub-part-warning, .hub-part-unavailable) {
   margin: 0;
+}
+
+.hub-scope-webxdc-room.hub-part-unavailable {
   color: var(--hub-text-muted);
+}
+
+.hub-scope-webxdc-room.hub-part-warning {
+  padding: var(--hub-space-1) var(--hub-space-2);
+  color: var(--hub-warning-ink);
+  background: var(--hub-warning-soft);
+  border-radius: var(--hub-radius-control);
 }
 
 .hub-scope-webxdc-room.hub-part-manage {
@@ -441,4 +452,45 @@
   .hub-scope-webxdc-room.hub-part-ledger {
     grid-column: 1 / -1;
   }
+}
+
+/* ------------------------------------------------------------------------
+ * The safety gate (2026-11-23): the one-time introduction, and the trust card each new bundle hash
+ * gets. Shared dialog primitives and type roles; only the two blocks and the app head are new. */
+.hub-scope-webxdc-gate.hub-part-intro,
+.hub-scope-webxdc-gate.hub-part-trust {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-webxdc-gate.hub-part-intro > p {
+  margin: 0;
+  color: var(--hub-text-body);
+}
+
+.hub-scope-webxdc-gate.hub-part-app-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-webxdc-gate.hub-part-app-titles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+.hub-scope-webxdc-gate.hub-part-app-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-webxdc-gate.hub-part-trust .hub-scope-message-info.hub-part-row > dd {
+  overflow-wrap: anywhere;
 }

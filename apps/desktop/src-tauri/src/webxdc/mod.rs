@@ -271,6 +271,8 @@ pub(crate) struct WebxdcInstanceDto {
     pub(crate) context: String,
     pub(crate) manifest_name: String,
     pub(crate) icon_hash: Option<String>,
+    /// The bundle's content hash: what the UI's trust gate keys an app by.
+    pub(crate) bundle_hash: String,
     pub(crate) delivery_id: String,
     pub(crate) bundle_content_id: String,
     pub(crate) bundle_file_name: String,
@@ -295,6 +297,8 @@ impl WebxdcInstanceDto {
             icon_hash: record
                 .icon_hash
                 .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
+            bundle_hash: data_encoding::HEXLOWER
+                .encode(record.bundle.ciphertext_blob_hash.as_bytes()),
             delivery_id: crate::state::encode_id(delivery.as_bytes()),
             bundle_content_id: crate::state::encode_id(record.bundle.content_id.as_bytes()),
             bundle_file_name: record.bundle.file_name.clone(),
@@ -451,6 +455,8 @@ pub(crate) struct WebxdcChannelInstanceDto {
     pub(crate) context: String,
     pub(crate) manifest_name: String,
     pub(crate) icon_hash: Option<String>,
+    /// The bundle's content hash: what the UI's trust gate keys an app by.
+    pub(crate) bundle_hash: String,
     /// The bundle file's attachment origin, what a download of it names.
     pub(crate) bundle_origin_id: String,
     pub(crate) bundle_file_name: String,
@@ -483,6 +489,8 @@ impl WebxdcChannelInstanceDto {
             icon_hash: record
                 .icon_hash
                 .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
+            bundle_hash: data_encoding::HEXLOWER
+                .encode(record.bundle.ciphertext_blob_hash.as_bytes()),
             bundle_origin_id: crate::state::encode_id(bundle_origin.as_bytes()),
             bundle_file_name: record.bundle.file_name.clone(),
             bundle_bytes: record.bundle.plaintext_bytes,

@@ -1,0 +1,100 @@
+// The mini app trust gate's memory on this device (2026-11-23): the one-time safety introduction was
+// read, and which app bundles (by their content hash) the account trusts. Stored in the account's
+// own part of local storage, like the catalog sources and the other one-time tips; never sent.
+
+import { accountStorage } from "../../shared/storage/scopedStorage";
+
+const KEY = "hub.webxdc.trust.v1";
+
+export interface WebxdcTrustedApp {
+  /** The name the card showed when the app was trusted, to spot a changed version by name. */
+  name: string;
+}
+
+export interface WebxdcTrustDocument {
+  version: 1;
+  /** The one-time introduction was read and confirmed on this device, for this account. */
+  intro: boolean;
+  /** Trusted bundle hashes, each with the name it was trusted under. */
+  apps: Record<string, WebxdcTrustedApp>;
+}
+
+export type WebxdcTrustStorage = Pick<Storage, "getItem" | "setItem">;
+
+const EMPTY: WebxdcTrustDocument = { version: 1, intro: false, apps: {} };
+
+function isTrustedApp(value: unknown): value is WebxdcTrustedApp {
+  if (typeof value !== "object" || value === null) return false;
+  const app = value as Record<string, unknown>;
+  return typeof app.name === "string" && Object.keys(app).length === 1;
+}
+
+/** The stored trust document, or none when the text is not this version's shape. */
+export function parseWebxdcTrust(text: string | null): WebxdcTrustDocument {
+  if (text === null) return { ...EMPTY, apps: {} };
+  try {
+    const parsed = JSON.parse(text) as Partial<WebxdcTrustDocument>;
+    if (parsed.version !== 1 || typeof parsed.intro !== "boolean" || typeof parsed.apps !== "object" || parsed.apps === null) {
+      return { ...EMPTY, apps: {} };
+    }
+    const apps = parsed.apps as Record<string, unknown>;
+    return Object.values(apps).every(isTrustedApp) ? { version: 1, intro: parsed.intro, apps: apps as Record<string, WebxdcTrustedApp> } : { ...EMPTY, apps: {} };
+  } catch {
+    return { ...EMPTY, apps: {} };
+  }
+}
+
+/** Names are compared as the card showed them: trimmed, without case. */
+function sameName(left: string, right: string): boolean {
+  return left.trim().toLocaleLowerCase() === right.trim().toLocaleLowerCase();
+}
+
+/**
+ * The trust gate's storage, bound to one account's local storage by default. A test passes its own
+ * storage; a store that refuses an answer reads as nothing trusted and drops a write, as the
+ * catalog sources do.
+ */
+export function createWebxdcTrust(storage: () => WebxdcTrustStorage | null = () => accountStorage) {
+  function read(): WebxdcTrustDocument {
+    try {
+      return parseWebxdcTrust(storage()?.getItem(KEY) ?? null);
+    } catch {
+      return { ...EMPTY, apps: {} };
+    }
+  }
+
+  function write(document: WebxdcTrustDocument): void {
+    try {
+      storage()?.setItem(KEY, JSON.stringify(document));
+    } catch {
+      // Storage refused: the gate asks again; nothing else depends on the note.
+    }
+  }
+
+  return {
+    read,
+    introAccepted(): boolean {
+      return read().intro;
+    },
+    acceptIntro(): void {
+      const document = read();
+      if (!document.intro) write({ ...document, intro: true });
+    },
+    isTrusted(hash: string): boolean {
+      return Object.hasOwn(read().apps, hash);
+    },
+    /** Remember this bundle's hash as trusted, under the name the card showed. */
+    trust(hash: string, name: string): void {
+      const document = read();
+      write({ ...document, apps: { ...document.apps, [hash]: { name } } });
+    },
+    /** Whether a trusted app of the same name was trusted under a different hash before. */
+    changed(hash: string, name: string): boolean {
+      const document = read();
+      if (Object.hasOwn(document.apps, hash)) return false;
+      return Object.values(document.apps).some((app) => sameName(app.name, name));
+    },
+  };
+}
+
+export const webxdcTrust = createWebxdcTrust();

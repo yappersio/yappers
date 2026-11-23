@@ -288,6 +288,10 @@ export const helpMessages = {
           q: "If a mini app is too large",
           a: "A mini app file can be up to 10 MiB. Bigger ones are refused before they are added.",
         },
+        asksForWords: {
+          q: "If a mini app asks for your recovery words",
+          a: "It is a scam. A mini app never needs your recovery words, password or card details. Close it and report it to the person who sent it.",
+        },
       },
     },
     media: {
