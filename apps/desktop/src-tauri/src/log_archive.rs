@@ -34,7 +34,7 @@ enum LogLook {
     TerminalDark,
 }
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum LogLocale {
     En,
@@ -55,32 +55,16 @@ impl LogExportInput {
             LogLook::RelayDark => "relay-dark",
             LogLook::TerminalDark => "terminal-dark",
         };
-        let (app_version, build_hash, os, look_label, locale_label) = match self.locale {
-            LogLocale::En => ("App version", "Build hash", "OS", "Look", "Locale"),
-            LogLocale::Tr => (
-                "Uygulama sürümü",
-                "Derleme karması",
-                "İşletim sistemi",
-                "Görünüm",
-                "Dil",
-            ),
+        let locale = match self.locale {
+            LogLocale::En => "en",
+            LogLocale::Tr => "tr",
         };
         format!(
-            "{app_version}: {}\n{build_hash}: {}\n{os}: {}\n{look_label}: {look}\n{locale_label}: {}\n",
+            "App version: {}\nBuild hash: {}\nOS: {}\nLook: {look}\nLocale: {locale}\n",
             env!("CARGO_PKG_VERSION"),
             env!("HUB_DESKTOP_BUILD_SOURCE_SHA"),
             std::env::consts::OS,
-            self.locale.tag(),
         )
-    }
-}
-
-impl LogLocale {
-    const fn tag(self) -> &'static str {
-        match self {
-            Self::En => "en",
-            Self::Tr => "tr",
-        }
     }
 }
 
