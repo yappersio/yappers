@@ -6,15 +6,16 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
 import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
-import { updateCopy } from "./updateCopy";
+import { formatBytes } from "../../i18n/format";
 import { cancelUpdate, checkForUpdates, dismissUpdate, downloadUpdate, openAndroidInstaller, restartUpdate, updatesSupported, updateStore } from "./updateStore";
 import "./updates.css";
 
 const SIX_HOURS = 6 * 60 * 60 * 1000;
 export function UpdateOwner({ ready }: { ready: boolean }) {
   const state = useStore(updateStore);
-  const { locale } = useI18n();
-  const text = updateCopy[locale];
+  const { messages, locale, localeTag } = useI18n();
+  const text = messages.updates;
+  const units = messages.common.units;
   useEffect(() => {
     if (!ready || !updatesSupported()) return;
     // The shell has committed before any network request begins. StrictMode cleans this timer.
@@ -38,7 +39,7 @@ export function UpdateOwner({ ready }: { ready: boolean }) {
     </>}
     feedback={state.error ? <p role="alert" data-update-error={state.error}>{commandErrorMessage(locale, state.error)}</p> : state.status === "cancelled" ? <p role="status">{text.cancelled}</p> : null}>
     {state.release && <div className="hub-update-notes"><h3 data-type="panel-title">{text.notes}</h3><p data-type="body">{state.release.notes || text.empty}</p></div>}
-    {transferring && <div className="hub-update-progress" aria-live="polite"><p>{text.downloading} {Math.round(state.downloaded / 1024 / 1024)} MB{state.total ? ` / ${Math.round(state.total / 1024 / 1024)} MB` : ""}</p><HubProgress label={text.downloading} value={state.total ? state.downloaded / state.total : undefined} /></div>}
+    {transferring && <div className="hub-update-progress" aria-live="polite"><p>{text.downloading} {formatBytes(state.downloaded, localeTag, units)}{state.total ? ` / ${formatBytes(state.total, localeTag, units)}` : ""}</p><HubProgress label={text.downloading} value={state.total ? state.downloaded / state.total : undefined} /></div>}
     {state.phase === "handoff" && <p role="status">{text.handoff}</p>}
   </HubDialog>;
 }

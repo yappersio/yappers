@@ -110,7 +110,7 @@ export function WorkspaceShareContent(props: WorkspaceSourceContentProps) {
   return <ShareBody {...props} spaceId={data.spaceId} channelId={data.channelId} />;
 }
 function ShareBody({ accountId, source, contacts, spaceId, channelId }: WorkspaceSourceContentProps & { spaceId: string; channelId: string }) {
-  const { localeTag, messages } = useI18n(), tr = localeTag.startsWith("tr");
+  const { messages } = useI18n();
   const localName = useCanonicalStore(state => state.loadState.kind === "ready" &&
     state.loadState.snapshot.account.state === "ready"
     ? state.loadState.snapshot.account.profile?.displayName ?? null : null);
@@ -164,5 +164,5 @@ function ShareBody({ accountId, source, contacts, spaceId, channelId }: Workspac
     </div>;
   }
   const choices = selected ? peers.filter(peer => peerKey(peer) === selected) : peers;
-  return <div className="workspace-voice">{error && <p role="alert">{error}</p>}{choices.length === 0 ? <p role="status">{selected ? (tr ? "Ekran paylaşımı sona erdi." : "Screen share ended.") : (tr ? "Şu anda ekran paylaşan yok." : "No one is sharing their screen.")}</p> : choices.map(peer => <HubButton key={peerKey(peer)} onClick={() => { setError(null); setRequest(peer); }}>{nameOf(peer.accountId)} · {tr ? "İzle" : "Watch"}</HubButton>)}</div>;
+  return <div className="workspace-voice">{error && <p role="alert">{error}</p>}{choices.length === 0 ? <p role="status">{selected ? messages.workspaces.screenShareEnded : messages.workspaces.noOneSharing}</p> : choices.map(peer => <HubButton key={peerKey(peer)} onClick={() => { setError(null); setRequest(peer); }}>{nameOf(peer.accountId)} · {messages.screenShare.watch}</HubButton>)}</div>;
 }

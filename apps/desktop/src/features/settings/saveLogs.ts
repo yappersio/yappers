@@ -28,15 +28,16 @@ export type SaveLogsResult =
  */
 export async function runSaveLogs(
   makeReport: () => Promise<string>,
-  save: (report: string) => Promise<SavedFile | null> = saveLogs,
+  filterName: string,
+  save: (report: string, filterName: string) => Promise<SavedFile | null> = saveLogs,
   share: ((path: string) => Promise<unknown>) | null = isMobileRuntime() ? shareOnMobile : null,
 ): Promise<SaveLogsResult> {
-  return runSaveAction(async () => save(await makeReport()), share);
+  return runSaveAction(async () => save(await makeReport(), filterName), share);
 }
 
 /** The ZIP export uses the same native handoff and outcome handling as Save logs. */
-export function runExportLogs(input: LogExportInput): Promise<SaveLogsResult> {
-  return runSaveAction(() => exportLogs(input), isMobileRuntime() ? shareOnMobile : null);
+export function runExportLogs(input: LogExportInput, filterName: string): Promise<SaveLogsResult> {
+  return runSaveAction(() => exportLogs(input, filterName), isMobileRuntime() ? shareOnMobile : null);
 }
 
 async function runSaveAction(

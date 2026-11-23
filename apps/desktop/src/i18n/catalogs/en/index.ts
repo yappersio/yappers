@@ -27,6 +27,7 @@ import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
 import { expressionsMessages } from "./expressions";
+import { groupsMessages } from "./groups";
 import { helpMessages } from "./help";
 import { homeMessages } from "./home";
 import { iconPickerMessages } from "./iconPicker";
@@ -35,6 +36,7 @@ import { lockMessages } from "./lock";
 import { mailboxMessages } from "./mailbox";
 import { messageBodyMessages } from "./messageBody";
 import { messagesMessages } from "./messages";
+import { mobileMessages } from "./mobile";
 import { networkMessages } from "./network";
 import { notificationsMessages } from "./notifications";
 import { onboardingMessages } from "./onboarding";
@@ -55,10 +57,12 @@ import { syncStatusMessages } from "./syncStatus";
 import { spaceAdminMessages } from "./spaceAdmin";
 import { spaceManageMessages } from "./spaceManage";
 import { uiMessages } from "./ui";
+import { updatesMessages } from "./updates";
 import { viewerMessages } from "./viewer";
 import { voiceMessages } from "./voice";
 import { wordFilterMessages } from "./wordFilter";
 import { webxdcMessages } from "./webxdc";
+import { workspacesMessages } from "./workspaces";
 
 export const enCatalog = isolateCatalog({
   accounts: accountsMessages,
@@ -77,8 +81,10 @@ export const enCatalog = isolateCatalog({
   dock: dockMessages,
   feedback: feedbackMessages,
   expressions: expressionsMessages,
+  groups: groupsMessages,
   home: homeMessages,
   messages: messagesMessages,
+  mobile: mobileMessages,
   messageBody: messageBodyMessages,
   scopedSpaces: scopedSpacesMessages,
   dmFiles: dmFilesMessages,
@@ -105,6 +111,7 @@ export const enCatalog = isolateCatalog({
   salvage: salvageMessages,
   appearance: appearanceMessages,
   ui: uiMessages,
+  updates: updatesMessages,
   iconPicker: iconPickerMessages,
   inviteFlow: inviteFlowMessages,
   viewer: viewerMessages,
@@ -113,6 +120,7 @@ export const enCatalog = isolateCatalog({
   spaceAdmin: spaceAdminMessages,
   spaceManage: spaceManageMessages,
   wordFilter: wordFilterMessages,
+  workspaces: workspacesMessages,
   webxdc: webxdcMessages,
   help: helpMessages,
   reporting: reportingMessages,

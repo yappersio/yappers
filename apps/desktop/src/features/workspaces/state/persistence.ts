@@ -3,6 +3,9 @@ import {
   type ConversationSource, type Workspace, type WorkspaceArrangement, type WorkspaceDocument,
   type WorkspaceNode, type WorkspaceRect, type WorkspaceSource,
 } from "../model/types";
+import { enCatalog } from "../../../i18n/catalogs/en";
+import { loadedCatalog } from "../../../i18n/catalogs/loadCatalog";
+import type { Locale } from "../../../i18n/types";
 import { workspaceInvariant } from "../model/tree";
 
 export const WORKSPACE_STORAGE_PREFIX = "hub.workspaces.v1.";
@@ -17,10 +20,11 @@ export function workspaceStorageKey(accountId: string): string { return WORKSPAC
 export function createWorkspace(workspaceId: string, name: string): Workspace {
   return { id: workspaceId, name, root: null, windows: {}, floating: {}, focusedId: null, mode: "dwindle", gaps: true };
 }
-export function createWorkspaceDocument(locale: "en" | "tr" = "en"): WorkspaceDocument {
+export function createWorkspaceDocument(locale: Locale = "en"): WorkspaceDocument {
   const order = Array.from({ length: DEFAULT_WORKSPACES }, (_, n) => `workspace-${n + 1}`);
+  const defaultName = (loadedCatalog(locale) ?? enCatalog).workspaces.defaultName;
   return { version: 1, activeWorkspaceId: order[0], order, workspaces: Object.fromEntries(order.map((key, n) =>
-    [key, createWorkspace(key, `${locale === "tr" ? "Kanvas" : "Canvas"} ${n + 1}`)])), templates: [] };
+    [key, createWorkspace(key, defaultName(n + 1))])), templates: [] };
 }
 export function parseSource(input: unknown): WorkspaceSource | null {
   if (!record(input)) return null;

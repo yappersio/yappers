@@ -15,11 +15,10 @@ import type { WorkspaceSource } from "../model/types";
 
 export interface WorkspaceSourceOption { source: WorkspaceSource; title: string; subtitle?: string; kind: WorkspaceSource["kind"] }
 export function useWorkspaceCatalogue(accountId: string, contacts: readonly ContactSnapshot[]) {
-  const { localeTag, messages } = useI18n();
+  const { messages } = useI18n();
   const localName = useCanonicalStore(state => state.loadState.kind === "ready" &&
     state.loadState.snapshot.account.state === "ready"
     ? state.loadState.snapshot.account.profile?.displayName ?? null : null);
-  const tr = localeTag.startsWith("tr");
   const streams = useStore(streamers.store, state => state.entries);
   const list = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
   const groups = useGroups(accountId), groupName = useGroupLabel();
@@ -37,8 +36,8 @@ export function useWorkspaceCatalogue(accountId: string, contacts: readonly Cont
   const options = useMemo<WorkspaceSourceOption[]>(() => items.flatMap(item => {
     if (item.source.kind === "dm" || item.source.kind === "group" || item.source.kind === "channel") {
       const conversation = item.source;
-      const files: WorkspaceSourceOption = { source: { kind: "files", source: conversation }, kind: "files", title: `${tr ? "Dosyalar" : "Files"} · ${item.title}`, subtitle: item.subtitle };
-      return conversation.kind === "dm" ? [item, files] : [item, { source: { kind: "pins", source: conversation }, kind: "pins", title: `${tr ? "Sabitlenenler" : "Pins"} · ${item.title}`, subtitle: item.subtitle }, files];
+      const files: WorkspaceSourceOption = { source: { kind: "files", source: conversation }, kind: "files", title: `${messages.workspaces.files} · ${item.title}`, subtitle: item.subtitle };
+      return conversation.kind === "dm" ? [item, files] : [item, { source: { kind: "pins", source: conversation }, kind: "pins", title: `${messages.workspaces.pinsLabel} · ${item.title}`, subtitle: item.subtitle }, files];
     }
     if (item.source.kind === "voice") {
       const voice = item.source;
@@ -48,7 +47,7 @@ export function useWorkspaceCatalogue(accountId: string, contacts: readonly Cont
       return [item, ...shares];
     }
     return [item];
-  }), [items, streams, contacts, tr, accountId, localName, messages]);
+  }), [items, streams, contacts, accountId, localName, messages]);
   const spaceRows = useMemo(() => spaces.map((space, i) => ({ id: space.spaceId, name: space.name, loaded: entries[i]?.kind === "channels" })), [spaces, entries]);
   return { items: options, loading: list === null || list.status === "loading" || groups.loading, spaces: spaceRows, loadSpace };
 }

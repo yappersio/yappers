@@ -1,6 +1,9 @@
 import type { NavigateFunction } from "react-router";
 import type { CommandIntent } from "../../app/command/types";
 import { buildWorkspaceRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { loadedCatalog } from "../../i18n/catalogs/loadCatalog";
+import type { Locale } from "../../i18n/types";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { toast } from "../../shared/ui/overlay/toast";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
@@ -8,19 +11,20 @@ import { parseSource } from "./state/persistence";
 import { workspaceStore } from "./state/workspaceStore";
 import type { WorkspaceSource } from "./model/types";
 
-export const openWorkspaceLabel = (locale: "en" | "tr") => locale === "tr" ? "Kanvasta aç" : "Open in canvas";
+const workspaceText = (locale: Locale = "en") => (loadedCatalog(locale) ?? enCatalog).workspaces;
+export const openWorkspaceLabel = (locale: Locale = "en") => workspaceText(locale).openInCanvas;
 export interface OpenWorkspaceSourceRequest {
   accountId: string;
   source: WorkspaceSource;
   title?: string;
-  locale?: "en" | "tr";
+  locale?: Locale;
 }
 export type OpenWorkspaceSourceResult = { status: "opened"; workspaceId: string; windowId: string }
   | { status: "mobile" | "unavailable" | "full" };
 export interface OpenWorkspaceSourceDependencies {
   mobile(): boolean;
   currentAccountId(): string | null;
-  hydrate(accountId: string, locale: "en" | "tr"): void;
+  hydrate(accountId: string, locale: Locale): void;
   addWindow(source: WorkspaceSource, options: { title?: string }): string | null;
   activeWorkspaceId(): string;
   navigate(path: string, options: { state: { accountId: string } }): unknown;
@@ -52,7 +56,7 @@ export function openWorkspaceSource(request: OpenWorkspaceSourceRequest & { navi
     activeWorkspaceId: () => workspaceStore.getSnapshot().document.activeWorkspaceId,
     navigate: request.navigate,
   });
-  if (result.status === "full") toast.show({ owner: "workspace-open", tone: "warning", title: request.locale === "tr" ? "Bu kanvas dolu. Başka bir kanvas seç." : "This canvas is full. Choose another canvas." });
+  if (result.status === "full") toast.show({ owner: "workspace-open", tone: "warning", title: workspaceText(request.locale).full });
   return result;
 }
 

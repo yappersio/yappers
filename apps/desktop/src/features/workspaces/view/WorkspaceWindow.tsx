@@ -8,7 +8,7 @@ import type { ConversationSource, WorkspaceWindow as WindowModel } from "../mode
 import { WorkspaceSourceContent } from "../sources/WorkspaceSourceContent";
 import { WorkspaceRecipient } from "../sources/WorkspaceProfileContext";
 import { WorkspaceCallActions } from "./WorkspaceCallActions";
-import type { WorkspaceText } from "./workspaceCopy";
+import type { MessageCatalog } from "../../../i18n/types";
 const WindowBody = memo(WorkspaceSourceContent);
 
 export const workspaceSourceIcon = (kind: WindowModel["source"]["kind"]) => kind === "dm" ? MessageCircle : kind === "group" ? Users : kind === "channel" ? Hash : kind === "voice" || kind === "stage" ? Headphones : kind === "share" ? Video : kind === "pins" ? Pin : File;
@@ -25,7 +25,7 @@ interface Props {
   contacts: ContactSnapshot[];
   canonicalRevision: number;
   onSnapshot(snapshot: AppSnapshot): void;
-  text: WorkspaceText;
+  text: MessageCatalog["workspaces"];
   onFocus(id: string): void;
   onMove(id: string, event: PointerEvent<HTMLElement>): void;
   onPromote(id: string): void;
@@ -46,7 +46,7 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
   const [matches, setMatches] = useState<number | null>(null);
   const Icon = workspaceSourceIcon(window.source.kind);
   const chat = window.source.kind === "dm" || window.source.kind === "group" || window.source.kind === "channel";
-  const searchLabel = window.source.kind === "dm" ? (text.search === "Mesajlarda ara" ? "Yüklü mesajlarda ara" : "Search loaded messages") : text.search;
+  const searchLabel = window.source.kind === "dm" ? text.searchLoadedMessages : text.search;
 
   useLayoutEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
   const closeWindow = useCallback(() => props.onClose(window.id), [props.onClose, window.id]);

@@ -16,7 +16,6 @@ import {
 } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
-import { workspaceCopy } from "./workspaceCopy";
 import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 import { CallSurface } from "../../calls/CallSurface";
@@ -96,8 +95,8 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLay
   onRaise(): void;
   onHide(): void;
 }) {
-  const { locale, messages } = useI18n();
-  const text = workspaceCopy[locale];
+  const { messages } = useI18n();
+  const text = messages.workspaces;
   const model = useCallStrip();
   const owner = useActiveCallOwner();
   const scoped = owner?.kind === "scoped" ? owner.channel : null;

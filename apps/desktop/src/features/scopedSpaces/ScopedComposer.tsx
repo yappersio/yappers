@@ -626,7 +626,7 @@ export function ScopedComposer({
       diagnosing.current = true;
       try {
         // The tour leaves the channel at once: the kept draft is emptied as well as the input.
-        await startPerfDiagnostics(confirm, composerText.perfDiagnostics, replyKey, () => {
+        await startPerfDiagnostics(confirm, composerText.perfDiagnostics, messages.common.fileFilters.text, replyKey, () => {
           keepDraft(spaceId, channelId, "");
           setValue((current) => (current === submitted ? "" : current));
         });

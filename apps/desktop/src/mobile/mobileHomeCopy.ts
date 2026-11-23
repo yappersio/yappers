@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n/I18nProvider";
-const copy = {
-  en: { friend: "Friend", spacesFailed: "Spaces could not update. Open Spaces to retry.", recent: "Recent messages", loading: "Loading messages…", empty: "Your conversations will appear here.", failed: "Messages couldn't load.", requests: (n: number) => `${n} friend ${n === 1 ? "request" : "requests"}`, review: "Review requests", allMessages: "All messages", storage: "This device needs more storage space.", network: "Connection needs attention.", checking: "Updating…", spacesLoading: "Checking unread Spaces…", mentions: "Mentions", retry: "Try again" },
-  tr: { friend: "Arkadaş", spacesFailed: "Space'ler güncellenemedi. Spaces sekmesinden tekrar dene.", recent: "Son mesajlar", loading: "Mesajlar yükleniyor…", empty: "Sohbetlerin burada görünecek.", failed: "Mesajlar yüklenemedi.", requests: (n: number) => `${n} arkadaşlık isteği`, review: "İstekleri incele", allMessages: "Tüm mesajlar", storage: "Bu cihazda daha fazla depolama alanı gerekiyor.", network: "Bağlantıda sorun var.", checking: "Güncelleniyor…", spacesLoading: "Space'ler kontrol ediliyor…", mentions: "Bahsetmeler", retry: "Tekrar dene" },
-} as const;
-export function useMobileHomeCopy() { return copy[useI18n().locale]; }
+
+/** The mobile home's words, from the shared catalog. */
+export function useMobileHomeCopy() {
+  return useI18n().messages.mobile.home;
+}

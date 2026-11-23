@@ -92,7 +92,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   }
   async function refreshStatus() { await refreshBackupBuddies().catch(() => {}); }
   async function exportBackup() {
-    const next = await run("export", (secret) => exportAccountBackup(accountId, preference, secret));
+    const next = await run("export", (secret) => exportAccountBackup(accountId, preference, secret, messages.common.fileFilters.backup));
     if (next !== null) { setExported(next); void refreshStatus(); }
   }
   function importBackup(resume: boolean) {
@@ -103,7 +103,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     }).then(async (answer) => {
       if (answer.status !== "confirmed") return;
       const next = await run("import", (secret) =>
-        resume ? resumeAccountBackupImport(accountId, secret) : importAccountBackup(accountId, secret));
+        resume ? resumeAccountBackupImport(accountId, secret) : importAccountBackup(accountId, secret, messages.common.fileFilters.backup));
       if (next !== null) { setImported(next); void refreshStatus(); }
     });
   }

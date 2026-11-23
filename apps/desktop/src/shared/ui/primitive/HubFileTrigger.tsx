@@ -1,6 +1,7 @@
 import { anatomyClass } from "../anatomy";
 import { useRef, useState, type ReactNode } from "react";
 import { useOptionalI18n } from "../../../i18n/I18nProvider";
+import { enCatalog } from "../../../i18n/catalogs/en";
 import { isIosRuntime } from "../../platform/iosRuntime";
 import { pickIosPhoto } from "../../platform/iosPhotoPicker";
 import { toast } from "../overlay/toast";
@@ -53,7 +54,7 @@ export function HubFileTrigger({
       if (picking) return;
       setPicking(true);
       void pickIosPhoto().then((files) => { if (files) onFiles(files); }, () => {
-        toast.show({ tone: "danger", title: i18n?.messages.photos.readError("unreadable") ?? "The photo could not be read.", owner: "photo-picker" });
+        toast.show({ tone: "danger", title: i18n?.messages.photos.readError("unreadable") ?? enCatalog.photos.readError("unreadable"), owner: "photo-picker" });
       }).finally(() => setPicking(false));
       return;
     }

@@ -16,7 +16,7 @@ export function SettingsExportLogs() {
     setBusy(true);
     try {
       const { look } = appliedAppearanceStore.getState().effective;
-      const result = await runExportLogs({ look, locale });
+      const result = await runExportLogs({ look, locale }, messages.common.fileFilters.zip);
       if (result.kind === "saved" || result.kind === "shared") {
         toast.show({ tone: "positive", title: text.logsExported, owner: "save-logs" });
       } else {

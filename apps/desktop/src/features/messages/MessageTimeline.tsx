@@ -45,7 +45,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useReadingObscured } from "../../shared/ui/overlay/useReadingObscured";
 import { useNavigate } from "react-router";
 import { LayoutGrid , Square } from "lucide-react";
-import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
+import { openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 import { showDmMessage } from "./dmJump";
 import { Ban, Copy, Info, Pencil, Pin, PinOff, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
 import {
@@ -640,7 +640,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   onDeliveryChanged,
   pendingId,
 }: DirectMessageRowProps) {
-  const { localeTag, messages } = useI18n();
+  const { locale, localeTag, messages } = useI18n();
   const navigate = useNavigate();
   const editTimeFormat = useMemo(
     () => new Intl.DateTimeFormat(localeTag, { dateStyle: "long", timeStyle: "medium" }),
@@ -1000,14 +1000,14 @@ const DirectMessageRow = memo(function DirectMessageRow({
     if (!isMobileRuntime() && pendingId === null)
       items.push({
         id: "open-workspace",
-        label: openWorkspaceLabel(localeTag.startsWith("tr") ? "tr" : "en"),
+        label: messages.workspaces.openInCanvas,
         icon: <LayoutGrid aria-hidden="true" />,
         onSelect: () => {
           const opened = openWorkspaceSource({
             accountId,
             source: { kind: "dm", peerId: message.peerAccountId },
             title: peerName,
-            locale: localeTag.startsWith("tr") ? "tr" : "en",
+            locale,
             navigate,
           });
           if (opened.status === "opened")

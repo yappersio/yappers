@@ -18,15 +18,15 @@ const WORDS = "one two three four five six seven eight nine ten eleven twelve";
 describe("saveLogs", () => {
   it("hands the report to save_logs and answers where the file went", async () => {
     vi.mocked(invoke).mockResolvedValue({ destination: "C:\\Users\\deniz\\hub-logs.txt" });
-    await expect(saveLogs(REPORT)).resolves.toEqual({
+    await expect(saveLogs(REPORT, "Text")).resolves.toEqual({
       destination: "C:\\Users\\deniz\\hub-logs.txt",
     });
-    expect(invoke).toHaveBeenCalledWith("save_logs", { diagnostics: REPORT });
+    expect(invoke).toHaveBeenCalledWith("save_logs", { diagnostics: REPORT, filterName: "Text" });
   });
 
   it("answers null when the user cancelled the dialog", async () => {
     vi.mocked(invoke).mockResolvedValue(null);
-    await expect(saveLogs(REPORT)).resolves.toBeNull();
+    await expect(saveLogs(REPORT, "Text")).resolves.toBeNull();
   });
 
   it.each([
@@ -38,20 +38,20 @@ describe("saveLogs", () => {
     ["a list", []],
   ])("rejects %s", async (_, answer) => {
     vi.mocked(invoke).mockResolvedValue(answer);
-    await expect(saveLogs(REPORT)).rejects.toThrow();
+    await expect(saveLogs(REPORT, "Text")).rejects.toThrow();
   });
 
   it("passes a command refusal through untouched, for the caller to word", async () => {
     const refusal = { code: "save_file_busy" };
     vi.mocked(invoke).mockRejectedValue(refusal);
-    await expect(saveLogs(REPORT)).rejects.toEqual(refusal);
+    await expect(saveLogs(REPORT, "Text")).rejects.toEqual(refusal);
   });
 });
 
 describe("saveRecoveryWords", () => {
   it("hands the words and the warning to save_recovery_words and answers where the file went", async () => {
     vi.mocked(invoke).mockResolvedValue({ destination: "/home/deniz/hub-recovery-words.txt" });
-    await expect(saveRecoveryWords(WORDS, "Keep this file safe.")).resolves.toEqual({
+    await expect(saveRecoveryWords(WORDS, "Keep this file safe.", "Text")).resolves.toEqual({
       destination: "/home/deniz/hub-recovery-words.txt",
     });
     const [command, args] = vi.mocked(invoke).mock.calls[0] ?? [];
@@ -59,25 +59,26 @@ describe("saveRecoveryWords", () => {
     // The words are compared, never printed by a failing assertion.
     expect((args as { words: string }).words === WORDS).toBe(true);
     expect((args as { header: string }).header).toBe("Keep this file safe.");
+    expect((args as { filterName: string }).filterName).toBe("Text");
   });
 
   it("answers null when the user cancelled the dialog", async () => {
     vi.mocked(invoke).mockResolvedValue(null);
-    await expect(saveRecoveryWords(WORDS, "Keep this file safe.")).resolves.toBeNull();
+    await expect(saveRecoveryWords(WORDS, "Keep this file safe.", "Text")).resolves.toBeNull();
   });
 
   it("does not ask the desktop to save nothing", async () => {
-    await expect(saveRecoveryWords("", "Keep this file safe.")).rejects.toThrow("words is invalid");
+    await expect(saveRecoveryWords("", "Keep this file safe.", "Text")).rejects.toThrow("words is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });
 
   it("names no word when it fails", async () => {
     vi.mocked(invoke).mockResolvedValue({ destination: 7 });
-    const failure = await saveRecoveryWords(WORDS, "Header").catch((error: unknown) => error);
+    const failure = await saveRecoveryWords(WORDS, "Header", "Text").catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(Error);
     expect(String((failure as Error).message).includes("seven")).toBe(false);
     vi.mocked(invoke).mockRejectedValue({ code: "recovery_words_invalid" });
-    await expect(saveRecoveryWords(WORDS, "Header")).rejects.toEqual({
+    await expect(saveRecoveryWords(WORDS, "Header", "Text")).rejects.toEqual({
       code: "recovery_words_invalid",
     });
   });

@@ -72,9 +72,9 @@ export function WorkspaceSourceContent(props: WorkspaceSourceContentProps) {
 }
 
 export function SourceUnavailable({ loading = false, blocked = false, onRetry }: { loading?: boolean; blocked?: boolean; onRetry?(): void }) {
-  const { localeTag } = useI18n();
-  const tr = localeTag.startsWith("tr");
-  return <div className="workspace-source-state" role="status">{loading ? (tr ? "Yükleniyor…" : "Loading…") : blocked ? (tr ? "Bu kişi engellendi." : "This person is blocked.") : onRetry ? (tr ? "Bu pencere yüklenemedi." : "Could not load this window.") : (tr ? "Bu pencerenin kaynağı artık kullanılamıyor." : "This window’s source is no longer available.")}{onRetry && <HubButton size="sm" onClick={onRetry}>{tr ? "Yeniden dene" : "Try again"}</HubButton>}</div>;
+  const { messages } = useI18n();
+  const text = messages.workspaces;
+  return <div className="workspace-source-state" role="status">{loading ? text.loading : blocked ? text.personBlocked : onRetry ? text.windowUnavailable : text.sourceUnavailable}{onRetry && <HubButton size="sm" onClick={onRetry}>{text.tryAgain}</HubButton>}</div>;
 }
 
 function DirectContent({ accountId, contacts, canonicalRevision, onSnapshot, focused, peerId, searchQuery = "", onSearchCount }: WorkspaceSourceContentProps & { peerId: string }) {
@@ -84,7 +84,7 @@ function DirectContent({ accountId, contacts, canonicalRevision, onSnapshot, foc
 }
 
 function ChannelContent({ source, accountId, contacts, focused, searchQuery = "", onSearchCount, onSearchClose, onOpenSource }: WorkspaceSourceContentProps) {
-  const { messages, localeTag } = useI18n();
+  const { messages } = useI18n();
   const groupCopy = useGroupsCopy();
   const data = useWorkspaceScopedData(accountId, source);
   const { spaceId, channelId, channel, group, space, members, roles, localName } = data;
@@ -127,7 +127,7 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   useEffect(() => { onSearchCount?.(query ? search?.results.length ?? 0 : 0); }, [query, search?.results.length, onSearchCount]);
   const naming = useMemo(() => ({ localAccountId: accountId, localName, youLabel: messages.messages.authorYou, contacts, memberNames: scopedMemberNames(shownMembers ?? []) }), [accountId, localName, messages.messages.authorYou, contacts, shownMembers]);
   if (availability !== "ready" || channel === null) return <SourceUnavailable loading={availability === "loading"} />;
-  if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{localeTag.startsWith("tr") ? "Sohbete dön" : "Back to chat"}</HubButton>}</div>;
+  if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{messages.workspaces.backToChat}</HubButton>}</div>;
   const isGroup = source.kind === "group";
   const channelList = data.channels?.kind === "channels" ? data.channels.channels : [];
   if (isGroup && lockedGroup)
