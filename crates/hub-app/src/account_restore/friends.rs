@@ -70,6 +70,53 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// [`dialable_remote`] for this app's restore or backup dial: privacy mode comes from the
+/// running endpoint, and only relays the user chose are kept.
+pub(crate) fn dialable_candidate(
+    app: &crate::HubApp,
+    endpoint: &IrohEndpoint,
+    remote: IrohEndpointAddr,
+) -> Option<IrohEndpointAddr> {
+    dialable_remote(remote, endpoint.id(), super::spaces::privacy(app))
+}
+
+/// A remote address a restore or backup dial may use. Outside privacy mode a friend's hint is
+/// used as given. In privacy mode public direct addresses are refused and only private/LAN
+/// addresses and relays the user chose remain, so a friend cannot make this device probe a
+/// public address or an untrusted relay. `None` when nothing usable remains, so the caller never
+/// falls back to a bare, undiscovered dial.
+pub(crate) fn dialable_remote(
+    remote: IrohEndpointAddr,
+    local: iroh::EndpointId,
+    privacy: bool,
+) -> Option<IrohEndpointAddr> {
+    if !privacy {
+        return (!remote.is_empty()).then_some(remote);
+    }
+    let mut kept = IrohEndpointAddr::new(remote.id);
+    for relay in remote
+        .relay_urls()
+        .filter(|relay| hub_net::is_chosen_relay(local, relay))
+    {
+        kept = kept.with_relay_url(relay.clone());
+    }
+    for ip in remote.ip_addrs().filter(|socket| is_lan(socket.ip())) {
+        kept = kept.with_ip_addr(*ip);
+    }
+    (!kept.is_empty()).then_some(kept)
+}
+
+/// A private, loopback or link-local address: the direct addresses privacy mode may use.
+fn is_lan(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 /// The routes a restore locator or holder hint names: those of `endpoint`'s shareable
 /// address ([`hub_net::shareable_addr`]), so privacy mode names no IP address.
 pub(crate) fn route_hints(
@@ -201,12 +248,15 @@ pub(crate) struct RendezvousHandler {
     claimant: IrohEndpointId,
     secrets: Arc<RestoreRendezvousSecrets>,
     candidates: mpsc::Sender<(IrohEndpointAddr, AccountId)>,
-    /// The friend accounts this attempt already queued a candidate of.
-    holders: Arc<Mutex<BTreeSet<AccountId>>>,
+    /// The friend accounts this attempt already queued a candidate of, with the endpoints it
+    /// answered from (newest hints kept up to [`MAX_HINTS_PER_HOLDER`]).
+    holders: Arc<Mutex<BTreeMap<AccountId, BTreeSet<IrohEndpointId>>>>,
 }
 
 /// [`RendezvousHandler::admit`]'s refusal of a holder whose earlier hint is already queued.
 const HOLDER_ALREADY_QUEUED: &str = "restore hint holder already queued";
+/// The most endpoints one friend account may offer in one restore attempt.
+const MAX_HINTS_PER_HOLDER: usize = 4;
 
 impl RendezvousHandler {
     /// The handler of the restore of `secrets`' account at `claimant` under `nonce`, and the
@@ -274,17 +324,30 @@ impl RendezvousHandler {
             &hint.relay_urls,
         )
         .map_err(|_| "restore hint route")?;
+        let claimant = iroh::EndpointId::from_bytes(self.claimant.as_bytes())
+            .map_err(|_| "restore hint route")?;
+        let destination = dialable_remote(
+            destination,
+            claimant,
+            hub_net::runs_in_privacy_mode(claimant),
+        )
+        .ok_or("restore hint route")?;
         let mut holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
-        if holders.contains(&hint.holder_account_id) {
+        let is_new = !holders.contains_key(&hint.holder_account_id);
+        if is_new && holders.len() >= MAX_RENDEZVOUS_HOLDERS {
+            return Err("restore hint holder limit");
+        }
+        let endpoints = holders.entry(hint.holder_account_id).or_default();
+        if endpoints.contains(&hint.holder_endpoint_id) {
             return Err(HOLDER_ALREADY_QUEUED);
         }
-        if holders.len() >= MAX_RENDEZVOUS_HOLDERS {
+        if endpoints.len() >= MAX_HINTS_PER_HOLDER {
             return Err("restore hint holder limit");
         }
         self.candidates
             .try_send((destination.clone(), hint.holder_account_id))
             .map_err(|_| "restore hint queue closed")?;
-        holders.insert(hint.holder_account_id);
+        endpoints.insert(hint.holder_endpoint_id);
         Ok(destination)
     }
 }
@@ -751,6 +814,12 @@ pub(crate) async fn probe_within(
         &locator.relay_urls,
     )
     .map_err(|_| ShortCodeRegistryError::Corrupt)?;
+    let destination = dialable_remote(
+        destination,
+        endpoint.id(),
+        hub_net::runs_in_privacy_mode(endpoint.id()),
+    )
+    .ok_or(ShortCodeRegistryError::Unreachable)?;
     let hint = holder_hint(
         &grant,
         &locator,

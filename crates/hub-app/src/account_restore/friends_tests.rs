@@ -399,6 +399,37 @@ fn routes() -> (DirectAddresses, RelayUrls) {
     )
 }
 
+/// HUNT-sync-backup-8: a restore/backup hint is filtered exactly like a stranger-named address:
+/// in privacy mode no public direct address is dialed and an untrusted relay is dropped.
+#[test]
+fn a_privacy_restore_hint_never_dials_a_public_direct_address() {
+    let local = iroh::EndpointId::from_bytes(endpoint_id(1).as_bytes()).unwrap();
+    let remote = hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[9; 32]).public())
+        .with_ip_addr("9.9.9.9:4433".parse().unwrap())
+        .with_ip_addr("192.168.1.20:4433".parse().unwrap())
+        .with_relay_url("https://evil.example/".parse().unwrap());
+    let open = dialable_remote(remote.clone(), local, false).unwrap();
+    assert_eq!(
+        open.ip_addrs().copied().collect::<Vec<_>>(),
+        vec![
+            "9.9.9.9:4433".parse().unwrap(),
+            "192.168.1.20:4433".parse().unwrap()
+        ],
+        "normal mode keeps the friend's hint as given"
+    );
+    let private = dialable_remote(remote, local, true).unwrap();
+    assert_eq!(
+        private.ip_addrs().copied().collect::<Vec<_>>(),
+        vec!["192.168.1.20:4433".parse().unwrap()],
+        "privacy mode never dials the public direct address"
+    );
+    assert_eq!(
+        private.relay_urls().count(),
+        0,
+        "an untrusted relay is dropped"
+    );
+}
+
 /// Candidates from non-friends are refused before they take a read slot, and each friend
 /// account gets one candidate however many endpoints it answers from.
 #[test]
@@ -450,14 +481,27 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
         "no refused hint queued a candidate"
     );
 
-    // The friend takes one slot, from whichever of its devices answers first.
+    // The friend takes one slot; a second device of the same friend is an extra bounded hint,
+    // not a new slot, and is queued too.
     let admitted = handler.admit(&hint, endpoint_id(10), now).unwrap();
     assert_eq!(admitted.id.as_bytes(), endpoint_id(10).as_bytes());
     assert_eq!(candidates.try_recv().unwrap().0, admitted);
     let sibling = holder_hint(&friend, &restore, endpoint_id(12), routes());
+    let sibling = handler.admit(&sibling, endpoint_id(12), now).unwrap();
+    assert_eq!(candidates.try_recv().unwrap().0, sibling);
+    let extra = endpoint_id(13);
+    let extra_hint = holder_hint(&friend, &restore, extra, routes());
+    handler.admit(&extra_hint, extra, now).unwrap();
+    assert!(candidates.try_recv().is_ok());
+    let fifth = endpoint_id(14);
+    let fifth_hint = holder_hint(&friend, &restore, fifth, routes());
+    handler.admit(&fifth_hint, fifth, now).unwrap();
+    assert!(candidates.try_recv().is_ok());
+    let sixth = endpoint_id(15);
+    let sixth_hint = holder_hint(&friend, &restore, sixth, routes());
     assert_eq!(
-        handler.admit(&sibling, endpoint_id(12), now),
-        Err("restore hint holder already queued")
+        handler.admit(&sixth_hint, sixth, now),
+        Err("restore hint holder limit")
     );
 
     // Friends past the limit are refused, and every admitted friend was queued.
