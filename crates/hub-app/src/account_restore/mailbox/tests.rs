@@ -58,22 +58,37 @@ fn four_store_catalog() -> MailboxCatalog {
     MailboxCatalog::from_configuration(sources).unwrap().catalog
 }
 
-/// HUNT-sync-backup-1: more than three configured mailboxes must not disable the whole mailbox
-/// recovery path; the restore still gathers from the bounded source set.
+/// Review 2026-11-24: a catalog larger than three is ambiguous, so the stores the account's
+/// records name are gathered instead of the first three in catalog order. The named store here
+/// is last in the catalog, so the old rule would have skipped it.
 #[tokio::test]
-async fn a_catalog_of_four_mailboxes_still_restores() {
+async fn a_large_catalog_prefers_the_store_the_accounts_records_name() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
-    app.configure_mailbox_catalog(four_store_catalog()).unwrap();
+    let named = StoreId::from_bytes([4; 16]);
+    app.configure_mailbox_providers(four_store_catalog(), vec![named])
+        .unwrap();
     let account = AccountId::from_bytes([0x51; 32]);
-    let stores = source_ids(&app, account)
-        .await
-        .expect("a four-store catalog must not disable mailbox recovery");
-    assert!(!stores.is_empty());
-    assert!(
-        stores.len() <= 3,
-        "the restore keeps its bounded source set: {stores:?}"
+    assert_eq!(
+        source_ids(&app, account).await.unwrap(),
+        vec![named],
+        "the named mailbox wins over catalog order"
     );
+}
+
+/// Review 2026-11-24: when a larger catalog names no store, the previous `Unsupported` refusal
+/// stands instead of silently taking the first three.
+#[tokio::test]
+async fn a_large_catalog_with_no_named_store_is_unsupported() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+    app.configure_mailbox_providers(four_store_catalog(), vec![])
+        .unwrap();
+    let account = AccountId::from_bytes([0x51; 32]);
+    assert!(matches!(
+        source_ids(&app, account).await,
+        Err(AccountRestoreReason::Unsupported)
+    ));
 }
 
 /// MEDIUM-2: when the account owns stores, the current receive mailbox is first even with a

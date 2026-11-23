@@ -66,9 +66,10 @@ impl GatheredMailboxRecovery {
 
 /// Uses the account's owned stores when it has any: the current/designated receive mailbox
 /// first, then the remaining owned stores by their last authenticated control revision, at
-/// most three. A words-only device with no owned stores falls back to at most three configured
-/// catalog entries. A larger configuration needs explicit selection; it cannot silently fan
-/// out root recovery to every catalog entry.
+/// most three. A words-only device with no owned stores falls back to the catalog: up to three
+/// entries are read directly, but a larger catalog is ambiguous, so only the entries the
+/// account's records name are gathered; if none or more than three are named, the previous
+/// `Unsupported` refusal stands rather than guessing from catalog order.
 pub(super) async fn source_ids(
     app: &Arc<crate::HubApp>,
     account: AccountId,
@@ -110,11 +111,22 @@ pub(super) async fn source_ids(
     let catalog = app
         .mailbox_catalog()
         .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-    Ok(catalog
+    let stores = catalog
         .stores()
-        .take(3)
         .map(|source| source.pin().store_id())
-        .collect())
+        .collect::<Vec<_>>();
+    if stores.len() <= 3 {
+        return Ok(stores);
+    }
+    let named = app.mailbox_providers().unwrap_or_default();
+    let selected = stores
+        .into_iter()
+        .filter(|store| named.contains(store))
+        .collect::<Vec<_>>();
+    if selected.is_empty() || selected.len() > 3 {
+        return Err(AccountRestoreReason::Unsupported);
+    }
+    Ok(selected)
 }
 
 /// The at most three owned sources: the designated receive mailboxes first in their configured
