@@ -17,7 +17,7 @@ export const messagesMessages = {
   appearanceBackgroundNone: "Keins",
   appearanceBackgroundAccent: "Akzent",
   appearanceManagedImage: "Dein Bild",
-  appearanceIncomingBubble: "Ihre Nachrichten",
+  appearanceIncomingBubble: "Nachrichten der anderen",
   appearanceOutgoingBubble: "Deine Nachrichten",
   appearanceBubbleRadius: "Blasenradius",
   appearanceNeutral: "Schlicht",
@@ -132,7 +132,7 @@ export const messagesMessages = {
 
   reactionFailed: "Die Reaktion konnte nicht geändert werden",
   pinMessage: "Nachricht anheften",
-  unpinMessage: "Nachricht lösen",
+  unpinMessage: "Anheftung aufheben",
   pinnedMarker: "Angeheftet",
   pinnedOpen: "Angeheftete Nachrichten",
   pinnedClose: "Angeheftete Nachrichten schließen",
@@ -142,7 +142,7 @@ export const messagesMessages = {
   pinnedMore: "Mehr anzeigen",
   pinTimeline: (name: string) => `${name} hat eine Nachricht angeheftet`,
   pinFailed: "Die Nachricht konnte nicht angeheftet werden",
-  unpinFailed: "Die Nachricht konnte nicht gelöst werden",
+  unpinFailed: "Die Anheftung konnte nicht aufgehoben werden",
   reactionError: (code: string) => commandErrorMessage("de", code, "messages.reactionError"),
 
   // Composer.

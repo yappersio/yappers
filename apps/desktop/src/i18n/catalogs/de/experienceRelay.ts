@@ -27,7 +27,7 @@ export const experienceRelayMessages = {
       return `${count} ${plural === "one" ? "Kanal" : "Kanäle"}`;
     },
     unread: (count: number) => `${count} ungelesen`,
-    voice: "Sprache hier aktiv",
+    voice: "Sprachchat hier aktiv",
     owner: "Eigentümer",
   },
   linkMap: {

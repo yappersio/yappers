@@ -2,7 +2,7 @@
 export const expressionsMessages = {
   tabs: { gif: "GIFs", stickers: "Sticker", emoji: "Emoji" },
   trigger: "Emoji, GIFs und Sticker",
-  pickerLabel: "Ausdrücke",
+  pickerLabel: "Emoji, GIFs und Sticker",
   gif: {
     search: "GIFs suchen",
     trending: "Im Trend",
@@ -57,7 +57,7 @@ export const expressionsMessages = {
       full: "Das Sticker-Paket dieses Space ist voll.",
       remove: "Aus dem Space entfernen",
       removeConfirm: "Diesen Sticker aus dem Space entfernen?",
-      permission: "Du brauchst die Berechtigung zum Verwalten von Ausdrücken.",
+      permission: "Du brauchst die Berechtigung, Emoji und Sticker zu verwalten.",
     },
   },
   space: {

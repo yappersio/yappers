@@ -43,7 +43,7 @@ export const screenShareMessages = {
     return plural === "one" ? "1 Person schaut zu" : `${count} Personen schauen zu`;
   },
   viewersLabel: "Wer zuschaut",
-  viewersTitle: "Schauen deinem Bildschirm zu",
+  viewersTitle: "Zuschauer",
   viewersEmpty: "Noch niemand. Andere im Anruf können auf Zuschauen tippen.",
   viewersClose: "Liste der Zuschauer schließen",
   watchingInCall: "Zuschauen im Anruf",
@@ -64,12 +64,12 @@ export const screenShareMessages = {
   statsPathPage: "Aufnahme: in der Seite der App",
   statsPathNative: (way: "monitor" | "crop" | "window", encoder: "hardware" | "software") =>
     `Aufnahme: eingebaut, ${
-      way === "monitor" ? "ganzer Bildschirm" : way === "crop" ? "aus dem Bildschirm ausgeschnittenes Fenster" : "Fenster"
+      way === "monitor" ? "ganzer Bildschirm" : way === "crop" ? "Fensterausschnitt aus dem Bildschirm" : "Fenster"
     } · ${encoder === "hardware" ? "GPU" : "Software"}-Encoder`,
   statsBitrate: (mbit: string, bpp: string) => `Bitrate ${mbit} Mbit/s · ${bpp} bpp`,
   statsKeyframes: (count: number) => `Keyframes ${count}`,
   statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>
-    `Verworfen ${total} (Encoder ${encoder}, Pipeline ${pipeline}, Host ${host})`,
+    `${total} verworfen (Encoder ${encoder}, Pipeline ${pipeline}, Host ${host})`,
 
   // The Go Live modal.
   goLiveTitle: "Go Live",
@@ -175,7 +175,7 @@ export const screenShareMessages = {
   watchLabel: (name: string) => `Bildschirm von ${name} ansehen`,
   watchingNow: (name: string) => `Du siehst ${name} zu`,
   stopWatching: "Zuschauen beenden",
-  stopWatchingLabel: (name: string) => `Nicht mehr ${name} zusehen`,
+  stopWatchingLabel: (name: string) => `${name} nicht mehr zusehen`,
   openStage: "Stream öffnen",
 
   // The stream stage.

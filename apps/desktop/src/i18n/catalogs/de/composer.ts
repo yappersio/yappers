@@ -35,10 +35,10 @@ export const composerMessages = {
   discardSendDetail:
     "Sie wurde nicht gesendet und hat keine andere Kopie. Das kann nicht rückgängig gemacht werden.",
   discardSendConfirm: "Nachricht verwerfen",
-  discardSendFailed: "Verwerfen nicht möglich. Versuche erneut, diese Nachricht zu verwerfen.",
+  discardSendFailed: "Die Nachricht konnte nicht verworfen werden. Versuche es erneut.",
   discardSendPending: "Nachricht wird verworfen…",
   discardSendRetry: "Verwerfen erneut versuchen",
-  discardSendChanged: "Diese Nachricht hat sich geändert, während du entschieden hast.",
+  discardSendChanged: "Diese Nachricht hat sich geändert, während du überlegt hast.",
 
   // Mentions (T22).
   mentionListLabel: "Personen, die du erwähnen kannst",

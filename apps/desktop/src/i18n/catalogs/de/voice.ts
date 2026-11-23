@@ -52,11 +52,11 @@ export const voiceMessages = {
   blockedHint: "Du hast die Person blockiert, daher hörst du sie nicht.",
 
   // Voice stage.
-  stageMeta: (count: number) => `Sprache \u00b7 ${count} verbunden`,
+  stageMeta: (count: number) => `Sprachchat \u00b7 ${count} verbunden`,
   // Before this device joins, the count is who is there, never a connection of its own.
   stageMetaHere: (count: number) => {
     const plural = new Intl.PluralRules("de-DE").select(count);
-    return plural === "one" ? "Sprache \u00b7 1 Person hier" : `Sprache \u00b7 ${count} Personen hier`;
+    return plural === "one" ? "Sprachchat \u00b7 1 Person hier" : `Sprachchat \u00b7 ${count} Personen hier`;
   },
   // The call stage's tiles and cards (M6).
   screenOf: (name: string) => `Bildschirm von ${name}`,
@@ -85,9 +85,9 @@ export const voiceMessages = {
     const plural = new Intl.PluralRules("de-DE").select(minutes);
     return plural === "one" ? "Seit 1 Minute im Anruf" : `Seit ${minutes} Minuten im Anruf`;
   },
-  stageMetaLoading: "Sprache",
+  stageMetaLoading: "Sprachchat",
   kickerChannel: (number: string) => `VC ${number}`,
-  kickerVoice: "Sprache",
+  kickerVoice: "Sprachchat",
   participantsError: "Wer in diesem Kanal ist, konnte nicht geladen werden.",
   rttShort: (ms: number) => `${ms} ms`,
   pathSelf: "Dieses Gerät",
@@ -99,7 +99,7 @@ export const voiceMessages = {
   viaRelay: "Über Relay",
   emptyTitle: "Noch ist niemand hier.",
   emptyDescription: "Tritt bei, um zu starten.",
-  joinVoice: "Sprache beitreten",
+  joinVoice: "Sprachkanal beitreten",
   callControls: "Anrufsteuerung",
   leaveShort: "Verlassen",
 
@@ -122,8 +122,8 @@ export const voiceMessages = {
 
 
   // Voice panel.
-  panelLabel: "Sprache",
-  connected: "Sprache verbunden",
+  panelLabel: "Sprachchat",
+  connected: "Sprachchat verbunden",
   joining: "Verbinden\u2026",
   connectedNoAudio: "Verbunden ohne Audio",
   channelInSpace: (channel: string, space: string) => `${channel} / ${space}`,
@@ -134,8 +134,8 @@ export const voiceMessages = {
   pingHint: "Die langsamste Verzögerung zu jemandem in diesem Anruf.",
   mute: "Stummschalten",
   deafen: "Ton aus",
-  settings: "Spracheinstellungen",
-  closeSettings: "Spracheinstellungen schließen",
+  settings: "Sprachchat-Einstellungen",
+  closeSettings: "Sprachchat-Einstellungen schließen",
   pushToTalkHint: (key: string) => `Push-to-Talk: ${key} halten`,
   transmitting: "Überträgt",
   retryMedia: "Erneut versuchen",
@@ -155,7 +155,7 @@ export const voiceMessages = {
       case "needs_update":
         return "Jemand hier muss Yappers aktualisieren, bevor mehr beitreten können.";
       case "struggling":
-        return "Deine Verbindung kämpft: Du hörst weniger Personen gleichzeitig.";
+        return "Deine Verbindung ist schwach: Du hörst weniger Personen gleichzeitig.";
       case "reconnecting":
         return "Audio wird neu verbunden\u2026";
       case "links_down":
@@ -258,7 +258,7 @@ export const voiceMessages = {
     "Sprich, um dein Mikrofon zu prüfen. Hier wird nichts gesendet.",
   micLevel: "Eingangspegel",
   micTestStarting: "Mikrofon wird gestartet…",
-  micTestListening: "Dein Mikrofon wird abgehört.",
+  micTestListening: "Dein Mikrofon wird getestet.",
   micTestInCall: "Du bist in einem Anruf; der Pegel zeigt dein Anrufmikrofon.",
   micTestMuted: "Du bist im Anruf stummgeschaltet; es wird nichts gesendet.",
   micTestFailed: "Der Mikrofontest konnte deine Geräte nicht verwenden.",

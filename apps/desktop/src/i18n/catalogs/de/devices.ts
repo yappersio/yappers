@@ -98,15 +98,15 @@ export const deviceMessages = {
   endpointNotProjected: "Nicht verfügbar",
   copyDeviceId: "Geräte-ID kopieren",
   copyEndpointId: "Netzwerk-ID kopieren",
-  copyManifestId: "Geräteliste-ID kopieren",
+  copyManifestId: "Gerätelisten-ID kopieren",
   deviceIdCopied: "Geräte-ID kopiert.",
   deviceIdCopyFailed: "Geräte-ID konnte nicht kopiert werden.",
   endpointIdCopied: "Netzwerk-ID kopiert.",
   endpointIdCopyFailed: "Netzwerk-ID konnte nicht kopiert werden.",
-  manifestCopied: "Geräteliste-ID kopiert.",
-  manifestCopyFailed: "Geräteliste-ID konnte nicht kopiert werden.",
+  manifestCopied: "Gerätelisten-ID kopiert.",
+  manifestCopyFailed: "Gerätelisten-ID konnte nicht kopiert werden.",
   technicalDetails: "Technische Details",
-  manifestId: "Geräteliste-ID",
+  manifestId: "Gerätelisten-ID",
   revokeExplanation:
     "Meldet dieses Gerät ab. Es kann keine neuen Nachrichten lesen oder für dich handeln.",
   revokeLocalNote:
@@ -124,16 +124,16 @@ export const deviceMessages = {
   comparisonApproverStep: "Das neue Gerät zeigt vier Wörter. Fahre nur fort, wenn sie gleich sind.",
   comparisonApproverAccount: "Hinzufügen zu",
   comparisonNoName: "Kein Name festgelegt",
-  comparisonMatch: "Sie stimmen überein",
-  comparisonMismatch: "Sie stimmen nicht überein",
+  comparisonMatch: "Wörter stimmen überein",
+  comparisonMismatch: "Wörter stimmen nicht überein",
   comparisonApproverConfirmed: "Warten auf das neue Gerät…",
   comparisonWhy: "Warum Wörter?",
   comparisonWhyBody:
-    "Übereinstimmende Wörter bedeuten, dass deine beiden Geräte miteinander sprechen, nicht mit jemandem, der deinen Code kopiert hat. Keine Wörter auf dem anderen Gerät? Wähle „Sie stimmen nicht überein“.",
+    "Übereinstimmende Wörter bedeuten, dass deine beiden Geräte miteinander sprechen, nicht mit jemandem, der deinen Code kopiert hat. Keine Wörter auf dem anderen Gerät? Wähle „Wörter stimmen nicht überein“.",
   pairingAuthorityExplanation:
     "Das neue Gerät erhält vollen Zugriff auf dein Konto.",
   pairingEnterCode: "Code stattdessen eingeben",
-  showCodeStep: "Wähle auf deinem neuen Gerät „Mit einem anderen Gerät koppeln“. Ein Telefon scannt diesen QR-Code; ein Computer tippt den Kurzcode ein.",
+  showCodeStep: "Wähle auf deinem neuen Gerät „Anderes Gerät koppeln“. Ein Telefon scannt diesen QR-Code; ein Computer tippt den Kurzcode ein.",
   shortCodeLabel: "Kurzcode",
   longCodeToggle: "Langen Code anzeigen",
   enterCodeInstead: "Code stattdessen eingeben",
@@ -144,9 +144,9 @@ export const deviceMessages = {
     "Scanne ihn nur mit deinem eigenen Gerät. Zeige ihn nicht in einer Bildschirmfreigabe oder auf einem Foto.",
   reachingNewDevice: "Verbinden…",
   comparisonApproverStepReverse:
-    "Tippe die vier Wörter, die dein neues Gerät zeigt, und wähle dann „Sie stimmen überein“.",
+    "Tippe die vier Wörter, die dein neues Gerät zeigt, und wähle dann „Wörter stimmen überein“.",
   comparisonWhyBodyReverse:
-    "Keine Wörter auf deinem neuen Gerät? Jemand anderes hat diesen Code verwendet. Wähle „Sie stimmen nicht überein“.",
+    "Keine Wörter auf deinem neuen Gerät? Jemand anderes hat diesen Code verwendet. Wähle „Wörter stimmen nicht überein“.",
   pairingApproved: "Gerät bestätigt",
   pairingApprovedDetail: "Das Gerät wurde hinzugefügt. Es kann einen Moment dauern, bis es aufholt.",
   adminSeedExplanation:
@@ -242,7 +242,7 @@ export const deviceMessages = {
     },
     continueWithoutBackup: "Backup überspringen",
     skipTitle: "Ohne dein Backup starten?",
-    skipDescription: "Deine Freunde behalten dein altes Backup vorerst. Sobald du wieder sicherst, ersetzt es ihres.",
+    skipDescription: "Deine Freunde behalten dein altes Backup vorerst. Sobald du wieder sicherst, ersetzt dein Backup das alte deiner Freunde.",
     continue: "Weiter",
     reviewTitle: "Ungenutzte Geräte entfernen",
     reviewLead: "Bis du sie entfernst, können diese Geräte deine neuen Nachrichten weiterhin lesen.",
@@ -255,7 +255,7 @@ export const deviceMessages = {
       const plural = new Intl.PluralRules("de-DE").select(count);
       return plural === "one" ? "1 Gerät entfernen?" : `${count} Geräte entfernen?`;
     },
-    removeDescription: "Sie bekommen deine Nachrichten nicht mehr. Ein Gerät, das du noch hast, kann erneut gekoppelt werden.",
+    removeDescription: "Die Geräte bekommen deine Nachrichten nicht mehr. Ein Gerät, das du noch hast, kann erneut gekoppelt werden.",
     removed: (count: number) => {
       const plural = new Intl.PluralRules("de-DE").select(count);
       return plural === "one" ? "1 Gerät entfernt" : `${count} Geräte entfernt`;

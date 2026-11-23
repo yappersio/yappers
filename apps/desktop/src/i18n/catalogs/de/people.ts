@@ -41,7 +41,7 @@ export const peopleMessages = {
   moreActions: (name: string) => `Weitere Aktionen für ${name}`,
   blockContactTitle: "Person blockieren",
   blockContactDetail: (name: string) =>
-    `Blockiere ${name}? Anfragen und Nachrichten dieser Person werden abgelehnt.`,
+    `${name} blockieren? Anfragen und Nachrichten dieser Person werden abgelehnt.`,
   blockContactBoundary:
     "Dein bisheriger Nachrichtenverlauf bleibt erhalten.",
   unblock: "Blockierung aufheben",
@@ -72,9 +72,9 @@ export const peopleMessages = {
   emptyAcceptedOr: "ODER",
   emptyPendingTitle: "Keine Anfragen",
   emptyPendingDetail: "Freundschaftsanfragen, die du sendest oder bekommst, warten hier.",
-  emptyIgnoredTitle: "Niemand ignoriert",
+  emptyIgnoredTitle: "Keine ignorierten Anfragen",
   emptyIgnoredDetail: "Anfragen, die du ignorierst, warten hier, außer Sichtweite.",
-  emptyBlockedTitle: "Niemand blockiert",
+  emptyBlockedTitle: "Keine blockierten Personen",
   emptyBlockedDetail: "Personen, die du blockierst, können dir keine Nachrichten oder Anfragen senden.",
   noSearchResults: "Keine passenden Personen in dieser Gruppe.",
   profileRequiredForRequest:
@@ -85,13 +85,13 @@ export const peopleMessages = {
       detail: "Sie geht raus, sobald du online bist. Halte Yappers geöffnet.",
     },
     retry_later: {
-      title: "Sie können gerade keine Anfragen annehmen",
+      title: "Die Person kann gerade keine Anfragen annehmen",
       detail: "Yappers sendet deine später erneut.",
     },
   },
   sendRequest: "Anfrage senden",
   requestSent: "Anfrage gesendet",
-  askForFriendCode: "Bitte um den Freundescode",
+  askForFriendCode: "Frag nach dem Freundescode",
   sendingRequest: "Wird gesendet…",
   preparingRequest: "Anfrage wird vorbereitet…",
   requestSources: {

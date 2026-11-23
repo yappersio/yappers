@@ -69,7 +69,7 @@ export const diagnosticsMessages = {
   attachmentTransferBytes: "Bytes",
   attachmentTransferTime: "Zeit",
   attachmentTransferRanges: "Bereiche",
-  attachmentTransferHolders: "Halte",
+  attachmentTransferHolders: "Quellen",
   attachmentTransferTransport: "Transport",
   attachmentTransferRetries: "Wiederholungen",
   attachmentTransferStalls: "Stockungen",

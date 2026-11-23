@@ -30,7 +30,7 @@ export const presenceMessages = {
     loadFailedTitle: "Einstellungen konnten nicht geladen werden",
     loadFailed: "Die Präsenzeinstellungen dieses Geräts konnten nicht gelesen werden.",
     saveFailedTitle: "Änderung wurde nicht gespeichert",
-    saveFailedApplied: "Sie gilt, bis Yappers neu startet.",
+    saveFailedApplied: "Die Änderung gilt, bis Yappers neu startet.",
     saveFailedUnchanged: "Es wurde nichts geändert.",
     saveFailedUnknown: "Diese Schalter sind vielleicht veraltet. Öffne die Seite neu.",
   },

@@ -13,7 +13,7 @@ export const activityMessages = {
   title: "Netzwerkaktivität",
   recentPackets: (count: number) => {
     const plural = new Intl.PluralRules("de-DE").select(count);
-    return plural === "one" ? "Neuester 1 Eintrag" : `Neueste ${count} Einträge`;
+    return plural === "one" ? "Neuester Eintrag" : `Neueste ${count} Einträge`;
   },
   showAll: "Alle Aktivitäten anzeigen",
   allActivity: "Alle Netzwerkaktivitäten",
@@ -42,7 +42,7 @@ export const activityMessages = {
   waiting: "Warten",
   waitingGroup: (count: number, peerName: string, morePages: boolean) => {
     const plural = new Intl.PluralRules("de-DE").select(count);
-    return `${morePages ? "Mindestens " : ""}${count} ${plural === "one" ? "Nachricht wartet" : "Nachrichten warten"} an ${peerName}`;
+    return `${morePages ? "Mindestens " : ""}${count} ${plural === "one" ? "Nachricht wartet" : "Nachrichten warten"} für ${peerName}`;
   },
   waitingGroupScope: "Öffne die Gruppe, um jede Zustellung zu sehen.",
   deliveryExplanation: "Zustellstatus",

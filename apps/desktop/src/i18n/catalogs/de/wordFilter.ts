@@ -69,7 +69,7 @@ export const wordFilterMessages = {
 
     presetsTitle: "Eingebaute Listen",
     presetsLead:
-      "Gängige Listen für vulgäre Sprache. Ihre Wörter bleiben verborgen.",
+      "Gängige Listen für vulgäre Sprache. Die Wörter darin bleiben verborgen.",
     presetNames: { english: "Englische Liste", turkish: "Türkische Liste" },
     presetOff: "Aus",
 
@@ -106,7 +106,7 @@ export const wordFilterMessages = {
     saveOverwriteDetail:
       "Ein anderer Moderator hat ihn inzwischen geändert. Beim Speichern werden seine Änderungen ersetzt.",
     saveConfirmAction: "Speichern",
-    saveChanged: "Der Wortfilter hat sich geändert, während du entschieden hast. Nichts wurde gespeichert.",
+    saveChanged: "Der Wortfilter hat sich geändert, während du überlegt hast. Nichts wurde gespeichert.",
 
     // The queue of held messages.
     queueTitle: "Zurückgehaltene Nachrichten",
@@ -192,7 +192,7 @@ export const wordFilterMessages = {
   note: {
     waiting: "Wartet auf Prüfung",
     forAuthor: "Nur du und Moderatoren können sie sehen, bis jemand sie genehmigt.",
-    forModerator: "Nur ihr Autor und Moderatoren können sie sehen, bis jemand sie genehmigt.",
+    forModerator: "Nur der Autor und Moderatoren können sie sehen, bis jemand sie genehmigt.",
     matched: (entries: string): string => `Treffer: ${entries}`,
     approve: "Genehmigen",
     deleteHeld: "Löschen",

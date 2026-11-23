@@ -21,16 +21,22 @@ export const settingsMessages = {
   downloadsRemoveAll: "Alle entfernen",
   downloadsRemoveAllTitle: "Alle Dateien von diesem Gerät entfernen?",
   downloadsRemoveAllConfirm: "Von dir gesendete Dateien bleiben. Andere können den Rest nicht mehr von dir herunterladen.",
-  downloadsRemovedAll: (removed: number, kept: number): string =>
-    kept > 0 ? `${removed} entfernt, ${kept} in Verwendung bleiben.` : `${removed} entfernt.`,
+  downloadsRemovedAll: (removed: number, kept: number): string => {
+    if (kept === 0) return `${removed} entfernt.`;
+    const plural = new Intl.PluralRules("de-DE").select(kept);
+    return `${removed} entfernt, ${kept} ${plural === "one" ? "bleibt" : "bleiben"} in Verwendung.`;
+  },
   cacheTitle: "Cache",
   cacheEmpty: "Nichts zu leeren.",
   cacheClear: "Cache leeren",
   cacheConfirmTitle: "Den Cache leeren?",
   cacheConfirm: (size: string): string =>
     `Entfernt ${size} Space-Dateien anderer von diesem Gerät. Dateien aus Direktnachrichten und deine eigenen Uploads bleiben.`,
-  cacheCleared: (size: string, kept: number): string =>
-    kept > 0 ? `${size} freigegeben, ${kept} in Verwendung bleiben.` : `${size} freigegeben.`,
+  cacheCleared: (size: string, kept: number): string => {
+    if (kept === 0) return `${size} freigegeben.`;
+    const plural = new Intl.PluralRules("de-DE").select(kept);
+    return `${size} freigegeben, ${kept} ${plural === "one" ? "bleibt" : "bleiben"} in Verwendung.`;
+  },
   downloadsError: (code: string) =>
     code === "download_held"
       ? "Diese Datei wird gerade verwendet. Versuche es später erneut."
@@ -72,8 +78,8 @@ export const settingsMessages = {
   accountBackupWaitingUnlock: "Backup wartet auf Entsperrung.",
   accountBackupFinishPrompt: "Deine Backup-Datei ist bereit zum Importieren.",
   accountBackupNoFriends: "Füge Freunde hinzu, um vertrauenswürdige Freunde auszuwählen.",
-  accountBackupBuddyVerified: (ago: string) => `Sie schützen dich, bestätigt ${ago}`,
-  accountBackupBuddyVerifiedNow: "Sie schützen dich, gerade eben bestätigt",
+  accountBackupBuddyVerified: (ago: string) => `Du bist geschützt, bestätigt ${ago}`,
+  accountBackupBuddyVerifiedNow: "Du bist geschützt, gerade eben bestätigt",
   accountBackupBuddyMutual: (name: string) => `${name} bewahrt dein Backup auf; noch nicht geprüft`,
   accountBackupBuddyWaiting: (name: string) => `Wartet darauf, dass ${name} dir ebenfalls vertraut`,
   accountBackupBuddyTrustsYou: (name: string) => `${name} hat dich gebeten, vertrauenswürdige Freunde zu werden`,
@@ -173,7 +179,7 @@ export const settingsMessages = {
   discardChanges: "Verwerfen",
   statusNotPresence: "Wird Freunden angezeigt, nicht dein Online-Status.",
   appearanceTitle: "Darstellung",
-  renderingTitle: "Wiedergabe",
+  renderingTitle: "Rendering",
   material: "Material",
   materialGlass: "Glas",
   materialTinted: "Getönt",
@@ -258,7 +264,7 @@ export const settingsMessages = {
   sharingTitle: "Teilen",
   usageTitle: "Nutzung",
   storageTitle: "Speicher",
-  storageFile: "Datei speichern",
+  storageFile: "Speicherdatei",
   storageLastCleanup: "Letzte Bereinigung",
   storageResultNever: "Noch nicht ausgeführt",
   storageResultStarted: "Letztes Mal unterbrochen",
@@ -296,7 +302,7 @@ export const settingsMessages = {
   oldDataLoadFailed: "Die alten Datenordner konnten nicht gelesen werden.",
   reshare: "Erneut teilen",
   pause: "Pausieren",
-  pauseDetail: "Höre auf, Kopien bereitzustellen, bis du fortsetzt, laufende Übertragungen eingeschlossen",
+  pauseDetail: "Pausiert das Bereitstellen von Kopien bis zum Fortsetzen; laufende Übertragungen werden ebenfalls angehalten.",
   resources: "Ressourcen",
   cacheSize: "Cache-Größe",
   /** `used` is the formatted size the copies take now. */
@@ -316,7 +322,7 @@ export const settingsMessages = {
   releaseCopiesEstimate: (count: number, bytes: string) =>
     `Etwa ${count} Kopien (${bytes}) werden entfernt. Deine Uploads und empfangenen Chat-Dateien bleiben; ein erneuter Download braucht jemanden, der online ist.`,
   releaseCopiesConfirm: "Speichern und freigeben",
-  releaseCopiesChanged: "Diese Einstellungen haben sich geändert, während du entschieden hast.",
+  releaseCopiesChanged: "Diese Einstellungen haben sich geändert, während du überlegt hast.",
   conditions: "Bedingungen",
   network: "Netzwerk",
   battery: "Akku",

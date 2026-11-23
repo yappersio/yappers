@@ -61,9 +61,9 @@ export const spaceAdminMessages = {
       content_pruned: "Alte Nachrichten gelöscht",
       slow_mode_set: "Slow-Modus geändert",
       new_member_wait_set: "Wartezeit für neue Mitglieder geändert",
-      sound_added: "Ton hinzugefügt",
-      sound_updated: "Ton geändert",
-      sound_removed: "Ton entfernt"
+      sound_added: "Sound hinzugefügt",
+      sound_updated: "Sound geändert",
+      sound_removed: "Sound entfernt"
     },
     count: (count: number) => `${count} Einträge auf dieser Seite`,
   },
@@ -148,11 +148,11 @@ export const spaceAdminMessages = {
     joining: "Beitritt",
     requests: "Beitrittsanfragen",
     history: "Verlauf",
-    expressions: "Ausdrücke",
+    expressions: "Emoji und Sticker",
     roles: "Rollen",
     moderation: "Moderation",
     members: "Mitglieder",
-    sounds: "Töne",
+    sounds: "Sounds",
   },
   // Space settings > Members: who owns the Space, and the owner's transfer.
   ownerLabel: "Eigentümer",
@@ -163,7 +163,7 @@ export const spaceAdminMessages = {
   offerNobody: "Es ist niemand anderes in diesem Space, dem du es anbieten könntest.",
   backdropLabel: "Hintergrund",
   backdropHint: "Nur auf diesem Gerät.",
-  removeAvatarTitle: "Den Space-Avatar entfernen?",
+  removeAvatarTitle: "Das Space-Symbol entfernen?",
   removeAvatarDetail: "Alle sehen stattdessen die erzeugte Kunst des Space.",
   categoriesCount: (count: number) => {
     const plural = new Intl.PluralRules("de-DE").select(count);
@@ -173,7 +173,7 @@ export const spaceAdminMessages = {
   renameCategoryAction: (name: string) => `Benenne ${name} um`,
   archiveCategoryAction: (name: string) => `${name} archivieren`,
   archiveCategoryTitle: (name: string) => `Kategorie ${name} archivieren?`,
-  archiveCategoryDetail: "Die Kategorie verschwindet für alle. Ihre Kanäle und Nachrichten bleiben.",
+  archiveCategoryDetail: "Die Kategorie verschwindet für alle. Die Kanäle und Nachrichten darin bleiben.",
   joinPolicyDescription: (policy: ScopedJoinPolicy) => {
     switch (policy) {
       case "invite_only":

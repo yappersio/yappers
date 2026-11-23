@@ -67,13 +67,13 @@ export const shellMessages = {
     create: "Neuer Space",
     join: "Mit Code oder Link beitreten",
     unread: (count: number) => `${count} ungelesen`,
-    voiceLive: "Sprache verbunden",
+    voiceLive: "Sprachchat verbunden",
     refreshing: "wird aktualisiert",
     owner: "Eigentümer",
     syncingSpace: "Space wird synchronisiert",
     syncing: {
       connecting: "synchronisiert",
-      noPeerReachable: "wartet auf ein online Mitglied",
+      noPeerReachable: "wartet auf ein Mitglied, das online ist",
       unreachable: "konnte nicht synchronisieren",
     },
     spaceItem: (name: string, facts: readonly string[]) =>
@@ -81,7 +81,7 @@ export const shellMessages = {
     groupItem: (name: string, count: number) => `${name}, Gruppe mit ${count}`,
     itemMenu: (name: string) => `Aktionen für ${name}`,
     pin: "Anheften",
-    unpin: "Lösen",
+    unpin: "Anheftung aufheben",
     moveEarlier: "Nach oben verschieben",
     moveLater: "Nach unten verschieben",
     moveToGroup: "In Gruppe verschieben",
@@ -109,7 +109,7 @@ export const shellMessages = {
     online: (formatted: string) => `${formatted} online`,
     syncing: {
       connecting: "Synchronisiert",
-      noPeerReachable: "Wartet auf ein online Mitglied",
+      noPeerReachable: "Wartet auf ein Mitglied, das online ist",
       unreachable: "Konnte nicht synchronisieren",
     },
     retry: "Erneut versuchen",
@@ -118,12 +118,12 @@ export const shellMessages = {
   syncingSpace: {
     state: {
       connecting: "Synchronisiert…",
-      noPeerReachable: "Wartet auf ein online Mitglied",
+      noPeerReachable: "Wartet auf ein Mitglied, das online ist",
       unreachable: "Konnte nicht synchronisieren",
     },
     step: {
       connecting: "Dieser Space wird von einem Mitglied geladen.",
-      noPeerReachable: "Wartet auf ein online Mitglied",
+      noPeerReachable: "Wartet auf ein Mitglied, das online ist",
       unreachable: "Konnte nicht synchronisieren",
     },
     lastTried: (ago: string) => `Zuletzt versucht ${ago}`,
@@ -177,7 +177,7 @@ export const shellMessages = {
     friendCodeGetFailed: "Der Freundescode konnte nicht erstellt werden. Versuche es erneut.",
   },
   voiceChip: {
-    open: (place: string) => `Sprache: ${place}. Sprachpanel öffnen`,
+    open: (place: string) => `Sprachchat: ${place}. Sprachpanel öffnen`,
     mute: "Stummschalten",
     unmute: "Ton an",
     leave: "Trennen",
@@ -217,7 +217,7 @@ export const shellMessages = {
       windowMenu: "Fenstermenü",
       contextMenu: "Menü des fokussierten Elements",
       closeLayer: "Schließen, abbrechen oder leeren",
-      editLast: "Letzte Nachricht bearbeiten, bei leerem Eingabefeld",
+      editLast: "Letzte Nachricht bearbeiten, wenn das Eingabefeld leer ist",
       sharedContent: "Geteilte Medien, Dateien und Links dieser Unterhaltung",
       mute: "Stummschalten",
       deafen: "Ton aus",
