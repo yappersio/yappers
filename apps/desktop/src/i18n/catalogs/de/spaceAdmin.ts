@@ -120,7 +120,7 @@ export const spaceAdminMessages = {
   offlineReach: "Nachrichten erreichen sie, wenn sie zurück sind",
   showAll: (total: number) => {
     const plural = new Intl.PluralRules("de-DE").select(total);
-    return plural === "one" ? "Zeige das 1 Mitglied" : `Zeige alle ${total} Mitglieder`;
+    return plural === "one" ? "Zeige das einzige Mitglied" : `Zeige alle ${total} Mitglieder`;
   },
   showHereNow: "Zeige, wer hier ist",
   spaceIdLabel: "Space-ID",
