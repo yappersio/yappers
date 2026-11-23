@@ -4,6 +4,8 @@
 // the QR code, block confirmation, and so on) once it rebuilds these
 // screens.
 
+import { accountId } from "../ids.mjs";
+
 export const PEOPLE_HOME_SCENARIOS = [
   { id: "mobile-blocked", world: "default", route: "/people/blocked" },
   { id: "mobile-people-search", world: "default", route: "/people", steps: [
@@ -43,6 +45,18 @@ export const PEOPLE_HOME_SCENARIOS = [
   },
   { id: "home-no-profile", world: "empty", route: "/home" },
   { id: "people-friends", world: "default", route: "/people" },
+  {
+    id: "friend-profile-safety-words",
+    world: "default",
+    route: "/people",
+    params: { profile: accountId("aiko") },
+    steps: [
+      { kind: "wait-for", selector: "[data-person-profile]" },
+      { kind: "click-target", selector: "[data-friend-safety-verify]" },
+      { kind: "wait-for", selector: "[data-scope=friend-safety][data-part=words]" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
   {
     id: "people-deep-link-short-code",
     world: "default",
