@@ -248,15 +248,13 @@ pub(crate) struct RendezvousHandler {
     claimant: IrohEndpointId,
     secrets: Arc<RestoreRendezvousSecrets>,
     candidates: mpsc::Sender<(IrohEndpointAddr, AccountId)>,
-    /// The friend accounts this attempt already queued a candidate of, with the endpoints it
-    /// answered from (newest hints kept up to [`MAX_HINTS_PER_HOLDER`]).
-    holders: Arc<Mutex<BTreeMap<AccountId, BTreeSet<IrohEndpointId>>>>,
+    /// The friend accounts this attempt already queued a candidate of, with the newest address
+    /// each answered from. One active candidate per holder; a later hint updates this map.
+    holders: Arc<Mutex<BTreeMap<AccountId, IrohEndpointAddr>>>,
 }
 
 /// [`RendezvousHandler::admit`]'s refusal of a holder whose earlier hint is already queued.
 const HOLDER_ALREADY_QUEUED: &str = "restore hint holder already queued";
-/// The most endpoints one friend account may offer in one restore attempt.
-const MAX_HINTS_PER_HOLDER: usize = 4;
 
 impl RendezvousHandler {
     /// The handler of the restore of `secrets`' account at `claimant` under `nonce`, and the
@@ -288,6 +286,15 @@ impl RendezvousHandler {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&holder);
+    }
+
+    /// The newest address `holder` proved, for a candidate the search is about to dial.
+    pub(crate) fn current(&self, holder: AccountId) -> Option<IrohEndpointAddr> {
+        self.holders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&holder)
+            .cloned()
     }
 
     fn holders_full(&self) -> bool {
@@ -333,21 +340,20 @@ impl RendezvousHandler {
         )
         .ok_or("restore hint route")?;
         let mut holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_new = !holders.contains_key(&hint.holder_account_id);
-        if is_new && holders.len() >= MAX_RENDEZVOUS_HOLDERS {
-            return Err("restore hint holder limit");
+        if let Some(held) = holders.get(&hint.holder_account_id) {
+            if held.id == destination.id {
+                return Err(HOLDER_ALREADY_QUEUED);
+            }
+            holders.insert(hint.holder_account_id, destination.clone());
+            return Ok(destination);
         }
-        let endpoints = holders.entry(hint.holder_account_id).or_default();
-        if endpoints.contains(&hint.holder_endpoint_id) {
-            return Err(HOLDER_ALREADY_QUEUED);
-        }
-        if endpoints.len() >= MAX_HINTS_PER_HOLDER {
+        if holders.len() >= MAX_RENDEZVOUS_HOLDERS {
             return Err("restore hint holder limit");
         }
         self.candidates
             .try_send((destination.clone(), hint.holder_account_id))
             .map_err(|_| "restore hint queue closed")?;
-        endpoints.insert(hint.holder_endpoint_id);
+        holders.insert(hint.holder_account_id, destination.clone());
         Ok(destination)
     }
 }

@@ -492,27 +492,25 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
         "no refused hint queued a candidate"
     );
 
-    // The friend takes one slot; a second device of the same friend is an extra bounded hint,
-    // not a new slot, and is queued too.
+    // The friend takes one slot; a newer device of the same friend replaces the stored address
+    // without adding a second candidate.
     let admitted = handler.admit(&hint, endpoint_id(10), now).unwrap();
     assert_eq!(admitted.id.as_bytes(), endpoint_id(10).as_bytes());
     assert_eq!(candidates.try_recv().unwrap().0, admitted);
     let sibling = holder_hint(&friend, &restore, endpoint_id(12), routes());
     let sibling = handler.admit(&sibling, endpoint_id(12), now).unwrap();
-    assert_eq!(candidates.try_recv().unwrap().0, sibling);
-    let extra = endpoint_id(13);
-    let extra_hint = holder_hint(&friend, &restore, extra, routes());
-    handler.admit(&extra_hint, extra, now).unwrap();
-    assert!(candidates.try_recv().is_ok());
-    let fifth = endpoint_id(14);
-    let fifth_hint = holder_hint(&friend, &restore, fifth, routes());
-    handler.admit(&fifth_hint, fifth, now).unwrap();
-    assert!(candidates.try_recv().is_ok());
-    let sixth = endpoint_id(15);
-    let sixth_hint = holder_hint(&friend, &restore, sixth, routes());
+    assert_eq!(sibling.id.as_bytes(), endpoint_id(12).as_bytes());
+    assert!(candidates.try_recv().is_err(), "still one candidate");
     assert_eq!(
-        handler.admit(&sixth_hint, sixth, now),
-        Err("restore hint holder limit")
+        handler
+            .current(peer(9))
+            .map(|address| *address.id.as_bytes()),
+        Some(*endpoint_id(12).as_bytes())
+    );
+    let same = holder_hint(&friend, &restore, endpoint_id(12), routes());
+    assert_eq!(
+        handler.admit(&same, endpoint_id(12), now),
+        Err("restore hint holder already queued")
     );
 
     // Friends past the limit are refused, and every admitted friend was queued.

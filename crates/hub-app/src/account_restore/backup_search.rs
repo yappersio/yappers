@@ -1324,6 +1324,11 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 let (Some((candidate, holder)), Some(app)) = (candidate, app.upgrade()) else {
                     break;
                 };
+                let candidate = search
+                    .prepared
+                    .handler
+                    .current(holder)
+                    .unwrap_or(candidate);
                 tracing::info!(?holder, "restore: a friend offered the held backup; asking its device");
                 let endpoint = search.endpoint.clone();
                 let identity = search.identity;
