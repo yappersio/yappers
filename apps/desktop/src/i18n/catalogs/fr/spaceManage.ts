@@ -8,69 +8,69 @@ import { commandErrorMessage } from "../../commandErrors";
 
 export const spaceManageMessages = {
   // Space settings: the name (`manage_space`).
-  spaceNameSave: "Save name",
-  spaceNameSaved: "Name saved.",
+  spaceNameSave: "Enregistrer le nom",
+  spaceNameSaved: "Nom enregistré.",
 
   // Space settings: deleting the Space (the owner only).
-  deleteSpaceHeading: "Delete this Space",
-  deleteSpaceHint: "It disappears for every member. This cannot be undone.",
-  deleteSpaceButton: "Delete Space",
-  deleteSpaceTitle: (name: string) => `Delete ${name}?`,
+  deleteSpaceHeading: "Supprimer ce Space",
+  deleteSpaceHint: "Il disparaît pour tous les membres. C'est irréversible.",
+  deleteSpaceButton: "Supprimer le Space",
+  deleteSpaceTitle: (name: string) => `Supprimer ${name} ?`,
   deleteSpaceDetail:
-    "It disappears for every member. This can't be undone.",
-  deleteSpaceTypePrompt: (name: string) => `Type ${name} to delete it.`,
-  deleteSpaceConfirm: "Delete Space",
-  deleteSpaceStale: "This Space was deleted meanwhile.",
+    "Il disparaît pour tous les membres. C'est irréversible.",
+  deleteSpaceTypePrompt: (name: string) => `Tape ${name} pour le supprimer.`,
+  deleteSpaceConfirm: "Supprimer le Space",
+  deleteSpaceStale: "Ce Space a été supprimé entre-temps.",
 
   // What the members, and the owner's other devices, are told.
-  spaceDeletedTitle: "Space deleted",
-  spaceDeletedNotice: (name: string) => `${name} was deleted.`,
-  spaceDeletedByOwnerNotice: (name: string) => `${name} was deleted by its owner.`,
+  spaceDeletedTitle: "Space supprimé",
+  spaceDeletedNotice: (name: string) => `${name} a été supprimé.`,
+  spaceDeletedByOwnerNotice: (name: string) => `${name} a été supprimé par son propriétaire.`,
 
   // A channel's actions menu and its edit form.
-  editChannel: "Edit channel…",
-  editChannelTitle: (name: string) => `Edit #${name}`,
-  channelTopicLabel: "Topic",
-  channelTopicHint: "Shown in the channel's header. Optional.",
-  channelTopicTooLong: "That topic is too long.",
-  channelEditGone: (name: string) => `#${name} was deleted while you were editing it.`,
+  editChannel: "Modifier le salon…",
+  editChannelTitle: (name: string) => `Modifier #${name}`,
+  channelTopicLabel: "Sujet",
+  channelTopicHint: "Affiché dans l'en-tête du salon. Facultatif.",
+  channelTopicTooLong: "Ce sujet est trop long.",
+  channelEditGone: (name: string) => `#${name} a été supprimé pendant que tu le modifiais.`,
 
   // Deleting a channel.
-  deleteChannel: "Delete channel…",
-  deleteChannelTitle: (name: string) => `Delete #${name}?`,
+  deleteChannel: "Supprimer le salon…",
+  deleteChannelTitle: (name: string) => `Supprimer #${name} ?`,
   deleteChannelDetail:
-    "It disappears for every member, with its messages. This can't be undone.",
+    "Il disparaît pour tous les membres, avec ses messages. C'est irréversible.",
   deleteChannelVoiceDetail:
-    "It disappears for everyone and its call ends. This can't be undone.",
-  deleteChannelConnected: "You are in its call, so deleting it disconnects you.",
+    "Il disparaît pour tout le monde et son appel se termine. C'est irréversible.",
+  deleteChannelConnected: "Tu es dans son appel, le supprimer te déconnectera.",
   deleteChannelConnectedSharing:
-    "Deleting it disconnects you and stops your stream.",
-  deleteChannelConfirm: "Delete channel",
-  deleteChannelStale: "This channel was deleted meanwhile.",
+    "Le supprimer te déconnecte et arrête ton partage.",
+  deleteChannelConfirm: "Supprimer le salon",
+  deleteChannelStale: "Ce salon a été supprimé entre-temps.",
 
   // Where a channel or a category is created from.
-  createChannelIn: (category: string) => `Create a channel in ${category}`,
-  createCategoryTitle: "Create a category",
-  channelListActions: "Channel list actions",
+  createChannelIn: (category: string) => `Créer un salon dans ${category}`,
+  createCategoryTitle: "Créer une catégorie",
+  channelListActions: "Actions de la liste des salons",
 
   // A category header's actions menu (right click, long press): rename, create here, delete.
-  categoryActions: (name: string) => `Actions for ${name}`,
-  renameCategory: "Rename category…",
-  createChannelHere: "Create channel here",
-  deleteCategory: "Delete category…",
-  collapseCategory: "Collapse",
-  expandCategory: "Expand",
+  categoryActions: (name: string) => `Actions pour ${name}`,
+  renameCategory: "Renommer la catégorie…",
+  createChannelHere: "Créer un salon ici",
+  deleteCategory: "Supprimer la catégorie…",
+  collapseCategory: "Replier",
+  expandCategory: "Déplier",
   categoryPermissions: "Permissions…",
-  deleteCategoryTitle: (name: string) => `Delete category ${name}?`,
-  deleteCategoryDetail: "Its channels stay and move to no category.",
-  deleteCategoryConfirm: "Delete category",
+  deleteCategoryTitle: (name: string) => `Supprimer la catégorie ${name} ?`,
+  deleteCategoryDetail: "Ses salons restent et passent dans aucune catégorie.",
+  deleteCategoryConfirm: "Supprimer la catégorie",
 
   // The channel header's topic.
-  channelTopicShow: "Show the full topic",
-  channelTopicPanelTitle: (channelName: string) => `Topic of #${channelName}`,
+  channelTopicShow: "Afficher le sujet complet",
+  channelTopicPanelTitle: (channelName: string) => `Sujet de #${channelName}`,
 
   // The unread circle of a folded category.
-  unreadInCategory: (display: string) => `${display} unread in this category`,
+  unreadInCategory: (display: string) => `${display} non lus dans cette catégorie`,
 
-  errorMessage: (code: string | null): string => commandErrorMessage("en", code, "spaceManage.errorMessage"),
+  errorMessage: (code: string | null): string => commandErrorMessage("fr", code, "spaceManage.errorMessage"),
 } as const;

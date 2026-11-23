@@ -10,28 +10,28 @@ export const presenceMessages = {
    * `<name>` + `two`; more than three typers are not named.
    */
   typing: {
-    one: " is typing…",
+    one: " écrit…",
     comma: ", ",
-    and: " and ",
-    two: " are typing…",
-    several: "Several people are typing…",
+    and: " et ",
+    two: " écrivent…",
+    several: "Plusieurs personnes écrivent…",
   },
   settings: {
-    groupTitle: "Presence & typing",
-    groupDescription: "This device only.",
-    shareStatus: "Show when I'm online",
+    groupTitle: "Présence et saisie",
+    groupDescription: "Uniquement cet appareil.",
+    shareStatus: "Afficher quand je suis en ligne",
     shareStatusDescription:
-      "Space members see when you're online and last seen.",
-    typingIndicators: "Typing indicators",
+      "Les membres des Spaces voient quand tu es en ligne et ta dernière activité.",
+    typingIndicators: "Indicateurs de saisie",
     typingIndicatorsDescription:
-      "See when others type, and let them see you.",
+      "Vois quand les autres écrivent, et laisse-les te voir.",
     hiddenNote:
-      "People connected directly can still tell you're online.",
-    loadFailedTitle: "Couldn't load these settings",
-    loadFailed: "This device's presence settings could not be read.",
-    saveFailedTitle: "That change was not saved",
-    saveFailedApplied: "It applies until Yappers restarts.",
-    saveFailedUnchanged: "Nothing was changed.",
-    saveFailedUnknown: "These switches may be out of date. Reopen this page.",
+      "Les personnes connectées directement peuvent quand même voir que tu es en ligne.",
+    loadFailedTitle: "Impossible de charger ces réglages",
+    loadFailed: "Impossible de lire les réglages de présence de cet appareil.",
+    saveFailedTitle: "Ce changement n'a pas été enregistré",
+    saveFailedApplied: "Il s'applique jusqu'au redémarrage de Yappers.",
+    saveFailedUnchanged: "Rien n'a été modifié.",
+    saveFailedUnknown: "Ces interrupteurs peuvent être périmés. Rouvre cette page.",
   },
 } as const;
