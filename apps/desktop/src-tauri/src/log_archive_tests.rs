@@ -53,10 +53,10 @@ fn archive_content_scan_removes_messages_keys_and_tokens_from_every_log() {
         }
         if name == "about.txt" {
             assert_eq!(text.lines().count(), 5);
-            assert!(text.contains(concat!("App version: ", env!("CARGO_PKG_VERSION"))));
+            assert!(text.contains(concat!("Uygulama sürümü: ", env!("CARGO_PKG_VERSION"))));
             assert!(text.contains(env!("HUB_DESKTOP_BUILD_SOURCE_SHA")));
-            assert!(text.contains(&format!("OS: {}", std::env::consts::OS)));
-            assert!(text.contains("Look: sky-dark\nLocale: tr\n"));
+            assert!(text.contains(&format!("İşletim sistemi: {}", std::env::consts::OS)));
+            assert!(text.contains("Görünüm: sky-dark\nDil: tr\n"));
         } else {
             assert!(text.contains("reconnecting attempt=2"));
             assert!(text.contains("[redacted]"));
@@ -98,6 +98,22 @@ fn exported_contact_ids_become_per_export_pseudonyms() {
     assert_eq!(texts[1].matches("[id:1]").count(), 2);
     assert_eq!(texts[1].matches("[id:2]").count(), 1);
     assert_eq!(texts[2].matches("[id:1]").count(), 1);
+}
+
+#[test]
+fn english_about_labels_follow_an_english_export() {
+    let input: LogExportInput =
+        serde_json::from_str(r#"{"look":"lens-light","locale":"en"}"#).unwrap();
+    let mut bytes = Cursor::new(Vec::new());
+    write_archive(&mut bytes, &input, &[], None).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.into_inner())).unwrap();
+    let mut text = String::new();
+    zip.by_name("about.txt")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(text.contains(concat!("App version: ", env!("CARGO_PKG_VERSION"))));
+    assert!(text.contains("Look: lens-light\nLocale: en\n"));
 }
 
 #[test]

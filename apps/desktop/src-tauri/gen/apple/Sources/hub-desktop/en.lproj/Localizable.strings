@@ -2,3 +2,8 @@
 "WAKE_ACTIVITY" = "New activity · %@";
 "WAKE_CALL" = "Call on %@";
 "WAKE_GENERIC_CALL" = "Incoming call";
+"SCREEN_STOPPED_MESSAGE" = "The screen stopped. Try reloading it.";
+"RELOAD" = "Reload";
+"OPENING_PHOTO" = "Opening photo…";
+"CANCEL_ACTION" = "Cancel";
+"CALL_UNLOCK_REASON" = "Unlock your phone to answer the call.";

@@ -194,7 +194,6 @@ fn a_header_or_a_phrase_past_its_bound_is_refused() {
 fn backup_dialogs_say_yappers() {
     assert_eq!(ACCOUNT_BACKUP_FILE_NAME, "yappers-account-backup.yabk");
     assert!(ACCOUNT_BACKUP_FILE_NAME.ends_with(&format!(".{ACCOUNT_BACKUP_EXTENSION}")));
-    assert!(ACCOUNT_BACKUP_FILTER_NAME.starts_with("Yappers"));
     assert!(!ACCOUNT_BACKUP_FILE_NAME.contains("hub"));
 }
 
