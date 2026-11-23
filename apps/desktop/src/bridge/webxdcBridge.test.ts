@@ -8,6 +8,7 @@ import {
   parseWebxdcRealtimeChange,
   parseWebxdcStatus,
   webxdcAppRoom,
+  webxdcCatalogFetch,
   webxdcChannelInstance,
   webxdcSendChannelInstance,
   webxdcSetChannelApp,
@@ -175,5 +176,30 @@ describe("mini app bridge in app rooms (S6)", () => {
     vi.mocked(invoke).mockResolvedValueOnce({ canInstall: true, pin: null });
     await expect(webxdcAppRoom("1".repeat(64), "2".repeat(64))).resolves.toEqual({ canInstall: true, pin: null });
     expect(invoke).toHaveBeenLastCalledWith("webxdc_app_room", { request: { roomId: "1".repeat(64), channelId: "2".repeat(64) } });
+  });
+});
+
+describe("mini app catalog text", () => {
+  it("reads an unknown field and another language", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      apps: [{
+        id: "org.yappers.checklist",
+        name: { en: "Checklist", de: "Checkliste" },
+        description: { en: "A shared list.", de: "Eine gemeinsame Liste." },
+        version: "1.0.0",
+        sha256: "a".repeat(64),
+        size: 62_743,
+        licence: "MIT",
+        source: "https://github.com/yappers/yappers-apps",
+        minApi: 1,
+        supported: true,
+        permissions: ["net"],
+      }],
+      catalogSha256: "b".repeat(64),
+      keyFingerprint: "b3c9",
+    });
+    const catalog = await webxdcCatalogFetch(true);
+    expect(catalog.apps[0]?.name).toEqual({ en: "Checklist", de: "Checkliste" });
+    expect(catalog.apps[0]?.description.de).toBe("Eine gemeinsame Liste.");
   });
 });

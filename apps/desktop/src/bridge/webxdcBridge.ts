@@ -20,7 +20,7 @@ export interface WebxdcInstance {
   context: "dm" | "group" | "room";
   manifestName: string;
   iconHash: string | null;
-  /** The bundle's content hash: what the trust gate keys an app by. */
+  /** BLAKE3 of the plaintext `.xdc` bytes: the trust key every chat shares. */
   bundleHash: string;
   deliveryId: string;
   bundleContentId: string;
@@ -47,7 +47,7 @@ export interface WebxdcChannelInstance {
   context: "group" | "room";
   manifestName: string;
   iconHash: string | null;
-  /** The bundle's content hash: what the trust gate keys an app by. */
+  /** BLAKE3 of the plaintext `.xdc` bytes: the trust key every chat shares. */
   bundleHash: string;
   bundleOriginId: string;
   bundleFileName: string;
@@ -414,8 +414,9 @@ export async function webxdcRemoveInstance(instance: string): Promise<void> {
 
 export interface WebxdcCatalogApp {
   id: string;
-  name: { en: string; tr: string };
-  description: { en: string; tr: string };
+  /** Localized text: `en` is required, any other language key is accepted. */
+  name: Record<string, string>;
+  description: Record<string, string>;
   version: string;
   sha256: string;
   size: number;
@@ -433,18 +434,22 @@ export interface WebxdcCatalog {
 
 export interface WebxdcCatalogBundle {
   id: string;
-  name: { en: string; tr: string };
+  name: Record<string, string>;
   version: string;
   sha256: string;
   size: number;
   bytes: Uint8Array;
 }
 
-function localized(value: unknown, field: string): { en: string; tr: string } {
+function localized(value: unknown, field: string): Record<string, string> {
   const dto = record(value, field);
-  assertText(dto.en, `${field} en`);
-  assertText(dto.tr, `${field} tr`);
-  return { en: dto.en, tr: dto.tr };
+  if (typeof dto.en !== "string") throw new BridgeValidationError(`${field} en is invalid`);
+  const text: Record<string, string> = {};
+  for (const [language, entry] of Object.entries(dto)) {
+    if (typeof entry !== "string") throw new BridgeValidationError(`${field} ${language} is invalid`);
+    text[language] = entry;
+  }
+  return text;
 }
 
 function parseCatalogApp(value: unknown): WebxdcCatalogApp {

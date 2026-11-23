@@ -2,9 +2,10 @@
 //! verified apps out. The network and command layers live in `fetch.rs` and
 //! `mod.rs`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ed25519_dalek::{Signature, VerifyingKey};
+use hub_core::webxdc::MINIAPP_HOST_API;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,7 +19,6 @@ pub(crate) const MAX_CATALOG_APPS: usize = 500;
 /// The S2 archive bound, compressed.
 pub(crate) const MAX_APP_BYTES: u64 = 10 * 1024 * 1024;
 /// The host's `webxdc.yappers.api`.
-pub(crate) const HOST_API: u16 = 1;
 pub(crate) const MAX_API: u16 = 1_000;
 
 const MAX_ID_BYTES: usize = 64;
@@ -29,6 +29,7 @@ const MAX_DESCRIPTION_BYTES: usize = 2_000;
 const MAX_VERSION_BYTES: usize = 32;
 const MAX_URL_BYTES: usize = 2_048;
 const MAX_LICENCE_BYTES: usize = 64;
+const MAX_LANGUAGES: usize = 16;
 
 const ICON_HOSTS: &[&str] = &[
     "raw.githubusercontent.com",
@@ -37,18 +38,18 @@ const ICON_HOSTS: &[&str] = &[
 ];
 const APP_HOSTS: &[&str] = &["github.com", "objects.githubusercontent.com"];
 
-/// The catalog's localized text. Both languages are required.
+/// The catalog's localized text: a map of BCP-47-ish language key to text.
+/// `en` is required; any other language is kept, and the renderer picks the
+/// person's locale with English as the fallback.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Localized {
-    pub(crate) en: String,
-    pub(crate) tr: String,
-}
+pub(crate) struct Localized(pub(crate) BTreeMap<String, String>);
 
-/// One signed catalog entry. The download URL, size and hash are authoritative
-/// only because they arrived inside the signed bytes.
+/// One signed catalog entry. Unknown fields are ignored: a later catalog may
+/// add `permissions`, a BLAKE3 hash or another language without breaking this
+/// host. The download URL, size and hash are authoritative because they
+/// arrived inside the signed bytes.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct CatalogApp {
     pub(crate) id: String,
     pub(crate) name: Localized,
@@ -95,7 +96,7 @@ impl From<&CatalogApp> for CatalogAppView {
             licence: app.licence.clone(),
             source: app.source.clone(),
             min_api: app.min_api,
-            supported: app.min_api <= HOST_API,
+            supported: app.min_api <= MINIAPP_HOST_API,
         }
     }
 }
@@ -200,15 +201,9 @@ fn validate_app(app: &CatalogApp) -> Result<(), CatalogError> {
     if !valid_id(&app.id) {
         return Err(CatalogError::InvalidApp);
     }
-    if !bounded_text(&app.name.en, MAX_NAME_CHARS, MAX_NAME_BYTES)
-        || !bounded_text(&app.name.tr, MAX_NAME_CHARS, MAX_NAME_BYTES)
-        || !bounded_text(
-            &app.description.en,
-            MAX_DESCRIPTION_CHARS,
-            MAX_DESCRIPTION_BYTES,
-        )
-        || !bounded_text(
-            &app.description.tr,
+    if !valid_localized(&app.name, MAX_NAME_CHARS, MAX_NAME_BYTES)
+        || !valid_localized(
+            &app.description,
             MAX_DESCRIPTION_CHARS,
             MAX_DESCRIPTION_BYTES,
         )
@@ -256,6 +251,28 @@ fn bounded_text(value: &str, max_chars: usize, max_bytes: usize) -> bool {
         && value.chars().count() <= max_chars
         && value.len() <= max_bytes
         && !value.chars().any(char::is_control)
+}
+
+/// Every language's text obeys the same bound; `en` must be present and every
+/// key is one BCP-47-ish tag. A future `de` or `pt-BR` is just another entry.
+fn valid_localized(value: &Localized, max_chars: usize, max_bytes: usize) -> bool {
+    (1..=MAX_LANGUAGES).contains(&value.0.len())
+        && value
+            .0
+            .get("en")
+            .is_some_and(|text| bounded_text(text, max_chars, max_bytes))
+        && value.0.iter().all(|(language, text)| {
+            valid_language(language) && bounded_text(text, max_chars, max_bytes)
+        })
+}
+
+fn valid_language(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (2..=35).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
 
 fn valid_version(value: &str) -> bool {
@@ -380,17 +397,18 @@ mod tests {
         SigningKey::from_bytes(&[seed; 32])
     }
 
+    fn localized(en: &str, tr: &str) -> Localized {
+        Localized(BTreeMap::from([
+            ("en".to_owned(), en.to_owned()),
+            ("tr".to_owned(), tr.to_owned()),
+        ]))
+    }
+
     fn sample_app(id: &str) -> CatalogApp {
         CatalogApp {
             id: id.to_owned(),
-            name: Localized {
-                en: "Checklist".to_owned(),
-                tr: "Yapılacaklar".to_owned(),
-            },
-            description: Localized {
-                en: "A shared list.".to_owned(),
-                tr: "Ortak bir liste.".to_owned(),
-            },
+            name: localized("Checklist", "Yapılacaklar"),
+            description: localized("A shared list.", "Ortak bir liste."),
             icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icons/checklist.png"
                 .to_owned(),
             version: "1.0.0".to_owned(),
@@ -507,8 +525,18 @@ mod tests {
     #[test]
     fn field_bounds_are_enforced() {
         let cases: Vec<fn(&mut CatalogApp)> = vec![
-            |app| app.name.en = "a".repeat(MAX_NAME_CHARS + 1),
-            |app| app.description.tr = "a".repeat(MAX_DESCRIPTION_CHARS + 1),
+            |app| {
+                _ = app
+                    .name
+                    .0
+                    .insert("en".to_owned(), "a".repeat(MAX_NAME_CHARS + 1))
+            },
+            |app| {
+                _ = app
+                    .description
+                    .0
+                    .insert("tr".to_owned(), "a".repeat(MAX_DESCRIPTION_CHARS + 1))
+            },
             |app| app.version = "1.0".to_owned(),
             |app| app.sha256 = "A".repeat(64),
             |app| app.size = 0,
@@ -541,17 +569,32 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_field_is_refused() {
+    fn unknown_fields_and_another_language_parse() {
         let mut value = serde_json::to_value(sample_app("org.yappers.checklist")).unwrap();
         value["extra"] = serde_json::json!(true);
+        value["name"]["de"] = serde_json::json!("Checkliste");
+        value["description"]["de"] = serde_json::json!("Eine gemeinsame Liste.");
         let bytes = serde_json::to_vec(&[value]).unwrap();
         let signature = signing_key(7).sign(&bytes);
         let signature = data_encoding::HEXLOWER
             .encode(signature.to_bytes().as_ref())
             .into_bytes();
+        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        assert_eq!(verified.len(), 1);
+        assert_eq!(
+            verified[0].name.0.get("de").map(String::as_str),
+            Some("Checkliste")
+        );
+    }
+
+    #[test]
+    fn a_missing_english_text_is_refused() {
+        let mut app = sample_app("org.yappers.checklist");
+        app.name.0.remove("en");
+        let (bytes, signature) = signed(&[app]);
         assert_eq!(
             verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
-            Err(CatalogError::InvalidJson)
+            Err(CatalogError::InvalidApp)
         );
     }
 
@@ -585,7 +628,7 @@ mod tests {
         let older = CatalogAppView::from(&sample_app("a"));
         assert!(older.supported);
         let mut newer = sample_app("b");
-        newer.min_api = HOST_API + 1;
+        newer.min_api = MINIAPP_HOST_API + 1;
         assert!(!CatalogAppView::from(&newer).supported);
     }
 

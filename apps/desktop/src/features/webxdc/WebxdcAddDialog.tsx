@@ -89,6 +89,7 @@ export function WebxdcAddDialog() {
   if (chat === null) return null;
   const target = chat;
   const lang = locale === "tr" ? "tr" : "en";
+  const textIn = (value: Record<string, string>) => value[lang] ?? value.en ?? "";
   const bytes = (value: number) => formatBytes(value, localeTag, messages.common.units);
 
   function close() {
@@ -150,7 +151,7 @@ export function WebxdcAddDialog() {
         sha256: bundle.sha256,
         keyFingerprint: catalog.keyFingerprint,
       });
-      await sent(app.name[lang]);
+      await sent(textIn(app.name));
     } catch (failure) {
       setError(commandErrorMessage(locale, commandErrorCode(failure)));
     } finally {
@@ -226,9 +227,9 @@ export function WebxdcAddDialog() {
               >
                 <WebxdcAppIcon />
                 <span {...scope("app-text")}>
-                  <span data-type="label" {...scope("app-name")}>{app.name[lang]}</span>
+                  <span data-type="label" {...scope("app-name")}>{textIn(app.name)}</span>
                   <span data-type="caption" {...scope("app-line")}>
-                    {app.supported ? app.description[lang] : text.catalogNeedsNewer}
+                    {app.supported ? textIn(app.description) : text.catalogNeedsNewer}
                   </span>
                 </span>
                 <span data-type="caption" data-numeric="" {...scope("app-size")}>{bytes(app.size)}</span>
@@ -241,12 +242,12 @@ export function WebxdcAddDialog() {
       break;
     case "details": {
       const { app, catalog } = step;
-      title = app.name[lang];
+      title = textIn(app.name);
       body = (
         <div {...scope("details")}>
           <div {...scope("details-head")}>
             <WebxdcAppIcon />
-            <p data-type="body">{app.description[lang]}</p>
+            <p data-type="body">{textIn(app.description)}</p>
           </div>
           <dl data-scope="message-info" data-part="list" data-webxdc="" className="hub-has-scope hub-scope-message-info hub-has-part hub-part-list">
             {([
