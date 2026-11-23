@@ -7,21 +7,21 @@ import { commandErrorMessage } from "../../commandErrors";
  */
 export const dmFilesMessages = {
   // The composer.
-  attachFiles: "Attach files",
-  captionTooLarge: "The caption is too long. Shorten it.",
+  attachFiles: "Adjuntar archivos",
+  captionTooLarge: "El texto es demasiado largo. Acórtalo.",
 
   // A file's card.
-  download: "Download",
-  downloading: "Downloading…",
-  cancelDownload: "Cancel download",
-  retryDownload: "Try again",
-  save: "Save…",
-  saving: "Saving…",
-  saved: (destination: string) => `Saved to ${destination}`,
-  savedOffline: "On device",
+  download: "Descargar",
+  downloading: "Descargando…",
+  cancelDownload: "Cancelar descarga",
+  retryDownload: "Reintentar",
+  save: "Guardar…",
+  saving: "Guardando…",
+  saved: (destination: string) => `Guardado en ${destination}`,
+  savedOffline: "En el dispositivo",
 
   // The pending row of a send with files.
-  pendingFilesLabel: "Files being sent",
+  pendingFilesLabel: "Archivos en envío",
 
   errorMessage: (code: string): string => commandErrorMessage("en", code, "dmFiles.errorMessage"),
 

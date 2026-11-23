@@ -5,21 +5,27 @@
 export const experienceLensMessages = {
   /** The Space identity under the lens row: presence and the channel list's refresh state. */
   header: {
-    here: (formatted: string) => `${formatted} here`,
-    refreshing: "Refreshing\u2026",
-    failed: "Couldn't refresh",
+    here: (formatted: string) => `${formatted} aquí`,
+    refreshing: "Actualizando\u2026",
+    failed: "No se pudo actualizar",
   },
   /** The lens peek's fact for the Space on screen. */
   peek: {
-    here: "You are here",
+    here: "Estás aquí",
   },
   /**
    * The portal: the barrel's engraving (set in capitals along the ring) and
    * the caption pill; facts appear only when the backend reported them.
    */
   portal: {
-    members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
+    members: (count: number) => {
+      const rules = new Intl.PluralRules("es-ES");
+      return rules.select(count) === "one" ? `${count} miembro` : `${count} miembros`;
+    },
+    channels: (count: number) => {
+      const rules = new Intl.PluralRules("es-ES");
+      return rules.select(count) === "one" ? `${count} canal` : `${count} canales`;
+    },
     id: (code: string) => `ID ${code}`,
   },
 } as const;

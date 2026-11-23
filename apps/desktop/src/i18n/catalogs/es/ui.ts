@@ -7,42 +7,45 @@
 
 export const uiMessages = {
   field: {
-    optional: "Optional",
+    optional: "Opcional",
   },
   secretField: {
-    reveal: "Show words",
+    reveal: "Mostrar palabras",
   },
   numberField: {
-    decrement: "Decrease",
-    increment: "Increase",
-    range: (min: number, max: number) => `Between ${min} and ${max}`,
+    decrement: "Disminuir",
+    increment: "Aumentar",
+    range: (min: number, max: number) => `Entre ${min} y ${max}`,
   },
   searchField: {
-    clear: "Clear search",
-    resultCount: (count: number) => (count === 1 ? "1 result" : `${count} results`),
+    clear: "Limpiar búsqueda",
+    resultCount: (count: number) => {
+      const rules = new Intl.PluralRules("es-ES");
+      return rules.select(count) === "one" ? "1 resultado" : `${count} resultados`;
+    },
   },
   copyField: {
-    copy: "Copy",
-    copied: "Copied",
-    failed: "Could not copy. Select the text and copy it instead.",
+    copy: "Copiar",
+    copied: "Copiado",
+    failed: "No se pudo copiar. Selecciona el texto y cópialo.",
   },
   tabs: {
-    close: (label: string) => `Close ${label}`,
+    close: (label: string) => `Cerrar ${label}`,
   },
   shortcutRecorder: {
-    record: "Change shortcut",
-    listening: "Press a key or combination. Esc cancels.",
-    clear: "Clear shortcut",
-    reserved: "That combination is reserved.",
+    record: "Cambiar atajo",
+    listening: "Pulsa una tecla o combinación. Esc cancela.",
+    clear: "Borrar atajo",
+    reserved: "Esa combinación está reservada.",
   },
   disclosure: {
-    expand: "Expand",
-    collapse: "Collapse",
+    expand: "Expandir",
+    collapse: "Contraer",
   },
   divider: {
-    today: "Today",
+    today: "Hoy",
   },
   toolbar: {
-    messageActions: "Message actions",
+    messageActions: "Acciones del mensaje",
   },
 } as const;

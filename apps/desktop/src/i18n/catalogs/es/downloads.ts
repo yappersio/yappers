@@ -3,19 +3,19 @@
  * while it downloads (#10).
  */
 export const downloadsMessages = {
-  title: "Downloads",
-  running: "In progress",
-  ended: "Done",
-  empty: "No downloads yet",
-  clear: "Clear finished",
-  open: "Open",
-  save: "Save",
-  showInFolder: "Show in folder",
-  cancel: "Cancel download",
-  failed: "Failed",
-  cancelled: "Cancelled",
+  title: "Descargas",
+  running: "En curso",
+  ended: "Hecho",
+  empty: "Aún no hay descargas",
+  clear: "Borrar terminadas",
+  open: "Abrir",
+  save: "Guardar",
+  showInFolder: "Mostrar en la carpeta",
+  cancel: "Cancelar descarga",
+  failed: "Fallida",
+  cancelled: "Cancelada",
   /** Where a file came from: a DM, or a Space's channel. */
-  fromDm: (peer: string) => `DM · ${peer}`,
+  fromDm: (peer: string) => `MD · ${peer}`,
   fromSpace: (space: string, channel: string) => `${space} · #${channel}`,
   /** "4.2 MB/s". */
   speed: (size: string) => `${size}/s`,

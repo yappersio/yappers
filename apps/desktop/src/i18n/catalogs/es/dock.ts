@@ -1,35 +1,35 @@
 import type { DeviceSnapshot } from "../../../bridge/backend";
 
 export const dockMessages = {
-  devices: "People and devices",
-  localDevice: "This device",
+  devices: "Personas y dispositivos",
+  localDevice: "Este dispositivo",
   deviceState: (state: DeviceSnapshot["status"]): string => {
     switch (state) {
       case "active":
-        return "Active";
+        return "Activo";
       case "pending":
-        return "Not paired";
+        return "Sin emparejar";
       case "revoked":
-        return "Revoked";
+        return "Revocado";
       case "conflict":
-        return "Conflict";
+        return "Conflicto";
       case "inactive":
-        return "Inactive";
+        return "Inactivo";
     }
   },
-  newGroup: "New group",
-  renameGroupTitle: "Group name",
-  groupName: "Group name",
-  groupNameInvalid: "Enter a group name.",
-  groupRenameFailed: "Group name could not be saved on this device.",
-  saveGroupName: "Save group name",
-  folderArt: "Change folder icon or photo",
-  folderArtTitle: (name: string): string => `Folder image: ${name}`,
-  folderArtLocal: "Saved on this device.",
-  folderUseIcon: "Use icon",
-  folderChoosePhoto: "Choose photo",
-  folderUsePhoto: "Use photo",
-  folderArtFailed: "The folder image could not be saved on this device.",
-  folderResetArt: "Reset folder image",
-  folderResetArtDetail: "Remove this folder's custom icon or photo on this device?",
+  newGroup: "Grupo nuevo",
+  renameGroupTitle: "Nombre del grupo",
+  groupName: "Nombre del grupo",
+  groupNameInvalid: "Escribe un nombre de grupo.",
+  groupRenameFailed: "No se pudo guardar el nombre del grupo en este dispositivo.",
+  saveGroupName: "Guardar nombre del grupo",
+  folderArt: "Cambiar el icono o la foto de la carpeta",
+  folderArtTitle: (name: string): string => `Imagen de la carpeta: ${name}`,
+  folderArtLocal: "Guardada en este dispositivo.",
+  folderUseIcon: "Usar icono",
+  folderChoosePhoto: "Elegir foto",
+  folderUsePhoto: "Usar foto",
+  folderArtFailed: "No se pudo guardar la imagen de la carpeta en este dispositivo.",
+  folderResetArt: "Restablecer la imagen de la carpeta",
+  folderResetArtDetail: "¿Quitar el icono o la foto personalizados de esta carpeta en este dispositivo?",
 } as const;
