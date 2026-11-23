@@ -10,188 +10,193 @@ import type {
 } from "../../../bridge/backend";
 
 export const activityMessages = {
-  title: "Network activity",
-  recentPackets: (count: number) => `Latest ${count} items`,
-  showAll: "Show all activity",
-  allActivity: "All network activity",
-  filters: "Filters",
-  directionFilter: "Direction",
-  kindFilter: "Kind",
-  stateFilter: "State",
-  filterAll: "All",
-  filterIncoming: "Incoming",
-  filterOutgoing: "Outgoing",
-  filterDelivery: "Delivery",
-  filterFriendControl: "Friend control",
-  needsAttention: "Needs attention",
-  clearFilters: "Clear",
-  noFilterMatches: "Nothing matches these filters.",
-  pageNumber: (page: number) => `Page ${page}`,
-  closeActivity: "Close activity",
-  help: "About Network Activity",
-  previous: "Previous",
-  next: "Next",
-  empty: "No activity yet.",
-  detailsTitle: "Packet detail",
-  technicalDetails: "Technical details",
-  openDetails: (peerName: string) => `Open details for ${peerName}`,
-  retry: "Retry",
-  waiting: "Waiting",
-  waitingGroup: (count: number, peerName: string, morePages: boolean) =>
-    `${morePages ? "At least " : ""}${count} messages to ${peerName} are waiting`,
-  waitingGroupScope: "Open the group to see each delivery.",
-  deliveryExplanation: "Delivery status",
+  title: "Netzwerkaktivität",
+  recentPackets: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one" ? "Neuester 1 Eintrag" : `Neueste ${count} Einträge`;
+  },
+  showAll: "Alle Aktivitäten anzeigen",
+  allActivity: "Alle Netzwerkaktivitäten",
+  filters: "Filter",
+  directionFilter: "Richtung",
+  kindFilter: "Art",
+  stateFilter: "Status",
+  filterAll: "Alle",
+  filterIncoming: "Eingehend",
+  filterOutgoing: "Ausgehend",
+  filterDelivery: "Zustellung",
+  filterFriendControl: "Freundesverwaltung",
+  needsAttention: "Braucht Aufmerksamkeit",
+  clearFilters: "Leeren",
+  noFilterMatches: "Nichts passt zu diesen Filtern.",
+  pageNumber: (page: number) => `Seite ${page}`,
+  closeActivity: "Aktivität schließen",
+  help: "Über Netzwerkaktivität",
+  previous: "Zurück",
+  next: "Weiter",
+  empty: "Noch keine Aktivität.",
+  detailsTitle: "Paketdetails",
+  technicalDetails: "Technische Details",
+  openDetails: (peerName: string) => `Details für ${peerName} öffnen`,
+  retry: "Erneut versuchen",
+  waiting: "Warten",
+  waitingGroup: (count: number, peerName: string, morePages: boolean) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return `${morePages ? "Mindestens " : ""}${count} ${plural === "one" ? "Nachricht wartet" : "Nachrichten warten"} an ${peerName}`;
+  },
+  waitingGroupScope: "Öffne die Gruppe, um jede Zustellung zu sehen.",
+  deliveryExplanation: "Zustellstatus",
   deliveryReason: (reason: ActivityDeliveryReason): string => {
     switch (reason) {
-      case "queued": return "Queued; not tried yet.";
-      case "confirmation_pending": return "Waiting for their device to confirm.";
-      case "confirmation_unverified": return "The reply did not confirm delivery.";
-      case "peer_unreachable": return "Couldn't reach their device.";
-      case "peer_needs_update": return "The contact needs to update Yappers for this.";
-      case "local_failure": return "This attempt could not complete delivery.";
-      case "delivery_stopped": return "Auto-retries stopped. Open the chat to resend.";
-      case "local_receipt_missing": return "Delivery recorded, but no receipt details here.";
-      case "local_delivery_missing": return "This device has no local delivery details for this record.";
-      case "cancelled": return "Retries were cancelled on this device.";
-      case "expired": return "The delivery's retry period ended.";
-      case "none": return "No delivery reason is recorded for this item.";
+      case "queued": return "In der Warteschlange; noch nicht versucht.";
+      case "confirmation_pending": return "Warten auf die Bestätigung des Geräts.";
+      case "confirmation_unverified": return "Die Antwort hat die Zustellung nicht bestätigt.";
+      case "peer_unreachable": return "Das Gerät war nicht erreichbar.";
+      case "peer_needs_update": return "Der Kontakt muss Yappers dafür aktualisieren.";
+      case "local_failure": return "Dieser Versuch konnte die Zustellung nicht abschließen.";
+      case "delivery_stopped": return "Automatische Versuche beendet. Öffne den Chat, um erneut zu senden.";
+      case "local_receipt_missing": return "Zustellung erfasst, aber keine Belegdetails hier.";
+      case "local_delivery_missing": return "Dieses Gerät hat keine lokalen Zustellungsdetails für diesen Eintrag.";
+      case "cancelled": return "Die Versuche wurden auf diesem Gerät abgebrochen.";
+      case "expired": return "Der Wiederholungszeitraum der Zustellung ist abgelaufen.";
+      case "none": return "Für diesen Eintrag ist kein Zustellungsgrund erfasst.";
     }
   },
   deliveryRecovery: (recovery: ActivityDeliveryIssue["recovery"]): string => {
     switch (recovery) {
-      case "wait": return "You can wait; it keeps retrying.";
-      case "retry": return "You can try again from this device.";
-      case "open_conversation": return "Open the conversation to review the messages available here.";
-      case "check_other_device": return "Check this chat on your other device.";
-      case "none": return "There is no delivery action available here.";
+      case "wait": return "Du kannst warten; es wird weiter versucht.";
+      case "retry": return "Du kannst es von diesem Gerät erneut versuchen.";
+      case "open_conversation": return "Öffne die Unterhaltung, um die hier verfügbaren Nachrichten zu prüfen.";
+      case "check_other_device": return "Prüfe diesen Chat auf deinem anderen Gerät.";
+      case "none": return "Hier ist keine Zustellungsaktion verfügbar.";
     }
   },
   deliverySource: (source: ActivityDeliveryIssue["source"]): string => source === "local_state"
-    ? "Based on this device's local records." : source === "current_attempt"
-      ? "Reported by this manual attempt." : "This device has no verified reason details.",
-  openConversation: "Open conversation",
-  actionPending: "Running delivery action…",
-  lastManualAction: "Last manual action",
-  noManualAction: "No manual delivery action recorded in this session.",
-  targetChanged: "This delivery changed. Open its latest details.",
-  failureStage: "Attempt failure stage",
+    ? "Basierend auf den lokalen Aufzeichnungen dieses Geräts." : source === "current_attempt"
+      ? "Von diesem manuellen Versuch gemeldet." : "Dieses Gerät hat keine bestätigten Details zum Grund.",
+  openConversation: "Unterhaltung öffnen",
+  actionPending: "Zustellungsaktion läuft…",
+  lastManualAction: "Letzte manuelle Aktion",
+  noManualAction: "In dieser Sitzung wurde keine manuelle Zustellungsaktion erfasst.",
+  targetChanged: "Diese Zustellung hat sich geändert. Öffne die neuesten Details.",
+  failureStage: "Fehlerphase des Versuchs",
   /** A retry's failure stage in words; a stage this build does not know is named as it came. */
   failureStageLabel: (stage: string): string => {
     switch (stage) {
-      case "route_authority": return "Checking the contact's device route";
-      case "connect": return "Connecting";
-      case "stream": return "Opening the stream";
-      case "frame": return "Sending the data";
-      case "resource": return "Local resources";
-      case "timeout": return "Timed out";
-      case "receipt_settlement": return "Confirming the receipt";
-      default: return `Unrecognised stage (${stage})`;
+      case "route_authority": return "Geräteroute des Kontakts wird geprüft";
+      case "connect": return "Verbinden";
+      case "stream": return "Stream wird geöffnet";
+      case "frame": return "Daten werden gesendet";
+      case "resource": return "Lokale Ressourcen";
+      case "timeout": return "Zeitüberschreitung";
+      case "receipt_settlement": return "Beleg wird bestätigt";
+      default: return `Unbekannte Phase (${stage})`;
     }
   },
-  failureCode: "Attempt diagnostic code",
+  failureCode: "Diagnosecode des Versuchs",
   retryOutcome: (outcome: DeliveryRetryOutcome["outcome"] | null): string => {
     switch (outcome) {
-      case "delivered": return "Tried: the contact's device confirmed delivery.";
-      case "still_waiting": return "Tried: still waiting for delivery confirmation.";
-      case "mailbox_queued": return "Tried: a mailbox copy was queued; delivery is not yet confirmed.";
-      case "not_attempted": return "No delivery attempt ran for this request.";
-      case "unavailable": return "The exact result of this request is unavailable.";
-      case null: return "No verified result for this delivery.";
+      case "delivered": return "Versucht: Das Gerät des Kontakts hat die Zustellung bestätigt.";
+      case "still_waiting": return "Versucht: Warten weiterhin auf die Zustellbestätigung.";
+      case "mailbox_queued": return "Versucht: Eine Briefkastenkopie wurde eingereiht; die Zustellung ist noch nicht bestätigt.";
+      case "not_attempted": return "Für diese Anfrage lief kein Zustellungsversuch.";
+      case "unavailable": return "Das genaue Ergebnis dieser Anfrage ist nicht verfügbar.";
+      case null: return "Kein bestätigtes Ergebnis für diese Zustellung.";
     }
   },
-  cancelDelivery: "Cancel delivery",
-  confirmCancel: "Cancel this delivery?",
-  confirmCancelDescription: (peerName: string) => `Stops retries to ${peerName}. A copy already received can't be recalled.`,
-  keep: "Keep",
-  retryPending: "Retry request pending.",
+  cancelDelivery: "Zustellung abbrechen",
+  confirmCancel: "Diese Zustellung abbrechen?",
+  confirmCancelDescription: (peerName: string) => `Stoppt die Versuche an ${peerName}. Eine bereits empfangene Kopie kann nicht zurückgeholt werden.`,
+  keep: "Behalten",
+  retryPending: "Wiederholungsanfrage ausstehend.",
   cancelResult: (state: DeliveryActionResponse["state"]) =>
-    state === "cancelled" ? "Sending canceled." : "Cancellation not confirmed.",
-  actionError: (code: string) => commandErrorMessage("en", code, "activity.actionError"),
+    state === "cancelled" ? "Senden abgebrochen." : "Abbruch nicht bestätigt.",
+  actionError: (code: string) => commandErrorMessage("de", code, "activity.actionError"),
   networkState: (
     state: AppSnapshot["backend"]["network"]["state"],
   ): string => {
     switch (state) {
       case "unconfigured":
-        return "Network not set up";
+        return "Netzwerk nicht eingerichtet";
       case "waiting_for_account":
-        return "Waiting for account";
+        return "Warten auf Konto";
       case "starting":
-        return "Starting network";
+        return "Netzwerk wird gestartet";
       case "ready":
-        return "Network is running";
+        return "Netzwerk läuft";
       case "error":
-        return "Network needs attention";
+        return "Netzwerk braucht Aufmerksamkeit";
       case "stopped":
-        return "Network stopped";
+        return "Netzwerk gestoppt";
     }
   },
-  packetId: "Packet ID",
-  deliveryId: "Delivery ID",
-  contentType: "Content type",
-  size: "Size",
-  localRecordDevice: "Local record device",
-  attempt: "Attempt",
-  lastAttempt: "Last attempt",
-  nextAttempt: "Next attempt",
-  terminalTime: "Terminal time",
-  outgoingContent: "Outgoing content",
+  packetId: "Paket-ID",
+  deliveryId: "Zustellungs-ID",
+  contentType: "Inhaltstyp",
+  size: "Größe",
+  localRecordDevice: "Gerät des lokalen Eintrags",
+  attempt: "Versuch",
+  lastAttempt: "Letzter Versuch",
+  nextAttempt: "Nächster Versuch",
+  terminalTime: "Endzeit",
+  outgoingContent: "Ausgehender Inhalt",
   direction: (direction: ActivityItemSnapshot["direction"]) =>
-    direction === "incoming" ? "Incoming" : "Outgoing",
+    direction === "incoming" ? "Eingehend" : "Ausgehend",
   /** In human words, never the raw packet kind (`contentType` sits in the details panel instead). */
   packetKind: (kind: ActivityItemSnapshot["packetKind"]): string => {
     switch (kind) {
       case "generic":
-        return "Direct message";
+        return "Direktnachricht";
       case "friend_decision":
-        return "Friend decision";
+        return "Freundschaftsentscheidung";
     }
   },
   state: (state: ActivityItemSnapshot["state"] | "waiting" | "cancelled"): string => {
     switch (state) {
       case "sent":
-        return "Sent";
+        return "Gesendet";
       case "pending":
-        return "Pending";
+        return "Ausstehend";
       case "waiting":
-        return "Waiting";
+        return "Warten";
       case "cancelled":
-        return "Cancelled";
+        return "Abgebrochen";
       case "retrying":
-        return "Retrying";
+        return "Neuer Versuch";
       case "received":
-        return "Received";
+        return "Empfangen";
       case "failed":
-        return "Failed";
+        return "Fehlgeschlagen";
       case "expired":
-        return "Expired";
+        return "Abgelaufen";
       case "unavailable":
-        return "Unavailable";
+        return "Nicht verfügbar";
       case "ignored":
-        return "Ignored";
+        return "Ignoriert";
       case "blocked":
-        return "Blocked";
+        return "Blockiert";
     }
   },
   providerOutcome: (outcome: ContentProviderActivitySnapshot["outcome"]): string => {
     switch (outcome) {
       case "accepted":
-        return "Sent";
+        return "Gesendet";
       case "connected":
-        return "Connected";
+        return "Verbunden";
       case "rejected":
-        return "Rejected";
+        return "Abgelehnt";
       case "rate_limited":
-        return "Rate limited";
+        return "Begrenzt";
       case "timed_out":
-        return "Timed out";
+        return "Zeitüberschreitung";
       case "retry_scheduled":
-        return "Retry scheduled";
+        return "Wiederholung geplant";
       case "transport_error":
-        return "Connection error";
+        return "Verbindungsfehler";
       case "malformed":
       case "invalid_signature":
-        return "Invalid request";
+        return "Ungültige Anfrage";
     }
   },
-  error: (code: string): string => commandErrorMessage("en", code, "activity.error"),
+  error: (code: string): string => commandErrorMessage("de", code, "activity.error"),
 } as const;

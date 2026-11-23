@@ -5,48 +5,63 @@
 
 export const experienceHorizonMessages = {
   header: {
-    refreshing: "Refreshing",
-    failed: "Couldn't refresh",
+    refreshing: "Wird aktualisiert",
+    failed: "Aktualisieren fehlgeschlagen",
   },
   peek: {
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
-    unread: (count: number) => `${count} unread`,
-    voiceHere: "You're in voice here",
-    owner: "You own this Space",
-    here: "You are here",
-    travel: "Click to travel",
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return `${count} ${plural === "one" ? "Kanal" : "Kanäle"}`;
+    },
+    unread: (count: number) => `${count} ungelesen`,
+    voiceHere: "Du bist hier im Sprachkanal",
+    owner: "Der Space gehört dir",
+    here: "Du bist hier",
+    travel: "Klicken zum Reisen",
   },
   network: {
     /** The Network card's title in a call: "Voice with 4 peers". */
-    voice: (count: number) => `Voice with ${count} ${count === 1 ? "person" : "people"}`,
-    direct: (count: number) => `${count} direct`,
-    relayed: (count: number) => `${count} through a relay`,
-    connecting: (count: number) => `${count} connecting`,
+    voice: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return `Sprachrunde mit ${count} ${plural === "one" ? "Person" : "Personen"}`;
+    },
+    direct: (count: number) => `${count} direkt`,
+    relayed: (count: number) => `${count} über Relay`,
+    connecting: (count: number) => `${count} verbinden`,
     online: "Online",
-    starting: "Connecting",
+    starting: "Verbinden",
     offline: "Offline",
-    error: "Network error",
-    notConfigured: "Not set up",
-    devices: (count: number) => `${count} device${count === 1 ? "" : "s"}`,
-    thisDevice: "This device only",
-    storage: "Storage needs attention",
+    error: "Netzwerkfehler",
+    notConfigured: "Nicht eingerichtet",
+    devices: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return `${count} ${plural === "one" ? "Gerät" : "Geräte"}`;
+    },
+    thisDevice: "Nur dieses Gerät",
+    storage: "Speicher braucht Aufmerksamkeit",
   },
   linkMap: {
-    you: "You",
-    more: (count: number) => `+${count} more`,
-    pathDirect: "direct",
-    pathRelayed: "through a relay",
-    pathConnecting: "connecting",
-    pathOnline: "online, no live link",
-    yourDevice: "your device",
+    you: "Du",
+    more: (count: number) => `+${count} weitere`,
+    pathDirect: "direkt",
+    pathRelayed: "über Relay",
+    pathConnecting: "verbindet",
+    pathOnline: "online, keine aktive Verbindung",
+    yourDevice: "dein Gerät",
   },
   portal: {
-    members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
+    members: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return `${count} ${plural === "one" ? "Mitglied" : "Mitglieder"}`;
+    },
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return `${count} ${plural === "one" ? "Kanal" : "Kanäle"}`;
+    },
   },
   home: {
     /** The artworks' names, set in caps on the hero with their coordinates. */
     /** Latitude and longitude with the degree sign: "41.01 N 28.98 E". */
-    coordinates: (latitude: string, longitude: string) => `${latitude}\u00b0 N ${longitude}\u00b0 E`,
+    coordinates: (latitude: string, longitude: string) => `${latitude}\u00b0 N ${longitude}\u00b0 O`,
   },
 } as const;

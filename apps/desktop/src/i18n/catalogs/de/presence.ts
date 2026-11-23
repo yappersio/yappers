@@ -10,28 +10,28 @@ export const presenceMessages = {
    * `<name>` + `two`; more than three typers are not named.
    */
   typing: {
-    one: " is typing…",
+    one: " schreibt…",
     comma: ", ",
-    and: " and ",
-    two: " are typing…",
-    several: "Several people are typing…",
+    and: " und ",
+    two: " schreiben…",
+    several: "Mehrere Personen schreiben…",
   },
   settings: {
-    groupTitle: "Presence & typing",
-    groupDescription: "This device only.",
-    shareStatus: "Show when I'm online",
+    groupTitle: "Präsenz & Tippanzeige",
+    groupDescription: "Nur dieses Gerät.",
+    shareStatus: "Zeigen, wenn ich online bin",
     shareStatusDescription:
-      "Space members see when you're online and last seen.",
-    typingIndicators: "Typing indicators",
+      "Space-Mitglieder sehen, wann du online und zuletzt aktiv warst.",
+    typingIndicators: "Tippanzeigen",
     typingIndicatorsDescription:
-      "See when others type, and let them see you.",
+      "Sieh, wenn andere tippen, und lass sie dich sehen.",
     hiddenNote:
-      "People connected directly can still tell you're online.",
-    loadFailedTitle: "Couldn't load these settings",
-    loadFailed: "This device's presence settings could not be read.",
-    saveFailedTitle: "That change was not saved",
-    saveFailedApplied: "It applies until Yappers restarts.",
-    saveFailedUnchanged: "Nothing was changed.",
-    saveFailedUnknown: "These switches may be out of date. Reopen this page.",
+      "Personen mit direkter Verbindung können trotzdem erkennen, dass du online bist.",
+    loadFailedTitle: "Einstellungen konnten nicht geladen werden",
+    loadFailed: "Die Präsenzeinstellungen dieses Geräts konnten nicht gelesen werden.",
+    saveFailedTitle: "Änderung wurde nicht gespeichert",
+    saveFailedApplied: "Sie gilt, bis Yappers neu startet.",
+    saveFailedUnchanged: "Es wurde nichts geändert.",
+    saveFailedUnknown: "Diese Schalter sind vielleicht veraltet. Öffne die Seite neu.",
   },
 } as const;

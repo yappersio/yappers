@@ -11,87 +11,86 @@ import type { ShareNotice, ViewerNotice } from "../../../bridge/screenShareBridg
 
 export const screenShareMessages = {
   // The Share screen button and the live section of the voice panel.
-  shareScreen: "Share screen",
-  panelLabel: "Screen sharing",
+  shareScreen: "Bildschirm teilen",
+  panelLabel: "Bildschirmfreigabe",
   qualitySummary: (resolution: string, frameRate: number) => `${resolution} · ${frameRate} fps`,
-  stop: "Stop",
-  stopLabel: "Stop sharing your screen",
-  changeSource: "Change source",
-  changeSourceLabel: "Choose another screen or window to share",
+  stop: "Stopp",
+  stopLabel: "Bildschirmfreigabe beenden",
+  changeSource: "Quelle ändern",
+  changeSourceLabel: "Anderen Bildschirm oder anderes Fenster zum Teilen wählen",
   // The app's own source picker (Windows).
-  chooseScreen: "Choose a screen",
-  chooseWindow: "Choose a window",
-  noScreens: "No screen to share was found.",
-  noWindows: "No window to share. Open the app you want to share first.",
-  screenNumber: (number: number) => `Screen ${number}`,
-  sourceMinimized: "Minimized",
+  chooseScreen: "Bildschirm auswählen",
+  chooseWindow: "Fenster auswählen",
+  noScreens: "Kein Bildschirm zum Teilen gefunden.",
+  noWindows: "Kein Fenster zum Teilen. Öffne zuerst die App, die du teilen möchtest.",
+  screenNumber: (number: number) => `Bildschirm ${number}`,
+  sourceMinimized: "Minimiert",
   sourceSize: (width: number, height: number) => `${width}×${height}`,
-  shareThis: "Share",
-  qualityLabel: "Stream quality",
-  qualityHint: "Changes apply live; the stream keeps running.",
-  previewLabel: "Preview of what you share",
-  sharing: "Sharing",
-  showShareDetails: "Show share details",
-  hideShareDetails: "Hide share details",
-  watchingShort: (count: number) => `${count} watching`,
-  watchingCount: (count: number) =>
-    count === 0
-      ? "Nobody is watching yet"
-      : count === 1
-        ? "1 person is watching"
-        : `${count} people are watching`,
-  viewersLabel: "Who is watching",
-  viewersTitle: "Watching your screen",
-  viewersEmpty: "Nobody yet. Others in the call can tap Watch.",
-  viewersClose: "Close the list of viewers",
-  watchingInCall: "Watching in the call",
-  stats: "Stats",
-  statsClose: "Close the stats",
-  statsEmpty: "No numbers yet; they arrive every 10 seconds.",
+  shareThis: "Teilen",
+  qualityLabel: "Stream-Qualität",
+  qualityHint: "Änderungen gelten sofort; der Stream läuft weiter.",
+  previewLabel: "Vorschau dessen, was du teilst",
+  sharing: "Wird geteilt",
+  showShareDetails: "Freigabedetails anzeigen",
+  hideShareDetails: "Freigabedetails ausblenden",
+  watchingShort: (count: number) => `${count} schauen zu`,
+  watchingCount: (count: number) => {
+    if (count === 0) return "Noch schaut niemand zu";
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one" ? "1 Person schaut zu" : `${count} Personen schauen zu`;
+  },
+  viewersLabel: "Wer zuschaut",
+  viewersTitle: "Schauen deinem Bildschirm zu",
+  viewersEmpty: "Noch niemand. Andere im Anruf können auf Zuschauen tippen.",
+  viewersClose: "Liste der Zuschauer schließen",
+  watchingInCall: "Zuschauen im Anruf",
+  stats: "Statistik",
+  statsClose: "Statistik schließen",
+  statsEmpty: "Noch keine Zahlen; sie kommen alle 10 Sekunden.",
   statsUnknown: "—",
-  statsEncoding: (encoding: number) => (encoding === 0 ? "Main" : "Low"),
+  statsEncoding: (encoding: number) => (encoding === 0 ? "Haupt" : "Niedrig"),
   statsCapture: (fps: number, delivered: string, asked: string) =>
-    `Capture ${fps} fps · ${delivered} (asked ${asked})`,
+    `Aufnahme ${fps} fps · ${delivered} (angefragt ${asked})`,
   statsEncode: (fps: number, repeated: number, ms: string) =>
-    `Encode ${fps} fps (${repeated} repeated) · ${ms} ms`,
-  statsSent: (fps: number) => `Sent ${fps} fps`,
-  nativeCapture: "Built-in screen capture",
+    `Kodierung ${fps} fps (${repeated} wiederholt) · ${ms} ms`,
+  statsSent: (fps: number) => `Gesendet ${fps} fps`,
+  nativeCapture: "Eingebaute Bildschirmaufnahme",
   nativeCaptureHint:
-    "Shares windows and games smoothly. Turn it off if sharing your screen fails on this computer.",
-  nativeCaptureFailed: "The setting couldn't be changed. Try again.",
-  statsPathPage: "Capture: in the app's page",
+    "Teilt Fenster und Spiele flüssig. Schalte sie aus, wenn das Teilen deines Bildschirms auf diesem Computer fehlschlägt.",
+  nativeCaptureFailed: "Die Einstellung konnte nicht geändert werden. Versuche es erneut.",
+  statsPathPage: "Aufnahme: in der Seite der App",
   statsPathNative: (way: "monitor" | "crop" | "window", encoder: "hardware" | "software") =>
-    `Capture: built-in, ${
-      way === "monitor" ? "whole screen" : way === "crop" ? "window cut from its screen" : "window"
-    } · ${encoder === "hardware" ? "GPU" : "software"} encoder`,
+    `Aufnahme: eingebaut, ${
+      way === "monitor" ? "ganzer Bildschirm" : way === "crop" ? "aus dem Bildschirm ausgeschnittenes Fenster" : "Fenster"
+    } · ${encoder === "hardware" ? "GPU" : "Software"}-Encoder`,
   statsBitrate: (mbit: string, bpp: string) => `Bitrate ${mbit} Mbit/s · ${bpp} bpp`,
   statsKeyframes: (count: number) => `Keyframes ${count}`,
   statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>
-    `Dropped ${total} (encoder ${encoder}, pipeline ${pipeline}, host ${host})`,
+    `Verworfen ${total} (Encoder ${encoder}, Pipeline ${pipeline}, Host ${host})`,
 
   // The Go Live modal.
-  goLiveTitle: "Go live",
-  goLiveIn: (place: string) => `Share your screen with everyone in ${place}.`,
-  goLiveWith: (name: string) => `Share your screen with ${name}.`,
-  goLiveHere: "Share your screen with everyone in this call.",
-  whatToShare: "What to share",
-  screen: "Screen",
-  screenDescription: "Everything on one of your displays",
-  window: "Window",
-  windowDescription: "Just one app's window",
-  windowTipLead: "Sharing a window",
-  windowTipLabel: "Sharing a window",
+  goLiveTitle: "Go Live",
+  goLiveIn: (place: string) => `Teile deinen Bildschirm mit allen in ${place}.`,
+  goLiveWith: (name: string) => `Teile deinen Bildschirm mit ${name}.`,
+  goLiveHere: "Teile deinen Bildschirm mit allen in diesem Anruf.",
+  whatToShare: "Was du teilst",
+  screen: "Bildschirm",
+  screenDescription: "Alles auf einem deiner Displays",
+  window: "Fenster",
+  windowDescription: "Nur das Fenster einer App",
+  windowTipLead: "Ein Fenster teilen",
+  windowTipLabel: "Ein Fenster teilen",
   windowTip:
-    "A window that is covered or minimized may update slowly. Keep it visible, or share your whole screen.",
-  videoDevice: "Video device",
-  videoDeviceDescription: "What a camera or OBS sends",
-  videoDeviceTipLead: "Device to stream",
-  videoDeviceTipLabel: "About video devices",
-  videoDeviceTip: "A camera or a virtual camera, e.g. OBS Virtual Camera.",
-  deviceLabel: "Device",
-  deviceUnnamed: (place: number) => `Camera ${place}`,
-  noVideoDevice: "No video device found",
-  resolution: "Resolution",
+    "Ein verdecktes oder minimiertes Fenster wird möglicherweise langsam aktualisiert. Halte es sichtbar oder teile deinen ganzen Bildschirm.",
+  videoDevice: "Videogerät",
+  videoDeviceDescription: "Was eine Kamera oder OBS sendet",
+  videoDeviceTipLead: "Gerät für den Stream",
+  videoDeviceTipLabel: "Über Videogeräte",
+  videoDeviceTip: "Eine Kamera oder eine virtuelle Kamera, z. B. OBS Virtual Camera.",
+  deviceLabel: "Gerät",
+  deviceUnnamed: (place: number) => `Kamera ${place}`,
+  noVideoDevice: "Kein Videogerät gefunden",
+  resolution: "Auflösung",
   resolutionName: (resolution: "p360" | "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {
       case "p360":
@@ -103,117 +102,119 @@ export const screenShareMessages = {
       case "p1440":
         return "1440p";
       case "source":
-        return "Source";
+        return "Quelle";
     }
   },
-  frameRate: "Frame rate",
+  frameRate: "Bildrate",
   frameRateName: (frameRate: number) => `${frameRate} fps`,
-  bestFor: "Best for",
-  smoothMotion: "Smooth motion",
-  sharpText: "Sharp text",
-  directViewers: (count: number) =>
-    count === 1
-      ? "Your connection feeds 1 viewer directly at this quality."
-      : `Your connection feeds about ${count} viewers directly at this quality.`,
-  directViewersMore: "Everyone past that watches through other viewers.",
+  bestFor: "Am besten für",
+  smoothMotion: "Flüssige Bewegung",
+  sharpText: "Scharfer Text",
+  directViewers: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one"
+      ? "Deine Verbindung versorgt 1 Zuschauer direkt in dieser Qualität."
+      : `Deine Verbindung versorgt etwa ${count} Zuschauer direkt in dieser Qualität.`;
+  },
+  directViewersMore: "Alle darüber hinaus schauen über andere Zuschauer zu.",
   directViewersNone:
-    "Your connection can't stream at this quality. Choose a lower one.",
-  privacyMode: "Privacy mode: fewer viewers",
+    "Deine Verbindung kann in dieser Qualität nicht streamen. Wähle eine niedrigere.",
+  privacyMode: "Privater Modus: weniger Zuschauer",
   privacyModeHint:
-    "Relays only, so up to 1080p at 30 fps.",
-  onlyThisCall: "Only people in this call can watch.",
-  pickerNextDevice: "The stream starts with the device you chose.",
-  pickerNextSystem: "Next, your system asks which screen or window to share.",
-  includeSound: "Include sound",
-  includeSoundHint: "All computer audio except Yappers",
-  goLive: "Go live",
-  goLiveWorking: "Waiting for your choice…",
-  noQualityOffered: "This device can't encode video for sharing.",
-  loadingSettings: "Checking what this device can share…",
+    "Nur über Relays, daher bis 1080p bei 30 fps.",
+  onlyThisCall: "Nur Personen in diesem Anruf können zuschauen.",
+  pickerNextDevice: "Der Stream startet mit dem gewählten Gerät.",
+  pickerNextSystem: "Als Nächstes fragt dein System, welchen Bildschirm oder welches Fenster du teilen möchtest.",
+  includeSound: "Ton einschließen",
+  includeSoundHint: "Alle Computertöne außer Yappers",
+  goLive: "Go Live",
+  goLiveWorking: "Warte auf deine Auswahl…",
+  noQualityOffered: "Dieses Gerät kann kein Video zum Teilen kodieren.",
+  loadingSettings: "Es wird geprüft, was dieses Gerät teilen kann…",
 
   // Going live, changing the source or the quality: what went wrong.
   startFailure: (reason: "unsupported" | "capture_failed" | "backend", code: string): string => {
     if (reason === "unsupported") {
-      return "This device can't share at this quality. Choose a lower one.";
+      return "Dieses Gerät kann in dieser Qualität nicht teilen. Wähle eine niedrigere.";
     }
     if (reason === "capture_failed") {
-      return "Couldn't capture your screen. Allow screen recording for Yappers in system settings.";
+      return "Dein Bildschirm konnte nicht aufgenommen werden. Erlaube Yappers die Bildschirmaufnahme in den Systemeinstellungen.";
     }
-    return commandErrorMessage("en", code, "screenShare.startFailure");
+    return commandErrorMessage("de", code, "screenShare.startFailure");
   },
-  changeSourceFailed: "The new source couldn't be shared. Your stream goes on with the old one.",
+  changeSourceFailed: "Die neue Quelle konnte nicht geteilt werden. Dein Stream läuft mit der alten weiter.",
   // macOS refused the capture (SS8).
-  captureDenied: "Allow Yappers in System Settings > Privacy > Screen Recording.",
-  deviceDenied: "Allow camera access for Yappers in your system settings.",
-  deviceFailed: "Couldn't open this video device. Close other apps using it, or choose another.",
-  openSettings: "Open Settings",
-  soundBlocked: "Viewers get no sound. Allow system audio recording in System Settings.",
-  qualityFailed: "That quality isn't available while you're live.",
-  soundFailed: "The sound couldn't be changed. Your stream goes on as it was.",
+  captureDenied: "Erlaube Yappers unter Systemeinstellungen > Datenschutz > Bildschirmaufnahme.",
+  deviceDenied: "Erlaube Yappers den Kamerazugriff in deinen Systemeinstellungen.",
+  deviceFailed: "Dieses Videogerät konnte nicht geöffnet werden. Schließe andere Apps, die es verwenden, oder wähle ein anderes.",
+  openSettings: "Einstellungen öffnen",
+  soundBlocked: "Zuschauer bekommen keinen Ton. Erlaube die Aufnahme von Systemaudio in den Systemeinstellungen.",
+  qualityFailed: "Diese Qualität ist während deines Streams nicht verfügbar.",
+  soundFailed: "Der Ton konnte nicht geändert werden. Dein Stream läuft wie zuvor weiter.",
 
   // The sharer is told why a stream stopped (a stop by the person, or leaving the call, is not news).
-  shareEnded: (reason: Exclude<ShareEndedReason, "stopped" | "call_left">): string => commandErrorMessage("en", "screen_share_ended_" + reason, "screenShare.shareEnded"),
+  shareEnded: (reason: Exclude<ShareEndedReason, "stopped" | "call_left">): string => commandErrorMessage("de", "screen_share_ended_" + reason, "screenShare.shareEnded"),
   shareNotice: (notice: ShareNotice): string => {
     switch (notice) {
       case "slow_upload":
-        return "Your connection is slow: quality lowered";
+        return "Deine Verbindung ist langsam: Qualität verringert";
       case "relay_budget":
-        return "Relay limit: quality lowered";
+        return "Relay-Limit: Qualität verringert";
     }
   },
 
   // The LIVE badge and Watch.
   liveBadge: "Live",
-  liveBadgeLabel: (name: string) => `${name} is live`,
-  youAreSharing: "You're sharing",
-  startedSharing: (name: string) => `${name} started sharing their screen`,
-  watch: "Watch",
-  watchLabel: (name: string) => `Watch ${name}'s screen`,
-  watchingNow: (name: string) => `Watching ${name}`,
-  stopWatching: "Stop watching",
-  stopWatchingLabel: (name: string) => `Stop watching ${name}'s screen`,
-  openStage: "Open the stream",
+  liveBadgeLabel: (name: string) => `${name} ist live`,
+  youAreSharing: "Du teilst",
+  startedSharing: (name: string) => `${name} teilt jetzt den Bildschirm`,
+  watch: "Zuschauen",
+  watchLabel: (name: string) => `Bildschirm von ${name} ansehen`,
+  watchingNow: (name: string) => `Du siehst ${name} zu`,
+  stopWatching: "Zuschauen beenden",
+  stopWatchingLabel: (name: string) => `Nicht mehr ${name} zusehen`,
+  openStage: "Stream öffnen",
 
   // The stream stage.
   stageMeta: (width: number, height: number, frameRate: number) =>
     `${width} × ${height} · ${frameRate} fps`,
-  viewportLabel: (name: string) => `The shared screen of ${name}`,
-  connecting: "Connecting to the stream…",
-  fullScreen: "Full screen",
-  exitFullScreen: "Exit full screen",
-  streamVolume: "Stream volume",
+  viewportLabel: (name: string) => `Der geteilte Bildschirm von ${name}`,
+  connecting: "Verbindung zum Stream…",
+  fullScreen: "Vollbild",
+  exitFullScreen: "Vollbild verlassen",
+  streamVolume: "Stream-Lautstärke",
   streamVolumeValue: (percent: number) => `${percent} %`,
-  muteStream: "Mute the stream",
-  unmuteStream: "Unmute the stream",
-  streamVolumeFailed: "The stream volume couldn't be saved.",
-  dismissEnded: "Close",
+  muteStream: "Stream stummschalten",
+  unmuteStream: "Stream-Ton an",
+  streamVolumeFailed: "Die Stream-Lautstärke konnte nicht gespeichert werden.",
+  dismissEnded: "Schließen",
   viewerNotice: (notice: ViewerNotice): string => {
     switch (notice) {
       case "reconnecting":
-        return "Reconnecting to the stream…";
+        return "Verbindung zum Stream wird wiederhergestellt…";
       case "catching_up":
-        return "Poor connection: catching up";
+        return "Schlechte Verbindung: wird aufgeholt";
     }
   },
-  watchEnded: (reason: MediaEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason, "screenShare.watchEnded"),
-  watchFailure: (code: string): string => commandErrorMessage("en", code, "screenShare.watchFailure"),
-  streamEndedBeforeWatch: "The stream ended before you could watch",
+  watchEnded: (reason: MediaEndedReason): string => commandErrorMessage("de", "screen_watch_" + reason, "screenShare.watchEnded"),
+  watchFailure: (code: string): string => commandErrorMessage("de", code, "screenShare.watchFailure"),
+  streamEndedBeforeWatch: "Der Stream endete, bevor du zuschauen konntest",
 
   // A DM call's camera.
-  camera: "Camera",
-  cameraOn: "Turn camera on",
-  cameraOff: "Turn camera off",
-  flipCamera: "Flip camera",
-  selfCameraLabel: "Your camera",
-  cameraDenied: "Camera access denied",
-  cameraFailed: "The camera couldn't start",
-  cameraNotAllowed: "You can't turn on a camera here",
-  cameraBackground: "Camera turned off in the background",
-  cameraFallback: "Your chosen camera isn't connected. Using the default camera.",
+  camera: "Kamera",
+  cameraOn: "Kamera einschalten",
+  cameraOff: "Kamera ausschalten",
+  flipCamera: "Kamera wechseln",
+  selfCameraLabel: "Deine Kamera",
+  cameraDenied: "Kamerazugriff verweigert",
+  cameraFailed: "Die Kamera konnte nicht starten",
+  cameraNotAllowed: "Hier kannst du keine Kamera einschalten",
+  cameraBackground: "Kamera im Hintergrund ausgeschaltet",
+  cameraFallback: "Deine gewählte Kamera ist nicht verbunden. Die Standardkamera wird verwendet.",
 
   // Settings > Voice.
-  helpRelay: "Help relay calls and streams",
+  helpRelay: "Relay-Anrufe und -Streams unterstützen",
   helpRelayHint:
-    "Passes calls and streams on when you have spare bandwidth. Off in privacy mode.",
-  helpRelayFailed: "That setting couldn't be saved.",
+    "Leitet Anrufe und Streams weiter, wenn du freie Bandbreite hast. Im privaten Modus aus.",
+  helpRelayFailed: "Diese Einstellung konnte nicht gespeichert werden.",
 } as const;

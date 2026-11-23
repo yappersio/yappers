@@ -5,38 +5,44 @@
 export const experienceNightMessages = {
   peek: {
     /** The hint on a station's peek (the mockup's "Click to travel"). */
-    travel: "Click to travel",
+    travel: "Klicken zum Reisen",
   },
   /** The service card (`ContextCard`): the network state of this device as transit service. */
   service: {
     title: {
-      good: "Connection stable",
-      delays: "Connection slow",
-      suspended: "No connection",
+      good: "Verbindung stabil",
+      delays: "Verbindung langsam",
+      suspended: "Keine Verbindung",
     },
     detail: {
-      ready: "Your connection is working fine.",
-      storage: "Storage needs attention; what's here stays readable.",
-      starting: "Connecting…",
-      waiting_for_account: "Connects once your account is open.",
-      unconfigured: "The connection is not set up.",
-      stopped: "The connection stopped.",
-      error: "The connection hit an error.",
+      ready: "Deine Verbindung funktioniert.",
+      storage: "Der Speicher braucht Aufmerksamkeit; was hier liegt, bleibt lesbar.",
+      starting: "Verbinden…",
+      waiting_for_account: "Verbindet, sobald dein Konto offen ist.",
+      unconfigured: "Die Verbindung ist nicht eingerichtet.",
+      stopped: "Die Verbindung wurde getrennt.",
+      error: "Bei der Verbindung ist ein Fehler aufgetreten.",
     },
   },
   /** The link map (`LinkMap`): your terminus's sign and how each person is reached, for the list read aloud. */
   linkMap: {
-    you: "You",
-    pathDirect: "direct",
-    pathRelayed: "relayed",
-    pathConnecting: "connecting",
-    pathOnline: "online, no live link",
-    yourDevice: "your device",
+    you: "Du",
+    pathDirect: "direkt",
+    pathRelayed: "über Relay",
+    pathConnecting: "verbindet",
+    pathOnline: "online, keine aktive Verbindung",
+    yourDevice: "dein Gerät",
   },
   /** The ring flight's caption. */
   portal: {
-    kicker: "Now arriving",
-    members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
+    kicker: "Jetzt einfahrend",
+    members: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return `${count} ${plural === "one" ? "Mitglied" : "Mitglieder"}`;
+    },
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return `${count} ${plural === "one" ? "Kanal" : "Kanäle"}`;
+    },
   },
 } as const;

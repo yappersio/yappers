@@ -1,33 +1,33 @@
 import { commandErrorMessage } from "../../commandErrors";
 export const messagesMessages = {
-  mobileNameUnavailable: "Name unavailable",
+  mobileNameUnavailable: "Name nicht verfügbar",
   // Direct-message navigation.
-  navLabel: "Messages",
-  directMessages: "Direct messages",
-  searchPeople: "Search people",
-  goToPeople: "Go to People",
+  navLabel: "Nachrichten",
+  directMessages: "Direktnachrichten",
+  searchPeople: "Personen suchen",
+  goToPeople: "Zu Personen gehen",
   // Appearance inspector (design-system 10.9).
-  appearanceTitle: "Appearance",
-  appearanceClose: "Close appearance",
-  appearanceDefaultsTarget: "Messages defaults",
-  appearanceCanvasTarget: "Every Canvas chat",
-  appearanceGroupMessages: "Messages",
-  appearanceGroupBackground: "Background",
-  appearanceBackgroundFill: "Fill",
-  appearanceBackgroundNone: "None",
-  appearanceBackgroundAccent: "Accent",
-  appearanceManagedImage: "Your image",
-  appearanceIncomingBubble: "Their messages",
-  appearanceOutgoingBubble: "Your messages",
-  appearanceBubbleRadius: "Bubble radius",
-  appearanceNeutral: "Plain",
-  appearanceSoft: "Soft bubble",
-  appearanceAccent: "Accent bubble",
-  appearanceUndo: "Undo",
-  appearanceOpen: "Chat appearance",
-  appearanceImportBackground: "Choose an image",
-  appearanceChooseBackground: "JPEG, PNG or WebP. It stays on this device.",
-  appearanceImportingBackground: "Preparing image…",
+  appearanceTitle: "Darstellung",
+  appearanceClose: "Darstellung schließen",
+  appearanceDefaultsTarget: "Standard für Nachrichten",
+  appearanceCanvasTarget: "Jeder Canvas-Chat",
+  appearanceGroupMessages: "Nachrichten",
+  appearanceGroupBackground: "Hintergrund",
+  appearanceBackgroundFill: "Füllen",
+  appearanceBackgroundNone: "Keins",
+  appearanceBackgroundAccent: "Akzent",
+  appearanceManagedImage: "Dein Bild",
+  appearanceIncomingBubble: "Ihre Nachrichten",
+  appearanceOutgoingBubble: "Deine Nachrichten",
+  appearanceBubbleRadius: "Blasenradius",
+  appearanceNeutral: "Schlicht",
+  appearanceSoft: "Weiche Blase",
+  appearanceAccent: "Akzentblase",
+  appearanceUndo: "Rückgängig",
+  appearanceOpen: "Chat-Darstellung",
+  appearanceImportBackground: "Bild auswählen",
+  appearanceChooseBackground: "JPEG, PNG oder WebP. Es bleibt auf diesem Gerät.",
+  appearanceImportingBackground: "Bild wird vorbereitet…",
   appearanceImportError: (
     error:
       | "unsupported-type"
@@ -40,122 +40,124 @@ export const messagesMessages = {
   ) => {
     switch (error) {
       case "unsupported-type":
-        return "Choose a JPEG, PNG or WebP image.";
+        return "Wähle ein JPEG-, PNG- oder WebP-Bild.";
       case "source-too-large":
-        return "That image is too large.";
+        return "Dieses Bild ist zu groß.";
       case "decode-timeout":
-        return "That image took too long to open.";
+        return "Das Öffnen dieses Bildes hat zu lange gedauert.";
       case "dimensions-too-large":
-        return "That image is too many pixels wide or tall.";
+        return "Dieses Bild hat zu viele Pixel in der Breite oder Höhe.";
       case "output-too-large":
-        return "That image is still too large after optimizing.";
+        return "Dieses Bild ist auch nach der Optimierung noch zu groß.";
       case "storage-failed":
-        return "The image could not be stored on this device.";
+        return "Das Bild konnte auf diesem Gerät nicht gespeichert werden.";
       case "decode-failed":
-        return "That image could not be opened.";
+        return "Dieses Bild konnte nicht geöffnet werden.";
     }
   },
-  appearanceImageFit: "Image fit",
-  appearanceImageCover: "Fill",
-  appearanceImageContain: "Fit",
-  appearanceImagePositionX: "Horizontal position",
-  appearanceImagePositionY: "Vertical position",
-  appearanceImageDim: "Dim",
-  appearanceImageBlur: "Blur",
-  appearanceImageTint: "Tint",
-  appearanceImageTintNone: "None",
-  appearanceImageTintDark: "Dark",
-  appearanceImageTintLight: "Light",
+  appearanceImageFit: "Bildanpassung",
+  appearanceImageCover: "Füllen",
+  appearanceImageContain: "Einpassen",
+  appearanceImagePositionX: "Horizontale Position",
+  appearanceImagePositionY: "Vertikale Position",
+  appearanceImageDim: "Abdunkeln",
+  appearanceImageBlur: "Weichzeichnen",
+  appearanceImageTint: "Tönung",
+  appearanceImageTintNone: "Keine",
+  appearanceImageTintDark: "Dunkel",
+  appearanceImageTintLight: "Hell",
   appearanceBackgroundUnavailable:
-    "This background image is missing or unreadable.",
-  appearanceRemoveBackground: "Remove background",
+    "Dieses Hintergrundbild fehlt oder ist nicht lesbar.",
+  appearanceRemoveBackground: "Hintergrund entfernen",
   pixels: (value: string) => `${value} px`,
 
   // The classic view.
-  choosePerson: "Pick someone to talk to",
-  openConversationShort: "Open conversation",
-  noAcceptedPeopleTitle: "No friends yet",
+  choosePerson: "Wähle jemanden zum Sprechen",
+  openConversationShort: "Unterhaltung öffnen",
+  noAcceptedPeopleTitle: "Noch keine Freunde",
   noAcceptedPeople:
-    "Once you're friends with someone, message them here.",
-  conversationWith: (name: string) => `Conversation with ${name}`,
-  conversationActions: (name: string) => `Conversation with ${name}: more actions`,
-  openProfile: (name: string) => `${name}'s profile`,
+    "Sobald du mit jemandem befreundet bist, kannst du hier schreiben.",
+  conversationWith: (name: string) => `Unterhaltung mit ${name}`,
+  conversationActions: (name: string) => `Unterhaltung mit ${name}: weitere Aktionen`,
+  openProfile: (name: string) => `Profil von ${name}`,
   conversationStart:
-    "This is the start of your conversation on this device.",
+    "Dies ist der Anfang eurer Unterhaltung auf diesem Gerät.",
   conversationStartEmpty:
-    "Say hello.",
+    "Sag Hallo.",
 
   // Timeline.
-  timelineLabel: (name: string) => `Messages with ${name}`,
-  loadingHistory: "Loading conversation…",
-  loadingOlder: "Loading older messages…",
-  retryOlder: "Try again",
+  timelineLabel: (name: string) => `Nachrichten mit ${name}`,
+  loadingHistory: "Unterhaltung wird geladen…",
+  loadingOlder: "Ältere Nachrichten werden geladen…",
+  retryOlder: "Erneut versuchen",
   olderFailed: (code: string) =>
-    commandErrorMessage("en", code, "messages.olderFailed"),
-  historyFailedTitle: "Couldn't load this chat",
+    commandErrorMessage("de", code, "messages.olderFailed"),
+  historyFailedTitle: "Dieser Chat konnte nicht geladen werden",
   historyFailed: (code: string) =>
-    commandErrorMessage("en", code, "messages.historyFailed"),
+    commandErrorMessage("de", code, "messages.historyFailed"),
   historyRefreshFailed: (code: string) =>
-    commandErrorMessage("en", code, "messages.historyRefreshFailed"),
-  retryHistory: "Try again",
-  historySyncing: (percent: string) => `Syncing history from your other devices… ${percent}`,
-  today: "Today",
-  yesterday: "Yesterday",
-  newMessagesDivider: "New messages",
-  needsNewerVersion: "Update Yappers to see this message",
-  unreadableMessage: "This message can't be read",
-  jumpToNew: (count: number) =>
-    count === 0
-      ? "Jump to the newest"
-      : count === 1
-        ? "1 new message"
-        : `${count} new messages`,
+    commandErrorMessage("de", code, "messages.historyRefreshFailed"),
+  retryHistory: "Erneut versuchen",
+  historySyncing: (percent: string) => `Verlauf wird von deinen anderen Geräten synchronisiert… ${percent}`,
+  today: "Heute",
+  yesterday: "Gestern",
+  newMessagesDivider: "Neue Nachrichten",
+  needsNewerVersion: "Aktualisiere Yappers, um diese Nachricht zu sehen",
+  unreadableMessage: "Diese Nachricht kann nicht gelesen werden",
+  jumpToNew: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return count === 0
+      ? "Zum Neuesten springen"
+      : plural === "one"
+        ? "1 neue Nachricht"
+        : `${count} neue Nachrichten`;
+  },
   newMessageAnnouncement: (name: string, text: string) => `${name}: ${text}`,
-  authorYou: "You",
-  messageActions: "Message actions",
-  copyText: "Copy text",
-  copied: "Copied",
-  copyFailed: "Couldn't copy to the clipboard.",
+  authorYou: "Du",
+  messageActions: "Nachrichtenaktionen",
+  copyText: "Text kopieren",
+  copied: "Kopiert",
+  copyFailed: "Kopieren in die Zwischenablage nicht möglich.",
   // Edit and delete of the reader's own DMs (P-MULTI-DEVICE-DM, D4).
-  editMessage: "Edit message",
-  deleteMessage: "Delete message",
-  editedMarker: "(edited)",
-  saveEdit: "Save",
-  cancelEdit: "Cancel",
-  editFailed: "Couldn't save the edit",
-  deleteMessageTitle: "Delete this message?",
+  editMessage: "Nachricht bearbeiten",
+  deleteMessage: "Nachricht löschen",
+  editedMarker: "(bearbeitet)",
+  saveEdit: "Speichern",
+  cancelEdit: "Abbrechen",
+  editFailed: "Die Bearbeitung konnte nicht gespeichert werden",
+  deleteMessageTitle: "Diese Nachricht löschen?",
   deleteMessageDetail:
-    "It's removed for everyone. A modified app could keep a copy.",
-  changeError: (code: string) => commandErrorMessage("en", code, "messages.changeError"),
+    "Sie wird für alle entfernt. Eine veränderte App könnte eine Kopie behalten.",
+  changeError: (code: string) => commandErrorMessage("de", code, "messages.changeError"),
 
-  reactionFailed: "Couldn't change the reaction",
-  pinMessage: "Pin message",
-  unpinMessage: "Unpin message",
-  pinnedMarker: "Pinned",
-  pinnedOpen: "Pinned messages",
-  pinnedClose: "Close pinned messages",
-  pinnedEmpty: "No pinned messages in this chat yet.",
-  pinnedLoading: "Loading pinned messages…",
-  pinnedErrorTitle: "Couldn't load pins",
-  pinnedMore: "Show more",
-  pinTimeline: (name: string) => `${name} pinned a message`,
-  pinFailed: "Couldn't pin the message",
-  unpinFailed: "Couldn't unpin the message",
-  reactionError: (code: string) => commandErrorMessage("en", code, "messages.reactionError"),
+  reactionFailed: "Die Reaktion konnte nicht geändert werden",
+  pinMessage: "Nachricht anheften",
+  unpinMessage: "Nachricht lösen",
+  pinnedMarker: "Angeheftet",
+  pinnedOpen: "Angeheftete Nachrichten",
+  pinnedClose: "Angeheftete Nachrichten schließen",
+  pinnedEmpty: "Noch keine angehefteten Nachrichten in diesem Chat.",
+  pinnedLoading: "Angeheftete Nachrichten werden geladen…",
+  pinnedErrorTitle: "Angeheftete Nachrichten konnten nicht geladen werden",
+  pinnedMore: "Mehr anzeigen",
+  pinTimeline: (name: string) => `${name} hat eine Nachricht angeheftet`,
+  pinFailed: "Die Nachricht konnte nicht angeheftet werden",
+  unpinFailed: "Die Nachricht konnte nicht gelöst werden",
+  reactionError: (code: string) => commandErrorMessage("de", code, "messages.reactionError"),
 
   // Composer.
-  composerPlaceholder: (name: string) => `Message ${name}`,
-  mobileComposerPlaceholder: "Message…",
-  composerLabel: (name: string) => `Message to ${name}`,
-  enterToSend: "Enter to send",
+  composerPlaceholder: (name: string) => `Nachricht an ${name}`,
+  mobileComposerPlaceholder: "Nachricht…",
+  composerLabel: (name: string) => `Nachricht an ${name}`,
+  enterToSend: "Eingabetaste zum Senden",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
-  draftTooLarge: "This message is too long. Shorten it to send.",
-  send: "Send",
-  sending: "Sending…",
-  sent: "Sent",
-  retrySend: "Send again",
-  discardMessage: "Discard",
-  sendFailed: (code: string) => commandErrorMessage("en", code, "messages.sendFailed"),
+  draftTooLarge: "Diese Nachricht ist zu lang. Kürze sie zum Senden.",
+  send: "Senden",
+  sending: "Wird gesendet…",
+  sent: "Gesendet",
+  retrySend: "Erneut senden",
+  discardMessage: "Verwerfen",
+  sendFailed: (code: string) => commandErrorMessage("de", code, "messages.sendFailed"),
 
   // Mailbox custody and authenticated device receipts.
   deliveryTickLabel: (
@@ -171,21 +173,21 @@ export const messagesMessages = {
   ) => {
     switch (label) {
       case "waiting":
-        return "Waiting to send";
+        return "Wartet auf das Senden";
       case "sending":
-        return "Sending";
+        return "Wird gesendet";
       case "notSent":
-        return "Not sent";
+        return "Nicht gesendet";
       case "sent":
-        return "Sent";
+        return "Gesendet";
       case "delivered":
-        return "Delivered";
+        return "Zugestellt";
       case "read":
-        return "Read";
+        return "Gelesen";
       case "notDelivered":
-        return "Not delivered";
+        return "Nicht zugestellt";
       case "unknown":
-        return "Delivery unknown";
+        return "Zustellung unbekannt";
     }
   },
   deliveryTickDescription: (
@@ -201,130 +203,133 @@ export const messagesMessages = {
   ) => {
     switch (label) {
       case "waiting":
-        return "Goes out after the messages before it.";
+        return "Geht nach den Nachrichten davor raus.";
       case "sending":
-        return "Sending your message.";
+        return "Deine Nachricht wird gesendet.";
       case "notSent":
-        return "It was not saved. Try again or discard it.";
+        return "Sie wurde nicht gespeichert. Versuche es erneut oder verwirf sie.";
       case "sent":
-        return "Sent from your account; no receipt on this device.";
+        return "Von deinem Konto gesendet; kein Beleg auf diesem Gerät.";
       case "delivered":
-        return "A device of theirs confirmed it arrived.";
+        return "Ein Gerät der Person hat bestätigt, dass sie ankam.";
       case "read":
-        return "The other person read this message.";
+        return "Die andere Person hat diese Nachricht gelesen.";
       case "notDelivered":
-        return "Delivery stopped. The message stays on this device.";
+        return "Die Zustellung wurde beendet. Die Nachricht bleibt auf diesem Gerät.";
       case "unknown":
-        return "The delivery state could not be fully refreshed.";
+        return "Der Zustellstatus konnte nicht vollständig aktualisiert werden.";
     }
   },
   // #33: the read of the conversation's message history failed, not delivery.
-  deliveryRefreshFailed: (time: string) => `Message details couldn't load · tried ${time}`,
-  deliveryRefreshRetrying: "Loading message details…",
-  retryDeliveryFacts: "Try again",
-  retryDelivery: "Retry delivery",
-  retryRequested: "Retry requested.",
-  retryFailedTitle: "Retry didn't start",
-  cancelDelivery: "Cancel delivery",
-  cancelDeliveryTitle: "Cancel this delivery?",
+  deliveryRefreshFailed: (time: string) => `Nachrichtendetails konnten nicht geladen werden · versucht ${time}`,
+  deliveryRefreshRetrying: "Nachrichtendetails werden geladen…",
+  retryDeliveryFacts: "Erneut versuchen",
+  retryDelivery: "Zustellung erneut versuchen",
+  retryRequested: "Wiederholung angefordert.",
+  retryFailedTitle: "Wiederholung wurde nicht gestartet",
+  cancelDelivery: "Zustellung abbrechen",
+  cancelDeliveryTitle: "Diese Zustellung abbrechen?",
   cancelDeliveryDetail: (name: string) =>
-    `Stops trying to reach ${name}. The message stays here.`,
-  keepDelivery: "Keep trying",
-  cancelRequested: "Sending canceled.",
-  cancelNothingTitle: "Nothing to cancel",
-  cancelNothingDetail: "This delivery had already finished.",
-  cancelNoLongerNeeded: "This delivery already finished; nothing to cancel.",
-  cancelFailedTitle: "Cancelling didn't work",
-  diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
+    `Stoppt die Versuche, ${name} zu erreichen. Die Nachricht bleibt hier.`,
+  keepDelivery: "Weiter versuchen",
+  cancelRequested: "Senden abgebrochen.",
+  cancelNothingTitle: "Nichts abzubrechen",
+  cancelNothingDetail: "Diese Zustellung war bereits abgeschlossen.",
+  cancelNoLongerNeeded: "Diese Zustellung ist bereits abgeschlossen; nichts abzubrechen.",
+  cancelFailedTitle: "Abbrechen hat nicht funktioniert",
+  diagnosticCode: (code: string) => `Diagnosecode: ${code}`,
 
   // Conversation profile (design-system 10.9).
-  profileEyebrow: "Profile",
-  profileAdvanced: "Advanced",
-  profileUnavailable: "Profile unavailable",
+  profileEyebrow: "Profil",
+  profileAdvanced: "Erweitert",
+  profileUnavailable: "Profil nicht verfügbar",
   profileUnavailableDetail:
-    "You're no longer friends, so their profile is hidden.",
-  profileAbout: "About",
-  localControls: "On this device",
+    "Ihr seid nicht mehr befreundet, daher ist das Profil verborgen.",
+  profileAbout: "Über mich",
+  localControls: "Auf diesem Gerät",
   localControlsDetail:
-    "Each of your devices keeps its own history.",
-  clearThisDeviceEllipsis: "Clear this device's copy…",
-  clearThisDeviceTitle: "Clear this device's copy?",
+    "Jedes deiner Geräte führt seinen eigenen Verlauf.",
+  clearThisDeviceEllipsis: "Kopie dieses Geräts löschen…",
+  clearThisDeviceTitle: "Kopie dieses Geräts löschen?",
   clearThisDeviceDetail: (name: string) =>
-    `Your chat with ${name} is removed from this device. This can't be undone.`,
+    `Dein Chat mit ${name} wird von diesem Gerät entfernt. Das kann nicht rückgängig gemacht werden.`,
   clearThisDeviceBoundary:
-    "Their copy and your other devices keep the conversation.",
-  clearConfirmWord: "clear",
-  clearConfirmPrompt: (word: string) => `Type "${word}" to confirm`,
-  confirmClearThisDevice: "Clear from device",
-  blockEllipsis: "Block…",
-  blockPerson: "Block",
-  blockTitle: (name: string) => `Block ${name}?`,
+    "Die Kopie der Person und deine anderen Geräte behalten die Unterhaltung.",
+  clearConfirmWord: "löschen",
+  clearConfirmPrompt: (word: string) => `Tippe „${word}“ ein, um zu bestätigen`,
+  confirmClearThisDevice: "Vom Gerät löschen",
+  blockEllipsis: "Blockieren…",
+  blockPerson: "Blockieren",
+  blockTitle: (name: string) => `${name} blockieren?`,
   blockDetail:
-    "They can't message you or see profile changes. Unblock anytime in People.",
+    "Sie kann dir keine Nachrichten senden und keine Profiländerungen sehen. Du kannst die Blockierung jederzeit unter Personen aufheben.",
   // #37: a message's info (when it was sent and when this device received it), and this device's clock.
-  messageInfo: "Message info",
-  messageSentAt: "Sent",
-  messageReceivedAt: "Received",
-  messageSource: "Source",
-  messageInfoClockNote: "Sent is the author's time; Received is this device's.",
-  clockOff: (amount: string, behind: boolean) => (behind ? `This device's clock is ~${amount} behind` : `This device's clock is ~${amount} ahead`),
-  clockOffDetail: "Messages use the server's time meanwhile, so their order stays right.",
-  clockOffUncorrected: (amount: string) => `Messages carry this device's time, ~${amount} off. Set the right time.`,
+  messageInfo: "Nachrichteninfo",
+  messageSentAt: "Gesendet",
+  messageReceivedAt: "Empfangen",
+  messageSource: "Quelle",
+  messageInfoClockNote: "Gesendet ist die Zeit des Autors; Empfangen ist die Zeit dieses Geräts.",
+  clockOff: (amount: string, behind: boolean) => (behind ? `Die Uhr dieses Geräts geht ~${amount} nach` : `Die Uhr dieses Geräts geht ~${amount} vor`),
+  clockOffDetail: "Nachrichten verwenden inzwischen die Zeit des Servers, damit ihre Reihenfolge stimmt.",
+  clockOffUncorrected: (amount: string) => `Nachrichten tragen die Zeit dieses Geräts, ~${amount} daneben. Stelle die richtige Zeit ein.`,
   clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
-    unit === "second" ? `${value} s` : unit === "minute" ? `${value} min` : `${value} h`,
-  clockHowToFix: "How to fix",
-  clockFixTitle: "Fix this device's clock",
-  clockFixLead: "Turn on automatic date and time:",
+    unit === "second" ? `${value} s` : unit === "minute" ? `${value} Min.` : `${value} Std.`,
+  clockHowToFix: "So behebst du es",
+  clockFixTitle: "Die Uhr dieses Geräts korrigieren",
+  clockFixLead: "Aktiviere automatisches Datum und Uhrzeit:",
   clockFixSteps: {
-    windows: "Settings > Time & language > Date & time: turn on Set time automatically, then press Sync now.",
-    macos: "System Settings > General > Date & Time: turn on Set time and date automatically.",
-    linux: "In a terminal, run timedatectl set-ntp true.",
-    android: "Settings > System > Date & time: turn on Set time automatically.",
-    ios: "Settings > General > Date & Time: turn on Set Automatically.",
+    windows: "Einstellungen > Zeit und Sprache > Datum und Uhrzeit: Aktiviere Zeit automatisch festlegen und tippe dann auf Jetzt synchronisieren.",
+    macos: "Systemeinstellungen > Allgemein > Datum und Uhrzeit: Aktiviere Datum und Uhrzeit automatisch festlegen.",
+    linux: "Führe im Terminal timedatectl set-ntp true aus.",
+    android: "Einstellungen > System > Datum und Uhrzeit: Aktiviere Zeit automatisch festlegen.",
+    ios: "Einstellungen > Allgemein > Datum und Uhrzeit: Aktiviere Automatisch festlegen.",
   },
   // #182: request a friend's copy of this chat after a restore.
   historyShare: {
-    drawerRow: "Request history",
-    tipLabel: "About requesting history",
+    drawerRow: "Verlauf anfordern",
+    tipLabel: "Über das Anfordern von Verlauf",
     tip: (name: string) =>
-      `Missing chats on this device? Ask ${name} for their copy. They say yes once, and the messages you picked appear here. Photos and files load when you open them.`,
-    rangeLegend: "How far back",
-    range7: "Last 7 days",
-    range30: "Last 30 days",
-    range90: "Last 90 days",
-    rangeAll: "Everything",
-    rangeDays: (days: number) => `Last ${days} days`,
-    chooseLine: (name: string) => `${name} approves once on their side.`,
-    ask: (name: string) => `Ask ${name}`,
-    waiting: (name: string) => `Waiting for ${name}`,
-    getting: (done: number, total: number | null) =>
-      total === null ? `${done} messages so far` : `${done} of about ${total} messages`,
-    done: "History added",
-    doneButton: "Done",
-    ended: "Some messages didn't arrive",
-    noAnswer: "No answer yet",
-    askAgain: "Ask again",
-    stop: "Stop",
-    stateAsked: "Asked",
-    stateGetting: "Getting messages",
-    stateAdded: "Added",
-    restoreHint: "Older messages aren't on this device",
-    restoreAction: "Request history",
-    dismiss: "Dismiss",
-    messageInfo: (name: string) => `From ${name}'s copy`,
-    bellRow: (name: string, range: string) => `${name} asks for your chat history · ${range}`,
-    deviceLine: (time: string) => `Asked from a device added ${time} ago`,
-    cardSend: "Send",
-    cardDecline: "Decline",
-    confirmTitle: "Send your chat history?",
+      `Fehlen Chats auf diesem Gerät? Bitte ${name} um die eigene Kopie. Die Person stimmt einmal zu, und die ausgewählten Nachrichten erscheinen hier. Fotos und Dateien laden, wenn du sie öffnest.`,
+    rangeLegend: "Wie weit zurück",
+    range7: "Letzte 7 Tage",
+    range30: "Letzte 30 Tage",
+    range90: "Letzte 90 Tage",
+    rangeAll: "Alles",
+    rangeDays: (days: number) => `Letzte ${days} Tage`,
+    chooseLine: (name: string) => `${name} stimmt einmal auf der eigenen Seite zu.`,
+    ask: (name: string) => `Frage ${name}`,
+    waiting: (name: string) => `Warten auf ${name}`,
+    getting: (done: number, total: number | null) => {
+      if (total !== null) return `${done} von etwa ${total} Nachrichten`;
+      const plural = new Intl.PluralRules("de-DE").select(done);
+      return plural === "one" ? "1 Nachricht bisher" : `${done} Nachrichten bisher`;
+    },
+    done: "Verlauf hinzugefügt",
+    doneButton: "Fertig",
+    ended: "Einige Nachrichten kamen nicht an",
+    noAnswer: "Noch keine Antwort",
+    askAgain: "Erneut fragen",
+    stop: "Stoppen",
+    stateAsked: "Gefragt",
+    stateGetting: "Nachrichten werden geholt",
+    stateAdded: "Hinzugefügt",
+    restoreHint: "Ältere Nachrichten sind nicht auf diesem Gerät",
+    restoreAction: "Verlauf anfordern",
+    dismiss: "Verwerfen",
+    messageInfo: (name: string) => `Aus der Kopie von ${name}`,
+    bellRow: (name: string, range: string) => `${name} bittet um deinen Chatverlauf · ${range}`,
+    deviceLine: (time: string) => `Von einem Gerät gefragt, das vor ${time} hinzugefügt wurde`,
+    cardSend: "Senden",
+    cardDecline: "Ablehnen",
+    confirmTitle: "Deinen Chatverlauf senden?",
     confirmText: (name: string, range: string) =>
-      `${name} gets your copy of this chat (${range}). Say yes only if you're sure it's really them.`,
-    confirmSend: "Send",
-    sending: "Sending history",
-    sent: "History sent",
+      `${name} erhält deine Kopie dieses Chats (${range}). Stimme nur zu, wenn du sicher bist, dass es wirklich die Person ist.`,
+    confirmSend: "Senden",
+    sending: "Verlauf wird gesendet",
+    sent: "Verlauf gesendet",
     securityBell: (name: string, device: string) =>
-      `Chat history with ${name} was requested on ${device}`,
+      `Der Chatverlauf mit ${name} wurde auf ${device} angefordert`,
   },
   controlFailed: (code: string) =>
-    commandErrorMessage("en", code, "messages.controlFailed"),
+    commandErrorMessage("de", code, "messages.controlFailed"),
 } as const;

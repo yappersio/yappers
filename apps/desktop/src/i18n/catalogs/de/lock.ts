@@ -7,183 +7,191 @@ import { commandErrorMessage } from "../../commandErrors";
 
 /** "1 second", "20 seconds"; a wait of a minute or more names both. */
 function wait(minutes: number, seconds: number): string {
-  const minutePart = `${minutes} minute${minutes === 1 ? "" : "s"}`;
-  const secondPart = `${seconds} second${seconds === 1 ? "" : "s"}`;
+  const plural = new Intl.PluralRules("de-DE");
+  const minutePart = `${minutes} ${plural.select(minutes) === "one" ? "Minute" : "Minuten"}`;
+  const secondPart = `${seconds} ${plural.select(seconds) === "one" ? "Sekunde" : "Sekunden"}`;
   if (minutes === 0) return secondPart;
   return seconds === 0 ? minutePart : `${minutePart} ${secondPart}`;
 }
 
-const STRENGTH = { weak: "Weak", fair: "Fair", good: "Good", strong: "Strong" } as const;
+const STRENGTH = { weak: "Schwach", fair: "Mittel", good: "Gut", strong: "Stark" } as const;
 
 /** The panic and deadhand triggers (test round 1, T44), as a sentence names them. */
 const TRIGGER_NAMES = {
-  panic: "the panic shortcut",
-  duress: "the duress password",
-  inactivity: "the inactivity wipe",
+  panic: "die Panik-Tastenkombination",
+  duress: "das Duress-Passwort",
+  inactivity: "das Löschen bei Inaktivität",
 } as const;
 
 /** "a", "a and b", "a, b and c". */
 function nameList(names: readonly string[]): string {
   if (names.length <= 1) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `${names.slice(0, -1).join(", ")} und ${names[names.length - 1]}`;
 }
 
 export const lockMessages = {
   // The lock screen and the startup prompt.
-  lockedTitle: "Yappers is locked",
-  startupTitle: "Welcome back",
-  backgroundChange: "Change lock background",
-  unnamedAccount: "Your account",
-  passwordLabel: "Password",
-  unlock: "Unlock",
+  lockedTitle: "Yappers ist gesperrt",
+  startupTitle: "Willkommen zurück",
+  backgroundChange: "Sperrbildschirm-Hintergrund ändern",
+  unnamedAccount: "Dein Konto",
+  passwordLabel: "Passwort",
+  unlock: "Entsperren",
   // Content-free facts under the identity while the app is locked (#171).
   ambient: {
-    active: "Yappers is active",
-    mirroring: (count: number) =>
-      count === 1 ? "Mirroring 1 Space" : `Mirroring ${count} Spaces`,
-    holdingBackups: (count: number) =>
-      count === 1 ? "Holding 1 friend's backup" : `Holding ${count} friends' backups`,
-    standardMode: "Standard connection",
-    privateMode: "Private connection",
+    active: "Yappers ist aktiv",
+    mirroring: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return plural === "one" ? "Spiegelt 1 Space" : `Spiegelt ${count} Spaces`;
+    },
+    holdingBackups: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return plural === "one"
+        ? "Bewahrt das Backup von 1 Freund auf"
+        : `Bewahrt die Backups von ${count} Freunden auf`;
+    },
+    standardMode: "Standardverbindung",
+    privateMode: "Private Verbindung",
   },
-  capsLock: "Caps Lock is on",
-  waitOver: "You can try again now.",
-  unreadableTitle: "Couldn't check the app lock",
-  unreadableLead: "Nothing is shown until it can. Your data is unchanged.",
+  capsLock: "Feststelltaste ist an",
+  waitOver: "Du kannst es jetzt erneut versuchen.",
+  unreadableTitle: "Die App-Sperre konnte nicht geprüft werden",
+  unreadableLead: "Nichts wird angezeigt, bis das möglich ist. Deine Daten sind unverändert.",
 
   // What a refused entry or command says; a wrong or backed-off entry adds the wait.
-  refusal: (code: string): string => commandErrorMessage("en", code, "lock.refusal"),
-  retryIn: (minutes: number, seconds: number) => `Try again in ${wait(minutes, seconds)}.`,
+  refusal: (code: string): string => commandErrorMessage("de", code, "lock.refusal"),
+  retryIn: (minutes: number, seconds: number) => `Versuche es in ${wait(minutes, seconds)} erneut.`,
 
   // The lock button and its key.
-  lockNow: "Lock Yappers",
-  lockFailed: "Yappers could not be locked. Try again.",
+  lockNow: "Yappers sperren",
+  lockFailed: "Yappers konnte nicht gesperrt werden. Versuche es erneut.",
   // Locking by hand while this device streams (issue #133): the lock ends the stream; a call goes on.
   liveConfirm: {
-    title: "Lock Yappers?",
+    title: "Yappers sperren?",
     description: (stream: "screen" | "camera", inCall: boolean): string =>
-      `${stream === "camera" ? "Locking turns off your camera." : "Locking ends your stream."}${
-        inCall ? " Your call keeps going behind the lock." : ""}`,
-    action: "Lock",
+      `${stream === "camera" ? "Beim Sperren wird deine Kamera ausgeschaltet." : "Beim Sperren endet dein Stream."}${
+        inCall ? " Dein Anruf läuft hinter der Sperre weiter." : ""}`,
+    action: "Sperren",
   },
 
   // What a locked app still shows of a call: never who is calling, or where.
-  incomingCall: "Incoming call",
-  answerNeedsPassword: "Enter your password to answer.",
-  accept: "Accept",
-  decline: "Decline",
-  inCall: "In a call",
-  mute: "Mute",
-  unmute: "Unmute",
-  hangUp: "Hang up",
-  callEnded: "That call ended before you could answer.",
+  incomingCall: "Eingehender Anruf",
+  answerNeedsPassword: "Gib dein Passwort ein, um anzunehmen.",
+  accept: "Annehmen",
+  decline: "Ablehnen",
+  inCall: "Im Anruf",
+  mute: "Stummschalten",
+  unmute: "Ton an",
+  hangUp: "Auflegen",
+  callEnded: "Dieser Anruf endete, bevor du antworten konntest.",
 
   // The password fields shared by Settings and onboarding.
   fields: {
-    currentLabel: "Current password",
-    newLabel: "New password",
-    repeatLabel: "Repeat the password",
-    showPassword: "Show password",
-    mismatch: "The two passwords are not the same.",
-    same: "Choose a password different from the current one.",
-    strengthTitle: "Password strength",
+    currentLabel: "Aktuelles Passwort",
+    newLabel: "Neues Passwort",
+    repeatLabel: "Passwort wiederholen",
+    showPassword: "Passwort anzeigen",
+    mismatch: "Die beiden Passwörter stimmen nicht überein.",
+    same: "Wähle ein anderes Passwort als das aktuelle.",
+    strengthTitle: "Passwortstärke",
     strengthLabel: (level: "weak" | "fair" | "good" | "strong") =>
-      `Password strength: ${STRENGTH[level]}`,
+      `Passwortstärke: ${STRENGTH[level]}`,
     strengthHint: (level: "weak" | "fair" | "good" | "strong") => {
       switch (level) {
         case "weak":
-          return "Weak. Use 12 or more characters; a few unrelated words work well.";
+          return "Schwach. Verwende 12 oder mehr Zeichen; ein paar unzusammenhängende Wörter funktionieren gut.";
         case "fair":
-          return "Fair. Add another word to make it stronger.";
+          return "Mittel. Füge ein weiteres Wort hinzu, um es stärker zu machen.";
         case "good":
-          return "Good.";
+          return "Gut.";
         case "strong":
-          return "Strong.";
+          return "Stark.";
       }
     },
-    forgotTitle: "There is no reset",
+    forgotTitle: "Es gibt kein Zurücksetzen",
     forgot:
-      "Forget it and you'll need your recovery words. Yappers can't reset it.",
-    deviceOnly: "Protects this device only.",
+      "Wenn du es vergisst, brauchst du deine Wiederherstellungswörter. Yappers kann es nicht zurücksetzen.",
+    deviceOnly: "Schützt nur dieses Gerät.",
   },
 
   // Settings > Privacy > App password.
   settings: {
-    groupTitle: "App password",
-    groupDescriptionOffMobile: "Ask for a password when Yappers starts.",
-    groupDescriptionOnMobile: "Yappers asks for the password when it starts.",
-    protectsMobile: "Keeps others on this device out. Can't protect a hacked device.",
-    removeDescriptionMobile: "Yappers stops asking for a password.",
-    removeConfirmDescriptionMobile: "Anyone using this device can open Yappers.",
-    idleDescriptionMobile: "Locks after this long unused, never during a call or stream.",
+    groupTitle: "App-Passwort",
+    groupDescriptionOffMobile: "Frage beim Start von Yappers nach einem Passwort.",
+    groupDescriptionOnMobile: "Yappers fragt beim Start nach dem Passwort.",
+    protectsMobile: "Hält andere auf diesem Gerät fern. Kann ein gehacktes Gerät nicht schützen.",
+    removeDescriptionMobile: "Yappers fragt nicht mehr nach einem Passwort.",
+    removeConfirmDescriptionMobile: "Jeder, der dieses Gerät benutzt, kann Yappers öffnen.",
+    idleDescriptionMobile: "Sperrt nach dieser Zeit ohne Nutzung, nie während eines Anrufs oder Streams.",
     groupDescriptionOff:
-      "Ask for a password at start. Lock any time with Ctrl+L.",
+      "Frage beim Start nach einem Passwort. Sperre jederzeit mit Strg+L.",
     groupDescriptionOn:
-      "Asks for the password at start. Lock any time with Ctrl+L.",
+      "Fragt beim Start nach dem Passwort. Sperre jederzeit mit Strg+L.",
     protects:
-      "Keeps people at your computer out, but not someone who takes over your login.",
-    setAction: "Set password",
-    setDone: "Password set.",
-    changeTitle: "Change password",
-    changeAction: "Change password",
-    changeDone: "Password changed.",
-    removeTitle: "Remove password",
+      "Hält Personen an deinem Computer fern, aber nicht jemanden, der deine Anmeldung übernimmt.",
+    setAction: "Passwort festlegen",
+    setDone: "Passwort festgelegt.",
+    changeTitle: "Passwort ändern",
+    changeAction: "Passwort ändern",
+    changeDone: "Passwort geändert.",
+    removeTitle: "Passwort entfernen",
     removeDescription:
-      "Yappers stops asking for a password.",
-    removeAction: "Remove password",
-    removeDone: "Password removed.",
-    removeConfirmTitle: "Remove the app password?",
+      "Yappers fragt nicht mehr nach einem Passwort.",
+    removeAction: "Passwort entfernen",
+    removeDone: "Passwort entfernt.",
+    removeConfirmTitle: "Das App-Passwort entfernen?",
     removeConfirmDescription:
-      "Anyone using this computer can open Yappers.",
-    removeConfirmAction: "Remove password",
+      "Jeder, der diesen Computer benutzt, kann Yappers öffnen.",
+    removeConfirmAction: "Passwort entfernen",
     removeConfirmDeadhand: (triggers: readonly ("panic" | "duress" | "inactivity")[]): string =>
-      `It also turns off ${nameList(triggers.map((trigger) => TRIGGER_NAMES[trigger]))}, which need the password.`,
-    removeChanged: "The app password changed while you were deciding. Nothing was removed.",
-    staleForm: "The app password changed in the meantime. Nothing was changed.",
-    lockNowAction: "Lock now",
-    idleLabel: "Lock automatically",
+      `Es schaltet auch ${nameList(triggers.map((trigger) => TRIGGER_NAMES[trigger]))} aus; sie brauchen das Passwort.`,
+    removeChanged: "Das App-Passwort hat sich geändert, während du entschieden hast. Nichts wurde entfernt.",
+    staleForm: "Das App-Passwort hat sich inzwischen geändert. Nichts wurde geändert.",
+    lockNowAction: "Jetzt sperren",
+    idleLabel: "Automatisch sperren",
     idleDescription:
-      "After this long without mouse or keyboard use, never during a call or stream.",
+      "Nach dieser Zeit ohne Maus- oder Tastaturnutzung, nie während eines Anrufs oder Streams.",
     idleOption: (minutes: number): string => {
-      if (minutes === 0) return "Never";
-      if (minutes === 60) return "After 1 hour";
-      return minutes === 1 ? "After 1 minute" : `After ${minutes} minutes`;
+      if (minutes === 0) return "Nie";
+      if (minutes === 60) return "Nach 1 Stunde";
+      const plural = new Intl.PluralRules("de-DE").select(minutes);
+      return plural === "one" ? "Nach 1 Minute" : `Nach ${minutes} Minuten`;
     },
-    idleSaveFailed: "That choice could not be saved. It applies until Yappers restarts.",
+    idleSaveFailed: "Diese Wahl konnte nicht gespeichert werden. Sie gilt, bis Yappers neu startet.",
   },
 
   // Settings > Privacy > Lock: the three switches and their password check (phone; desktop shows
   // the first only).
   lockGroup: {
-    title: "Lock",
-    askOnOpen: "Require password to open",
-    biometric: "Use fingerprint or face",
-    callsRequireUnlock: "Unlock to answer calls",
-    reauthTitle: "Enter your app password",
-    reauthAction: "Confirm",
-    passwordLabel: "App password",
-    needPassword: "Turn on “Require password to open” first.",
-    wrong: "Wrong password. Nothing was changed.",
-    throttled: "Too many tries. Try again later.",
-    failed: "That could not be changed. Try again.",
-    biometricOn: "Fingerprint unlock is on.",
-    biometricOff: "Fingerprint unlock is off.",
-    biometricCancelled: "Nothing was changed.",
-    biometricChanged: "Fingerprints changed on this phone. Enter your app password and turn it on again.",
-    biometricLockout: "Too many tries. Enter your app password.",
-    callsOn: "Calls ask for the phone's unlock.",
-    callsOff: "Calls can be answered on the lock screen.",
-    promptTitle: "Unlock Yappers",
-    promptUsePassword: "Use app password",
-    unlockWithBiometric: "Use fingerprint",
+    title: "Sperre",
+    askOnOpen: "Passwort zum Öffnen verlangen",
+    biometric: "Fingerabdruck oder Gesicht verwenden",
+    callsRequireUnlock: "Zum Annehmen von Anrufen entsperren",
+    reauthTitle: "Gib dein App-Passwort ein",
+    reauthAction: "Bestätigen",
+    passwordLabel: "App-Passwort",
+    needPassword: "Aktiviere zuerst „Passwort zum Öffnen verlangen“.",
+    wrong: "Falsches Passwort. Nichts wurde geändert.",
+    throttled: "Zu viele Versuche. Versuche es später erneut.",
+    failed: "Das konnte nicht geändert werden. Versuche es erneut.",
+    biometricOn: "Entsperren per Fingerabdruck ist an.",
+    biometricOff: "Entsperren per Fingerabdruck ist aus.",
+    biometricCancelled: "Nichts wurde geändert.",
+    biometricChanged: "Die Fingerabdrücke auf diesem Telefon haben sich geändert. Gib dein App-Passwort ein und aktiviere es erneut.",
+    biometricLockout: "Zu viele Versuche. Gib dein App-Passwort ein.",
+    callsOn: "Anrufe verlangen die Entsperrung des Telefons.",
+    callsOff: "Anrufe können auf dem Sperrbildschirm angenommen werden.",
+    promptTitle: "Yappers entsperren",
+    promptUsePassword: "App-Passwort verwenden",
+    unlockWithBiometric: "Fingerabdruck verwenden",
   },
 
   // Onboarding's optional password step (create and import).
   onboarding: {
-    title: "Protect with a password",
-    lead: "Optional. Yappers asks for it at start and when you lock it.",
-    laterNote: "You can set, change or remove it later in Settings > Privacy.",
-    skip: "Skip for now",
-    emptyHint: "Enter a password, or choose Skip for now.",
+    title: "Mit einem Passwort schützen",
+    lead: "Optional. Yappers fragt beim Start danach und wenn du es sperrst.",
+    laterNote: "Du kannst es später unter Einstellungen > Privatsphäre festlegen, ändern oder entfernen.",
+    skip: "Vorerst überspringen",
+    emptyHint: "Gib ein Passwort ein oder wähle Vorerst überspringen.",
   },
 } as const;

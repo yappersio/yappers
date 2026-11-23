@@ -1,4 +1,3 @@
-// Not translated yet: copied from en; the translation lane replaces every string.
 import { isolateCatalog } from "../../isolateUserText";
 import type { MessageCatalog } from "../../types";
 import { inboxMessages, backupBuddyMessages, inboxTitles } from "./inbox";

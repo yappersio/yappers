@@ -10,172 +10,172 @@ import type { DmCallDirection, DmCallOutcome } from "../../../bridge/dmCallsBrid
 
 export const callsMessages = {
   authorizationEnded: {
-    blocked_locally: "The call ended because you blocked this person.",
-    contact_ended: "The call ended because this friendship is no longer active.",
-    authority_changed: "The call ended because permissions changed.",
+    blocked_locally: "Der Anruf endete, weil du diese Person blockiert hast.",
+    contact_ended: "Der Anruf endete, weil diese Freundschaft nicht mehr aktiv ist.",
+    authority_changed: "Der Anruf endete, weil sich die Berechtigungen geändert haben.",
   },
   // No device of the callee could be rung, and one runs a build without calls.
-  peerNeedsUpdate: (name: string) => `${name} needs to update Yappers for this.`,
+  peerNeedsUpdate: (name: string) => `${name} muss Yappers dafür aktualisieren.`,
   // The call button in the conversation header.
-  startCall: (name: string) => `Start a voice call with ${name}`,
-  startVideoCall: (name: string) => `Video call ${name}`,
-  incomingVideoCall: "Incoming video call",
-  noticeMissedVideo: (name: string) => `Missed video call from ${name}`,
-  missedVideoCall: "Missed video call",
-  notificationVideoTitle: (name: string) => `Incoming video call from ${name}`,
-  callingThem: (name: string) => `Calling ${name}…`,
-  theyAreCalling: (name: string) => `${name} is calling you`,
-  inCallWith: (name: string) => `In a call with ${name}`,
-  callOffline: "Calls need a connection",
+  startCall: (name: string) => `Starte einen Sprachanruf mit ${name}`,
+  startVideoCall: (name: string) => `Videoanruf mit ${name}`,
+  incomingVideoCall: "Eingehender Videoanruf",
+  noticeMissedVideo: (name: string) => `Verpasster Videoanruf von ${name}`,
+  missedVideoCall: "Verpasster Videoanruf",
+  notificationVideoTitle: (name: string) => `Eingehender Videoanruf von ${name}`,
+  callingThem: (name: string) => `${name} wird angerufen…`,
+  theyAreCalling: (name: string) => `${name} ruft dich an`,
+  inCallWith: (name: string) => `Im Anruf mit ${name}`,
+  callOffline: "Anrufe brauchen eine Verbindung",
 
   // The incoming call card.
-  incomingLabel: "Incoming call",
-  incomingCaption: "Incoming voice call",
-  allowMicrophone: "Allow microphone",
-  allowCamera: "Allow camera",
-  microphoneDenied: "Microphone access is needed for calls",
-  microphoneDeniedInCall: "Microphone access is off",
-  cameraDeniedVoiceOnly: "Camera access is off. This call uses voice only.",
-  accept: "Accept",
-  decline: "Decline",
-  acceptCall: (name: string) => `Accept the call from ${name}`,
-  declineCall: (name: string) => `Decline the call from ${name}`,
-  acceptLeaves: (channel: string) => `Accepting leaves ${channel}`,
-  acceptLeavesUnknown: "Accepting leaves your voice channel",
+  incomingLabel: "Eingehender Anruf",
+  incomingCaption: "Eingehender Sprachanruf",
+  allowMicrophone: "Mikrofon erlauben",
+  allowCamera: "Kamera erlauben",
+  microphoneDenied: "Für Anrufe ist Mikrofonzugriff nötig",
+  microphoneDeniedInCall: "Mikrofonzugriff ist aus",
+  cameraDeniedVoiceOnly: "Kamerazugriff ist aus. Dieser Anruf nutzt nur Sprache.",
+  accept: "Annehmen",
+  decline: "Ablehnen",
+  acceptCall: (name: string) => `Anruf von ${name} annehmen`,
+  declineCall: (name: string) => `Anruf von ${name} ablehnen`,
+  acceptLeaves: (channel: string) => `Beim Annehmen verlässt du ${channel}`,
+  acceptLeavesUnknown: "Beim Annehmen verlässt du deinen Sprachkanal",
   acceptLeavesStopsStream: (channel: string) =>
-    `Accepting leaves ${channel} and stops your stream`,
-  acceptLeavesUnknownStopsStream: "Accepting leaves your voice channel and stops your stream",
+    `Beim Annehmen verlässt du ${channel} und dein Stream endet`,
+  acceptLeavesUnknownStopsStream: "Beim Annehmen verlässt du deinen Sprachkanal und dein Stream endet",
 
   // The calling and in-call view in the conversation.
-  stageLabel: (name: string) => `Voice call with ${name}`,
-  enlargeCall: "Enlarge call",
-  shrinkCall: "Shrink call",
-  backToChat: "Back to the chat",
-  calling: "Calling…",
-  ringing: "Ringing…",
-  connecting: "Connecting…",
-  inCall: "In call",
-  cancelCall: "Cancel",
-  cancelCallLabel: (name: string) => `Cancel the call to ${name}`,
-  hangUp: "Hang up",
-  hangUpLabel: (name: string) => `Hang up on ${name}`,
+  stageLabel: (name: string) => `Sprachanruf mit ${name}`,
+  enlargeCall: "Anruf vergrößern",
+  shrinkCall: "Anruf verkleinern",
+  backToChat: "Zurück zum Chat",
+  calling: "Wird angerufen…",
+  ringing: "Klingelt…",
+  connecting: "Verbinden…",
+  inCall: "Im Anruf",
+  cancelCall: "Abbrechen",
+  cancelCallLabel: (name: string) => `Anruf an ${name} abbrechen`,
+  hangUp: "Auflegen",
+  hangUpLabel: (name: string) => `Anruf mit ${name} beenden`,
 
   // The call panel in the nav footer.
-  panelLabel: "Voice call",
-  panelPlace: "Direct message",
-  panelEnd: "End",
-  showCall: "Show call",
-  panelCalling: (name: string) => `Calling ${name}…`,
-  panelRinging: (name: string) => `Ringing ${name}…`,
-  panelConnecting: (name: string) => `Connecting to ${name}…`,
-  panelInCall: (name: string) => `In call with ${name}`,
-  openConversation: (name: string) => `Open the conversation with ${name}`,
+  panelLabel: "Sprachanruf",
+  panelPlace: "Direktnachricht",
+  panelEnd: "Beenden",
+  showCall: "Anruf anzeigen",
+  panelCalling: (name: string) => `${name} wird angerufen…`,
+  panelRinging: (name: string) => `Es klingelt bei ${name}…`,
+  panelConnecting: (name: string) => `Verbindung zu ${name}…`,
+  panelInCall: (name: string) => `Im Anruf mit ${name}`,
+  openConversation: (name: string) => `Unterhaltung mit ${name} öffnen`,
 
   // The timeline: one line per call this device made or got. A completed call names its length.
   callLine: (outcome: DmCallOutcome, direction: DmCallDirection, length: string): string => {
     const incoming = direction === "incoming";
     switch (outcome) {
       case "completed":
-        return `Call, ${length}`;
+        return `Anruf, ${length}`;
       case "missed":
-        return "Missed call";
+        return "Verpasster Anruf";
       case "no_answer":
-        return "No answer";
+        return "Keine Antwort";
       case "declined":
-        return incoming ? "You declined" : "Declined";
+        return incoming ? "Du hast abgelehnt" : "Abgelehnt";
       case "declined_try_later":
-        return "Declined. Try again later.";
+        return "Abgelehnt. Versuche es später erneut.";
       case "busy":
-        return incoming ? "Missed call (you were busy)" : "Busy";
+        return incoming ? "Verpasster Anruf (du warst beschäftigt)" : "Beschäftigt";
       case "unavailable":
-        return "Couldn't reach them";
+        return "Nicht erreichbar";
       case "cancelled":
-        return "Cancelled";
+        return "Abgebrochen";
       case "answered_elsewhere":
-        return "Handled on another device";
+        return "Auf einem anderen Gerät angenommen";
       case "failed":
-        return "Call failed";
+        return "Anruf fehlgeschlagen";
     }
   },
 
   // Quiet notices, in a toast.
-  noticeBusyIncoming: (name: string) => `${name} called while you were in a call`,
-  noticeNoAnswer: (name: string) => `${name} didn't answer`,
-  noticeDeclined: (name: string) => `${name} declined the call`,
-  noticeDeclinedTryLater: (name: string) => `${name} declined. Try again later.`,
-  noticeBusy: (name: string) => `${name} is in another call`,
-  noticeUnavailable: (name: string) => `${name} can't be reached right now`,
-  noticeMissed: (name: string) => `Missed call from ${name}`,
-  noticeFailed: (name: string) => `The call with ${name} ended unexpectedly`,
-  noticeHandledElsewhere: "Call handled on another device",
+  noticeBusyIncoming: (name: string) => `${name} hat angerufen, während du in einem Anruf warst`,
+  noticeNoAnswer: (name: string) => `${name} hat nicht geantwortet`,
+  noticeDeclined: (name: string) => `${name} hat den Anruf abgelehnt`,
+  noticeDeclinedTryLater: (name: string) => `${name} hat abgelehnt. Versuche es später erneut.`,
+  noticeBusy: (name: string) => `${name} ist in einem anderen Anruf`,
+  noticeUnavailable: (name: string) => `${name} ist gerade nicht erreichbar`,
+  noticeMissed: (name: string) => `Verpasster Anruf von ${name}`,
+  noticeFailed: (name: string) => `Der Anruf mit ${name} endete unerwartet`,
+  noticeHandledElsewhere: "Anruf auf einem anderen Gerät angenommen",
   noticeVoiceLostSpace: (channel: string, space: string) =>
-    `The voice call in ${channel} ended: you're no longer in ${space}.`,
+    `Der Sprachanruf in ${channel} endete: Du bist nicht mehr in ${space}.`,
   noticeVoiceLostChannel: (channel: string) =>
-    `The voice call in ${channel} ended: the channel is no longer available.`,
-  noticeVoiceLost: (channel: string) => `The voice call in ${channel} ended.`,
-  noticeVoiceLostUnknown: "The voice call ended.",
-  noticeVoiceConnectionLost: "Call ended: connection lost",
+    `Der Sprachanruf in ${channel} endete: Der Kanal ist nicht mehr verfügbar.`,
+  noticeVoiceLost: (channel: string) => `Der Sprachanruf in ${channel} endete.`,
+  noticeVoiceLostUnknown: "Der Sprachanruf endete.",
+  noticeVoiceConnectionLost: "Anruf beendet: Verbindung verloren",
   noticeAudioDeviceLost:
-    "Your mic or speaker stopped. It reconnects when it's back.",
-  noticeAudioDeviceFallback: "Your audio device is gone. Using the system default until it's back.",
-  noticeAudioDeviceBack: "Your audio device is back.",
-  noticeNoMicrophone: "No microphone found. You stay muted until you plug one in.",
+    "Dein Mikrofon oder Lautsprecher ist ausgefallen. Es verbindet sich wieder, sobald es zurück ist.",
+  noticeAudioDeviceFallback: "Dein Audiogerät ist weg. Bis es zurück ist, wird das Systemstandardgerät verwendet.",
+  noticeAudioDeviceBack: "Dein Audiogerät ist wieder da.",
+  noticeNoMicrophone: "Kein Mikrofon gefunden. Du bleibst stummgeschaltet, bis du eines anschließt.",
 
   // The questions asked before one call ends another (`callArbiter.ts`).
-  askLeaveAndCall: (channel: string, name: string) => `Leave ${channel} and call ${name}?`,
-  askHangUpAndCall: (current: string, name: string) => `Hang up with ${current} and call ${name}?`,
+  askLeaveAndCall: (channel: string, name: string) => `Verlasse ${channel} und rufe ${name} an?`,
+  askHangUpAndCall: (current: string, name: string) => `Beende den Anruf mit ${current} und rufe ${name} an?`,
   askCancelAndCall: (current: string, name: string) =>
-    `Cancel the call to ${current} and call ${name}?`,
+    `Brich den Anruf an ${current} ab und rufe ${name} an?`,
   askDeclineAndCall: (caller: string, name: string) =>
-    `Decline the call from ${caller} and call ${name}?`,
+    `Lehne den Anruf von ${caller} ab und rufe ${name} an?`,
   askLeaveDeclineAndCall: (channel: string, caller: string, name: string) =>
-    `Leave ${channel}, decline the call from ${caller} and call ${name}?`,
+    `Verlasse ${channel}, lehne den Anruf von ${caller} ab und rufe ${name} an?`,
   askCancelAndJoin: (name: string, channel: string) =>
-    `Cancel the call to ${name} and join ${channel}?`,
+    `Brich den Anruf an ${name} ab und tritt ${channel} bei?`,
   askHangUpAndJoin: (name: string, channel: string) =>
-    `Hang up with ${name} and join ${channel}?`,
-  askStopStreamAndMove: (channel: string) => `Moving stops your stream. Move to ${channel}?`,
-  askDescriptionStopStream: "Your screen share ends when you leave this voice channel.",
-  askAlsoStopsStream: "Your screen share stops too.",
+    `Beende den Anruf mit ${name} und tritt ${channel} bei?`,
+  askStopStreamAndMove: (channel: string) => `Beim Wechseln endet dein Stream. Zu ${channel} wechseln?`,
+  askDescriptionStopStream: "Deine Bildschirmfreigabe endet, wenn du diesen Sprachkanal verlässt.",
+  askAlsoStopsStream: "Deine Bildschirmfreigabe endet ebenfalls.",
   askDescriptionLeave: (channel: string) =>
-    `One call at a time. You leave ${channel} first.`,
+    `Immer nur ein Anruf. Du verlässt zuerst ${channel}.`,
   askDescriptionHangUp: (current: string) =>
-    `One call at a time. Your call with ${current} ends first.`,
+    `Immer nur ein Anruf. Dein Anruf mit ${current} endet zuerst.`,
   askDescriptionCancel: (current: string) =>
-    `One call at a time. Your call to ${current} is cancelled first.`,
+    `Immer nur ein Anruf. Dein Anruf an ${current} wird zuerst abgebrochen.`,
   askDescriptionDecline: (caller: string) =>
-    `One call at a time. The call from ${caller} is declined first.`,
+    `Immer nur ein Anruf. Der Anruf von ${caller} wird zuerst abgelehnt.`,
   askDescriptionLeaveDecline: (channel: string, caller: string) =>
-    `One call at a time. You leave ${channel} and decline ${caller} first.`,
-  confirmLeaveAndCall: "Leave and call",
-  confirmHangUpAndCall: "Hang up and call",
-  confirmCancelAndCall: "Cancel and call",
-  confirmDeclineAndCall: "Decline and call",
-  confirmLeaveDeclineAndCall: "Leave, decline, call",
-  confirmCancelAndJoin: "Cancel and join",
-  confirmHangUpAndJoin: "Hang up and join",
-  confirmStopStreamAndMove: "Stop and move",
-  unknownChannel: "this voice channel",
-  askChanged: "Your call changed while you were deciding. Try again.",
-  endFailed: "The current call didn't end. Try again.",
-  ringGone: "That call ended before you could answer.",
+    `Immer nur ein Anruf. Du verlässt zuerst ${channel} und lehnst ${caller} ab.`,
+  confirmLeaveAndCall: "Verlassen und anrufen",
+  confirmHangUpAndCall: "Auflegen und anrufen",
+  confirmCancelAndCall: "Abbrechen und anrufen",
+  confirmDeclineAndCall: "Ablehnen und anrufen",
+  confirmLeaveDeclineAndCall: "Verlassen, ablehnen, anrufen",
+  confirmCancelAndJoin: "Abbrechen und beitreten",
+  confirmHangUpAndJoin: "Auflegen und beitreten",
+  confirmStopStreamAndMove: "Beenden und wechseln",
+  unknownChannel: "diesen Sprachkanal",
+  askChanged: "Dein Anruf hat sich geändert, während du entschieden hast. Versuche es erneut.",
+  endFailed: "Der aktuelle Anruf wurde nicht beendet. Versuche es erneut.",
+  ringGone: "Dieser Anruf endete, bevor du antworten konntest.",
 
   // What else the question of a destructive action ends (`callImpact.ts`): the Space's call, and a
   // person's calls. The channel is `null` while this device does not know its name.
   endsCall: (channel: string | null) =>
-    channel === null ? "This ends your call." : `This ends your call in ${channel}.`,
+    channel === null ? "Das beendet deinen Anruf." : `Das beendet deinen Anruf in ${channel}.`,
   endsCallAndStream: (channel: string | null) =>
     channel === null
-      ? "This ends your call and stops your stream."
-      : `This ends your call in ${channel} and stops your stream.`,
-  endsCallWith: (name: string) => `This also ends your call with ${name}.`,
-  declinesCallFrom: (name: string) => `This also declines the call from ${name}.`,
-  stopsWatching: (name: string) => `This also stops the stream you are watching from ${name}.`,
+      ? "Das beendet deinen Anruf und stoppt deinen Stream."
+      : `Das beendet deinen Anruf in ${channel} und stoppt deinen Stream.`,
+  endsCallWith: (name: string) => `Das beendet auch deinen Anruf mit ${name}.`,
+  declinesCallFrom: (name: string) => `Das lehnt auch den Anruf von ${name} ab.`,
+  stopsWatching: (name: string) => `Das beendet auch den Stream, den du von ${name} ansiehst.`,
 
   // The system notification for a ring (the name is left out when message content is hidden).
-  notificationTitle: (name: string) => `Incoming call from ${name}`,
-  notificationTitleHidden: "Incoming call",
-  notificationBody: "Open Yappers to answer or decline.",
+  notificationTitle: (name: string) => `Eingehender Anruf von ${name}`,
+  notificationTitleHidden: "Eingehender Anruf",
+  notificationBody: "Öffne Yappers, um anzunehmen oder abzulehnen.",
 
-  errorMessage: (code: string): string => commandErrorMessage("en", code, "calls.errorMessage"),
+  errorMessage: (code: string): string => commandErrorMessage("de", code, "calls.errorMessage"),
 } as const;

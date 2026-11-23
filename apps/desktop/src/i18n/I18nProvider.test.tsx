@@ -102,7 +102,7 @@ describe("I18nProvider locale resolution", () => {
     expect(value.locale).toBe("de");
     expect(value.localeTag).toBe("de-DE");
     expect(value.preference).toBe("de");
-    expect(value.messages.settings.languageNames.tr).toBe("Turkish");
+    expect(value.messages.settings.languageNames.tr).toBe("Türkisch");
   });
 
   it("uses an explicit Brazilian Portuguese preference and its regional Intl tag", () => {

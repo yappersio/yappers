@@ -12,85 +12,85 @@ import type { PhotoReadError } from "../../../shared/ui/photo/photoSource";
 export const photosMessages = {
   // The crop dialog.
   cropStageLabel:
-    "Photo crop. Drag to move the picture, or use the arrow keys. Scroll, the slider, or the plus and minus keys zoom.",
-  cropHelp: "Drag to move the picture. Scroll or use the slider to zoom.",
+    "Fotoausschnitt. Ziehe, um das Bild zu verschieben, oder nutze die Pfeiltasten. Mit Scrollen, dem Regler oder den Plus- und Minustasten zoomst du.",
+  cropHelp: "Ziehe, um das Bild zu verschieben. Scrolle oder nutze den Regler zum Zoomen.",
   zoom: "Zoom",
   zoomValue: (value: number) => `${Math.round(value * 100)}%`,
-  opening: "Opening the picture…",
-  chooseAnother: "Choose another picture",
-  formats: "PNG, JPEG, WebP, GIF or BMP",
+  opening: "Das Bild wird geöffnet…",
+  chooseAnother: "Anderes Bild wählen",
+  formats: "PNG, JPEG, WebP, GIF oder BMP",
 
   // Why a picture could not be opened.
   readError: (reason: PhotoReadError): string => {
     switch (reason) {
       case "empty":
-        return "That file is empty.";
+        return "Diese Datei ist leer.";
       case "file_too_big":
-        return "That picture is too large to open (over 32 MB). Choose a smaller one.";
+        return "Dieses Bild ist zu groß zum Öffnen (über 32 MB). Wähle ein kleineres.";
       case "not_an_image":
-        return "Yappers can't open that file. Choose a PNG, JPEG, WebP, GIF or BMP.";
+        return "Yappers kann diese Datei nicht öffnen. Wähle ein PNG, JPEG, WebP, GIF oder BMP.";
       case "too_many_pixels":
-        return "That picture is too large to open (over 100 megapixels). Choose a smaller one.";
+        return "Dieses Bild ist zu groß zum Öffnen (über 100 Megapixel). Wähle ein kleineres.";
       case "too_small":
-        return "That picture is too small. Choose one at least 32 pixels wide and tall.";
+        return "Dieses Bild ist zu klein. Wähle eines, das mindestens 32 Pixel breit und hoch ist.";
       case "unreadable":
-        return "That picture could not be read. The file may be damaged.";
+        return "Dieses Bild konnte nicht gelesen werden. Die Datei ist möglicherweise beschädigt.";
     }
   },
   // Why a cropped picture could not be prepared.
   encodeError: (reason: PhotoEncodeFailure): string => {
     switch (reason) {
       case "too_large":
-        return "This picture could not be made small enough. Try another one.";
+        return "Dieses Bild konnte nicht klein genug gemacht werden. Versuche ein anderes.";
       case "unsupported":
-        return "This device could not prepare the picture in a supported format.";
+        return "Dieses Gerät konnte das Bild nicht in einem unterstützten Format vorbereiten.";
       case "aborted":
-        return "Preparing the picture was cancelled.";
+        return "Das Vorbereiten des Bildes wurde abgebrochen.";
     }
   },
 
   // The profile photo (Settings > Profile and onboarding).
-  profileLabel: "Profile photo",
+  profileLabel: "Profilfoto",
   profileHint:
-    "Friends and Space members see it.",
-  profileOptionalHint: "Optional. Friends and the people in your Spaces see it.",
-  choose: "Choose photo",
-  change: "Change photo",
-  changeShort: "Change",
-  removeShort: "Remove",
-  remove: "Remove photo",
-  profileCropTitle: "Crop your photo",
-  profileUse: "Use photo",
-  profileSaved: "Photo saved.",
-  profileReady: "Photo ready. It is saved with your profile.",
-  profileRemoved: "Photo removed.",
-  profileRemoveTitle: "Remove your profile photo?",
+    "Freunde und Space-Mitglieder sehen es.",
+  profileOptionalHint: "Optional. Freunde und die Personen in deinen Spaces sehen es.",
+  choose: "Foto auswählen",
+  change: "Foto ändern",
+  changeShort: "Ändern",
+  removeShort: "Entfernen",
+  remove: "Foto entfernen",
+  profileCropTitle: "Foto zuschneiden",
+  profileUse: "Foto verwenden",
+  profileSaved: "Foto gespeichert.",
+  profileReady: "Foto bereit. Es wird mit deinem Profil gespeichert.",
+  profileRemoved: "Foto entfernt.",
+  profileRemoveTitle: "Dein Profilfoto entfernen?",
   profileRemoveDetail:
-    "People see your initials instead.",
-  profileRemoveConfirm: "Remove photo",
+    "Andere sehen stattdessen deine Initialen.",
+  profileRemoveConfirm: "Foto entfernen",
   profileOffline:
-    "You're offline. The photo is shared when you're back.",
+    "Du bist offline. Das Foto wird geteilt, wenn du zurück bist.",
   profileChangedElsewhere:
-    "Your profile changed elsewhere. Reset the form first.",
-  profileBusy: "Your profile is being saved. Change the photo again in a moment.",
+    "Dein Profil wurde anderswo geändert. Setze das Formular zuerst zurück.",
+  profileBusy: "Dein Profil wird gespeichert. Ändere das Foto gleich noch einmal.",
 
   // What a failed save of the profile photo says: the backend's `update_profile` codes.
-  saveError: (code: string | null): string => commandErrorMessage("en", code, "photos.saveError"),
+  saveError: (code: string | null): string => commandErrorMessage("de", code, "photos.saveError"),
 
   // The Space icon editor.
-  spaceHint: "Everyone in the Space sees it. Choose any picture; it is cropped square.",
-  spaceCropTitle: "Crop the Space icon",
-  spaceUse: "Use as icon",
-  spaceRemoved: "Icon removed.",
-  spaceSaved: "Icon saved.",
-  spaceLoading: "Fetching the icon from other members…",
-  spaceFailed: "The icon could not be fetched yet. Trying again…",
+  spaceHint: "Alle im Space sehen es. Wähle ein beliebiges Bild; es wird quadratisch zugeschnitten.",
+  spaceCropTitle: "Space-Symbol zuschneiden",
+  spaceUse: "Als Symbol verwenden",
+  spaceRemoved: "Symbol entfernt.",
+  spaceSaved: "Symbol gespeichert.",
+  spaceLoading: "Symbol wird von anderen Mitgliedern geladen…",
+  spaceFailed: "Das Symbol konnte noch nicht geladen werden. Neuer Versuch…",
   spaceOffline:
-    "You're offline. The icon is shared when you're back.",
+    "Du bist offline. Das Symbol wird geteilt, wenn du zurück bist.",
   spaceChangedNotice:
-    "The icon just changed. Using yours replaces it for everyone.",
-  spaceReplaceTitle: "Replace the new icon?",
+    "Das Symbol wurde gerade geändert. Deines ersetzt es für alle.",
+  spaceReplaceTitle: "Das neue Symbol ersetzen?",
   spaceReplaceDetail:
-    "Someone just changed it. Yours replaces theirs for everyone.",
-  spaceReplaceConfirm: "Replace icon",
+    "Jemand hat es gerade geändert. Deines ersetzt seins für alle.",
+  spaceReplaceConfirm: "Symbol ersetzen",
 } as const;
