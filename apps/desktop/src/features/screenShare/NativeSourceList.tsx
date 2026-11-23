@@ -3,12 +3,13 @@
 // The list is read again every `REFRESH_MS` while it shows, so a window opened meanwhile appears
 // and the thumbnails stay current; a chosen source that is gone from the list is let go.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { listNativeSources, type NativeSource } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
+import { useObjectUrl } from "../../shared/ui/photo/useObjectUrl";
 
 /** How often the open list is read again. */
 export const REFRESH_MS = 2_000;
@@ -20,6 +21,46 @@ export interface NativeSourceListViewProps {
   value: string | null;
   disabled?: boolean;
   onChange(id: string): void;
+}
+
+/**
+ * The host's PNG data URL as bytes. The app's `img-src` allows `blob:` but never `data:`, so a
+ * thumbnail is shown through a blob URL; `null` for text that is not base64.
+ */
+export function thumbnailBlob(dataUrl: string): Blob | null {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) return null;
+  try {
+    const binary = atob(dataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: "image/png" });
+  } catch {
+    return null;
+  }
+}
+
+/** One card's picture: the thumbnail through a blob URL, or a blank while there is none. */
+function SourceThumbnail({ dataUrl }: { dataUrl: string | null }) {
+  const blob = useMemo(() => (dataUrl === null ? null : thumbnailBlob(dataUrl)), [dataUrl]);
+  const url = useObjectUrl(blob);
+  if (url === null) {
+    return (
+      <span data-scope="native-sources" data-part="blank" aria-hidden="true"
+        className="hub-has-scope hub-scope-native-sources hub-has-part hub-part-blank"
+      />
+    );
+  }
+  return (
+    <img
+      data-scope="native-sources"
+      data-part="thumbnail"
+      className="hub-has-scope hub-scope-native-sources hub-has-part hub-part-thumbnail"
+      src={url}
+      alt=""
+      draggable={false}
+    />
+  );
 }
 
 /** The list itself, presentational. */
@@ -76,21 +117,7 @@ export function NativeSourceListView({
           description: source.minimized
             ? text.sourceMinimized
             : text.sourceSize(source.width, source.height),
-          preview:
-            source.thumbnail === null ? (
-              <span data-scope="native-sources" data-part="blank" aria-hidden="true"
-                className="hub-has-scope hub-scope-native-sources hub-has-part hub-part-blank"
-              />
-            ) : (
-              <img
-                data-scope="native-sources"
-                data-part="thumbnail"
-                className="hub-has-scope hub-scope-native-sources hub-has-part hub-part-thumbnail"
-                src={source.thumbnail}
-                alt=""
-                draggable={false}
-              />
-            ),
+          preview: <SourceThumbnail dataUrl={source.thumbnail} />,
         }))}
       />
     </div>
