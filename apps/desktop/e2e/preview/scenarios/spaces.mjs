@@ -139,6 +139,29 @@ export const SPACES_SCENARIOS = [
       { kind: "wait", ms: 600 },
     ],
   },
+  // The same channel with the side column closed, for shots of the room header's one control.
+  {
+    id: "spaces-text-members-closed",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "ensure-context-closed" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  // Entering a Space channel from a page with a download: the title bar's search, downloads and
+  // window controls keep their positions while the shell's side-panel toggle fades in place.
+  {
+    id: "space-slot-after-download",
+    world: "default",
+    route: "/home",
+    steps: [
+      { kind: "seed-inbox", variant: "download" },
+      { kind: "wait", ms: 500 },
+      { kind: "navigate", route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}` },
+      { kind: "wait", ms: 1200 },
+    ],
+  },
   {
     id: "space-member-profile-offline",
     world: "link-map-mixed",

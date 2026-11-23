@@ -244,6 +244,12 @@ async function waitForRole(role: string, name: string, scope: string | null = nu
   }
 }
 
+/** The control that owns the context column now: the title-bar toggle, or a Space room header's people icon where that bar slot is empty. */
+function contextToggle(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]:not([data-hidden])')
+    ?? document.querySelector<HTMLElement>('[data-scope="channel-header"][data-tool="members"] button');
+}
+
 async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
   for (const step of steps) {
     switch (step.kind) {
@@ -306,7 +312,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const context = document.querySelector<HTMLElement>(
           '[data-scope="shell"][data-part="context"]');
         if ((context?.getBoundingClientRect().width ?? 0) < 1) {
-          document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]')?.click();
+          contextToggle()?.click();
         }
         break;
       }
@@ -314,7 +320,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const context = document.querySelector<HTMLElement>(
           '[data-scope="shell"][data-part="context"]');
         if ((context?.getBoundingClientRect().width ?? 0) > 0) {
-          document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]')?.click();
+          contextToggle()?.click();
         }
         break;
       }
