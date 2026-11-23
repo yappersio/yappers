@@ -22,15 +22,14 @@ use hub_core::{
     wire::{BackupBuddyOutcome, BackupBuddyRequestKind, WireVersion},
 };
 use hub_crypto::{
-    EntropySource, OsEntropy, RootSigningKey, RootVaultSession, VaultProtectorKind,
-    VaultRecordKind,
+    EntropySource, OsEntropy, RootSigningKey, RootVaultSession,
     account_backup::{verify_account_backup, verify_backup_retrieve},
 };
 use hub_net::{
     HubBiStream, HubConnection, HubDialer, HubProtocol, HubProtocolHandler, IrohEndpoint,
     IrohEndpointAddr, ProtocolAcceptError, read_wire_body, write_wire_body,
 };
-use hub_store::{BackupHolderCheck, HeldBackupMeta, VaultKey};
+use hub_store::{BackupHolderCheck, HeldBackupMeta};
 
 use crate::HubApp;
 
@@ -939,22 +938,11 @@ fn current_offer_trust(
     standing.own.ok_or(BackupExchangeError::Unauthorized)
 }
 
-/// The root a stale trust reply may re-sign under: an app-password session when one is open,
-/// else the platform credential the vault already uses (never a password prompt).
+/// The root a stale trust reply may re-sign under: only the session vault cache an earlier
+/// person-initiated unlock already holds. A peer-triggered path never opens the vault, so it
+/// can never raise a platform unlock prompt.
 async fn retry_root(app: &HubApp, account: AccountId) -> Option<RootVaultSession> {
-    if let Ok(Some(root)) = app.app_password_open_root(account) {
-        return Some(root);
-    }
-    let key = VaultKey::new(account, VaultRecordKind::Root);
-    let record = app.store().vault().load(key).ok()?;
-    if record.record().protector_kind() == VaultProtectorKind::PasswordArgon2id {
-        return None;
-    }
-    app.store()
-        .vault()
-        .unlock_root_platform_user(key)
-        .await
-        .ok()
+    app.app_password_open_root(account).ok().flatten()
 }
 
 /// Re-signs a revocation above `held_sequence` after the holder reported it as stale, so the
@@ -1178,6 +1166,27 @@ mod trust_tests {
                 .await
                 .map_err(ProtocolAcceptError::from_err)
         }
+    }
+
+    /// LOW (review 2026-11-24): a peer-triggered renewal uses only the session vault cache. It
+    /// never opens the platform-protected root, so a holder's reply cannot raise an OS prompt.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_peer_reply_never_opens_the_platform_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let identity = app
+            .create_account(crate::InitialVaultProtector::WindowsUser)
+            .unwrap()
+            .account()
+            .identity();
+        app.store().vault().reset_vault_open_counts_for_test();
+        assert!(retry_root(&app, identity.account_id()).await.is_none());
+        assert_eq!(
+            app.store().vault().vault_open_counts_for_test(),
+            (0, 0),
+            "no vault payload was opened from the peer-triggered path"
+        );
     }
 
     #[tokio::test]
