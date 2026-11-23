@@ -316,6 +316,38 @@ fn proof_bytes(account: &LocalAccount) -> ManifestProofBytes {
 const SALT: [u8; 32] = [0x22; 32];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_meta_without_the_bundle_hash_is_dropped_alone() {
+    let fixture = Fixture::new().await;
+    let mut old = fixture.instance_message(fixture.dm_instance(), SALT);
+    old.truncate(old.len() - 32);
+    assert!(
+        fixture
+            .receive(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, &old, 1, 1, 1_000,)
+            .await
+            .is_err(),
+        "a meta without its bundle hash is not a message this build opens"
+    );
+    fixture
+        .receive(
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &fixture.instance_message(fixture.dm_instance(), SALT),
+            1,
+            2,
+            1_100,
+        )
+        .await
+        .unwrap();
+    assert!(fixture.instance(fixture.dm_instance()).is_some());
+    let page = fixture
+        .app
+        .store()
+        .message_archive()
+        .page(fixture.local_account(), fixture.peer_account(), None, 10)
+        .unwrap();
+    assert_eq!(page.messages.len(), 1, "the valid message still loads");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_peer_creates_the_instance_and_its_updates_are_verified_deduped_and_ordered() {
     let fixture = Fixture::new().await;
     fixture

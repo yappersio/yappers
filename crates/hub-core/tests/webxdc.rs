@@ -171,6 +171,21 @@ fn the_meta_carries_the_plaintext_bundle_hash_and_rejects_a_zero_one() {
 }
 
 #[test]
+fn an_old_meta_without_the_bundle_hash_does_not_decode() {
+    let app = WebxdcAppMeta {
+        instance: [13; 16],
+        salt: [14; 32],
+        content_id: ContentId::from_bytes([9; 32]),
+        manifest_name: hub_core::bounded::BoundedString::new("Shared list".to_owned()).unwrap(),
+        icon_hash: None,
+        bundle_hash: [0x42; 32],
+    };
+    let mut old = postcard::to_allocvec(&app).unwrap();
+    old.truncate(old.len() - 32);
+    assert!(postcard::from_bytes::<WebxdcAppMeta>(&old).is_err());
+}
+
+#[test]
 fn the_history_log_carries_an_update_as_kind_20_even() {
     assert_eq!(DmHistoryEntryKind::APP_UPDATE.code(), 20);
     assert_eq!(DmHistoryEntryKind::APP_UPDATE.code() % 2, 0);
