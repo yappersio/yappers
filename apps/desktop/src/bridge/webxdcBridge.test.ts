@@ -10,6 +10,7 @@ import {
   webxdcAppRoom,
   webxdcCatalogFetch,
   webxdcChannelInstance,
+  webxdcOpen,
   webxdcSendChannelInstance,
   webxdcSetChannelApp,
 } from "./webxdcBridge";
@@ -179,8 +180,21 @@ describe("mini app bridge in app rooms (S6)", () => {
   });
 });
 
-describe("mini app catalog text", () => {
-  it("reads an unknown field and another language", async () => {
+describe("mini app open", () => {
+  it("sends the hash the gate trusted and refuses a malformed one", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      available: true, reasonCode: null, open: true, visible: true, instance: "a".repeat(32),
+      manifestName: "Checklist", storageBytes: 1, storageError: false,
+    });
+    await webxdcOpen("a".repeat(32), { x: 1, y: 2, width: 300, height: 400 }, "Deniz", "b".repeat(64));
+    expect(invoke).toHaveBeenCalledWith("webxdc_open", {
+      request: { x: 1, y: 2, width: 300, height: 400, instance: "a".repeat(32), selfName: "Deniz", expectedBundleHash: "b".repeat(64) },
+    });
+    await expect(webxdcOpen("a".repeat(32), { x: 1, y: 2, width: 300, height: 400 }, "Deniz", "not-a-hash")).rejects.toThrow();
+  });
+});
+
+describe("mini app catalog text", () => {  it("reads an unknown field and another language", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({
       apps: [{
         id: "org.yappers.checklist",

@@ -259,6 +259,8 @@ pub(crate) struct WebxdcOpenRequest {
     pub(crate) height: f64,
     pub(crate) instance: String,
     pub(crate) self_name: String,
+    /// The plaintext app hash the UI trusted before this open. Another row hash is refused.
+    pub(crate) expected_bundle_hash: String,
 }
 
 /// One app the host chrome lists or shows.
@@ -774,6 +776,7 @@ pub(crate) async fn webxdc_open(
 ) -> Result<WebxdcStatus, CommandError> {
     validate_rect(request.x, request.y, request.width, request.height)?;
     validate_self_name(&request.self_name)?;
+    let expected_bundle_hash = parse_bundle_hash(&request.expected_bundle_hash)?;
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
@@ -794,6 +797,7 @@ pub(crate) async fn webxdc_open(
         request.instance,
         request.self_name,
         None,
+        Some(expected_bundle_hash),
     )
     .await?;
     open_impl(&app, &state, input).await
@@ -811,9 +815,10 @@ async fn open_input(
     instance: String,
     self_name: String,
     probe: Option<String>,
+    expected_bundle_hash: Option<[u8; 32]>,
 ) -> Result<OpenInput, CommandError> {
     let prepared = state
-        .webxdc_storage_open(&instance)
+        .webxdc_storage_open(&instance, expected_bundle_hash)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "mini app instance could not be opened");
@@ -823,6 +828,9 @@ async fn open_input(
                 }
                 crate::state::webxdc::WebxdcHostError::BundleMismatch => {
                     CommandError::from_code("webxdc_bundle_mismatch")
+                }
+                crate::state::webxdc::WebxdcHostError::BundleChanged => {
+                    CommandError::from_code("webxdc_bundle_changed")
                 }
                 crate::state::webxdc::WebxdcHostError::BundleTooLarge => {
                     CommandError::from_code("webxdc_bundle_too_large")
@@ -985,6 +993,23 @@ fn validate_self_name(name: &str) -> Result<(), CommandError> {
     } else {
         Err(CommandError::from_code("webxdc_invalid_request"))
     }
+}
+
+/// The plaintext app hash the gate trusted, as 64 lowercase hex characters.
+fn parse_bundle_hash(value: &str) -> Result<[u8; 32], CommandError> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(CommandError::from_code("webxdc_invalid_request"));
+    }
+    let bytes = data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .map_err(|_| CommandError::from_code("webxdc_invalid_request"))?;
+    bytes
+        .try_into()
+        .map_err(|_| CommandError::from_code("webxdc_invalid_request"))
 }
 
 pub(crate) struct OpenInput {

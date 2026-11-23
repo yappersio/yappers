@@ -71,6 +71,8 @@ it("explains a mini app that needs a newer host or has a mismatched file", () =>
   expect(presentCommandError("tr", "webxdc_needs_newer_app").message).toContain("daha yeni bir Yappers");
   expect(presentCommandError("en", "webxdc_bundle_mismatch").message).toContain("does not match");
   expect(presentCommandError("tr", "webxdc_bundle_mismatch").message).toContain("eşleşmiyor");
+  expect(presentCommandError("en", "webxdc_bundle_changed").message).toContain("changed");
+  expect(presentCommandError("tr", "webxdc_bundle_changed").message).toContain("değişti");
 });
 
 it("covers every mini app catalog refusal in both locales", () => {  const codes = [

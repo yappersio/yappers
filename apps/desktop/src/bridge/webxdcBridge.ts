@@ -316,9 +316,17 @@ export async function webxdcSendChannelInstance(
 }
 
 /** Open the instance's native view over `rect` (CSS pixels of the main window). */
-export async function webxdcOpen(instance: string, rect: WebxdcRect, selfName: string): Promise<WebxdcStatus> {
+export async function webxdcOpen(
+  instance: string,
+  rect: WebxdcRect,
+  selfName: string,
+  expectedBundleHash: string,
+): Promise<WebxdcStatus> {
   assertHexId(instance, "instance");
-  return parseWebxdcStatus(await invoke<unknown>("webxdc_open", { request: { ...rect, instance, selfName } }));
+  if (!SHA256.test(expectedBundleHash)) throw new BridgeValidationError("Mini app expected hash is invalid");
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_open", {
+    request: { ...rect, instance, selfName, expectedBundleHash },
+  }));
 }
 
 export async function webxdcClose(): Promise<WebxdcStatus> {
