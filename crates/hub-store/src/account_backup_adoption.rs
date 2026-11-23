@@ -26,6 +26,8 @@ const CHOSEN_ROW_FORMAT: u16 = 2;
 /// The row format of a copy whose adoption began: an install or the person's confirmation
 /// (`begin`), never a mere offer.
 const BEGUN_ROW_FORMAT: u16 = 3;
+/// A copy the person chose explicitly whose adoption also began.
+const CHOSEN_BEGUN_ROW_FORMAT: u16 = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountBackupAdoptionError {
@@ -129,61 +131,79 @@ impl AccountBackupAdoptionRepository<'_> {
         owner: AccountId,
         blob: &[u8],
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        let (pending, value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
+        let (begun, begun_value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
+        let (chosen_begun, chosen_begun_value) = prepare(owner, blob, CHOSEN_BEGUN_ROW_FORMAT)?;
         let write = crate::durable_write(&self.store.database())?;
-        let begun = {
+        let (allowed, chosen) = {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
             let held = table
                 .get(owner.as_bytes().as_slice())?
                 .and_then(|row| decode(owner, row.value()));
-            let allowed = held.is_none_or(|held| {
-                !held.chosen
-                    && (held.backup_version < pending.backup_version
-                        || held.ciphertext_hash == pending.ciphertext_hash)
-            });
+            let (allowed, chosen) = match held {
+                None => (true, false),
+                Some(held) if held.ciphertext_hash == begun.ciphertext_hash => (true, held.chosen),
+                Some(held) => (
+                    !held.chosen && held.backup_version < begun.backup_version,
+                    false,
+                ),
+            };
             if allowed {
-                table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
+                let value = if chosen {
+                    chosen_begun_value.as_slice()
+                } else {
+                    begun_value.as_slice()
+                };
+                table.insert(owner.as_bytes().as_slice(), value)?;
             }
-            allowed
+            (allowed, chosen)
         };
-        if !begun {
+        if !allowed {
             write.abort()?;
             return Err(AccountBackupAdoptionError::Superseded);
         }
         write.commit()?;
-        Ok(pending)
+        Ok(if chosen { chosen_begun } else { begun })
     }
 
     /// Records `blob` as the begun adoption only while the journal still holds the exact copy
     /// this caller read. A row that changed -- a newer offer or a person's choice -- is left
     /// alone and reads as `None`, so the caller can switch to the current row instead of
-    /// installing an older copy.
+    /// installing an older copy. A chosen row keeps its chosen flag while begun.
     pub fn begin_if_current(
         &self,
         owner: AccountId,
         blob: &[u8],
         expected_ciphertext_hash: [u8; 32],
     ) -> Result<Option<PendingAccountBackupAdoption>, AccountBackupAdoptionError> {
-        let (pending, value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
+        let (begun, begun_value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
+        let (chosen_begun, chosen_begun_value) = prepare(owner, blob, CHOSEN_BEGUN_ROW_FORMAT)?;
         let write = crate::durable_write(&self.store.database())?;
-        let matched = {
+        let (matched, chosen) = {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
             let held = table
                 .get(owner.as_bytes().as_slice())?
                 .and_then(|row| decode(owner, row.value()));
-            let matched = pending.ciphertext_hash == expected_ciphertext_hash
-                && held.is_some_and(|held| held.ciphertext_hash == expected_ciphertext_hash);
+            let matched = begun.ciphertext_hash == expected_ciphertext_hash
+                && held
+                    .as_ref()
+                    .is_some_and(|held| held.ciphertext_hash == expected_ciphertext_hash);
+            let chosen = matched && held.is_some_and(|held| held.chosen);
             if matched {
-                table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
+                let value = if chosen {
+                    chosen_begun_value.as_slice()
+                } else {
+                    begun_value.as_slice()
+                };
+                table.insert(owner.as_bytes().as_slice(), value)?;
             }
-            matched
+            (matched, chosen)
         };
         if !matched {
             write.abort()?;
             return Ok(None);
         }
         write.commit()?;
-        Ok(Some(pending))
+        Ok(Some(if chosen { chosen_begun } else { begun }))
     }
 
     /// An explicitly confirmed older local file replaces only the exact copy shown in the
@@ -334,8 +354,8 @@ fn prepare(
         backup_version: unsigned.metadata.backup_version,
         ciphertext_hash: unsigned.ciphertext_hash,
         blob: blob.to_vec(),
-        chosen: format == CHOSEN_ROW_FORMAT,
-        begun: format == BEGUN_ROW_FORMAT,
+        chosen: matches!(format, CHOSEN_ROW_FORMAT | CHOSEN_BEGUN_ROW_FORMAT),
+        begun: matches!(format, BEGUN_ROW_FORMAT | CHOSEN_BEGUN_ROW_FORMAT),
     };
     let mut value = Vec::with_capacity(HEADER_BYTES + blob.len());
     value.extend_from_slice(&format.to_be_bytes());
@@ -354,6 +374,7 @@ fn decode(owner: AccountId, bytes: &[u8]) -> Option<PendingAccountBackupAdoption
         NEWEST_ROW_FORMAT => (false, false),
         CHOSEN_ROW_FORMAT => (true, false),
         BEGUN_ROW_FORMAT => (false, true),
+        CHOSEN_BEGUN_ROW_FORMAT => (true, true),
         _ => return None,
     };
     let blob = &bytes[HEADER_BYTES..];
@@ -532,6 +553,34 @@ mod tests {
             Some(expected.ciphertext_hash),
             "the current copy's own CAS succeeds"
         );
+    }
+
+    /// HIGH-1: the person-chosen copy itself may begin; anything else over a chosen row may
+    /// not, even a newer offer.
+    #[test]
+    fn begin_of_the_chosen_copy_succeeds_but_not_another_over_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let adoptions = store.account_backup_adoptions();
+        let (base, tie, next) = (hex_blob(BASE), hex_blob(TIE), hex_blob(NEXT));
+        assert_eq!(
+            adoptions.offer(owner(), &next).unwrap(),
+            AccountBackupOffer::Started
+        );
+        let shown = adoptions.pending(owner()).unwrap().unwrap();
+        let chosen = adoptions
+            .confirm_older_selection(owner(), shown.ciphertext_hash, &base)
+            .unwrap()
+            .unwrap();
+        assert!(chosen.chosen());
+        let begun = adoptions.begin(owner(), &base).unwrap();
+        assert!(begun.chosen() && begun.begun(), "the chosen flag survives");
+        assert_eq!(held(&store), Some(base.clone()));
+        assert!(matches!(
+            adoptions.begin(owner(), &tie),
+            Err(AccountBackupAdoptionError::Superseded)
+        ));
+        assert_eq!(held(&store), Some(base));
     }
 
     /// A warned, confirmed older choice stands for its restore: a newer or a still newer copy a
