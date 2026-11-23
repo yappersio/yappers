@@ -8,6 +8,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
+import type { Locale } from "../i18n/locale";
 
 const HEX_ID = /^[0-9a-f]{32}(?:[0-9a-f]{32})?$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -402,10 +403,13 @@ export async function webxdcRemoveInstance(instance: string): Promise<void> {
 // ---------------------------------------------------------------------------
 // The signed catalog (docs/design/webxdc-catalog.md).
 
+/** A catalog text in every language the signed catalog carries; English is always present. */
+export type WebxdcCatalogText = Partial<Record<Locale, string>> & { en: string };
+
 export interface WebxdcCatalogApp {
   id: string;
-  name: { en: string; tr: string };
-  description: { en: string; tr: string };
+  name: WebxdcCatalogText;
+  description: WebxdcCatalogText;
   version: string;
   sha256: string;
   size: number;
@@ -423,7 +427,7 @@ export interface WebxdcCatalog {
 
 export interface WebxdcCatalogBundle {
   id: string;
-  name: { en: string; tr: string };
+  name: WebxdcCatalogText;
   version: string;
   sha256: string;
   size: number;

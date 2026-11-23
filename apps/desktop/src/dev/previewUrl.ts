@@ -4,10 +4,12 @@
 // is exhaustively unit tested; `previewBackend.ts` is the only caller that
 // touches the page with what this returns.
 
+import { isLocale, type Locale } from "../i18n/locale";
+
 const LOOK_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/u;
 const MAX_DELAY_MS = 600_000;
 
-export type PreviewLocale = "en" | "tr";
+export type PreviewLocale = Locale;
 
 export interface PreviewUrlParams {
   /** A committed world name or a scenario-catalogue id; resolving it is `index.mjs`'s job, not this parser's. */
@@ -52,7 +54,7 @@ function parseLook(value: string | null): string | null {
 }
 
 function parseLocale(value: string | null): PreviewLocale | null {
-  return value === "en" || value === "tr" ? value : null;
+  return value !== null && isLocale(value) ? value : null;
 }
 
 function parseFraction(value: string | null): number | null {

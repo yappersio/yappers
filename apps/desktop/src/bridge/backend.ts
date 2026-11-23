@@ -28,6 +28,7 @@ import { encodeBase64 } from "./base64";
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import { whenAccountsBound } from "../app/bootstrap/accountBoot";
+import type { Locale } from "../i18n/locale";
 
 export function recoveryWordsAvailable(): Promise<boolean> {
   return invoke<boolean>("recovery_words_available");
@@ -38,7 +39,7 @@ export function recoveryWordsAvailable(): Promise<boolean> {
  * dialog in `language`); the webview cannot. `recovery_confirmation_required`: the person
  * declined; `recovery_password_required`: this platform needs an app password first.
  */
-export function revealRecoveryWords(password?: string, language: "en" | "tr" = "en"): Promise<string[]> {
+export function revealRecoveryWords(password?: string, language: Locale = "en"): Promise<string[]> {
   return invoke<string[]>("reveal_recovery_words", { password: password ?? null, language });
 }
 import { listen } from "@tauri-apps/api/event";

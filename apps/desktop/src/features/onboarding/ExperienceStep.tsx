@@ -14,6 +14,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { ExperiencePicker, type ExperiencePickerHandle } from "../../shared/theme/ExperiencePicker";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { OnboardingCard } from "./OnboardingCard";
+import { OnboardingLanguagePicker } from "./OnboardingLanguagePicker";
 
 /** A picker card's own radio, where Enter continues (the picker keeps arrows, Space and clicks). */
 const CARD_INPUT = '[data-scope="choice-cards"][data-part="item-input"]';
@@ -60,6 +61,7 @@ export function ExperienceStep({ onContinue, back }: {
         </HubButton>
       }
     >
+      <OnboardingLanguagePicker />
       <ExperiencePicker ref={picker} variant="onboarding" labelledBy={titleId} />
     </OnboardingCard>
   );

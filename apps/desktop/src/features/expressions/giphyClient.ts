@@ -37,8 +37,12 @@ type FetchLike = typeof fetch;
 
 const BASE = "https://api.giphy.com/v1/gifs";
 
+/** The ISO 639-1 language GIPHY names its captions in; `pt-BR` asks for `pt`. */
+const GIPHY_LANGUAGES = new Set(["en", "tr", "de", "es", "fr", "pt"]);
+
 function language(locale: string): string | null {
-  return locale === "en" || locale === "tr" ? locale : null;
+  const base = locale.toLowerCase().split("-")[0] ?? "";
+  return GIPHY_LANGUAGES.has(base) ? base : null;
 }
 
 function parseItem(value: unknown): GiphyGifResult | null {

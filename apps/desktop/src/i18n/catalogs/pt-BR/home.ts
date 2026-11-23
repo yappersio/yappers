@@ -1,0 +1,100 @@
+import { commandErrorMessage } from "../../commandErrors";
+import type { ActivityItemSnapshot, AppSnapshot } from "../../../bridge/backend";
+
+export const homeMessages = {
+  title: "Home",
+  contextTitle: "Network",
+  spacesSectionTitle: "Spaces",
+  peopleSectionTitle: "People",
+  showAllSpaces: "Show all Spaces",
+  showAllPeople: "Show all people",
+  noSpacesYet: "No Spaces yet.",
+  noPeopleYet: "No people yet.",
+  spaceUnreadCount: (count: number) => `${count} unread`,
+  setUpProfileTitle: "Set up your profile",
+  /** The greeting before the display name ("Good evening, Deniz"); the name follows it. */
+  greetingLead: (period: "morning" | "afternoon" | "evening" | "night"): string => {
+    switch (period) {
+      case "morning":
+        return "Good morning,";
+      case "afternoon":
+        return "Good afternoon,";
+      case "evening":
+        return "Good evening,";
+      case "night":
+        return "Good night,";
+    }
+  },
+  devicesTitle: "Your devices",
+  allDevices: "All devices",
+  voicePeople: "In the room",
+  voicePeopleMore: (count: number) => `+${count}`,
+  voiceGoToRoom: "Go to room",
+  /** The unread Spaces under the attention items (owner 2026-09-29). */
+  unreadSpacesTitle: "Unread in Spaces",
+  unreadSpacesAll: "See all",
+  unreadSpacesMoreChannels: (count: number) => `+${count}`,
+  unreadMentionsLabel: (count: string) => `${count} unread mention${count === "1" ? "" : "s"}`,
+  unreadMentionsPartial: "Some mentions may be missing",
+  unreadSpaceLabel: (space: string, count: string, channel: string) =>
+    `${space}: ${count} unread. Open #${channel}`,
+  moreDevices: (count: number) => `+${count} more`,
+  recentActivityTitle: "Recent activity",
+  recentActivityLoading: "Loading recent activity…",
+  recentActivityEmpty: "No recent activity.",
+  recentActivityFailed: (_code: string) => commandErrorMessage("en", _code, "home.recentActivityFailed"),
+  activityState: (state: ActivityItemSnapshot["state"]): string => {
+    switch (state) {
+      case "sent":
+        return "Sent";
+      case "pending":
+        return "Pending";
+      case "retrying":
+        return "Retrying";
+      case "received":
+        return "Received";
+      case "failed":
+        return "Failed";
+      case "expired":
+        return "Expired";
+      case "unavailable":
+        return "Unavailable";
+      case "ignored":
+        return "Ignored";
+      case "blocked":
+        return "Blocked";
+    }
+  },
+  networkState: (
+    state: AppSnapshot["backend"]["network"]["state"],
+  ): string => {
+    switch (state) {
+      case "ready":
+        return "Network is running";
+      case "starting":
+        return "Network is starting";
+      case "waiting_for_account":
+        return "Waiting for an account";
+      case "unconfigured":
+        return "Network not set up";
+      case "error":
+        return "Network error";
+      case "stopped":
+        return "Network stopped";
+    }
+  },
+  attention: "Needs attention",
+  recentTitle: "Recent",
+  recentNew: "New",
+  recentShowInChat: "Show in chat",
+  requestsTitle: "Friend requests",
+  requestsAll: (count: number) => `All (${count})`,
+  settingsAction: "Settings",
+  viewActivityAction: "View activity",
+  retryAction: "Retry",
+  contentStorageDegraded: "Storage needs attention.",
+  contentStorageDegradedDetail: "Free up space or change limits in Settings.",
+  refreshFailed: (_code: string) =>
+    commandErrorMessage("en", _code, "home.refreshFailed"),
+  refreshFailedDetail: "Some information here may be out of date until this succeeds.",
+} as const;

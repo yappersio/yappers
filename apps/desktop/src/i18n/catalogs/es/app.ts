@@ -1,0 +1,26 @@
+export const appMessages = {
+  startupFailureTitle: "Yappers could not open",
+  refreshStatus: "Refresh status",
+  backupOpening: "Opening backup",
+  appOpening: "Opening Yappers",
+  optimizingStorage: "Optimizing storage on this device…",
+  localDataUnavailable: "Local data could not be read.",
+  schemaResetRequired:
+    "Another Yappers version wrote this data. Starting fresh keeps it in a renamed folder.",
+  backendUnavailable: "Yappers isn't responding.",
+  diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
+  contentStorageDegraded: "Storage needs attention.",
+  pairing: "Pairing",
+  networkServiceRunning: "Network service running",
+  networkServiceStarting: "Network service starting",
+  networkWaitingForAccount: "Network waiting for an account",
+  networkNotConfigured: "Network not configured",
+  networkServiceError: "Network service error",
+  networkServiceStopped: "Network service stopped",
+  peerPresenceNotInferred: "This doesn't show who's online",
+  durableOutboxPreserved: "Unsent messages stay on this device",
+  utilityHelp: "Utility help",
+  closeUtilityHelp: "Close utility help",
+  activityInspectorHelp:
+    "Shows this device's network records. It doesn't prove delivery or that someone is online.",
+} as const;

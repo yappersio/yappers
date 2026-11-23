@@ -26,6 +26,7 @@ import {
   readProductLocationAccount,
 } from "../app/router/routeDescriptors";
 import { writeLocalePreference } from "../i18n/localePreference";
+import type { Locale } from "../i18n/locale";
 import { EXPRESSIONS_STORAGE_KEY } from "../features/expressions/personalStickerStore";
 import { accountStorage } from "../shared/storage/scopedStorage";
 import { galleryViewForScenario, mountTokenGallery } from "../shared/theme/TokenGallery";
@@ -94,7 +95,7 @@ async function galleryPage(scenario: string): Promise<ComponentType> {
  * Each sits inside the i18n and appearance providers the app itself mounts,
  * in the same order.
  */
-async function mountGallery(root: HTMLElement, scenario: string, locale: "en" | "tr"): Promise<void> {
+async function mountGallery(root: HTMLElement, scenario: string, locale: Locale): Promise<void> {
   const view = galleryViewForScenario(scenario);
   if (view !== null) {
     mountTokenGallery(root, view, locale);

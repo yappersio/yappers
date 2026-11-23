@@ -137,8 +137,20 @@ export const settingsMessages: MessageCatalog["settings"] = {
   languagePickerLabel: "Uygulama dili",
   languageSystem: (resolved: string): string => `Sistem varsayılanı (${resolved})`,
   languageNames: {
+    en: "İngilizce",
+    tr: "Türkçe",
+    de: "Almanca",
+    es: "İspanyolca",
+    fr: "Fransızca",
+    "pt-BR": "Portekizce (Brezilya)",
+  },
+  languageNativeNames: {
     en: "English",
     tr: "Türkçe",
+    de: "Deutsch",
+    es: "Español",
+    fr: "Français",
+    "pt-BR": "Português (Brasil)",
   },
   profileTitle: "Profil",
 

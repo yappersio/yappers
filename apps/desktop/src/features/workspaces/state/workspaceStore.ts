@@ -3,6 +3,7 @@ import { dockWindow, insertWindow, removeWindow } from "../model/tree";
 import { MAX_WORKSPACES, MAX_WORKSPACE_TEMPLATES, sourceKey, type AddWindowOptions, type Workspace, type WorkspaceDocument, type WorkspaceSource } from "../model/types";
 import { createWorkspace, createWorkspaceDocument, parseWorkspace, parseWorkspaceDocument, validWorkspaceName, WORKSPACE_MAX_BYTES, workspaceStorageKey } from "./persistence";
 import { accountStorage } from "../../../shared/storage/scopedStorage";
+import type { Locale } from "../../../i18n/locale";
 
 export interface WorkspaceState { accountId: string | null; document: WorkspaceDocument; hydrated: boolean; error: "read" | "write" | "invalid" | null }
 export interface WorkspaceStorage { getItem(key: string): string | null; setItem(key: string, value: string): void }
@@ -24,7 +25,7 @@ export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => 
   const store = {
     getSnapshot: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    hydrate(accountId: string, locale: "en" | "tr" = "en") {
+    hydrate(accountId: string, locale: Locale = "en") {
       if (state.accountId === accountId && state.hydrated) return;
       let document = createWorkspaceDocument(locale), error: WorkspaceState["error"] = null;
       try { const raw = getStorage().getItem(workspaceStorageKey(accountId)); if (raw !== null) { const parsed = parseWorkspaceDocument(raw); if (parsed) document = parsed; else error = "invalid"; } }

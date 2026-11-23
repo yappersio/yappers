@@ -79,7 +79,21 @@ describe("the GIPHY client", () => {
     expect(parsed.pathname).toBe("/v1/gifs/search");
     expect(parsed.searchParams.get("q")).toBe("cat");
     expect(parsed.searchParams.get("offset")).toBe("24");
-    expect(parsed.searchParams.get("lang")).toBeNull();
+    expect(parsed.searchParams.get("lang")).toBe("de");
+    await fetchGiphyPage(
+      { query: "cat", offset: 0, rating: "pg-13", locale: "pt-BR", signal: signal() },
+      fetchImpl,
+      "fake-key",
+    );
+    const portuguese = new URL(String(fetchImpl.mock.calls[2]?.[0]));
+    expect(portuguese.searchParams.get("lang")).toBe("pt");
+    await fetchGiphyPage(
+      { query: "cat", offset: 0, rating: "pg-13", locale: "ja", signal: signal() },
+      fetchImpl,
+      "fake-key",
+    );
+    const unsupported = new URL(String(fetchImpl.mock.calls[3]?.[0]));
+    expect(unsupported.searchParams.get("lang")).toBeNull();
   });
 
   it("keeps valid items beside a malformed one and errors when all are malformed", async () => {

@@ -1,5 +1,5 @@
 import { isolateCatalog } from "../../isolateUserText";
-import { inboxMessages, backupBuddyMessages } from "./inbox";
+import { inboxMessages, backupBuddyMessages, inboxTitles } from "./inbox";
 import { reportingMessages } from "./reporting";
 import { connectionPrivacyMessages } from "./connectionPrivacy";
 import { backdropMessages } from "./backdrops";
@@ -67,6 +67,7 @@ import { workspacesMessages } from "./workspaces";
 export const enCatalog = isolateCatalog({
   accounts: accountsMessages,
   inbox: inboxMessages,
+  inboxTitles,
   backupBuddy: backupBuddyMessages,
   backdrops: backdropMessages,
   common: commonMessages,

@@ -179,9 +179,18 @@ const COPY = {
     contextTarget: "Burada sa\u011f t\u0131klay\u0131n veya Shift+F10 tu\u015flar\u0131na bas\u0131n",
     retry: "Tekrar dene",
   },
-} as const satisfies Record<Locale, Record<string, string>>;
+} as const;
 
-type Copy = (typeof COPY)[Locale];
+type Copy = { [K in keyof (typeof COPY)["en"]]: string };
+
+const COPY_BY_LOCALE: Record<Locale, Copy> = {
+  en: COPY.en,
+  tr: COPY.tr,
+  de: COPY.en,
+  es: COPY.en,
+  fr: COPY.en,
+  "pt-BR": COPY.en,
+};
 
 /** The nine looks, each option's swatch painted with that look's own accent token. */
 const LOOKS: readonly { value: string; label: string; night: boolean }[] = [
@@ -310,7 +319,7 @@ function menuEntries(copy: Copy, onPick: (label: string) => void): HubMenuEntry[
 
 export function OverlaysSection() {
   const { locale, messages } = useI18n();
-  const copy = COPY[locale];
+  const copy = COPY_BY_LOCALE[locale];
 
   // A gallery page never runs mountDesktopApp: install the browser-surface
   // guard it would, with development keys, for the browser-key check.

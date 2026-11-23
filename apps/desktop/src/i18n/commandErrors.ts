@@ -1,6 +1,7 @@
 import { safeCommandErrorCode } from "../bridge/commandErrors";
 import { contextualErrorCopy } from "./commandErrorContexts";
 import type { Locale } from "./locale";
+import { localizedValue } from "./locale";
 
 // One explicit IPC-code → EN/TR contract. Keep the rows together so a backend code cannot
 // acquire different meanings in different features. Group only codes with the same remedy.
@@ -434,10 +435,10 @@ export const unclassifiedCommandCodes: ReadonlySet<string> = new Set([
   "audio_failed",
 ]);
 
-const copy = new Map<string, readonly [string, string]>();
+const copy = new Map<string, { en: string; tr: string }>();
 for (const [codes, en, tr] of rows) for (const code of codes.split(" ")) {
   if (copy.has(code) || unclassifiedCommandCodes.has(code)) throw new Error(`Duplicate command error code: ${code}`);
-  copy.set(code, [en, tr]);
+  copy.set(code, { en, tr });
 }
 export const classifiedCommandCodes: readonly string[] = [...copy.keys()];
 
@@ -451,22 +452,25 @@ export interface CommandErrorPresentation { message: string; detailCode: string 
 
 function unknownError(locale: Locale, code: string): CommandErrorPresentation {
   return {
-    message: locale === "tr"
-      ? "Yapılamadı. Tekrar dene; sürerse hata kodunu bildir."
-      : "Could not complete this action. Try again; if it persists, report the detail code.",
+    message: localizedValue(locale, {
+      en: "Could not complete this action. Try again; if it persists, report the detail code.",
+      tr: "Yapılamadı. Tekrar dene; sürerse hata kodunu bildir.",
+    }),
     detailCode: code,
   };
 }
 
 function errorText(locale: Locale, error: CommandErrorPresentation): string {
-  return error.detailCode === null ? error.message
-    : `${error.message} ${locale === "tr" ? "Hata kodu" : "Detail code"}: ${error.detailCode}`;
+  if (error.detailCode === null) return error.message;
+  const label = localizedValue(locale, { en: "Detail code", tr: "Hata kodu" });
+  return `${error.message} ${label}: ${error.detailCode}`;
 }
 
 /** Pure presentation: unknowns have exactly one generic message and a bounded, safe code. */
 export function presentCommandError(locale: Locale, rawCode: unknown): CommandErrorPresentation {
   const code = safeCommandErrorCode(rawCode);
-  const message = copy.get(code)?.[locale === "tr" ? 1 : 0];
+  const entry = copy.get(code);
+  const message = entry === undefined ? undefined : localizedValue(locale, entry);
   if (message !== undefined) return { message, detailCode: null };
   return unknownError(locale, code);
 }

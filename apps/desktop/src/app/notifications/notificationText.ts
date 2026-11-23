@@ -17,16 +17,17 @@
 
 import { withoutLookupCodes } from "../../features/messageBody/lookupCodes";
 import { withoutSpaceLinks } from "../../features/messageBody/spaceLinks";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { loadedCatalog } from "../../i18n/catalogs/loadCatalog";
+import type { Locale } from "../../i18n/locale";
 import type { MessageCatalog } from "../../i18n/types";
-import { notificationsMessages as en } from "../../i18n/catalogs/en/notifications";
-import { notificationsMessages as tr } from "../../i18n/catalogs/tr/notifications";
 import type { NoticeTarget, NotificationHistory } from "./noticeTarget";
 
 /** The wording the notifications use, from the catalog (`notifications.toast`). */
 export type NotificationCopy = MessageCatalog["notifications"]["toast"];
 
-export function notificationCopy(locale: string): NotificationCopy {
-  return (locale === "tr" ? tr : en).toast;
+export function notificationCopy(locale: Locale): NotificationCopy {
+  return (loadedCatalog(locale) ?? enCatalog).notifications.toast;
 }
 
 export interface ChatLockNoticeCopy {

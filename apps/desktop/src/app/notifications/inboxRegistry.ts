@@ -1,5 +1,6 @@
-import { inboxTitles as enTitles } from "../../i18n/catalogs/en/inbox";
-import { inboxTitles as trTitles } from "../../i18n/catalogs/tr/inbox";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { loadedCatalog } from "../../i18n/catalogs/loadCatalog";
+import type { Locale } from "../../i18n/locale";
 export const INBOX_CATEGORIES = [
   "friends",
   "spaces",
@@ -69,15 +70,16 @@ export type InboxKind = keyof typeof INBOX_KINDS;
 export const inboxDefinition = (kind: InboxKind): Definition => INBOX_KINDS[kind];
 export function registeredInboxTitle(
   kind: InboxKind,
-  locale: string,
+  locale: Locale,
   actor: string,
   count = 1,
   video = false,
 ): string {
+  const titles = (loadedCatalog(locale) ?? enCatalog).inboxTitles;
   if (kind === "missedCall" && video) {
-    return (locale === "tr" ? trTitles : enTitles).missedVideoCall(actor);
+    return titles.missedVideoCall(actor);
   }
-  const title = (locale === "tr" ? trTitles : enTitles)[kind];
+  const title = titles[kind];
   return typeof title === "function" ? title(actor, count) : title;
 }
 export interface InboxTitleParts {
@@ -90,7 +92,7 @@ export interface InboxTitleParts {
 /** Split the catalogue interpolation marker, never a substring of a person's name. */
 export function inboxTitleParts(
   kind: InboxKind,
-  locale: string,
+  locale: Locale,
   actor: string,
   count = 1,
   video = false,
