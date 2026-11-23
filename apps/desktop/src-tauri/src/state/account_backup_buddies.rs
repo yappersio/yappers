@@ -144,7 +144,11 @@ impl DesktopState {
             hub_app::run_store_work(|| {
                 peers
                     .iter()
-                    .try_for_each(|peer| self.app.set_backup_buddy(Some(&root), *peer, trusted))
+                    .try_for_each(|peer| {
+                        self.app
+                            .set_backup_buddy(Some(&root), *peer, trusted)
+                            .map(|_| ())
+                    })
             })
             .map_err(|error_value| {
                 error(match error_value {

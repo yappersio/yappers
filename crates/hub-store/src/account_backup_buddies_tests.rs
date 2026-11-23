@@ -334,6 +334,104 @@ fn a_far_future_statement_cannot_freeze_trust() {
     );
 }
 
+/// HIGH-2: a grant carried by an older backup -- or signed by another device -- cannot undo
+/// a later revocation. It reports the revocation's sequence and leaves the standing opinion.
+#[test]
+fn a_stale_grant_never_undoes_a_later_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let now = 1_700_000_000_000;
+    buddies
+        .record_trust_at(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), 100, true),
+            now,
+        )
+        .unwrap();
+    buddies
+        .record_trust_at(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), 150, false),
+            now,
+        )
+        .unwrap();
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), 120, true),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale { held_sequence: 150 }
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        standing
+            .peer
+            .as_ref()
+            .is_some_and(|statement| !statement.unsigned.granted),
+        "the later revocation stays"
+    );
+}
+
+/// MEDIUM-1: even u64::MAX cannot freeze the pair; a revocation at the clamped limit wins and
+/// a later grant, once time moves on, is recorded again.
+#[test]
+fn a_u64_max_statement_cannot_freeze_the_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let now = 1_000_000;
+    let limit = now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    buddies
+        .record_trust_at(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), u64::MAX, true),
+            now,
+        )
+        .unwrap();
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), limit, false),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
+    let later = now + 1_000;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(
+                    &owner_key,
+                    local.account_id(),
+                    later + hub_core::limits::ALLOWED_CLOCK_SKEW_MS,
+                    true,
+                ),
+                later,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        standing
+            .peer
+            .as_ref()
+            .is_some_and(|statement| statement.unsigned.granted),
+        "a later re-grant after the revoke works"
+    );
+}
+
 #[test]
 fn equal_sequence_statements_converge_independently_of_arrival_order() {
     let signer = owner_root();

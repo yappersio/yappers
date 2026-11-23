@@ -320,8 +320,8 @@ async fn a_slow_clock_revocation_is_renewed_above_the_holders_sequence() {
         .set_backup_buddy(Some(&friend_root), local, true)
         .unwrap();
 
-    // The holder already has an owner grant from a clock that ran ahead.
-    let high = now_ms() + 60 * 60 * 1_000;
+    // The holder already has an owner grant from a clock that ran slightly ahead.
+    let high = now_ms() + 60 * 1_000;
     let future_grant = owner_root
         .root()
         .sign_backup_trust(BackupTrustUnsigned {
@@ -365,6 +365,104 @@ async fn a_slow_clock_revocation_is_renewed_above_the_holders_sequence() {
     assert!(
         held.unsigned.sequence > high,
         "the owner re-signed above the sequence the holder reported"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
+/// LOW-3: a remote trust reply may trigger at most one automatic root renewal per peer in ten
+/// minutes.
+#[test]
+fn remote_trust_renewals_are_limited_to_one_per_peer_per_ten_minutes() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let local = hub_core::ids::AccountId::from_bytes([1; 32]);
+    let peer = hub_core::ids::AccountId::from_bytes([2; 32]);
+    let other = hub_core::ids::AccountId::from_bytes([3; 32]);
+    let now = 1_700_000_000_000;
+    assert!(app.admit_backup_trust_renewal(local, peer, now));
+    assert!(!app.admit_backup_trust_renewal(local, peer, now + 1));
+    assert!(app.admit_backup_trust_renewal(local, other, now + 1));
+    assert!(app.admit_backup_trust_renewal(local, peer, now + 10 * 60 * 1_000));
+}
+
+/// HIGH-2: a stale grant is never renewed automatically. It yields to the holder's standing
+/// statement; only a revocation may use the remote sequence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_grant_is_not_renewed_above_the_holder_sequence() {
+    use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let friend_account = friend_server.account();
+    let owner_root = root(&owner);
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    let before = owner
+        .store()
+        .backup_buddies()
+        .trust(local, friend_account)
+        .unwrap()
+        .own
+        .unwrap()
+        .unsigned
+        .sequence;
+
+    // The holder has a later grant from a clock a minute ahead.
+    let high = now_ms() + 60 * 1_000;
+    let future_grant = owner_root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grantor: local,
+            grantee: friend_account,
+            sequence: high,
+            granted: true,
+            ext: Default::default(),
+        })
+        .unwrap();
+    friend
+        .store()
+        .backup_buddies()
+        .record_trust_at(friend_account, &future_grant, now_ms())
+        .unwrap();
+    owner.replace_app_password_open_root(Some(root(&owner)));
+    bounded(protocol::meet(
+        &owner,
+        owner_server.node.endpoint(),
+        friend_account,
+        now_ms(),
+    ))
+    .await
+    .unwrap();
+
+    assert_eq!(
+        owner
+            .store()
+            .backup_buddies()
+            .trust(local, friend_account)
+            .unwrap()
+            .own
+            .unwrap()
+            .unsigned
+            .sequence,
+        before,
+        "a stale grant is not re-signed"
+    );
+    assert!(
+        friend
+            .store()
+            .backup_buddies()
+            .trust(friend_account, local)
+            .unwrap()
+            .peer
+            .is_some_and(|statement| statement.unsigned.sequence >= high),
+        "the holder's standing grant is unchanged"
     );
     bounded(friend_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;

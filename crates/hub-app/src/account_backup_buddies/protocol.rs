@@ -524,7 +524,7 @@ async fn meet_device(
     own: &SignedBackupTrust,
     own_copy: Option<&(HeldBackupMeta, Vec<u8>)>,
 ) -> Result<MeetOutcome, BackupExchangeError> {
-    let nonce = fresh_nonce()?;
+    let mut nonce = fresh_nonce()?;
     let (mut response, _) = exchange(
         endpoint,
         address.clone(),
@@ -538,20 +538,38 @@ async fn meet_device(
         None,
     )
     .await?;
-    // A holder whose stored statement is ahead of ours names that sequence. Re-sign above it
-    // once under an available root, then retry the meeting; no old trust statement is dropped.
-    if let Some(held_sequence) = response.ext.held_sequence {
+    // A holder whose stored statement is ahead of ours names that sequence. Only a revocation
+    // is renewed automatically, and only once per peer per ten minutes; a stale grant yields to
+    // the holder's standing statement instead of reviving an older grant.
+    let now = now_ms();
+    let held_limit = now.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    if response.outcome == BackupBuddyOutcome::NOT_TRUSTED
+        && !own.unsigned.granted
+        && let Some(held_sequence) = response.ext.held_sequence
+        && held_sequence > own.unsigned.sequence
+        && held_sequence <= held_limit
+    {
+        let held_sequence = held_sequence.min(held_limit);
         app.note_backup_trust_floor(local, peer, held_sequence);
-        if let Some(renewed) = refreshed_trust(app, local, peer, own, held_sequence).await {
-            let nonce = fresh_nonce()?;
+        if app.admit_backup_trust_renewal(local, peer, now)
+            && let Some(renewed) = refreshed_trust(app, local, peer, own, held_sequence).await
+        {
+            let retry_nonce = fresh_nonce()?;
             response = exchange(
                 endpoint,
                 address.clone(),
-                &request(BackupBuddyRequestKind::MEET, Some(renewed), nonce, 0, None),
+                &request(
+                    BackupBuddyRequestKind::MEET,
+                    Some(renewed),
+                    retry_nonce,
+                    0,
+                    None,
+                ),
                 None,
             )
             .await?
             .0;
+            nonce = retry_nonce;
         }
     }
     if let Some(trust) = &response.trust {
@@ -939,8 +957,9 @@ async fn retry_root(app: &HubApp, account: AccountId) -> Option<RootVaultSession
         .ok()
 }
 
-/// Re-signs `own` above `held_sequence` after the holder reported it as stale, so the owner
-/// can retry once. A revocation keeps its equal-sequence precedence.
+/// Re-signs a revocation above `held_sequence` after the holder reported it as stale, so the
+/// owner can retry once. A revocation keeps its equal-sequence precedence. A grant is never
+/// renewed automatically: a stale grant yields to the holder's standing statement.
 async fn refreshed_trust(
     app: &HubApp,
     local: AccountId,
@@ -948,12 +967,18 @@ async fn refreshed_trust(
     own: &SignedBackupTrust,
     held_sequence: u64,
 ) -> Option<SignedBackupTrust> {
+    if own.unsigned.granted {
+        return None;
+    }
     let now = now_ms();
+    let limit = now.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    let held_sequence = held_sequence.min(limit);
     let root = retry_root(app, local).await?;
     let sequence = held_sequence
         .saturating_add(1)
         .max(now)
-        .max(own.unsigned.sequence.saturating_add(1));
+        .max(own.unsigned.sequence.saturating_add(1))
+        .min(limit);
     let statement = root
         .root()
         .sign_backup_trust(BackupTrustUnsigned {
@@ -961,7 +986,7 @@ async fn refreshed_trust(
             grantor: local,
             grantee: peer,
             sequence,
-            granted: own.unsigned.granted,
+            granted: false,
             ext: own.unsigned.ext.clone(),
         })
         .ok()?;

@@ -82,7 +82,7 @@ impl HubApp {
         root: Option<&RootVaultSession>,
         peer: AccountId,
         granted: bool,
-    ) -> Result<(), BackupBuddyError> {
+    ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyError> {
         let root = root.ok_or(BackupBuddyError::WaitingForUnlock)?;
         let local = self
             .store()
@@ -103,13 +103,15 @@ impl HubApp {
         // restarted at 1 would lose to them at the friend. The wall clock in milliseconds
         // carries it past any earlier one, and the stored statement keeps it rising.
         let now_ms = hub_core::time::unix_now_ms_saturating();
+        let limit = now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
         let floor = self.backup_trust_floor(local, peer);
         let sequence = standing
             .own
             .as_ref()
             .map_or(1, |own| own.unsigned.sequence.saturating_add(1))
             .max(now_ms)
-            .max(floor.map_or(0, |held| held.saturating_add(1)));
+            .max(floor.map_or(0, |held| held.saturating_add(1)))
+            .min(limit);
         let statement = root.root().sign_backup_trust(BackupTrustUnsigned {
             version: WireVersion::new(),
             grantor: local,
@@ -118,8 +120,28 @@ impl HubApp {
             granted,
             ext: OpaqueExtensions::default(),
         })?;
-        self.record_backup_trust_at(local, &statement, now_ms)?;
-        Ok(())
+        Ok(self.record_backup_trust_at(local, &statement, now_ms)?)
+    }
+
+    /// The next automatic trust renewal for `peer` is due at `now_ms`, and starts its ten
+    /// minute window. Only one remote-triggered root unlock per peer is allowed in it.
+    pub(crate) fn admit_backup_trust_renewal(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        now_ms: u64,
+    ) -> bool {
+        const RENEWAL_SPACING_MS: u64 = 10 * 60 * 1_000;
+        let mut renewals = self
+            .backup_trust_renewals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let previous = renewals.get(&(local, peer)).copied();
+        if previous.is_some_and(|at| now_ms < at.saturating_add(RENEWAL_SPACING_MS)) {
+            return false;
+        }
+        renewals.insert((local, peer), now_ms);
+        true
     }
 
     /// The sequence a holder reported ours was below, if a meeting learned it without a root
