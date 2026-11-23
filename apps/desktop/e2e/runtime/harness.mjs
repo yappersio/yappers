@@ -32,6 +32,8 @@ import {
 const REPOSITORY = fileURLToPath(new URL("../../../..", import.meta.url));
 const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
+// A smoke that needs a bigger crowd (media load) asks for it explicitly, up to this bound.
+const ABSOLUTE_MAX_CLIENTS = 10;
 const WEBDRIVER_STARTUP_SCRIPT_TIMEOUT_MS = 5_000;
 const WEBDRIVER_SCRIPT_TIMEOUT_MS = 300_000;
 const SECRET_SCAN_MAX_READ_RETRIES = 20;
@@ -146,13 +148,25 @@ export async function createRuntimeRoot(prefix = "hub-desktop-runtime-") {
   return owner;
 }
 
-export async function prepareRuntimeClients(owner, clientIds) {
+export async function prepareRuntimeClients(
+  owner,
+  clientIds,
+  { minClients = MIN_CLIENTS, maxClients = MAX_CLIENTS } = {},
+) {
   const safeRoot = await assertOwnedRuntimeRoot(owner);
   assert.ok(
+    Number.isSafeInteger(minClients) &&
+      Number.isSafeInteger(maxClients) &&
+      minClients >= 1 &&
+      minClients <= maxClients &&
+      maxClients <= ABSOLUTE_MAX_CLIENTS,
+    `runtime client bounds must lie within 1-${ABSOLUTE_MAX_CLIENTS}`,
+  );
+  assert.ok(
     Array.isArray(clientIds) &&
-      clientIds.length >= MIN_CLIENTS &&
-      clientIds.length <= MAX_CLIENTS,
-    `runtime harness requires ${MIN_CLIENTS}-${MAX_CLIENTS} clients`,
+      clientIds.length >= minClients &&
+      clientIds.length <= maxClients,
+    `runtime harness requires ${minClients}-${maxClients} clients`,
   );
   const uniqueIds = new Set(clientIds);
   assert.equal(uniqueIds.size, clientIds.length, "runtime client ids must be unique");
@@ -250,6 +264,8 @@ export async function launchDesktopClient({
   background = true,
   mailboxStopped = false,
   offline = false,
+  // WebView2 switches a smoke needs on top of the harness's own (fake media devices, for one).
+  extraBrowserArguments = [],
 }) {
   assert.ok(client !== null && typeof client === "object", "client spec is required");
   const expectedExe = path.resolve(executable);
@@ -301,6 +317,7 @@ export async function launchDesktopClient({
         `--remote-debugging-port=${port}`,
         "--lang=en-US",
         ...(background ? BACKGROUND_BROWSER_ARGUMENTS : []),
+        ...extraBrowserArguments,
       ];
       Object.assign(env, {
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: browserArguments.join(" "),
