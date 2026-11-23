@@ -468,6 +468,57 @@ async fn a_stale_grant_is_not_renewed_above_the_holder_sequence() {
     bounded(owner_server.shutdown()).await;
 }
 
+/// MEDIUM-1: `set_backup_buddy` returns the record outcome, and its own sequence never exceeds
+/// `now + ALLOWED_CLOCK_SKEW_MS` even when the stored one is u64::MAX.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn set_backup_buddy_reports_the_outcome_and_caps_its_sequence() {
+    use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let friend_account = friend_server.account();
+    let owner_root = root(&owner);
+    let now = now_ms();
+    let first = owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    assert_eq!(first, hub_store::BackupTrustRecordOutcome::Recorded);
+    let own = owner
+        .store()
+        .backup_buddies()
+        .trust(local, friend_account)
+        .unwrap()
+        .own
+        .unwrap();
+    assert!(own.unsigned.sequence <= now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    let revoked = owner_root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grantor: local,
+            grantee: friend_account,
+            sequence: u64::MAX,
+            granted: false,
+            ext: Default::default(),
+        })
+        .unwrap();
+    owner.record_backup_trust_at(local, &revoked, now).unwrap();
+    let outcome = owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    assert_eq!(
+        outcome,
+        hub_store::BackupTrustRecordOutcome::AlreadyKnown,
+        "the capped grant cannot pass the clamped revocation"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mutual_buddies_hold_challenge_and_return_a_backup_and_revocation_drops_it() {
     let (owner, _owner_directory) = account();
