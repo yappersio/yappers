@@ -859,7 +859,7 @@ async fn relink(
 }
 
 /// Installs the copy the adoption journal holds; whether one was installed.
-async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()> {
+async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<Option<u64>, ()> {
     let Some(root) = SearchRoot::open(app, identity).await else {
         return Err(());
     };
@@ -900,10 +900,13 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
     });
     match adopted {
         Ok(Some(adoption)) => {
+            // Take the version from the adoption itself: a fast finish may already have
+            // removed the journal row, so re-reading it here would race to `None`.
+            let version = adoption.version.counter;
             app.installed_restore_backup(adoption);
-            Ok(true)
+            Ok(Some(version))
         }
-        Ok(None) => Ok(false),
+        Ok(None) => Ok(None),
         Err((error, ciphertext_hash)) => {
             tracing::warn!(?error, "restore: a friend's backup copy was not installed");
             if never_adoptable(&error) {
@@ -919,7 +922,7 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
                     tracing::warn!(?error, "restore: an unusable copy stayed in the journal");
                 }
             }
-            Ok(false)
+            Ok(None)
         }
     }
 }
@@ -1133,8 +1136,8 @@ impl HubApp {
             self.set_search_status(Some(asking(RestoreAskPhase::Found)));
             self.set_search_status(Some(asking(RestoreAskPhase::Restoring)));
             outcome = match install(self, identity).await {
-                Ok(true) => RestoreBackupAskOutcome::Installed,
-                Ok(false) => RestoreBackupAskOutcome::NoCopy,
+                Ok(Some(_)) => RestoreBackupAskOutcome::Installed,
+                Ok(None) => RestoreBackupAskOutcome::NoCopy,
                 Err(()) => RestoreBackupAskOutcome::NeedsUnlock,
             };
         }
@@ -1195,16 +1198,16 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
         if !window.skipped {
             match or_cancel(&cancel, install(&app, search.identity)).await {
                 None => return,
-                Some(Ok(true)) => {
+                Some(Ok(Some(version))) => {
                     // RS-2: the search stays open for its window; a higher version found later
                     // installs too, so this is not an end of the task.
                     installed = true;
-                    installed_version = pending_version(&app);
+                    installed_version = Some(version);
                 }
                 Some(Err(())) => {
                     app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                 }
-                Some(Ok(false)) => {}
+                Some(Ok(None)) => {}
             }
         }
     }
@@ -1410,12 +1413,12 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 match or_cancel(&cancel, install(&app, search.identity)).await {
                     None => break,
                     // RS-2: keep looking for a higher version until the window ends.
-                    Some(Ok(true)) => {
+                    Some(Ok(Some(version))) => {
                         installed = true;
-                        installed_version = pending;
+                        installed_version = Some(version);
                         found_from = None;
                     }
-                    Some(Ok(false)) => {}
+                    Some(Ok(None)) => {}
                     Some(Err(())) => {
                         app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                     }
@@ -1536,7 +1539,7 @@ mod tests {
             device: unlocked.duplicate_vault_session().unwrap(),
             nonce: [7; 32],
         }));
-        assert_eq!(install(&app, identity).await, Ok(false));
+        assert_eq!(install(&app, identity).await, Ok(None));
         assert!(
             app.pending_account_backup_adoption().unwrap().is_none(),
             "the copy that can never be adopted leaves the journal"
@@ -1545,6 +1548,22 @@ mod tests {
             !app.offer_retrieved_backup_for_restore(&unreadable).unwrap(),
             "the unusable copy is not journaled again"
         );
+    }
+
+    /// LOW (review 2026-11-24): the install reports the version from the returned adoption, so
+    /// a fast finish that clears the journal before the caller reads it cannot race the report
+    /// to `None`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_install_reports_the_adopted_version() {
+        let (_directory, app, _secrets, _password) = journaled_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let version = app
+            .pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .backup_version
+            .counter;
+        assert_eq!(install(&app, identity).await, Ok(Some(version)));
     }
 
     /// HUNT-sync-backup-9: after an install the open search window does not re-download every
