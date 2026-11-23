@@ -1463,6 +1463,11 @@
     transition: transform var(--hub-motion-route) var(--hub-ease-standard),
       visibility var(--hub-motion-instant) linear var(--hub-motion-instant);
   }
+  /* The open drawer is the stage's height: one panel edge at its top and bottom. */
+  :root:not([data-mobile-runtime]) .hub-scope-shell.hub-part-nav {
+    grid-area: 3 / 1 / 4 / -1;
+    margin-block-end: 0;
+  }
   /* The drawer covers the stage: it is opaque in every look. */
   .hub-scope-shell.hub-part-nav-surface {
     background: var(--hub-surface-overlay-solid);
