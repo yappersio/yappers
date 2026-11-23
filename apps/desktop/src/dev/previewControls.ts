@@ -246,7 +246,7 @@ async function waitForRole(role: string, name: string, scope: string | null = nu
 
 /** The control that owns the context column now: the title-bar toggle, or a Space room header's people icon where that bar slot is empty. */
 function contextToggle(): HTMLElement | null {
-  return document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]')
+  return document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]:not([data-hidden])')
     ?? document.querySelector<HTMLElement>('[data-scope="channel-header"][data-tool="members"] button');
 }
 
