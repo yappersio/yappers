@@ -96,7 +96,16 @@ async function sendGif(page, query) {
   await typeInto(picker(page).locator('[data-part="gif"] input'), query);
   await waitForGifs(page);
   const before = await loadedCards(page).count();
-  await activate(await visible(tiles(page)));
+  // The masonry grid reflows while previews load, so the tile never reads as stable: wait for it to
+  // show, then point at it and click without the stability wait.
+  const tile = tiles(page).first();
+  await visible(tile);
+  await delay(1_500);
+  await tile.scrollIntoViewIfNeeded().catch(() => {});
+  await tile.hover({ force: true }).catch(() => {});
+  await delay(800);
+  await tile.click({ force: true, delay: 100 });
+  await delay(1_200);
   await closePicker(page);
   await awaitGif(page, before);
 }
