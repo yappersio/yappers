@@ -1,11 +1,11 @@
 import { commandErrorMessage } from "../../commandErrors";
 export const profileMessages = {
-  editProfile: "Edit profile",
-  displayName: "Display name",
-  about: "About",
+  editProfile: "Profil bearbeiten",
+  displayName: "Anzeigename",
+  about: "Über mich",
   status: "Status",
-  statusHint: "Shown next to your name; not your online status.",
+  statusHint: "Wird neben deinem Namen angezeigt, nicht dein Online-Status.",
   saveFailed: (code: string) =>
-    commandErrorMessage("en", code, "profile.saveFailed"),
-  invalid: "Profile details are invalid.",
+    commandErrorMessage("de", code, "profile.saveFailed"),
+  invalid: "Profildaten sind ungültig.",
 } as const;

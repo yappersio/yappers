@@ -16,215 +16,222 @@ import type {
 } from "../../../bridge/scopedVoiceBridge";
 
 export const voiceMessages = {
-  joinWithCamera: "Join with camera",
-  joinVideo: "Join video call",
-  previousCameras: "Previous",
-  nextCameras: "Next",
+  joinWithCamera: "Mit Kamera beitreten",
+  joinVideo: "Videoanruf beitreten",
+  previousCameras: "Zurück",
+  nextCameras: "Weiter",
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
-  cameraFocus: (name: string) => `Enlarge ${name}'s camera`,
-  cameraUnfocus: (name: string) => `Shrink ${name}'s camera`,
-  callPeople: (count: number) =>
-    count === 1 ? "1 person in this call" : `${count} people in this call`,
+  cameraFocus: (name: string) => `Kamera von ${name} vergrößern`,
+  cameraUnfocus: (name: string) => `Kamera von ${name} verkleinern`,
+  callPeople: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one" ? "1 Person in diesem Anruf" : `${count} Personen in diesem Anruf`;
+  },
 
   // Channel list.
-  joinChannel: (name: string) => `Join voice channel ${name}`,
-  connectedChannel: (name: string) => `Voice channel ${name}, connected`,
-  joiningChannel: (name: string) => `Joining voice channel ${name}\u2026`,
+  joinChannel: (name: string) => `Sprachkanal ${name} beitreten`,
+  connectedChannel: (name: string) => `Sprachkanal ${name}, verbunden`,
+  joiningChannel: (name: string) => `Sprachkanal ${name} wird betreten\u2026`,
   participantsLabel: (name: string) => `In ${name}`,
-  channelActions: (name: string) => `Actions for ${name}`,
+  channelActions: (name: string) => `Aktionen für ${name}`,
   countIn: "in",
-  joinHint: "Join",
-  you: "You",
-  youSuffix: "(you)",
-  youTag: "You",
-  speaking: "Speaking",
-  muted: "Muted",
+  joinHint: "Beitreten",
+  you: "Du",
+  youSuffix: "(du)",
+  youTag: "Du",
+  speaking: "Spricht",
+  muted: "Stumm",
   /** A card's state chip, where the room is one compact line. */
-  mutedShort: "Mic muted",
-  deafened: "Deafened",
-  listening: "Listening",
-  linkConnecting: "Connecting\u2026",
-  linkReconnecting: "Reconnecting\u2026",
+  mutedShort: "Mikrofon stumm",
+  deafened: "Ton aus",
+  listening: "Hört zu",
+  linkConnecting: "Verbinden\u2026",
+  linkReconnecting: "Verbindung wird wiederhergestellt\u2026",
   // A participant the local account blocked (plan slice S40): still in the channel, never played.
-  blocked: "Blocked",
-  blockedHint: "You blocked them, so you don't hear them.",
+  blocked: "Blockiert",
+  blockedHint: "Du hast die Person blockiert, daher hörst du sie nicht.",
 
   // Voice stage.
-  stageMeta: (count: number) => `Voice \u00b7 ${count} connected`,
+  stageMeta: (count: number) => `Sprache \u00b7 ${count} verbunden`,
   // Before this device joins, the count is who is there, never a connection of its own.
-  stageMetaHere: (count: number) =>
-    count === 1 ? "Voice \u00b7 1 person here" : `Voice \u00b7 ${count} people here`,
+  stageMetaHere: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one" ? "Sprache \u00b7 1 Person hier" : `Sprache \u00b7 ${count} Personen hier`;
+  },
   // The call stage's tiles and cards (M6).
-  screenOf: (name: string) => `${name}'s screen`,
-  watch: "Watch",
-  switchStream: "Switch",
-  ownScreen: "You're sharing your screen",
-  screenPaused: "Video paused to keep the call smooth",
-  cannotPlay: "This device can't play this video",
-  shownInCallPanel: "Shown in the call panel",
-  statsTitle: "Stream stats",
-  statsReceived: (fps: number) => `Received: ${fps} fps`,
-  statsDecoded: (fps: number) => `Decoded: ${fps} fps`,
-  statsDelay: (ms: number) => `Delay: about ${ms} ms`,
-  statsDelayUnknown: "Delay: not measured",
+  screenOf: (name: string) => `Bildschirm von ${name}`,
+  watch: "Zuschauen",
+  switchStream: "Wechseln",
+  ownScreen: "Du teilst deinen Bildschirm",
+  screenPaused: "Video pausiert, damit der Anruf flüssig bleibt",
+  cannotPlay: "Dieses Gerät kann dieses Video nicht abspielen",
+  shownInCallPanel: "Im Anrufpanel angezeigt",
+  statsTitle: "Stream-Statistik",
+  statsReceived: (fps: number) => `Empfangen: ${fps} fps`,
+  statsDecoded: (fps: number) => `Dekodiert: ${fps} fps`,
+  statsDelay: (ms: number) => `Verzögerung: etwa ${ms} ms`,
+  statsDelayUnknown: "Verzögerung: nicht gemessen",
   statsFrozen: (count: number, seconds: number) =>
-    count === 0 ? "Frozen: never" : `Frozen: ${count} times, ${seconds} s`,
-  statsPathUnknown: "Path: not measured",
+    count === 0 ? "Eingefroren: nie" : `Eingefroren: ${count}-mal, ${seconds} s`,
+  statsPathUnknown: "Pfad: nicht gemessen",
   live: "Live",
-  liveFor: (minutes: number) =>
-    minutes === 0
-      ? "Live for under a minute"
-      : minutes === 1
-        ? "Live for 1 minute"
-        : `Live for ${minutes} minutes`,
-  inCallFor: (minutes: number) =>
-    minutes === 0
-      ? "In the call for under a minute"
-      : minutes === 1
-        ? "In the call for 1 minute"
-        : `In the call for ${minutes} minutes`,
-  stageMetaLoading: "Voice",
+  liveFor: (minutes: number) => {
+    if (minutes === 0) return "Seit weniger als einer Minute live";
+    const plural = new Intl.PluralRules("de-DE").select(minutes);
+    return plural === "one" ? "Seit 1 Minute live" : `Seit ${minutes} Minuten live`;
+  },
+  inCallFor: (minutes: number) => {
+    if (minutes === 0) return "Seit weniger als einer Minute im Anruf";
+    const plural = new Intl.PluralRules("de-DE").select(minutes);
+    return plural === "one" ? "Seit 1 Minute im Anruf" : `Seit ${minutes} Minuten im Anruf`;
+  },
+  stageMetaLoading: "Sprache",
   kickerChannel: (number: string) => `VC ${number}`,
-  kickerVoice: "Voice",
-  participantsError: "Who is in this channel couldn't be loaded.",
+  kickerVoice: "Sprache",
+  participantsError: "Wer in diesem Kanal ist, konnte nicht geladen werden.",
   rttShort: (ms: number) => `${ms} ms`,
-  pathSelf: "This device",
-  pathDirect: "Direct",
-  pathDirectRtt: (ms: number) => `Direct \u00b7 ${ms} ms`,
-  pathRelayed: "Through a relay",
-  pathRelayedRtt: (ms: number) => `Through a relay \u00b7 ${ms} ms`,
+  pathSelf: "Dieses Gerät",
+  pathDirect: "Direkt",
+  pathDirectRtt: (ms: number) => `Direkt \u00b7 ${ms} ms`,
+  pathRelayed: "Über Relay",
+  pathRelayedRtt: (ms: number) => `Über Relay \u00b7 ${ms} ms`,
   pathRelayShort: "Relay",
-  viaRelay: "Via relay",
-  emptyTitle: "Nobody's here yet.",
-  emptyDescription: "Join to start.",
-  joinVoice: "Join voice",
-  callControls: "Call controls",
-  leaveShort: "Leave",
+  viaRelay: "Über Relay",
+  emptyTitle: "Noch ist niemand hier.",
+  emptyDescription: "Tritt bei, um zu starten.",
+  joinVoice: "Sprache beitreten",
+  callControls: "Anrufsteuerung",
+  leaveShort: "Verlassen",
 
   // Voice session (context column).
-  sessionTitle: "Voice session",
-  sessionPeople: (count: number) => (count === 1 ? "1 person" : `${count} people`),
-  linksTitle: "Links",
+  sessionTitle: "Sprachsitzung",
+  sessionPeople: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one" ? "1 Person" : `${count} Personen`;
+  },
+  linksTitle: "Verbindungen",
   connectedOf: (linked: number, total: number) => `${linked}/${total}`,
-  connectedWord: "connected",
-  perPeerHeading: "Per peer",
-  yourAudioHeading: "Your audio",
-  latencyKey: "Latency",
+  connectedWord: "verbunden",
+  perPeerHeading: "Pro Person",
+  yourAudioHeading: "Dein Audio",
+  latencyKey: "Latenz",
   nodeLabel: (code: string) => `Node ${code}`,
-  connectionHeading: "Connection",
+  connectionHeading: "Verbindung",
   audioHeading: "Audio",
-  joinedAt: (time: string) => `Joined ${time}`,
+  joinedAt: (time: string) => `Beigetreten ${time}`,
 
 
   // Voice panel.
-  panelLabel: "Voice",
-  connected: "Voice connected",
-  joining: "Connecting\u2026",
-  connectedNoAudio: "Connected without audio",
+  panelLabel: "Sprache",
+  connected: "Sprache verbunden",
+  joining: "Verbinden\u2026",
+  connectedNoAudio: "Verbunden ohne Audio",
   channelInSpace: (channel: string, space: string) => `${channel} / ${space}`,
   placeSeparator: " / ",
-  openStage: (place: string) => `${place}. Open the voice stage`,
+  openStage: (place: string) => `${place}. Sprachbühne öffnen`,
   pttShort: "PTT",
-  pingLabel: (ms: number) => `Slowest round trip in this call: ${ms} ms`,
-  pingHint: "The slowest delay to anyone in this call.",
-  mute: "Mute",
-  deafen: "Deafen",
-  settings: "Voice settings",
-  closeSettings: "Close voice settings",
-  pushToTalkHint: (key: string) => `Push to talk: hold ${key}`,
-  transmitting: "Transmitting",
-  retryMedia: "Try again",
-  openSettings: "Open Settings",
+  pingLabel: (ms: number) => `Langsamste Roundtrip-Zeit in diesem Anruf: ${ms} ms`,
+  pingHint: "Die langsamste Verzögerung zu jemandem in diesem Anruf.",
+  mute: "Stummschalten",
+  deafen: "Ton aus",
+  settings: "Spracheinstellungen",
+  closeSettings: "Spracheinstellungen schließen",
+  pushToTalkHint: (key: string) => `Push-to-Talk: ${key} halten`,
+  transmitting: "Überträgt",
+  retryMedia: "Erneut versuchen",
+  openSettings: "Einstellungen öffnen",
   // Large calls (P-VOICE-FORWARDERS).
-  relayingFor: (count: number) =>
-    count === 1 ? "Relaying audio for 1 person" : `Relaying audio for ${count} people`,
-  tryAnotherRoute: "Try another route",
+  relayingFor: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one" ? "Audio wird für 1 Person weitergeleitet" : `Audio wird für ${count} Personen weitergeleitet`;
+  },
+  tryAnotherRoute: "Andere Route versuchen",
   callNotice: (notice: ScopedVoiceCallNotice): string => {
     switch (notice) {
       case "full":
-        return "This call is full (75 people).";
+        return "Dieser Anruf ist voll (75 Personen).";
       case "full_capacity":
-        return "This call can't take more people right now.";
+        return "Dieser Anruf kann gerade keine weiteren Personen aufnehmen.";
       case "needs_update":
-        return "Someone here must update Yappers before more can join.";
+        return "Jemand hier muss Yappers aktualisieren, bevor mehr beitreten können.";
       case "struggling":
-        return "Your connection is struggling: you hear fewer people at once.";
+        return "Deine Verbindung kämpft: Du hörst weniger Personen gleichzeitig.";
       case "reconnecting":
-        return "Reconnecting audio\u2026";
+        return "Audio wird neu verbunden\u2026";
       case "links_down":
-        return "Reconnecting\u2026";
+        return "Verbindung wird wiederhergestellt\u2026";
       case "connection_lost":
-        return "Call ended: connection lost";
+        return "Anruf beendet: Verbindung verloren";
     }
   },
-  mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("en", code, "voice.mediaError"),
-  actionError: (code: string): string => commandErrorMessage("en", code, "voice.actionError"),
+  mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("de", code, "voice.mediaError"),
+  actionError: (code: string): string => commandErrorMessage("de", code, "voice.actionError"),
 
   // Devices and push-to-talk (settings popover and settings section).
-  inputDevice: "Input device",
-  outputDevice: "Output device",
-  cameraDevice: "Camera",
-  systemDefault: "System default",
-  systemDefaultIs: (name: string) => `System default · ${name}`,
-  systemDefaultNoMicrophone: "System default · no microphone",
-  noMicrophone: "No microphone",
-  defaultDevice: (name: string) => `${name} (default)`,
-  unnamedDevice: "Unnamed device",
-  unavailableDevice: "Unavailable device",
-  unavailableDeviceHint: "This device isn't connected. Choose another one.",
-  devicesLoading: "Loading audio devices\u2026",
-  devicesUnavailable: "Audio device list unavailable",
-  inputMode: "Input mode",
-  voiceActivity: "Voice activity",
-  pushToTalk: "Push to talk",
-  pushToTalkKey: "Push-to-talk key",
-  pushToTalkKeyHint: "Press the button, then the key to hold while you talk.",
-  pushToTalkOff: "Choose Push to talk to use a key.",
-  recordKey: "Choose a key",
-  recordingKey: "Press a key\u2026 (Esc cancels)",
-  clearKey: "Clear",
-  globalShortcut: "Works in other apps too",
-  globalShortcutHint: "Other apps don't receive this key while it's in use.",
-  globalShortcutActive: "Works in every app while you're in a voice channel.",
+  inputDevice: "Eingabegerät",
+  outputDevice: "Ausgabegerät",
+  cameraDevice: "Kamera",
+  systemDefault: "Systemstandard",
+  systemDefaultIs: (name: string) => `Systemstandard · ${name}`,
+  systemDefaultNoMicrophone: "Systemstandard · kein Mikrofon",
+  noMicrophone: "Kein Mikrofon",
+  defaultDevice: (name: string) => `${name} (Standard)`,
+  unnamedDevice: "Unbenanntes Gerät",
+  unavailableDevice: "Nicht verfügbares Gerät",
+  unavailableDeviceHint: "Dieses Gerät ist nicht verbunden. Wähle ein anderes.",
+  devicesLoading: "Audiogeräte werden geladen\u2026",
+  devicesUnavailable: "Liste der Audiogeräte nicht verfügbar",
+  inputMode: "Eingabemodus",
+  voiceActivity: "Sprachaktivität",
+  pushToTalk: "Push-to-Talk",
+  pushToTalkKey: "Push-to-Talk-Taste",
+  pushToTalkKeyHint: "Drücke die Schaltfläche und dann die Taste, die du zum Sprechen halten willst.",
+  pushToTalkOff: "Wähle Push-to-Talk, um eine Taste zu verwenden.",
+  recordKey: "Taste wählen",
+  recordingKey: "Drücke eine Taste\u2026 (Esc bricht ab)",
+  clearKey: "Entfernen",
+  globalShortcut: "Funktioniert auch in anderen Apps",
+  globalShortcutHint: "Andere Apps erhalten diese Taste nicht, solange sie verwendet wird.",
+  globalShortcutActive: "Funktioniert in jeder App, solange du in einem Sprachkanal bist.",
   globalShortcutFailed: (key: string) =>
-    `${key} couldn't be set for all apps; it works only in Yappers. Pick another key.`,
-  modifierCtrl: "Ctrl",
+    `${key} konnte nicht für alle Apps festgelegt werden; es funktioniert nur in Yappers. Wähle eine andere Taste.`,
+  modifierCtrl: "Strg",
   modifierAlt: "Alt",
-  modifierShift: "Shift",
+  modifierShift: "Umschalt",
   modifierMeta: "Win",
   keyName: (code: string, fallback: string): string => {
     switch (code) {
       case "Space":
-        return "Space";
+        return "Leertaste";
       case "Enter":
       case "NumpadEnter":
-        return "Enter";
+        return "Eingabe";
       case "Tab":
         return "Tab";
       case "Backspace":
-        return "Backspace";
+        return "Rücktaste";
       case "CapsLock":
-        return "Caps Lock";
+        return "Feststelltaste";
       case "Insert":
-        return "Insert";
+        return "Einfg";
       case "Delete":
-        return "Delete";
+        return "Entf";
       case "Home":
-        return "Home";
+        return "Pos1";
       case "End":
-        return "End";
+        return "Ende";
       case "PageUp":
-        return "Page Up";
+        return "Bild auf";
       case "PageDown":
-        return "Page Down";
+        return "Bild ab";
       case "ArrowUp":
-        return "Up arrow";
+        return "Pfeil oben";
       case "ArrowDown":
-        return "Down arrow";
+        return "Pfeil unten";
       case "ArrowLeft":
-        return "Left arrow";
+        return "Pfeil links";
       case "ArrowRight":
-        return "Right arrow";
+        return "Pfeil rechts";
       default:
         return fallback;
     }
@@ -232,146 +239,146 @@ export const voiceMessages = {
 
   // Per-person volume (test round 1, T12): the menu of a voice participant. Kept on this device
   // only; the other person is never told.
-  participantActions: (name: string) => `Actions for ${name}`,
-  viewProfile: "View profile",
-  participantVolume: "Volume",
+  participantActions: (name: string) => `Aktionen für ${name}`,
+  viewProfile: "Profil anzeigen",
+  participantVolume: "Lautstärke",
   participantVolumeValue: (percent: number) => `${percent}%`,
-  muteForMe: "Mute for me",
-  unmuteForMe: "Unmute for me",
-  mutedForMe: "Muted for you",
-  volumeNotKept: "This volume applies now, but couldn't be saved on this device.",
-  volumeRefused: "The volume couldn't be changed.",
+  muteForMe: "Für mich stummschalten",
+  unmuteForMe: "Für mich Ton an",
+  mutedForMe: "Für dich stumm",
+  volumeNotKept: "Diese Lautstärke gilt jetzt, konnte aber nicht auf diesem Gerät gespeichert werden.",
+  volumeRefused: "Die Lautstärke konnte nicht geändert werden.",
 
   // AI noise suppression and the microphone test (test round 1, T17 and T27), in the voice settings.
-  aiNoiseSuppression: "AI noise suppression",
+  aiNoiseSuppression: "KI-Rauschunterdrückung",
   aiNoiseSuppressionHint:
-    "Removes keyboard, fan and other noise, on this device.",
-  micTestTitle: "Microphone test",
+    "Entfernt Tastatur-, Lüfter- und andere Geräusche auf diesem Gerät.",
+  micTestTitle: "Mikrofontest",
   micTestDescription:
-    "Speak to check your mic. Nothing here is sent.",
-  micLevel: "Input level",
-  micTestStarting: "Starting the microphone…",
-  micTestListening: "Listening to your microphone.",
-  micTestInCall: "You're in a call; the meter shows your call mic.",
-  micTestMuted: "You're muted in the call; nothing is sent.",
-  micTestFailed: "The microphone test couldn't use your devices.",
-  inputSensitivity: "Input sensitivity",
+    "Sprich, um dein Mikrofon zu prüfen. Hier wird nichts gesendet.",
+  micLevel: "Eingangspegel",
+  micTestStarting: "Mikrofon wird gestartet…",
+  micTestListening: "Dein Mikrofon wird abgehört.",
+  micTestInCall: "Du bist in einem Anruf; der Pegel zeigt dein Anrufmikrofon.",
+  micTestMuted: "Du bist im Anruf stummgeschaltet; es wird nichts gesendet.",
+  micTestFailed: "Der Mikrofontest konnte deine Geräte nicht verwenden.",
+  inputSensitivity: "Eingangsempfindlichkeit",
   inputSensitivityHint:
-    "Sounds below the line aren't sent. Off sends everything.",
-  sensitivityValue: (percent: number) => (percent === 0 ? "Off" : `${percent}%`),
-  hearMyself: "Hear myself",
+    "Geräusche unter der Linie werden nicht gesendet. Aus sendet alles.",
+  sensitivityValue: (percent: number) => (percent === 0 ? "Aus" : `${percent}%`),
+  hearMyself: "Mich selbst hören",
   hearMyselfHint:
-    "Hear your mic as others will. Use headphones to avoid echo.",
-  hearMyselfInCall: "Not available during a call.",
+    "Höre dein Mikrofon so, wie andere es hören. Verwende Kopfhörer, um Echos zu vermeiden.",
+  hearMyselfInCall: "Während eines Anrufs nicht verfügbar.",
 
   // The soundboard (design 2026-11-18 soundboard.md section 6): the call bar's panel, the
   // playing chip, the voice settings' group, Space settings > Sounds and the upload dialog.
   soundboard: {
     open: "Soundboard",
-    notAllowed: "Your role can't use the soundboard here.",
-    packs: "Sound packs",
-    tabSpace: "This Space",
-    tabGroup: "This group",
-    tabDefault: "Default",
-    tabFavourites: "Favourites",
-    search: "Search sounds",
-    clearSearch: "Clear search",
-    noMatches: "No sounds match.",
-    mute: "Mute soundboard",
-    unmute: "Unmute soundboard",
-    volume: "Soundboard volume",
+    notAllowed: "Deine Rolle kann das Soundboard hier nicht verwenden.",
+    packs: "Sound-Pakete",
+    tabSpace: "Dieser Space",
+    tabGroup: "Diese Gruppe",
+    tabDefault: "Standard",
+    tabFavourites: "Favoriten",
+    search: "Sounds suchen",
+    clearSearch: "Suche leeren",
+    noMatches: "Keine Sounds passen.",
+    mute: "Soundboard stummschalten",
+    unmute: "Soundboard-Ton an",
+    volume: "Soundboard-Lautstärke",
     volumeValue: (percent: number) => `${percent}%`,
-    manage: "Manage sounds",
-    more: "More soundboard options",
-    credits: "Sound credits",
-    backToSounds: "Back to sounds",
+    manage: "Sounds verwalten",
+    more: "Weitere Soundboard-Optionen",
+    credits: "Sound-Quellen",
+    backToSounds: "Zurück zu den Sounds",
     creditFreesound: (author: string | null, page: string) =>
-      author === null ? `CC0, ${page}` : `CC0 by ${author}, ${page}`,
-    creditOwnRecording: "Our own recording",
-    creditOwnSynthesis: "Made by us",
+      author === null ? `CC0, ${page}` : `CC0 von ${author}, ${page}`,
+    creditOwnRecording: "Unsere eigene Aufnahme",
+    creditOwnSynthesis: "Von uns erstellt",
     grid: "Sounds",
-    play: (name: string) => `Play ${name}`,
-    preview: (name: string) => `Preview ${name}`,
-    stopPreview: (name: string) => `Stop the preview of ${name}`,
-    favourite: (name: string) => `Add ${name} to favourites`,
-    unfavourite: (name: string) => `Remove ${name} from favourites`,
+    play: (name: string) => `Spiele ${name}`,
+    preview: (name: string) => `Vorschau von ${name}`,
+    stopPreview: (name: string) => `Vorschau von ${name} stoppen`,
+    favourite: (name: string) => `Füge ${name} zu Favoriten hinzu`,
+    unfavourite: (name: string) => `Entferne ${name} aus Favoriten`,
     seconds: (value: string) => `${value} s`,
-    comingSoon: "Coming soon",
-    notDownloaded: "Not on this device yet. Press to download.",
-    downloading: "Downloading",
-    notEveryone: "Not available to everyone in this call",
-    playing: "Playing",
-    wait: (seconds: number) => `Wait ${seconds}s`,
-    otherSpaceSound: "Sound from another Space",
-    unknownSound: "a sound",
-    someone: "Someone",
-    emptySpace: "This Space has no sounds yet",
-    emptyGroup: "This group has no sounds yet",
-    emptyFavourites: "No favourites yet",
-    emptyFavouritesHint: "Star a sound to keep it here.",
-    loadFailed: "The pack could not be loaded",
-    retry: "Try again",
-    played: (name: string, sound: string) => `${name} played ${sound}`,
-    youPlayed: (sound: string) => `You played ${sound}`,
-    mutedChip: "Muted",
-    unmuteAction: "Unmute",
-    mutedToast: "Soundboard muted",
-    unmutedToast: "Soundboard unmuted",
-    peopleSounds: "Sounds by person",
-    peerVolume: "Soundboard volume",
-    peerMute: "Mute their sounds",
-    peerUnmute: "Unmute their sounds",
-    peerVolumeOf: (name: string) => `Sound volume for ${name}`,
-    peerMuteOf: (name: string) => `Mute ${name}'s sounds`,
-    peerUnmuteOf: (name: string) => `Unmute ${name}'s sounds`,
-    count: (count: number, max: number) => `${count} of ${max} sounds`,
-    add: "Add sound",
-    packFull: "This Space's sound pack is full (48). Remove one to add another.",
-    edit: (name: string) => `Edit ${name}`,
-    remove: (name: string) => `Remove ${name}`,
-    removeTitle: (name: string) => `Remove ${name}?`,
-    removeDetail: "It leaves the sound pack for everyone and frees its slot.",
-    removeConfirm: "Remove sound",
-    removed: "Sound removed",
-    addedBy: (name: string) => `Added by ${name}`,
+    comingSoon: "Demnächst",
+    notDownloaded: "Noch nicht auf diesem Gerät. Tippen zum Herunterladen.",
+    downloading: "Wird heruntergeladen",
+    notEveryone: "Nicht für alle in diesem Anruf verfügbar",
+    playing: "Wird abgespielt",
+    wait: (seconds: number) => `Warte ${seconds} s`,
+    otherSpaceSound: "Sound aus einem anderen Space",
+    unknownSound: "ein Sound",
+    someone: "Jemand",
+    emptySpace: "Dieser Space hat noch keine Sounds",
+    emptyGroup: "Diese Gruppe hat noch keine Sounds",
+    emptyFavourites: "Noch keine Favoriten",
+    emptyFavouritesHint: "Markiere einen Sound mit einem Stern, um ihn hier zu behalten.",
+    loadFailed: "Das Paket konnte nicht geladen werden",
+    retry: "Erneut versuchen",
+    played: (name: string, sound: string) => `${name} hat ${sound} abgespielt`,
+    youPlayed: (sound: string) => `Du hast ${sound} abgespielt`,
+    mutedChip: "Stumm",
+    unmuteAction: "Ton an",
+    mutedToast: "Soundboard stummgeschaltet",
+    unmutedToast: "Soundboard-Ton an",
+    peopleSounds: "Sounds nach Person",
+    peerVolume: "Soundboard-Lautstärke",
+    peerMute: "Sounds der Person stummschalten",
+    peerUnmute: "Sounds der Person wieder an",
+    peerVolumeOf: (name: string) => `Sound-Lautstärke für ${name}`,
+    peerMuteOf: (name: string) => `Sounds von ${name} stummschalten`,
+    peerUnmuteOf: (name: string) => `Sounds von ${name} wieder an`,
+    count: (count: number, max: number) => `${count} von ${max} Sounds`,
+    add: "Sound hinzufügen",
+    packFull: "Das Sound-Paket dieses Space ist voll (48). Entferne einen, um einen weiteren hinzuzufügen.",
+    edit: (name: string) => `Bearbeite ${name}`,
+    remove: (name: string) => `Entferne ${name}`,
+    removeTitle: (name: string) => `${name} entfernen?`,
+    removeDetail: "Er verlässt das Sound-Paket für alle und gibt seinen Platz frei.",
+    removeConfirm: "Sound entfernen",
+    removed: "Sound entfernt",
+    addedBy: (name: string) => `Hinzugefügt von ${name}`,
     kilobytes: (value: string) => `${value} KB`,
-    addTitle: "Add sound",
-    editTitle: "Edit sound",
-    chooseFile: "Choose a sound file",
-    chooseOther: "Choose another file",
-    trim: "Part to keep",
+    addTitle: "Sound hinzufügen",
+    editTitle: "Sound bearbeiten",
+    chooseFile: "Sound-Datei auswählen",
+    chooseOther: "Andere Datei auswählen",
+    trim: "Teil zum Behalten",
     trimStart: "Start",
-    trimEnd: "End",
-    selection: (seconds: string) => `${seconds} s selected`,
+    trimEnd: "Ende",
+    selection: (seconds: string) => `${seconds} s ausgewählt`,
     name: "Name",
-    namePlaceholder: "Name your sound",
-    nameInvalid: "Use 1 to 32 characters.",
+    namePlaceholder: "Benenne deinen Sound",
+    nameInvalid: "Verwende 1 bis 32 Zeichen.",
     emoji: "Emoji",
-    emojiInvalid: "Use a single emoji.",
-    previewUpload: "Preview",
-    stopUpload: "Stop",
-    save: "Save",
-    reading: "Reading the file",
-    decoding: "Checking the sound",
-    saving: "Getting your sound ready",
-    added: "Sound added",
-    saved: "Sound saved",
-    errorMessage: (code: string): string => commandErrorMessage("en", code),
+    emojiInvalid: "Verwende ein einzelnes Emoji.",
+    previewUpload: "Vorschau",
+    stopUpload: "Stopp",
+    save: "Speichern",
+    reading: "Datei wird gelesen",
+    decoding: "Sound wird geprüft",
+    saving: "Dein Sound wird vorbereitet",
+    added: "Sound hinzugefügt",
+    saved: "Sound gespeichert",
+    errorMessage: (code: string): string => commandErrorMessage("de", code),
     default: {
-      airhorn: "Airhorn",
+      airhorn: "Tröte",
       rimshot: "Rimshot",
-      sadTrombone: "Sad trombone",
-      crickets: "Crickets",
-      recordScratch: "Record scratch",
-      applause: "Applause",
+      sadTrombone: "Traurige Posaune",
+      crickets: "Grillen",
+      recordScratch: "Kratzer",
+      applause: "Applaus",
       bonk: "Bonk",
-      bassDrop: "Bass drop",
+      bassDrop: "Bass-Drop",
       wow: "Wow",
-      laughTrack: "Laugh track",
+      laughTrack: "Lachkonserve",
       ding: "Ding",
-      failBuzzer: "Fail buzzer",
-      drumroll: "Drumroll",
-      crowdCheer: "Crowd cheer",
+      failBuzzer: "Fehler-Summer",
+      drumroll: "Trommelwirbel",
+      crowdCheer: "Jubel",
     },
   },
 } as const;

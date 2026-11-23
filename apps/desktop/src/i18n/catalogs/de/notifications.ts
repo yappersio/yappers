@@ -6,135 +6,146 @@ import type { MuteDuration } from "../../../app/notifications/muteUntil";
 import type { NotificationLevel } from "../../../app/notifications/notificationLevels";
 
 export const notificationsMessages = {
-  section: "Notifications",
-  title: "Notifications",
-  pushLabel: "Wake-up push",
-  pushHint: "Gets new messages while Yappers is closed. No message content is sent.",
-  pushPrivacy: "Off by default in privacy mode.",
-  pushUnsupported: "Wake-up push is unavailable.",
-  pushEnabled: "Wake-up push turned on.",
-  pushDisabled: "Wake-up push turned off.",
-  pushFailed: "Wake-up push could not be updated. Try again.",
-  pushPending: "Updating wake-up push…",
+  section: "Benachrichtigungen",
+  title: "Benachrichtigungen",
+  pushLabel: "Weck-Push",
+  pushHint: "Holt neue Nachrichten, während Yappers geschlossen ist. Es werden keine Nachrichteninhalte gesendet.",
+  pushPrivacy: "Im privaten Modus standardmäßig aus.",
+  pushUnsupported: "Weck-Push ist nicht verfügbar.",
+  pushEnabled: "Weck-Push eingeschaltet.",
+  pushDisabled: "Weck-Push ausgeschaltet.",
+  pushFailed: "Weck-Push konnte nicht aktualisiert werden. Versuche es erneut.",
+  pushPending: "Weck-Push wird aktualisiert…",
 
-  mobileSystemTitle: "System notifications",
-  mobileEnable: "Show system notifications",
-  mobileChannelName: "Messages and friend requests",
-  mobileHiddenBody: "You have new activity in Yappers.",
-  mobileSilentChannelName: "Silent messages and friend requests",
-  mobileCallChannelName: "Incoming calls",
-  mobileTransferChannel: "File transfers",
-  mobileTransferTitle: "Transferring files",
-  mobileTransferBody: (count: string): string =>
-    count === "1" ? "1 transfer in progress" : `${count} transfers in progress`,
-  backgroundConnection: "Stay connected in the background",
-  backgroundConnectionDescription: "Faster delivery while Yappers is in the background. Keeps a notification showing and uses more battery.",
-  batteryOptimized: "Android may stop Yappers in the background to save battery.",
-  batteryOptimizedAction: "Allow",
-  mobilePermissionLoading: "Checking system notification permission…",
-  mobilePermissionAllowed: "System notifications are allowed.",
-  mobilePermissionBlocked: "System notifications are blocked. Allow them here or in Android settings.",
-  mobileChannelBlocked: "One or more notification channels are blocked in Android settings.",
-  mobilePermissionFailed: "System notification settings couldn't be read. Try Android settings.",
-  mobilePermissionRequest: "Allow notifications",
-  mobileOpenSystemSettings: "Open Android settings",
+  mobileSystemTitle: "Systembenachrichtigungen",
+  mobileEnable: "Systembenachrichtigungen anzeigen",
+  mobileChannelName: "Nachrichten und Freundschaftsanfragen",
+  mobileHiddenBody: "Du hast neue Aktivität in Yappers.",
+  mobileSilentChannelName: "Stille Nachrichten und Freundschaftsanfragen",
+  mobileCallChannelName: "Eingehende Anrufe",
+  mobileTransferChannel: "Dateiübertragungen",
+  mobileTransferTitle: "Dateien werden übertragen",
+  mobileTransferBody: (count: string): string => {
+    const plural = new Intl.PluralRules("de-DE").select(Number(count));
+    return plural === "one" ? "1 Übertragung läuft" : `${count} Übertragungen laufen`;
+  },
+  backgroundConnection: "Im Hintergrund verbunden bleiben",
+  backgroundConnectionDescription: "Schnellere Zustellung, während Yappers im Hintergrund ist. Zeigt dauerhaft eine Benachrichtigung und verbraucht mehr Akku.",
+  batteryOptimized: "Android kann Yappers im Hintergrund stoppen, um Akku zu sparen.",
+  batteryOptimizedAction: "Erlauben",
+  mobilePermissionLoading: "Berechtigung für Systembenachrichtigungen wird geprüft…",
+  mobilePermissionAllowed: "Systembenachrichtigungen sind erlaubt.",
+  mobilePermissionBlocked: "Systembenachrichtigungen sind blockiert. Erlaube sie hier oder in den Android-Einstellungen.",
+  mobileChannelBlocked: "Ein oder mehrere Benachrichtigungskanäle sind in den Android-Einstellungen blockiert.",
+  mobilePermissionFailed: "Die Einstellungen für Systembenachrichtigungen konnten nicht gelesen werden. Prüfe die Android-Einstellungen.",
+  mobilePermissionRequest: "Benachrichtigungen erlauben",
+  mobileOpenSystemSettings: "Android-Einstellungen öffnen",
 
 
-  iosOpenSystemSettings: "Open iOS settings",
-  iosPermissionBlocked: "System notifications are blocked. Allow them here or in iOS settings.",
-  iosPermissionFailed: "Notification settings couldn't be read. Try iOS settings.",
-  iosSoundLimited: "Notification sounds are off in iOS settings.",
-  iosDeliveryScope: "Depends on iOS and wake-up push.",
-  iosSoundScope: "Notification sounds follow iOS settings.",
-  mobileSystemUnavailable: "System notifications aren't available yet. Sounds below play while Yappers is open.",
-  mobileDoNotDisturbDescription: "Silences notifications here. Interface sounds and touch feedback stay on.",
-  haptics: "Haptic feedback",
+  iosOpenSystemSettings: "iOS-Einstellungen öffnen",
+  iosPermissionBlocked: "Systembenachrichtigungen sind blockiert. Erlaube sie hier oder in den iOS-Einstellungen.",
+  iosPermissionFailed: "Benachrichtigungseinstellungen konnten nicht gelesen werden. Prüfe die iOS-Einstellungen.",
+  iosSoundLimited: "Benachrichtigungstöne sind in den iOS-Einstellungen aus.",
+  iosDeliveryScope: "Hängt von iOS und Weck-Push ab.",
+  iosSoundScope: "Benachrichtigungstöne folgen den iOS-Einstellungen.",
+  mobileSystemUnavailable: "Systembenachrichtigungen sind noch nicht verfügbar. Die Töne unten spielen, solange Yappers offen ist.",
+  mobileDoNotDisturbDescription: "Schaltet Benachrichtigungen hier stumm. Oberflächentöne und Tippfeedback bleiben an.",
+  haptics: "Haptisches Feedback",
 
   description:
-    "Notifications, sounds and Do Not Disturb on this device.",
-  desktop: "Show desktop notifications",
+    "Benachrichtigungen, Töne und Nicht stören auf diesem Gerät.",
+  desktop: "Desktop-Benachrichtigungen anzeigen",
 
-  showContent: "Show message content",
+  showContent: "Nachrichteninhalt anzeigen",
   showContentDescription:
-    "Off: notifications only say there's a new message.",
-  soundsGroup: "Sounds",
-  sounds: "Play notification sounds",
+    "Aus: Benachrichtigungen sagen nur, dass eine neue Nachricht da ist.",
+  soundsGroup: "Töne",
+  sounds: "Benachrichtigungstöne abspielen",
 
-  volume: "Volume",
+  volume: "Lautstärke",
   volumePercent: (percent: number): string => `${percent}%`,
-  testSound: "Play a test sound",
-  uiSoundsGroup: "Interface sounds",
-  uiSounds: "Play interface sounds",
+  testSound: "Testton abspielen",
+  uiSoundsGroup: "Oberflächentöne",
+  uiSounds: "Oberflächentöne abspielen",
 
-  uiVolume: "Interface volume",
-  clickSounds: "Play click sounds on buttons",
+  uiVolume: "Lautstärke der Oberfläche",
+  clickSounds: "Klickgeräusche bei Schaltflächen abspielen",
 
-  doNotDisturb: "Do Not Disturb",
+  doNotDisturb: "Nicht stören",
   doNotDisturbDescription:
-    "Silences all notifications here. Interface sounds and unread counts stay.",
+    "Schaltet alle Benachrichtigungen hier stumm. Oberflächentöne und Zähler für Ungelesenes bleiben.",
 
-  spaceNotifications: "Notifications",
+  spaceNotifications: "Benachrichtigungen",
   notificationLevel: (level: NotificationLevel): string => {
     switch (level) {
       case "all":
-        return "All messages";
+        return "Alle Nachrichten";
       case "mentions":
-        return "Only mentions";
+        return "Nur Erwähnungen";
       case "nothing":
-        return "Nothing";
+        return "Nichts";
     }
   },
-  muteChannel: "Mute channel",
+  muteChannel: "Kanal stummschalten",
   mute: {
-    mute: "Mute",
-    unmute: "Unmute",
-    muteChannel: "Mute channel",
-    unmuteChannel: "Unmute channel",
-    muteChat: "Mute chat",
-    unmuteChat: "Unmute chat",
+    mute: "Stummschalten",
+    unmute: "Ton an",
+    muteChannel: "Kanal stummschalten",
+    unmuteChannel: "Kanaltöne wieder an",
+    muteChat: "Chat stummschalten",
+    unmuteChat: "Chattöne wieder an",
     duration: (duration: MuteDuration): string => {
       switch (duration) {
         case "15m":
-          return "15 minutes";
+          return "15 Minuten";
         case "1h":
-          return "1 hour";
+          return "1 Stunde";
         case "8h":
-          return "8 hours";
+          return "8 Stunden";
         case "24h":
-          return "24 hours";
+          return "24 Stunden";
         case "forever":
-          return "Until I turn it back on";
+          return "Bis ich es wieder einschalte";
       }
     },
     /** `remaining` is null for a mute that lasts until it is turned back on. */
     status: (remaining: { unit: "minutes" | "hours"; amount: number } | null): string =>
       remaining === null
-        ? "Muted \u{b7} until you turn it back on"
-        : `Muted \u{b7} ${remaining.amount} ${remaining.unit === "minutes" ? "min" : "h"} left`,
+        ? "Stumm \u{b7} bis du es wieder einschaltest"
+        : `Stumm \u{b7} noch ${remaining.amount} ${remaining.unit === "minutes" ? "Min." : "Std."}`,
   },
-  conversationGone: "That conversation is no longer available.",
+  conversationGone: "Diese Unterhaltung ist nicht mehr verfügbar.",
   toast: {
-    newMessage: "New message",
-    newMention: "New mention",
-    inviteLink: "Invite link",
-    friendCode: "Friend code",
+    newMessage: "Neue Nachricht",
+    newMention: "Neue Erwähnung",
+    inviteLink: "Einladungslink",
+    friendCode: "Freundescode",
     code: "Code",
-    newMessages: (count: string): string => `${count} new messages`,
-    summaryBody: (count: string, text: string): string => `${count} new messages \u{00b7} ${text}`,
+    newMessages: (count: string): string => {
+      const plural = new Intl.PluralRules("de-DE").select(Number(count));
+      return plural === "one" ? "1 neue Nachricht" : `${count} neue Nachrichten`;
+    },
+    summaryBody: (count: string, text: string): string => {
+      const plural = new Intl.PluralRules("de-DE").select(Number(count));
+      return `${plural === "one" ? "1 neue Nachricht" : `${count} neue Nachrichten`} \u{00b7} ${text}`;
+    },
     channelTitle: (spaceName: string, channelName: string): string =>
       `${spaceName} \u{203a} #${channelName}`,
     channelOnlyTitle: (channelName: string): string => `#${channelName}`,
     channelBody: (sender: string, text: string): string => `${sender}: ${text}`,
-    mentionBody: (sender: string, text: string): string => `${sender} mentioned you: ${text}`,
-    unknownActor: "Unknown person",
-    friendRequestTitle: "New friend request",
-    friendRequestBody: (name: string): string => `${name} wants to be your friend.`,
-    friendRequestsTitle: "New friend requests",
-    friendRequestsBody: (count: string): string => `${count} people want to be your friends.`,
-    friendAcceptedTitle: "Friend request accepted",
-    friendAcceptedBody: (name: string): string => `${name} accepted your friend request.`,
+    mentionBody: (sender: string, text: string): string => `${sender} hat dich erwähnt: ${text}`,
+    unknownActor: "Unbekannte Person",
+    friendRequestTitle: "Neue Freundschaftsanfrage",
+    friendRequestBody: (name: string): string => `${name} möchte mit dir befreundet sein.`,
+    friendRequestsTitle: "Neue Freundschaftsanfragen",
+    friendRequestsBody: (count: string): string => {
+      const plural = new Intl.PluralRules("de-DE").select(Number(count));
+      return plural === "one" ? "1 Person möchte mit dir befreundet sein." : `${count} Personen möchten mit dir befreundet sein.`;
+    },
+    friendAcceptedTitle: "Freundschaftsanfrage angenommen",
+    friendAcceptedBody: (name: string): string => `${name} hat deine Freundschaftsanfrage angenommen.`,
     lockedTitle: "Yappers",
-    lockedBody: "You have new activity. Unlock Yappers to see it.",
-    untitledGroup: "Group chat",
+    lockedBody: "Du hast neue Aktivität. Entsperre Yappers, um sie zu sehen.",
+    untitledGroup: "Gruppenchat",
   },
 };

@@ -8,27 +8,30 @@ export const experienceRelayMessages = {
     /** The door column's head: "SPACES 04". */
     head: "Spaces",
     /** The vertical tag along the column's foot; the word in brackets is lime. */
-    tag: "People connect [directly]",
+    tag: "Menschen verbinden sich [direkt]",
     /** The visible words of the two buttons under the doors (their full labels come from the host). */
-    create: "New",
-    join: "Join",
+    create: "Neu",
+    join: "Beitreten",
     /** The column's foot, under the seeded barcode: "Build 0.0.1" (the app's own version). */
     build: (version: string) => `Build ${version}`,
   },
   place: {
     /** The place card's chip: "NODE 01 // TKY". */
     node: (index: string) => `Node ${index}`,
-    refreshing: "Refreshing",
-    refreshFailed: "Refresh failed",
+    refreshing: "Wird aktualisiert",
+    refreshFailed: "Aktualisierung fehlgeschlagen",
   },
   peek: {
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
-    unread: (count: number) => `${count} unread`,
-    voice: "Voice live here",
-    owner: "Owner",
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return `${count} ${plural === "one" ? "Kanal" : "Kanäle"}`;
+    },
+    unread: (count: number) => `${count} ungelesen`,
+    voice: "Sprache hier aktiv",
+    owner: "Eigentümer",
   },
   linkMap: {
-    title: "Link map",
+    title: "Verbindungskarte",
     /**
      * The word beside the title: what this device holds with the people on the map. Live: a
      * link is up to `links` of them; Idle: people are here but no link is; Waiting: nobody
@@ -36,45 +39,51 @@ export const experienceRelayMessages = {
      */
     status: {
       live: (links: number) => `Live ${links}`,
-      connecting: "Connecting",
-      idle: "Idle",
-      waiting: "Waiting",
-      devices: (count: number) => `${count} device${count === 1 ? "" : "s"}`,
+      connecting: "Verbinden",
+      idle: "Im Leerlauf",
+      waiting: "Warten",
+      devices: (count: number) => {
+        const plural = new Intl.PluralRules("de-DE").select(count);
+        return `${count} ${plural === "one" ? "Gerät" : "Geräte"}`;
+      },
     },
-    you: "You",
+    you: "Du",
     relay: "Relay",
-    direct: (count: number) => `Direct ${count}`,
+    direct: (count: number) => `Direkt ${count}`,
     relayed: (count: number) => `Relay ${count}`,
-    more: (count: number) => `+${count} more`,
-    waiting: "Waiting for others",
+    more: (count: number) => `+${count} weitere`,
+    waiting: "Warten auf andere",
     /** How a peer in the list is reached, for assistive technology. */
-    pathDirect: "direct",
-    pathRelayed: "through a relay",
-    pathConnecting: "connecting",
-    pathOnline: "online, no live link",
-    yourDevice: "your device",
+    pathDirect: "direkt",
+    pathRelayed: "über Relay",
+    pathConnecting: "verbindet",
+    pathOnline: "online, keine aktive Verbindung",
+    yourDevice: "dein Gerät",
   },
   portal: {
     /** "RELAY JUMP // HOP 01 // PEER TO PEER". */
-    kicker: ["Relay jump", "Hop 01", "Peer to peer"],
-    from: "From",
-    to: "To",
+    kicker: ["Relay-Sprung", "Hop 01", "Peer to Peer"],
+    from: "Von",
+    to: "Nach",
     node: (index: string) => `Node ${index}`,
-    members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
+    members: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return `${count} ${plural === "one" ? "Mitglied" : "Mitglieder"}`;
+    },
     log: "Log",
     route: "Route",
-    local: "Local",
-    open: "Open",
-    peerToPeer: "Peer to peer",
+    local: "Lokal",
+    open: "Offen",
+    peerToPeer: "Peer to Peer",
     ok: "OK",
     /** "RESOLVING ISTANBUL" (the name keeps its own language). */
-    resolving: "Resolving {name}",
+    resolving: "Löse {name} auf",
     /** One segment of the tape: "RELAY JUMP > TKY -> IST > HOP 01 > ". */
-    tape: (from: string, to: string) => `Relay jump ▸ ${from} → ${to} ▸ Hop 01 ▸ `,
+    tape: (from: string, to: string) => `Relay-Sprung ▸ ${from} → ${to} ▸ Hop 01 ▸ `,
   },
   home: {
     /** The Home poster's chip: "NODE // HOME". */
     node: "Node",
-    home: "Home",
+    home: "Start",
   },
 } as const;

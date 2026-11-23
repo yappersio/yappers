@@ -4,72 +4,78 @@ import type { DeviceSnapshot } from "../../../bridge/backend";
 
 
 export const deviceMessages = {
-  thisDeviceRevokedShort: "Device revoked",
-  thisDeviceRevoked: "This device was revoked",
-  thisDeviceRevokedDetail: "This device can't connect anymore. Use your recovery words or another device to get back in.",
-  setUpAgain: "Set up this device again",
-  setUpAgainTitle: "Set up this device again?",
+  thisDeviceRevokedShort: "Gerät entfernt",
+  thisDeviceRevoked: "Dieses Gerät wurde entfernt",
+  thisDeviceRevokedDetail: "Dieses Gerät kann sich nicht mehr verbinden. Nutze deine Wiederherstellungswörter oder ein anderes Gerät, um wieder hineinzukommen.",
+  setUpAgain: "Dieses Gerät erneut einrichten",
+  setUpAgainTitle: "Dieses Gerät erneut einrichten?",
   setUpAgainDetail:
-    "This device starts over at pairing or restoring from your words. The old data is kept aside on this computer, not deleted.",
-  setUpAgainConfirm: "Set up again",
-  title: "Devices",
-  backToSettings: "Back to Settings",
-  adminState: "Admin access",
-  fieldTitle: "Device map",
-  fieldDescription: "A map of your devices.",
-  archiveTitle: "Removed devices",
-  connectedTitle: "Connections",
+    "Dieses Gerät beginnt neu mit der Kopplung oder der Wiederherstellung aus deinen Wörtern. Die alten Daten bleiben auf diesem Computer beiseite, sie werden nicht gelöscht.",
+  setUpAgainConfirm: "Erneut einrichten",
+  title: "Geräte",
+  backToSettings: "Zurück zu den Einstellungen",
+  adminState: "Admin-Zugriff",
+  fieldTitle: "Gerätekarte",
+  fieldDescription: "Eine Karte deiner Geräte.",
+  archiveTitle: "Entfernte Geräte",
+  connectedTitle: "Verbindungen",
 
-  connectedRefresh: "Refresh",
-  connectedLoading: "Loading connections…",
-  connectedUpdating: "Updating connections…",
-  connectedUnavailable: "Live connection details aren't available yet.",
-  connectedUnavailableHint: "Try again when the network is ready.",
-  connectedReadFailed: "Connection refresh failed",
-  connectedRetryHint: "Try again to read the current connections.",
-  connectedEmpty: "Not connected to anyone right now.",
-  connectedPartial: "Some connections may be missing from this reading.",
-  connectedCaptured: "Last read",
-  connectedCount: (count: number, partial: boolean) => `${partial ? "At least " : ""}${count} connected`,
-  connectedOtherPeer: (index: number) => `Other ${index}`,
-  connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direct" : path === "relayed" ? "Relayed" : "Path unknown",
-  connectedHeldPath: (path: string) => `Connected · ${path}`,
-  connectedConnections: (count: number) => `${count} connection${count === 1 ? "" : "s"}`,
-  connectedRtt: (ms: number) => `Shortest round trip: ${ms < 1 ? "<1" : ms} ms`,
-  ledgerTitle: "Your devices",
-  ledgerDescription: "This device first, then your other devices.",
-  deviceCap: (active: number, limit: number) => `${active} of ${limit} devices`,
-  securityNotesTitle: "Security notes",
+  connectedRefresh: "Aktualisieren",
+  connectedLoading: "Verbindungen werden geladen…",
+  connectedUpdating: "Verbindungen werden aktualisiert…",
+  connectedUnavailable: "Live-Verbindungsdetails sind noch nicht verfügbar.",
+  connectedUnavailableHint: "Versuche es erneut, wenn das Netzwerk bereit ist.",
+  connectedReadFailed: "Verbindungsaktualisierung fehlgeschlagen",
+  connectedRetryHint: "Versuche erneut, die aktuellen Verbindungen zu lesen.",
+  connectedEmpty: "Gerade mit niemandem verbunden.",
+  connectedPartial: "Einige Verbindungen fehlen möglicherweise in dieser Auslesung.",
+  connectedCaptured: "Zuletzt gelesen",
+  connectedCount: (count: number, partial: boolean) => `${partial ? "Mindestens " : ""}${count} verbunden`,
+  connectedOtherPeer: (index: number) => `Weitere ${index}`,
+  connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direkt" : path === "relayed" ? "Über Relay" : "Pfad unbekannt",
+  connectedHeldPath: (path: string) => `Verbunden · ${path}`,
+  connectedConnections: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return `${count} ${plural === "one" ? "Verbindung" : "Verbindungen"}`;
+  },
+  connectedRtt: (ms: number) => `Kürzeste Roundtrip-Zeit: ${ms < 1 ? "<1" : ms} ms`,
+  ledgerTitle: "Deine Geräte",
+  ledgerDescription: "Zuerst dieses Gerät, dann deine anderen Geräte.",
+  deviceCap: (active: number, limit: number) => `${active} von ${limit} Geräten`,
+  securityNotesTitle: "Sicherheitshinweise",
   rootSeedNote:
-    "Your recovery words control your account. They are never sent to a device you pair.",
+    "Deine Wiederherstellungswörter kontrollieren dein Konto. Sie werden nie an ein gekoppeltes Gerät gesendet.",
   pairingNote:
-    "Adds a device to your account. It may take a moment to catch up.",
+    "Fügt deinem Konto ein Gerät hinzu. Es kann einen Moment dauern, bis es aufholt.",
   revocationNote:
-    "Revoking signs a device out. It can't erase what it already has.",
-  emptyTitle: "This device isn't listed",
+    "Beim Entfernen wird ein Gerät abgemeldet. Was es bereits hat, kann es nicht löschen.",
+  emptyTitle: "Dieses Gerät ist nicht aufgeführt",
   emptyDescription:
-    "Not in your device list yet. Try again in a moment.",
-  unavailableTitle: "Devices aren't available yet",
+    "Noch nicht in deiner Geräteliste. Versuche es gleich erneut.",
+  unavailableTitle: "Geräte sind noch nicht verfügbar",
   unavailableDescription:
-    "Your account hasn't loaded its device list yet. Try again.",
-  onlyThisDeviceTitle: "Just this device so far",
+    "Dein Konto hat seine Geräteliste noch nicht geladen. Versuche es erneut.",
+  onlyThisDeviceTitle: "Bisher nur dieses Gerät",
   onlyThisDeviceDescription:
-    "Pair another device to use Yappers there too.",
-  activeCount: (count: number) => `${count} signed in`,
-  pendingCount: (count: number) => `${count} not paired`,
-  inactiveCount: (count: number) => `${count} inactive`,
-  conflictCount: (count: number) => `${count} need attention`,
-  revokedCount: (count: number) => `${count} removed`,
-  openDetails: (name: string) => `Open details for ${name}`,
-  inspectorTitle: "Device details",
-  closeDetails: "Close device details",
+    "Koppele ein weiteres Gerät, um Yappers auch dort zu nutzen.",
+  activeCount: (count: number) => `${count} angemeldet`,
+  pendingCount: (count: number) => `${count} nicht gekoppelt`,
+  inactiveCount: (count: number) => `${count} inaktiv`,
+  conflictCount: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return `${count} ${plural === "one" ? "braucht" : "brauchen"} Aufmerksamkeit`;
+  },
+  revokedCount: (count: number) => `${count} entfernt`,
+  openDetails: (name: string) => `Details für ${name} öffnen`,
+  inspectorTitle: "Gerätedetails",
+  closeDetails: "Gerätedetails schließen",
   connectionOnline: "Online",
   connectionOffline: "Offline",
-  connectionUnknown: "Connection unknown",
+  connectionUnknown: "Verbindung unbekannt",
   statusLabel: "Status",
   nameLabel: "Name",
-  platformLabel: "Platform",
-  addedLabel: "Added",
+  platformLabel: "Plattform",
+  addedLabel: "Hinzugefügt",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
@@ -86,221 +92,249 @@ export const deviceMessages = {
         return platform;
     }
   },
-  deviceId: "Device id",
-  keyVersion: "Key version",
-  endpoint: "Network id",
-  endpointNotProjected: "Not available",
-  copyDeviceId: "Copy device id",
-  copyEndpointId: "Copy network id",
-  copyManifestId: "Copy device list id",
-  deviceIdCopied: "Device id copied.",
-  deviceIdCopyFailed: "Device id could not be copied.",
-  endpointIdCopied: "Network id copied.",
-  endpointIdCopyFailed: "Network id could not be copied.",
-  manifestCopied: "Device list id copied.",
-  manifestCopyFailed: "Device list id could not be copied.",
-  technicalDetails: "Technical details",
-  manifestId: "Device list id",
+  deviceId: "Geräte-ID",
+  keyVersion: "Schlüsselversion",
+  endpoint: "Netzwerk-ID",
+  endpointNotProjected: "Nicht verfügbar",
+  copyDeviceId: "Geräte-ID kopieren",
+  copyEndpointId: "Netzwerk-ID kopieren",
+  copyManifestId: "Geräteliste-ID kopieren",
+  deviceIdCopied: "Geräte-ID kopiert.",
+  deviceIdCopyFailed: "Geräte-ID konnte nicht kopiert werden.",
+  endpointIdCopied: "Netzwerk-ID kopiert.",
+  endpointIdCopyFailed: "Netzwerk-ID konnte nicht kopiert werden.",
+  manifestCopied: "Geräteliste-ID kopiert.",
+  manifestCopyFailed: "Geräteliste-ID konnte nicht kopiert werden.",
+  technicalDetails: "Technische Details",
+  manifestId: "Geräteliste-ID",
   revokeExplanation:
-    "Signs this device out. It can't read new messages or act for you.",
+    "Meldet dieses Gerät ab. Es kann keine neuen Nachrichten lesen oder für dich handeln.",
   revokeLocalNote:
-    "You are using this device, so it can't be revoked from here.",
-  revokedNote: "This device was signed out of your account.",
+    "Du verwendest dieses Gerät, daher kann es von hier nicht entfernt werden.",
+  revokedNote: "Dieses Gerät wurde von deinem Konto abgemeldet.",
   revokeNeedsAdminNote:
-    "To remove devices, enable administration on this device with your recovery words.",
-  revokeUnavailableNote: "This device can't be revoked right now.",
-  removedTitle: "Device not found",
+    "Um Geräte zu entfernen, aktiviere die Administration auf diesem Gerät mit deinen Wiederherstellungswörtern.",
+  revokeUnavailableNote: "Dieses Gerät kann gerade nicht entfernt werden.",
+  removedTitle: "Gerät nicht gefunden",
   removedDescription:
-    "This device is no longer in your account's device list.",
+    "Dieses Gerät ist nicht mehr in der Geräteliste deines Kontos.",
   detailHelp:
-    "Shows one of your devices. Revoking it signs it out of your account.",
-  comparisonTitle: "Check the words",
-  comparisonApproverStep: "The new device shows four words. Continue only if they are the same.",
-  comparisonApproverAccount: "Adding to",
-  comparisonNoName: "No name set",
-  comparisonMatch: "They match",
-  comparisonMismatch: "They don't match",
-  comparisonApproverConfirmed: "Waiting for the new device…",
-  comparisonWhy: "Why words?",
+    "Zeigt eines deiner Geräte. Beim Entfernen wird es von deinem Konto abgemeldet.",
+  comparisonTitle: "Prüfe die Wörter",
+  comparisonApproverStep: "Das neue Gerät zeigt vier Wörter. Fahre nur fort, wenn sie gleich sind.",
+  comparisonApproverAccount: "Hinzufügen zu",
+  comparisonNoName: "Kein Name festgelegt",
+  comparisonMatch: "Sie stimmen überein",
+  comparisonMismatch: "Sie stimmen nicht überein",
+  comparisonApproverConfirmed: "Warten auf das neue Gerät…",
+  comparisonWhy: "Warum Wörter?",
   comparisonWhyBody:
-    "Matching words mean your two devices are talking to each other, not to someone who copied your code. No words on the other device? Choose \"They don't match\".",
+    "Übereinstimmende Wörter bedeuten, dass deine beiden Geräte miteinander sprechen, nicht mit jemandem, der deinen Code kopiert hat. Keine Wörter auf dem anderen Gerät? Wähle „Sie stimmen nicht überein“.",
   pairingAuthorityExplanation:
-    "The new device gets full access to your account.",
-  pairingEnterCode: "Enter code instead",
-  showCodeStep: "On your new device, choose \"Pair with another device\". A phone scans this QR; a computer types the short code.",
-  shortCodeLabel: "Short code",
-  longCodeToggle: "Show the long code",
-  enterCodeInstead: "Enter a code instead",
-  showCodeInstead: "Show a code instead",
-  codeExpired: "This code expired.",
-  newCode: "New code",
+    "Das neue Gerät erhält vollen Zugriff auf dein Konto.",
+  pairingEnterCode: "Code stattdessen eingeben",
+  showCodeStep: "Wähle auf deinem neuen Gerät „Mit einem anderen Gerät koppeln“. Ein Telefon scannt diesen QR-Code; ein Computer tippt den Kurzcode ein.",
+  shortCodeLabel: "Kurzcode",
+  longCodeToggle: "Langen Code anzeigen",
+  enterCodeInstead: "Code stattdessen eingeben",
+  showCodeInstead: "Stattdessen einen Code anzeigen",
+  codeExpired: "Dieser Code ist abgelaufen.",
+  newCode: "Neuer Code",
   keepCodePrivateBody:
-    "Only scan it with your own device. Don't show it in a screen share or a photo.",
-  reachingNewDevice: "Connecting…",
+    "Scanne ihn nur mit deinem eigenen Gerät. Zeige ihn nicht in einer Bildschirmfreigabe oder auf einem Foto.",
+  reachingNewDevice: "Verbinden…",
   comparisonApproverStepReverse:
-    "Tap the four words your new device shows, then choose \"They match\".",
+    "Tippe die vier Wörter, die dein neues Gerät zeigt, und wähle dann „Sie stimmen überein“.",
   comparisonWhyBodyReverse:
-    "No words on your new device? Someone else used this code. Choose \"They don't match\".",
-  pairingApproved: "Device approved",
-  pairingApprovedDetail: "The device was added. It may take a moment to catch up.",
+    "Keine Wörter auf deinem neuen Gerät? Jemand anderes hat diesen Code verwendet. Wähle „Sie stimmen nicht überein“.",
+  pairingApproved: "Gerät bestätigt",
+  pairingApprovedDetail: "Das Gerät wurde hinzugefügt. Es kann einen Moment dauern, bis es aufholt.",
   adminSeedExplanation:
-    "Lets this device manage your devices. The words are cleared once you submit.",
-  revokeDevice: "Revoke device",
-  revokeConfirmTitle: (name: string) => `Revoke ${name}?`,
+    "Lässt dieses Gerät deine Geräte verwalten. Die Wörter werden gelöscht, sobald du sie absendest.",
+  revokeDevice: "Gerät entfernen",
+  revokeConfirmTitle: (name: string) => `${name} entfernen?`,
   revokeConfirmDescription:
-    "It can't read new messages or act for you. It keeps what it has.",
-  cleanupLabel: "Also delete its recent messages everywhere",
-  cleanupOff: "Off",
+    "Es kann keine neuen Nachrichten lesen oder für dich handeln. Es behält, was es hat.",
+  cleanupLabel: "Auch seine letzten Nachrichten überall löschen",
+  cleanupOff: "Aus",
   cleanupWindow: (windowMs: number) =>
-    windowMs === 3_600_000 ? "1 hour" : windowMs === 86_400_000 ? "24 hours" : "7 days",
-  cleanupCounting: "Counting...",
-  cleanupCount: (count: number) =>
-    count === 0
-      ? "Nothing will be deleted"
-      : count === 1
-        ? "1 message will be deleted"
-        : `${count} messages will be deleted`,
-  cleanupDone: (count: number) => (count === 1 ? "1 message deleted" : `${count} messages deleted`),
-  revoked: "Device revoked",
-  neverConnectedNote: "This device never finished pairing.",
-  removeDevice: "Remove",
-  removeConfirmTitle: (name: string) => `Remove ${name}?`,
-  removeConfirmDescription: "It never finished pairing. It will be removed from your account.",
-  removeDone: "Device removed",
+    windowMs === 3_600_000 ? "1 Stunde" : windowMs === 86_400_000 ? "24 Stunden" : "7 Tage",
+  cleanupCounting: "Wird gezählt…",
+  cleanupCount: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return count === 0
+      ? "Nichts wird gelöscht"
+      : plural === "one"
+        ? "1 Nachricht wird gelöscht"
+        : `${count} Nachrichten werden gelöscht`;
+  },
+  cleanupDone: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one" ? "1 Nachricht gelöscht" : `${count} Nachrichten gelöscht`;
+  },
+  revoked: "Gerät entfernt",
+  neverConnectedNote: "Dieses Gerät hat die Kopplung nie abgeschlossen.",
+  removeDevice: "Entfernen",
+  removeConfirmTitle: (name: string) => `${name} entfernen?`,
+  removeConfirmDescription: "Es hat die Kopplung nie abgeschlossen. Es wird aus deinem Konto entfernt.",
+  removeDone: "Gerät entfernt",
   revokeCommittedDegraded:
-    "The device was revoked, but some views may take a moment to update.",
-  pairDevice: "Pair device",
-  localDevice: "This device",
+    "Das Gerät wurde entfernt, aber einige Ansichten brauchen vielleicht einen Moment zum Aktualisieren.",
+  pairDevice: "Gerät koppeln",
+  localDevice: "Dieses Gerät",
   otherDevice: (index: number | null) =>
-    index === null ? "Another device" : `Another device ${index}`,
-  enableAdmin: "Enable admin",
-  enableAdminSubtitle: "Enter your account's recovery words",
-  seedWords: "Recovery words",
-  seedWordN: (index: number) => `Recovery word ${index}`,
-  showSeedWords: "Show words",
-  pairNewDevice: "Pair new device",
+    index === null ? "Ein anderes Gerät" : `Weiteres Gerät ${index}`,
+  enableAdmin: "Admin aktivieren",
+  enableAdminSubtitle: "Gib die Wiederherstellungswörter deines Kontos ein",
+  seedWords: "Wiederherstellungswörter",
+  seedWordN: (index: number) => `Wiederherstellungswort ${index}`,
+  showSeedWords: "Wörter anzeigen",
+  pairNewDevice: "Neues Gerät koppeln",
 
-  pairingCode: "Pairing code",
-  pairingCodeHint: "The new device's short code (XXXXX-XXXXX) or its long code.",
-  pairingConnecting: "Connecting…",
-  pairingCodeInvalid: "That isn't a pairing code. Copy the whole code from the new device.",
-  pair: "Pair",
+  pairingCode: "Kopplungscode",
+  pairingCodeHint: "Der Kurzcode des neuen Geräts (XXXXX-XXXXX) oder sein langer Code.",
+  pairingConnecting: "Verbinden…",
+  pairingCodeInvalid: "Das ist kein Kopplungscode. Kopiere den ganzen Code vom neuen Gerät.",
+  pair: "Koppeln",
   status: (status: DeviceSnapshot["status"]): string => {
     switch (status) {
       case "active":
-        return "Signed in";
+        return "Angemeldet";
       case "revoked":
-        return "Removed";
+        return "Entfernt";
       case "conflict":
-        return "Needs attention";
+        return "Braucht Aufmerksamkeit";
       case "pending":
-        return "Not paired";
+        return "Nicht gekoppelt";
       case "inactive":
-        return "Inactive";
+        return "Inaktiv";
     }
   },
   removal: (removal: NonNullable<DeviceSnapshot["removal"]>): string => {
     switch (removal) {
       case "removing":
-        return "Removing…";
+        return "Wird entfernt…";
       case "publishing":
-        return "Finishing the removal…";
+        return "Entfernen wird abgeschlossen…";
       case "failed":
-        return "Removal didn't finish";
+        return "Entfernen wurde nicht abgeschlossen";
     }
   },
-  retryRemoval: (count: number) => count === 1 ? "Retry removal" : `Retry ${count} removals`,
-  removalTitle: "Device removals",
+  retryRemoval: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one" ? "Entfernen erneut versuchen" : `${count} Entfernungen erneut versuchen`;
+  },
+  removalTitle: "Geräteentfernungen",
   // #32/#34: the restore step (the backup search, then the devices you no longer use) and the
   // unused-device strip.
   restore: {
-    title: "Restoring your account",
-    searching: "Finding your backup",
+    title: "Dein Konto wird wiederhergestellt",
+    searching: "Dein Backup wird gesucht",
     searchingDetail:
-      "Trusted friends hold an encrypted copy. This can take a few minutes.",
-    found: "Backup found. Restoring…",
-    needsUnlock: "Your backup was found. Unlock to restore it.",
-    restore: "Restore",
-    installed: "Friends and Spaces restored",
-    installedDetail: (contacts: number, spaces: number, waiting: number, failed: number) =>
-      `${contacts} friends restored, ${waiting} waiting for friends, ${failed} not verified; ${spaces} Spaces restored.`,
-    continueWithoutBackup: "Skip backup",
-    skipTitle: "Start without your backup?",
-    skipDescription: "Your friends keep your old backup for now. Once you back up again, it replaces theirs.",
-    continue: "Continue",
-    reviewTitle: "Remove unused devices",
-    reviewLead: "Until you remove them, these devices can still read your new messages.",
-    lastSeen: (ago: string) => `Last seen ${ago}`,
-    notSeen: "Not seen since the restore",
-    removeSelected: (count: number) => `Remove selected (${count})`,
-    keepAll: "Keep all",
-    reviewDone: "Done",
-    removeTitle: (count: number) => (count === 1 ? "Remove 1 device?" : `Remove ${count} devices?`),
-    removeDescription: "They stop getting your messages. A device you still have can be paired again.",
-    removed: (count: number) => (count === 1 ? "1 device removed" : `${count} devices removed`),
-    removeIncomplete: "Some devices were not removed. Try again from Devices.",
-    confirmTitle: "Your backup was found",
+      "Vertrauenswürdige Freunde bewahren eine verschlüsselte Kopie auf. Das kann ein paar Minuten dauern.",
+    found: "Backup gefunden. Wird wiederhergestellt…",
+    needsUnlock: "Dein Backup wurde gefunden. Entsperre, um es wiederherzustellen.",
+    restore: "Wiederherstellen",
+    installed: "Freunde und Spaces wiederhergestellt",
+    installedDetail: (contacts: number, spaces: number, waiting: number, failed: number) => {
+      const plural = new Intl.PluralRules("de-DE");
+      return `${contacts} ${plural.select(contacts) === "one" ? "Freund" : "Freunde"} wiederhergestellt, ${waiting} ${plural.select(waiting) === "one" ? "wartet" : "warten"} auf Freunde, ${failed} nicht bestätigt; ${spaces} ${plural.select(spaces) === "one" ? "Space" : "Spaces"} wiederhergestellt.`;
+    },
+    continueWithoutBackup: "Backup überspringen",
+    skipTitle: "Ohne dein Backup starten?",
+    skipDescription: "Deine Freunde behalten dein altes Backup vorerst. Sobald du wieder sicherst, ersetzt es ihres.",
+    continue: "Weiter",
+    reviewTitle: "Ungenutzte Geräte entfernen",
+    reviewLead: "Bis du sie entfernst, können diese Geräte deine neuen Nachrichten weiterhin lesen.",
+    lastSeen: (ago: string) => `Zuletzt gesehen ${ago}`,
+    notSeen: "Seit der Wiederherstellung nicht gesehen",
+    removeSelected: (count: number) => `Ausgewählte entfernen (${count})`,
+    keepAll: "Alle behalten",
+    reviewDone: "Fertig",
+    removeTitle: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return plural === "one" ? "1 Gerät entfernen?" : `${count} Geräte entfernen?`;
+    },
+    removeDescription: "Sie bekommen deine Nachrichten nicht mehr. Ein Gerät, das du noch hast, kann erneut gekoppelt werden.",
+    removed: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return plural === "one" ? "1 Gerät entfernt" : `${count} Geräte entfernt`;
+    },
+    removeIncomplete: "Einige Geräte wurden nicht entfernt. Versuche es unter Geräte erneut.",
+    confirmTitle: "Dein Backup wurde gefunden",
     confirmBody: (holder: string | null) =>
-      `${holder ?? "A trusted friend"} keeps a copy of your backup. Restore it?`,
-    confirmMade: "Made",
-    confirmFound: "Found",
-    confirmHolds: "Holds",
-    holds: (contacts: number, spaces: number) => `${contacts} friends, ${spaces} Spaces`,
-    notNow: "Not now",
-    unused: (count: number) =>
-      count === 1
-        ? "1 device hasn't been seen for a while and can still read new messages."
-        : `${count} devices haven't been seen for a while and can still read new messages.`,
-    unusedWhere: "Remove it on a device with your recovery words.",
-    review: "Review",
-    stillUse: (count: number) => (count === 1 ? "I still use it" : "I still use them"),
+      `${holder ?? "Ein vertrauenswürdiger Freund"} bewahrt eine Kopie deines Backups auf. Wiederherstellen?`,
+    confirmMade: "Erstellt",
+    confirmFound: "Gefunden",
+    confirmHolds: "Enthält",
+    holds: (contacts: number, spaces: number) => {
+      const plural = new Intl.PluralRules("de-DE");
+      return `${contacts} ${plural.select(contacts) === "one" ? "Freund" : "Freunde"}, ${spaces} ${plural.select(spaces) === "one" ? "Space" : "Spaces"}`;
+    },
+    notNow: "Nicht jetzt",
+    unused: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return plural === "one"
+        ? "1 Gerät wurde eine Weile nicht gesehen und kann neue Nachrichten weiterhin lesen."
+        : `${count} Geräte wurden eine Weile nicht gesehen und können neue Nachrichten weiterhin lesen.`;
+    },
+    unusedWhere: "Entferne es auf einem Gerät mit deinen Wiederherstellungswörtern.",
+    review: "Prüfen",
+    stillUse: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return plural === "one" ? "Ich nutze es noch" : "Ich nutze sie noch";
+    },
     platform: { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", ios: "iOS" } as Record<string, string>,
-    askFriend: "Ask a friend",
+    askFriend: "Freund fragen",
     ask: {
-      title: "Restore from a friend",
-      lead: "Ask a trusted friend who keeps your backup: enter their friend code or pick them.",
-      codeLabel: "Friend code",
-      friendsLabel: "Your friends",
-      send: "Ask",
-      connecting: (name: string | null) => (name === null ? "Connecting to your friend…" : `Connecting to ${name}…`),
-      found: (name: string | null) => (name === null ? "Your backup was found" : `${name} has your backup`),
-      restoring: "Restoring your friends and Spaces…",
-      back: (contacts: number, spaces: number) => `${contacts} friends, ${spaces} Spaces are back.`,
+      title: "Von einem Freund wiederherstellen",
+      lead: "Frage einen vertrauenswürdigen Freund, der dein Backup aufbewahrt: Gib seinen Freundescode ein oder wähle ihn aus.",
+      codeLabel: "Freundescode",
+      friendsLabel: "Deine Freunde",
+      send: "Fragen",
+      connecting: (name: string | null) => (name === null ? "Verbindung zu deinem Freund…" : `Verbindung zu ${name}…`),
+      found: (name: string | null) => (name === null ? "Dein Backup wurde gefunden" : `${name} hat dein Backup`),
+      restoring: "Deine Freunde und Spaces werden wiederhergestellt…",
+      back: (contacts: number, spaces: number) => {
+        const plural = new Intl.PluralRules("de-DE");
+        return `Zurück: ${contacts} ${plural.select(contacts) === "one" ? "Freund" : "Freunde"}, ${spaces} ${plural.select(spaces) === "one" ? "Space" : "Spaces"}.`;
+      },
       reason: {
-        no_copy: "This friend doesn't keep your backup. Try another friend.",
-        unreachable: "Couldn't reach this friend. Ask them to open Yappers, then try again.",
-        invalid_code: "That code didn't work. Check it, or try another friend.",
-        needs_unlock: "Your backup was found. Unlock to restore it.",
+        no_copy: "Dieser Freund bewahrt dein Backup nicht auf. Versuche einen anderen Freund.",
+        unreachable: "Dieser Freund war nicht erreichbar. Bitte ihn, Yappers zu öffnen, und versuche es dann erneut.",
+        invalid_code: "Dieser Code hat nicht funktioniert. Prüfe ihn oder versuche einen anderen Freund.",
+        needs_unlock: "Dein Backup wurde gefunden. Entsperre, um es wiederherzustellen.",
       } as Record<string, string>,
-      settingsEntry: "Get my backup",
+      settingsEntry: "Mein Backup holen",
       // Owner request 2026-11-06: a friend's copy on a working device adds only what is missing.
       merge: {
-        title: "Add what's missing?",
-        description: "Only what this device lacks comes from the backup, and nothing here is removed. Friends you removed and Spaces you left since then stay that way.",
-        confirm: "Add missing",
-        keptBy: "Kept by",
-        friends: "Friends",
+        title: "Fehlendes hinzufügen?",
+        description: "Nur was diesem Gerät fehlt, kommt aus dem Backup, und hier wird nichts entfernt. Freunde, die du entfernt hast, und Spaces, die du seither verlassen hast, bleiben so.",
+        confirm: "Fehlendes hinzufügen",
+        keptBy: "Aufbewahrt von",
+        friends: "Freunde",
         spaces: "Spaces",
-        settings: "Settings",
-        nothingTitle: "Nothing new in this backup",
-        nothingDetail: "This device already has everything in it.",
+        settings: "Einstellungen",
+        nothingTitle: "Nichts Neues in diesem Backup",
+        nothingDetail: "Dieses Gerät hat bereits alles darin.",
         added: (friends: number, spaces: number, settings: number) => {
+          const plural = new Intl.PluralRules("de-DE");
           const parts = [
-            friends > 0 ? `${friends} ${friends === 1 ? "friend" : "friends"}` : null,
-            spaces > 0 ? `${spaces} ${spaces === 1 ? "Space" : "Spaces"}` : null,
-            settings > 0 ? `${settings} ${settings === 1 ? "setting" : "settings"}` : null,
+            friends > 0 ? `${friends} ${plural.select(friends) === "one" ? "Freund" : "Freunde"}` : null,
+            spaces > 0 ? `${spaces} ${plural.select(spaces) === "one" ? "Space" : "Spaces"}` : null,
+            settings > 0 ? `${settings} ${plural.select(settings) === "one" ? "Einstellung" : "Einstellungen"}` : null,
           ].filter((part) => part !== null);
-          return parts.length === 0 ? "Backup merged" : `Added ${parts.join(", ")}`;
+          return parts.length === 0 ? "Backup zusammengeführt" : `Hinzugefügt: ${parts.join(", ")}`;
         },
       },
       summary: {
-        searching: "Still looking with your friends",
-        restoring: "Restoring…",
-        waiting: "Found, waiting for you",
-        restored: "Restored",
-        not_found: "Not found yet",
+        searching: "Suche bei deinen Freunden läuft weiter",
+        restoring: "Wird wiederhergestellt…",
+        waiting: "Gefunden, wartet auf dich",
+        restored: "Wiederhergestellt",
+        not_found: "Noch nicht gefunden",
       },
     },
   },
-  error: (code: string): string => commandErrorMessage("en", code, "devices.error"),
+  error: (code: string): string => commandErrorMessage("de", code, "devices.error"),
 } as const;
