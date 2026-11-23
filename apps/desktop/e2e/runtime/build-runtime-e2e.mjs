@@ -37,6 +37,8 @@ const env = {
   CARGO_NET_OFFLINE: "true",
   HUB_RUNTIME_E2E_BUILD: "1",
   HUB_SWARM_HOOKS_BUILD: "1",
+  // runtime-e2e enables hub-store/test-support, which a release build refuses without this marker.
+  HUB_UPDATER_GATE_FIXTURE: "1",
   TAURI_CONFIG: JSON.stringify(config),
 };
 function run(executable, args, cwd = repository) {
