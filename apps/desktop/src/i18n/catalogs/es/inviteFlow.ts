@@ -21,211 +21,228 @@ interface LeftOut {
 }
 
 export const inviteFlowMessages = {
-  title: "Invite people",
-  sendingTitle: "Sending invites",
-  description: (spaceName: string) => `Bring people into ${spaceName}.`,
-  sendingDescription: "Each person gets their own invite, as a message.",
+  title: "Invitar a personas",
+  sendingTitle: "Enviando invitaciones",
+  description: (spaceName: string) => `Trae a personas a ${spaceName}.`,
+  sendingDescription: "Cada persona recibe su propia invitación, como mensaje.",
 
   // The two tabs.
   tabs: {
-    label: "Ways to invite",
-    friends: "Friends",
-    link: "Link or code",
+    label: "Formas de invitar",
+    friends: "Amigos",
+    link: "Enlace o código",
   },
 
   // The Friends tab: one Invite per friend, which turns into that friend's own outcome.
   picker: {
-    label: "Friends to invite",
-    search: "Search friends",
-    clearSearch: "Clear search",
-    noMatch: (query: string) => `No friend matches “${query}”.`,
-    optionCount: (count: number) => (count === 1 ? "1 friend" : `${count} friends`),
-    hint: "Each friend gets their own invite, as a message.",
-    pickedCount: (count: number) => (count === 1 ? "1 person picked" : `${count} people picked`),
-    inviteSelected: (count: number) => (count === 1 ? "Invite selected" : `Invite ${count} selected`),
-    inviteOne: "Invite",
-    inviteOneLabel: (name: string) => `Invite ${name}`,
-    sendingOne: (name: string) => `Sending the invite to ${name}…`,
-    sentOne: "Sent",
-    sentOneLabel: (name: string) => `Invite sent to ${name}`,
-    checking: "Checking who is already in this Space…",
-    checkFailed: "Couldn't check who is already in this Space.",
-    checkRetry: "Try again",
-    noFriends: "You have no friends to invite yet. Add friends in People.",
-    everyoneIn: "All your friends are already in this Space.",
-    otherTab: "Share a link or code",
+    label: "Amigos a los que invitar",
+    search: "Buscar amigos",
+    clearSearch: "Limpiar búsqueda",
+    noMatch: (query: string) => `Ningún amigo coincide con “${query}”.`,
+    optionCount: (count: number) => {
+      const rules = new Intl.PluralRules("es-ES");
+      return rules.select(count) === "one" ? "1 amigo" : `${count} amigos`;
+    },
+    hint: "Cada amigo recibe su propia invitación, como mensaje.",
+    pickedCount: (count: number) => {
+      const rules = new Intl.PluralRules("es-ES");
+      return rules.select(count) === "one" ? "1 persona elegida" : `${count} personas elegidas`;
+    },
+    inviteSelected: (count: number) => {
+      const rules = new Intl.PluralRules("es-ES");
+      return rules.select(count) === "one" ? "Invitar a la persona elegida" : `Invitar a ${count}`;
+    },
+    inviteOne: "Invitar",
+    inviteOneLabel: (name: string) => `Invitar a ${name}`,
+    sendingOne: (name: string) => `Enviando la invitación a ${name}…`,
+    sentOne: "Enviada",
+    sentOneLabel: (name: string) => `Invitación enviada a ${name}`,
+    checking: "Comprobando quién ya está en este Space…",
+    checkFailed: "No se pudo comprobar quién ya está en este Space.",
+    checkRetry: "Reintentar",
+    noFriends: "Aún no tienes amigos a los que invitar. Añade amigos en Personas.",
+    everyoneIn: "Todos tus amigos ya están en este Space.",
+    otherTab: "Compartir un enlace o código",
     leftOut: (people: readonly LeftOut[]): string => {
       if (people.length === 1) {
         const { name, reason } = people[0];
         switch (reason) {
           case "member":
-            return `${name} is already in this Space, so no invite was sent.`;
+            return `${name} ya está en este Space, así que no se envió ninguna invitación.`;
           case "blocked":
-            return `You blocked ${name}, so no invite was sent.`;
+            return `Bloqueaste a ${name}, así que no se envió ninguna invitación.`;
           case "not_friend":
-            return `${name} is no longer your friend, so no invite was sent.`;
+            return `${name} ya no es tu amigo, así que no se envió ninguna invitación.`;
         }
       }
-      return `${people.length} people were left out: they joined this Space or are no longer available.`;
+      return `${people.length} personas quedaron fuera: se unieron a este Space o ya no están disponibles.`;
     },
   },
 
   // The morphed view: one row per person.
   sending: {
-    listLabel: "Invite progress",
+    listLabel: "Progreso de las invitaciones",
     statusLabel: (kind: "sending" | "queued" | "delivered" | "failed"): string => {
       switch (kind) {
         case "sending":
-          return "Sending";
+          return "Enviando";
         case "queued":
-          return "Queued";
+          return "En cola";
         case "delivered":
-          return "Delivered";
+          return "Entregada";
         case "failed":
-          return "Not sent";
+          return "No enviada";
       }
     },
     statusDetail: (kind: "sending" | "queued" | "delivered"): string => {
       switch (kind) {
         case "sending":
-          return "Sending the invite…";
+          return "Enviando la invitación…";
         case "queued":
-          return "It arrives when they come online.";
+          return "Llega cuando se conecten.";
         case "delivered":
-          return "They have the invite.";
+          return "Ya tienen la invitación.";
       }
     },
-    retry: "Retry",
-    retryLabel: (name: string) => `Retry the invite for ${name}`,
-    retryAll: "Retry failed",
-    back: "Back",
-    progress: (done: number, total: number) => `${done} of ${total} done`,
+    retry: "Reintentar",
+    retryLabel: (name: string) => `Reintentar la invitación para ${name}`,
+    retryAll: "Reintentar las fallidas",
+    back: "Atrás",
+    progress: (done: number, total: number) => `${done} de ${total} hechas`,
     failure: (code: string): string => commandErrorMessage("en", code, "inviteFlow.failure"),
   },
 
   // What the picker says when a run ends, and the toast when it ended with the dialog closed.
   summary: (summary: InviteSummary): string => {
+    const rules = new Intl.PluralRules("es-ES");
     const sent = summary.delivered + summary.queued;
     if (summary.failed > 0) {
-      return `${sent} of ${summary.total} invites sent, ${summary.failed} failed. Press Invite to retry.`;
+      return `Invitaciones enviadas: ${sent} de ${summary.total}; fallidas: ${summary.failed}. Pulsa Invitar para reintentar.`;
     }
     if (summary.queued === 0) {
-      return summary.total === 1 ? "Invite delivered." : `${summary.total} invites delivered.`;
+      return rules.select(summary.total) === "one" ? "Invitación entregada." : `${summary.total} invitaciones entregadas.`;
     }
     if (summary.delivered === 0) {
-      return summary.total === 1
-        ? "Invite sent. It arrives when they come online."
-        : `${summary.total} invites sent. They arrive when people come online.`;
+      return rules.select(summary.total) === "one"
+        ? "Invitación enviada. Llega cuando se conecten."
+        : `${summary.total} invitaciones enviadas. Llegan cuando las personas se conecten.`;
     }
-    return `${summary.total} invites sent: ${summary.delivered} delivered, ${summary.queued} on the way.`;
+    return `${summary.total} invitaciones enviadas: ${summary.delivered} entregadas, ${summary.queued} en camino.`;
   },
-  dismissSummary: "Dismiss",
-  toastTitle: (failed: number): string => (failed > 0 ? "Some invites didn't go out" : "Invites sent"),
+  dismissSummary: "Descartar",
+  toastTitle: (failed: number): string => (failed > 0 ? "Algunas invitaciones no salieron" : "Invitaciones enviadas"),
 
   // The Link or code tab: the Space's own code.
   share: {
-    policyLoading: "Checking who this Space lets in…",
-    preparing: "Making an invite code…",
-    retry: "Try again",
+    policyLoading: "Comprobando a quién deja entrar este Space…",
+    preparing: "Creando un código de invitación…",
+    retry: "Reintentar",
     works: (remaining: Remaining, until: string): string => {
+      const rules = new Intl.PluralRules("es-ES");
       switch (remaining.unit) {
         case "expired":
-          return "This code has expired.";
+          return "Este código ha caducado.";
         case "minutes":
-          return `Works for ${remaining.count} more ${remaining.count === 1 ? "minute" : "minutes"} (until ${until}).`;
+          return rules.select(remaining.count) === "one"
+            ? `Funciona durante 1 minuto más (hasta ${until}).`
+            : `Funciona durante ${remaining.count} minutos más (hasta ${until}).`;
         case "hours":
-          return `Works for ${remaining.count} more ${remaining.count === 1 ? "hour" : "hours"} (until ${until}).`;
+          return rules.select(remaining.count) === "one"
+            ? `Funciona durante 1 hora más (hasta ${until}).`
+            : `Funciona durante ${remaining.count} horas más (hasta ${until}).`;
         case "days":
-          return `Works for ${remaining.count} more ${remaining.count === 1 ? "day" : "days"} (until ${until}).`;
+          return rules.select(remaining.count) === "one"
+            ? `Funciona durante 1 día más (hasta ${until}).`
+            : `Funciona durante ${remaining.count} días más (hasta ${until}).`;
       }
     },
-    worksUntilRevoked: "Works until you revoke it.",
-    thisSpace: "this Space",
+    worksUntilRevoked: "Funciona hasta que lo revoques.",
+    thisSpace: "este Space",
     uses: (policy: "open" | "approval"): string =>
       policy === "open"
-        ? "Anyone with the code joins right away."
-        : "Anyone with the code can ask to join.",
-    copyText: "Copy invite text",
-    copied: "Copied",
-    copyFailed: "Couldn't copy to the clipboard.",
-    copiedWithoutLink: "Copied, but without the full link.",
+        ? "Cualquiera con el código se une al instante."
+        : "Cualquiera con el código puede pedir unirse.",
+    copyText: "Copiar texto de invitación",
+    copied: "Copiado",
+    copyFailed: "No se pudo copiar al portapapeles.",
+    copiedWithoutLink: "Copiado, pero sin el enlace completo.",
     invitation: (spaceName: string, code: string, joinLabel: string, link: string | null): string =>
       [
-        `Join ${spaceName} on Yappers!`,
-        `Open Yappers, choose “${joinLabel}” and paste this code: ${code}`,
-        ...(link === null ? [] : ["Prefer a link? Paste this in the same place:", link]),
+        `¡Únete a ${spaceName} en Yappers!`,
+        `Abre Yappers, elige “${joinLabel}” y pega este código: ${code}`,
+        ...(link === null ? [] : ["¿Prefieres un enlace? Pega esto en el mismo sitio:", link]),
       ].join("\n"),
-    showLink: "Full link",
-    hideLink: "Hide full link",
-    linkLabel: "Full link",
-    linkPreparing: "Making the link…",
-    qr: (code: string) => `QR for ${code}`,
-    revoke: "Revoke code",
-    revokeTitle: "Revoke this invite code?",
-    revokeDetail: "It no longer lets anyone join. You can make a new one.",
-    revokeConfirm: "Revoke code",
-    revoked: "Code revoked.",
-    newCode: "New code",
-    expiredNotice: "This code has expired.",
+    showLink: "Enlace completo",
+    hideLink: "Ocultar enlace completo",
+    linkLabel: "Enlace completo",
+    linkPreparing: "Creando el enlace…",
+    qr: (code: string) => `QR de ${code}`,
+    revoke: "Revocar código",
+    revokeTitle: "¿Revocar este código de invitación?",
+    revokeDetail: "Ya no deja entrar a nadie. Puedes crear uno nuevo.",
+    revokeConfirm: "Revocar código",
+    revoked: "Código revocado.",
+    newCode: "Código nuevo",
+    expiredNotice: "Este código ha caducado.",
   },
 
   // Invites you sent, under the Friends tab.
   sent: {
-    heading: "Invites you sent",
-    loading: "Reading the invites you sent…",
-    none: "No invites sent for this Space yet.",
-    unavailable: "Your invites can't be read right now.",
-    partial: "Some invites couldn't be read and may be missing.",
-    partialMore: "Showing the invites read so far. Older ones may follow.",
-    more: "Look for more",
-    someone: "Someone",
+    heading: "Invitaciones que enviaste",
+    loading: "Leyendo las invitaciones que enviaste…",
+    none: "Aún no se han enviado invitaciones para este Space.",
+    unavailable: "Tus invitaciones no se pueden leer ahora mismo.",
+    partial: "Algunas invitaciones no se pudieron leer y pueden faltar.",
+    partialMore: "Se muestran las invitaciones leídas hasta ahora. Puede que lleguen más antiguas.",
+    more: "Buscar más",
+    someone: "Alguien",
     state: (state: SentInviteState): string => {
       switch (state) {
         case "available":
-          return "Not used yet.";
+          return "Aún sin usar.";
         case "used":
-          return "Used to join.";
+          return "Usada para unirse.";
         case "revoked":
-          return "Revoked.";
+          return "Revocada.";
         case "expired":
-          return "Expired.";
+          return "Caducada.";
         case "unusable":
-          return "No longer usable.";
+          return "Ya no se puede usar.";
         case "held":
-          return "Not in effect here.";
+          return "No está en vigor aquí.";
         case "unknown":
-          return "Not checked yet.";
+          return "Aún sin comprobar.";
       }
     },
     delivery: (delivery: SentInviteDelivery): string => {
       switch (delivery) {
         case "sending":
-          return "Message being sent…";
+          return "Enviando el mensaje…";
         case "queued":
-          return "Message queued on this device.";
+          return "Mensaje en cola en este dispositivo.";
         case "delivered":
-          return "Message delivered.";
+          return "Mensaje entregado.";
         case "failed":
-          return "Message not sent.";
+          return "Mensaje no enviado.";
         case "unknown":
-          return "Delivery unknown.";
+          return "Entrega desconocida.";
       }
     },
-    copy: "Copy code",
-    copyLabel: (name: string) => `Copy the code for ${name}`,
-    copyLabelSomeone: "Copy the code for one person",
+    copy: "Copiar código",
+    copyLabel: (name: string) => `Copiar el código para ${name}`,
+    copyLabelSomeone: "Copiar el código para una persona",
     codeInvitation: (spaceName: string, code: string, joinLabel: string): string =>
       [
-        `Join ${spaceName} on Yappers! This code is made just for you.`,
-        `Open Yappers, choose “${joinLabel}” and type it: ${code}`,
+        `¡Únete a ${spaceName} en Yappers! Este código está hecho solo para ti.`,
+        `Abre Yappers, elige “${joinLabel}” y escríbelo: ${code}`,
       ].join("\n"),
-    revoke: "Revoke",
-    revokeLabel: (name: string) => `Revoke the invite for ${name}`,
-    revokeLabelSomeone: "Revoke this invite",
-    revokeTitle: (name: string) => `Revoke the invite for ${name}?`,
-    revokeTitleSomeone: "Revoke this invite?",
+    revoke: "Revocar",
+    revokeLabel: (name: string) => `Revocar la invitación para ${name}`,
+    revokeLabelSomeone: "Revocar esta invitación",
+    revokeTitle: (name: string) => `¿Revocar la invitación para ${name}?`,
+    revokeTitleSomeone: "¿Revocar esta invitación?",
     revokeDetail:
-      "The invite and its codes stop working.",
-    revokeConfirm: "Revoke invite",
+      "La invitación y sus códigos dejan de funcionar.",
+    revokeConfirm: "Revocar invitación",
   },
 } as const;

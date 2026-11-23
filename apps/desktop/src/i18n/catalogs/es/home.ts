@@ -2,67 +2,72 @@ import { commandErrorMessage } from "../../commandErrors";
 import type { ActivityItemSnapshot, AppSnapshot } from "../../../bridge/backend";
 
 export const homeMessages = {
-  title: "Home",
-  contextTitle: "Network",
+  title: "Inicio",
+  contextTitle: "Red",
   spacesSectionTitle: "Spaces",
-  peopleSectionTitle: "People",
-  showAllSpaces: "Show all Spaces",
-  showAllPeople: "Show all people",
-  noSpacesYet: "No Spaces yet.",
-  noPeopleYet: "No people yet.",
-  spaceUnreadCount: (count: number) => `${count} unread`,
-  setUpProfileTitle: "Set up your profile",
+  peopleSectionTitle: "Personas",
+  showAllSpaces: "Mostrar todos los Spaces",
+  showAllPeople: "Mostrar todas las personas",
+  noSpacesYet: "Aún no hay Spaces.",
+  noPeopleYet: "Aún no hay personas.",
+  spaceUnreadCount: (count: number) => `${count} sin leer`,
+  setUpProfileTitle: "Configura tu perfil",
   /** The greeting before the display name ("Good evening, Deniz"); the name follows it. */
   greetingLead: (period: "morning" | "afternoon" | "evening" | "night"): string => {
     switch (period) {
       case "morning":
-        return "Good morning,";
+        return "Buenos días,";
       case "afternoon":
-        return "Good afternoon,";
+        return "Buenas tardes,";
       case "evening":
-        return "Good evening,";
+        return "Buenas noches,";
       case "night":
-        return "Good night,";
+        return "Buenas noches,";
     }
   },
-  devicesTitle: "Your devices",
-  allDevices: "All devices",
-  voicePeople: "In the room",
+  devicesTitle: "Tus dispositivos",
+  allDevices: "Todos los dispositivos",
+  voicePeople: "En la sala",
   voicePeopleMore: (count: number) => `+${count}`,
-  voiceGoToRoom: "Go to room",
+  voiceGoToRoom: "Ir a la sala",
   /** The unread Spaces under the attention items (owner 2026-09-29). */
-  unreadSpacesTitle: "Unread in Spaces",
-  unreadSpacesAll: "See all",
+  unreadSpacesTitle: "Sin leer en Spaces",
+  unreadSpacesAll: "Ver todo",
   unreadSpacesMoreChannels: (count: number) => `+${count}`,
-  unreadMentionsLabel: (count: string) => `${count} unread mention${count === "1" ? "" : "s"}`,
-  unreadMentionsPartial: "Some mentions may be missing",
+  unreadMentionsLabel: (count: string) => {
+    const rules = new Intl.PluralRules("es-ES");
+    return rules.select(Number(count)) === "one"
+      ? `${count} mención sin leer`
+      : `${count} menciones sin leer`;
+  },
+  unreadMentionsPartial: "Puede que falten algunas menciones",
   unreadSpaceLabel: (space: string, count: string, channel: string) =>
-    `${space}: ${count} unread. Open #${channel}`,
-  moreDevices: (count: number) => `+${count} more`,
-  recentActivityTitle: "Recent activity",
-  recentActivityLoading: "Loading recent activity…",
-  recentActivityEmpty: "No recent activity.",
+    `${space}: ${count} sin leer. Abre #${channel}`,
+  moreDevices: (count: number) => `+${count} más`,
+  recentActivityTitle: "Actividad reciente",
+  recentActivityLoading: "Cargando actividad reciente…",
+  recentActivityEmpty: "No hay actividad reciente.",
   recentActivityFailed: (_code: string) => commandErrorMessage("en", _code, "home.recentActivityFailed"),
   activityState: (state: ActivityItemSnapshot["state"]): string => {
     switch (state) {
       case "sent":
-        return "Sent";
+        return "Enviado";
       case "pending":
-        return "Pending";
+        return "Pendiente";
       case "retrying":
-        return "Retrying";
+        return "Reintentando";
       case "received":
-        return "Received";
+        return "Recibido";
       case "failed":
-        return "Failed";
+        return "Fallido";
       case "expired":
-        return "Expired";
+        return "Caducado";
       case "unavailable":
-        return "Unavailable";
+        return "No disponible";
       case "ignored":
-        return "Ignored";
+        return "Ignorado";
       case "blocked":
-        return "Blocked";
+        return "Bloqueado";
     }
   },
   networkState: (
@@ -70,31 +75,31 @@ export const homeMessages = {
   ): string => {
     switch (state) {
       case "ready":
-        return "Network is running";
+        return "La red está activa";
       case "starting":
-        return "Network is starting";
+        return "La red está iniciándose";
       case "waiting_for_account":
-        return "Waiting for an account";
+        return "Esperando una cuenta";
       case "unconfigured":
-        return "Network not set up";
+        return "Red sin configurar";
       case "error":
-        return "Network error";
+        return "Error de red";
       case "stopped":
-        return "Network stopped";
+        return "Red detenida";
     }
   },
-  attention: "Needs attention",
-  recentTitle: "Recent",
-  recentNew: "New",
-  recentShowInChat: "Show in chat",
-  requestsTitle: "Friend requests",
-  requestsAll: (count: number) => `All (${count})`,
-  settingsAction: "Settings",
-  viewActivityAction: "View activity",
-  retryAction: "Retry",
-  contentStorageDegraded: "Storage needs attention.",
-  contentStorageDegradedDetail: "Free up space or change limits in Settings.",
+  attention: "Necesita atención",
+  recentTitle: "Reciente",
+  recentNew: "Nuevo",
+  recentShowInChat: "Mostrar en el chat",
+  requestsTitle: "Solicitudes de amistad",
+  requestsAll: (count: number) => `Todas (${count})`,
+  settingsAction: "Ajustes",
+  viewActivityAction: "Ver actividad",
+  retryAction: "Reintentar",
+  contentStorageDegraded: "El almacenamiento necesita atención.",
+  contentStorageDegradedDetail: "Libera espacio o cambia los límites en Ajustes.",
   refreshFailed: (_code: string) =>
     commandErrorMessage("en", _code, "home.refreshFailed"),
-  refreshFailedDetail: "Some information here may be out of date until this succeeds.",
+  refreshFailedDetail: "Puede que parte de la información esté desactualizada hasta que esto funcione.",
 } as const;

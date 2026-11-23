@@ -8,66 +8,66 @@ type Scope = "dm" | "channel" | "group";
 
 export const sharedContentMessages = {
   // Opening and closing.
-  open: "Shared media, files and links",
-  title: "Shared content",
+  open: "Medios, archivos y enlaces compartidos",
+  title: "Contenido compartido",
   // Back leaves the panel for the column's own: a DM's profile, a channel's members.
-  backToProfile: "Back to profile",
-  backToChat: "Back to chat",
-  titleGroup: (name: string) => `Shared in ${name}`,
-  backToMembers: "Back to members",
-  titleDm: (name: string) => `Shared with ${name}`,
-  titleChannel: (name: string) => `Shared in #${name}`,
+  backToProfile: "Volver al perfil",
+  backToChat: "Volver al chat",
+  titleGroup: (name: string) => `Compartido en ${name}`,
+  backToMembers: "Volver a los miembros",
+  titleDm: (name: string) => `Compartido con ${name}`,
+  titleChannel: (name: string) => `Compartido en #${name}`,
 
   // Tabs and search.
-  tabsLabel: "Kind of shared content",
-  media: "Media",
-  files: "Files",
-  links: "Links",
-  searchLabel: (kind: Kind) => (kind === "links" ? "Search links" : "Search file names"),
-  searchPlaceholder: (kind: Kind) => (kind === "links" ? "Search links" : "Search names"),
-  clearSearch: "Clear search",
+  tabsLabel: "Tipo de contenido compartido",
+  media: "Medios",
+  files: "Archivos",
+  links: "Enlaces",
+  searchLabel: (kind: Kind) => (kind === "links" ? "Buscar enlaces" : "Buscar nombres de archivo"),
+  searchPlaceholder: (kind: Kind) => (kind === "links" ? "Buscar enlaces" : "Buscar nombres"),
+  clearSearch: "Limpiar búsqueda",
 
   // The lists.
   listLabel: (kind: Kind) =>
-    kind === "media" ? "Shared photos and videos" : kind === "files" ? "Shared files" : "Shared links",
-  loading: "Loading shared content…",
-  errorTitle: "Shared content didn't load",
-  retry: "Try again",
+    kind === "media" ? "Fotos y vídeos compartidos" : kind === "files" ? "Archivos compartidos" : "Enlaces compartidos",
+  loading: "Cargando contenido compartido…",
+  errorTitle: "El contenido compartido no se cargó",
+  retry: "Reintentar",
   emptyTitle: (kind: Kind) =>
-    kind === "media" ? "No photos or videos yet" : kind === "files" ? "No files yet" : "No links yet",
+    kind === "media" ? "Aún no hay fotos ni vídeos" : kind === "files" ? "Aún no hay archivos" : "Aún no hay enlaces",
   emptyDetail: (kind: Kind, scope: Scope) => {
-    const where = scope === "dm" ? "this conversation" : scope === "group" ? "this group" : "this channel";
+    const where = scope === "dm" ? "esta conversación" : scope === "group" ? "este grupo" : "este canal";
     return kind === "media"
-      ? `Photos and videos shared in ${where} appear here.`
+      ? `Las fotos y los vídeos compartidos en ${where} aparecen aquí.`
       : kind === "files"
-        ? `Files shared in ${where} appear here.`
-        : `Links shared in ${where} appear here.`;
+        ? `Los archivos compartidos en ${where} aparecen aquí.`
+        : `Los enlaces compartidos en ${where} aparecen aquí.`;
   },
-  noMatch: (query: string) => `Nothing matches “${query}” in what has loaded.`,
-  newerItems: "Newer items",
-  keepLooking: "Keep looking",
-  lookingOlder: "Looking through older messages…",
-  moreFailed: "The next part didn't load.",
+  noMatch: (query: string) => `Nada coincide con “${query}” en lo que se ha cargado.`,
+  newerItems: "Elementos más recientes",
+  keepLooking: "Seguir buscando",
+  lookingOlder: "Buscando en mensajes más antiguos…",
+  moreFailed: "La siguiente parte no se cargó.",
   end: (scope: Scope) =>
-    scope === "dm" ? "That's everything in this conversation." : scope === "group" ? "That's everything in this group." : "That's everything in this channel.",
+    scope === "dm" ? "Eso es todo en esta conversación." : scope === "group" ? "Eso es todo en este grupo." : "Eso es todo en este canal.",
 
   // A row.
-  showInChatFor: (name: string) => `Show ${name} in the chat`,
-  openFile: (name: string) => `Open ${name}`,
-  downloadFile: (name: string) => `Download ${name}`,
-  saveFile: (name: string) => `Save ${name}`,
-  openLink: (url: string) => `Open link ${url}`,
-  fromYou: "You",
-  onDevice: "On this device",
-  notOnDevice: "Not downloaded",
-  waiting: "Waiting…",
+  showInChatFor: (name: string) => `Mostrar ${name} en el chat`,
+  openFile: (name: string) => `Abrir ${name}`,
+  downloadFile: (name: string) => `Descargar ${name}`,
+  saveFile: (name: string) => `Guardar ${name}`,
+  openLink: (url: string) => `Abrir el enlace ${url}`,
+  fromYou: "Tú",
+  onDevice: "En este dispositivo",
+  notOnDevice: "Sin descargar",
+  waiting: "Esperando…",
 
   // Showing a message in the chat.
-  jumpMissing: "That message is no longer here.",
-  jumpFailed: "That message couldn't be opened. Try again.",
-  jumpFurther: "That message is further back.",
-  keepLoading: "Keep loading",
+  jumpMissing: "Ese mensaje ya no está aquí.",
+  jumpFailed: "No se pudo abrir ese mensaje. Inténtalo de nuevo.",
+  jumpFurther: "Ese mensaje está más atrás.",
+  keepLoading: "Seguir cargando",
   // The conversation, after "Show in chat" opened an older stretch of it.
-  viewingOlder: "You're looking at older messages.",
-  backToNewest: "Back to the newest",
+  viewingOlder: "Estás viendo mensajes más antiguos.",
+  backToNewest: "Volver a lo más reciente",
 } as const;

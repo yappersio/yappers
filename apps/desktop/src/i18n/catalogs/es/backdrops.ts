@@ -1,7 +1,7 @@
 export const backdropMessages = {
-  sections:{"look": "This look's art", "shared": "Abstract"},
-  names:{"black": "Black", "cologne": "Cologne", "copenhagen": "Copenhagen", "istanbul": "Istanbul", "london": "London", "miami": "Miami", "new-york": "New York", "paris": "Paris", "rio-de-janeiro": "Rio de Janeiro", "rome": "Rome", "sydney": "Sydney", "vienna": "Vienna", "america": "America", "anatolia": "Anatolia", "antarctica": "Antarctica", "australia": "Australia", "europe": "Europe"},
-  previous: "Show earlier backdrops",
-  next: "Show more backdrops",
-  abstract:(number:number)=>`Abstract ${number}`,
+  sections:{"look": "El arte de este aspecto", "shared": "Abstracto"},
+  names:{"black": "Negro", "cologne": "Colonia", "copenhagen": "Copenhague", "istanbul": "Estambul", "london": "Londres", "miami": "Miami", "new-york": "Nueva York", "paris": "París", "rio-de-janeiro": "Río de Janeiro", "rome": "Roma", "sydney": "Sídney", "vienna": "Viena", "america": "América", "anatolia": "Anatolia", "antarctica": "Antártida", "australia": "Australia", "europe": "Europa"},
+  previous: "Ver fondos anteriores",
+  next: "Ver más fondos",
+  abstract:(number:number)=>`Abstracto ${number}`,
 } as const;
