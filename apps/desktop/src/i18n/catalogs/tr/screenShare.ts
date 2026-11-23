@@ -61,10 +61,10 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   statsBitrate: (mbit: string, bpp: string) => `Bit hızı ${mbit} Mbit/s · ${bpp} bpp`,
   statsKeyframes: (count: number) => `Anahtar kareler ${count}`,
   statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>
-    `Düşen ${total} (kodlayıcı ${encoder}, ardışık düzen ${pipeline}, sunucu ${host})`,
+    `Düşen ${total} (kodlayıcı ${encoder}, ardışık düzen ${pipeline}, bilgisayar ${host})`,
 
   // The Go Live modal.
-  goLiveTitle: "Yayına başla",
+  goLiveTitle: "Go Live",
   goLiveIn: (place: string) => `Ekranını ${place} içindeki herkesle paylaş.`,
   goLiveWith: (name: string) => `Ekranını ${name} ile paylaş.`,
   goLiveHere: "Ekranını bu aramadaki herkesle paylaş.",
@@ -102,7 +102,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   },
   frameRate: "Kare hızı",
   frameRateName: (frameRate: number) => `${frameRate} fps`,
-  bestFor: "Şunun için",
+  bestFor: "En uygun",
   smoothMotion: "Akıcı hareket",
   sharpText: "Net yazı",
   directViewers: (count: number) =>
@@ -112,15 +112,15 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   directViewersMore: "Diğerleri yayını başka izleyiciler üzerinden alır.",
   directViewersNone:
     "Bağlantın bu kaliteye yetmiyor. Daha düşük bir kalite seç.",
-  privacyMode: "Gizlilik modu: daha az izleyici",
+  privacyMode: "Gizli mod: daha az izleyici",
   privacyModeHint:
-    "Yalnızca sunucu üzerinden; en çok 1080p ve 30 fps.",
+    "Yalnızca aktarma sunucusu üzerinden; en çok 1080p ve 30 fps.",
   onlyThisCall: "Yalnızca bu aramadakiler izleyebilir.",
   pickerNextDevice: "Yayın seçtiğin cihazla başlar.",
   pickerNextSystem: "Sonra sistem hangi ekranı ya da pencereyi paylaşacağını sorar.",
   includeSound: "Sesi de paylaş",
   includeSoundHint: "Yappers dışındaki tüm bilgisayar sesleri",
-  goLive: "Yayına başla",
+  goLive: "Go Live",
   goLiveWorking: "Seçimin bekleniyor…",
   noQualityOffered: "Bu cihaz ekran paylaşımını desteklemiyor.",
   loadingSettings: "Paylaşım seçenekleri yükleniyor…",
@@ -204,7 +204,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       | "decode_failed",
   ): string => commandErrorMessage("tr", "screen_watch_" + reason, "screenShare.watchEnded"),
   watchFailure: (code: string): string => commandErrorMessage("tr", code, "screenShare.watchFailure"),
-  streamEndedBeforeWatch: "Yayın, izleyemeden bitti",
+  streamEndedBeforeWatch: "Yayın sen izleyemeden bitti",
 
   // DM aramasında kamera.
   camera: "Kamera",
@@ -221,6 +221,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   // Settings > Voice.
   helpRelay: "Arama ve yayınları aktar",
   helpRelayHint:
-    "Bağlantın yettiğinde aramaları ve yayınları başkalarına aktarır. Gizlilik modunda kapalı.",
+    "Bağlantın yettiğinde aramaları ve yayınları başkalarına aktarır. Gizli modda kapalı.",
   helpRelayFailed: "Bu ayar kaydedilemedi.",
 };

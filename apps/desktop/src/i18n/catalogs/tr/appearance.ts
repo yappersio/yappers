@@ -29,8 +29,8 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
       description: "Sinyal kapıları, siyah üstüne limon yeşili.",
     },
     terminal: {
-      name: "Eşik",
-      lang: "tr",
+      name: "Threshold",
+      lang: "en",
       description: "İki renkte gezegenler ve sakin bir çalışma alanı.",
     },
   },
@@ -46,13 +46,13 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
     "pixel-light": { name: "Pixel City" },
     "pixel-dark": { name: "Pixel City", variant: "Gece" },
     "relay-dark": { name: "Relay" },
-    "terminal-dark": { name: "Eşik", lang: "tr" },
+    "terminal-dark": { name: "Threshold", lang: "en" },
   },
   lookSeparator: " · ",
 
   // The picker (design-system 10.12.3 and 10.13.1).
-  pickerTitle: "Temanı seç",
-  experienceGroupLabel: "Tema",
+  pickerTitle: "Deneyimini seç",
+  experienceGroupLabel: "Deneyim",
   schemeTagBoth: "Açık · Koyu",
   schemeTagDarkOnly: "Hep koyu",
   dayTag: "Açık mod",
@@ -63,11 +63,11 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   schemeDark: "Koyu",
   schemeSystem: "Cihaz",
   pairingLine: (day: string, night: string) => `Açık modda ${day}, koyu modda ${night}`,
-  dayNightSwitch: "Koyu modda farklı tema",
+  dayNightSwitch: "Koyu modda farklı görünüm",
 
   dayLookLabel: "Açık modda",
   nightLookLabel: "Koyu modda",
-  lookPlaceholder: "Bir tema seç",
+  lookPlaceholder: "Bir görünüm seç",
   preparing: (name: string) => `${name} hazırlanıyor…`,
   applied: (name: string) => `${name} uygulandı`,
 
@@ -111,8 +111,8 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
     importHint: "Güvendiğin birinden aldığın JSON tema dosyasını seç.",
     export: "Temayı dışa aktar",
     remove: "Temayı kaldır",
-    builtIn: "Eşik hazır temaları",
-    builtInHint: "Eşik düzeninde yerleşik veri temaları.",
+    builtIn: "Threshold hazır temaları",
+    builtInHint: "Threshold düzeninde yerleşik veri temaları.",
     presetNames: {
       classic: "Klasik", amber: "Kehribar", phosphor: "Fosfor",
       ice: "Buz mavisi", inverted: "Ters",

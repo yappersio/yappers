@@ -20,7 +20,7 @@ export const updatesMessages: MessageCatalog["updates"] = {
   restart: "Yeniden başlat",
   downloading: "İndiriliyor…",
   installing: "Yükleniyor…",
-  handoff: "Yükleyicide devam et. İstenirse Yappers'a izin ver, sonra “Yükleyiciyi aç”a dokun.",
+  handoff: "Yükleyicide devam et. İstenirse Yappers yüklemelerine izin ver, sonra “Yükleyiciyi aç”a dokun.",
   cancelled: "İndirme iptal edildi. Mevcut sürüm çalışmaya devam ediyor.",
   safety: "İndirme doğrulanana kadar Yappers çalışmaya devam eder.",
 };

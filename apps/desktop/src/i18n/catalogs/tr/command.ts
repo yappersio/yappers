@@ -22,7 +22,7 @@ export const commandMessages: MessageCatalog["command"] = {
     people: "Kişiler",
     messages: "Sohbetler",
     places: "Yerler",
-    appearance: "Temalar",
+    appearance: "Deneyimler",
     devices: "Cihazlar",
     activity: "Ağ etkinliği",
     settings: "Ayarlar",
@@ -40,7 +40,7 @@ export const commandMessages: MessageCatalog["command"] = {
     profile: ["Profil", "Adın, hakkında ve durumun", "görünen ad"],
     accounts: ["Hesaplar", "Bu cihazdaki hesapları değiştir, ekle ya da yönet", "hesap değiştir", "hesap"],
     privacy: ["Gizlilik", "Kimlik ve gizlilik", "kimlik"],
-    appearance: ["Görünüm", "Tema, açık/koyu ve hareket", "tema", "görünüm", "hareket"],
+    appearance: ["Görünüm", "Deneyim, açık/koyu ve hareket", "tema", "deneyim", "hareket"],
     language: ["Dil", "Yappers'ın konuştuğu dil", "yerel ayar", "türkçe", "ingilizce"],
     voice: ["Ses", "Cihazlar, bas-konuş ve ses düzeyleri", "mikrofon", "ses"],
     notifications: [
@@ -94,8 +94,8 @@ export const commandMessages: MessageCatalog["command"] = {
     keywords: ["ses", "arama", "sesli"],
   },
   appearance: {
-    switchTo: (experience: string) => `${experience} temasına geç`,
-    subtitle: "Tema",
-    keywords: ["tema", "görünüm", "renk"],
+    switchTo: (experience: string) => `${experience} deneyimine geç`,
+    subtitle: "Deneyim",
+    keywords: ["tema", "deneyim", "renk"],
   },
 };

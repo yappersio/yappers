@@ -15,7 +15,7 @@ const STRENGTH = { weak: "Zayıf", fair: "Orta", good: "İyi", strong: "Güçlü
 const TRIGGER_NAMES = {
   panic: "panik kısayolu",
   duress: "baskı parolası",
-  inactivity: "otomatik silme",
+  inactivity: "uzun süre açılmazsa silme",
 } as const;
 
 /** "a", "a ve b", "a, b ve c" (the Turkish "and"). */
