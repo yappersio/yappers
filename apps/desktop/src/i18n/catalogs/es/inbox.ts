@@ -76,7 +76,7 @@ export const inboxMessages = {
 export const inboxTitles = {
   reportReceived: "Informe recibido",
   friendRequest: (a: string) => `${a} quiere ser tu amigo`,
-  friendAccepted: (a: string) => `${a} ahora es tu amigo`,
+  friendAccepted: (a: string) => `${a} ya está en tu lista de amigos`,
   messageRequest: (a: string) => `${a} envió una solicitud de mensaje`,
   joinRequest: (a: string) => `${a} quiere unirse`,
   joinApproved: "Se aprobó tu solicitud para unirte",
@@ -97,7 +97,7 @@ export const inboxTitles = {
     const rules = new Intl.PluralRules("es-ES");
     return rules.select(n) === "one"
       ? `${a} mencionó a tu grupo`
-      : `${n} menciones a tu grupo nuevas`;
+      : `${n} menciones nuevas a tu grupo`;
   },
   directMessage: (a: string, n: number) => {
     const rules = new Intl.PluralRules("es-ES");

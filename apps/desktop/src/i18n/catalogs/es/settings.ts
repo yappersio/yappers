@@ -171,7 +171,7 @@ export const settingsMessages = {
   discardChanges: "Descartar",
   statusNotPresence: "Se muestra a tus amigos, no es tu estado en línea.",
   appearanceTitle: "Apariencia",
-  renderingTitle: "Representación",
+  renderingTitle: "Renderizado",
   material: "Material",
   materialGlass: "Cristal",
   materialTinted: "Tintado",

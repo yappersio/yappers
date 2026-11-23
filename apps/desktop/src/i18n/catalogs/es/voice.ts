@@ -128,7 +128,7 @@ export const voiceMessages = {
   linksTitle: "Enlaces",
   connectedOf: (linked: number, total: number) => `${linked}/${total}`,
   connectedWord: "conectados",
-  perPeerHeading: "Por par",
+  perPeerHeading: "Por conexión",
   yourAudioHeading: "Tu audio",
   latencyKey: "Latencia",
   nodeLabel: (code: string) => `Nodo ${code}`,

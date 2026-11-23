@@ -191,7 +191,7 @@ export const activityMessages = {
       case "rejected":
         return "Rechazado";
       case "rate_limited":
-        return "Límite de frecuencia";
+        return "Frecuencia limitada";
       case "timed_out":
         return "Se agotó el tiempo";
       case "retry_scheduled":

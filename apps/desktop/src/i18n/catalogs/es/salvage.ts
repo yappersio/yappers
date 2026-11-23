@@ -36,9 +36,20 @@ export const salvageMessages = {
   stateNeedsAccountKey: "Necesita la clave de la cuenta",
   stateNeedsOldDeviceKey: "Necesita la clave del dispositivo antiguo",
   stateAfterAccountRestored: "Cuando se restaure la cuenta",
-  stateRead: (count: string) => `${count} leídos`,
-  stateDamaged: (count: string) => `${count} filas dañadas se omitirán`,
-  stateSkipped: (count: string) => `${count} omitidos`,
+  stateRead: (count: string) => {
+    const rules = new Intl.PluralRules("es-ES");
+    return rules.select(Number(count)) === "one" ? "1 leído" : `${count} leídos`;
+  },
+  stateDamaged: (count: string) => {
+    const rules = new Intl.PluralRules("es-ES");
+    return rules.select(Number(count)) === "one"
+      ? "1 fila dañada se omitirá"
+      : `${count} filas dañadas se omitirán`;
+  },
+  stateSkipped: (count: string) => {
+    const rules = new Intl.PluralRules("es-ES");
+    return rules.select(Number(count)) === "one" ? "1 omitido" : `${count} omitidos`;
+  },
   categoryKeys: "Claves de cuenta y dispositivo",
   categoryProfile: "Perfil",
   categoryFriends: "Amigos",

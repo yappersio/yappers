@@ -17,7 +17,7 @@ export const deviceMessages = {
   adminState: "Acceso de administrador",
   fieldTitle: "Mapa de dispositivos",
   fieldDescription: "Un mapa de tus dispositivos.",
-  archiveTitle: "Dispositivos quitados",
+  archiveTitle: "Dispositivos revocados",
   connectedTitle: "Conexiones",
 
   connectedRefresh: "Actualizar",
@@ -70,7 +70,7 @@ export const deviceMessages = {
   },
   revokedCount: (count: number) => {
     const rules = new Intl.PluralRules("es-ES");
-    return rules.select(count) === "one" ? `${count} quitado` : `${count} quitados`;
+    return rules.select(count) === "one" ? `${count} revocado` : `${count} revocados`;
   },
   openDetails: (name: string) => `Abrir detalles de ${name}`,
   inspectorTitle: "Detalles del dispositivo",
@@ -117,7 +117,7 @@ export const deviceMessages = {
     "Cierra la sesión de este dispositivo. No puede leer mensajes nuevos ni actuar en tu nombre.",
   revokeLocalNote:
     "Estás usando este dispositivo, así que no se puede revocar desde aquí.",
-  revokedNote: "Este dispositivo se cerró en tu cuenta.",
+  revokedNote: "Se cerró la sesión de este dispositivo en tu cuenta.",
   revokeNeedsAdminNote:
     "Para quitar dispositivos, activa la administración en este dispositivo con tus palabras de recuperación.",
   revokeUnavailableNote: "Este dispositivo no se puede revocar ahora mismo.",
@@ -206,7 +206,7 @@ export const deviceMessages = {
       case "active":
         return "Con sesión iniciada";
       case "revoked":
-        return "Quitado";
+        return "Revocado";
       case "conflict":
         return "Necesita atención";
       case "pending":
@@ -270,7 +270,11 @@ export const deviceMessages = {
     confirmMade: "Creada",
     confirmFound: "Encontrada",
     confirmHolds: "Contiene",
-    holds: (contacts: number, spaces: number) => `${contacts} amigos, ${spaces} Spaces`,
+    holds: (contacts: number, spaces: number) => {
+      const rules = new Intl.PluralRules("es-ES");
+      const friends = rules.select(contacts) === "one" ? `${contacts} amigo` : `${contacts} amigos`;
+      return `${friends}, ${spaces} Spaces`;
+    },
     notNow: "Ahora no",
     unused: (count: number) => {
       const rules = new Intl.PluralRules("es-ES");

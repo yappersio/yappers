@@ -40,14 +40,14 @@ export const spaceAdminMessages = {
       member_banned: "Baneo de miembro",
       member_unbanned: "Readmisión de miembro",
       space_updated: "Cambio de ajustes del Space",
-      space_archived: "Cambio de archivo del Space",
+      space_archived: "Space archivado o restaurado",
       channel_created: "Creación de canal",
       channel_updated: "Cambio de ajustes del canal",
-      channel_archived: "Cambio de archivo del canal",
+      channel_archived: "Canal archivado o restaurado",
       channel_access_changed: "Cambio de acceso al canal",
       category_created: "Creación de categoría",
       category_updated: "Cambio de categoría",
-      category_archived: "Cambio de archivo de la categoría",
+      category_archived: "Categoría archivada o restaurada",
       role_created: "Creación de rol",
       role_updated: "Cambio de rol",
       role_deleted: "Eliminación de rol",
@@ -143,7 +143,7 @@ export const spaceAdminMessages = {
   waitingForPeersDetail: (space: string) =>
     space.length > 0 ? `No se puede contactar con nadie de ${space} ahora mismo.` : "No se puede contactar con nadie ahora mismo.",
   // Moderation.
-  banTypePrompt: (name: string) => `Escribe ${name} para banearlo.`,
+  banTypePrompt: (name: string) => `Escribe ${name} para banear a esta persona.`,
   // Space settings.
   sectionTitles: {
     space: "Space",

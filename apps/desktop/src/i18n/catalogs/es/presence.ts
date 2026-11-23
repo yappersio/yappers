@@ -21,7 +21,7 @@ export const presenceMessages = {
     groupDescription: "Solo este dispositivo.",
     shareStatus: "Mostrar cuándo estoy en línea",
     shareStatusDescription:
-      "Los miembros del Space ven cuándo estás en línea y tu última vez.",
+      "Los miembros del Space ven cuándo estás en línea y cuándo te vieron por última vez.",
     typingIndicators: "Indicadores de escritura",
     typingIndicatorsDescription:
       "Ver cuándo escriben los demás y dejar que te vean a ti.",

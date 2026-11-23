@@ -38,7 +38,7 @@ export const onboardingMessages = {
   welcomeLead: "Empieza de cero o trae tu cuenta a este dispositivo.",
   backToExperience: "Volver a las experiencias",
   createAccount: "Crear una cuenta",
-  createTitle: "Soy nuevo en Yappers",
+  createTitle: "Es mi primera vez en Yappers",
   createDescription:
     "Crea una cuenta y guarda sus 12 palabras de recuperación.",
   existingTitle: "Ya tengo una cuenta",

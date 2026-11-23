@@ -27,10 +27,10 @@ export const commandMessages = {
     settings: "Ajustes",
   },
   places: {
-    home: ["Inicio", "Abre tu inicio", "panel"] as const,
-    people: ["Personas", "Abre tus personas", "amigos", "contactos"] as const,
+    home: ["Inicio", "Abre Inicio", "panel"] as const,
+    people: ["Personas", "Abre la lista de personas", "amigos", "contactos"] as const,
     messages: ["Mensajes", "Abre los mensajes directos", "conversaciones"] as const,
-    devices: ["Dispositivos", "Abre tus dispositivos", "seguridad"] as const,
+    devices: ["Dispositivos", "Abre la lista de dispositivos", "seguridad"] as const,
     activity: ["Actividad", "Abre la actividad de red", "entrega"] as const,
     settings: ["Ajustes", "Abre los ajustes de cuenta y dispositivo", "preferencias"] as const,
   },
@@ -59,7 +59,7 @@ export const commandMessages = {
     about: ["Acerca de", "Versiones y diagnóstico", "esquema", "diagnóstico"] as const,
   },
   actions: {
-    addPerson: ["Añadir a una persona", "Abre Añadir persona", "amigo"] as const,
+    addPerson: ["Añadir una persona", "Abre Añadir persona", "amigo"] as const,
     addPersonCode: [
       "Añadir con este código de amigo",
       "Revisa el código antes de enviar la solicitud",

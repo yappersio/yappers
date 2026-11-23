@@ -1,7 +1,7 @@
 export const groupsMessages = {
   messagePlaceholder: "Escribe al grupo…",
   linkHint: "Comparte un enlace para que la gente pueda unirse a este grupo.",
-  linkApproval: "Aprobar cada unión",
+  linkApproval: "Aprobar cada solicitud",
   linkApprovalHint: "Un administrador revisa las solicitudes de este enlace.",
   uses: "Usos",
   photoSelected: "Foto seleccionada",
@@ -92,7 +92,7 @@ export const groupsMessages = {
   appoint: "Hacer administrador",
   demote: "Quitar administrador",
   transfer: "Transferir propiedad",
-  transferAsk: "¿Hacer propietario a este miembro?",
+  transferAsk: "¿Dar la propiedad a este miembro?",
   call: "Iniciar llamada",
   videoCall: "Iniciar videollamada",
   ongoingVideo: "Videollamada en curso",

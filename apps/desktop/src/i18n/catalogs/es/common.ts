@@ -76,7 +76,7 @@ export const commonMessages = {
     },
     spaceWaker: {
       label: "¿Qué hace despertar a los miembros dormidos?",
-      text: "Este dispositivo vigila la actividad nueva del Space y pide a cada miembro dormido un aviso sin contenido a su propio buzón. Sus teléfonos reciben y muestran el aviso por su cuenta. Solo el propietario de un Space, un administrador o un espejo pueden hacerlo.",
+      text: "Este dispositivo vigila la actividad nueva del Space y pide a cada miembro dormido un aviso sin contenido a su propio buzón. Sus teléfonos reciben y muestran el aviso por su cuenta. Solo pueden hacerlo el propietario de un Space, un administrador o un espejo.",
     },
     cache: {
       label: "¿Qué es la caché?",

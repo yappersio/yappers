@@ -32,7 +32,7 @@ function nameList(names: readonly string[]): string {
 export const lockMessages = {
   // The lock screen and the startup prompt.
   lockedTitle: "Yappers está bloqueado",
-  startupTitle: "Bienvenido de nuevo",
+  startupTitle: "Te damos la bienvenida de nuevo",
   backgroundChange: "Cambiar el fondo del bloqueo",
   unnamedAccount: "Tu cuenta",
   passwordLabel: "Contraseña",
@@ -43,8 +43,8 @@ export const lockMessages = {
     mirroring: (count: number) => {
       const rules = new Intl.PluralRules("es-ES");
       return rules.select(count) === "one"
-        ? "Haciendo de espejo de 1 Space"
-        : `Haciendo de espejo de ${count} Spaces`;
+        ? "Como espejo de 1 Space"
+        : `Como espejo de ${count} Spaces`;
     },
     holdingBackups: (count: number) => {
       const rules = new Intl.PluralRules("es-ES");
