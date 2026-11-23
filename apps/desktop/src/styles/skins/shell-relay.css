@@ -942,10 +942,27 @@
     margin-inline-start: 0;
   }
 
-  /* Closed, the drawer clears the door column it opens beside, panel edge included. */
+  /* The drawer unfolds from its own start edge, beside the door column, instead of sliding in
+     from the window's edge across the doors; closed, it is clipped to nothing where it stands. */
+  .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-nav[data-drawer] {
+    clip-path: inset(-48px -48px -48px 0);
+    opacity: 1;
+    transform: none;
+    transition: clip-path var(--hub-motion-route) var(--hub-ease-standard),
+      transform var(--hub-motion-route) var(--hub-ease-standard),
+      opacity var(--hub-motion-control) var(--hub-ease-standard),
+      visibility var(--hub-motion-instant) linear var(--hub-motion-instant);
+  }
+
   .hub-exp-relay [data-layout="relay"]
     .hub-scope-shell.hub-part-nav[data-drawer="closed"] {
-    transform: translateX(calc(-100% - var(--_doors-w) - 2 * var(--hub-shell-gutter)));
+    clip-path: inset(-48px 100% -48px 0);
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--hub-space-3)));
+    transition: clip-path var(--hub-motion-route) var(--hub-ease-standard),
+      transform var(--hub-motion-route) var(--hub-ease-standard),
+      opacity var(--hub-motion-route) var(--hub-ease-standard),
+      visibility var(--hub-motion-instant) linear var(--hub-motion-route);
   }
 }
 
@@ -1813,4 +1830,10 @@
   --hub-channel-list-ink-start: 12px;
   --hub-space-nav-end-offset: 4px;
   --hub-channel-list-ink-end: 15px;
+}
+
+/* Reduced motion: the drawer beside the doors appears and leaves at once, no unfold. */
+:root.hub-exp-relay[data-hub-motion="reduced"] [data-layout="relay"]
+  .hub-scope-shell.hub-part-nav[data-drawer] {
+  transition-property: opacity, visibility;
 }
