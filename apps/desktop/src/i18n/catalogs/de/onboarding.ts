@@ -43,8 +43,8 @@ export const onboardingMessages = {
     "Erstelle ein Konto und speichere seine 12 Wiederherstellungswörter.",
   existingTitle: "Ich habe ein Konto",
   existingDescription: "Bring dein Konto auf dieses Gerät.",
-  importWithSeed: "Wiederherstellungswörter verwenden",
-  pairThisDevice: "Mit einem anderen Gerät koppeln",
+  importWithSeed: "Wörter eingeben",
+  pairThisDevice: "Anderes Gerät koppeln",
   preparing: "Wird vorbereitet",
   entryFailed: "Das hat nicht geklappt",
   // Create and backup (10.13.3).
