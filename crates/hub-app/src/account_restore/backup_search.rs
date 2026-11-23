@@ -880,7 +880,11 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
                     return Ok(None);
                 };
                 last_hash = Some(pending.ciphertext_hash);
-                match worker.adopt_account_backup(Some(&session), pending.blob()) {
+                match worker.adopt_account_backup_if_current(
+                    &session,
+                    pending.blob(),
+                    pending.ciphertext_hash,
+                ) {
                     Ok(adoption) => return Ok(Some(adoption)),
                     Err(crate::AccountBackupImportError::Changed) => continue,
                     Err(error) => return Err((error, pending.ciphertext_hash)),
@@ -1546,10 +1550,11 @@ mod tests {
         let (entered, release) =
             crate::account_state_import::pause_next_restore_adoption_at_begin();
         let blob = older.blob().to_vec();
+        let expected = older.ciphertext_hash;
         let worker = Arc::clone(&app);
         let adoption = std::thread::spawn(move || {
             worker
-                .adopt_account_backup(Some(&root), &blob)
+                .adopt_account_backup_if_current(&root, &blob, expected)
                 .map(|adoption| adoption.version)
         });
         entered

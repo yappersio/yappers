@@ -299,7 +299,23 @@ impl HubApp {
         blob: &[u8],
     ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
         let root = root.ok_or(AccountBackupImportError::WaitingForUnlock)?;
-        self.adopt_backup(root, blob, AdoptionMode::Restore)
+        self.adopt_backup(root, blob, AdoptionMode::Restore, None)
+    }
+
+    /// Adoption for the restore search: records the chosen copy only while the journal still
+    /// holds the ciphertext this caller read. A newer offer or a person's choice wins.
+    pub(crate) fn adopt_account_backup_if_current(
+        &self,
+        root: &RootVaultSession,
+        blob: &[u8],
+        expected_ciphertext_hash: [u8; 32],
+    ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
+        self.adopt_backup(
+            root,
+            blob,
+            AdoptionMode::Restore,
+            Some(expected_ciphertext_hash),
+        )
     }
 
     /// A trusted friend's copy pulled on a working device: adopted as
@@ -312,7 +328,7 @@ impl HubApp {
         root: &RootVaultSession,
         blob: &[u8],
     ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
-        self.adopt_backup(root, blob, AdoptionMode::Merge)
+        self.adopt_backup(root, blob, AdoptionMode::Merge, None)
     }
 
     /// Verifies `blob` as this account's backup and decrypts it under `root`.
@@ -365,6 +381,7 @@ impl HubApp {
         root: &RootVaultSession,
         blob: &[u8],
         mode: AdoptionMode,
+        expected_ciphertext_hash: Option<[u8; 32]>,
     ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
         let _operation = self
             .account_backup_operations
@@ -415,10 +432,17 @@ impl HubApp {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .recv();
             }
-            self.store()
-                .account_backup_adoptions()
-                .begin_if_current(owner, blob, ciphertext_hash)?
-                .ok_or(AccountBackupImportError::Changed)?;
+            match expected_ciphertext_hash {
+                Some(expected) => {
+                    self.store()
+                        .account_backup_adoptions()
+                        .begin_if_current(owner, blob, expected)?
+                        .ok_or(AccountBackupImportError::Changed)?;
+                }
+                None => {
+                    self.store().account_backup_adoptions().begin(owner, blob)?;
+                }
+            }
             if let Some(generation) = backup_anchor_generation(owner, &snapshot) {
                 self.store()
                     .account_views()
