@@ -8,7 +8,6 @@ use std::{
     path::Path,
 };
 
-use serde::Deserialize;
 use tauri::http::{Method, Request, Response, StatusCode, Uri, header};
 use zip::ZipArchive;
 
@@ -55,7 +54,7 @@ impl XdcArchive {
         let manifest = parse_manifest(&entries);
         if manifest
             .as_ref()
-            .is_some_and(MiniAppManifest::needs_newer_app)
+            .is_some_and(|manifest| manifest.needs_newer_app)
         {
             return Err(XdcError::NeedsNewerApp);
         }
@@ -121,100 +120,71 @@ pub(crate) struct XdcSummary {
     pub(crate) bundle_hash: [u8; 32],
 }
 
-/// The parts of `manifest.toml` this host reads. Unknown keys anywhere are
-/// ignored: a newer manifest stays a standard app until `[yappers]` asks for a
-/// newer host.
-#[derive(Debug, Default, Deserialize)]
-struct ManifestFile {
-    name: Option<String>,
-    yappers: Option<YappersManifest>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct YappersManifest {
-    /// The host API this app needs; `min_api` is the published spelling.
-    api: Option<u16>,
-    min_api: Option<u16>,
-    /// `true` for a newer API, or a non-empty list of capabilities this host
-    /// does not grant (the design's later v1 shape); `false` or an empty list
-    /// leaves the switch off.
-    required: Option<RequiredSpec>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RequiredSpec {
-    Flag(bool),
-    Ids(Vec<String>),
-}
-
-impl RequiredSpec {
-    fn is_required(&self) -> bool {
-        match self {
-            Self::Flag(required) => *required,
-            Self::Ids(ids) => !ids.is_empty(),
-        }
-    }
-}
-
+/// What `manifest.toml` claims. Unknown keys anywhere are ignored; the fields
+/// that can bind an older host are checked fail-closed.
 #[derive(Debug, Clone)]
 struct MiniAppManifest {
     name: Option<String>,
-    min_api: u16,
-    required: bool,
-}
-
-impl MiniAppManifest {
-    fn needs_newer_app(&self) -> bool {
-        self.required && self.min_api > hub_core::webxdc::MINIAPP_HOST_API
-    }
+    needs_newer_app: bool,
 }
 
 /// Parse `manifest.toml` with the workspace TOML reader. An absent, oversized
-/// or broken manifest is a standard app with no claims: the file name stands in.
-/// A valid file whose `[yappers]` table has the wrong shape keeps its top-level
-/// name and is treated as having no Yappers table.
+/// or syntactically broken manifest is a standard app with no claims: the file
+/// name stands in. A valid file whose `[yappers]` fields have the wrong type or
+/// value asks for a newer host instead of being ignored.
 fn parse_manifest(entries: &BTreeMap<String, Vec<u8>>) -> Option<MiniAppManifest> {
     let bytes = entries.get("manifest.toml")?;
     if bytes.len() > MAX_MANIFEST_BYTES {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
-    let file: ManifestFile = match toml::from_str(text) {
-        Ok(file) => file,
-        Err(_) => {
-            let name = toml::from_str::<ManifestName>(text).ok()?.name;
-            return Some(MiniAppManifest {
-                name: name.and_then(plain_manifest_name),
-                min_api: 0,
-                required: false,
-            });
-        }
-    };
-    let yappers = file.yappers.unwrap_or_default();
-    let required_ids = matches!(
-        yappers.required.as_ref(),
-        Some(RequiredSpec::Ids(ids)) if !ids.is_empty()
-    );
+    let value: toml::Value = toml::from_str(text).ok()?;
+    let table = value.as_table()?;
+    let name = table
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
+        .and_then(plain_manifest_name);
+    let needs_newer_app = table.get("yappers").is_some_and(yappers_needs_newer_app);
     Some(MiniAppManifest {
-        name: file.name.and_then(plain_manifest_name),
-        // A later manifest's required capability list names something this host
-        // does not grant, so it is as binding as a higher API number.
-        min_api: if required_ids {
-            u16::MAX
-        } else {
-            yappers.min_api.or(yappers.api).unwrap_or(0)
-        },
-        required: yappers
-            .required
-            .as_ref()
-            .is_some_and(RequiredSpec::is_required),
+        name,
+        needs_newer_app,
     })
 }
 
-#[derive(Debug, Deserialize)]
-struct ManifestName {
-    name: Option<String>,
+/// The design's `[yappers]` gate: a higher `min_api`, any capability list (this
+/// host knows none), or a v1 schema number above 1 refuses. A present field
+/// with the wrong type or an out-of-range value also refuses.
+fn yappers_needs_newer_app(value: &toml::Value) -> bool {
+    let Some(table) = value.as_table() else {
+        return true;
+    };
+    if table.get("min_api").is_some_and(api_needs_newer)
+        || table.get("api").is_some_and(api_needs_newer)
+    {
+        return true;
+    }
+    if let Some(value) = table.get("manifest")
+        && value.as_integer() != Some(1)
+    {
+        return true;
+    }
+    if let Some(value) = table.get("required") {
+        let Some(ids) = value.as_array() else {
+            return true;
+        };
+        if !ids.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn api_needs_newer(value: &toml::Value) -> bool {
+    value.as_integer().is_none_or(|api| {
+        !(1..=i64::from(u16::MAX)).contains(&api)
+            || api > i64::from(hub_core::webxdc::MINIAPP_HOST_API)
+    })
 }
 
 fn plain_manifest_name(name: String) -> Option<String> {
@@ -1219,7 +1189,7 @@ mod tests {
 
     #[test]
     fn a_manifest_that_requires_a_newer_host_is_refused() {
-        let manifest = "name = \"Future\"\n[yappers]\nmin_api = 2\nrequired = true\n";
+        let manifest = "name = \"Future\"\n[yappers]\nmin_api = 2\nrequired = [\"net\"]\n";
         let entries = [
             ("index.html", b"ok".as_slice(), None),
             ("manifest.toml", manifest.as_bytes(), None),
@@ -1230,14 +1200,41 @@ mod tests {
         ));
     }
 
+    fn manifest_refused(manifest: &str) -> bool {
+        let entries = [
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", manifest.as_bytes(), None),
+        ];
+        matches!(
+            XdcArchive::load(&zip_with(&entries), initial()),
+            Err(XdcError::NeedsNewerApp)
+        )
+    }
+
     #[test]
-    fn a_newer_manifest_that_is_not_required_opens() {
-        let manifest = "name = \"Future\"\n[yappers]\nmin_api = 2\nrequired = false\n";
+    fn every_yappers_gate_refuses() {
+        assert!(manifest_refused("name = \"A\"\n[yappers]\nmin_api = 2\n"));
+        assert!(manifest_refused("name = \"A\"\n[yappers]\nmanifest = 2\n"));
+        assert!(manifest_refused(
+            "name = \"A\"\n[yappers]\nrequired = [\"net\"]\n"
+        ));
+        assert!(manifest_refused(
+            "name = \"A\"\n[yappers]\nmin_api = \"two\"\n"
+        ));
+        assert!(manifest_refused(
+            "name = \"A\"\n[yappers]\nrequired = true\n"
+        ));
+        assert!(manifest_refused("name = \"A\"\nyappers = 4\n"));
+    }
+
+    #[test]
+    fn a_plain_standard_manifest_with_reserved_metadata_opens() {
+        let manifest = "name = \"Plain\"\nversion = 1\nupdate_url = \"https://example.org/app\"\ndescription = \"A plain app\"\nsource_code_url = \"https://example.org/source\"\n\n[yappers.l10n.tr]\nname = \"Düz\"\n";
         let archive = archive(&[
             ("index.html", b"ok".as_slice(), None),
             ("manifest.toml", manifest.as_bytes(), None),
         ]);
-        assert_eq!(archive.manifest_name().as_deref(), Some("Future"));
+        assert_eq!(archive.manifest_name().as_deref(), Some("Plain"));
     }
 
     #[test]
