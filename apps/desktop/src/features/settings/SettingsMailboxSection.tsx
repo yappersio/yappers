@@ -17,7 +17,7 @@ import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { SettingsGroup, SettingsLoading, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
 import { parseMailboxRouteText } from "./mailboxSettingsModel";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
-import { clockTimeFormat } from "../../i18n/format";
+import { clockTimeFormat, formatNumber } from "../../i18n/format";
 
 /** Mailbox administration is offered only inside this deliberately opened Settings section. */
 export function SettingsMailboxSection() {
@@ -56,7 +56,7 @@ export function MailboxSettingsView({ settings, loading, loadError, onRetry, onC
   settings: MailboxSettings | null; loading: boolean; loadError: string | null;
   onRetry(): void; onChanged?(settings: MailboxSettings): void;
 }) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
   const text = messages.mailbox;
   return <SettingsPage titleId="mailbox-title" title={text.title}
     description={<>
@@ -81,7 +81,7 @@ export function MailboxSettingsView({ settings, loading, loadError, onRetry, onC
           <span data-type="body">{text.health[settings.deliveryHealth]}</span>
         </SettingsRow>
         {settings.status === "setup_pending" && <SettingsResult tone="warning">{text.setupPending}</SettingsResult>}
-        {settings.pendingDevices > 0 && <SettingsResult tone="warning">{settings.pendingDevices} {text.switch.devicesPending}</SettingsResult>}
+        {settings.pendingDevices > 0 && <SettingsResult tone="warning">{formatNumber(settings.pendingDevices, localeTag, 0)} {text.switch.devicesPending}</SettingsResult>}
       </SettingsGroup>
       <MailboxAdvanced settings={settings} onChanged={onChanged} />
     </>}
