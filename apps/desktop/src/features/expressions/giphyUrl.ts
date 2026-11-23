@@ -27,6 +27,23 @@ function fileAllowed(file: string, kind: GiphyMediaKind): boolean {
     : ["gif", "webp", "png", "jpg", "jpeg"].includes(extension);
 }
 
+/** GIPHY's API now answers `/media/v1.<token>/<id>/<file>`; the token is a per-request tracking id. */
+const TRACKING_SEGMENT = /^v1\.[A-Za-z0-9_-]{1,512}$/u;
+
+/**
+ * The classic `/media/<id>/<file>` path the same rendition is served at: the tracking segment is
+ * dropped, as the query is, so what is sent and loaded carries no request id and every receiver's
+ * validator (the three-segment wire grammar) accepts it.
+ */
+function withoutTrackingSegment(pathname: string): string {
+  const segments = pathname.split("/");
+  if (segments.length === 5 && segments[0] === "" && segments[1] === "media"
+    && TRACKING_SEGMENT.test(segments[2])) {
+    return ["", "media", segments[3], segments[4]].join("/");
+  }
+  return pathname;
+}
+
 function pathAllowed(host: string, pathname: string, kind: GiphyMediaKind): boolean {
   if (/%|\\/u.test(pathname)) return false;
   const segments = pathname.split("/").slice(1);
@@ -61,6 +78,7 @@ export function giphyMediaUrl(value: string, kind: GiphyMediaKind = "animated"):
     || parsed.port !== "" || parsed.search !== "" || parsed.hash !== "") return null;
   const host = parsed.hostname.toLowerCase();
   if (!(GIPHY_MEDIA_HOSTS as readonly string[]).includes(host)) return null;
-  if (!pathAllowed(host, parsed.pathname, kind)) return null;
-  return `https://${host}${parsed.pathname}`;
+  const pathname = withoutTrackingSegment(parsed.pathname);
+  if (!pathAllowed(host, pathname, kind)) return null;
+  return `https://${host}${pathname}`;
 }
