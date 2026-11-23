@@ -4,7 +4,7 @@
 // user's or the Space's own images, not GIPHY content, so they are not shown.
 import { setTimeout as delay } from "node:timers/promises";
 import { giphySpace } from "./config.mjs";
-import { changeSpace, createSpace, inviteAndJoin, makeFriends } from "./story.mjs";
+import { changeSpace, createSpace, inviteAndJoin, makeFriends, peopleSection } from "./story.mjs";
 import { activate, click, nav, typeInto, visible } from "./ui.mjs";
 
 const picker = (page) => page.getByRole("dialog", { name: "Expressions", exact: true });
@@ -13,13 +13,40 @@ const loadedCards = (page) => page.locator('[data-scope="gif-card"][data-part="r
 
 async function openDm(page, peer) {
   await nav(page, "People");
-  await click(page, "button", /^Accepted/);
+  await activate(peopleSection(page, /^Friends/));
   await click(page, "button", `Message ${peer}`);
   await visible(page.getByRole("textbox", { name: `Message to ${peer}`, exact: true }));
 }
 
 // Fails clearly on a keyless build so it is never recorded.
+const watched = new WeakSet();
+function watchGiphy(page) {
+  if (!watched.has(page)) {
+    watched.add(page);
+    // Status and path only: the request URL carries the key.
+    page.on("response", (response) => {
+      const url = new URL(response.url());
+      if (url.hostname !== "api.giphy.com") return;
+      console.error(`GIPHY ${url.pathname} -> HTTP ${response.status()}`);
+      // Shape of the first media URLs only (path with long tokens masked, no query).
+      response.json().then((body) => {
+        for (const item of (body?.data ?? []).slice(0, 2)) {
+          for (const key of ["fixed_height", "fixed_height_still"]) {
+            const media = new URL(item.images[key].url);
+            const path = media.pathname.replace(/[A-Za-z0-9._=-]{24,}/g, (m) => `<${m.slice(0, 3)}..len${m.length}>`);
+            console.error(`  ${key}: ${media.hostname}${path} w=${JSON.stringify(item.images[key].width)}`);
+          }
+        }
+      }).catch(() => {});
+    });
+    page.on("requestfailed", (request) => {
+      const url = new URL(request.url());
+      if (url.hostname === "api.giphy.com") console.error(`GIPHY ${url.pathname} -> failed: ${request.failure()?.errorText}`);
+    });
+  }
+}
 async function waitForGifs(page) {
+  watchGiphy(page);
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
     const note = picker(page).locator('[data-part="gif-note"]');
@@ -42,6 +69,7 @@ async function openGifTab(page) {
     await activate(page.getByRole("button", { name: "Emoji, GIFs and stickers", exact: true }));
     await visible(picker(page));
   }
+  watchGiphy(page);
   const tab = picker(page).getByRole("radio", { name: "GIFs", exact: true });
   if ((await tab.getAttribute("aria-checked")) !== "true") await activate(tab);
   // Only shown when connection privacy asks first; tick "don't ask again" so one

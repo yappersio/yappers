@@ -50,13 +50,17 @@ async function launch() {
   const harness = await import("../runtime/harness.mjs");
   const { chromium } = await import("playwright-core");
   const owner = await harness.createRuntimeRoot("hub-desktop-demo-");
-  const clients = await harness.prepareRuntimeClients(owner, team.map((person) => person.id));
+  // The harness prepares 3-5 isolated clients; a shorter cast reserves the rest and never launches them.
+  const ids = team.map((person) => person.id);
+  while (ids.length < 3) ids.push(`reserved-${ids.length}`);
+  const clients = (await harness.prepareRuntimeClients(owner, ids)).slice(0, team.length);
   const file = path.join(owner.path, demoFileName);
   await writeFile(file, demoFile, { flag: "wx" });
   const offlinePath = path.join(owner.path, offlineFileName);
   await writeFile(offlinePath, offlineFile, { flag: "wx" });
   // Real device preference: no live mic transmission while three instances share one machine.
-  for (const client of clients) {
+  // A root-level file makes a fresh data root look like a legacy layout; the GIF story has no voice.
+  for (const client of story === "giphy" ? [] : clients) {
     await writeFile(path.join(client.dataDir, "voice-settings.json"), JSON.stringify({
       devices: { inputDeviceId: null, outputDeviceId: null }, pushToTalk: true,
     }), { flag: "wx" });
@@ -182,8 +186,12 @@ async function launch() {
           chapters, lifecycle, build, output,
         }, null, 2));
         console.log(output ? `Video ready: ${output}` : "Rehearsal complete. No video was recorded.");
-      } catch {
-        // Never dump page HTML, invite values or Playwright's filled-input call logs.
+      } catch (error) {
+        // Never dump page HTML, invite values or Playwright's filled-input call logs: first line only.
+        console.error(`Scene error: ${String(error?.message ?? error).split("\n")[0].slice(0, 300)}`);
+        for (let i = 0; i < apps.length; i++) {
+          await apps[i].page.screenshot({ path: path.join(directory, `fail-${team[i].id}.png`) }).catch(() => {});
+        }
         await writeFile(path.join(directory, "take.json"), JSON.stringify({ completed: false, failedScene: currentScene, chapters, lifecycle }, null, 2));
         console.error(`Take stopped at ${currentScene}. Inspect that UI before a fresh take. No finished video was declared.`);
       }

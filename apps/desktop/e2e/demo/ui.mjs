@@ -79,22 +79,39 @@ export async function assertProduct(page, experience) {
 // Only called on brand-new, harness-owned accounts, before recording exists.
 export async function onboard(page, person) {
   let words = [];
+  let step = "start";
+  const card = (name) => page.locator(`[data-scope="onboarding-card"][data-step="${name}"]:not([inert])`);
+  const primary = (name) => card(name).locator('[data-part="actions"] button[data-variant="primary"]');
   try {
     await page.bringToFront();
     // A real persisted locale preference, never preview state or mocked backend data.
     await page.evaluate(() => localStorage.setItem("hub.locale.v1", "en"));
     await page.reload();
-    const card = await visible(page.locator(
+    // A fresh multi-account root opens on the account chooser with one unnamed slot.
+    step = "chooser";
+    const chooser = page.getByRole("heading", { name: "Choose an account", exact: true });
+    const anyCard = page.locator('[data-scope="onboarding-card"]:not([inert])').first();
+    await Promise.race([chooser.waitFor(), anyCard.waitFor()]);
+    if (await chooser.isVisible()) await page.getByText("Unnamed account", { exact: true }).click();
+    step = "experience";
+    await card("experience").locator(
       `[data-scope="choice-cards"][data-part="item"]:has([data-part="item-input"][value="${person.experience}"])`,
-    ));
-    await card.click();
-    await click(page, "button", "Continue");
-    await click(page, "button", "Create an account");
-    await page.getByRole("heading", { name: "Your recovery words", exact: true }).waitFor();
-    words = await page.locator('[data-scope="onboarding"][data-part="word"]').allTextContents();
+    ).click();
+    await primary("experience").click();
+    step = "connection-privacy";
+    await primary("connection-privacy").click();
+    step = "account";
+    await card("account").getByRole("button", { name: "Create an account", exact: true }).click();
+    step = "password";
+    await card("password").getByRole("button", { name: "Skip for now", exact: true }).click();
+    step = "backup-words";
+    const rendered = card("backup").locator('[data-scope="onboarding"][data-part="word"]');
+    await rendered.first().waitFor();
+    words = await rendered.allTextContents();
     assert.equal(words.length, 12);
-    await click(page, "button", "I’ve written them down");
-    const fields = page.locator('[data-scope="onboarding"][data-part="verify-grid"] input');
+    await primary("backup").click();
+    step = "backup-verify";
+    const fields = card("backup").locator('[data-part="verify-grid"] input');
     await fields.first().waitFor();
     assert.equal(await fields.count(), 3);
     for (let i = 0; i < 3; i++) {
@@ -105,17 +122,20 @@ export async function onboard(page, person) {
       assert.ok(position >= 1 && position <= 12);
       await fields.nth(i).fill(words[position - 1].trim());
     }
-    await click(page, "button", "Continue");
+    await primary("backup").click();
     words.fill("");
     words = [];
-    await page.getByRole("heading", { name: "Set up your profile", exact: true }).waitFor();
-    await page.getByRole("textbox", { name: "Display name", exact: true }).fill(person.name);
-    await click(page, "button", "Save profile");
-    await click(page, "button", "Enter Hub");
+    step = "profile";
+    await card("profile").locator('input[autocomplete="name"]').fill(person.name);
+    await primary("profile").click();
+    step = "ready";
+    await primary("ready").click();
+    step = "product";
     await assertProduct(page, person.experience);
   } catch {
+    await page.screenshot({ path: `onboard-fail-${person.id}.png` }).catch(() => {});
     // Playwright error call logs can contain the value passed to fill().
-    throw new Error(`Onboarding for ${person.name} needs inspection; secret-bearing error details suppressed.`);
+    throw new Error(`Onboarding for ${person.name} needs inspection at step ${step}; secret-bearing error details suppressed.`);
   } finally {
     words.fill("");
   }

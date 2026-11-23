@@ -47,6 +47,11 @@ export async function createSpace(page, space) {
   await textChannel(page, space.text);
 }
 
+/** People sections (Friends, Pending, ...) may render as links, tabs or buttons. */
+export function peopleSection(page, name) {
+  return page.getByRole("link", { name }).or(page.getByRole("tab", { name })).or(page.getByRole("button", { name })).first();
+}
+
 async function friendCode(page) {
   await page.bringToFront();
   await nav(page, "People");
@@ -64,46 +69,52 @@ export async function makeFriends(ctx, from, to) {
     await nav(sender, "People");
     await click(sender, "button", "Add person");
     await typeInto(sender.getByRole("textbox", { name: "Friend code or invite", exact: true }), code);
+    // The dialog looks the short code up first, then offers the request.
+    await click(sender, "button", "Find");
+    await visible(sender.getByRole("button", { name: "Send request", exact: true }), 90_000);
     await click(sender, "button", "Send request");
     await sender.getByRole("dialog", { name: "Add person", exact: true }).waitFor({ state: "hidden", timeout: 90_000 });
   });
   await ctx.shot(`friend-accept-${to}-${from}`, to, async () => {
     await nav(receiver, "People");
-    await click(receiver, "button", /^Pending/);
+    await activate(peopleSection(receiver, /^Pending/));
     await click(receiver, "button", `Accept ${cast[from].name}`);
     await receiver.getByRole("button", { name: `Accept ${cast[from].name}`, exact: true })
       .waitFor({ state: "hidden", timeout: 90_000 });
-    await click(receiver, "button", /^Accepted/);
+    await activate(peopleSection(receiver, /^Friends/));
     await visible(receiver.getByRole("button", { name: `Message ${cast[from].name}`, exact: true }), 60_000);
   });
   await nav(sender, "People");
-  await click(sender, "button", /^Accepted/);
+  await activate(peopleSection(sender, /^Friends/));
   await visible(sender.getByRole("button", { name: `Message ${cast[to].name}`, exact: true }), 60_000);
 }
 
 export async function inviteAndJoin(ctx, owner, guest, space) {
   const a = ctx.pages[owner];
   const b = ctx.pages[guest];
-  let link;
+  const guestName = cast[guest].name;
+  const ownerName = cast[owner].name;
+  // Each friend gets their own invite, delivered as a message in your DM.
   await ctx.shot(`invite-${owner}-${guest}-${space.text}`, owner, async () => {
     await spaceMenu(a, space, "Invite people");
-    await typeInto(a.getByRole("combobox", { name: "Friend or account id", exact: true }), cast[guest].name);
-    await click(a, "option", cast[guest].name);
-    await click(a, "button", "Create invite link");
-    const value = await visible(a.locator('[data-scope="space-invite"][data-part="created"] [data-scope="copy-field"][data-part="value"]'));
-    link = (await value.textContent()).trim();
-    if (!link.startsWith("hubinvite1:")) throw new Error("Targeted invite was not created");
+    await click(a, "button", `Invite ${guestName}`);
+    await visible(a.getByText("Message delivered.", { exact: true }).first(), 90_000);
     await closeDialog(a);
   });
   await ctx.shot(`join-${guest}-${space.text}`, guest, async () => {
-    await activate(b.locator('[data-switcher-item="join"]'));
-    // Paste a real invite, as a user would; never print it to the terminal.
-    await pasteInto(b.getByRole("textbox", { name: "Invite code or link", exact: true }), link);
-    await click(b, "button", "Join");
-    await b.getByRole("dialog", { name: "Join a Space", exact: true }).waitFor({ state: "hidden", timeout: 120_000 });
+    await nav(b, "People");
+    await activate(peopleSection(b, /^Friends/));
+    await click(b, "button", `Message ${ownerName}`);
+    const join = b.getByRole("button", { name: `Join ${space.name}`, exact: true });
+    await visible(join, 120_000);
+    await activate(join);
+    // The card opens Join a Space with the invite filled in; confirm it there.
+    const dialog = b.getByRole("dialog", { name: "Join a Space", exact: true });
+    await visible(dialog.getByRole("button", { name: "Join", exact: true }), 60_000);
+    await activate(dialog.getByRole("button", { name: "Join", exact: true }));
+    await dialog.waitFor({ state: "hidden", timeout: 120_000 });
     await textChannel(b, space.text);
   });
-  link = null;
 }
 
 async function say(ctx, sender, space, text, index) {
