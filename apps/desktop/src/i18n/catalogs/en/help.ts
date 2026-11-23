@@ -175,8 +175,8 @@ export const helpMessages = {
           a: "Ignoring hides the request and files that person's new requests silently for 7 days. You can still accept it from the Ignored list, or remove it so they can ask again.",
         },
         perSender: {
-          q: "If one person keeps sending requests",
-          a: "There's no overall cap, but one person gets 6 public and 32 invitation requests an hour by default. More are refused for that hour; it's per sender, so nobody can use up another person's allowance.",
+          q: "If one person keeps sending you requests",
+          a: "Your mailbox takes up to 6 requests an hour from the same person, or 32 through your invite link; more from them are refused until the next hour. It counts each sender on their own, so one spammer never blocks anyone else from reaching you.",
         },
         strikes: {
           q: "If you send requests too fast",

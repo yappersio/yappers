@@ -171,8 +171,8 @@ export const helpMessages: MessageCatalog["help"] = {
           a: "Yok saymak isteği gizler ve o kişinin yeni isteklerini 7 gün boyunca sessizce dosyalar. Yok sayılanlar listesinden yine kabul edebilir ya da kaldırıp yeniden istemesine izin verebilirsin.",
         },
         perSender: {
-          q: "Bir kişi sürekli istek gönderiyorsa",
-          a: "Toplam bir sınır yok, ama varsayılan olarak bir kişi saatte 6 herkese açık ve 32 davet isteği gönderebilir. Fazlası o saat için reddedilir; sınır gönderen kişiye göredir, kimse başkasının payını kullanamaz.",
+          q: "Biri sana sürekli istek gönderiyorsa",
+          a: "Posta kutun aynı kişiden saatte en fazla 6 istek alır, davet bağlantın üzerinden 32. Fazlası bir sonraki saate kadar reddedilir. Her gönderen ayrı sayılır, yani bir spamcı başkalarının sana ulaşmasını engelleyemez.",
         },
         strikes: {
           q: "İstekleri çok hızlı gönderirsen",
