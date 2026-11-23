@@ -942,9 +942,10 @@
     margin-inline-start: 0;
   }
 
-  /* The drawer unfolds from its own start edge, beside the door column, instead of sliding in
-     from the window's edge across the doors; closed, it is clipped to nothing where it stands. */
   .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-nav[data-drawer] {
+    /* The drawer unfolds from its own start edge, beside the door column, instead of sliding
+       in from the window's edge across the doors; closed, it is clipped to nothing where it
+       stands. */
     clip-path: inset(-48px -48px -48px 0);
     opacity: 1;
     transform: none;
