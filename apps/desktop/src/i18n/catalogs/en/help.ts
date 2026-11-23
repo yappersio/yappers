@@ -31,6 +31,18 @@ export const helpMessages = {
           q: "If you use your own mailbox server",
           a: "Wake-up push works with it too. Your server introduces itself to the push service with a message it signs, so nobody has to add it to a list. A push never carries message content.",
         },
+        wake: {
+          q: "If a wake-up notification arrives",
+          a: "It only says that a message or a call is waiting. It carries no sender, text, unread count or link; Yappers fetches the copy from your mailbox and opens it on your device.",
+        },
+        delivery: {
+          q: "If a message says Sent but not Delivered",
+          a: "Sent means your mailbox took the copy or a direct connection accepted it. Delivered means one of their devices confirmed it arrived. Read comes from a mailbox receipt; a direct friend receipt has no Read.",
+        },
+        editDelete: {
+          q: "If you edit or delete a message",
+          a: "An edit replaces the text for everyone and the newest edit wins. Delete removes the message on the other side too when the change reaches it, though a device that already has it may keep it until then.",
+        },
       },
     },
     devices: {
@@ -55,6 +67,18 @@ export const helpMessages = {
         longOffline: {
           q: "If a device was offline for a long time",
           a: "It catches up from your other devices, your mailbox and Space members once it's back. After 30 days unseen it shows as inactive, yet it can still read new messages until you remove it.",
+        },
+        deviceLimit: {
+          q: "If you add a 33rd device",
+          a: "An account can have 32 active devices at once. Remove one you no longer use before pairing another; the old device can't erase what it already has.",
+        },
+        removeCleanup: {
+          q: "If you remove a device, can you delete what it sent",
+          a: "Removal stops it getting anything new but can't erase what it already holds. The dialog can delete messages it sent in the last hour, day or week, for everyone, in paced batches.",
+        },
+        historyMissing: {
+          q: "If a new device shows no old messages",
+          a: "Message history lives on devices, not a server, so a new device with no other device online starts empty. In a chat, Request history asks that friend to share their copy; they approve once, and the access lasts 7 days.",
         },
       },
     },
@@ -97,6 +121,22 @@ export const helpMessages = {
           q: "If you use a backup file",
           a: "Export backup saves an encrypted copy of your friends, Spaces, blocks and profile. Importing adds what's missing and takes settings from the file, unless it's older than your newest backup.",
         },
+        restoreMessages: {
+          q: "If you restore with your words, do messages come back",
+          a: "The words restore your account, not your chats. Messages come back only if another device, a friend who shares the history, or a Space member still has them; a backup file contains none.",
+        },
+        backupSize: {
+          q: "If you wonder how big a backup is",
+          a: "A backup file is at most 16 MiB. It holds friends, Spaces, blocks, profile and settings, never messages or attachments, and it is padded so its size doesn't show how many you have.",
+        },
+        buddyMutual: {
+          q: "If a friend wants to keep your backup",
+          a: "You must trust each other: one-way trust only exchanges statements, and no file moves. When checked, your buddy proves it holds the exact copy.",
+        },
+        revealWords: {
+          q: "If you show your recovery words",
+          a: "Yappers asks for your app password, or for your device's own confirmation if you haven't set one. A web page or screen share can't approve it.",
+        },
       },
     },
     people: {
@@ -129,6 +169,22 @@ export const helpMessages = {
         groupSize: {
           q: "How many people a group holds",
           a: "A group holds up to 1,000 people. For a bigger community, use a Space.",
+        },
+        ignored: {
+          q: "If you ignore a friend request",
+          a: "Ignoring hides the request and files that person's new requests silently for 7 days. You can still accept it from the Ignored list, or remove it so they can ask again.",
+        },
+        perSender: {
+          q: "If one person keeps sending requests",
+          a: "There's no overall cap, but one person gets 6 public and 32 invitation requests an hour by default. More are refused for that hour; it's per sender, so nobody can use up another person's allowance.",
+        },
+        strikes: {
+          q: "If you send requests too fast",
+          a: "Going over the rate or faking the spam check adds a strike. Each strike halves your hourly request limit for the rest of that UTC day, down to one; an honest request below the work level is only dropped.",
+        },
+        friendCode: {
+          q: "If a friend code stops working",
+          a: "A short friend code lasts 24 hours and changes daily. Your permanent code or QR works until you change it.",
         },
       },
     },
@@ -167,6 +223,26 @@ export const helpMessages = {
           q: "If you leave a Space",
           a: "You lose access to its channels. Only a new invite lets you back in.",
         },
+        memberLimit: {
+          q: "If a Space gets very large",
+          a: "A Space holds up to 5,000 members, and a group up to 1,000. For a larger community, split it into more than one Space.",
+        },
+        joinPolicy: {
+          q: "If a Space link won't let you in",
+          a: "A Space can be invite-only, ask a member to approve each link join, or let anyone with the link in. Links can also expire, have a use limit, or need approval; ask a member for a fresh one.",
+        },
+        ownership: {
+          q: "If the owner hands over a Space",
+          a: "The Space moves only when the chosen person accepts. If two people accept at once, it has no owner until all but one step back.",
+        },
+        mirrorLimit: {
+          q: "If you change a mirror's storage limit",
+          a: "A mirrored Space keeps files up to 25 GB by default; you can set 1 GB or more, or unlimited. One device can mirror up to 256 Spaces, and only while Yappers is running.",
+        },
+        spaceCap: {
+          q: "If you reach the Space limit",
+          a: "An account can be in 200 Spaces at once. Leave one before joining or creating another.",
+        },
       },
     },
     apps: {
@@ -204,6 +280,14 @@ export const helpMessages = {
           q: "If someone is removed or loses a permission",
           a: "They can't send new updates, but past ones stay, like messages. An update that crossed the change may stay on devices that already applied it. To clear a room, replace its app.",
         },
+        polls: {
+          q: "If you make a poll",
+          a: "A poll has 2 to 10 options, a 300-character question and 80-character options. Votes can be changed or withdrawn, and each person has one current vote.",
+        },
+        appSize: {
+          q: "If a mini app is too large",
+          a: "A mini app file can be up to 10 MiB. Bigger ones are refused before they are added.",
+        },
       },
     },
     media: {
@@ -225,6 +309,27 @@ export const helpMessages = {
           q: "Why stickers load on their own",
           a: "Stickers come from your friends and Spaces, not from another service, so they download by themselves.",
         },
+        callSize: {
+          q: "If a call gets very large",
+          a: "A call holds up to 75 people. Video and screen share use the same call.",
+        },
+        callRing: {
+          q: "If a call isn't answered",
+          a: "A direct call rings for 30 seconds; one device's dial gives up after 15 seconds. A call can last up to 24 hours, and Yappers doesn't record calls.",
+        },
+      },
+    },
+    files: {
+      title: "Files and photos",
+      entries: {
+        receivedFile: {
+          q: "If you receive a file",
+          a: "Yappers checks the type and dangerous extensions, re-encodes images, and checks archives for entries that could run or escape. It isn't an antivirus, so don't open files you don't trust.",
+        },
+        photoMetadata: {
+          q: "If you send a photo",
+          a: "Yappers strips location and other hidden details from photos, and from documents, audio and video by default. If a format can't be cleaned, it tells you and you decide whether to send.",
+        },
       },
     },
     privacy: {
@@ -241,6 +346,52 @@ export const helpMessages = {
         sharing: {
           q: "If an account you're not using keeps sharing",
           a: "With Notices and sharing, it keeps its Spaces and files available to others. It pauses on battery or metered networks, and people in your Spaces may see that these accounts share a device.",
+        },
+        inactiveModes: {
+          q: "If you keep an unused account signed in",
+          a: "By default it runs in the background for messages, calls and notices. Notices and sharing also serves its Spaces and files; Off leaves only push notifications. On a phone, only the open account runs.",
+        },
+        appLock: {
+          q: "If you lock Yappers",
+          a: "With an app password, Yappers starts locked and nothing connects until you unlock. Locking it later keeps sync, calls and transfers running, but notifications stop showing content.",
+        },
+      },
+    },
+    privacyServers: {
+      title: "Privacy and servers",
+      entries: {
+        serversSee: {
+          q: "If you wonder what Yappers' servers see",
+          a: "Relays see connections, addresses and timing, but not messages or files. The mailbox sees envelope details such as size and timing, not what's inside. The push service sees your device token and whether a message or call is waiting.",
+        },
+        standardPrivate: {
+          q: "If you compare Standard and Private mode",
+          a: "Standard tries a direct connection, which shows your network address to the other device. Private skips public paths and shares only local addresses on your own Wi-Fi; everything else goes through relays you trust.",
+        },
+        publicFallback: {
+          q: "If our relays are unreachable",
+          a: "In Standard mode Yappers waits 45 seconds, checks its own relays, and if none answers, borrows public relays as a last resort. It leaves them as soon as one of its own relays answers. Private mode never uses them.",
+        },
+        ownRelay: {
+          q: "If you run your own relay",
+          a: "You can add up to three relays of your own and use them instead of the defaults. A relay suggested by a Space is used only after you trust that Space.",
+        },
+      },
+    },
+    limits: {
+      title: "Limits",
+      entries: {
+        messageLength: {
+          q: "If a message is very long",
+          a: "A message can hold up to 4,000 characters, including captions and edits. Longer text is refused before it is sent.",
+        },
+        fileSize: {
+          q: "If a file is very large",
+          a: "A file can be up to 64 GiB. Yappers splits it into 1 MiB encrypted pieces and checks each piece as it downloads.",
+        },
+        messageRate: {
+          q: "If you send messages very fast",
+          a: "In a Space channel, one person can send 5 new messages in 5 seconds. Slow mode can be stricter.",
         },
       },
     },
