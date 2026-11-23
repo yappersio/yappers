@@ -33,7 +33,10 @@ export const screenShareMessages = {
   sharing: "Wird geteilt",
   showShareDetails: "Freigabedetails anzeigen",
   hideShareDetails: "Freigabedetails ausblenden",
-  watchingShort: (count: number) => `${count} schauen zu`,
+  watchingShort: (count: number) => {
+    const plural = new Intl.PluralRules("de-DE").select(count);
+    return plural === "one" ? "1 schaut zu" : `${count} schauen zu`;
+  },
   watchingCount: (count: number) => {
     if (count === 0) return "Noch schaut niemand zu";
     const plural = new Intl.PluralRules("de-DE").select(count);

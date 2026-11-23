@@ -653,10 +653,11 @@ export const scopedSpacesMessages = {
   joinLinkApprovalLabel: "Jeden Beitritt genehmigen",
   joinLinksHeading: "Aktive Links",
   joinLinksLoading: "Links werden geladen…",
-  joinLinkUsed: (uses: number, maxUses: number | null): string =>
-    maxUses === null
-      ? `Verwendet: ${uses} Mal`
-      : `${uses} von ${maxUses} Verwendungen`,
+  joinLinkUsed: (uses: number, maxUses: number | null): string => {
+    if (maxUses === null) return `Verwendet: ${uses} Mal`;
+    const plural = new Intl.PluralRules("de-DE").select(maxUses);
+    return `${uses} von ${maxUses} ${plural === "one" ? "Verwendung" : "Verwendungen"}`;
+  },
   joinLinkLeft: (remaining: Remaining | null): string => {
     if (remaining === null) return "Kein Ablauf";
     switch (remaining.unit) {
