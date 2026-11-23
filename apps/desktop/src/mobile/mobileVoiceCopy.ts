@@ -1,3 +1,6 @@
 import { useI18n } from "../i18n/I18nProvider";
-const copy={en:{inCall:"In the call",aloneShort:"Just you for now",inviteShort:"Invite",liveCall:"Live call",voiceChannel:"Voice channel",routeFailed:"Audio output could not change. Try again.",participantsFailed:"Participants could not load.",idleMuted:"Your microphone was muted after 10 minutes of silence.",speaker:"Speaker",earpiece:"Earpiece",wired:"Headphones",bluetooth:"Bluetooth",other:"Audio output",participants:"Participants",participant:"Participant",connecting:"Connecting",notJoined:"Not joined",output:"Audio output",bluetoothPermission:"Allow Nearby devices in Android settings to use Bluetooth audio.",retry:"Try again",holdToTalk:"Hold to talk",talking:"Talking"},tr:{inCall:"Sestekiler",aloneShort:"Şimdilik yalnızsın",inviteShort:"Davet et",liveCall:"Sesli arama",voiceChannel:"Ses kanalı",routeFailed:"Ses çıkışı değiştirilemedi. Tekrar dene.",participantsFailed:"Katılımcılar yüklenemedi.",idleMuted:"10 dakika sessizlikten sonra mikrofonun kapatıldı.",speaker:"Hoparlör",earpiece:"Ahize",wired:"Kulaklık",bluetooth:"Bluetooth",other:"Ses çıkışı",participants:"Katılımcılar",participant:"Katılımcı",connecting:"Bağlanıyor",notJoined:"Katılmadın",output:"Ses çıkışı",bluetoothPermission:"Bluetooth için Android ayarlarından yakındaki cihaz iznini ver.",retry:"Tekrar dene",holdToTalk:"Basılı tut, konuş",talking:"Konuşuyorsun"}} as const;
-export function useMobileVoiceCopy(){return copy[useI18n().locale];}
+
+/** The mobile voice UI's words, from the shared catalog. */
+export function useMobileVoiceCopy() {
+  return useI18n().messages.mobile.voice;
+}

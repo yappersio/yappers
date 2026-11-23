@@ -106,4 +106,9 @@ export const commonMessages: MessageCatalog["common"] = {
     mebibytesPerSecond: "MB/sn",
     day: "gün",
   },
+  fileFilters: {
+    zip: "ZIP arşivi",
+    text: "Metin",
+    backup: "Yappers hesap yedeği",
+  },
 };

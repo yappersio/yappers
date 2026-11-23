@@ -252,7 +252,7 @@ function PollVoters({
   naming: ScopedAuthorNaming;
   onOpen?(option: number): void;
 }) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
   const text = messages.scopedSpaces;
   const [state, setState] = useState<VotersState>(CLOSED);
   const open = state.status !== "closed";
@@ -297,7 +297,7 @@ function PollVoters({
         data-numeric=""
         className="hub-has-scope hub-scope-poll hub-has-part hub-part-voters-toggle"
       >
-        {new Intl.NumberFormat().format(count)}
+        {new Intl.NumberFormat(localeTag).format(count)}
         <span data-type="meta"> · {percent}%</span>
       </button>
       {state.status !== "closed" && (

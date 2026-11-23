@@ -1,0 +1,26 @@
+import type { MessageCatalog } from "../../types";
+
+export const updatesMessages: MessageCatalog["updates"] = {
+  managedByPlay: "Güncellemeler Google Play üzerinden yapılır.",
+  openPlay: "Google Play'i aç",
+  title: "Güncelleme var",
+  about: "Uygulama güncellemeleri",
+  current: "Mevcut sürüm",
+  check: "Güncelleme ara",
+  checking: "Kontrol ediliyor…",
+  latest: "Yappers güncel.",
+  notes: "Sürüm notları",
+  empty: "Sürüm notu yok.",
+  download: "İndir ve yeniden aç",
+  androidDownload: "İndir ve yükle",
+  later: "Daha sonra",
+  cancel: "Vazgeç",
+  retry: "Tekrar dene",
+  install: "Yükleyiciyi aç",
+  restart: "Yeniden başlat",
+  downloading: "İndiriliyor…",
+  installing: "Yükleniyor…",
+  handoff: "Yükleyicide devam et. İstenirse Yappers'a izin ver, sonra “Yükleyiciyi aç”a dokun.",
+  cancelled: "İndirme iptal edildi. Mevcut sürüm çalışmaya devam ediyor.",
+  safety: "İndirme doğrulanana kadar Yappers çalışmaya devam eder.",
+};

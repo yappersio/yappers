@@ -5,13 +5,12 @@ import { commandErrorMessage } from "../../i18n/commandErrors";
 import { SettingsGroup, SettingsRow } from "../settings/SettingsPage";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { checkForUpdates, initializeUpdateVersion, openPlayStore, playManagesUpdates, updatesSupported, updateStore } from "./updateStore";
-import { updateCopy } from "./updateCopy";
 export function SettingsUpdates() {
   const state = useStore(updateStore);
-  const { locale } = useI18n();
+  const { messages, locale } = useI18n();
   useEffect(() => { void initializeUpdateVersion().catch(() => undefined); }, []);
   if (!updatesSupported() && !playManagesUpdates()) return null;
-  const text = updateCopy[locale];
+  const text = messages.updates;
   const busy = ["checking", "downloading", "cancelling", "installing"].includes(state.phase);
   const play = playManagesUpdates();
   // A settings row (F02): the version left, the action right of it.

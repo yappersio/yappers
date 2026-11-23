@@ -43,6 +43,8 @@ import {
 } from "react";
 
 import { FEATURES } from "../../theme/featureSupport";
+import { useOptionalI18n } from "../../../i18n/I18nProvider";
+import { formatNumber } from "../../../i18n/format";
 import { HubIconButton } from "../primitive/HubButton";
 import { HubMenu } from "../primitive/HubMenu";
 import { HubTextArea } from "../primitive/HubTextArea";
@@ -219,6 +221,7 @@ export function HubComposer({
 }: HubComposerProps) {
   const feedbackId = useId();
   const counterId = useId();
+  const localeTag = useOptionalI18n()?.localeTag ?? "en";
   const lastContext = useRef<ComposerContext | null>(null);
   if (context !== undefined && context !== null) lastContext.current = context;
   const shownContext = context ?? lastContext.current;
@@ -491,7 +494,7 @@ export function HubComposer({
     context.onCancel();
   }
 
-  const counterText = labels.counter ?? defaultCounter;
+  const counterText = labels.counter ?? ((value: number, max: number) => defaultCounter(value, max, localeTag));
 
   const describedBy = [feedback === null ? null : feedbackId, counterVisible ? counterId : null]
     .filter((id): id is string => id !== null)
@@ -712,10 +715,8 @@ function composerKey(event: KeyboardEvent<HTMLElement>): ComposerKey {
   };
 }
 
-const numbers = new Intl.NumberFormat();
-
-function defaultCounter(value: number, max: number): string {
-  return `${numbers.format(value)} / ${numbers.format(max)}`;
+function defaultCounter(value: number, max: number, localeTag: string): string {
+  return `${formatNumber(value, localeTag, 0)} / ${formatNumber(max, localeTag, 0)}`;
 }
 
 /** The visible height a phone field's cap reads: the visual viewport, or less where the native window reports less. */

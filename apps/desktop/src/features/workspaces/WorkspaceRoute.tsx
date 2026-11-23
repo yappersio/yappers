@@ -46,7 +46,6 @@ import { isWorkspaceEditingTarget, neighboringWindow } from "./input/interaction
 import { isWorkspaceOwnerCurrent, type WorkspaceOperationOwner as OperationOwner } from "./input/ownerScope";
 import { WorkspaceWindow, workspaceSourceIcon } from "./view/WorkspaceWindow";
 import { WorkspaceDropGuide } from "./view/WorkspaceDropGuide";
-import { workspaceCopy } from "./view/workspaceCopy";
 import "../../styles/features/workspaces.css";
 import "../../styles/features/workspace-drop-guide.css";
 
@@ -56,7 +55,7 @@ interface FormSession { kind: "rename" | "save"; anchor: HTMLElement | null; own
 
 export function WorkspaceRoute(props: Props) {
   const { locale, messages } = useI18n();
-  const text = workspaceCopy[locale];
+  const text = messages.workspaces;
   const state = useWorkspaceState();
   const workspace = state.document.workspaces[state.document.activeWorkspaceId];
   const hasWindows = Object.keys(workspace.windows).length > 0;
@@ -157,8 +156,8 @@ export function WorkspaceRoute(props: Props) {
   useEffect(() => { setMenu(null); setInspector(null); setAppearance(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
   useEffect(() => {
     if (!state.error || !ready) return;
-    toast.show({ tone: "warning", title: locale === "tr" ? "Düzen bu cihaza kaydedilemedi." : "The layout could not be saved on this device.", owner: "workspace", dedupeKey: `workspace-storage:${props.accountId}`, action: { label: locale === "tr" ? "Yeniden dene" : "Retry", onAction: () => { if (isCurrentOwner(owner)) workspaceStore.retryWrite(); } } });
-  }, [state.error, ready, locale, props.accountId, isCurrentOwner, owner]);
+    toast.show({ tone: "warning", title: text.layoutSaveFailed, owner: "workspace", dedupeKey: `workspace-storage:${props.accountId}`, action: { label: messages.common.retry, onAction: () => { if (isCurrentOwner(owner)) workspaceStore.retryWrite(); } } });
+  }, [state.error, ready, text.layoutSaveFailed, messages.common.retry, props.accountId, isCurrentOwner, owner]);
 
   useLayoutEffect(() => {
     const element = stage.current;
@@ -240,8 +239,8 @@ export function WorkspaceRoute(props: Props) {
     workspaceStore.closeWindow(id, before.id);
     setMenu(null);
     requestAnimationFrame(() => { if (!isCurrentOwner(owner)) return; const next = workspaceStore.getSnapshot().document.workspaces[owner.workspaceId].focusedId; if (next) focusWindow(next, true); else stage.current?.focus(); });
-    toast.show({ tone: "info", title: text.close, owner: "workspace", action: { label: locale === "tr" ? "Geri al" : "Undo", onAction: () => { if (isCurrentOwner(owner)) workspaceStore.updateWorkspace(owner.workspaceId, current => current.windows[id] ? current : insertWindow(current, before.windows[id], geometry.current)); } } });
-  }, [focusWindow, locale, text.close, isCurrentOwner, owner]);
+    toast.show({ tone: "info", title: text.close, owner: "workspace", action: { label: text.undo, onAction: () => { if (isCurrentOwner(owner)) workspaceStore.updateWorkspace(owner.workspaceId, current => current.windows[id] ? current : insertWindow(current, before.windows[id], geometry.current)); } } });
+  }, [focusWindow, text.close, text.undo, isCurrentOwner, owner]);
   const promote = useCallback((id: string) => {
     if (!isCurrentOwner(owner)) return;
     const before = activeWorkspace.current;
