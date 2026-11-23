@@ -12,7 +12,7 @@ use hub_core::{
 };
 
 #[test]
-fn three_thousand_friends_and_two_hundred_spaces_always_fit_the_sealed_backup() {
+fn three_thousand_friends_and_one_thousand_twenty_four_spaces_always_fit_the_sealed_backup() {
     let fixture = Fixture::new();
     let local = fixture.identity.account_id();
     #[cfg(windows)]
@@ -127,7 +127,7 @@ fn three_thousand_friends_and_two_hundred_spaces_always_fit_the_sealed_backup() 
         .map(|route| (route.account_id, route.endpoints.as_slice()[0]))
         .collect::<Vec<_>>();
     snapshot.spaces = BoundedVec::new(
-        (1_u64..=200)
+        (1_u64..=1_024)
             .map(|n| {
                 let mut id = [0; 32];
                 id[..8].copy_from_slice(&n.to_be_bytes());
@@ -146,7 +146,7 @@ fn three_thousand_friends_and_two_hundred_spaces_always_fit_the_sealed_backup() 
     snapshot.relationships = BoundedVec::new(relationships).unwrap();
     crate::account_state_export::budget::fit(&mut snapshot, &activity).unwrap();
     assert_eq!(snapshot.contacts.len(), 3_000);
-    assert_eq!(snapshot.spaces.len(), 200);
+    assert_eq!(snapshot.spaces.len(), 1_024);
     let saved = snapshot.relationships.len();
     assert!(saved > 0 && saved < 3_000);
     assert!(
@@ -173,16 +173,18 @@ fn three_thousand_friends_and_two_hundred_spaces_always_fit_the_sealed_backup() 
         .unwrap();
     assert!(bytes.len() < hub_core::account_backup::MAX_ACCOUNT_BACKUP_BYTES);
     println!(
-        "R6B1 friendship bundle={per_friend} bytes, list+one-route={} bytes, friends=3000 spaces=200 sealed={} bytes included={saved} waiting={}",
+        "R6B1 friendship bundle={per_friend} bytes, list+one-route={} bytes, friends=3000 spaces=1024 sealed={} bytes included={saved} waiting={}",
         postcard::experimental::serialized_size(&snapshot.contacts.as_slice()[0]).unwrap()
             + postcard::experimental::serialized_size(&snapshot.contact_reachability.as_slice()[0])
                 .unwrap(),
         bytes.len(),
         3_000 - saved
     );
-    // Oversized low-priority desktop documents do not strand any recovery-list entry.
+    // Oversized low-priority desktop documents do not strand any recovery-list entry. The
+    // 32-document bound times the 512 KiB value bound is the whole export ceiling, so these
+    // alone force the preference region to shed them.
     snapshot.preferences.desktop_documents = BoundedVec::new(
-        (0..8)
+        (0..32)
             .map(|n| ExportPreferenceDocument {
                 key: BoundedString::new(format!("document-{n}")).unwrap(),
                 value: BoundedString::new("x".repeat(512 * 1024)).unwrap(),
@@ -192,8 +194,9 @@ fn three_thousand_friends_and_two_hundred_spaces_always_fit_the_sealed_backup() 
     .unwrap();
     crate::account_state_export::budget::fit(&mut snapshot, &activity).unwrap();
     assert_eq!(snapshot.contacts.len(), 3_000);
-    assert_eq!(snapshot.spaces.len(), 200);
+    assert_eq!(snapshot.spaces.len(), 1_024);
     assert!(snapshot.omitted.preferences > 0);
+    assert!(snapshot.preferences.desktop_documents.is_empty());
     assert!(
         encode_canonical_body(&snapshot).unwrap().len()
             < hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES
