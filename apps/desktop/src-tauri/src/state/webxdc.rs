@@ -84,6 +84,9 @@ pub(crate) enum WebxdcHostError {
     /// The bundle is larger than the 10 MB the host reads; it never runs.
     #[error("the mini app bundle is larger than 10 MB")]
     BundleTooLarge,
+    /// The mini app bundle changed since the UI trusted it; it never runs.
+    #[error("the mini app bundle changed since it was trusted")]
+    BundleChanged,
     #[error("the mini app state is unavailable")]
     StateUnavailable,
 }
@@ -278,6 +281,7 @@ impl DesktopState {
     pub(crate) async fn webxdc_storage_open(
         &self,
         instance_hex: &str,
+        expected_bundle_hash: Option<[u8; 32]>,
     ) -> Result<WebxdcPreparedStorage, WebxdcHostError> {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -301,6 +305,11 @@ impl DesktopState {
             .instance(account, &instance)
             .map_err(|_| WebxdcHostError::StateUnavailable)?
             .ok_or(WebxdcHostError::InstanceUnavailable)?;
+        if !expected_bundle_matches(expected_bundle_hash, record.bundle_hash) {
+            drop(operation);
+            device.lock();
+            return Err(WebxdcHostError::BundleChanged);
+        }
         let blobs = self
             .content_blobs
             .lock()
@@ -365,6 +374,12 @@ impl DesktopState {
                 return Err(error);
             }
         };
+        // B1: the bytes must be the app the message named, not another file served under it.
+        if !bundle_matches_hash(&bundle, record.bundle_hash) {
+            drop(operation);
+            device.lock();
+            return Err(WebxdcHostError::BundleMismatch);
+        }
         let key = WebxdcStorageKey::for_device(device.signing_device());
         let address_key = hub_crypto::WebxdcAddressKey::for_instance_salt(&record.salt);
         let self_addr = address_key.account_addr(account);
@@ -756,7 +771,7 @@ impl DesktopState {
     ) -> Result<String, DesktopStateError> {
         let room_id = super::scoped_spaces::parse_scoped_room_id(change.room_id)?;
         let channel_id = super::scoped_spaces::parse_scoped_channel_id(change.channel_id)?;
-        let bundle_hash = hub_app::app_bundle_hash(&change.bundle);
+        let bundle_hash = hub_core::webxdc::app_bundle_hash(&change.bundle);
         let size = change.bundle.len() as u64;
         // Refused before the file is published: no `install_app`, or a reset in ledger mode.
         let scoped = self.app.scoped_rooms();
@@ -1178,6 +1193,7 @@ fn probe_record(
         salt,
         manifest_name: "Hostile probe".to_owned(),
         icon_hash: None,
+        bundle_hash: [0x5f; 32],
         bundle: hub_store::WebxdcBundleRef {
             content_id: hub_core::ids::ContentId::from_bytes([0x5d; 32]),
             ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x5e; 32]),
@@ -1220,11 +1236,41 @@ pub(crate) fn storage_bytes(local: &BTreeMap<String, String>) -> usize {
         .fold(0_usize, usize::saturating_add)
 }
 
+/// Whether the row's hash is the one the UI trusted. `None` is the runtime probe only.
+fn expected_bundle_matches(expected: Option<[u8; 32]>, actual: [u8; 32]) -> bool {
+    expected.is_none_or(|expected| expected == actual)
+}
+
+/// Whether `bundle` is the app content `expected` names. One BLAKE3 function
+/// serves the wire, the pin and this check.
+fn bundle_matches_hash(bundle: &[u8], expected: [u8; 32]) -> bool {
+    hub_core::webxdc::app_bundle_hash(bundle) == expected
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hub_app::webxdc::encode_instance_hex;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_bundle_whose_bytes_do_not_match_the_named_hash_is_refused() {
+        let bytes = b"PK\x05\x06 a bundle";
+        let expected = hub_core::webxdc::app_bundle_hash(bytes);
+        assert!(bundle_matches_hash(bytes, expected));
+        assert!(!bundle_matches_hash(
+            b"PK\x05\x06 a changed bundle",
+            expected
+        ));
+    }
+
+    #[test]
+    fn an_open_with_a_different_expected_hash_is_refused() {
+        assert!(expected_bundle_matches(Some([7; 32]), [7; 32]));
+        assert!(!expected_bundle_matches(Some([7; 32]), [8; 32]));
+        // Only the runtime probe opens without a claimed hash.
+        assert!(expected_bundle_matches(None, [8; 32]));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_close_save_for_a_deleted_instance_writes_no_orphan_row() {

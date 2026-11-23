@@ -768,6 +768,7 @@ fn apply_webxdc_in_write(
             salt: webxdc.salt,
             manifest_name: webxdc.manifest_name.clone(),
             icon_hash: webxdc.icon_hash,
+            bundle_hash: webxdc.bundle_hash,
             bundle: crate::WebxdcBundleRef::from(&webxdc.bundle),
             next_sequence: 1,
             next_serial: 1,
@@ -1512,6 +1513,7 @@ fn prepared_webxdc(
         salt: app.salt,
         manifest_name: app.manifest_name.as_str().to_owned(),
         icon_hash: app.icon_hash,
+        bundle_hash: app.bundle_hash,
         bundle,
         created_at_ms: identity.created_at_ms,
     })

@@ -284,6 +284,10 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Bir mini uygulama çok büyükse",
           a: "Bir mini uygulama dosyası en fazla 10 MiB olabilir. Daha büyükleri eklenmeden önce reddedilir.",
         },
+        asksForWords: {
+          q: "Bir mini uygulama kurtarma kelimelerini isterse",
+          a: "Bu bir dolandırıcılıktır. Bir mini uygulama kurtarma kelimelerini, parolanı veya kart bilgilerini asla istemez. Kapat ve gönderene bildir.",
+        },
       },
     },
     media: {
