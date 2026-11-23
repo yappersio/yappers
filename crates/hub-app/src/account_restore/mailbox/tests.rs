@@ -1,9 +1,5 @@
 //! Real recovery exceeds twelve old download turns and still completes in one progressing gather.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing
-)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 use super::*;
 use crate::{
     LocalDeviceNode,
@@ -65,7 +61,6 @@ fn four_store_catalog() -> MailboxCatalog {
 /// HUNT-sync-backup-1: more than three configured mailboxes must not disable the whole mailbox
 /// recovery path; the restore still gathers from the bounded source set.
 #[tokio::test]
-#[ignore = "HUNT-sync-backup-1: four configured mailboxes disable mailbox recovery"]
 async fn a_catalog_of_four_mailboxes_still_restores() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
@@ -78,6 +73,29 @@ async fn a_catalog_of_four_mailboxes_still_restores() {
     assert!(
         stores.len() <= 3,
         "the restore keeps its bounded source set: {stores:?}"
+    );
+}
+
+/// HUNT-sync-backup-1: the owned branch also keeps at most three sources, newest signed roster
+/// first, and fills the rest from the catalog.
+#[test]
+fn four_owned_stores_choose_the_three_newest() {
+    let store = |byte| StoreId::from_bytes([byte; 16]);
+    let owned = vec![
+        (store(1), (4, 0)),
+        (store(2), (9, 0)),
+        (store(3), (9, 1)),
+        (store(4), (1, 0)),
+    ];
+    assert_eq!(
+        choose_sources(owned, [store(5)]),
+        vec![store(3), store(2), store(1)],
+        "three newest owned stores, no catalog entry"
+    );
+    assert_eq!(
+        choose_sources(vec![(store(1), (1, 0))], [store(2), store(3), store(4)]),
+        vec![store(1), store(2), store(3)],
+        "owned first, then catalog entries in their stable order"
     );
 }
 

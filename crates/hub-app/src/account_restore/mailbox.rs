@@ -65,8 +65,9 @@ impl GatheredMailboxRecovery {
 }
 
 /// Uses already owned/retained stores, or the explicitly configured small source
-/// set on a words-only device. A larger configuration needs explicit selection;
-/// it cannot silently fan out root recovery to every catalog entry.
+/// set on a words-only device. Owned stores come first, newest signed roster first,
+/// then catalog entries; at most three are gathered. A larger configuration needs
+/// explicit selection; it cannot silently fan out root recovery to every catalog entry.
 pub(super) async fn source_ids(
     app: &Arc<crate::HubApp>,
     account: AccountId,
@@ -86,21 +87,55 @@ pub(super) async fn source_ids(
     .await
     .map_err(|_| AccountRestoreReason::InvalidHistory)?
     .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    if !owned.stores.is_empty() {
-        return Ok(owned.stores);
+    let mut owned_rows = Vec::with_capacity(owned.stores.len());
+    for store in owned.stores {
+        let rank = app
+            .store()
+            .mailbox()
+            .store_control(account, store)
+            .ok()
+            .flatten()
+            .and_then(|row| row.roster.decode().ok())
+            .map_or((0, 0), |roster| (roster.revision, roster.epoch));
+        owned_rows.push((store, rank));
     }
     let catalog = app
         .mailbox_catalog()
-        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-    let stores = catalog
-        .stores()
-        .take(4)
-        .map(|source| source.pin().store_id())
-        .collect::<Vec<_>>();
-    if stores.len() > 3 {
-        return Err(AccountRestoreReason::Unsupported);
+        .map(|catalog| {
+            catalog
+                .stores()
+                .map(|source| source.pin().store_id())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(choose_sources(owned_rows, catalog))
+}
+
+/// The at most three recovery sources: owned stores first, newest signed roster first, then the
+/// catalog's entries that are not owned, all in the catalog's stable order.
+fn choose_sources(
+    mut owned: Vec<(StoreId, (u64, u32))>,
+    catalog: impl IntoIterator<Item = StoreId>,
+) -> Vec<StoreId> {
+    owned.sort_by_key(|(store, rank)| (std::cmp::Reverse(*rank), *store));
+    let mut selected = Vec::with_capacity(3);
+    for (store, _) in owned {
+        if selected.len() == 3 {
+            break;
+        }
+        if !selected.contains(&store) {
+            selected.push(store);
+        }
     }
-    Ok(stores)
+    for store in catalog {
+        if selected.len() == 3 {
+            break;
+        }
+        if !selected.contains(&store) {
+            selected.push(store);
+        }
+    }
+    selected
 }
 
 /// Each source continues only while durable pages advance, within its explicit byte allowance.
