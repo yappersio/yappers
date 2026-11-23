@@ -981,16 +981,29 @@ fn holder_addresses(app: &HubApp, holder: AccountId) -> Vec<IrohEndpointAddr> {
         .unwrap_or_default()
 }
 
+/// Whether the search may ask accepted friends directly: never while a copy waits in the
+/// journal and never after one was installed. Offers still reach the open window through the
+/// rendezvous/locator path.
+fn direct_friend_asks_allowed(
+    pending_version: Option<u64>,
+    installed_version: Option<u64>,
+) -> bool {
+    pending_version.is_none() && installed_version.is_none()
+}
+
 /// #59: queues every accepted friend not asked within [`FRIEND_ASK_EVERY`] for a direct ask.
 fn queue_friend_asks(
     app: &HubApp,
     identity: LocalIdentity,
     asked: &mut std::collections::BTreeMap<AccountId, Instant>,
     direct: &mut std::collections::VecDeque<(IrohEndpointAddr, AccountId)>,
+    installed_version: Option<u64>,
 ) {
     // #59 review item 6: once a copy waits in the journal, no friend is asked again; the
-    // install (or the person) decides, and no full copy is downloaded every minute.
-    if pending_version(app).is_some() {
+    // install (or the person) decides, and no full copy is downloaded every minute. After an
+    // install only the rendezvous path looks for a higher copy, so the open search window does
+    // not re-download every friend's copy for days.
+    if !direct_friend_asks_allowed(pending_version(app), installed_version) {
         return;
     }
     let now = Instant::now();
@@ -1252,7 +1265,13 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             () = sleep_until(ask_friends_at) => {
                 ask_friends_at = None;
                 let Some(app) = app.upgrade() else { break };
-                queue_friend_asks(&app, search.identity, &mut asked, &mut direct);
+                queue_friend_asks(
+                    &app,
+                    search.identity,
+                    &mut asked,
+                    &mut direct,
+                    installed_version,
+                );
             }
             changed = async {
                 match invalidations.as_mut() {
@@ -1521,6 +1540,16 @@ mod tests {
             !app.offer_retrieved_backup_for_restore(&unreadable).unwrap(),
             "the unusable copy is not journaled again"
         );
+    }
+
+    /// HUNT-sync-backup-9: after an install the open search window does not re-download every
+    /// friend's copy on the direct-ask timer; only the rendezvous path remains.
+    #[test]
+    fn an_installed_copy_stops_direct_friend_redownloads() {
+        assert!(direct_friend_asks_allowed(None, None));
+        assert!(!direct_friend_asks_allowed(Some(1), None));
+        assert!(!direct_friend_asks_allowed(None, Some(2)));
+        assert!(!direct_friend_asks_allowed(Some(1), Some(2)));
     }
 
     /// HUNT-sync-backup-4: an adoption that has already chosen copy A must not overwrite a
