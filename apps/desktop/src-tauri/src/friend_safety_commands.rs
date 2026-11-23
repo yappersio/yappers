@@ -1,16 +1,27 @@
-//! Friend safety words: the six words both accounts derive from their ids, and this device's
+//! Friend safety words: each account's own six words, the friend's six words, and this device's
 //! local "verified" mark. Nothing is sent or synced; see `hub_app::FriendSafetyStatus`.
 
 use serde::Serialize;
 
 use crate::{account_host::Active, commands::CommandError};
 
-/// The words a friend's profile shows, and whether this device marked them verified.
+/// The two rows a friend's profile shows, and whether this device marked them verified.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FriendSafetyWordsDto {
-    words: Vec<&'static str>,
+    own_words: Vec<&'static str>,
+    peer_words: Vec<&'static str>,
     verified: bool,
+}
+
+impl FriendSafetyWordsDto {
+    fn from_status(status: hub_app::FriendSafetyStatus) -> Self {
+        Self {
+            own_words: status.own_words.to_vec(),
+            peer_words: status.peer_words.to_vec(),
+            verified: status.verified,
+        }
+    }
 }
 
 #[tauri::command]
@@ -42,10 +53,7 @@ pub async fn set_friend_safety_verified(
         state
             .app()
             .set_friend_safety_verified(identity.account_id(), peer, verified, now_ms)
-            .map(|status| FriendSafetyWordsDto {
-                words: status.words.to_vec(),
-                verified: status.verified,
-            })
+            .map(FriendSafetyWordsDto::from_status)
             .map_err(|_| "friend_safety_unavailable")
     })
     .map_err(CommandError::from_code)
@@ -64,9 +72,6 @@ fn friend_safety_status(
     state
         .app()
         .friend_safety_status(identity.account_id(), peer)
-        .map(|status| FriendSafetyWordsDto {
-            words: status.words.to_vec(),
-            verified: status.verified,
-        })
+        .map(FriendSafetyWordsDto::from_status)
         .map_err(|_| "friend_safety_unavailable")
 }

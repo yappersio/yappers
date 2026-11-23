@@ -8,7 +8,8 @@ import { friendSafetyKey, friendSafetyStore } from "./friendSafetyStore";
 
 const ACCOUNT = "a".repeat(64);
 const FRIEND = "b".repeat(64);
-const WORDS = ["nerve", "plug", "elephant", "nurse", "insect", "display"];
+const OWN_WORDS = ["stadium", "meadow", "still", "insect", "flight", "doll"];
+const PEER_WORDS = ["object", "box", "express", "clump", "wear", "grocery"];
 const text = enCatalog.friendSafety;
 
 /** The static markup escapes text the way React does. */
@@ -29,7 +30,8 @@ function renderContent(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
       <FriendSafetyWordsContent
         name="Aiko"
-        words={WORDS}
+        ownWords={OWN_WORDS}
+        peerWords={PEER_WORDS}
         verified={false}
         mismatch={false}
         busy={false}
@@ -66,12 +68,16 @@ afterEach(() => {
 });
 
 describe("the safety words dialog", () => {
-  it("shows six numbered words, the comparison line and both answers", () => {
+  it("shows both six-word rows, the comparison line and both answers", () => {
     const html = renderContent();
-    expect(html).toContain('data-part="words"');
-    expect(html.match(/data-part="word"/gu)).toHaveLength(6);
-    for (const word of WORDS) expect(html).toContain(word);
-    expect(html).toContain("Compare these with Aiko in person or on a call.");
+    expect(html.match(/data-part="words"/gu)).toHaveLength(2);
+    expect(html.match(/data-part="word"/gu)).toHaveLength(12);
+    expect(html).toContain('data-side="own"');
+    expect(html).toContain('data-side="peer"');
+    expect(html).toContain(inHtml(text.yourWords));
+    expect(html).toContain(inHtml(text.friendWords("Aiko")));
+    for (const word of [...OWN_WORDS, ...PEER_WORDS]) expect(html).toContain(word);
+    expect(html).toContain("Compare both rows with Aiko in person or on a call.");
     expect(html).toContain(inHtml(text.match));
     expect(html).toContain(inHtml(text.mismatch));
     expect(html).not.toContain('data-part="warning"');
@@ -97,13 +103,15 @@ describe("the safety words dialog", () => {
   it("reads the words in English even in Turkish, and translates the rest", () => {
     const html = renderContent({}, "tr");
     expect(html).toContain('lang="en"');
-    expect(html).toContain("nerve");
-    expect(html).toContain("Bunları Aiko ile");
+    expect(html).toContain("stadium");
+    expect(html).toContain("Senin kelimelerin");
+    expect(html).toContain("Aiko kişisinin kelimeleri");
+    expect(html).toContain("İki satırı Aiko ile");
     expect(html).toContain("Eşleşmiyor");
   });
 
   it("says when the local read failed", () => {
-    const html = renderContent({ words: null, failed: true });
+    const html = renderContent({ ownWords: null, peerWords: null, failed: true });
     expect(html).toContain(inHtml(text.loadFailed));
     expect(html).not.toContain('data-part="words"');
     expect(html).toContain(inHtml(text.close));
@@ -115,7 +123,11 @@ describe("the Verified chip", () => {
   it("shows for a verified friend only", () => {
     friendSafetyStore.setState({
       marks: {
-        [friendSafetyKey(ACCOUNT, FRIEND)]: { words: WORDS, verified: true },
+        [friendSafetyKey(ACCOUNT, FRIEND)]: {
+          ownWords: OWN_WORDS,
+          peerWords: PEER_WORDS,
+          verified: true,
+        },
       },
       failed: {},
     });

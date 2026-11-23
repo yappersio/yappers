@@ -62,7 +62,7 @@ export async function markFriendSafetyVerified(
   storeMark(friendSafetyKey(accountId, peerAccountId), mark);
 }
 
-/** A friend's words and this device's mark; `mark` is undefined until the local read finishes. */
+/** Both word rows and this device's mark; `mark` is undefined until the local read finishes. */
 export function useFriendSafety(
   accountId: string,
   peerAccountId: string,

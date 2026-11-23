@@ -3,33 +3,42 @@ import { invoke } from "@tauri-apps/api/core";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, exactKeys, record } from "./scopedValidation";
 
-/** The words both accounts derive, and this device's local verified mark. */
+/** Each account's own words and the two rows this device shows for one friend. */
 export interface FriendSafetyWords {
-  words: string[];
+  /** This account's words; the friend sees them as this person's row. */
+  ownWords: string[];
+  /** The friend's words; this person sees them as the friend's row. */
+  peerWords: string[];
+  /** This device's local verified mark. */
   verified: boolean;
 }
 
-/** The shared BIP39 list gives this many words to compare. */
+/** The shared BIP39 list gives this many words to each account's row. */
 export const FRIEND_SAFETY_WORD_COUNT = 6;
+
+function words(value: unknown, field: string): string[] {
+  const entries = array(value, `Friend safety words ${field}`);
+  if (
+    entries.length !== FRIEND_SAFETY_WORD_COUNT ||
+    !entries.every((word) => typeof word === "string" && /^[a-z]{3,16}$/u.test(word))
+  ) {
+    throw new BridgeValidationError(`Friend safety words ${field} are invalid`);
+  }
+  return entries as string[];
+}
 
 function parse(value: unknown): FriendSafetyWords {
   const status = record(value, "Friend safety words");
-  exactKeys(status, ["words", "verified"], "Friend safety words");
+  exactKeys(status, ["ownWords", "peerWords", "verified"], "Friend safety words");
   assertBoolean(status.verified, "Friend safety words verified");
-  const words = array(status.words, "Friend safety words words");
-  if (
-    words.length !== FRIEND_SAFETY_WORD_COUNT ||
-    !words.every((word) => typeof word === "string" && /^[a-z]{3,16}$/u.test(word))
-  ) {
-    throw new BridgeValidationError("Friend safety words are invalid");
-  }
   return {
-    words: words as string[],
+    ownWords: words(status.ownWords, "ownWords"),
+    peerWords: words(status.peerWords, "peerWords"),
     verified: status.verified === true,
   };
 }
 
-/** Reads the words for `peerAccountId` and whether this device marked them verified. */
+/** Reads both rows for `peerAccountId` and whether this device marked them verified. */
 export function getFriendSafetyWords(peerAccountId: string): Promise<FriendSafetyWords> {
   return invoke<unknown>("friend_safety_words", { peerAccountId }).then(parse);
 }

@@ -5,10 +5,11 @@ export const friendSafetyMessages: MessageCatalog["friendSafety"] = {
   title: "Güvenlik kelimeleri",
   tipLabel: "Güvenlik kelimeleri neyi kontrol eder",
   tip: (name: string) =>
-    `${name} ile altı kelimeyi karşılaştır. Eşleşiyorsa kimse hesap anahtarını değiştirmedi.`,
-  wordsLabel: (name: string) => `${name} için güvenlik kelimeleri`,
+    `İki satır altı kelimeyi ${name} ile karşılaştır. Eşleşiyorsa kimse hesap anahtarını değiştirmedi.`,
+  yourWords: "Senin kelimelerin",
+  friendWords: (name: string) => `${name} kişisinin kelimeleri`,
   intro: (name: string) =>
-    `Bunları ${name} ile yüz yüze ya da aramada karşılaştır. Eşleşiyorsa arada kimse yok.`,
+    `İki satırı ${name} ile yüz yüze ya da aramada karşılaştır. Eşleşiyorsa arada kimse yok.`,
   match: "Eşleşiyor — doğrulandı olarak işaretle",
   mismatch: "Eşleşmiyor",
   mismatchTitle: "Bu sohbete henüz güvenme",

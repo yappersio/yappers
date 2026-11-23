@@ -1,8 +1,8 @@
-//! Friend safety words use cases: the six words two accounts derive from their ids, and the
+//! Friend safety words use cases: each account's own six words, the friend's six words, and the
 //! device-local "verified" mark for one friend. Nothing here is authored, signed, sent or synced.
 
 use hub_core::ids::AccountId;
-use hub_crypto::friend_safety::{FRIEND_SAFETY_WORDS, friend_safety_words};
+use hub_crypto::friend_safety::{FRIEND_SAFETY_WORDS, friend_safety_rows};
 use hub_store::StoreError;
 
 use crate::HubApp;
@@ -10,21 +10,25 @@ use crate::HubApp;
 /// What a friend's safety words dialog shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FriendSafetyStatus {
-    /// The words both sides derive, in the same order.
-    pub words: [&'static str; FRIEND_SAFETY_WORDS],
+    /// This account's words; the friend sees them as this person's row.
+    pub own_words: [&'static str; FRIEND_SAFETY_WORDS],
+    /// The friend's words; this person sees them as the friend's row.
+    pub peer_words: [&'static str; FRIEND_SAFETY_WORDS],
     /// Whether this device marked the friend verified.
     pub verified: bool,
 }
 
 impl HubApp {
-    /// The safety words for `peer_account_id` and this account, with this device's mark.
+    /// The two safety-word rows for `peer_account_id` and this account, with this device's mark.
     pub fn friend_safety_status(
         &self,
         account_id: AccountId,
         peer_account_id: AccountId,
     ) -> Result<FriendSafetyStatus, StoreError> {
+        let (own_words, peer_words) = friend_safety_rows(account_id, peer_account_id);
         Ok(FriendSafetyStatus {
-            words: friend_safety_words(account_id, peer_account_id),
+            own_words,
+            peer_words,
             verified: self
                 .store()
                 .friend_safety()

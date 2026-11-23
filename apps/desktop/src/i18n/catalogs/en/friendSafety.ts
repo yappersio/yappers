@@ -3,10 +3,11 @@ export const friendSafetyMessages = {
   title: "Safety words",
   tipLabel: "What safety words check",
   tip: (name: string) =>
-    `Compare six words with ${name}. If they match, nobody swapped their account key.`,
-  wordsLabel: (name: string) => `Safety words for ${name}`,
+    `Compare both rows of six words with ${name}. If they match, nobody swapped their account key.`,
+  yourWords: "Your words",
+  friendWords: (name: string) => `${name}'s words`,
   intro: (name: string) =>
-    `Compare these with ${name} in person or on a call. If they match, nobody is in the middle.`,
+    `Compare both rows with ${name} in person or on a call. If they match, nobody is in the middle.`,
   match: "They match — mark as verified",
   mismatch: "They don't match",
   mismatchTitle: "Don't trust this chat yet",

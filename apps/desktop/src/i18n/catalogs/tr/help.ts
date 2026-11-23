@@ -184,7 +184,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         safetyWords: {
           q: "Bir arkadaşın gerçekten o olduğundan emin olmak istersen",
-          a: "Profilini aç ve Güvenlik kelimelerini doğrula'yı seç. Altı kelimeyi yüz yüze ya da aramada karşılaştır. Eşleşiyorsa kimse hesap anahtarını değiştirmedi; eşleşmiyorsa o sohbete güvenme ve kodunu nasıl aldığını kontrol et.",
+          a: "Profilini aç ve Güvenlik kelimelerini doğrula'yı seç. İki satır altı kelimeyi yüz yüze ya da aramada karşılaştır. Eşleşiyorsa kimse hesap anahtarını değiştirmedi; eşleşmiyorsa o sohbete güvenme ve kodunu nasıl aldığını kontrol et.",
         },
       },
     },

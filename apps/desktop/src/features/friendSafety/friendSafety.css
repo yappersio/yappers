@@ -16,6 +16,23 @@
     min-inline-size: 0;
   }
 
+  .hub-scope-friend-safety.hub-part-rows {
+    display: grid;
+    gap: var(--hub-space-3);
+    min-inline-size: 0;
+  }
+
+  .hub-scope-friend-safety.hub-part-row {
+    display: grid;
+    gap: var(--hub-space-1);
+    min-inline-size: 0;
+  }
+
+  .hub-scope-friend-safety.hub-part-row > h4 {
+    margin: 0;
+    color: var(--hub-text-secondary);
+  }
+
   .hub-scope-friend-safety.hub-part-words {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

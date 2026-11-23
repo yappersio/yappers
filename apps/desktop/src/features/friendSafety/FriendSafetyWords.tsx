@@ -16,12 +16,53 @@ import {
 import "./friendSafety.css";
 
 /**
- * The six words both phones show, with the one-sentence comparison and the person's answers.
- * A mismatch stays a warning only: nothing is removed or unmarked automatically.
+ * The two rows both phones show, with the comparison and the person's answers. A mismatch stays a
+ * warning only: nothing is removed or unmarked automatically.
  */
+function SafetyWordRow({
+  label,
+  words,
+  side,
+}: {
+  label: string;
+  words: readonly string[];
+  side: "own" | "peer";
+}) {
+  return (
+    <section
+      data-scope="friend-safety"
+      data-part="row"
+      data-side={side}
+      className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-row"
+    >
+      <h4 data-type="section-label">{label}</h4>
+      <ol
+        data-scope="friend-safety"
+        data-part="words"
+        lang="en"
+        aria-label={label}
+        className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-words"
+      >
+        {words.map((word, index) => (
+          <li
+            key={`${index}-${word}`}
+            data-scope="friend-safety"
+            data-part="word"
+            className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-word"
+          >
+            <span data-type="caption" aria-hidden="true">{index + 1}</span>
+            <span data-type="space-title">{word}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 export function FriendSafetyWordsContent({
   name,
-  words,
+  ownWords,
+  peerWords,
   verified,
   mismatch,
   busy,
@@ -33,7 +74,8 @@ export function FriendSafetyWordsContent({
   onClose,
 }: {
   name: string;
-  words: readonly string[] | null;
+  ownWords: readonly string[] | null;
+  peerWords: readonly string[] | null;
   verified: boolean;
   mismatch: boolean;
   busy: boolean;
@@ -46,6 +88,7 @@ export function FriendSafetyWordsContent({
 }) {
   const { messages } = useI18n();
   const text = messages.friendSafety;
+  const ready = ownWords !== null && peerWords !== null;
   return (
     <div
       data-scope="friend-safety"
@@ -53,7 +96,7 @@ export function FriendSafetyWordsContent({
       data-state={mismatch ? "mismatch" : verified ? "verified" : "words"}
       className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-content"
     >
-      {words === null ? (
+      {!ready ? (
         failed ? (
           <p data-scope="friend-safety" data-part="error" role="alert"
             className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-error">
@@ -64,25 +107,14 @@ export function FriendSafetyWordsContent({
         )
       ) : (
         <>
-          <ol
+          <div
             data-scope="friend-safety"
-            data-part="words"
-            lang="en"
-            aria-label={text.wordsLabel(name)}
-            className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-words"
+            data-part="rows"
+            className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-rows"
           >
-            {words.map((word, index) => (
-              <li
-                key={`${index}-${word}`}
-                data-scope="friend-safety"
-                data-part="word"
-                className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-word"
-              >
-                <span data-type="caption" aria-hidden="true">{index + 1}</span>
-                <span data-type="space-title">{word}</span>
-              </li>
-            ))}
-          </ol>
+            <SafetyWordRow label={text.yourWords} words={ownWords} side="own" />
+            <SafetyWordRow label={text.friendWords(name)} words={peerWords} side="peer" />
+          </div>
           <p
             data-scope="friend-safety"
             data-part="intro"
@@ -131,7 +163,7 @@ export function FriendSafetyWordsContent({
         data-part="actions"
         className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-actions"
       >
-        {mismatch || words === null ? (
+        {mismatch || !ready ? (
           <HubButton type="button" variant="primary" size="sm" data-friend-safety-close=""
             onClick={onClose}>
             {text.close}
@@ -219,7 +251,8 @@ export function FriendSafetyWordsDialog({
     >
       <FriendSafetyWordsContent
         name={name}
-        words={mark?.words ?? null}
+        ownWords={mark?.ownWords ?? null}
+        peerWords={mark?.peerWords ?? null}
         verified={mark?.verified === true}
         mismatch={mismatch}
         busy={busy}

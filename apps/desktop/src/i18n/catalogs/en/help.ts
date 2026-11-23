@@ -188,7 +188,7 @@ export const helpMessages = {
         },
         safetyWords: {
           q: "If you want to be sure a friend is really them",
-          a: "Open their profile and choose Verify safety words. Compare the six words in person or on a call. If they match, nobody swapped their account key; if not, don't trust that chat and check how you got their code.",
+          a: "Open their profile and choose Verify safety words. Compare both rows of six words in person or on a call. If they match, nobody swapped their account key; if not, don't trust that chat and check how you got their code.",
         },
       },
     },
