@@ -296,10 +296,27 @@
       margin-inline-start: var(--_lead);
     }
 
-    /* Closed, the whole drawer travels past the lane and its ornament: no panel edge may
-       peek out under the floating pill. */
+    /* The drawer unfolds from its own start edge, beside the ornament, instead of sliding in
+       from the window's edge: a slide would carry the panel across the floating pill. Closed,
+       it is clipped to nothing where it stands, so no edge peeks out under the pill either. */
+    .hub-scope-shell.hub-part-nav[data-drawer] {
+      clip-path: inset(-48px -48px -48px 0);
+      opacity: 1;
+      transform: none;
+      transition: clip-path var(--hub-motion-route) var(--hub-ease-standard),
+        transform var(--hub-motion-route) var(--hub-ease-standard),
+        opacity var(--hub-motion-control) var(--hub-ease-standard),
+        visibility var(--hub-motion-instant) linear var(--hub-motion-instant);
+    }
+
     .hub-scope-shell.hub-part-nav[data-drawer="closed"] {
-      transform: translateX(calc(-100% - var(--_lead)));
+      clip-path: inset(-48px 100% -48px 0);
+      opacity: 0;
+      transform: translateX(calc(-1 * var(--hub-space-3)));
+      transition: clip-path var(--hub-motion-route) var(--hub-ease-standard),
+        transform var(--hub-motion-route) var(--hub-ease-standard),
+        opacity var(--hub-motion-route) var(--hub-ease-standard),
+        visibility var(--hub-motion-instant) linear var(--hub-motion-route);
     }
   }
 
@@ -2151,4 +2168,9 @@
 /* The Space header's trailing keys end on the channel list's column edge (#87). */
 .hub-exp-horizon {
   --hub-space-nav-end-offset: 7px;
+}
+
+/* Reduced motion: the drawer beside the ornament appears and leaves at once, no unfold. */
+:root.hub-exp-horizon[data-hub-motion="reduced"] .hub-scope-shell.hub-part-nav[data-drawer] {
+  transition-property: opacity, visibility;
 }
