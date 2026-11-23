@@ -794,6 +794,9 @@ async fn retrieve(
     identity: LocalIdentity,
     candidate: IrohEndpointAddr,
 ) -> Option<RetrieveOutcome> {
+    let Some(candidate) = friends::dialable_candidate(&app, &endpoint, candidate) else {
+        return Some(RetrieveOutcome::Failed);
+    };
     let root = SearchRoot::open(&app, identity).await?;
     let claimant: IrohEndpointId = identity.iroh_endpoint_id();
     let kept = tokio::time::timeout(
@@ -822,6 +825,9 @@ async fn relink(
     candidate: IrohEndpointAddr,
     holder: AccountId,
 ) -> Option<super::relink::RelinkOutcome> {
+    let Some(candidate) = friends::dialable_candidate(&app, &endpoint, candidate) else {
+        return Some(super::relink::RelinkOutcome::Failed);
+    };
     // Rank 35: a friend that is a contact already is still asked for the Spaces it shares,
     // once; a blocked one, or one that needs nothing more, opens no root.
     if !super::relink::holder_needs_anything(&app, identity.account_id(), holder) {

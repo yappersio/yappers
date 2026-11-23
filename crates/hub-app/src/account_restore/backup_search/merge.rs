@@ -45,6 +45,9 @@ impl HubApp {
         let mut outcome = RestoreBackupAskOutcome::Unreachable;
         let mut copy = None;
         for address in addresses {
+            let Some(address) = super::friends::dialable_candidate(self, endpoint, address) else {
+                continue;
+            };
             let fetched = tokio::time::timeout(
                 RETRIEVE_TIMEOUT,
                 fetch_backup_copy(
