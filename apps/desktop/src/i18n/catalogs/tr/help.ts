@@ -27,6 +27,18 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Kendi posta kutusu sunucunu kullanıyorsan",
           a: "Uyandırma bildirimi onda da çalışır. Sunucun, kendi imzaladığı bir iletiyle bildirim servisine kendini tanıtır; kimsenin onu bir listeye eklemesi gerekmez. Bildirim hiçbir zaman mesaj içeriği taşımaz.",
         },
+        wake: {
+          q: "Uyandırma bildirimi gelirse",
+          a: "Yalnızca bir mesajın ya da aramanın beklediğini söyler. Gönderen, metin, okunmamış sayısı ya da bağlantı taşımaz; Yappers kopyayı posta kutundan alıp cihazında açar.",
+        },
+        delivery: {
+          q: "Bir mesaj Gönderildi ama Teslim edilmedi diyorsa",
+          a: "Gönderildi, posta kutunun kopyayı aldığını ya da doğrudan bağlantının ilettiğini gösterir. Teslim edildi, karşı cihazlardan birinin mesajı aldığını doğruladığı anlamına gelir. Okundu posta kutusu makbuzundan gelir; doğrudan arkadaş makbuzunda Okundu yoktur.",
+        },
+        editDelete: {
+          q: "Bir mesajı düzenler ya da silersen",
+          a: "Düzenleme metni herkes için değiştirir ve en yeni düzenleme kazanır. Silme, değişiklik ulaşınca mesajı karşı taraftan da kaldırır; ama mesajı zaten almış bir cihaz o ana kadar kopyasını tutabilir.",
+        },
       },
     },
     devices: {
@@ -51,6 +63,18 @@ export const helpMessages: MessageCatalog["help"] = {
         longOffline: {
           q: "Bir cihaz uzun süre çevrimdışı kaldıysa",
           a: "Geri gelince diğer cihazlarından, posta kutundan ve Space üyelerinden eşitlenir. 30 gün görülmezse etkin değil görünür, ama sen kaldırana kadar yeni mesajları okuyabilir.",
+        },
+        deviceLimit: {
+          q: "33. cihazı eklersen",
+          a: "Bir hesapta aynı anda 32 etkin cihaz olabilir. Başka bir cihaz eşleştirmeden önce artık kullanmadığın birini kaldır; eski cihaz zaten elindekileri silemez.",
+        },
+        removeCleanup: {
+          q: "Bir cihazı kaldırınca gönderdiklerini silebilir misin",
+          a: "Kaldırma, cihaza yeni bir şey gelmesini durdurur ama elindekileri silemez. Kaldırma penceresi, son bir saatte, günde ya da haftada gönderdiği mesajları herkesten silmeyi sunar; silme parça parça ilerler.",
+        },
+        historyMissing: {
+          q: "Yeni cihazda eski mesajlar görünmüyorsa",
+          a: "Mesaj geçmişi sunucuda değil cihazlarda durur; bu yüzden çevrimiçi başka cihaz yoksa yeni cihaz boş başlar. Bir sohbette Geçmişi iste; arkadaşın kopyasını bir kez onaylar ve erişim 7 gün sürer.",
         },
       },
     },
@@ -93,6 +117,22 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Yedek dosyası kullanırsan",
           a: "Yedeği dışa aktar; arkadaşlarının, Space'lerinin, engellediklerinin ve profilinin şifreli bir kopyasını kaydeder. İçe aktarınca eksikler eklenir ve ayarlar dosyadan gelir; dosya en yeni yedeğinden eskiyse ayarların korunur.",
         },
+        restoreMessages: {
+          q: "Kelimelerle geri yüklersen mesajlar geri gelir mi",
+          a: "Kelimeler hesabını geri getirir, sohbetlerini değil. Mesajlar yalnızca başka bir cihazda, geçmişi paylaşan bir arkadaşta ya da bir Space üyesinde varsa geri gelir; yedek dosyasında hiçbiri yoktur.",
+        },
+        backupSize: {
+          q: "Yedeğin ne kadar büyük olduğunu merak edersen",
+          a: "Bir yedek dosyası en fazla 16 MiB'dir. Arkadaşlarını, Space'lerini, engellediklerini, profilini ve ayarlarını tutar; mesaj ya da ek içermez. Boyutu, kaç arkadaşın ya da Space'in olduğunu göstermesin diye doldurulur.",
+        },
+        buddyMutual: {
+          q: "Bir arkadaşın yedeğini tutmak isterse",
+          a: "Birbirinize güvenmeniz gerekir: tek yönlü güven yalnızca beyan alışverişi yapar, dosya taşınmaz. Kontrol edildiğinde arkadaşın tam kopyayı tuttuğunu kanıtlar.",
+        },
+        revealWords: {
+          q: "Kurtarma kelimelerini gösterirsen",
+          a: "Yappers uygulama şifreni ister; şifren yoksa cihazının kendi onayını ister. Bir web sayfası ya da ekran paylaşımı bunu onaylayamaz.",
+        },
       },
     },
     people: {
@@ -125,6 +165,22 @@ export const helpMessages: MessageCatalog["help"] = {
         groupSize: {
           q: "Bir grupta kaç kişi olabilir",
           a: "Bir grupta 1.000 kişiye kadar olabilir. Daha büyük bir topluluk için Space kullan.",
+        },
+        ignored: {
+          q: "Bir arkadaşlık isteğini yok sayarsan",
+          a: "Yok saymak isteği gizler ve o kişinin yeni isteklerini 7 gün boyunca sessizce dosyalar. Yok sayılanlar listesinden yine kabul edebilir ya da kaldırıp yeniden istemesine izin verebilirsin.",
+        },
+        perSender: {
+          q: "Biri sana sürekli istek gönderiyorsa",
+          a: "Posta kutun aynı kişiden saatte en fazla 6 istek alır, davet bağlantın üzerinden 32. Fazlası bir sonraki saate kadar reddedilir. Her gönderen ayrı sayılır, yani bir spamcı başkalarının sana ulaşmasını engelleyemez.",
+        },
+        strikes: {
+          q: "İstekleri çok hızlı gönderirsen",
+          a: "Hızı aşmak ya da spam kontrolünü kandırmaya çalışmak bir ceza ekler. Her ceza, o UTC gününün kalanında saatlik istek sınırını yarıya indirir, en az bire kadar; gerekenden az emek harcayan dürüst istek yalnızca düşürülür, cezalandırılmaz.",
+        },
+        friendCode: {
+          q: "Bir arkadaş kodu çalışmıyorsa",
+          a: "Kısa arkadaş kodu 24 saat geçerlidir ve her gün değişir. Kalıcı kodun ya da QR'ın, sen değiştirene kadar çalışır.",
         },
       },
     },
@@ -163,6 +219,26 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Bir Space'ten ayrılırsan",
           a: "Kanallarına erişimini kaybedersin. Yalnızca yeni bir davetle geri dönebilirsin.",
         },
+        memberLimit: {
+          q: "Bir Space çok kalabalıklaşırsa",
+          a: "Bir Space en fazla 5.000, bir grup en fazla 1.000 üye alır. Daha büyük bir topluluk için birden fazla Space'e böl.",
+        },
+        joinPolicy: {
+          q: "Bir Space bağlantısı seni içeri almıyorsa",
+          a: "Bir Space'in katılımı davetle, her bağlantı katılımını bir üyenin onaylamasıyla ya da bağlantıya sahip herkesin katılmasıyla olabilir. Bağlantıların süresi dolabilir, kullanım sınırı olabilir ya da onay isteyebilir; bir üyeden yeni bağlantı iste.",
+        },
+        ownership: {
+          q: "Space'in sahibi devredilirse",
+          a: "Space yalnızca seçilen kişi kabul edince el değiştirir. İki kişi aynı anda kabul ederse, biri geri çekilene kadar Space'in sahibi olmaz.",
+        },
+        mirrorLimit: {
+          q: "Bir aynanın depolama sınırını değiştirirsen",
+          a: "Aynalanan bir Space varsayılan olarak 25 GB'a kadar dosya tutar; 1 GB ya da üstünü, dilersen sınırsız seçebilirsin. Bir cihaz en fazla 256 Space'i aynalar ve yalnızca Yappers açıkken.",
+        },
+        spaceCap: {
+          q: "Space sınırına ulaşırsan",
+          a: "Bir hesap aynı anda 200 Space'te olabilir. Başka bir Space'e katılmadan ya da yenisini açmadan önce birinden ayrıl.",
+        },
       },
     },
     apps: {
@@ -200,6 +276,14 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Biri çıkarılır ya da bir iznini kaybederse",
           a: "Yeni güncelleme gönderemez, ama eskileri mesajlar gibi kalır. Değişiklikle kesişen bir güncelleme, onu zaten uygulamış cihazlarda kalabilir. Odayı temizlemek için uygulamasını değiştir.",
         },
+        polls: {
+          q: "Anket yaparsan",
+          a: "Bir anketin 2 ile 10 arası seçeneği, 300 karakterlik sorusu ve 80 karakterlik seçenekleri olur. Oylar değiştirilebilir ya da geri çekilebilir; herkesin tek bir güncel oyu vardır.",
+        },
+        appSize: {
+          q: "Bir mini uygulama çok büyükse",
+          a: "Bir mini uygulama dosyası en fazla 10 MiB olabilir. Daha büyükleri eklenmeden önce reddedilir.",
+        },
       },
     },
     media: {
@@ -221,6 +305,27 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Çıkartmalar neden kendiliğinden yüklenir",
           a: "Çıkartmalar başka bir servisten değil, arkadaşlarından ve Space'lerinden gelir; bu yüzden kendiliğinden iner.",
         },
+        callSize: {
+          q: "Bir arama çok kalabalıklaşırsa",
+          a: "Bir aramada en fazla 75 kişi olur. Görüntü ve ekran paylaşımı aynı aramayı kullanır.",
+        },
+        callRing: {
+          q: "Bir arama yanıtlanmazsa",
+          a: "Doğrudan bir arama 30 saniye çalar; bir cihazı arama denemesi 15 saniyede vazgeçer. Bir arama en fazla 24 saat sürebilir ve Yappers aramaları kaydetmez.",
+        },
+      },
+    },
+    files: {
+      title: "Dosyalar ve fotoğraflar",
+      entries: {
+        receivedFile: {
+          q: "Bir dosya alırsan",
+          a: "Yappers türü ve tehlikeli uzantıları kontrol eder, görselleri yeniden kodlar ve arşivlerde çalışabilecek ya da dışarı çıkabilecek girdileri kontrol eder. Virüs tarayıcısı değildir; güvenmediğin dosyaları açma.",
+        },
+        photoMetadata: {
+          q: "Bir fotoğraf gönderirsen",
+          a: "Yappers fotoğraflardan konum ve diğer gizli ayrıntıları, belge, ses ve videolardan da varsayılan olarak siler. Bir biçim temizlenemiyorsa sana söyler ve gönderip göndermeyeceğine sen karar verirsin.",
+        },
       },
     },
     privacy: {
@@ -237,6 +342,52 @@ export const helpMessages: MessageCatalog["help"] = {
         sharing: {
           q: "Kullanmadığın hesap paylaşmaya devam ederse",
           a: "Bildirimler ve paylaşım seçiliyse Space'lerini ve dosyalarını başkaları için ulaşılabilir tutar. Pilde ya da kotalı ağda durur; Space'lerindeki kişiler bu hesapların aynı cihazda olduğunu görebilir.",
+        },
+        inactiveModes: {
+          q: "Kullanmadığın bir hesap açık kalırsa",
+          a: "Varsayılan olarak mesajlar, aramalar ve bildirimler için arka planda çalışır. Bildirimler ve paylaşım ayrıca Space'lerini ve dosyalarını sunar; Kapalı yalnızca anlık bildirimleri bırakır. Telefonda yalnızca açık hesap çalışır.",
+        },
+        appLock: {
+          q: "Yappers'ı kilitlersen",
+          a: "Uygulama şifren varsa Yappers kilitli başlar ve sen açana kadar hiçbir şey bağlanmaz. Sonradan kilitlemek eşitlemeyi, aramaları ve aktarımları sürdürür; ama bildirimler içerik göstermez.",
+        },
+      },
+    },
+    privacyServers: {
+      title: "Gizlilik ve sunucular",
+      entries: {
+        serversSee: {
+          q: "Yappers'ın sunucularının ne gördüğünü merak edersen",
+          a: "Aktarma sunucuları bağlantıları, adresleri ve zamanlamayı görür; mesajları ya da dosyaları görmez. Posta kutusu boyut ve zamanlama gibi zarf ayrıntılarını görür, içeriği görmez. Bildirim servisi cihaz jetonunu ve bir mesajın mı aramanın mı beklediğini görür.",
+        },
+        standardPrivate: {
+          q: "Standart ile Gizli modu karşılaştırırsan",
+          a: "Standart doğrudan bağlantı dener; bu, ağ adresini karşı cihaza gösterir. Gizli mod herkese açık yolları atlar ve kendi Wi-Fi'nda yalnızca yerel adresleri paylaşır; dışarıdaki her şey güvendiğin aktarma sunucularından geçer.",
+        },
+        publicFallback: {
+          q: "Aktarma sunucularımıza ulaşılamazsa",
+          a: "Standart modda Yappers 45 saniye bekler, kendi sunucularını yoklar ve hiçbiri yanıt vermezse son çare olarak herkese açık aktarma sunucularını kullanır. Kendi sunucularından biri yanıt verince onları bırakır. Gizli mod bunları hiç kullanmaz.",
+        },
+        ownRelay: {
+          q: "Kendi aktarma sunucunu çalıştırırsan",
+          a: "En fazla üç kendi aktarma sunucunu ekleyebilir ve varsayılanların yerine onları kullanabilirsin. Bir Space'in önerdiği sunucu, o Space'e güvenene kadar kullanılmaz.",
+        },
+      },
+    },
+    limits: {
+      title: "Sınırlar",
+      entries: {
+        messageLength: {
+          q: "Bir mesaj çok uzunsa",
+          a: "Bir mesaj, altyazılar ve düzenlemeler dahil en fazla 4.000 karakter tutar. Daha uzun metin gönderilmeden reddedilir.",
+        },
+        fileSize: {
+          q: "Bir dosya çok büyükse",
+          a: "Bir dosya en fazla 64 GiB olabilir. Yappers onu 1 MiB'lik şifreli parçalara böler ve indirirken her parçayı kontrol eder.",
+        },
+        messageRate: {
+          q: "Mesajları çok hızlı gönderirsen",
+          a: "Bir Space kanalında bir kişi 5 saniyede 5 yeni mesaj gönderebilir. Yavaş mod daha katı olabilir.",
         },
       },
     },
