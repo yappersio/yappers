@@ -14,15 +14,15 @@ const shortCode = "4XH2K-9MQ7R";
 const lookupCode = "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4";
 const inviteLink = `yapinvite1:${"A".repeat(50)}`;
 const joinLink = `yapjoin1:${"B".repeat(50)}`;
-// One char past `SCOPED_INVITE_LINK_MAX_CHARS` (8,192, prefix included):
+// One char past `SCOPED_INVITE_LINK_MAX_CHARS` (8,970, prefix included):
 // syntactically well-formed and well under the URL's own raised cap, so
 // this exercises the link's own per-kind bound, not the URL length guard.
-const oversizedInviteLink = `yapinvite1:${"A".repeat(8_182)}`;
-// The longest join link (`SCOPED_JOIN_LINK_MAX_CHARS`, 5,941 chars, prefix
-// included -- it carries its link's key, its device's addresses and a signed
-// Space name) and one char past it.
-const longestJoinLink = `yapjoin1:${"B".repeat(5_932)}`;
-const oversizedJoinLink = `yapjoin1:${"B".repeat(5_933)}`;
+const oversizedInviteLink = `yapinvite1:${"A".repeat(8_960)}`;
+// The longest join link (`SCOPED_JOIN_LINK_MAX_CHARS`, 6,971 chars, prefix
+// included -- it carries its link's key, its device's addresses, a signed
+// Space name and a bounded extension region) and one char past it.
+const longestJoinLink = `yapjoin1:${"B".repeat(6_962)}`;
+const oversizedJoinLink = `yapjoin1:${"B".repeat(6_963)}`;
 
 describe("validated app-open intents", () => {
   it("accepts the complete current discovery bound and refuses a longer code", () => {

@@ -530,11 +530,12 @@ pub(super) fn map_scoped_join_request_error(error: ScopedJoinRequestError) -> De
 /// text (every variant but `OutputTooLong`, an unusable endpoint hint
 /// included) is a malformed-text shape, the same folding
 /// [`super::scoped_spaces`]'s own invite-link mapping already gives
-/// [`hub_app::ScopedInviteLinkError`]'s own parse shapes.
-/// [`ScopedJoinLinkError::OutputTooLong`] only occurs encoding a link this
-/// device just built from its own bounded endpoint hint (per that type's
-/// own doc), never from caller input, so it is bucketed separately rather
-/// than folded in with the rest.
+/// [`hub_app::ScopedInviteLinkError`]'s own parse shapes; a critical
+/// extension field this build does not know instead says the link needs a
+/// newer app. [`ScopedJoinLinkError::OutputTooLong`] only occurs encoding a
+/// link this device just built from its own bounded endpoint hint (per that
+/// type's own doc), never from caller input, so it is bucketed separately
+/// rather than folded in with the rest.
 fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
     use ScopedJoinLinkError as E;
     let kind = match error {
@@ -545,7 +546,9 @@ fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
         | E::UnsupportedVersion
         | E::ChecksumMismatch
         | E::InvalidEndpointHint
-        | E::InvalidDisplayHint => ScopedErrorKind::InvalidInput,
+        | E::InvalidDisplayHint
+        | E::ExtensionTooLarge => ScopedErrorKind::InvalidInput,
+        E::UnknownCriticalExtension { .. } => ScopedErrorKind::LinkNeedsNewerApp,
         E::OutputTooLong => ScopedErrorKind::Internal,
     };
     DesktopStateError::Scoped(kind)
@@ -2436,6 +2439,10 @@ mod tests {
         assert!(matches!(
             map_scoped_join_link_error(ScopedJoinLinkError::InvalidEndpointHint),
             DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
+        ));
+        assert!(matches!(
+            map_scoped_join_link_error(ScopedJoinLinkError::UnknownCriticalExtension { field: 5 }),
+            DesktopStateError::Scoped(ScopedErrorKind::LinkNeedsNewerApp)
         ));
     }
 
