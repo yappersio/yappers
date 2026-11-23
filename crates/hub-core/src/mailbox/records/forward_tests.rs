@@ -89,6 +89,39 @@ fn metadata() -> RecoveryMetadata {
     }
 }
 
+/// The recovery metadata extension now keeps 4 KiB besides its Space directory, and the
+/// larger region still fits both the record stream bound and the 48 MiB reference plan.
+#[test]
+fn recovery_metadata_extension_keeps_four_kib_beside_the_space_directory() {
+    assert_eq!(RECOVERY_METADATA_EXT_BASE_BYTES, 4 * 1024);
+    assert_eq!(
+        RECOVERY_METADATA_EXT_BYTES,
+        RECOVERY_METADATA_EXT_BASE_BYTES + RECOVERY_SPACES_EXT_BYTES
+    );
+    assert_eq!(RECOVERY_METADATA_BYTES, 86_871_330);
+    assert_eq!(RECOVERY_START_BYTES, 86_871_768);
+    assert!(RECOVERY_METADATA_BYTES <= MAX_RECORD_BYTES);
+    assert!(RECOVERY_START_BYTES <= MAX_RECORD_BYTES);
+
+    let mut with_field = metadata();
+    with_field.ext.unknown.push(6, vec![0x5A; 4_000]);
+    let raw = encode_canonical_body(&with_field).unwrap();
+    assert_eq!(
+        encode_canonical_body(&decode_canonical_body::<RecoveryMetadata>(&raw).unwrap()).unwrap(),
+        raw
+    );
+
+    let mut oversized = metadata();
+    oversized
+        .ext
+        .unknown
+        .push(6, vec![0; RECOVERY_METADATA_EXT_BYTES]);
+    assert!(matches!(
+        encode_canonical_body(&oversized),
+        Err(CanonicalWireError::ExtensionTooLarge { .. })
+    ));
+}
+
 #[test]
 fn future_contact_and_retirement_states_do_not_block_recovery_metadata() {
     let mut metadata = metadata();
