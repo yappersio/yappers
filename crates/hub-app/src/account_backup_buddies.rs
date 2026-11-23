@@ -16,6 +16,7 @@ use hub_core::{
 };
 use hub_crypto::RootVaultSession;
 use hub_store::{BackupBuddyStoreError, BackupHolderCheck, HeldBackupMeta, HoldOutcome};
+use std::sync::PoisonError;
 
 use crate::HubApp;
 
@@ -102,11 +103,13 @@ impl HubApp {
         // restarted at 1 would lose to them at the friend. The wall clock in milliseconds
         // carries it past any earlier one, and the stored statement keeps it rising.
         let now_ms = hub_core::time::unix_now_ms_saturating();
+        let floor = self.backup_trust_floor(local, peer);
         let sequence = standing
             .own
             .as_ref()
             .map_or(1, |own| own.unsigned.sequence.saturating_add(1))
-            .max(now_ms);
+            .max(now_ms)
+            .max(floor.map_or(0, |held| held.saturating_add(1)));
         let statement = root.root().sign_backup_trust(BackupTrustUnsigned {
             version: WireVersion::new(),
             grantor: local,
@@ -117,6 +120,31 @@ impl HubApp {
         })?;
         self.record_backup_trust_at(local, &statement, now_ms)?;
         Ok(())
+    }
+
+    /// The sequence a holder reported ours was below, if a meeting learned it without a root
+    /// to re-sign under. The next root-signed statement passes it.
+    pub(crate) fn backup_trust_floor(&self, local: AccountId, peer: AccountId) -> Option<u64> {
+        self.backup_trust_floors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(local, peer))
+            .copied()
+    }
+
+    /// Keeps `held_sequence` for `peer` until a later own statement exceeds it.
+    pub(crate) fn note_backup_trust_floor(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        held_sequence: u64,
+    ) {
+        self.backup_trust_floors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((local, peer))
+            .and_modify(|held| *held = (*held).max(held_sequence))
+            .or_insert(held_sequence);
     }
 
     pub(crate) fn record_backup_trust(
@@ -139,6 +167,12 @@ impl HubApp {
             .backup_buddies()
             .record_trust_at(local, statement, now_ms)?;
         if outcome == hub_store::BackupTrustRecordOutcome::Recorded {
+            if statement.unsigned.grantor == local {
+                self.backup_trust_floors
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&(local, statement.unsigned.grantee));
+            }
             self.backup_buddy_wake.notify_one();
             self.notify_account_projection_changed(local);
         }

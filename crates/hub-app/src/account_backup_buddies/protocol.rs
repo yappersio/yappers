@@ -540,18 +540,19 @@ async fn meet_device(
     .await?;
     // A holder whose stored statement is ahead of ours names that sequence. Re-sign above it
     // once under an available root, then retry the meeting; no old trust statement is dropped.
-    if let Some(held_sequence) = response.ext.held_sequence
-        && let Some(renewed) = refreshed_trust(app, local, peer, own, held_sequence).await
-    {
-        let nonce = fresh_nonce()?;
-        response = exchange(
-            endpoint,
-            address.clone(),
-            &request(BackupBuddyRequestKind::MEET, Some(renewed), nonce, 0, None),
-            None,
-        )
-        .await?
-        .0;
+    if let Some(held_sequence) = response.ext.held_sequence {
+        app.note_backup_trust_floor(local, peer, held_sequence);
+        if let Some(renewed) = refreshed_trust(app, local, peer, own, held_sequence).await {
+            let nonce = fresh_nonce()?;
+            response = exchange(
+                endpoint,
+                address.clone(),
+                &request(BackupBuddyRequestKind::MEET, Some(renewed), nonce, 0, None),
+                None,
+            )
+            .await?
+            .0;
+        }
     }
     if let Some(trust) = &response.trust {
         if trust.unsigned.grantor != peer || trust.unsigned.grantee != local {

@@ -842,6 +842,10 @@ pub struct HubApp {
     account_backup_operations: Mutex<()>,
     /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
     backup_buddy_wake: tokio::sync::Notify,
+    /// The trust sequence a holder reported ours was below, until a local statement passes it.
+    backup_trust_floors: Mutex<
+        std::collections::BTreeMap<(hub_core::ids::AccountId, hub_core::ids::AccountId), u64>,
+    >,
     physical_blob_operations: tokio::sync::Mutex<()>,
     content_reconciliation_owner: tokio::sync::Mutex<()>,
     content_reconciliation_wake: tokio::sync::Notify,
@@ -1103,6 +1107,7 @@ impl HubApp {
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             backup_buddy_wake: tokio::sync::Notify::new(),
+            backup_trust_floors: Mutex::new(std::collections::BTreeMap::new()),
             physical_blob_operations: tokio::sync::Mutex::new(()),
             content_reconciliation_owner: tokio::sync::Mutex::new(()),
             content_reconciliation_wake: tokio::sync::Notify::new(),
