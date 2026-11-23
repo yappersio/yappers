@@ -3,51 +3,79 @@
  * times only. A row appears only when it applies.
  */
 export const syncStatusMessages = {
-  label: "Sync status",
-  title: "Sync status",
-  catchingUpTitle: "Catching up",
-  unavailable: "Status unavailable.",
-  retry: "Try again",
+  label: "Status de sincronização",
+  title: "Status de sincronização",
+  catchingUpTitle: "Atualizando",
+  unavailable: "Status indisponível.",
+  retry: "Tentar de novo",
   connection: {
-    onlineDirect: "Online, direct",
-    onlineServers: "Online, through Yappers servers",
-    offline: "Offline, retrying",
+    onlineDirect: "On-line, direto",
+    onlineServers: "On-line, pelos servidores do Yappers",
+    offline: "Off-line, tentando de novo",
   },
   devices: {
-    upToDate: (formatted: string) => `Up to date on ${formatted} device${formatted === "1" ? "" : "s"}`,
-    syncingWith: (name: string) => `Syncing with ${name}`,
+    upToDate: (formatted: string) => {
+      const count = Number(formatted.replace(/\D/g, ""));
+      const plural = new Intl.PluralRules("pt-BR");
+      return `Em dia em ${formatted} ${plural.select(count) === "one" ? "dispositivo" : "dispositivos"}`;
+    },
+    syncingWith: (name: string) => `Sincronizando com ${name}`,
   },
   spaces: {
-    upToDate: (formatted: string) => `${formatted} Space${formatted === "1" ? "" : "s"} up to date`,
-    catchingUp: (formatted: string) => `Catching up ${formatted} Space${formatted === "1" ? "" : "s"}`,
-    records: (formatted: string) => `${formatted} record${formatted === "1" ? "" : "s"} left to fetch`,
+    upToDate: (formatted: string) => {
+      const count = Number(formatted.replace(/\D/g, ""));
+      const plural = new Intl.PluralRules("pt-BR");
+      return `${formatted} ${plural.select(count) === "one" ? "Space" : "Spaces"} em dia`;
+    },
+    catchingUp: (formatted: string) => {
+      const count = Number(formatted.replace(/\D/g, ""));
+      const plural = new Intl.PluralRules("pt-BR");
+      return `Atualizando ${formatted} ${plural.select(count) === "one" ? "Space" : "Spaces"}`;
+    },
+    records: (formatted: string) => {
+      const count = Number(formatted.replace(/\D/g, ""));
+      const plural = new Intl.PluralRules("pt-BR");
+      return `${formatted} ${plural.select(count) === "one" ? "registro a buscar" : "registros a buscar"}`;
+    },
   },
   messages: {
-    waiting: (formatted: string) => `${formatted} message${formatted === "1" ? "" : "s"} waiting to send`,
-    noneWaiting: "No messages waiting to send",
-    checked: (ago: string) => `checked ${ago}`,
-    checkedNow: "checked just now",
+    waiting: (formatted: string) => {
+      const count = Number(formatted.replace(/\D/g, ""));
+      const plural = new Intl.PluralRules("pt-BR");
+      return `${formatted} ${plural.select(count) === "one" ? "mensagem aguardando envio" : "mensagens aguardando envio"}`;
+    },
+    noneWaiting: "Nenhuma mensagem aguardando envio",
+    checked: (ago: string) => `verificado ${ago}`,
+    checkedNow: "verificado agora",
   },
   files: {
     summary: (uploads: string, downloads: string, percent: string) =>
-      `${uploads} uploading, ${downloads} downloading · ${percent}`,
+      `${uploads} em envio, ${downloads} em download · ${percent}`,
     summaryPlain: (uploads: string, downloads: string) =>
-      `${uploads} uploading, ${downloads} downloading`,
-    uploading: (formatted: string, percent: string) => `${formatted} uploading · ${percent}`,
-    uploadingPlain: (formatted: string) => `${formatted} uploading`,
-    downloading: (formatted: string, percent: string) => `${formatted} downloading · ${percent}`,
-    downloadingPlain: (formatted: string) => `${formatted} downloading`,
+      `${uploads} em envio, ${downloads} em download`,
+    uploading: (formatted: string, percent: string) => `${formatted} em envio · ${percent}`,
+    uploadingPlain: (formatted: string) => `${formatted} em envio`,
+    downloading: (formatted: string, percent: string) => `${formatted} em download · ${percent}`,
+    downloadingPlain: (formatted: string) => `${formatted} em download`,
     percent: (formatted: string) => `${formatted}%`,
-    progressLabel: "File transfers",
-    openDownloads: "Open Downloads",
+    progressLabel: "Transferências de arquivos",
+    openDownloads: "Abrir Downloads",
   },
   backup: {
-    lastBackup: (ago: string) => `Last backed up ${ago}`,
-    lastBackupNow: "Last backed up just now",
-    never: "Not backed up yet",
-    holding: (formatted: string) => `Holding backups for ${formatted} friend${formatted === "1" ? "" : "s"}`,
+    lastBackup: (ago: string) => `Último backup ${ago}`,
+    lastBackupNow: "Último backup agora mesmo",
+    never: "Nenhum backup ainda",
+    holding: (formatted: string) => {
+      const count = Number(formatted.replace(/\D/g, ""));
+      const plural = new Intl.PluralRules("pt-BR");
+      return `Guardando backups de ${formatted} ${plural.select(count) === "one" ? "amigo" : "amigos"}`;
+    },
   },
   call: {
-    inCall: (formatted: string) => `In a call: ${formatted} ${formatted === "1" ? "person" : "people"}`,
+    inCall: (formatted: string) => {
+      const count = Number(formatted.replace(/\D/g, ""));
+      const plural = new Intl.PluralRules("pt-BR");
+      return `Em chamada: ${formatted} ${plural.select(count) === "one" ? "pessoa" : "pessoas"}`;
+    },
   },
 } as const;

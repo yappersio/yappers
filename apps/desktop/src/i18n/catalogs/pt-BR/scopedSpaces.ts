@@ -39,835 +39,900 @@ import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
 
 export const scopedSpacesMessages = {
   relays: {
-    title: "Space relay servers",
-    priority: "Your own connection settings take priority.",
-    change: "Change", view: "View",
-    server: (position: number) => `Server ${position}`,
-    connected: "Connected",
-    connecting: "Connecting",
-    unreachable: "Unreachable",
+    title: "Servidores de relay do Space",
+    priority: "Suas próprias configurações de conexão têm prioridade.",
+    change: "Mudar", view: "Ver",
+    server: (position: number) => `Servidor ${position}`,
+    connected: "Conectado",
+    connecting: "Conectando",
+    unreachable: "Inacessível",
     latency: (milliseconds: number) => `${milliseconds} ms`,
-    saved: "Space relay servers updated.",
-    none: "No relays set for this Space.",
-    invalid: "Enter up to three different HTTPS server addresses without a path.",
-    clearTitle: "Clear the Space relays?",
-    clearDescription: "Only this Space's server preferences will be cleared.",
+    saved: "Servidores de relay do Space atualizados.",
+    none: "Nenhum relay definido para este Space.",
+    invalid: "Digite até três endereços HTTPS de servidores diferentes, sem caminho.",
+    clearTitle: "Limpar os relays do Space?",
+    clearDescription: "Somente as preferências de servidor deste Space serão limpas.",
     // R7-4: a device-local switch; privacy mode uses a Space's own relays only once it is on.
-    trust: "Trust this Space's relay",
-    trustHint: "Can make this Space faster. It works without it too.",
-    trustChanged: "This Space's relay changed. Trust it again?",
-    trustFailed: "Your choice wasn't saved. Try again.",
+    trust: "Confiar no relay deste Space",
+    trustHint: "Pode deixar este Space mais rápido. Ele funciona sem isso também.",
+    trustChanged: "O relay deste Space mudou. Confiar de novo?",
+    trustFailed: "Sua escolha não foi salva. Tente de novo.",
   },
   railTitle: "Spaces",
-  railLoading: "Loading Spaces…",
-  railEmptyTitle: "No Spaces yet",
+  railLoading: "Carregando Spaces…",
+  railEmptyTitle: "Nenhum Space ainda",
   railEmptyDescription:
-    "Create a Space to start chatting with people you invite.",
-  railErrorTitle: "Spaces unavailable",
-  ownerBadge: "Owner",
+    "Crie um Space para começar a conversar com as pessoas que você convidar.",
+  railErrorTitle: "Spaces indisponíveis",
+  ownerBadge: "Proprietário",
 
-  dashboardTitle: "Your Spaces",
-  dashboardSort: "Sort Spaces",
-  dashboardSortActivity: "Latest activity",
-  dashboardSortName: "Name",
-  dashboardSortUnread: "Unread first",
-  dashboardSortDock: "Dock order",
-  dashboardNavSpaces: "Spaces by latest activity",
-  dashboardUnreadTitle: "Unread and mentions",
-  dashboardVoiceTitle: "Live voice",
-  dashboardRecentTitle: "Recent channels",
-  dashboardChannelsEmpty: "No text channels available.",
-  dashboardNoUnread: "You're up to date.",
-  dashboardNoVoice: "No live voice channels.",
-  dashboardLoading: "Loading Space activity\u2026",
-  dashboardRefreshFailed: "Space activity couldn't be refreshed.",
-  dashboardUnknown: "Not available yet",
-  dashboardOnlineUnknown: "Online count unavailable",
-  dashboardNoActivity: "Recent activity unavailable",
-  dashboardActivity: (when: string) => `Last activity ${when}`,
-  dashboardMembers: (count:number,formatted:string) => `${formatted} ${count===1?"member":"members"}`,
-  dashboardOnline: (count: string) => `${count} online`,
-  dashboardMentions: (count:number,formatted:string) => `${formatted} ${count===1?"mention":"mentions"}`,
-  dashboardMentionsAtLeast: (count:number,formatted:string) => `At least ${formatted} ${count===1?"mention":"mentions"}`,
-  dashboardMentionsPartial: "Some mentions may be missing.",
-  dashboardChannelInSpace: (channel: string, space: string) => `${channel} in ${space}`,
-  dashboardVoicePeople:(count:number,formatted:string)=>`${formatted} ${count===1?"person":"people"}`,
-  dashboardVoiceEmpty:"No one here",
-  dashboardPeopleMore: (count: string) => `+${count} more`,
-  dashboardChannelsMore: (count: string) => `+${count} more ${count === "1" ? "channel" : "channels"}`,
-  dashboardVoiceMore: (count: string) => `+${count} more voice ${count === "1" ? "room" : "rooms"}`,
+  dashboardTitle: "Seus Spaces",
+  dashboardSort: "Ordenar Spaces",
+  dashboardSortActivity: "Atividade mais recente",
+  dashboardSortName: "Nome",
+  dashboardSortUnread: "Não lidas primeiro",
+  dashboardSortDock: "Ordem do dock",
+  dashboardNavSpaces: "Spaces por atividade mais recente",
+  dashboardUnreadTitle: "Não lidas e menções",
+  dashboardVoiceTitle: "Voz ao vivo",
+  dashboardRecentTitle: "Canais recentes",
+  dashboardChannelsEmpty: "Nenhum canal de texto disponível.",
+  dashboardNoUnread: "Você está em dia.",
+  dashboardNoVoice: "Nenhum canal de voz ao vivo.",
+  dashboardLoading: "Carregando atividade dos Spaces\u2026",
+  dashboardRefreshFailed: "Não foi possível atualizar a atividade dos Spaces.",
+  dashboardUnknown: "Ainda não disponível",
+  dashboardOnlineUnknown: "Contagem de on-line indisponível",
+  dashboardNoActivity: "Atividade recente indisponível",
+  dashboardActivity: (when: string) => `Última atividade ${when}`,
+  dashboardMembers: (count:number,formatted:string) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${formatted} ${plural.select(count) === "one" ? "membro" : "membros"}`;
+  },
+  dashboardOnline: (count: string) => `${count} on-line`,
+  dashboardMentions: (count:number,formatted:string) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${formatted} ${plural.select(count) === "one" ? "menção" : "menções"}`;
+  },
+  dashboardMentionsAtLeast: (count:number,formatted:string) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `Pelo menos ${formatted} ${plural.select(count) === "one" ? "menção" : "menções"}`;
+  },
+  dashboardMentionsPartial: "Algumas menções podem estar faltando.",
+  dashboardChannelInSpace: (channel: string, space: string) => `${channel} em ${space}`,
+  dashboardVoicePeople:(count:number,formatted:string)=> {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${formatted} ${plural.select(count) === "one" ? "pessoa" : "pessoas"}`;
+  },
+  dashboardVoiceEmpty:"Ninguém aqui",
+  dashboardPeopleMore: (count: string) => `+${count} mais`,
+  dashboardChannelsMore: (count: string) => {
+    const value = Number(count.replace(/\D/g, ""));
+    const plural = new Intl.PluralRules("pt-BR");
+    return `+${count} mais ${plural.select(value) === "one" ? "canal" : "canais"}`;
+  },
+  dashboardVoiceMore: (count: string) => {
+    const value = Number(count.replace(/\D/g, ""));
+    const plural = new Intl.PluralRules("pt-BR");
+    return `+${count} mais ${plural.select(value) === "one" ? "sala de voz" : "salas de voz"}`;
+  },
 
-  createSpace: "Create Space",
-  createSpaceDialogTitle: "Create a Space",
-  spaceNameLabel: "Space name",
-  spaceNameRequired: "Enter a Space name.",
+  createSpace: "Criar Space",
+  createSpaceDialogTitle: "Criar um Space",
+  spaceNameLabel: "Nome do Space",
+  spaceNameRequired: "Digite um nome para o Space.",
 
-  sidebarLoading: "Loading channels…",
-  sidebarErrorTitle: "Channels unavailable",
-  sidebarEmpty: "Create a text or voice channel to start.",
-  uncategorisedChannels: "Channels",
-  selectChannelPrompt: "Select a channel to see its messages.",
+  sidebarLoading: "Carregando canais…",
+  sidebarErrorTitle: "Canais indisponíveis",
+  sidebarEmpty: "Crie um canal de texto ou de voz para começar.",
+  uncategorisedChannels: "Canais",
+  selectChannelPrompt: "Selecione um canal para ver as mensagens.",
 
-  createChannel: "Create channel",
-  createChannelDialogTitle: "Create a channel",
-  channelNameLabel: "Channel name",
-  channelNameRequired: "Enter a channel name.",
+  createChannel: "Criar canal",
+  createChannelDialogTitle: "Criar um canal",
+  channelNameLabel: "Nome do canal",
+  channelNameRequired: "Digite um nome para o canal.",
 
-  create: "Create",
-  creating: "Creating…",
-  cancel: "Cancel",
-  retry: "Retry",
+  create: "Criar",
+  creating: "Criando…",
+  cancel: "Cancelar",
+  retry: "Tentar de novo",
 
-  invalidLinkTitle: "That link isn't valid.",
+  invalidLinkTitle: "Esse link não é válido.",
   invalidLinkDescription:
-    "This Space or channel isn't on this device.",
-  backToSpaces: "Back to Spaces",
+    "Este Space ou canal não está neste dispositivo.",
+  backToSpaces: "Voltar aos Spaces",
 
-  timelineLoading: "Loading messages…",
-  timelineErrorTitle: "Messages unavailable",
-  catchingUpLine: "Getting this channel from the Space's members.",
-  timelineLabel: (channelName: string) => `Messages in ${channelName}`,
-  loadOlder: "Load older messages",
-  loadingOlder: "Loading older messages…",
-  loadingNewer: "Loading newer messages…",
+  timelineLoading: "Carregando mensagens…",
+  timelineErrorTitle: "Mensagens indisponíveis",
+  catchingUpLine: "Obtendo este canal dos membros do Space.",
+  timelineLabel: (channelName: string) => `Mensagens em ${channelName}`,
+  loadOlder: "Carregar mensagens mais antigas",
+  loadingOlder: "Carregando mensagens mais antigas…",
+  loadingNewer: "Carregando mensagens mais novas…",
 
-  editedMarker: "(edited)",
+  editedMarker: "(editada)",
   // The Space double tick (plan slice M07e2, owner decision 57): never a
   // claim that the message was read.
-  messageSent: "Sent",
-  messageDelivered: "Delivered",
-  deletedMessage: "Message deleted",
-  keyPendingMessage: "Waiting to unlock this message…",
+  messageSent: "Enviada",
+  messageDelivered: "Entregue",
+  deletedMessage: "Mensagem excluída",
+  keyPendingMessage: "Aguardando para desbloquear esta mensagem…",
   // #168: the (?) on the first message of a run of locked messages.
-  keyPendingTipLabel: "About locked messages",
+  keyPendingTipLabel: "Sobre mensagens bloqueadas",
   keyPendingTipNote:
-    "Getting this message's key from other members. It can take a few minutes; it opens on its own.",
-  contentPendingMessage: "Message content is still downloading…",
-  malformedMessage: "This message could not be displayed.",
-  emptyMessageContent: "(no content)",
+    "Obtendo a chave desta mensagem com outros membros. Pode levar alguns minutos; ela abre sozinha.",
+  contentPendingMessage: "O conteúdo da mensagem ainda está baixando…",
+  malformedMessage: "Não foi possível exibir esta mensagem.",
+  emptyMessageContent: "(sem conteúdo)",
 
   // Received attachments (S7b2d, brief item 3).
-  attachmentSave: "Save…",
-  attachmentSaving: "Saving…",
-  attachmentSaved: (destination: string) => `Saved to ${destination}`,
-  attachmentDownload: "Download",
-  attachmentPending: "Waiting…",
-  attachmentUnavailable: "Unavailable",
-  attachmentWaitingHolder: "Waiting for someone who has this file to come online",
-  attachmentPaused: (received: string, total: string) => `Paused, ${received} of ${total}`,
-  attachmentRetrying: (received: string, total: string) => `Retrying, ${received} of ${total}`,
-  attachmentRetryingShort: "Retrying",
-  attachmentRetry: "Retry",
-  attachmentCancelWait: "Cancel download",
-  attachmentHeld: "On hold",
-  attachmentNewcomerHeld: "Files like this from new members are held back for a while",
+  attachmentSave: "Salvar…",
+  attachmentSaving: "Salvando…",
+  attachmentSaved: (destination: string) => `Salvo em ${destination}`,
+  attachmentDownload: "Baixar",
+  attachmentPending: "Aguardando…",
+  attachmentUnavailable: "Indisponível",
+  attachmentWaitingHolder: "Aguardando alguém que tenha este arquivo ficar on-line",
+  attachmentPaused: (received: string, total: string) => `Pausado, ${received} de ${total}`,
+  attachmentRetrying: (received: string, total: string) => `Tentando de novo, ${received} de ${total}`,
+  attachmentRetryingShort: "Tentando de novo",
+  attachmentRetry: "Tentar de novo",
+  attachmentCancelWait: "Cancelar download",
+  attachmentHeld: "Em espera",
+  attachmentNewcomerHeld: "Arquivos como este de novos membros ficam retidos por um tempo",
 
-  editMessage: "Edit message",
-  deleteMessage: "Delete message",
-  saveEdit: "Save",
-  cancelEdit: "Cancel edit",
-  deleting: "Deleting…",
+  editMessage: "Editar mensagem",
+  deleteMessage: "Excluir mensagem",
+  saveEdit: "Salvar",
+  cancelEdit: "Cancelar edição",
+  deleting: "Excluindo…",
 
-  composerPlaceholder: (channelName: string) => `Message #${channelName}`,
-  send: "Send",
-  sending: "Sending…",
+  composerPlaceholder: (channelName: string) => `Mensagem #${channelName}`,
+  send: "Enviar",
+  sending: "Enviando…",
 
   // Composer attachments (S7b2d, brief item 2).
-  attachFiles: "Attach files",
+  attachFiles: "Anexar arquivos",
 
-  unreadCount: (display: string) => `${display} unread`,
+  unreadCount: (display: string) => `${display} não lidas`,
 
   // Per-channel message search (S7b2d, brief item 1).
-  searchOpen: "Search messages",
-  searchClose: "Close search",
-  searchQueryPlaceholder: (channelName: string) => `Search in #${channelName}`,
-  searching: "Searching…",
-  searchPrompt: "Search this channel's messages.",
-  searchResultsEmpty: (query: string) => `No messages matched “${query}”.`,
-  searchResultsErrorTitle: "Search unavailable",
-  searchResultsLabel: (channelName: string) => `Search results in ${channelName}`,
-  searchMore: "More results",
-  searchLoadingMore: "Loading more results…",
+  searchOpen: "Buscar mensagens",
+  searchClose: "Fechar busca",
+  searchQueryPlaceholder: (channelName: string) => `Buscar em #${channelName}`,
+  searching: "Buscando…",
+  searchPrompt: "Busque nas mensagens deste canal.",
+  searchResultsEmpty: (query: string) => `Nenhuma mensagem corresponde a “${query}”.`,
+  searchResultsErrorTitle: "Busca indisponível",
+  searchResultsLabel: (channelName: string) => `Resultados da busca em ${channelName}`,
+  searchMore: "Mais resultados",
+  searchLoadingMore: "Carregando mais resultados…",
   searchQueryRejectionMessage: (
     reason: "empty" | "too_long" | "control_characters",
   ): string => {
     switch (reason) {
       case "empty":
-        return "Enter a search query.";
+        return "Digite um termo de busca.";
       case "too_long":
-        return "That search is too long.";
+        return "Essa busca é longa demais.";
       case "control_characters":
-        return "Remove special characters from the search.";
+        return "Remova caracteres especiais da busca.";
     }
   },
 
   // Members and invites (S7b2c, brief items 1-2).
-  members: "Members",
-  memberPanelTitle: "Members",
-  memberPanelLoading: "Loading members…",
-  memberPanelErrorTitle: "Members unavailable",
-  memberPanelEmpty: "No members yet.",
-  closePanel: "Close panel",
+  members: "Membros",
+  memberPanelTitle: "Membros",
+  memberPanelLoading: "Carregando membros…",
+  memberPanelErrorTitle: "Membros indisponíveis",
+  memberPanelEmpty: "Nenhum membro ainda.",
+  closePanel: "Fechar painel",
 
   // Kick, ban, unban and leave (S36a).
-  memberActions: (name: string) => `Member actions for ${name}`,
-  removeMember: "Remove from Space",
-  removeMemberTitle: (name: string) => `Remove ${name} from this Space?`,
+  memberActions: (name: string) => `Ações de membro para ${name}`,
+  removeMember: "Remover do Space",
+  removeMemberTitle: (name: string) => `Remover ${name} deste Space?`,
   removeMemberDetail:
-    "They lose access to this Space's channels. A new invite lets them join again.",
-  banMember: "Ban",
-  banMemberTitle: (name: string) => `Ban ${name}?`,
+    "A pessoa perde o acesso aos canais deste Space. Um novo convite permite que entre de novo.",
+  banMember: "Banir",
+  banMemberTitle: (name: string) => `Banir ${name}?`,
   banMemberDetail:
-    "They lose access and can't rejoin until unbanned.",
-  leaveSpace: "Leave Space",
-  leaveSpaceTitle: "Leave this Space?",
-  leaveSpaceDetail: "You lose access to its channels. Only a new invite lets you join again.",
-  leaveSpaceGone: "You are not in this Space any more.",
-  memberGone: (name: string) => `${name} is no longer in this Space.`,
-  leavingSpace: "Leaving…",
-  bannedHeading: "Banned",
-  unbanMember: "Unban",
-  unbanMemberLabel: (name: string) => `Unban ${name}`,
+    "A pessoa perde o acesso e não pode voltar até ser desbanida.",
+  leaveSpace: "Sair do Space",
+  leaveSpaceTitle: "Sair deste Space?",
+  leaveSpaceDetail: "Você perde o acesso aos canais. Só um novo convite permite entrar de novo.",
+  leaveSpaceGone: "Você não está mais neste Space.",
+  memberGone: (name: string) => `${name} não está mais neste Space.`,
+  leavingSpace: "Saindo…",
+  bannedHeading: "Banidos",
+  unbanMember: "Desbanir",
+  unbanMemberLabel: (name: string) => `Desbanir ${name}`,
   // The banned page of Space settings > Moderation (0.0.1 test #93).
-  bansSearchLabel: "Find a banned person",
-  bansSearchPlaceholder: "Search by name",
-  bansUnknownPerson: "Name unavailable",
-  bansEmpty: "No one is banned.",
-  bansNoMatch: "No banned person has that name.",
-  bansLoading: "Loading banned people",
+  bansSearchLabel: "Encontrar uma pessoa banida",
+  bansSearchPlaceholder: "Buscar por nome",
+  bansUnknownPerson: "Nome indisponível",
+  bansEmpty: "Ninguém está banido.",
+  bansNoMatch: "Nenhuma pessoa banida tem esse nome.",
+  bansLoading: "Carregando pessoas banidas",
   bansMeta: (date: string | null, by: string | null): string =>
-    date !== null && by !== null ? `Banned ${date} by ${by}` : date !== null ? `Banned ${date}` : by !== null ? `Banned by ${by}` : "Banned",
-  unbanTitle: (name: string) => `Unban ${name}?`,
-  unbanDetail: "They can join the Space again with a new invite.",
-  unbanned: (name: string) => `${name} was unbanned.`,
-  spaceDepartedNotice: (name: string) => `You're no longer a member of ${name}.`,
+    date !== null && by !== null ? `Banido ${date} por ${by}` : date !== null ? `Banido ${date}` : by !== null ? `Banido por ${by}` : "Banido",
+  unbanTitle: (name: string) => `Desbanir ${name}?`,
+  unbanDetail: "A pessoa pode entrar no Space de novo com um novo convite.",
+  unbanned: (name: string) => `${name} foi desbanido.`,
+  spaceDepartedNotice: (name: string) => `Você não é mais membro de ${name}.`,
 
   // P-MODERATION-SCALE: purges, prunes, slow mode and the new-member wait.
-  deleteRecentMessages: "Delete recent messages",
-  deleteRecentMessagesTitle: (name: string) => `Delete ${name}'s messages?`,
+  deleteRecentMessages: "Excluir mensagens recentes",
+  deleteRecentMessagesTitle: (name: string) => `Excluir as mensagens de ${name}?`,
   deleteRecentMessagesDetail:
-    "They disappear for everyone, with their attachments and reactions. This can't be undone.",
-  deleteMessagesConfirm: "Delete messages",
-  purgeWindowLabel: "Messages from",
-  banPurgeLabel: "Also delete their messages",
+    "Elas somem para todos, com os anexos e reações. Isso não pode ser desfeito.",
+  deleteMessagesConfirm: "Excluir mensagens",
+  purgeWindowLabel: "Mensagens de",
+  banPurgeLabel: "Também excluir as mensagens dessa pessoa",
   purgeWindows: {
-    none: "Don't delete any",
-    hour: "Last hour",
-    day: "Last 24 hours",
-    week: "Last 7 days",
-    all: "All time",
+    none: "Não excluir nenhuma",
+    hour: "Última hora",
+    day: "Últimas 24 horas",
+    week: "Últimos 7 dias",
+    all: "Todo o período",
   },
-  purgeCounting: "Counting…",
-  purgeCount: (count: number, formatted: string) =>
-    `At least ${formatted} ${count === 1 ? "message" : "messages"} on this device.`,
-  modifiedClientNote: "A modified app could keep copies.",
-  pruneHeading: "Old messages",
-  pruneHint: "Delete old messages in every channel to free space.",
-  pruneOpen: "Delete old messages…",
-  pruneTitle: "Delete old messages?",
+  purgeCounting: "Contando…",
+  purgeCount: (count: number, formatted: string) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `Pelo menos ${formatted} ${plural.select(count) === "one" ? "mensagem" : "mensagens"} neste dispositivo.`;
+  },
+  modifiedClientNote: "Um app modificado poderia manter cópias.",
+  pruneHeading: "Mensagens antigas",
+  pruneHint: "Exclua mensagens antigas de todos os canais para liberar espaço.",
+  pruneOpen: "Excluir mensagens antigas…",
+  pruneTitle: "Excluir mensagens antigas?",
   pruneDetail:
-    "Messages older than this disappear for everyone, with their attachments. This can't be undone.",
-  pruneAgeLabel: "Older than",
-  pruneAges: { month: "30 days", quarter: "90 days", half: "6 months", year: "1 year" },
-  pruneKeepPinned: "Keep pinned messages",
+    "Mensagens mais antigas que isso somem para todos, com os anexos. Isso não pode ser desfeito.",
+  pruneAgeLabel: "Mais antigas que",
+  pruneAges: { month: "30 dias", quarter: "90 dias", half: "6 meses", year: "1 ano" },
+  pruneKeepPinned: "Manter mensagens fixadas",
   pruneCount: (messages: string, attachments: string, oldest: string) =>
-    `At least ${messages} messages and ${attachments} attachments on this device, the oldest from ${oldest}.`,
-  pruneNothing: "Nothing that old on this device.",
-  pruneTypePrompt: (space: string) => `Type ${space} to confirm`,
-  slowModeLabel: "Slow mode",
-  slowModeHint: "How long members wait between messages.",
+    `Pelo menos ${messages} mensagens e ${attachments} anexos neste dispositivo, o mais antigo de ${oldest}.`,
+  pruneNothing: "Nada tão antigo neste dispositivo.",
+  pruneTypePrompt: (space: string) => `Digite ${space} para confirmar`,
+  slowModeLabel: "Modo lento",
+  slowModeHint: "Quanto tempo os membros esperam entre mensagens.",
   slowModeChoice: (seconds: number) =>
     seconds === 0
-      ? "Off"
+      ? "Desativado"
       : seconds < 60
         ? `${seconds}s`
         : seconds < 3_600
           ? `${seconds / 60}m`
           : `${seconds / 3_600}h`,
-  newMemberWaitLabel: "New member wait",
+  newMemberWaitLabel: "Espera de novos membros",
   newMemberWaitHint:
-    "How long new members wait to post. Day one also limits links, files and mentions.",
-  newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Off" : `${minutes} minutes`),
-  settingSaveFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Not saved. ${reason}`,
+    "Quanto tempo os novos membros esperam para publicar. No primeiro dia, isso também limita links, arquivos e menções.",
+  newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Desativado" : `${minutes} minutos`),
+  settingSaveFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Não salvo. ${reason}`,
   waitTime: (minutes: number, seconds: number) =>
     minutes > 0 ? `${minutes}m ${String(seconds).padStart(2, "0")}s` : `${seconds}s`,
-  composerTooFast: (wait: string) => `You are sending messages too fast. Wait ${wait}.`,
-  composerSlowModeWait: (wait: string) => `Slow mode. You can send again in ${wait}.`,
-  composerNewMemberWait: (wait: string) => `New members wait before posting: ${wait} left.`,
-  composerSlowModeOn: (interval: string) => `Slow mode: ${interval}`,
+  composerTooFast: (wait: string) => `Você está enviando mensagens rápido demais. Aguarde ${wait}.`,
+  composerSlowModeWait: (wait: string) => `Modo lento. Você pode enviar de novo em ${wait}.`,
+  composerNewMemberWait: (wait: string) => `Novos membros esperam antes de publicar: faltam ${wait}.`,
+  composerSlowModeOn: (interval: string) => `Modo lento: ${interval}`,
   // #56: a newcomer's first day in a Space with a new-member wait, said before a send.
   newcomerLeft: (left: { unit: "hour" | "minute"; value: number }) => (left.unit === "hour" ? `${left.value} h` : `${left.value} min`),
-  composerNewcomer: (left: string) => `New here: links, files and extra mentions unlock in ${left}`,
-  composerNewcomerLink: (left: string) => `Links unlock in ${left}. Remove the link to send.`,
-  composerNewcomerMentions: (left: string) => `Up to 3 mentions until ${left} pass. Remove some to send.`,
-  attachNewcomer: (left: string) => `Files unlock in ${left}`,
+  composerNewcomer: (left: string) => `Novo por aqui: links, arquivos e menções extras liberam em ${left}`,
+  composerNewcomerLink: (left: string) => `Os links liberam em ${left}. Remova o link para enviar.`,
+  composerNewcomerMentions: (left: string) => `Até 3 menções até ${left} passar. Remova algumas para enviar.`,
+  attachNewcomer: (left: string) => `Os arquivos liberam em ${left}`,
 
   // Roles and the Admin class (S36b, owner decision 30).
-  adminBadge: "Admin",
-  memberRolesLabel: (name: string) => `Roles held by ${name}`,
-  moreRoles: (names: string) => `More roles: ${names}`,
-  memberMenuLabel: "Member actions",
-  memberRolesMenu: "Roles",
-  memberRoleFailed: (roleName: string) => `Could not change ${roleName}`,
-  manageRoles: "Manage roles",
-  manageRolesLabel: (name: string) => `Manage roles for ${name}`,
-  memberRolesEmpty: "No roles yet. Create one in Space settings.",
-  roleAssignTitle: (name: string, role: string) => `Give ${role} to ${name}?`,
-  roleAssignDetail: (role: string) => `They get every permission ${role} carries.`,
-  roleAssignConfirm: "Give role",
-  roleRemoveTitle: (name: string, role: string) => `Remove ${role} from ${name}?`,
-  roleRemoveDetail: (role: string) => `They lose every permission ${role} carries.`,
-  roleRemoveConfirm: "Remove role",
-  roleNotGrantableHint: "It has a permission you don't hold.",
-  roleUpdating: "Saving…",
-  makeAdmin: "Make Admin",
-  makeAdminTitle: (name: string) => `Make ${name} an Admin?`,
+  adminBadge: "Administrador",
+  memberRolesLabel: (name: string) => `Cargos de ${name}`,
+  moreRoles: (names: string) => `Mais cargos: ${names}`,
+  memberMenuLabel: "Ações de membro",
+  memberRolesMenu: "Cargos",
+  memberRoleFailed: (roleName: string) => `Não foi possível mudar ${roleName}`,
+  manageRoles: "Gerenciar cargos",
+  manageRolesLabel: (name: string) => `Gerenciar cargos de ${name}`,
+  memberRolesEmpty: "Nenhum cargo ainda. Crie um nas configurações do Space.",
+  roleAssignTitle: (name: string, role: string) => `Dar ${role} a ${name}?`,
+  roleAssignDetail: (role: string) => `A pessoa recebe todas as permissões que ${role} concede.`,
+  roleAssignConfirm: "Dar cargo",
+  roleRemoveTitle: (name: string, role: string) => `Remover ${role} de ${name}?`,
+  roleRemoveDetail: (role: string) => `A pessoa perde todas as permissões que ${role} concede.`,
+  roleRemoveConfirm: "Remover cargo",
+  roleNotGrantableHint: "Ele tem uma permissão que você não possui.",
+  roleUpdating: "Salvando…",
+  makeAdmin: "Tornar administrador",
+  makeAdminTitle: (name: string) => `Tornar ${name} administrador?`,
   makeAdminDetail:
-    "Admins have every permission. Only you can remove them.",
-  removeAdmin: "Remove Admin",
-  removeAdminTitle: (name: string) => `Remove ${name} as an Admin?`,
+    "Administradores têm todas as permissões. Só você pode removê-los.",
+  removeAdmin: "Remover administrador",
+  removeAdminTitle: (name: string) => `Remover ${name} como administrador?`,
   removeAdminDetail:
-    "They keep only the permissions their roles and this Space's defaults give them.",
+    "A pessoa mantém apenas as permissões que seus cargos e os padrões deste Space dão.",
   // P-SPACE-AUTHZ section 4: a role manager cuts what a member still does with what a change took.
-  cutUse: "Enforce last role change",
-  cutUseTitle: (name: string) => `Enforce ${name}'s last role change?`,
-  cutUseDetail: "What that change removed stops working now, in every channel.",
-  cutUseConfirm: "Enforce",
+  cutUse: "Aplicar a última mudança de cargo",
+  cutUseTitle: (name: string) => `Aplicar a última mudança de cargo de ${name}?`,
+  cutUseDetail: "O que aquela mudança removeu deixa de funcionar agora, em todos os canais.",
+  cutUseConfirm: "Aplicar",
   // A member's person actions, for every reader.
-  memberMessage: "Message",
-  memberAddFriend: "Add friend",
-  memberAddFriendSending: "Sending request…",
-  memberBlock: "Block…",
-  memberUnblock: "Unblock…",
-  memberRemoveFriend: "Remove friend…",
+  memberMessage: "Mensagem",
+  memberAddFriend: "Adicionar amigo",
+  memberAddFriendSending: "Enviando solicitação…",
+  memberBlock: "Bloquear…",
+  memberUnblock: "Desbloquear…",
+  memberRemoveFriend: "Remover amigo…",
   // Ownership offer (ADR 0063): the owner offers the Space to another member; nothing moves until they accept.
-  offerOwnership: "Offer ownership",
-  offerOwnershipEllipsis: "Offer ownership…",
-  offerOwnershipTitle: (space: string, name: string) => `Offer ${space} to ${name}?`,
+  offerOwnership: "Oferecer propriedade",
+  offerOwnershipEllipsis: "Oferecer propriedade…",
+  offerOwnershipTitle: (space: string, name: string) => `Oferecer ${space} a ${name}?`,
   offerOwnershipDetail: (name: string) =>
-    `They can accept and become the owner. Until then you stay the owner; once they accept, you lose your owner rights and they can remove your Admin status.`,
+    `A pessoa pode aceitar e se tornar a proprietária. Até então você continua proprietário; quando ela aceitar, você perde os direitos de proprietário e ela pode remover seu status de administrador.`,
   offerInviteWarning:
-    "Invite links and codes you made stop working after they accept unless you keep permission to invite people.",
-  offerContinue: "Continue",
-  offerConfirmTitle: (space: string) => `Offer ${space} ownership?`,
-  offerConfirmDetail: (name: string) => `Nothing changes until ${name} accepts.`,
+    "Links de convite e códigos que você criou param de funcionar depois que ela aceitar, a menos que você mantenha a permissão de convidar pessoas.",
+  offerContinue: "Continuar",
+  offerConfirmTitle: (space: string) => `Oferecer a propriedade de ${space}?`,
+  offerConfirmDetail: (name: string) => `Nada muda até ${name} aceitar.`,
   // The words before and after the quoted name the owner types (the Space's, else the heir's).
-  offerTypeBefore: (_kind: "space" | "owner") => "Type",
+  offerTypeBefore: (_kind: "space" | "owner") => "Digite",
   offerTypeAfter: (kind: "space" | "owner") =>
-    kind === "space" ? "to offer it." : "to offer it to them.",
-  offerDone: (name: string, space: string) => `Offered ${space} to ${name}.`,
-  offerRejected: "Only the owner can offer this Space, and only to another member.",
-  memberNoLongerMember: (name: string) => `${name} is no longer a member of this Space.`,
-  offerSelf: "You cannot offer the Space to yourself.",
-  offerStale: "Ownership of this Space changed meanwhile.",
-  offeredToWaiting: (name: string) => `Offered to ${name}: waiting for them to accept`,
-  offerWithdraw: "Withdraw",
-  offerWithdrawn: "Ownership offer withdrawn.",
+    kind === "space" ? "para oferecê-lo." : "para oferecê-lo à pessoa.",
+  offerDone: (name: string, space: string) => `Oferecido ${space} a ${name}.`,
+  offerRejected: "Só o proprietário pode oferecer este Space, e somente a outro membro.",
+  memberNoLongerMember: (name: string) => `${name} não é mais membro deste Space.`,
+  offerSelf: "Você não pode oferecer o Space para si.",
+  offerStale: "A propriedade deste Space mudou nesse meio-tempo.",
+  offeredToWaiting: (name: string) => `Oferecido a ${name}: aguardando a aceitação`,
+  offerWithdraw: "Retirar",
+  offerWithdrawn: "Oferta de propriedade retirada.",
   ownershipOfferFrom: (owner: string, space: string) =>
-    `${owner} offered you ownership of ${space}`,
-  ownershipAccept: "Accept ownership",
-  ownershipAcceptTitle: (space: string) => `Accept ownership of ${space}?`,
+    `${owner} ofereceu a você a propriedade de ${space}`,
+  ownershipAccept: "Aceitar propriedade",
+  ownershipAcceptTitle: (space: string) => `Aceitar a propriedade de ${space}?`,
   ownershipAcceptDetail:
-    "Ownership changes hands now. You cannot give it back on your own.",
-  ownershipAccepted: (space: string) => `You now own ${space}.`,
-  ownershipDecline: "Decline",
-  ownershipDeclined: "Ownership offer declined.",
-  rolesLoading: "Loading roles…",
-  rolesEmpty: "No roles yet.",
-  createRole: "Create role",
-  createRoleTitle: "Create a role",
-  editRoleLabel: (name: string) => `Edit ${name}`,
-  editRoleTitle: (name: string) => `Edit ${name}`,
-  deleteRole: "Delete",
-  deleteRoleLabel: (name: string) => `Delete ${name}`,
-  deleteRoleTitle: (name: string) => `Delete the ${name} role?`,
-  deleteRoleDetail: "Everyone who holds it loses its permissions. This can't be undone.",
-  roleNameLabel: "Role name",
-  roleNameRequired: "Enter a role name.",
-  roleNameInvalid: "Use a shorter name without special characters.",
-  roleMemberCount: (count: number) => (count === 1 ? "1 member" : `${count} members`),
-  rolePermissionSummary: (labels: readonly string[], more: number): string => {
-    if (labels.length === 0) return "No permissions";
-    const named = labels.join(", ");
-    return more > 0 ? `${named} +${more} more` : named;
+    "A propriedade muda de mãos agora. Você não pode devolvê-la sozinho.",
+  ownershipAccepted: (space: string) => `Agora ${space} é seu.`,
+  ownershipDecline: "Recusar",
+  ownershipDeclined: "Oferta de propriedade recusada.",
+  rolesLoading: "Carregando cargos…",
+  rolesEmpty: "Nenhum cargo ainda.",
+  createRole: "Criar cargo",
+  createRoleTitle: "Criar um cargo",
+  editRoleLabel: (name: string) => `Editar ${name}`,
+  editRoleTitle: (name: string) => `Editar ${name}`,
+  deleteRole: "Excluir",
+  deleteRoleLabel: (name: string) => `Excluir ${name}`,
+  deleteRoleTitle: (name: string) => `Excluir o cargo ${name}?`,
+  deleteRoleDetail: "Todos que o possuem perdem as permissões dele. Isso não pode ser desfeito.",
+  roleNameLabel: "Nome do cargo",
+  roleNameRequired: "Digite um nome para o cargo.",
+  roleNameInvalid: "Use um nome mais curto, sem caracteres especiais.",
+  roleMemberCount: (count: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${count} ${plural.select(count) === "one" ? "membro" : "membros"}`;
   },
-  permissionNotHeldHint: "You don't hold this permission, so you can't grant it.",
-  roleAllPermissions: "All permissions",
-  roleAllPermissionsDetail: "Selects every permission. Only the Space owner can appoint Admins.",
-  roleMaskRestrictedTitle: "Cannot save role",
-  roleMaskRestricted: "To save, remove selected permissions you do not hold, or ask someone who holds them.",
-  roleAllPermissionsNotHeld: "You need every permission to use this shortcut.",
+  rolePermissionSummary: (labels: readonly string[], more: number): string => {
+    if (labels.length === 0) return "Nenhuma permissão";
+    const named = labels.join(", ");
+    return more > 0 ? `${named} +${more} mais` : named;
+  },
+  permissionNotHeldHint: "Você não tem esta permissão, então não pode concedê-la.",
+  roleAllPermissions: "Todas as permissões",
+  roleAllPermissionsDetail: "Seleciona todas as permissões. Só o proprietário do Space pode nomear administradores.",
+  roleMaskRestrictedTitle: "Não é possível salvar o cargo",
+  roleMaskRestricted: "Para salvar, remova as permissões selecionadas que você não possui, ou peça a alguém que as tenha.",
+  roleAllPermissionsNotHeld: "Você precisa de todas as permissões para usar este atalho.",
   permissionGroupLabel: (group: "general" | "voice" | "moderation" | "management"): string => {
     switch (group) {
       case "general":
-        return "General";
+        return "Geral";
       case "voice":
-        return "Voice";
+        return "Voz";
       case "moderation":
-        return "Moderation";
+        return "Moderação";
       case "management":
-        return "Management";
+        return "Gerenciamento";
     }
   },
   permissionLabel: (permission: ScopedPermission): string => {
     switch (permission) {
       case "add_reactions":
-        return "Add reactions";
+        return "Adicionar reações";
       case "attach_files":
-        return "Attach files";
+        return "Anexar arquivos";
       case "view_channel":
-        return "View channels";
+        return "Ver canais";
       case "send_message":
-        return "Send messages";
+        return "Enviar mensagens";
       case "join_voice":
-        return "Join voice";
+        return "Entrar na voz";
       case "speak":
-        return "Speak";
+        return "Falar";
       case "stream":
-        return "Stream";
+        return "Transmitir";
       case "use_soundboard":
-        return "Use the soundboard";
+        return "Usar o soundboard";
       case "delete_others_messages":
-        return "Delete others' messages";
+        return "Excluir mensagens dos outros";
       case "kick":
-        return "Remove members";
+        return "Remover membros";
       case "ban":
-        return "Ban members";
+        return "Banir membros";
       case "unban":
-        return "Unban members";
+        return "Desbanir membros";
       case "invite":
-        return "Invite people";
+        return "Convidar pessoas";
       case "install_app":
-        return "Install apps";
+        return "Instalar apps";
       case "manage_channels":
-        return "Manage channels";
+        return "Gerenciar canais";
       case "manage_expressions":
-        return "Manage expressions";
+        return "Gerenciar expressões";
       case "manage_roles":
-        return "Manage roles";
+        return "Gerenciar cargos";
       case "manage_sounds":
-        return "Manage sounds";
+        return "Gerenciar sons";
       case "manage_space":
-        return "Manage Space";
+        return "Gerenciar Space";
       case "mirror_space":
-        return "Mirror this Space";
+        return "Espelhar este Space";
       case "edit_info":
-        return "Edit Space details";
+        return "Editar detalhes do Space";
       case "moderate_messages":
-        return "Moderate messages";
+        return "Moderar mensagens";
       case "pin_messages":
-        return "Pin messages";
+        return "Fixar mensagens";
     }
   },
 
   // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
-  privateChannel: "Private channel",
-  channelGranteesLegend: "Who can read and write",
-  granteeEveryone: "Everyone",
-  granteeDeletedRole: "Deleted role",
-  granteeYou: (name: string) => `${name} (you)`,
+  privateChannel: "Canal privado",
+  channelGranteesLegend: "Quem pode ler e escrever",
+  granteeEveryone: "Todos",
+  granteeDeletedRole: "Cargo excluído",
+  granteeYou: (name: string) => `${name} (você)`,
   channelModeLabel: (mode: "read_write" | "read_only"): string =>
-    mode === "read_write" ? "Read and write" : "Read only",
-  readOnlyChannelNote: "You can read this channel but not post in it.",
-  channelSettings: "Channel settings",
-  channelSettingsTitle: (channelName: string) => `#${channelName} settings`,
-  channelAccessHeading: "Access",
-  channelAccessLoading: "Loading access…",
+    mode === "read_write" ? "Ler e escrever" : "Somente leitura",
+  readOnlyChannelNote: "Você pode ler este canal, mas não publicar nele.",
+  channelSettings: "Configurações do canal",
+  channelSettingsTitle: (channelName: string) => `Configurações de #${channelName}`,
+  channelAccessHeading: "Acesso",
+  channelAccessLoading: "Carregando acesso…",
   channelAccessPrivateNote:
-    "Private: only these people, the owner and Admins can read it.",
-  channelAccessOpenNote: "Every member can read this channel.",
-  revokeAccess: "Remove",
-  revokeAccessLabel: (name: string) => `Remove access for ${name}`,
-  revokeAccessTitle: (name: string) => `Remove access for ${name}?`,
+    "Privado: só estas pessoas, o proprietário e os administradores podem lê-lo.",
+  channelAccessOpenNote: "Todos os membros podem ler este canal.",
+  revokeAccess: "Remover",
+  revokeAccessLabel: (name: string) => `Remover o acesso de ${name}`,
+  revokeAccessTitle: (name: string) => `Remover o acesso de ${name}?`,
   revokeAccessDetail:
-    "They lose access unless a role or Admin status still allows it.",
-  addAccessHeading: "Add access",
-  addAccessGranteeLabel: "Member or role",
-  addAccessGranteePlaceholder: "Choose who…",
-  addAccessGranteeRequired: "Choose a member or role.",
-  addAccessModeLabel: "Permission",
-  addAccess: "Add",
-  addAccessNoneLeft: "Everyone who could be added already has access.",
-  addAccessRule: "Add rule",
-  editAccessLabel: (name: string) => `Edit access for ${name}`,
-  editAccessTitle: (name: string) => `Access for ${name}`,
-  saveAccess: "Save",
-  editAccessNeedsAnotherGrant: "Keep another access rule for yourself before editing this rule.",
-  addAccessHistoryLabel: "Can see earlier messages",
+    "A pessoa perde o acesso, a menos que um cargo ou o status de administrador ainda permita.",
+  addAccessHeading: "Adicionar acesso",
+  addAccessGranteeLabel: "Membro ou cargo",
+  addAccessGranteePlaceholder: "Escolha quem…",
+  addAccessGranteeRequired: "Escolha um membro ou cargo.",
+  addAccessModeLabel: "Permissão",
+  addAccess: "Adicionar",
+  addAccessNoneLeft: "Todos que poderiam ser adicionados já têm acesso.",
+  addAccessRule: "Adicionar regra",
+  editAccessLabel: (name: string) => `Editar o acesso de ${name}`,
+  editAccessTitle: (name: string) => `Acesso de ${name}`,
+  saveAccess: "Salvar",
+  editAccessNeedsAnotherGrant: "Mantenha outra regra de acesso para você antes de editar esta regra.",
+  addAccessHistoryLabel: "Pode ver mensagens anteriores",
 
   // A channel's permission rules (7f): what a role or everyone may add, attach, pin or stream here.
-  channelPermissionsHeading: "Permissions",
-  channelPermissionsLoading: "Loading permissions…",
-  channelPermissionsEmpty: "No rules. Members use the Space's permissions here.",
-  addPermissionRuleHeading: "Add permission rule",
-  permissionRuleTargetLabel: "Role or everyone",
-  permissionRuleTargetRequired: "Choose a role or everyone.",
-  editPermissionRuleLabel: (name: string) => `Edit permissions for ${name}`,
-  editPermissionRuleTitle: (name: string) => `Permissions for ${name}`,
+  channelPermissionsHeading: "Permissões",
+  channelPermissionsLoading: "Carregando permissões…",
+  channelPermissionsEmpty: "Nenhuma regra. Os membros usam as permissões do Space aqui.",
+  addPermissionRuleHeading: "Adicionar regra de permissão",
+  permissionRuleTargetLabel: "Cargo ou todos",
+  permissionRuleTargetRequired: "Escolha um cargo ou todos.",
+  editPermissionRuleLabel: (name: string) => `Editar permissões de ${name}`,
+  editPermissionRuleTitle: (name: string) => `Permissões de ${name}`,
   permissionChoiceLabel: (choice: "inherit" | "allow" | "deny"): string => {
     switch (choice) {
       case "inherit":
-        return "Default";
+        return "Padrão";
       case "allow":
-        return "Allow";
+        return "Permitir";
       case "deny":
-        return "Deny";
+        return "Negar";
     }
   },
-  permissionRuleAllowed: (labels: string) => `Allow: ${labels}`,
-  permissionRuleDenied: (labels: string) => `Deny: ${labels}`,
-  removePermissionRule: "Remove",
-  removePermissionRuleLabel: (name: string) => `Remove the rule for ${name}`,
-  removePermissionRuleTitle: (name: string) => `Remove the rule for ${name}?`,
-  removePermissionRuleDetail: "Permissions in this channel go back to what the Space gives.",
-  removeCategoryPermissionRuleDetail: "Permissions in this category go back to what the Space gives.",
-  categoryPermissionsTitle: (name: string) => `Permissions of ${name}`,
-  categoryPermissionsEmpty: "No rules. Channels synced with this category use the Space's permissions.",
+  permissionRuleAllowed: (labels: string) => `Permitir: ${labels}`,
+  permissionRuleDenied: (labels: string) => `Negar: ${labels}`,
+  removePermissionRule: "Remover",
+  removePermissionRuleLabel: (name: string) => `Remover a regra de ${name}`,
+  removePermissionRuleTitle: (name: string) => `Remover a regra de ${name}?`,
+  removePermissionRuleDetail: "As permissões neste canal voltam ao que o Space concede.",
+  removeCategoryPermissionRuleDetail: "As permissões nesta categoria voltam ao que o Space concede.",
+  categoryPermissionsTitle: (name: string) => `Permissões de ${name}`,
+  categoryPermissionsEmpty: "Nenhuma regra. Os canais sincronizados com esta categoria usam as permissões do Space.",
   // A channel's standing against its category's permissions (synced or its own).
-  syncWithCategory: "Sync with category",
-  syncWithCategoryTitle: (channel: string, category: string) => `Sync #${channel} with ${category}?`,
-  syncWithCategoryDetail: "The channel's own permission rules are replaced by the category's.",
-  syncWithCategoryConfirm: "Sync",
-  syncedWithCategoryToast: "Synced with the category",
-  permissionsSyncedWith: (category: string) => `Synced with ${category}`,
-  permissionsFollowTip: "A channel follows a category only after you apply it. Moving it changes nothing.",
-  permissionsFollows: (name: string, archived: boolean): string => (archived ? `Follows ${name} (deleted)` : `Follows ${name}`),
-  keepOwn: "Keep as own",
-  keepOwnTitle: (channel: string) => `Keep #${channel}'s permissions as its own?`,
-  keepOwnDetail: "Nothing changes for members now. Later changes to the category stop reaching the channel.",
-  keptOwnToast: "Permissions are now the channel's own",
-  moveSyncTitle: (category: string) => `Apply ${category}'s settings?`,
-  moveSyncDetail: "Moving a channel never changes who can do what. Apply the category's settings, or keep the channel's permissions as they are.",
-  moveKeepPermissions: "Keep permissions",
-  permissionsOwn: "Own permissions",
-  attachFilesNotAllowed: "You can't attach files in this channel.",
+  syncWithCategory: "Sincronizar com a categoria",
+  syncWithCategoryTitle: (channel: string, category: string) => `Sincronizar #${channel} com ${category}?`,
+  syncWithCategoryDetail: "As regras de permissão do próprio canal são substituídas pelas da categoria.",
+  syncWithCategoryConfirm: "Sincronizar",
+  syncedWithCategoryToast: "Sincronizado com a categoria",
+  permissionsSyncedWith: (category: string) => `Sincronizado com ${category}`,
+  permissionsFollowTip: "Um canal segue uma categoria só depois que você aplica. Movê-lo não muda nada.",
+  permissionsFollows: (name: string, archived: boolean): string => (archived ? `Segue ${name} (excluída)` : `Segue ${name}`),
+  keepOwn: "Manter como próprio",
+  keepOwnTitle: (channel: string) => `Manter as permissões de #${channel} como próprias?`,
+  keepOwnDetail: "Nada muda para os membros agora. Mudanças posteriores na categoria deixam de alcançar o canal.",
+  keptOwnToast: "As permissões agora são do próprio canal",
+  moveSyncTitle: (category: string) => `Aplicar as configurações de ${category}?`,
+  moveSyncDetail: "Mover um canal nunca muda quem pode fazer o quê. Aplique as configurações da categoria ou mantenha as permissões do canal como estão.",
+  moveKeepPermissions: "Manter permissões",
+  permissionsOwn: "Permissões próprias",
+  attachFilesNotAllowed: "Você não pode anexar arquivos neste canal.",
 
-  copyLink: "Copy link",
-  copied: "Copied",
-  copyFailed: "Couldn't copy to the clipboard.",
+  copyLink: "Copiar link",
+  copied: "Copiado",
+  copyFailed: "Não foi possível copiar para a área de transferência.",
 
-  joinWithLink: "Join with a code or link",
-  joinWithLinkTitle: "Join a Space",
-  joinPreviewInviteOnly: "This Space requires a personal invitation.",
-  spaceFull: "This Space is full",
-  joinLinkRequired: "Enter an invite code or paste a link.",
-  joinDisplayNameLabel: "Name for the owner",
-  joinDisplayNameHint: "Shown only if joining needs the owner's approval.",
-  joinNoteLabel: "Note to the owner",
-  joinNoteTooLong: "This note is too long.",
-  joinHistoryLabel: "History",
-  joinHistoryLast7Days: "7 days",
-  joinHistoryLast30Days: "30 days",
-  joinHistoryLast90Days: "90 days",
-  joinHistoryAll: "All",
-  join: "Join",
-  joining: "Joining…",
-  close: "Close",
+  joinWithLink: "Entrar com um código ou link",
+  joinWithLinkTitle: "Entrar em um Space",
+  joinPreviewInviteOnly: "Este Space exige um convite pessoal.",
+  spaceFull: "Este Space está cheio",
+  joinLinkRequired: "Digite um código de convite ou cole um link.",
+  joinDisplayNameLabel: "Nome para o proprietário",
+  joinDisplayNameHint: "Mostrado apenas se a entrada precisar da aprovação do proprietário.",
+  joinNoteLabel: "Observação para o proprietário",
+  joinNoteTooLong: "Esta observação é longa demais.",
+  joinHistoryLabel: "Histórico",
+  joinHistoryLast7Days: "7 dias",
+  joinHistoryLast30Days: "30 dias",
+  joinHistoryLast90Days: "90 dias",
+  joinHistoryAll: "Tudo",
+  join: "Entrar",
+  joining: "Entrando…",
+  close: "Fechar",
 
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
-  spaceSettings: "Space settings",
-  mirrorOnDevice: "Mirror on this device",
-  mirrorBadge: "Mirror",
-  mirrorBadgeHelp: "Keeps this Space's history and files available.",
-  mirrorIndicator: "This device keeps this Space available for others",
-  mirrorEnable: "Enable mirror",
-  mirrorHelp: "Keeps this Space's history and files here for members. Yappers must stay running.",
-  mirrorNotSaved: "The mirror setting wasn't saved. Try again.",
-  mirrorSpacePermissionDescription: "Can keep a full copy of this Space and share it with members.",
-  mirrorNotPermitted: "Your role doesn't allow mirroring this Space.",
-  mirrorRevoked: "Mirroring stopped: your role no longer allows it.",
-  mirrorLimit: "Storage limit",
-  mirrorLimitUnlimited: "Unlimited",
-  mirrorLimitCustom: "Custom",
-  mirrorLimitCustomLabel: "Custom limit",
-  mirrorLimitCustomRange: "At least 1 GB",
-  mirrorUsage: (held: string, limit: string): string => `${held} of ${limit} on this device`,
-  mirrorUsageUnlimited: (held: string): string => `${held} on this device (Unlimited)`,
-  mirrorAtLimit: "Mirror limit reached: no new files are kept for this Space.",
-  mirrorOffTitle: "Turn off the mirror?",
-  mirrorOffHelp: "This device stops keeping and sharing this Space's history and files.",
-  mirrorTurnOff: "Turn off mirror",
-  mirrorFreeKept: (size: string): string => `Also delete the ${size} kept for this Space`,
-  mirrorFreed: (size: string): string => `Deleted the ${size} kept for this Space.`,
-  mirrorPausedDiskFull: "Mirroring paused: this disk is almost full.",
-  wakerOnDevice: "Wake sleeping members",
-  wakerHelp: "Sends a content-free wake through each sleeping member's own mailbox while this device is open.",
-  wakerNotSaved: "The wake switch wasn't saved. Try again.",
-  wakerNotPermitted: "Your role doesn't allow waking this Space's members.",
-  settingsPanelTitle: "Space settings",
-  updateToManage: "Update to manage this Space",
-  joinPolicyHeading: "Who can join",
-  joinPolicyLoading: "Loading join policy…",
+  spaceSettings: "Configurações do Space",
+  mirrorOnDevice: "Espelhar neste dispositivo",
+  mirrorBadge: "Espelho",
+  mirrorBadgeHelp: "Mantém o histórico e os arquivos deste Space disponíveis.",
+  mirrorIndicator: "Este dispositivo mantém este Space disponível para os outros",
+  mirrorEnable: "Ativar espelho",
+  mirrorHelp: "Mantém o histórico e os arquivos deste Space aqui para os membros. O Yappers precisa continuar em execução.",
+  mirrorNotSaved: "A configuração de espelho não foi salva. Tente de novo.",
+  mirrorSpacePermissionDescription: "Pode manter uma cópia completa deste Space e compartilhá-la com os membros.",
+  mirrorNotPermitted: "Seu cargo não permite espelhar este Space.",
+  mirrorRevoked: "O espelhamento parou: seu cargo não permite mais.",
+  mirrorLimit: "Limite de armazenamento",
+  mirrorLimitUnlimited: "Ilimitado",
+  mirrorLimitCustom: "Personalizado",
+  mirrorLimitCustomLabel: "Limite personalizado",
+  mirrorLimitCustomRange: "Pelo menos 1 GB",
+  mirrorUsage: (held: string, limit: string): string => `${held} de ${limit} neste dispositivo`,
+  mirrorUsageUnlimited: (held: string): string => `${held} neste dispositivo (Ilimitado)`,
+  mirrorAtLimit: "Limite do espelho atingido: nenhum arquivo novo é mantido para este Space.",
+  mirrorOffTitle: "Desativar o espelho?",
+  mirrorOffHelp: "Este dispositivo para de manter e compartilhar o histórico e os arquivos deste Space.",
+  mirrorTurnOff: "Desativar espelho",
+  mirrorFreeKept: (size: string): string => `Também excluir os ${size} guardados para este Space`,
+  mirrorFreed: (size: string): string => `Excluídos os ${size} guardados para este Space.`,
+  mirrorPausedDiskFull: "Espelhamento pausado: este disco está quase cheio.",
+  wakerOnDevice: "Despertar membros adormecidos",
+  wakerHelp: "Envia um despertar sem conteúdo pela caixa de correio de cada membro adormecido enquanto este dispositivo está aberto.",
+  wakerNotSaved: "O controle de despertar não foi salvo. Tente de novo.",
+  wakerNotPermitted: "Seu cargo não permite despertar os membros deste Space.",
+  settingsPanelTitle: "Configurações do Space",
+  updateToManage: "Atualize para gerenciar este Space",
+  joinPolicyHeading: "Quem pode entrar",
+  joinPolicyLoading: "Carregando política de entrada…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {
     switch (policy) {
       case "invite_only":
-        return "Invite only";
+        return "Somente por convite";
       case "approval":
-        return "Link, then approval";
+        return "Link e aprovação";
       case "open":
-        return "Anyone with a link";
+        return "Qualquer pessoa com um link";
     }
   },
-  joinLinkCreate: "Create join link",
-  joinLinkCreating: "Creating join link…",
-  joinLinkUnavailable: "Set the policy to allow links before creating one.",
+  joinLinkCreate: "Criar link de entrada",
+  joinLinkCreating: "Criando link de entrada…",
+  joinLinkUnavailable: "Defina a política para permitir links antes de criar um.",
   // Join links as records (6e E1): their own expiry, use limit and approval.
-  joinLinkExpiryLabel: "Expires after",
+  joinLinkExpiryLabel: "Expira após",
   joinLinkExpiry: (lifetimeMs: number | null): string => {
-    if (lifetimeMs === null) return "Never";
+    if (lifetimeMs === null) return "Nunca";
+    const plural = new Intl.PluralRules("pt-BR");
     const hours = lifetimeMs / 3_600_000;
-    if (hours < 1) return `${Math.round(hours * 60)} minutes`;
-    if (hours < 24) return hours === 1 ? "1 hour" : `${hours} hours`;
-    return hours === 24 ? "1 day" : `${hours / 24} days`;
+    if (hours < 1) return `${Math.round(hours * 60)} minutos`;
+    if (hours < 24) return plural.select(hours) === "one" ? "1 hora" : `${hours} horas`;
+    const days = hours / 24;
+    return plural.select(days) === "one" ? "1 dia" : `${days} dias`;
   },
-  joinLinkUsesLabel: "Max uses",
-  joinLinkUses: (uses: number | null): string =>
-    uses === null ? "No limit" : uses === 1 ? "1 use" : `${uses} uses`,
-  joinLinkApprovalLabel: "Approve each join",
-  joinLinksHeading: "Active links",
-  joinLinksLoading: "Loading links…",
-  joinLinkUsed: (uses: number, maxUses: number | null): string =>
-    maxUses === null
-      ? `Used ${uses} ${uses === 1 ? "time" : "times"}`
-      : `${uses} of ${maxUses} uses`,
+  joinLinkUsesLabel: "Usos máximos",
+  joinLinkUses: (uses: number | null): string => {
+    if (uses === null) return "Sem limite";
+    const plural = new Intl.PluralRules("pt-BR");
+    return plural.select(uses) === "one" ? "1 uso" : `${uses} usos`;
+  },
+  joinLinkApprovalLabel: "Aprovar cada entrada",
+  joinLinksHeading: "Links ativos",
+  joinLinksLoading: "Carregando links…",
+  joinLinkUsed: (uses: number, maxUses: number | null): string => {
+    const plural = new Intl.PluralRules("pt-BR");
+    if (maxUses === null) {
+      return `Usado ${uses} ${plural.select(uses) === "one" ? "vez" : "vezes"}`;
+    }
+    return `${uses} de ${maxUses} usos`;
+  },
   joinLinkLeft: (remaining: Remaining | null): string => {
-    if (remaining === null) return "No expiry";
+    if (remaining === null) return "Sem validade";
+    const plural = new Intl.PluralRules("pt-BR");
     switch (remaining.unit) {
       case "expired":
-        return "Expired";
+        return "Expirado";
       case "minutes":
-        return `${remaining.count} min left`;
+        return `${remaining.count} min restantes`;
       case "hours":
-        return `${remaining.count} h left`;
+        return `${remaining.count} h restantes`;
       case "days":
-        return `${remaining.count} ${remaining.count === 1 ? "day" : "days"} left`;
+        return `${remaining.count} ${plural.select(remaining.count) === "one" ? "dia restante" : "dias restantes"}`;
     }
   },
-  joinLinkStopped: "No longer works",
-  joinLinkNeedsApproval: "Approval",
-  joinLinkOtherDevice: "Made on another device",
-  joinLinkCopyLabel: (index: number): string => `Copy link ${index}`,
-  joinLinkRevoke: "Revoke",
-  joinLinkRevokeLabel: (index: number): string => `Revoke link ${index}`,
-  joinLinkRevokeTitle: "Revoke this link?",
-  joinLinkRevokeDetail: "Nobody can join with it after this.",
-  joinLinkRevokeConfirm: "Revoke link",
-  joinSurge: (joins: number, until: string): string =>
-    `Possible raid: ${joins} joins in the last hour. Link joins need approval until ${until}.`,
+  joinLinkStopped: "Não funciona mais",
+  joinLinkNeedsApproval: "Aprovação",
+  joinLinkOtherDevice: "Criado em outro dispositivo",
+  joinLinkCopyLabel: (index: number): string => `Copiar link ${index}`,
+  joinLinkRevoke: "Revogar",
+  joinLinkRevokeLabel: (index: number): string => `Revogar link ${index}`,
+  joinLinkRevokeTitle: "Revogar este link?",
+  joinLinkRevokeDetail: "Ninguém poderá entrar com ele depois disso.",
+  joinLinkRevokeConfirm: "Revogar link",
+  joinSurge: (joins: number, until: string): string => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `Possível ataque: ${joins} ${plural.select(joins) === "one" ? "entrada" : "entradas"} na última hora. Entradas por link exigem aprovação até ${until}.`;
+  },
 
   // New member history policy (S35d, owner decision 55).
-  historyPolicyHeading: "Message history",
-  historyPolicyLoading: "Loading history setting…",
-  historyPolicyLabel: "Show history to new members",
-  historyPolicyHint: "Off: new members see only messages after they join.",
+  historyPolicyHeading: "Histórico de mensagens",
+  historyPolicyLoading: "Carregando configuração de histórico…",
+  historyPolicyLabel: "Mostrar histórico a novos membros",
+  historyPolicyHint: "Desativado: novos membros veem apenas as mensagens enviadas depois que entram.",
 
-  joinRequestsLoading: "Loading requests…",
-  joinRequestsErrorTitle: "Requests unavailable",
-  joinRequestsEmpty: "No pending requests.",
+  joinRequestsLoading: "Carregando solicitações…",
+  joinRequestsErrorTitle: "Solicitações indisponíveis",
+  joinRequestsEmpty: "Nenhuma solicitação pendente.",
   joinRequestsRefused: (count: number, when: string | null): string => {
-    const base = count === 1
-      ? "1 request was turned away because the list was full."
-      : `${count} requests were turned away because the list was full.`;
-    return when === null ? base : `${base} Last one ${when}.`;
+    const plural = new Intl.PluralRules("pt-BR");
+    const base = plural.select(count) === "one"
+      ? "1 solicitação foi recusada porque a lista estava cheia."
+      : `${count} solicitações foram recusadas porque a lista estava cheia.`;
+    return when === null ? base : `${base} A última ${when}.`;
   },
-  joinRequestUnnamed: "Someone",
-  approveRequest: "Approve",
-  denyRequest: "Deny",
+  joinRequestUnnamed: "Alguém",
+  approveRequest: "Aprovar",
+  denyRequest: "Recusar",
   // #35: the requests this device sent, in the Spaces list; #36: the requests an approver sees.
-  pendingJoinsTitle: "Requests sent",
-  pendingJoinWaiting: "Waiting for approval",
-  pendingJoinWaitingForMember: "Waiting for a member",
-  pendingJoinDeclined: "Request declined",
-  pendingJoinUnnamed: "A Space",
-  pendingJoinCancel: "Cancel request",
-  pendingJoinDismiss: "Dismiss",
-  pendingJoinCancelTitle: (name: string) => `Cancel your request to join ${name}?`,
-  pendingJoinCancelDescription: "You can ask again with the same code or link.",
-  joinRequestSent: "Request sent",
-  joinRequestSentDetail: "The Space shows in your list while it waits for approval.",
-  joinQueued: "Join queued",
-  joinQueuedDetail: "We'll ask again when a member comes online.",
-  joinDeclined: (name: string) => `${name} declined your request`,
-  openSpace: "Open",
-  joinRequestsReview: "Review",
-  joinRequestsTitle: "Join requests",
-  joinRequestsCount: (count: number) => (count === 1 ? "1 join request" : `${count} join requests`),
-  approveAllRequests: (count: number) => `Approve all (${count})`,
-  approveAllTitle: (count: number) => (count === 1 ? "Approve 1 request?" : `Approve ${count} requests?`),
-  approveAllDescription: "Each person joins the Space now.",
+  pendingJoinsTitle: "Solicitações enviadas",
+  pendingJoinWaiting: "Aguardando aprovação",
+  pendingJoinWaitingForMember: "Aguardando um membro",
+  pendingJoinDeclined: "Solicitação recusada",
+  pendingJoinUnnamed: "Um Space",
+  pendingJoinCancel: "Cancelar solicitação",
+  pendingJoinDismiss: "Dispensar",
+  pendingJoinCancelTitle: (name: string) => `Cancelar sua solicitação para entrar em ${name}?`,
+  pendingJoinCancelDescription: "Você pode pedir de novo com o mesmo código ou link.",
+  joinRequestSent: "Solicitação enviada",
+  joinRequestSentDetail: "O Space aparece na sua lista enquanto espera aprovação.",
+  joinQueued: "Entrada na fila",
+  joinQueuedDetail: "Vamos pedir de novo quando um membro ficar on-line.",
+  joinDeclined: (name: string) => `${name} recusou sua solicitação`,
+  openSpace: "Abrir",
+  joinRequestsReview: "Revisar",
+  joinRequestsTitle: "Solicitações de entrada",
+  joinRequestsCount: (count: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${count} ${plural.select(count) === "one" ? "solicitação de entrada" : "solicitações de entrada"}`;
+  },
+  approveAllRequests: (count: number) => `Aprovar todos (${count})`,
+  approveAllTitle: (count: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return plural.select(count) === "one" ? "Aprovar 1 solicitação?" : `Aprovar ${count} solicitações?`;
+  },
+  approveAllDescription: "Cada pessoa entra no Space agora.",
   // #52: the person-or-role picker.
-  searchPersonOrRolePlaceholder: "Search people or roles",
-  searchPersonPlaceholder: "Search people",
-  searchPersonHint: "Type a name to find people.",
-  searchingMembers: "Searching…",
-  searchMembersFailed: "Results could not load. Try again.",
-  searchNoMatch: "No matches.",
-  searchShowMore: "Show more",
-  removeGrantee: (name: string) => `Remove ${name}`,
+  searchPersonOrRolePlaceholder: "Buscar pessoas ou cargos",
+  searchPersonPlaceholder: "Buscar pessoas",
+  searchPersonHint: "Digite um nome para encontrar pessoas.",
+  searchingMembers: "Buscando…",
+  searchMembersFailed: "Não foi possível carregar os resultados. Tente de novo.",
+  searchNoMatch: "Nenhum resultado.",
+  searchShowMore: "Mostrar mais",
+  removeGrantee: (name: string) => `Remover ${name}`,
 
   // Space avatar (S7b2c, brief item 4, owner decision 22).
-  spaceAvatarLabel: (name: string) => `${name} icon`,
-  setAvatar: "Set icon",
-  changeAvatar: "Change icon",
-  removeAvatar: "Remove icon",
+  spaceAvatarLabel: (name: string) => `Ícone de ${name}`,
+  setAvatar: "Definir ícone",
+  changeAvatar: "Mudar ícone",
+  removeAvatar: "Remover ícone",
 
   // Categories and channel ordering (S7b2c, brief item 5).
-  manageCategories: "Manage categories",
-  manageCategoriesTitle: "Manage categories",
-  newCategoryNameLabel: "New category name",
-  categoryNameRequired: "Enter a category name.",
-  createCategory: "Create category",
-  categoriesEmpty: "No categories yet.",
-  categoryChannelCount: (count: number) => (count === 1 ? "1 channel" : `${count} channels`),
-  archiveCategory: "Archive",
-  moveChannelUp: "Move channel up",
-  moveChannelDown: "Move channel down",
-  moveChannelToCategory: "Move to category",
+  manageCategories: "Gerenciar categorias",
+  manageCategoriesTitle: "Gerenciar categorias",
+  newCategoryNameLabel: "Nome da nova categoria",
+  categoryNameRequired: "Digite um nome para a categoria.",
+  createCategory: "Criar categoria",
+  categoriesEmpty: "Nenhuma categoria ainda.",
+  categoryChannelCount: (count: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${count} ${plural.select(count) === "one" ? "canal" : "canais"}`;
+  },
+  archiveCategory: "Arquivar",
+  moveChannelUp: "Mover canal para cima",
+  moveChannelDown: "Mover canal para baixo",
+  moveChannelToCategory: "Mover para categoria",
 
   // Text and voice channels (plan slice V9, owner decision 43); the type cards' own words are in
   // `createForms` (`channelKindLabel`).
-  channelTypeLegend: "Channel type",
+  channelTypeLegend: "Tipo de canal",
 
   // The Spaces route rebuilt on the shell (plan 7.9, design-system 10.2 and 10.8).
-  noSpacesNavNote: "Spaces you create or join appear in the switcher.",
-  pickChannelTitle: "Pick a channel",
-  noChannelsTitle: "No channels yet",
-  channelMissingTitle: "This channel isn't here",
-  channelMissingDescription: "It was deleted, or you no longer have access to it.",
-  spaceDepartedTitle: "No longer a member",
-  invitePeople: "Invite people",
-  markAllRead: "Mark all as read",
-  markAllReadFailed: "Couldn't mark the Space as read.",
-  spaceMenu: (name: string) => `${name} menu`,
-  changeBackdrop: "Change backdrop…",
-  backdropTitle: (name: string) => `Backdrop for ${name}`,
-  backdropDescription: "Only on this device.",
-  backdropLegend: "Backdrop",
-  backdropSave: "Save backdrop",
-  optional: "Optional",
-  channelActions: (channelName: string) => `Actions for #${channelName}`,
-  moveFailed: (channelName: string) => `Couldn't move #${channelName}`,
-  privateLabel: "Private",
-  readOnlyLabel: "Read only",
-  timelineDegradedTitle: "Couldn't refresh channel",
-  removedMemberMayRead: "A removed member may still read new messages here until an admin is online.",
-  channelStartLine: "This is the start of the channel.",
-  groupStartWelcome: (groupName: string) => `Welcome to ${groupName}`,
-  groupStartLine: "This is the start of the group.",
-  authorYou: "You",
-  today: "Today",
-  yesterday: "Yesterday",
-  jumpToNewest: (count: number) =>
-    count === 0 ? "Jump to newest" : count === 1 ? "1 new message" : `${count} new messages`,
-  newMessagesDivider: "New messages",
+  noSpacesNavNote: "Os Spaces que você cria ou entra aparecem no seletor.",
+  pickChannelTitle: "Escolha um canal",
+  noChannelsTitle: "Nenhum canal ainda",
+  channelMissingTitle: "Este canal não está aqui",
+  channelMissingDescription: "Ele foi excluído, ou você não tem mais acesso a ele.",
+  spaceDepartedTitle: "Você não é mais membro",
+  invitePeople: "Convidar pessoas",
+  markAllRead: "Marcar todos como lidos",
+  markAllReadFailed: "Não foi possível marcar o Space como lido.",
+  spaceMenu: (name: string) => `Menu de ${name}`,
+  changeBackdrop: "Mudar plano de fundo…",
+  backdropTitle: (name: string) => `Plano de fundo de ${name}`,
+  backdropDescription: "Somente neste dispositivo.",
+  backdropLegend: "Plano de fundo",
+  backdropSave: "Salvar plano de fundo",
+  optional: "Opcional",
+  channelActions: (channelName: string) => `Ações de #${channelName}`,
+  moveFailed: (channelName: string) => `Não foi possível mover #${channelName}`,
+  privateLabel: "Privado",
+  readOnlyLabel: "Somente leitura",
+  timelineDegradedTitle: "Não foi possível atualizar o canal",
+  removedMemberMayRead: "Um membro removido ainda pode ler novas mensagens aqui até um administrador ficar on-line.",
+  channelStartLine: "Este é o começo do canal.",
+  groupStartWelcome: (groupName: string) => `Boas-vindas ao ${groupName}`,
+  groupStartLine: "Este é o começo do grupo.",
+  authorYou: "Você",
+  today: "Hoje",
+  yesterday: "Ontem",
+  jumpToNewest: (count: number) => {
+    if (count === 0) return "Ir para a mais recente";
+    const plural = new Intl.PluralRules("pt-BR");
+    return plural.select(count) === "one" ? "1 nova mensagem" : `${count} novas mensagens`;
+  },
+  newMessagesDivider: "Novas mensagens",
   newMessageAnnouncement: (name: string, text: string) => `${name}: ${text}`,
-  olderFailed: "Couldn't load older messages.",
-  newerFailed: "Couldn't load newer messages.",
-  messageActions: "Message actions",
-  copyText: "Copy text",
-  deleteMessageTitle: "Delete this message?",
+  olderFailed: "Não foi possível carregar mensagens mais antigas.",
+  newerFailed: "Não foi possível carregar mensagens mais novas.",
+  messageActions: "Ações da mensagem",
+  copyText: "Copiar texto",
+  deleteMessageTitle: "Excluir esta mensagem?",
   deleteMessageDetail: (channelName: string) =>
-    `It's removed for everyone in #${channelName}.`,
-  deleteFailed: "Couldn't delete the message",
+    `Ela é removida para todos em #${channelName}.`,
+  deleteFailed: "Não foi possível excluir a mensagem",
 
   // Polls.
-  pollCreate: "Create poll",
-  pollQuestion: "Question",
-  pollOption: "Option",
-  pollAddOption: "Add option",
-  pollRemoveOption: "Remove option",
-  pollSingleChoice: "Single choice",
-  pollMultipleChoice: "Multiple choice",
-  pollShowVoters: "Show who voted",
-  pollShowVotersNote: "Off shows counts only. Votes are still signed, so members who inspect can see who voted.",
-  pollCountsOnly: "Counts only",
-  pollNoEnd: "No end",
-  pollOneHour: "1 hour",
-  pollOneDay: "1 day",
-  pollThreeDays: "3 days",
-  pollOneWeek: "1 week",
-  pollVotes: (count: number) => count === 1 ? "1 vote" : `${count} votes`,
-  pollVoters: "Voters",
-  pollEnded: "Ended",
-  pollEnd: "End poll",
-  pollEndTitle: "End this poll?",
-  pollEndDetail: "No one can vote after this. Results stay visible.",
-  pollFailed: "Couldn't update the poll",
-  pollCreateFailed: "Couldn't create the poll",
-  pollVotersLoading: "Loading voters…",
-  pollVotersEmpty: "No one chose this option yet.",
-  pollLoadMore: "Load more",
-  pollVotersFailed: "Couldn't load the voters.",
-  pollOptionAria: (option: string, count: number, percent: number) => `${option}, ${count === 1 ? "1 vote" : `${count} votes`}, ${percent} percent`,
-  pollEndsIn: (label: string) => `Ends in ${label}`,
-  pollCreateAction: "Create",
+  pollCreate: "Criar enquete",
+  pollQuestion: "Pergunta",
+  pollOption: "Opção",
+  pollAddOption: "Adicionar opção",
+  pollRemoveOption: "Remover opção",
+  pollSingleChoice: "Escolha única",
+  pollMultipleChoice: "Múltipla escolha",
+  pollShowVoters: "Mostrar quem votou",
+  pollShowVotersNote: "Desativado mostra só as contagens. Os votos continuam assinados, então membros que inspecionarem podem ver quem votou.",
+  pollCountsOnly: "Somente contagens",
+  pollNoEnd: "Sem fim",
+  pollOneHour: "1 hora",
+  pollOneDay: "1 dia",
+  pollThreeDays: "3 dias",
+  pollOneWeek: "1 semana",
+  pollVotes: (count: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return plural.select(count) === "one" ? "1 voto" : `${count} votos`;
+  },
+  pollVoters: "Votantes",
+  pollEnded: "Encerrada",
+  pollEnd: "Encerrar enquete",
+  pollEndTitle: "Encerrar esta enquete?",
+  pollEndDetail: "Ninguém pode votar depois disso. Os resultados continuam visíveis.",
+  pollFailed: "Não foi possível atualizar a enquete",
+  pollCreateFailed: "Não foi possível criar a enquete",
+  pollVotersLoading: "Carregando votantes…",
+  pollVotersEmpty: "Ninguém escolheu esta opção ainda.",
+  pollLoadMore: "Carregar mais",
+  pollVotersFailed: "Não foi possível carregar os votantes.",
+  pollOptionAria: (option: string, count: number, percent: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${option}, ${count} ${plural.select(count) === "one" ? "voto" : "votos"}, ${percent} por cento`;
+  },
+  pollEndsIn: (label: string) => `Termina em ${label}`,
+  pollCreateAction: "Criar",
   pollCounter: (used: number, max: number) => `${used}/${max}`,
 
   // Reactions and pins (S42d).
-  reactionsLabel: "Reactions",
-  addReaction: "Add reaction",
-  reactionPickerLabel: "Pick a reaction",
-  reactionChipLabel: (emoji: string, count: number, mine: boolean) =>
-    `${emoji} ${count === 1 ? "1 reaction" : `${count} reactions`}${mine ? ", including yours" : ""}`,
-  reactorsLoading: "Loading who reacted…",
-  reactorsFailed: "Couldn't load who reacted.",
-  reactors: (names: readonly string[], more: number, emoji: string) =>
-    `${names.join(", ")}${more > 0 ? ` and ${more} more` : ""} reacted with ${emoji}`,
-  reactionFailed: "Couldn't update your reaction",
-  pinMessage: "Pin message",
-  unpinMessage: "Unpin message",
-  pinnedMarker: "Pinned",
-  pinFailed: "Couldn't pin the message",
-  unpinFailed: "Couldn't unpin the message",
-  pinnedMessages: "Pinned messages",
-  pinnedPanelTitle: (channelName: string) => `Pinned in #${channelName}`,
-  pinnedListLabel: (channelName: string) => `Pinned messages in #${channelName}`,
-  pinnedClose: "Close pinned messages",
-  pinnedLoading: "Loading pinned messages…",
-  pinnedErrorTitle: "Couldn't load pins",
-  pinnedEmpty: "No pinned messages in this channel yet.",
-  pinnedMore: "Show more",
-  pinnedLoadingMore: "Loading more pins…",
-  pinnedMoreFailed: "Couldn't load more pins.",
-  messageSentDescription: "On this device; not delivered to anyone yet",
-  messageDeliveredDescription: "Delivered to a device of another person",
+  reactionsLabel: "Reações",
+  addReaction: "Adicionar reação",
+  reactionPickerLabel: "Escolher uma reação",
+  reactionChipLabel: (emoji: string, count: number, mine: boolean) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${emoji} ${count} ${plural.select(count) === "one" ? "reação" : "reações"}${mine ? ", incluindo a sua" : ""}`;
+  },
+  reactorsLoading: "Carregando quem reagiu…",
+  reactorsFailed: "Não foi possível carregar quem reagiu.",
+  reactors: (names: readonly string[], more: number, emoji: string) => {
+    const total = names.length + more;
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${names.join(", ")}${more > 0 ? ` e mais ${more}` : ""} ${plural.select(total) === "one" ? "reagiu" : "reagiram"} com ${emoji}`;
+  },
+  reactionFailed: "Não foi possível atualizar sua reação",
+  pinMessage: "Fixar mensagem",
+  unpinMessage: "Desafixar mensagem",
+  pinnedMarker: "Fixada",
+  pinFailed: "Não foi possível fixar a mensagem",
+  unpinFailed: "Não foi possível desafixar a mensagem",
+  pinnedMessages: "Mensagens fixadas",
+  pinnedPanelTitle: (channelName: string) => `Fixadas em #${channelName}`,
+  pinnedListLabel: (channelName: string) => `Mensagens fixadas em #${channelName}`,
+  pinnedClose: "Fechar mensagens fixadas",
+  pinnedLoading: "Carregando mensagens fixadas…",
+  pinnedErrorTitle: "Não foi possível carregar as fixadas",
+  pinnedEmpty: "Nenhuma mensagem fixada neste canal ainda.",
+  pinnedMore: "Mostrar mais",
+  pinnedLoadingMore: "Carregando mais fixadas…",
+  pinnedMoreFailed: "Não foi possível carregar mais fixadas.",
+  messageSentDescription: "Neste dispositivo; ainda não entregue a ninguém",
+  messageDeliveredDescription: "Entregue a um dispositivo de outra pessoa",
   counter: (value: string, max: string) => `${value} / ${max}`,
-  sendFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Couldn't send. ${reason}`,
-  sent: "Sent",
+  sendFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Não foi possível enviar. ${reason}`,
+  sent: "Enviada",
   // A message the send queue still holds (MC3 finding F2).
-  messageQueued: "Waiting to send",
-  messageSending: "Sending",
-  messageNotSent: "Not sent",
-  discardMessage: "Discard",
-  editingMessage: "Editing message",
+  messageQueued: "Aguardando envio",
+  messageSending: "Enviando",
+  messageNotSent: "Não enviada",
+  discardMessage: "Descartar",
+  editingMessage: "Editando mensagem",
   keyEscape: "Esc",
   keyEnter: "Enter",
-  editHintCancel: "to cancel,",
-  editHintSave: "to save",
-  editedMessageDeleted: "This message was deleted",
-  composerLabel: (channelName: string) => `Message #${channelName}`,
-  enterToSend: "Enter to send",
-  searchClear: "Clear search",
-  searchResultsTitle: (channelName: string) => `Results in #${channelName}`,
-  searchResultCount: (count: number) => (count === 1 ? "1 result" : `${count} results`),
-  searchNoneYet: "No matches yet. Older messages are left to search.",
-  searchNoMore: "No more results",
-  searchMoreFailed: "Couldn't load more results.",
-  searchJumpFurther: "This message is further back than the loaded history.",
-  searchKeepLoading: "Keep loading",
-  searchJumpMissing: "This message is no longer in the channel's history.",
-  searchJumpFailed: "Couldn't load older messages. Try again.",
+  editHintCancel: "para cancelar,",
+  editHintSave: "para salvar",
+  editedMessageDeleted: "Esta mensagem foi excluída",
+  composerLabel: (channelName: string) => `Mensagem #${channelName}`,
+  enterToSend: "Enter para enviar",
+  searchClear: "Limpar busca",
+  searchResultsTitle: (channelName: string) => `Resultados em #${channelName}`,
+  searchResultCount: (count: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${count} ${plural.select(count) === "one" ? "resultado" : "resultados"}`;
+  },
+  searchNoneYet: "Nenhum resultado ainda. Mensagens mais antigas ainda não foram buscadas.",
+  searchNoMore: "Não há mais resultados",
+  searchMoreFailed: "Não foi possível carregar mais resultados.",
+  searchJumpFurther: "Esta mensagem está mais atrás do que o histórico carregado.",
+  searchKeepLoading: "Continuar carregando",
+  searchJumpMissing: "Esta mensagem não está mais no histórico do canal.",
+  searchJumpFailed: "Não foi possível carregar mensagens mais antigas. Tente de novo.",
   // Messages from someone the reader blocked (plan slice S40): collapsed until shown.
-  blockedMessages: (count: number) =>
-    count === 1 ? "1 message from someone you blocked" : `${count} messages from someone you blocked`,
-  blockedShow: "Show",
-  blockedHide: "Hide",
-  spaceMenuUnnamed: "Space menu",
-  channelMoved: (channelName: string) => `Moved #${channelName}`,
-  emptyChannelWelcome: (channelName: string) => `Welcome to #${channelName}`,
-  emptyChannelText: "This is the start of the channel.",
-  emptyChannelCaption: "No messages yet. Say hello.",
-  attachmentSavedOffline: "On device",
+  blockedMessages: (count: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${count} ${plural.select(count) === "one" ? "mensagem de alguém que você bloqueou" : "mensagens de alguém que você bloqueou"}`;
+  },
+  blockedShow: "Mostrar",
+  blockedHide: "Ocultar",
+  spaceMenuUnnamed: "Menu do Space",
+  channelMoved: (channelName: string) => `#${channelName} movido`,
+  emptyChannelWelcome: (channelName: string) => `Boas-vindas ao #${channelName}`,
+  emptyChannelText: "Este é o começo do canal.",
+  emptyChannelCaption: "Nenhuma mensagem ainda. Diga olá.",
+  attachmentSavedOffline: "No dispositivo",
 
-  errorMessage: (code: string | null): string => commandErrorMessage("en", code, "scopedSpaces.errorMessage"),
+  errorMessage: (code: string | null): string => commandErrorMessage("pt-BR", code, "scopedSpaces.errorMessage"),
 } as const;

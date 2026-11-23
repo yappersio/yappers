@@ -7,152 +7,160 @@ import { commandErrorMessage } from "../../commandErrors";
 import type { RelayConnection } from "../../../features/settings/diagnosticsModel";
 
 export const diagnosticsMessages = {
-  title: "Diagnostics",
+  title: "Diagnósticos",
   description:
-    "For bug reports. No keys or message text are included.",
-  loading: "Reading diagnostics...",
-  refresh: "Refresh diagnostics",
-  reportLabel: "Report",
-  reportHint: "Everything below as plain text, to paste into a bug report.",
-  copy: "Copy diagnostics",
-  copied: "Diagnostics copied",
-  copyFailed: "Couldn't copy the diagnostics.",
+    "Para relatórios de bugs. Nenhuma chave ou texto de mensagem é incluído.",
+  loading: "Lendo diagnósticos...",
+  refresh: "Atualizar diagnósticos",
+  reportLabel: "Relatório",
+  reportHint: "Tudo abaixo como texto simples, para colar em um relatório de bug.",
+  copy: "Copiar diagnósticos",
+  copied: "Diagnósticos copiados",
+  copyFailed: "Não foi possível copiar os diagnósticos.",
   logsLabel: "Logs",
   logsHint:
-    "Recent logs in a file you choose. Secrets and messages are left out.",
-  saveLogs: "Save logs",
+    "Logs recentes em um arquivo que você escolhe. Segredos e mensagens ficam de fora.",
+  saveLogs: "Salvar logs",
   /** Phones: the same logs go out through the system share sheet (#58). */
-  shareLogs: "Share logs",
+  shareLogs: "Compartilhar logs",
   shareLogsHint:
-    "Recent logs via the share menu. Secrets and messages are left out.",
-  logsSaved: (destination: string) => `Logs saved to ${destination}`,
-  saveLogsFailed: (code: string): string => commandErrorMessage("en", code, "diagnostics.saveLogsFailed"),
-  unavailableLabel: "Couldn't be read",
-  buildTitle: "This build",
-  version: "Version",
+    "Logs recentes pelo menu de compartilhamento. Segredos e mensagens ficam de fora.",
+  logsSaved: (destination: string) => `Logs salvos em ${destination}`,
+  saveLogsFailed: (code: string): string => commandErrorMessage("pt-BR", code, "diagnostics.saveLogsFailed"),
+  unavailableLabel: "Não foi possível ler",
+  buildTitle: "Esta versão",
+  version: "Versão",
   build: "Build",
   buildValue: (commit: string, profile: string, dirty: boolean) =>
-    `${commit} · ${profile}${dirty ? " · local changes" : ""}`,
+    `${commit} · ${profile}${dirty ? " · mudanças locais" : ""}`,
   frontend: "Frontend",
-  networkTitle: "Network",
+  networkTitle: "Rede",
   relays: "Relays",
-  relaysDefault: "Default relays",
-  relaysCustom: "Your own relays",
-  homeRelay: "Home relay",
-  homeRelayNone: "Not reported",
-  relayConnection: "Relay connection",
+  relaysDefault: "Relays padrão",
+  relaysCustom: "Seus próprios relays",
+  homeRelay: "Relay principal",
+  homeRelayNone: "Não informado",
+  relayConnection: "Conexão do relay",
   connection: (state: RelayConnection): string => {
     switch (state) {
       case "connected":
-        return "Connected";
+        return "Conectado";
       case "connecting":
-        return "Connecting";
+        return "Conectando";
       case "fell_back":
-        return "Your relay isn't answering; using defaults";
+        return "Seu relay não responde; usando os padrões";
       case "off":
-        return "Off while the network isn't running";
+        return "Desativado enquanto a rede não está em execução";
       case "not_reported":
-        return "Not reported";
+        return "Não informado";
     }
   },
-  livePaths: "Live paths",
-  paths: (direct: number, relayed: number, unknown: number) =>
-    `${direct} direct, ${relayed} relayed${unknown > 0 ? `, ${unknown} unknown` : ""}`,
-  pathsNote: (spaces: number, unread: number) =>
-    `Counted per Space and person, over ${spaces === 1 ? "1 Space" : `${spaces} Spaces`}` +
-    `${unread > 0 ? `; ${unread} couldn't be read` : ""}.`,
-  unresolvedRoutes: "Routes without an address",
-  networkProblem: "Network problem",
-  attachmentTransfersTitle: "File transfers",
+  livePaths: "Caminhos ativos",
+  paths: (direct: number, relayed: number, unknown: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    return `${direct} ${plural.select(direct) === "one" ? "direto" : "diretos"}, ${relayed} via relay${unknown > 0 ? `, ${unknown} desconhecidos` : ""}`;
+  },
+  pathsNote: (spaces: number, unread: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    const spacesText = plural.select(spaces) === "one" ? "1 Space" : `${spaces} Spaces`;
+    return `Contados por Space e pessoa, em ${spacesText}` +
+      `${unread > 0 ? `; ${unread} não puderam ser lidos` : ""}.`;
+  },
+  unresolvedRoutes: "Rotas sem endereço",
+  networkProblem: "Problema de rede",
+  attachmentTransfersTitle: "Transferências de arquivos",
   attachmentTransferBytes: "Bytes",
-  attachmentTransferTime: "Time",
-  attachmentTransferRanges: "Ranges",
-  attachmentTransferHolders: "Holders",
-  attachmentTransferTransport: "Transport",
-  attachmentTransferRetries: "Retries",
-  attachmentTransferStalls: "Stalls",
-  attachmentTransferRtt: "Min RTT",
+  attachmentTransferTime: "Tempo",
+  attachmentTransferRanges: "Faixas",
+  attachmentTransferHolders: "Detentores",
+  attachmentTransferTransport: "Transporte",
+  attachmentTransferRetries: "Tentativas",
+  attachmentTransferStalls: "Travamentos",
+  attachmentTransferRtt: "RTT mín.",
   attachmentTransferMs: (value: string) => `${value} ms`,
   attachmentTransferNone: "—",
   attachmentTransport: {
-    direct: "Direct",
+    direct: "Direto",
     relay: "Relay",
-    mixed: "Mixed",
-    unknown: "Unknown",
+    mixed: "Misto",
+    unknown: "Desconhecido",
   },
-  syncTitle: "Sync",
-  syncNever: "Hasn't run yet",
-  syncLast: "Last account sync",
+  syncTitle: "Sincronização",
+  syncNever: "Ainda não rodou",
+  syncLast: "Última sincronização da conta",
   syncTrigger: (trigger: string): string => {
     switch (trigger) {
       case "startup":
-        return "At startup";
+        return "Na inicialização";
       case "account_mutation":
-        return "After an account change";
+        return "Depois de uma mudança na conta";
       case "interval":
-        return "On schedule";
+        return "No horário agendado";
       case "route_upsert":
-        return "After a route change";
+        return "Depois de uma mudança de rota";
       case "recovery_coalesced":
-        return "After recovering";
+        return "Depois da recuperação";
       case "sibling_ahead":
-        return "When another device had news";
+        return "Quando outro dispositivo tinha novidades";
       default:
-        return "Other change";
+        return "Outra mudança";
     }
   },
-  syncRoutes: "Devices reached",
+  syncRoutes: "Dispositivos alcançados",
   syncRoutesValue: (considered: number, succeeded: number, deferred: number, failed: number) =>
-    `${succeeded} of ${considered} succeeded, ${deferred} deferred, ${failed} failed`,
-  syncDocuments: "Documents processed",
-  syncFailures: "Failures",
-  syncFailuresNone: "None",
-  syncLastFailure: "Last device sync failure",
-  syncSkippedContacts: "Contacts skipped",
-  syncLastGovernanceFailure: "Last Space settings sync failure",
+    `${succeeded} de ${considered} deram certo, ${deferred} adiados, ${failed} falharam`,
+  syncDocuments: "Documentos processados",
+  syncFailures: "Falhas",
+  syncFailuresNone: "Nenhuma",
+  syncLastFailure: "Última falha de sincronização do dispositivo",
+  syncSkippedContacts: "Contatos ignorados",
+  syncLastGovernanceFailure: "Última falha de sincronização das configurações do Space",
   // The app's health (R-STORE-8): the diagnostics group and the shell's notice.
-  healthTitle: "Health",
-  healthData: "Local data",
+  healthTitle: "Saúde",
+  healthData: "Dados locais",
   healthDataValue: (damaged: number, repaired: number, checking: boolean): string => {
-    const running = checking ? "; checks still running" : "";
-    if (damaged === 0 && repaired === 0) return `No problems found${running}`;
-    return `${damaged} damaged, ${repaired} repaired${running}`;
+    const plural = new Intl.PluralRules("pt-BR");
+    const running = checking ? "; verificações ainda em andamento" : "";
+    if (damaged === 0 && repaired === 0) return `Nenhum problema encontrado${running}`;
+    const damagedText = plural.select(damaged) === "one" ? "1 danificado" : `${damaged} danificados`;
+    const repairedText = plural.select(repaired) === "one" ? "1 reparado" : `${repaired} reparados`;
+    return `${damagedText}, ${repairedText}${running}`;
   },
-  healthStorage: "Storage",
-  healthStorageFull: "Full",
-  healthStorageOk: "Within its limit",
-  healthStopped: "Stopped services",
-  healthStoppedNone: "None",
-  unavailableValue: "Try refreshing",
-  networkFailed: "Connection failed",
-  syncFailed: "Sync failed",
-  serviceUnknown: "Background service",
+  healthStorage: "Armazenamento",
+  healthStorageFull: "Cheio",
+  healthStorageOk: "Dentro do limite",
+  healthStopped: "Serviços parados",
+  healthStoppedNone: "Nenhum",
+  unavailableValue: "Tente atualizar",
+  networkFailed: "Falha na conexão",
+  syncFailed: "Falha na sincronização",
+  serviceUnknown: "Serviço em segundo plano",
   services: {
-    content_provider_lifecycle: "File availability",
-    protocol_server: "Connections",
-    mailbox_poll: "Message checks",
-    account_restore_service: "Account recovery",
-    account_recovery_discovery: "Recovery search",
-    scoped_room_sessions: "Space connections",
-    profile_publication: "Profile updates",
-    profile_photos: "Profile photos",
-    backup_buddies: "Backup friends",
-    dm_history: "Message history",
-    cached_mirrors: "Saved Spaces",
-    attachment_retries: "File downloads",
-    account_sync: "Device sync",
-    route_publication: "Device discovery",
-    manifest_refresh: "Account updates",
-    delivery_retry: "Message delivery",
-    relationship_publication: "Friend updates",
-    friend_resync: "Friend sync",
-    relay_fallback: "Connection recovery",
+    content_provider_lifecycle: "Disponibilidade de arquivos",
+    protocol_server: "Conexões",
+    mailbox_poll: "Verificações de mensagens",
+    account_restore_service: "Recuperação da conta",
+    account_recovery_discovery: "Busca de recuperação",
+    scoped_room_sessions: "Conexões dos Spaces",
+    profile_publication: "Atualizações do perfil",
+    profile_photos: "Fotos do perfil",
+    backup_buddies: "Amigos de backup",
+    dm_history: "Histórico de mensagens",
+    cached_mirrors: "Spaces salvos",
+    attachment_retries: "Downloads de arquivos",
+    account_sync: "Sincronização de dispositivos",
+    route_publication: "Descoberta de dispositivos",
+    manifest_refresh: "Atualizações da conta",
+    delivery_retry: "Entrega de mensagens",
+    relationship_publication: "Atualizações de amigos",
+    friend_resync: "Sincronização de amigos",
+    relay_fallback: "Recuperação de conexão",
   },
-  healthNoticeDamagedTitle: "Some local data is damaged",
+  healthNoticeDamagedTitle: "Alguns dados locais estão danificados",
   healthNoticeDamaged:
-    "Parts of Yappers may not work. Restoring from recovery words fixes it.",
-  healthNoticeFullTitle: "Storage is full",
-  healthNoticeFull: "Free some space so new files can be kept.",
-  healthNoticeStoppedTitle: "A background service stopped",
-  healthNoticeStopped: "Messages may arrive late until Yappers restarts.",
+    "Partes do Yappers podem não funcionar. Restaurar com as palavras de recuperação corrige isso.",
+  healthNoticeFullTitle: "O armazenamento está cheio",
+  healthNoticeFull: "Libere espaço para que novos arquivos possam ser guardados.",
+  healthNoticeStoppedTitle: "Um serviço em segundo plano parou",
+  healthNoticeStopped: "As mensagens podem chegar atrasadas até o Yappers reiniciar.",
 } as const;

@@ -4,70 +4,70 @@
 
 export const roleLooksMessages = {
   // The role form's look fields.
-  colorLabel: "Colour",
+  colorLabel: "Cor",
   colorDescription:
-    "Names with this role take this colour, adjusted if hard to read.",
-  colorNone: "No colour",
-  colorCustomLabel: "Custom colour",
+    "Nomes com este cargo usam esta cor, ajustada se for difícil de ler.",
+  colorNone: "Sem cor",
+  colorCustomLabel: "Cor personalizada",
   colorCustomPlaceholder: "#3498DB",
-  colorInvalid: "Enter a colour like #3498DB.",
+  colorInvalid: "Digite uma cor como #3498DB.",
   /** The palette's swatches, by the ids of `ROLE_COLOR_PALETTE`. */
   colorName: (id: string): string => {
     switch (id) {
       case "teal":
-        return "Teal";
+        return "Verde-azulado";
       case "green":
-        return "Green";
+        return "Verde";
       case "blue":
-        return "Blue";
+        return "Azul";
       case "purple":
-        return "Purple";
+        return "Roxo";
       case "pink":
-        return "Pink";
+        return "Rosa";
       case "yellow":
-        return "Yellow";
+        return "Amarelo";
       case "orange":
-        return "Orange";
+        return "Laranja";
       case "red":
-        return "Red";
+        return "Vermelho";
       case "deepTeal":
-        return "Deep teal";
+        return "Verde-azulado escuro";
       case "deepGreen":
-        return "Deep green";
+        return "Verde escuro";
       case "deepBlue":
-        return "Deep blue";
+        return "Azul escuro";
       case "deepPurple":
-        return "Deep purple";
+        return "Roxo escuro";
       case "deepPink":
-        return "Deep pink";
+        return "Rosa escuro";
       case "gold":
-        return "Gold";
+        return "Dourado";
       case "deepOrange":
-        return "Deep orange";
+        return "Laranja escuro";
       case "deepRed":
-        return "Deep red";
+        return "Vermelho escuro";
       default:
-        return "Colour";
+        return "Cor";
     }
   },
-  badgeLabel: "Badge",
-  badgeDescription: "A small icon beside their names.",
-  badgeNone: "No badge",
-  badgeChoose: "Choose badge",
-  badgeChange: "Change badge",
-  badgeRemove: "Remove badge",
-  badgeMissing: "This badge is gone. Pick another or remove it.",
-  hoistLabel: "Show members separately",
-  hoistDescription: "People with this role get a group of their own in the member list.",
-  previewLabel: "Preview",
-  previewAdjusted: "Adjusted a little in this look so it stays readable.",
+  badgeLabel: "Selo",
+  badgeDescription: "Um pequeno ícone ao lado dos nomes.",
+  badgeNone: "Sem selo",
+  badgeChoose: "Escolher selo",
+  badgeChange: "Mudar selo",
+  badgeRemove: "Remover selo",
+  badgeMissing: "Este selo não existe mais. Escolha outro ou remova.",
+  hoistLabel: "Mostrar membros separadamente",
+  hoistDescription: "Pessoas com este cargo ganham um grupo próprio na lista de membros.",
+  previewLabel: "Prévia",
+  previewAdjusted: "Ajustada um pouco neste visual para continuar legível.",
 
   // The role list.
-  hoistedTag: "Own group",
+  hoistedTag: "Grupo próprio",
 
   // A role that changed under an open form.
-  roleDeletedTitle: "This role was deleted",
-  roleDeletedDetail: "Someone deleted it while you edited.",
-  roleChangedTitle: "This role changed elsewhere",
-  roleChangedDetail: "Saving replaces those changes with what you see here.",
+  roleDeletedTitle: "Este cargo foi excluído",
+  roleDeletedDetail: "Alguém o excluiu enquanto você editava.",
+  roleChangedTitle: "Este cargo mudou em outro lugar",
+  roleChangedDetail: "Salvar substitui essas mudanças pelo que você vê aqui.",
 } as const;
