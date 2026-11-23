@@ -1222,16 +1222,18 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
         for (candidate, holder) in app
             .account_restore
             .proven_holders
-            .take(app.store().data_dir())
+            .all(app.store().data_dir())
         {
-            relinks.spawn(relink(
-                Arc::clone(&app),
-                search.endpoint.clone(),
-                search.identity,
-                Arc::clone(&search.device),
-                candidate,
-                holder,
-            ));
+            let relink_app = Arc::clone(&app);
+            let endpoint = search.endpoint.clone();
+            let identity = search.identity;
+            let device = Arc::clone(&search.device);
+            relinks.spawn(async move {
+                (
+                    holder,
+                    relink(relink_app, endpoint, identity, device, candidate, holder).await,
+                )
+            });
         }
     }
     let mut grace = None;
@@ -1306,19 +1308,38 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 tracing::info!(?holder, "restore: a friend offered the held backup; asking its device");
                 let endpoint = search.endpoint.clone();
                 let identity = search.identity;
-                relinks.spawn(relink(
-                    Arc::clone(&app),
-                    endpoint.clone(),
-                    identity,
-                    Arc::clone(&search.device),
-                    candidate.clone(),
-                    holder,
-                ));
+                let relink_app = Arc::clone(&app);
+                let relink_endpoint = endpoint.clone();
+                let device = Arc::clone(&search.device);
+                let relink_candidate = candidate.clone();
+                relinks.spawn(async move {
+                    (
+                        holder,
+                        relink(
+                            relink_app,
+                            relink_endpoint,
+                            identity,
+                            device,
+                            relink_candidate,
+                            holder,
+                        )
+                        .await,
+                    )
+                });
                 retrieves.spawn(async move {
                     (retrieve(app, endpoint, identity, candidate).await, holder)
                 });
             }
-            _ = relinks.join_next(), if !relinks.is_empty() => {}
+            result = relinks.join_next(), if !relinks.is_empty() => {
+                if let Some(Ok((holder, Some(outcome)))) = result
+                    && outcome != super::relink::RelinkOutcome::Failed
+                    && let Some(app) = app.upgrade()
+                {
+                    app.account_restore
+                        .proven_holders
+                        .remove(app.store().data_dir(), holder);
+                }
+            }
             Some(result) = retrieves.join_next(), if !retrieves.is_empty() => {
                 let Some(app) = app.upgrade() else { break };
                 match result.ok() {
