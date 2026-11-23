@@ -12,7 +12,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useBackupBuddyCopy } from "./backupBuddyCopy";
-import { buddyProtection } from "./backupBuddyModel";
+import { backupTrustNotice, buddyProtection } from "./backupBuddyModel";
 import { setBuddyTrust } from "./backupBuddyActions";
 import { backupBuddyStore, refreshBackupBuddies } from "./backupBuddyStore";
 import "./backupBuddies.css";
@@ -87,8 +87,13 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
     try {
       const next = await setBuddyTrust(accountId, flow.peer, !revoke, secret);
       if (!alive.current || backupBuddyStore.getState().accountId !== accountId) return;
-      applyBackupBuddyStatus(accountId, next);
-      toast.show({ tone: "positive", title: revoke ? text.stopped : text.done });
+      applyBackupBuddyStatus(accountId, next.status);
+      const notice = backupTrustNotice(next.outcome);
+      if (notice === null) {
+        toast.show({ tone: "positive", title: revoke ? text.stopped : text.done });
+      } else {
+        toast.show({ tone: "info", title: text[notice] });
+      }
     } catch (error) {
       if (alive.current) {
         toast.show({

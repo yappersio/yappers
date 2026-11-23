@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { backupIsStale, buddyProtection, holdingBuddies, protectingBuddies } from "./backupBuddyModel";
+import { backupIsStale, backupTrustNotice, buddyProtection, holdingBuddies, protectingBuddies } from "./backupBuddyModel";
 import type { AccountBackupStatus, BackupBuddyStatus } from "../settings/accountStateExport";
 
 const now = 1_800_000_000_000;
@@ -14,6 +14,12 @@ function status(buddies: BackupBuddyStatus[], enabled = true): AccountBackupStat
     versionCounter: "2" }, waitingForUnlock: false, unverified: true, heldForOthers: 0,
     heldBytes: 0, importPending: false, oldBackupsKept: false };
 }
+
+it("reports a no-op or stale trust change and nothing when it applied", () => {
+  expect(backupTrustNotice("recorded")).toBeNull();
+  expect(backupTrustNotice("alreadyKnown")).toBe("alreadyKnown");
+  expect(backupTrustNotice("stale")).toBe("stale");
+});
 
 it("derives one trust state from both directions and the verification", () => {
   // trusted, trustsBack → none / requested / trusted / mutual / verified.

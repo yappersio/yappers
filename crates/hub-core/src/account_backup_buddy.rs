@@ -157,6 +157,15 @@ pub struct BackupHeldCopy {
     pub proof: [u8; 32],
 }
 
+// Additive response extension: the sequence the holder already has for the requester's trust
+// statement when it refused the offered one as stale. Older builds ignore the even field.
+crate::codec::extensions! {
+    /// Optional holder feedback on a refused trust statement.
+    pub struct BackupBuddyResponseExt {
+        2 => held_sequence: u64,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupBuddyResponse {
     pub version: WireVersion,
@@ -167,7 +176,7 @@ pub struct BackupBuddyResponse {
     pub held: Option<BackupHeldCopy>,
     /// The length of the held file, which follows in chunks (RETRIEVE only).
     pub file_len: u32,
-    pub ext: OpaqueExtensions,
+    pub ext: BackupBuddyResponseExt,
 }
 
 /// One piece of a backup file. Every chunk but the last is exactly
@@ -421,6 +430,37 @@ mod tests {
         assert!(trust(0, true).validate_shape().is_err());
     }
 
+    /// HUNT-sync-backup-6: the optional stale-sequence reply is additive: an even, ignorable
+    /// field that old builds drop and new builds carry exactly.
+    #[test]
+    fn a_stale_trust_reply_carries_an_optional_ignorable_sequence() {
+        let response = BackupBuddyResponse {
+            version: WireVersion::new(),
+            outcome: BackupBuddyOutcome::NOT_TRUSTED,
+            trust: None,
+            held: None,
+            file_len: 0,
+            ext: BackupBuddyResponseExt {
+                held_sequence: Some(42),
+                ..Default::default()
+            },
+        };
+        let bytes = encode_canonical_body(&response).unwrap();
+        assert_eq!(
+            decode_canonical_body::<BackupBuddyResponse>(&bytes).unwrap(),
+            response
+        );
+        let without = BackupBuddyResponse {
+            ext: Default::default(),
+            ..response
+        };
+        assert_eq!(
+            decode_canonical_body::<BackupBuddyResponse>(&encode_canonical_body(&without).unwrap())
+                .unwrap(),
+            without
+        );
+    }
+
     #[test]
     fn requests_carry_exactly_their_kind_fields_and_roundtrip() {
         let meet = BackupBuddyRequest {
@@ -456,7 +496,7 @@ mod tests {
                 proof: [7; 32],
             }),
             file_len: 0,
-            ext: OpaqueExtensions::default(),
+            ext: Default::default(),
         };
         assert!(encode_canonical_body(&refused_with_copy).is_err());
         assert_eq!(backup_file_chunks(1), 1);
@@ -538,7 +578,7 @@ mod tests {
             trust: None,
             held: None,
             file_len: 0,
-            ext: OpaqueExtensions::default(),
+            ext: Default::default(),
         };
         assert!(matches!(
             decode_canonical_body::<BackupBuddyResponse>(&unvalidated(&response)),
@@ -571,7 +611,7 @@ mod tests {
             trust: None,
             held,
             file_len,
-            ext: OpaqueExtensions::default(),
+            ext: Default::default(),
         };
         let good = invite(MAX_RELINK_INVITE_BYTES as u32, None);
         assert_eq!(

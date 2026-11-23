@@ -123,6 +123,8 @@ export const backupBuddyMessages = {
   stopDescription: "Bu arkadaş artık güvenilir arkadaşın olmayacak.",
   done: "Güvenilir arkadaşın eklendi",
   stopped: "Güvenilir arkadaş kaldırıldı",
+  alreadyKnown: "Bu değişiklik zaten geçerliydi.",
+  stale: "Daha yeni bir güven ifadesi zaten geçerli. Yenileyip yeniden dene.",
   states: {
     none: (name: string) => `${name} henüz güvenilir arkadaşın değil`,
     requested: (name: string) => `${name} seninle güvenilir arkadaş olmak istiyor`,

@@ -5,7 +5,7 @@ use tauri::AppHandle;
 
 use crate::account_host::Active;
 use crate::state::{
-    account_backup_buddies::AccountBackupStatusResponse,
+    account_backup_buddies::{AccountBackupStatusResponse, SetBackupBuddiesResponse},
     account_state_export::{AccountExportCommandError, AccountExportInput},
     account_state_import::{BackupImportResponse, BackupImportSource},
 };
@@ -55,7 +55,8 @@ pub async fn account_backup_status(
     state.account_backup_status(now_ms()?)
 }
 
-/// Trusts or stops trusting friends with this account's backup, under the unlocked root.
+/// Trusts or stops trusting friends with this account's backup, under the unlocked root. The
+/// answer carries the status and what the change did, so the UI can say when nothing changed.
 #[tauri::command]
 pub async fn set_backup_buddies(
     account_id: String,
@@ -63,12 +64,13 @@ pub async fn set_backup_buddies(
     trusted: bool,
     root_password: Option<String>,
     state: Active,
-) -> Result<AccountBackupStatusResponse, AccountExportCommandError> {
+) -> Result<SetBackupBuddiesResponse, AccountExportCommandError> {
     let password = root_password.map(zeroize::Zeroizing::new);
-    state
+    let outcome = state
         .set_desktop_backup_buddies(account_id, peer_account_ids, trusted, password)
         .await?;
-    state.account_backup_status(now_ms()?)
+    let status = state.account_backup_status(now_ms()?)?;
+    Ok(SetBackupBuddiesResponse::new(status, outcome))
 }
 
 /// Seals a fresh account backup under the unlocked root for the backup buddies, without a
