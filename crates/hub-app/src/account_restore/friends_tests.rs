@@ -390,9 +390,13 @@ fn locator(
 }
 
 fn routes() -> (DirectAddresses, RelayUrls) {
+    routes_at("127.0.0.1:4000")
+}
+
+fn routes_at(address: &str) -> (DirectAddresses, RelayUrls) {
     (
         DirectAddresses::new(vec![
-            hub_core::bounded::BoundedString::new("127.0.0.1:4000".to_owned()).unwrap(),
+            hub_core::bounded::BoundedString::new(address.to_owned()).unwrap(),
         ])
         .unwrap(),
         RelayUrls::new(vec![]).unwrap(),
@@ -512,6 +516,22 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
         handler.admit(&same, endpoint_id(12), now),
         Err("restore hint holder already queued")
     );
+    // The same device at a new address replaces its stored one; only the identical address is
+    // refused.
+    let moved = holder_hint(
+        &friend,
+        &restore,
+        endpoint_id(12),
+        routes_at("127.0.0.1:4001"),
+    );
+    handler.admit(&moved, endpoint_id(12), now).unwrap();
+    assert_eq!(
+        handler
+            .current(peer(9))
+            .and_then(|address| address.ip_addrs().next().map(|socket| socket.to_string())),
+        Some("127.0.0.1:4001".to_owned())
+    );
+    assert!(candidates.try_recv().is_err(), "still one candidate");
 
     // Friends past the limit are refused, and every admitted friend was queued.
     for index in 1..MAX_RENDEZVOUS_HOLDERS {

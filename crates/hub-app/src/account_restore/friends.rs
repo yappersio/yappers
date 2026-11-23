@@ -341,7 +341,7 @@ impl RendezvousHandler {
         .ok_or("restore hint route")?;
         let mut holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(held) = holders.get(&hint.holder_account_id) {
-            if held.id == destination.id {
+            if *held == destination {
                 return Err(HOLDER_ALREADY_QUEUED);
             }
             holders.insert(hint.holder_account_id, destination.clone());
