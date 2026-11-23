@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
 import {
@@ -13,9 +13,14 @@ import {
 } from "../../test/markup";
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
-import { GoLiveDialogView, type GoLiveChoiceState } from "./GoLiveDialog";
+import {
+  GoLiveDialogView,
+  submitGoLive,
+  type GoLiveChoiceState,
+} from "./GoLiveDialog";
 import type { VideoInput } from "../calls/videoDevices";
 import { offeredPresets } from "./goLiveModel";
+import type { StartRequest } from "./shareController";
 import type { EncoderChoice } from "./screenSharePresets";
 
 const H264: EncoderChoice = {
@@ -63,6 +68,8 @@ const CHOICE: GoLiveChoiceState = {
   sound: true,
 };
 
+const OWN_PICKER = { value: "m:0:0", onChange() {} };
+
 function render({
   caps = capabilities(),
   choice = CHOICE,
@@ -76,6 +83,7 @@ function render({
   offersDevice = false,
   offersScreen = true,
   devices = null,
+  ownPicker,
 }: {
   caps?: ScreenShareCapabilities;
   choice?: GoLiveChoiceState;
@@ -89,6 +97,7 @@ function render({
   offersDevice?: boolean;
   offersScreen?: boolean;
   devices?: VideoInput[] | null;
+  ownPicker?: { value: string | null; onChange(id: string | null): void };
 } = {}): string {
   return inLocale(
     locale,
@@ -103,6 +112,7 @@ function render({
       offersDevice={offersDevice}
       offersScreen={offersScreen}
       devices={devices}
+      {...(ownPicker === undefined ? {} : { ownPicker })}
       loading={loading}
       working={working}
       denied={denied}
@@ -144,29 +154,40 @@ describe("GoLiveDialogView", () => {
     expect(byRole(render({ open: false }), "dialog")).toBeNull();
   });
 
-  it("offers Screen and Window as two cards, the chosen kind selected", () => {
+  it("asks no Screen or Window where the system picker chooses the source", () => {
     const html = render();
+    expect(byRole(html, "radio", "Screen")).toBeNull();
+    expect(byRole(html, "radio", "Window")).toBeNull();
+    expect(words(html)).not.toContain("What to share");
+    expect(byRole(html, "button", "Go live")).not.toBeNull();
+  });
+
+  it("keeps the Screen and Window cards and the source list where the app has its own picker", () => {
+    const html = render({ ownPicker: OWN_PICKER });
     expect(byRole(html, "radio", "Screen")).not.toBeNull();
     expect(byRole(html, "radio", "Window")).not.toBeNull();
     expect(isChecked(html, "Screen")).toBe(true);
     expect(isChecked(html, "Window")).toBe(false);
-    const window = render({ choice: { ...CHOICE, surface: "window" } });
+    expect(byRole(html, "status", "Choose a screen")).not.toBeNull();
+    const window = render({ ownPicker: OWN_PICKER, choice: { ...CHOICE, surface: "window" } });
     expect(isChecked(window, "Window")).toBe(true);
     expect(isChecked(window, "Screen")).toBe(false);
+    expect(byRole(window, "status", "Choose a window")).not.toBeNull();
   });
 
-  it("says which picker comes next, for the chosen kind", () => {
-    expect(words(render())).toContain("Next, your system asks which screen to share.");
-    expect(words(render({ choice: { ...CHOICE, surface: "window" } }))).toContain(
-      "Next, your system asks which window to share.",
-    );
+  it("says the system asks which screen or window next, and says it once", () => {
+    const html = render();
+    expect(words(html)).toContain("Next, your system asks which screen or window to share.");
+    expect(words(html).match(/Next, your system asks/g)).toHaveLength(1);
+    // An own picker lists the sources instead: nothing is asked for a second time.
+    expect(words(render({ ownPicker: OWN_PICKER }))).not.toContain("Next, your system asks");
   });
 
   it("puts the covered-or-minimized window tip on the Window choice only, in both languages", () => {
-    const screen = render();
+    const screen = render({ ownPicker: OWN_PICKER });
     expect(byRole(screen, "button", "Sharing a window")).toBeNull();
 
-    const window = render({ choice: { ...CHOICE, surface: "window" } });
+    const window = render({ ownPicker: OWN_PICKER, choice: { ...CHOICE, surface: "window" } });
     expect(byRole(window, "button", "Sharing a window")).not.toBeNull();
     // The tip sits outside the card's label, so the radio keeps its own name.
     expect(byRole(window, "radio", "Window")).not.toBeNull();
@@ -174,7 +195,11 @@ describe("GoLiveDialogView", () => {
     // The note opens from the (?) and is not inline copy in the dialog.
     expect(words(window)).not.toContain("A window that is covered or minimized");
 
-    const turkish = render({ choice: { ...CHOICE, surface: "window" }, locale: "tr" });
+    const turkish = render({
+      ownPicker: OWN_PICKER,
+      choice: { ...CHOICE, surface: "window" },
+      locale: "tr",
+    });
     expect(byRole(turkish, "button", "Pencere payla\u015f\u0131m\u0131")).not.toBeNull();
     expect(byRole(turkish, "radio", "Pencere")).not.toBeNull();
   });
@@ -262,7 +287,7 @@ describe("GoLiveDialogView", () => {
   });
 
   it("holds the choices while the source picker is open, and says it waits", () => {
-    const html = render({ working: true });
+    const html = render({ working: true, ownPicker: OWN_PICKER });
     expect(words(html)).toContain("Waiting for your choice\u2026");
     expect("disabled" in (byRole(html, "radio", "Window")?.attrs ?? {})).toBe(true);
     expect("disabled" in (byRole(html, "radio", "720p")?.attrs ?? {})).toBe(true);
@@ -303,16 +328,26 @@ describe("GoLiveDialogView", () => {
   it("is written in Turkish when the app is", () => {
     const html = render({ locale: "tr" });
     expect(byRole(html, "dialog", "Yay\u0131na ba\u015fla")).not.toBeNull();
-    expect(byRole(html, "radio", "Ekran")).not.toBeNull();
-    expect(byRole(html, "radio", "Pencere")).not.toBeNull();
+    expect(byRole(html, "radio", "Ekran")).toBeNull();
+    expect(byRole(html, "radio", "Pencere")).toBeNull();
+    expect(words(html)).toContain("Sonra sistem hangi ekran\u0131 ya da pencereyi payla\u015faca\u011f\u0131n\u0131 sorar.");
     expect(byRole(html, "button", "Yay\u0131na ba\u015fla")).not.toBeNull();
+
+    const own = render({ locale: "tr", ownPicker: OWN_PICKER });
+    expect(byRole(own, "radio", "Ekran")).not.toBeNull();
+    expect(byRole(own, "radio", "Pencere")).not.toBeNull();
   });
 
-  it("offers a video device as the third card only where this device streams one", () => {
+  it("offers a video device as a card only where this device streams one", () => {
     expect(byRole(render(), "radio", "Video device")).toBeNull();
     const html = render({ offersDevice: true });
     expect(byRole(html, "radio", "Video device")).not.toBeNull();
+    expect(byRole(html, "radio", "Screen")).toBeNull();
+    expect(byRole(html, "radio", "Window")).toBeNull();
     expect(byRole(render({ offersDevice: true, locale: "tr" }), "radio", "Video cihazı")).not.toBeNull();
+    const own = render({ offersDevice: true, ownPicker: OWN_PICKER });
+    expect(byRole(own, "radio", "Video device")).not.toBeNull();
+    expect(byRole(own, "radio", "Window")).not.toBeNull();
   });
 
   it("lists the devices with the chosen one shown, and its tip names OBS", () => {
@@ -356,6 +391,63 @@ describe("GoLiveDialogView", () => {
     expect(byRole(html, "radio", "Video device")).not.toBeNull();
     expect(byRole(html, "radio", "Screen")).toBeNull();
     expect(byRole(html, "radio", "Window")).toBeNull();
+  });
+});
+
+describe("submitGoLive", () => {
+  it("makes one start on the system picker path, at the screen, with no source id", async () => {
+    const start = vi.fn(async (_request: StartRequest) => ({ ok: true } as const));
+    const pending = submitGoLive(
+      { ...CHOICE, surface: "window" },
+      { capabilities: capabilities(), ownPicker: false, streamAudio: true },
+      null,
+      "m:0:0",
+      start,
+    );
+    expect(pending).not.toBeNull();
+    await pending;
+    expect(start).toHaveBeenCalledTimes(1);
+    const request = start.mock.calls[0]?.[0];
+    expect(request).toMatchObject({
+      surface: "monitor",
+      quality: CHOICE.quality,
+      bestFor: "motion",
+      soundAvailable: true,
+      sound: true,
+    });
+    expect(request?.sourceId).toBeUndefined();
+    expect(request?.deviceId).toBeUndefined();
+  });
+
+  it("keeps the window kind and the listed source for the app's own picker", async () => {
+    const start = vi.fn(async (_request: StartRequest) => ({ ok: true } as const));
+    const pending = submitGoLive(
+      { ...CHOICE, surface: "window" },
+      { capabilities: capabilities(), ownPicker: true, streamAudio: false },
+      null,
+      "w:101",
+      start,
+    );
+    expect(pending).not.toBeNull();
+    await pending;
+    expect(start).toHaveBeenCalledTimes(1);
+    const request = start.mock.calls[0]?.[0];
+    expect(request).toMatchObject({ surface: "window", sourceId: "w:101" });
+    expect(request?.sound).toBe(false);
+  });
+
+  it("makes no start when this device offers no quality", () => {
+    const start = vi.fn(async (_request: StartRequest) => ({ ok: true } as const));
+    expect(
+      submitGoLive(
+        { ...CHOICE, quality: null },
+        { capabilities: capabilities(), ownPicker: false, streamAudio: false },
+        null,
+        null,
+        start,
+      ),
+    ).toBeNull();
+    expect(start).not.toHaveBeenCalled();
   });
 });
 

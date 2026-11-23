@@ -116,12 +116,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   privacyModeHint:
     "Yalnızca sunucu üzerinden; en çok 1080p ve 30 fps.",
   onlyThisCall: "Yalnızca bu aramadakiler izleyebilir.",
-  pickerNext: (surface: "monitor" | "window" | "device") =>
-    surface === "device"
-      ? "Yayın seçtiğin cihazla başlar."
-      : surface === "window"
-        ? "Sonra sistem hangi pencereyi paylaşacağını sorar."
-        : "Sonra sistem hangi ekranı paylaşacağını sorar.",
+  pickerNextDevice: "Yayın seçtiğin cihazla başlar.",
+  pickerNextSystem: "Sonra sistem hangi ekranı ya da pencereyi paylaşacağını sorar.",
   includeSound: "Sesi de paylaş",
   includeSoundHint: "Yappers dışındaki tüm bilgisayar sesleri",
   goLive: "Yayına başla",
