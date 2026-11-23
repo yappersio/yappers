@@ -64,10 +64,11 @@ impl GatheredMailboxRecovery {
     }
 }
 
-/// Uses already owned/retained stores, or the explicitly configured small source
-/// set on a words-only device. Owned stores come first, newest signed roster first,
-/// then catalog entries; at most three are gathered. A larger configuration needs
-/// explicit selection; it cannot silently fan out root recovery to every catalog entry.
+/// Uses the account's owned stores when it has any: the current/designated receive mailbox
+/// first, then the remaining owned stores by their last authenticated control revision, at
+/// most three. A words-only device with no owned stores falls back to at most three configured
+/// catalog entries. A larger configuration needs explicit selection; it cannot silently fan
+/// out root recovery to every catalog entry.
 pub(super) async fn source_ids(
     app: &Arc<crate::HubApp>,
     account: AccountId,
@@ -87,55 +88,52 @@ pub(super) async fn source_ids(
     .await
     .map_err(|_| AccountRestoreReason::InvalidHistory)?
     .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    let mut owned_rows = Vec::with_capacity(owned.stores.len());
-    for store in owned.stores {
-        let rank = app
-            .store()
-            .mailbox()
-            .store_control(account, store)
-            .ok()
-            .flatten()
-            .and_then(|row| row.roster.decode().ok())
-            .map_or((0, 0), |roster| (roster.revision, roster.epoch));
-        owned_rows.push((store, rank));
+    if !owned.stores.is_empty() {
+        let current = app.mailbox_providers().unwrap_or_default();
+        let mut rows = Vec::with_capacity(owned.stores.len());
+        for store in owned.stores {
+            let control_revision = app
+                .store()
+                .mailbox()
+                .store_control(account, store)
+                .ok()
+                .flatten()
+                .map_or(0, |row| row.control_revision);
+            rows.push((
+                store,
+                current.iter().position(|current| *current == store),
+                control_revision,
+            ));
+        }
+        return Ok(choose_owned_sources(rows));
     }
     let catalog = app
         .mailbox_catalog()
-        .map(|catalog| {
-            catalog
-                .stores()
-                .map(|source| source.pin().store_id())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    Ok(choose_sources(owned_rows, catalog))
+        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    Ok(catalog
+        .stores()
+        .take(3)
+        .map(|source| source.pin().store_id())
+        .collect())
 }
 
-/// The at most three recovery sources: owned stores first, newest signed roster first, then the
-/// catalog's entries that are not owned, all in the catalog's stable order.
-fn choose_sources(
-    mut owned: Vec<(StoreId, (u64, u32))>,
-    catalog: impl IntoIterator<Item = StoreId>,
-) -> Vec<StoreId> {
-    owned.sort_by_key(|(store, rank)| (std::cmp::Reverse(*rank), *store));
-    let mut selected = Vec::with_capacity(3);
-    for (store, _) in owned {
-        if selected.len() == 3 {
-            break;
-        }
-        if !selected.contains(&store) {
-            selected.push(store);
-        }
-    }
-    for store in catalog {
-        if selected.len() == 3 {
-            break;
-        }
-        if !selected.contains(&store) {
-            selected.push(store);
-        }
-    }
-    selected
+/// The at most three owned sources: the designated receive mailboxes first in their configured
+/// order, then the rest by the last authenticated service control revision. The catalog is not
+/// consulted when the account owns stores.
+fn choose_owned_sources(mut owned: Vec<(StoreId, Option<usize>, u64)>) -> Vec<StoreId> {
+    owned.sort_by_key(|(store, current, control_revision)| {
+        (
+            current.is_none(),
+            current.unwrap_or(usize::MAX),
+            std::cmp::Reverse(*control_revision),
+            *store,
+        )
+    });
+    owned
+        .into_iter()
+        .take(3)
+        .map(|(store, _, _)| store)
+        .collect()
 }
 
 /// Each source continues only while durable pages advance, within its explicit byte allowance.

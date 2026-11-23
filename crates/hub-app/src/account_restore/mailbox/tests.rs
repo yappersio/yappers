@@ -76,26 +76,21 @@ async fn a_catalog_of_four_mailboxes_still_restores() {
     );
 }
 
-/// HUNT-sync-backup-1: the owned branch also keeps at most three sources, newest signed roster
-/// first, and fills the rest from the catalog.
+/// MEDIUM-2: when the account owns stores, the current receive mailbox is first even with a
+/// tiny control revision, retired stores follow by control revision, and the catalog is never
+/// appended. Only an account with no owned stores uses the catalog.
 #[test]
-fn four_owned_stores_choose_the_three_newest() {
+fn four_owned_stores_choose_the_current_then_the_newest_three() {
     let store = |byte| StoreId::from_bytes([byte; 16]);
-    let owned = vec![
-        (store(1), (4, 0)),
-        (store(2), (9, 0)),
-        (store(3), (9, 1)),
-        (store(4), (1, 0)),
-    ];
     assert_eq!(
-        choose_sources(owned, [store(5)]),
-        vec![store(3), store(2), store(1)],
-        "three newest owned stores, no catalog entry"
-    );
-    assert_eq!(
-        choose_sources(vec![(store(1), (1, 0))], [store(2), store(3), store(4)]),
-        vec![store(1), store(2), store(3)],
-        "owned first, then catalog entries in their stable order"
+        choose_owned_sources(vec![
+            (store(1), None, 100),
+            (store(2), Some(0), 1),
+            (store(3), None, 150),
+            (store(4), None, 50),
+        ]),
+        vec![store(2), store(3), store(1)],
+        "current first, then retired stores by control revision, never the catalog"
     );
 }
 
