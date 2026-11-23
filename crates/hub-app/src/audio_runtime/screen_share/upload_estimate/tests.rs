@@ -130,6 +130,84 @@ fn negative_causes_coalesce_once_per_actual_sampling_window() {
 }
 
 #[test]
+fn a_lowered_estimate_feeding_no_child_starts_from_its_seed_after_ten_idle_seconds() {
+    let start = Instant::now();
+    let at = |second: u64| start + Duration::from_secs(second);
+    let negative = UploadWindow {
+        backlog: true,
+        active_children: 1,
+        ..UploadWindow::default()
+    };
+    let mut estimate = UploadEstimate::new(4_000_000, start);
+    assert!(estimate.record(negative, at(1)));
+    assert!(estimate.record(negative, at(2)));
+    assert_eq!(estimate.admission_bps(), 1_000_000);
+    assert_eq!(estimate.budget().children(1_000_000, 0, true), 0);
+    for second in 3..13 {
+        assert!(!estimate.record(UploadWindow::default(), at(second)));
+        assert_eq!(estimate.admission_bps(), 1_000_000);
+    }
+    assert!(estimate.record(UploadWindow::default(), at(13)));
+    assert_eq!(estimate.admission_bps(), 4_000_000);
+    assert_eq!(estimate.budget().children(1_000_000, 0, true), 3);
+    // At its seed it stays there: idle never raises past it.
+    for second in 14..40 {
+        assert!(!estimate.record(UploadWindow::default(), at(second)));
+    }
+    assert_eq!(estimate.admission_bps(), 4_000_000);
+}
+
+#[test]
+fn a_lowered_estimate_that_feeds_a_child_climbs_only_on_measured_service() {
+    let start = Instant::now();
+    let at = |second: u64| start + Duration::from_secs(second);
+    let mut estimate = UploadEstimate::new(4_000_000, start);
+    let negative = UploadWindow {
+        failures: 1,
+        active_children: 1,
+        ..UploadWindow::default()
+    };
+    assert!(estimate.record(negative, at(1)));
+    let unmeasured = UploadWindow {
+        active_children: 1,
+        receivers_clean: None,
+        ..UploadWindow::default()
+    };
+    for second in 2..40 {
+        assert!(!estimate.record(unmeasured, at(second)));
+    }
+    assert_eq!(estimate.admission_bps(), 2_000_000);
+}
+
+#[test]
+fn a_child_fed_during_the_idle_wait_starts_the_wait_again() {
+    let start = Instant::now();
+    let at = |second: u64| start + Duration::from_secs(second);
+    let mut estimate = UploadEstimate::new(4_000_000, start);
+    let negative = UploadWindow {
+        stalls: 1,
+        active_children: 1,
+        ..UploadWindow::default()
+    };
+    assert!(estimate.record(negative, at(1)));
+    for second in 2..9 {
+        assert!(!estimate.record(UploadWindow::default(), at(second)));
+    }
+    let fed = UploadWindow {
+        active_children: 1,
+        receivers_clean: None,
+        ..UploadWindow::default()
+    };
+    assert!(!estimate.record(fed, at(9)));
+    for second in 10..20 {
+        assert!(!estimate.record(UploadWindow::default(), at(second)));
+    }
+    assert_eq!(estimate.admission_bps(), 2_000_000);
+    assert!(estimate.record(UploadWindow::default(), at(20)));
+    assert_eq!(estimate.admission_bps(), 4_000_000);
+}
+
+#[test]
 fn zero_minimum_overflow_and_backwards_time_are_safe() {
     let start = Instant::now();
     let negative = UploadWindow {
