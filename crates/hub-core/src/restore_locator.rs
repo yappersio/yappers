@@ -152,7 +152,10 @@ pub struct RestoreLocatorBody {
 impl RestoreLocatorBody {
     pub fn validate_at(&self, now_ms: u64) -> Result<(), CanonicalShapeError> {
         CanonicalBody::validate_shape(self)?;
-        if now_ms < self.issued_at_ms || now_ms >= self.expires_at_ms {
+        let skew = crate::limits::ALLOWED_CLOCK_SKEW_MS;
+        if self.issued_at_ms > now_ms.saturating_add(skew)
+            || now_ms > self.expires_at_ms.saturating_add(skew)
+        {
             return Err(CanonicalShapeError::new(
                 "expired or future restore locator",
             ));
@@ -337,9 +340,9 @@ mod tests {
 
     /// HUNT-sync-backup-5: a friend whose clock is minutes ahead still publishes a locator
     /// this device must use now, not after its own clock catches up: the published times are
-    /// signed times, and `ALLOWED_CLOCK_SKEW_MS` is the project's bound for those.
+    /// signed times, and `ALLOWED_CLOCK_SKEW_MS` is the project's bound for those. A device
+    /// whose clock is behind likewise keeps using a locator just past its stamped expiry.
     #[test]
-    #[ignore = "HUNT-sync-backup-5: a locator from a clock minutes ahead is refused as future"]
     fn a_locator_issued_within_the_allowed_clock_skew_is_not_future() {
         let now = 1_000_000;
         let ahead = now + crate::limits::ALLOWED_CLOCK_SKEW_MS - 1;
@@ -348,6 +351,22 @@ mod tests {
                 .validate_at(now)
                 .is_ok(),
             "a friend's clock ahead by less than the allowed skew is no future locator"
+        );
+        assert!(
+            locator(
+                now + crate::limits::ALLOWED_CLOCK_SKEW_MS + 1,
+                now + 600_000
+            )
+            .validate_at(now)
+            .is_err(),
+            "a locator past the allowed skew is still future"
+        );
+        let expires = now - 1;
+        assert!(
+            locator(expires - RESTORE_LOCATOR_LIFETIME_MS, expires)
+                .validate_at(now)
+                .is_ok(),
+            "a device behind the publisher keeps the locator for the same allowance"
         );
     }
 
