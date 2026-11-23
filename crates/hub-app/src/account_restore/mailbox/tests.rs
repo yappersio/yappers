@@ -1,5 +1,9 @@
 //! Real recovery exceeds twelve old download turns and still completes in one progressing gather.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing
+)]
 use super::*;
 use crate::{
     LocalDeviceNode,
@@ -14,9 +18,68 @@ use hub_core::{
     mailbox::{
         records::{RecordKind, RecoveryMetadata, RetiredContact, RetiredContactState},
         requests::RecordPut,
+        service::CatalogEntry,
     },
+    wire::Ed25519Signature,
 };
-use hub_crypto::{EntropySource, OsEntropy, VaultPassword};
+use hub_crypto::{EntropySource, OsEntropy, VaultPassword, mailbox::PersistentDomain};
+use hub_net::mailbox_catalog::MailboxCatalog;
+use hub_net::mailbox_probe::StorePin;
+use hub_store::mailbox::test_support::owner_service;
+
+/// A user-approved catalog of four mailbox stores, each with a real service signature.
+fn four_store_catalog() -> MailboxCatalog {
+    let service = owner_service();
+    let sources = (1..=4_u8)
+        .map(|index| {
+            let store_id = StoreId::from_bytes([index; 16]);
+            let mut entry = CatalogEntry {
+                service_key: service.public_key().into_bytes(),
+                store_id,
+                endpoints: BoundedVec::new(vec![
+                    *hub_net::IrohSecretKey::from_bytes(&[92; 32])
+                        .public()
+                        .as_bytes(),
+                ])
+                .unwrap(),
+                trusted_relays: BoundedVec::new(Vec::new()).unwrap(),
+                signature: Ed25519Signature::from_bytes([0; 64]),
+                ext: Default::default(),
+            };
+            entry.signature = service
+                .sign_persistent(
+                    PersistentDomain::Catalog,
+                    &[],
+                    &entry.unsigned_bytes().unwrap(),
+                )
+                .unwrap();
+            (
+                StorePin::configured(store_id, service.public_key()),
+                CanonicalBytes::from_value(&entry).unwrap(),
+            )
+        })
+        .collect();
+    MailboxCatalog::from_configuration(sources).unwrap().catalog
+}
+
+/// HUNT-sync-backup-1: more than three configured mailboxes must not disable the whole mailbox
+/// recovery path; the restore still gathers from the bounded source set.
+#[tokio::test]
+#[ignore = "HUNT-sync-backup-1: four configured mailboxes disable mailbox recovery"]
+async fn a_catalog_of_four_mailboxes_still_restores() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+    app.configure_mailbox_catalog(four_store_catalog()).unwrap();
+    let account = AccountId::from_bytes([0x51; 32]);
+    let stores = source_ids(&app, account)
+        .await
+        .expect("a four-store catalog must not disable mailbox recovery");
+    assert!(!stores.is_empty());
+    assert!(
+        stores.len() <= 3,
+        "the restore keeps its bounded source set: {stores:?}"
+    );
+}
 
 fn metadata(app: &crate::HubApp, account: AccountId) -> RecoveryMetadata {
     let authority = app.current_manifest_authority(account).unwrap();

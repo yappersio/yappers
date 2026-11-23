@@ -241,6 +241,39 @@ fn holder_checks_keep_the_newest_verified_version() {
     assert_eq!(buddies.holder_checks().unwrap(), vec![check(2, 300)]);
 }
 
+/// HUNT-sync-backup-6: the sequence is allocated from the wall clock, so a restored or
+/// repaired device with a clock behind signs a revocation the holder must ignore as "older".
+/// The holder then keeps and serves the account's backup after trust was revoked.
+#[test]
+#[ignore = "HUNT-sync-backup-6: a slow-clock revocation is ignored, so the holder keeps the copy"]
+fn a_holder_ignores_a_revocation_from_a_device_with_a_slow_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    buddies
+        .record_trust(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), 1_700_000_000_000, true),
+        )
+        .unwrap();
+    buddies
+        .record_trust(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), 1_000, false),
+        )
+        .unwrap();
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        !standing
+            .peer
+            .as_ref()
+            .is_some_and(|statement| statement.unsigned.granted),
+        "the owner's later revocation was ignored because its clock was behind"
+    );
+}
+
 #[test]
 fn equal_sequence_statements_converge_independently_of_arrival_order() {
     let signer = owner_root();

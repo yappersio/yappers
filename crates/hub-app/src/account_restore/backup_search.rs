@@ -1483,6 +1483,78 @@ mod tests {
         );
     }
 
+    /// HUNT-sync-backup-4: an adoption that has already chosen copy A must not overwrite a
+    /// newer copy B offered before its journal write and install A; the journal is the
+    /// newest-copy rule's source of truth.
+    #[test]
+    #[ignore = "HUNT-sync-backup-4: an older adoption overwrites a newer offer in the journal"]
+    fn an_older_adoption_never_overwrites_a_newer_offer() {
+        use hub_core::account_state_export::ExportPreferences;
+        use hub_core::bounded::{BoundedString, BoundedVec};
+        use hub_crypto::OsEntropy;
+
+        let (_directory, app, _secrets, password) = journaled_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1,
+            )
+            .unwrap();
+        let older = app.pending_account_backup_adoption().unwrap().unwrap();
+        let newer = app
+            .export_account_state(
+                Some(&root),
+                ExportPreferences {
+                    language: BoundedString::new("en".to_owned()).unwrap(),
+                    theme: BoundedString::new("light".to_owned()).unwrap(),
+                    requests_with_code: None,
+                    requests_from_spaces: None,
+                    protect_trusted_friends: None,
+                    nicknames: BoundedVec::new(Vec::new()).unwrap(),
+                    spaces: BoundedVec::new(Vec::new()).unwrap(),
+                    desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+                    ext: Default::default(),
+                },
+                &mut OsEntropy,
+            )
+            .unwrap();
+        let newer_version =
+            hub_crypto::account_backup::verify_account_backup(newer.bytes(), identity.account_id())
+                .unwrap()
+                .envelope()
+                .unsigned
+                .metadata
+                .backup_version;
+        let (entered, release) =
+            crate::account_state_import::pause_next_restore_adoption_at_begin();
+        let blob = older.blob().to_vec();
+        let worker = Arc::clone(&app);
+        let adoption = std::thread::spawn(move || {
+            worker
+                .adopt_account_backup(Some(&root), &blob)
+                .map(|adoption| adoption.version)
+        });
+        entered
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the adoption reached its journal write");
+        assert!(
+            app.offer_retrieved_backup_for_restore(newer.bytes())
+                .unwrap(),
+            "the newer copy is journaled"
+        );
+        release.send(()).unwrap();
+        adoption.join().unwrap().unwrap();
+        let held = app.pending_account_backup_adoption().unwrap().unwrap();
+        assert_eq!(
+            held.backup_version, newer_version,
+            "the older adoption overwrote the newer offer in the journal"
+        );
+    }
+
     /// H6: ending an adoption must not clear settings the journal has already replaced,
     /// or a newer copy's install loses the settings that were actually delivered.
     #[test]

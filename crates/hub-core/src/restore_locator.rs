@@ -321,6 +321,36 @@ mod tests {
         assert_ne!(changed.proof_transcript(claimant), transcript);
     }
 
+    fn locator(issued_at_ms: u64, expires_at_ms: u64) -> RestoreLocatorBody {
+        RestoreLocatorBody {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            claimant_endpoint_id: IrohEndpointId::from_bytes([2; 32]),
+            nonce: [3; 32],
+            issued_at_ms,
+            expires_at_ms,
+            direct_addresses: DirectAddresses::new(vec![]).unwrap(),
+            relay_urls: RelayUrls::new(vec![]).unwrap(),
+            ext: OpaqueExtensions::default(),
+        }
+    }
+
+    /// HUNT-sync-backup-5: a friend whose clock is minutes ahead still publishes a locator
+    /// this device must use now, not after its own clock catches up: the published times are
+    /// signed times, and `ALLOWED_CLOCK_SKEW_MS` is the project's bound for those.
+    #[test]
+    #[ignore = "HUNT-sync-backup-5: a locator from a clock minutes ahead is refused as future"]
+    fn a_locator_issued_within_the_allowed_clock_skew_is_not_future() {
+        let now = 1_000_000;
+        let ahead = now + crate::limits::ALLOWED_CLOCK_SKEW_MS - 1;
+        assert!(
+            locator(ahead, ahead + RESTORE_LOCATOR_LIFETIME_MS)
+                .validate_at(now)
+                .is_ok(),
+            "a friend's clock ahead by less than the allowed skew is no future locator"
+        );
+    }
+
     #[test]
     fn a_grant_round_trips_and_its_debug_hides_the_secrets() {
         let grant = RestoreRendezvousGrant {

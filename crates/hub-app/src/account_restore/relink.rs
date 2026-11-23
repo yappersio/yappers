@@ -347,6 +347,23 @@ mod tests {
         assert!(ProvenHolders::default().take(directory.path()).is_empty());
     }
 
+    /// HUNT-sync-backup-7: a friend met again at a new address (its old one went away) must be
+    /// re-linked at the address it just proved, not at the first address ever kept.
+    #[test]
+    #[ignore = "HUNT-sync-backup-7: a friend's newer proven address never replaces the stale first one"]
+    fn a_friends_new_address_replaces_its_stale_proven_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let holders = ProvenHolders::default();
+        let holder = hub_core::ids::AccountId::from_bytes([11; 32]);
+        let stale = hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[1; 32]).public())
+            .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap());
+        let fresh = hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[2; 32]).public())
+            .with_relay_url("https://eu-2.relay.yappers.io/".parse().unwrap());
+        holders.note(directory.path(), stale, holder);
+        holders.note(directory.path(), fresh.clone(), holder);
+        assert_eq!(holders.take(directory.path()), vec![(fresh, holder)]);
+    }
+
     /// A failed re-link is tried again a bounded twice; any other outcome stands at once.
     #[test]
     fn only_a_failed_relink_is_tried_again_and_only_twice() {
