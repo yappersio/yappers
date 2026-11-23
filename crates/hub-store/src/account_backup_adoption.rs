@@ -131,8 +131,7 @@ impl AccountBackupAdoptionRepository<'_> {
         owner: AccountId,
         blob: &[u8],
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        let (begun, begun_value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
-        let (chosen_begun, chosen_begun_value) = prepare(owner, blob, CHOSEN_BEGUN_ROW_FORMAT)?;
+        let (mut pending, mut value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
         let write = crate::durable_write(&self.store.database())?;
         let (allowed, chosen) = {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
@@ -141,19 +140,19 @@ impl AccountBackupAdoptionRepository<'_> {
                 .and_then(|row| decode(owner, row.value()));
             let (allowed, chosen) = match held {
                 None => (true, false),
-                Some(held) if held.ciphertext_hash == begun.ciphertext_hash => (true, held.chosen),
+                Some(held) if held.ciphertext_hash == pending.ciphertext_hash => {
+                    (true, held.chosen)
+                }
                 Some(held) => (
-                    !held.chosen && held.backup_version < begun.backup_version,
+                    !held.chosen && held.backup_version < pending.backup_version,
                     false,
                 ),
             };
             if allowed {
-                let value = if chosen {
-                    chosen_begun_value.as_slice()
-                } else {
-                    begun_value.as_slice()
-                };
-                table.insert(owner.as_bytes().as_slice(), value)?;
+                if chosen {
+                    value[..2].copy_from_slice(&CHOSEN_BEGUN_ROW_FORMAT.to_be_bytes());
+                }
+                table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
             }
             (allowed, chosen)
         };
@@ -162,7 +161,8 @@ impl AccountBackupAdoptionRepository<'_> {
             return Err(AccountBackupAdoptionError::Superseded);
         }
         write.commit()?;
-        Ok(if chosen { chosen_begun } else { begun })
+        pending.chosen = chosen;
+        Ok(pending)
     }
 
     /// Records `blob` as the begun adoption only while the journal still holds the exact copy
@@ -175,26 +175,23 @@ impl AccountBackupAdoptionRepository<'_> {
         blob: &[u8],
         expected_ciphertext_hash: [u8; 32],
     ) -> Result<Option<PendingAccountBackupAdoption>, AccountBackupAdoptionError> {
-        let (begun, begun_value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
-        let (chosen_begun, chosen_begun_value) = prepare(owner, blob, CHOSEN_BEGUN_ROW_FORMAT)?;
+        let (mut pending, mut value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
         let write = crate::durable_write(&self.store.database())?;
         let (matched, chosen) = {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
             let held = table
                 .get(owner.as_bytes().as_slice())?
                 .and_then(|row| decode(owner, row.value()));
-            let matched = begun.ciphertext_hash == expected_ciphertext_hash
+            let matched = pending.ciphertext_hash == expected_ciphertext_hash
                 && held
                     .as_ref()
                     .is_some_and(|held| held.ciphertext_hash == expected_ciphertext_hash);
             let chosen = matched && held.is_some_and(|held| held.chosen);
             if matched {
-                let value = if chosen {
-                    chosen_begun_value.as_slice()
-                } else {
-                    begun_value.as_slice()
-                };
-                table.insert(owner.as_bytes().as_slice(), value)?;
+                if chosen {
+                    value[..2].copy_from_slice(&CHOSEN_BEGUN_ROW_FORMAT.to_be_bytes());
+                }
+                table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
             }
             (matched, chosen)
         };
@@ -203,7 +200,8 @@ impl AccountBackupAdoptionRepository<'_> {
             return Ok(None);
         }
         write.commit()?;
-        Ok(Some(if chosen { chosen_begun } else { begun }))
+        pending.chosen = chosen;
+        Ok(Some(pending))
     }
 
     /// An explicitly confirmed older local file replaces only the exact copy shown in the
@@ -624,6 +622,55 @@ mod tests {
             "the chosen+begun row survives a restart"
         );
         assert_eq!(pending.blob(), base.as_slice());
+    }
+
+    /// LOW-4: `begin` verifies and copies the file once, then patches the format prefix. The
+    /// stored row is byte-for-byte what the two-prepare path wrote, and beginning the same copy
+    /// again leaves it unchanged.
+    #[test]
+    fn begin_stores_one_prepared_row_and_leaves_it_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let adoptions = store.account_backup_adoptions();
+        let (base, next) = (hex_blob(BASE), hex_blob(NEXT));
+        assert_eq!(
+            adoptions.offer(owner(), &next).unwrap(),
+            AccountBackupOffer::Started
+        );
+        let shown = adoptions.pending(owner()).unwrap().unwrap();
+        adoptions
+            .confirm_older_selection(owner(), shown.ciphertext_hash, &base)
+            .unwrap()
+            .unwrap();
+        let pending = adoptions.begin(owner(), &base).unwrap();
+        assert!(pending.chosen() && pending.begun());
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&CHOSEN_BEGUN_ROW_FORMAT.to_be_bytes());
+        expected.extend_from_slice(&pending.backup_version.counter.to_be_bytes());
+        expected.extend_from_slice(pending.backup_version.author_device_id.as_bytes());
+        expected.extend_from_slice(&pending.ciphertext_hash);
+        expected.extend_from_slice(&base);
+        let stored = |store: &Store| {
+            let read = store.database().begin_read().unwrap();
+            let table = read.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS).unwrap();
+            table
+                .get(owner().as_bytes().as_slice())
+                .unwrap()
+                .unwrap()
+                .value()
+                .to_vec()
+        };
+        assert_eq!(
+            stored(&store),
+            expected,
+            "the prepared row is stored with only its format prefix patched"
+        );
+        adoptions.begin(owner(), &base).unwrap();
+        assert_eq!(
+            stored(&store),
+            expected,
+            "beginning the same copy again leaves the stored row unchanged"
+        );
     }
 
     /// A warned, confirmed older choice stands for its restore: a newer or a still newer copy a
