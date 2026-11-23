@@ -17,7 +17,7 @@ const KENJI: StreamPeer = { accountId: "2", deviceId: "d" };
 function state(key: string, peer: StreamPeer | null, track: "camera" | "screen"): MediaEntryState {
   return {
     key, peer, track, phase: "idle", session: 0, canvasVersion: 0, info: null, playing: false,
-    size: null, notice: null, catchingUp: false, video: true, serving: null, ended: null,
+    size: null, notice: null, catchingUp: false, video: true, ended: null,
     stats: null,
   };
 }

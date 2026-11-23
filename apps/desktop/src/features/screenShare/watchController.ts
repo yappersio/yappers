@@ -111,8 +111,6 @@ export interface MediaEntryState {
   catchingUp: boolean;
   /** Whether the sharer sends video to this device now. */
   video: boolean;
-  /** The encoding the publisher says it serves now, when it differs from the ask. */
-  serving: number | null;
   overloaded?: true;
   ended: MediaEnded | null;
   /** The last 10 s of this subscription; `null` until the first window closes. */
@@ -241,7 +239,6 @@ const NO_STATE: MediaEntryState = {
   notice: null,
   catchingUp: false,
   video: true,
-  serving: null,
   overloaded: undefined,
   ended: null,
   stats: null,
@@ -273,6 +270,11 @@ interface Entry {
   canvas: HTMLCanvasElement | null;
   /** The session `canvas` belongs to; a new watch is a new element. */
   canvasSession: number;
+  /**
+   * The last watch's number. An ending resets the state's `session` to 0, so a new watch counts
+   * from here: it never takes the kept canvas of an earlier one, whose control a worker holds.
+   */
+  sessions: number;
   /** A fallback canvas waiting for the first frame of a moved picture. */
   pendingCanvas: HTMLCanvasElement | null;
   holds: number;
@@ -690,7 +692,6 @@ export function createMediaRegistry(
     },
     onServing: (serving) => {
       if (attempt !== entry.attempt) return;
-      update(entry, { serving: serving.encoding });
       if (serving.encoding === null) {
         update(entry, { video: false });
         return;
@@ -793,16 +794,16 @@ export function createMediaRegistry(
     if (attempt !== entry.attempt || entry.ask === null) return "cancelled";
     const call = dependencies.callKey();
     entry.call = call;
+    entry.sessions += 1;
     update(entry, {
       phase: "starting",
-      session: entry.state.session + 1,
+      session: entry.sessions,
       info: null,
       playing: false,
       size: null,
       notice: entry.auto ? "reconnecting" : null,
       catchingUp: false,
       video: true,
-      serving: null,
       ended: null,
       stats: null,
     });
@@ -903,6 +904,7 @@ export function createMediaRegistry(
       decoderEncoding: 0,
       canvas: null,
       canvasSession: 0,
+      sessions: 0,
       pendingCanvas: null,
       holds: 0,
       attempt: 0,
