@@ -428,6 +428,17 @@ fn a_privacy_restore_hint_never_dials_a_public_direct_address() {
         0,
         "an untrusted relay is dropped"
     );
+    let id_only = hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[8; 32]).public());
+    assert_eq!(
+        dialable_remote(id_only.clone(), local, false),
+        Some(id_only.clone()),
+        "normal mode keeps an id-only dial for pkarr"
+    );
+    assert_eq!(
+        dialable_remote(id_only.clone(), local, true),
+        Some(id_only),
+        "privacy mode also allows an id-only dial"
+    );
 }
 
 /// Candidates from non-friends are refused before they take a read slot, and each friend

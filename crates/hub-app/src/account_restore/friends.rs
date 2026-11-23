@@ -80,18 +80,18 @@ pub(crate) fn dialable_candidate(
     dialable_remote(remote, endpoint.id(), super::spaces::privacy(app))
 }
 
-/// A remote address a restore or backup dial may use. Outside privacy mode a friend's hint is
-/// used as given. In privacy mode public direct addresses are refused and only private/LAN
-/// addresses and relays the user chose remain, so a friend cannot make this device probe a
-/// public address or an untrusted relay. `None` when nothing usable remains, so the caller never
-/// falls back to a bare, undiscovered dial.
+/// A remote address a restore or backup dial may use. Outside privacy mode the friend's hint is
+/// used as given, including an id-only address that goes through pkarr discovery. In privacy
+/// mode an id-only address is still allowed (a relay/discovery dial needs no direct hint), while
+/// public direct addresses and relays the user did not choose are removed; private/LAN addresses
+/// stay. `None` only when a privacy-mode hint had addresses and none survived.
 pub(crate) fn dialable_remote(
     remote: IrohEndpointAddr,
     local: iroh::EndpointId,
     privacy: bool,
 ) -> Option<IrohEndpointAddr> {
-    if !privacy {
-        return (!remote.is_empty()).then_some(remote);
+    if !privacy || remote.is_empty() {
+        return Some(remote);
     }
     let mut kept = IrohEndpointAddr::new(remote.id);
     for relay in remote
