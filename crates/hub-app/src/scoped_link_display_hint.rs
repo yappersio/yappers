@@ -20,16 +20,16 @@
 //! and the 64-byte Ed25519 signature over all of it.
 
 use hub_core::{
+    codec::{CanonicalWireError, UnknownPart},
     domains::{SignatureDomain, signature_preimage},
     ids::{IrohEndpointId, RoomId},
     limits::ROOM_NAME_BYTES,
     room::RoomName,
+    scoped_link_extension::{
+        SCOPED_LINK_HINT_EXTENSION_BYTES, ScopedLinkHintExtension, decode_prefixed, encode_prefixed,
+    },
 };
 use serde::Serialize;
-
-use crate::scoped_link_extension::{
-    SCOPED_LINK_HINT_EXTENSION_BYTES, ScopedLinkExtension, ScopedLinkExtensionError, varint_len,
-};
 
 const SIGNATURE_BYTES: usize = 64;
 /// Presence `2`: a hint with a signed, length-prefixed extension region.
@@ -39,7 +39,7 @@ const PRESENCE_HINT_WITH_EXTENSION: u8 = 2;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedLinkDisplayHint {
     space_name: RoomName,
-    extension: ScopedLinkExtension,
+    extension: ScopedLinkHintExtension,
     signature: [u8; SIGNATURE_BYTES],
 }
 
@@ -47,19 +47,20 @@ impl ScopedLinkDisplayHint {
     /// The most bytes a link spends on an optional hint: the presence byte,
     /// the name length, the longest name, the extension's longest
     /// length-prefixed region and the signature.
-    pub(crate) const MAX_ENCODED_BYTES: usize = 1
-        + 1
-        + ROOM_NAME_BYTES
-        + varint_len(SCOPED_LINK_HINT_EXTENSION_BYTES)
-        + SCOPED_LINK_HINT_EXTENSION_BYTES
-        + SIGNATURE_BYTES;
+    pub(crate) const MAX_ENCODED_BYTES: usize =
+        1 + 1 + ROOM_NAME_BYTES + 2 + SCOPED_LINK_HINT_EXTENSION_BYTES + SIGNATURE_BYTES;
 
     /// Signs `space_name` as the name of `room_id` with `secret`, the key of
     /// the endpoint the link names. `None` for an empty name, which no link
     /// carries.
     #[must_use]
     pub fn sign(secret: &iroh::SecretKey, room_id: RoomId, space_name: RoomName) -> Option<Self> {
-        Self::sign_with_extension(secret, room_id, space_name, ScopedLinkExtension::default())
+        Self::sign_with_extension(
+            secret,
+            room_id,
+            space_name,
+            ScopedLinkHintExtension::default(),
+        )
     }
 
     /// Signs `space_name` and `extension` together, so the signature covers
@@ -69,7 +70,7 @@ impl ScopedLinkDisplayHint {
         secret: &iroh::SecretKey,
         room_id: RoomId,
         space_name: RoomName,
-        extension: ScopedLinkExtension,
+        extension: ScopedLinkHintExtension,
     ) -> Option<Self> {
         if space_name.is_empty() {
             return None;
@@ -121,10 +122,7 @@ impl ScopedLinkDisplayHint {
         // A `RoomName` holds at most `ROOM_NAME_BYTES` (128) bytes.
         out.push(u8::try_from(name.len()).map_err(|_| ScopedLinkDisplayHintError::Malformed)?);
         out.extend_from_slice(name);
-        let mut extension = Vec::new();
-        hint.extension
-            .write_prefixed(&mut extension, SCOPED_LINK_HINT_EXTENSION_BYTES)
-            .map_err(ScopedLinkDisplayHintError::from)?;
+        let extension = prefixed(&hint.extension).map_err(ScopedLinkDisplayHintError::from)?;
         out.extend_from_slice(&extension);
         out.extend_from_slice(&hint.signature);
         Ok(())
@@ -156,9 +154,8 @@ impl ScopedLinkDisplayHint {
         let (name, rest) = rest
             .split_at_checked(name_len)
             .ok_or(ScopedLinkDisplayHintError::Malformed)?;
-        let (extension, rest) =
-            ScopedLinkExtension::read_prefixed(rest, SCOPED_LINK_HINT_EXTENSION_BYTES)
-                .map_err(ScopedLinkDisplayHintError::from)?;
+        let (extension, rest) = decode_prefixed::<ScopedLinkHintExtension>(rest)
+            .map_err(ScopedLinkDisplayHintError::from)?;
         let (signature, rest) = rest
             .split_at_checked(SIGNATURE_BYTES)
             .ok_or(ScopedLinkDisplayHintError::Malformed)?;
@@ -178,10 +175,8 @@ impl ScopedLinkDisplayHint {
     }
 }
 
-fn prefixed(extension: &ScopedLinkExtension) -> Result<Vec<u8>, ScopedLinkExtensionError> {
-    let mut encoded = Vec::new();
-    extension.write_prefixed(&mut encoded, SCOPED_LINK_HINT_EXTENSION_BYTES)?;
-    Ok(encoded)
+fn prefixed(extension: &ScopedLinkHintExtension) -> Result<Vec<u8>, CanonicalWireError> {
+    encode_prefixed(extension)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,13 +185,13 @@ pub(crate) enum ScopedLinkDisplayHintError {
     UnknownCritical(u16),
 }
 
-impl From<ScopedLinkExtensionError> for ScopedLinkDisplayHintError {
-    fn from(error: ScopedLinkExtensionError) -> Self {
+impl From<CanonicalWireError> for ScopedLinkDisplayHintError {
+    fn from(error: CanonicalWireError) -> Self {
         match error {
-            ScopedLinkExtensionError::UnknownCritical(field) => Self::UnknownCritical(field),
-            ScopedLinkExtensionError::Malformed | ScopedLinkExtensionError::TooLarge => {
-                Self::Malformed
+            CanonicalWireError::Unknown(UnknownPart::CriticalField(field)) => {
+                Self::UnknownCritical(field)
             }
+            _ => Self::Malformed,
         }
     }
 }
@@ -268,7 +263,8 @@ mod tests {
     #[test]
     fn the_signature_covers_the_extension_region() {
         let room_id = RoomId::from_bytes([0x11; 32]);
-        let extension = ScopedLinkExtension::with_field(2, vec![0xAA, 0xBB]);
+        let extension: ScopedLinkHintExtension =
+            postcard::from_bytes(&[4, 2, 2, 0xAA, 0xBB]).unwrap();
         let hint = ScopedLinkDisplayHint::sign_with_extension(
             &secret(),
             room_id,

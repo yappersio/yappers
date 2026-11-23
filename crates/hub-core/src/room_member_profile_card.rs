@@ -126,7 +126,9 @@ extensions! {
         4 => invite: MemberInvite,
         /// Reserved for the server mirror feature's badge. Field 6 is even, so
         /// a reader without it keeps the card; this build stores it and shows
-        /// nothing until the mirror UI exists.
+        /// nothing until the mirror UI exists. The flag is self-asserted: the
+        /// UI that shows the badge must verify it against the mirror role the
+        /// Space's governance grants that account, never trust this byte alone.
         6 => server_mirror: bool,
     }
 }

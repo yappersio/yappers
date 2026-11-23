@@ -41,8 +41,8 @@ use hub_core::{
     ids::{AccountId, AudioSessionId, CapabilityId, DeviceId, IrohEndpointId, PacketId},
     limits::{
         ALLOWED_CLOCK_SKEW_MS, AUDIO_AUTHORING_MAX_DURATION_MS, AUDIO_CHANNELS,
-        AUDIO_FRAME_DURATION_MS, AUDIO_MAX_BITRATE_BPS, AUDIO_MIN_BITRATE_BPS,
-        AUDIO_SAMPLE_RATE_HZ,
+        AUDIO_FRAME_DURATION_MS, AUDIO_MAX_BITRATE_BPS, AUDIO_MAX_DURATION_MS,
+        AUDIO_MIN_BITRATE_BPS, AUDIO_SAMPLE_RATE_HZ,
     },
     manifest::{ActiveDeviceEntry, DeviceManifest},
     wire::WireVersion,
@@ -645,6 +645,7 @@ pub(crate) async fn prepare_ring(
         admission_capability_id: derive_audio_admission_capability_id(&admission_secret),
         transport_epoch: fresh_transport_epoch(&mut OsEntropy)?,
         accepted_at_ms: now_ms,
+        max_duration_ms: AUDIO_AUTHORING_MAX_DURATION_MS,
     };
     let parameters = ring_parameters(snapshot.local(), snapshot.peer(), terms)
         .ok_or(AudioRuntimeError::ClockUnavailable)?;
@@ -980,6 +981,7 @@ struct RingTerms {
     admission_capability_id: CapabilityId,
     transport_epoch: u32,
     accepted_at_ms: u64,
+    max_duration_ms: u64,
 }
 
 impl RingTerms {
@@ -990,6 +992,7 @@ impl RingTerms {
             admission_capability_id: parameters.admission_capability_id,
             transport_epoch: parameters.transport_epoch,
             accepted_at_ms: parameters.accepted_at_ms,
+            max_duration_ms: parameters.context.max_duration_ms,
         }
     }
 }
@@ -1002,6 +1005,9 @@ fn ring_parameters(
     answerer: (&DeviceManifest, &ActiveDeviceEntry),
     terms: RingTerms,
 ) -> Option<AudioSessionParameters> {
+    if terms.max_duration_ms == 0 || terms.max_duration_ms > AUDIO_MAX_DURATION_MS {
+        return None;
+    }
     let offerer_participant =
         participant(offerer.0, offerer.1.device_id, offerer.1.device_generation);
     let answerer_participant = participant(
@@ -1025,7 +1031,7 @@ fn ring_parameters(
             frame_duration_ms: AUDIO_FRAME_DURATION_MS,
             min_bitrate_bps: AUDIO_MIN_BITRATE_BPS,
             max_bitrate_bps: AUDIO_MAX_BITRATE_BPS,
-            max_duration_ms: AUDIO_AUTHORING_MAX_DURATION_MS,
+            max_duration_ms: terms.max_duration_ms,
         },
         offer_packet_id: terms.offer_packet_id,
         admission_capability_id: terms.admission_capability_id,
@@ -1040,9 +1046,7 @@ fn ring_parameters(
         selected_bitrate_bps: hub_audio::INITIAL_BITRATE_BPS,
         transport_epoch: terms.transport_epoch,
         accepted_at_ms: terms.accepted_at_ms,
-        absolute_deadline_ms: terms
-            .accepted_at_ms
-            .checked_add(AUDIO_AUTHORING_MAX_DURATION_MS)?,
+        absolute_deadline_ms: terms.accepted_at_ms.checked_add(terms.max_duration_ms)?,
     })
 }
 

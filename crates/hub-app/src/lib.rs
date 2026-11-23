@@ -194,7 +194,6 @@ mod scoped_attachment_fetch_tests;
 mod scoped_invite_link;
 mod scoped_join_link;
 mod scoped_link_display_hint;
-mod scoped_link_extension;
 mod scoped_room;
 mod seeder_budget;
 mod seeder_runtime;

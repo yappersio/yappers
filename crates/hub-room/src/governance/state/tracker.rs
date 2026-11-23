@@ -2085,6 +2085,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 expires_at_ms: created.expires_at_ms,
                 max_uses: created.max_uses,
                 requires_approval: created.requires_approval,
+                mirror_role: created.ext.mirror_role,
             }));
         }
         (Action::TargetInviteCancelled(cancellation), _) if effective => {

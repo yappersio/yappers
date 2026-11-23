@@ -138,6 +138,7 @@ fn ring_from(
             admission_capability_id: derive_audio_admission_capability_id(&secret),
             transport_epoch: 7,
             accepted_at_ms,
+            max_duration_ms: AUDIO_AUTHORING_MAX_DURATION_MS,
         },
     )
     .expect("the ring's deadline fits")
@@ -322,7 +323,24 @@ fn a_ring_is_authored_with_the_24_hour_product_cap() {
         parameters.absolute_deadline_ms,
         now + AUDIO_AUTHORING_MAX_DURATION_MS
     );
-    assert!(AUDIO_AUTHORING_MAX_DURATION_MS < hub_core::limits::AUDIO_MAX_DURATION_MS);
+}
+
+/// The callee rebuilds a peer's ring from the incoming signed lifetime, not
+/// its own authoring value: three days is accepted, eight days is over the
+/// wire ceiling and refused.
+#[test]
+fn a_peers_three_day_ring_is_accepted_and_eight_days_is_refused() {
+    let (caller, callee) = contacts("ring-peer-duration", 161);
+    let mut parameters = ring_from(&caller, &caller.device, &callee, clock());
+    parameters.context.max_duration_ms = 3 * 86_400_000;
+    parameters.absolute_deadline_ms =
+        parameters.accepted_at_ms + parameters.context.max_duration_ms;
+    assert!(admits_now(&callee, parameters));
+
+    parameters.context.max_duration_ms = 8 * 86_400_000;
+    parameters.absolute_deadline_ms =
+        parameters.accepted_at_ms + parameters.context.max_duration_ms;
+    assert!(!admits_now(&callee, parameters));
 }
 
 #[test]

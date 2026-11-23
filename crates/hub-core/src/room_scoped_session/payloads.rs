@@ -158,6 +158,9 @@ open_u16_registry!(
         /// The requesting account already holds Space membership; it has no
         /// reason to request one.
         ALREADY_MEMBER = 4,
+        /// The link names a server-mirror role this build cannot apply yet;
+        /// a later build will define and grant it.
+        MIRROR_ROLE_UNSUPPORTED = 5,
     }
 );
 

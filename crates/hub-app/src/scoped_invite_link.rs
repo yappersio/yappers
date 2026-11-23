@@ -61,15 +61,17 @@ use std::fmt;
 
 use data_encoding::BASE64URL_NOPAD;
 use hub_core::{
-    codec::CanonicalBody, ids::RoomId, room_scoped_operation::SignedRoomScopedOperation,
+    codec::{CanonicalBody, CanonicalWireError, UnknownPart},
+    ids::RoomId,
+    room_scoped_operation::SignedRoomScopedOperation,
+    scoped_link_extension::{
+        SCOPED_LINK_EXTENSION_BYTES, ScopedLinkExtension, decode_prefixed, encode_prefixed,
+    },
 };
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     scoped_link_display_hint::{ScopedLinkDisplayHint, ScopedLinkDisplayHintError},
-    scoped_link_extension::{
-        SCOPED_LINK_EXTENSION_BYTES, ScopedLinkExtension, ScopedLinkExtensionError, varint_len,
-    },
     scoped_room::{ScopedEndpointHint, ScopedInviteTicket},
 };
 
@@ -89,12 +91,11 @@ const FIXED_BYTES: usize = 1 + RoomId::BYTE_LEN + CHECKSUM_BYTES;
 /// Worst case since test round 1, T8: the fixed 37 bytes, a hint at every
 /// bound of its encoding (`ScopedEndpointHint::MAX_ENCODED_BYTES`, 4,154
 /// bytes -- eight 256-byte direct addresses and four 512-byte relay URLs,
-/// far longer than any real address), the longest display hint
-/// (`ScopedLinkDisplayHint::MAX_ENCODED_BYTES`, 194 bytes) and a
+/// far longer than any real address), the display hint at its bound (452
+/// bytes), the link extension at its bound (514 bytes) and a
 /// `TARGET_INVITE_CREATED` operation naming all 32 causal parents it may
-/// (about 1,540 bytes), the display hint at its bound (452 bytes) and the
-/// link extension at its bound (514 bytes) come to about 6,700 bytes: under
-/// this bound, and inside the desktop's 9,000-character
+/// (about 1,540 bytes) come to about 6,700 bytes: under this bound, and
+/// inside the desktop's 9,000-character
 /// `yappers://spaces/join?link=` deep link. A real link -- a few addresses,
 /// at most one relay URL, a short name, an invite naming one or two causal
 /// parents -- is closer to 1,100 characters.
@@ -156,8 +157,7 @@ impl ScopedInviteLink {
         let (display_hint, rest) =
             ScopedLinkDisplayHint::decode_optional(rest).map_err(map_display_hint_error)?;
         let (extensions, descriptor_bytes) =
-            ScopedLinkExtension::read_prefixed(rest, SCOPED_LINK_EXTENSION_BYTES)
-                .map_err(map_extension_error)?;
+            decode_prefixed::<ScopedLinkExtension>(rest).map_err(map_extension_error)?;
         let decoded = decode_descriptor::<SignedRoomScopedOperation>(descriptor_bytes);
         let invite_operation = decoded.map_err(|_| ScopedInviteLinkError::InvalidDescriptor)?;
 
@@ -280,8 +280,7 @@ impl ScopedInviteLink {
         let descriptor = encode_descriptor(&self.invite_operation)?;
 
         let display_capacity = ScopedLinkDisplayHint::MAX_ENCODED_BYTES;
-        let extension_capacity =
-            varint_len(SCOPED_LINK_EXTENSION_BYTES) + SCOPED_LINK_EXTENSION_BYTES;
+        let extension_capacity = 2 + SCOPED_LINK_EXTENSION_BYTES;
         let capacity =
             FIXED_BYTES + hint.len() + display_capacity + extension_capacity + descriptor.len();
         let mut binary = Zeroizing::new(Vec::with_capacity(capacity));
@@ -290,9 +289,7 @@ impl ScopedInviteLink {
         binary.extend_from_slice(&hint);
         ScopedLinkDisplayHint::encode_optional(self.display_hint.as_ref(), &mut binary)
             .map_err(map_display_hint_error)?;
-        self.extensions
-            .write_prefixed(&mut binary, SCOPED_LINK_EXTENSION_BYTES)
-            .map_err(map_extension_error)?;
+        binary.extend_from_slice(&encode_prefixed(&self.extensions).map_err(map_extension_error)?);
         binary.extend_from_slice(&descriptor);
         let checksum = checksum(&binary);
         binary.extend_from_slice(&checksum);
@@ -336,13 +333,15 @@ fn map_display_hint_error(error: ScopedLinkDisplayHintError) -> ScopedInviteLink
     }
 }
 
-fn map_extension_error(error: ScopedLinkExtensionError) -> ScopedInviteLinkError {
+fn map_extension_error(error: CanonicalWireError) -> ScopedInviteLinkError {
     match error {
-        ScopedLinkExtensionError::Malformed => ScopedInviteLinkError::InvalidEncoding,
-        ScopedLinkExtensionError::TooLarge => ScopedInviteLinkError::ExtensionTooLarge,
-        ScopedLinkExtensionError::UnknownCritical(field) => {
+        CanonicalWireError::Unknown(UnknownPart::CriticalField(field)) => {
             ScopedInviteLinkError::UnknownCriticalExtension { field }
         }
+        CanonicalWireError::ExtensionTooLarge { .. } | CanonicalWireError::BodyTooLarge { .. } => {
+            ScopedInviteLinkError::ExtensionTooLarge
+        }
+        _ => ScopedInviteLinkError::InvalidEncoding,
     }
 }
 
@@ -658,28 +657,30 @@ mod tests {
     #[test]
     fn invite_extension_round_trips_and_refuses_critical_over_length_and_truncation() {
         let ticket = issued_ticket("s17-extension-1");
-        let mut link = ScopedInviteLink::from_ticket(ticket.clone()).expect("wrap ticket");
-        link.extensions = ScopedLinkExtension::with_field(2, vec![7, 8, 9]);
-        let encoded = link.into_text().expect("encode text");
-        let parsed = ScopedInviteLink::parse(&encoded).expect("parse text");
-        assert_eq!(parsed.extensions.field(2), Some([7, 8, 9].as_slice()));
-        assert_eq!(parsed.into_ticket(), ticket.clone());
-
-        let mut critical = ScopedInviteLink::from_ticket(ticket.clone()).expect("wrap ticket");
-        critical.extensions = ScopedLinkExtension::with_field(5, vec![0]);
-        let encoded = critical.into_text().expect("encode text");
-        assert_eq!(
-            ScopedInviteLink::parse(&encoded),
-            Err(ScopedInviteLinkError::UnknownCriticalExtension { field: 5 })
-        );
-
         let valid_hint = issuer_endpoint_hint().encode().expect("encode hint");
+        // Field 2, three bytes: an unknown even field is ignored and kept.
+        let with_even = text_with_hint_bytes(&ticket, &valid_hint, &[0], &[5, 2, 3, 7, 8, 9]);
+        let parsed = ScopedInviteLink::parse(&with_even).expect("parse text");
+        assert_eq!(parsed.into_text().expect("encode text"), with_even);
+
         assert_eq!(
             ScopedInviteLink::parse(&text_with_hint_bytes(
                 &ticket,
                 &valid_hint,
                 &[0],
-                &[0x81, 0x04]
+                &[3, 5, 1, 0]
+            )),
+            Err(ScopedInviteLinkError::UnknownCriticalExtension { field: 5 })
+        );
+
+        let mut over_length = vec![0x83, 0x04];
+        over_length.extend(std::iter::repeat_n(0, 515));
+        assert_eq!(
+            ScopedInviteLink::parse(&text_with_hint_bytes(
+                &ticket,
+                &valid_hint,
+                &[0],
+                &over_length
             )),
             Err(ScopedInviteLinkError::ExtensionTooLarge)
         );
@@ -688,7 +689,7 @@ mod tests {
                 &ticket,
                 &valid_hint,
                 &[0],
-                &[4, 6, 1]
+                &[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]
             )),
             Err(ScopedInviteLinkError::InvalidEncoding)
         );
@@ -699,11 +700,13 @@ mod tests {
         let ticket = issued_ticket("s17-hint-extension-1");
         let issuer = iroh::SecretKey::from_bytes(&[0x51; 32]);
         let name = |value: &str| hub_core::room::RoomName::new(value.to_owned()).unwrap();
+        let extension: hub_core::scoped_link_extension::ScopedLinkHintExtension =
+            postcard::from_bytes(&[4, 2, 2, 0xAA, 0xBB]).unwrap();
         let hint = ScopedLinkDisplayHint::sign_with_extension(
             &issuer,
             ticket.room_id,
             name("Book club"),
-            ScopedLinkExtension::with_field(2, vec![0xAA, 0xBB]),
+            extension,
         )
         .expect("a named hint");
         let mut display = Vec::new();

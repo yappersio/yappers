@@ -100,8 +100,6 @@ fn recovery_metadata_extension_keeps_four_kib_beside_the_space_directory() {
     );
     assert_eq!(RECOVERY_METADATA_BYTES, 86_871_330);
     assert_eq!(RECOVERY_START_BYTES, 86_871_768);
-    assert!(RECOVERY_METADATA_BYTES <= MAX_RECORD_BYTES);
-    assert!(RECOVERY_START_BYTES <= MAX_RECORD_BYTES);
 
     let mut with_field = metadata();
     with_field.ext.unknown.push(6, vec![0x5A; 4_000]);

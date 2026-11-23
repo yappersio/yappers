@@ -1578,6 +1578,14 @@ async fn run_link_issuer_join(
     if verify_join_link_possession(join_link.link_key, &possession, proof.signature).is_err() {
         return Err(ScopedJoinError::Unauthorized);
     }
+    if join_link.mirror_role.is_some() {
+        return refuse_join_link(
+            send,
+            recv,
+            RoomScopedJoinLinkRefusal::MIRROR_ROLE_UNSUPPORTED,
+        )
+        .await;
+    }
     if !state.join_link_admits(join_link.operation_id, now_ms) {
         return refuse_join_link(send, recv, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
     }
@@ -1893,6 +1901,9 @@ fn join_link_refusal(error: &ScopedJoinRequestError) -> Option<RoomScopedJoinLin
             | ScopedRejectReason::JoinLinkCreatorLostRight
             | ScopedRejectReason::InvalidJoinLinkContext,
         )) => Some(RoomScopedJoinLinkRefusal::POLICY_CLOSED),
+        ScopedJoinRequestError::Room(ScopedRoomError::Rejected(
+            ScopedRejectReason::MirrorRoleUnsupported,
+        )) => Some(RoomScopedJoinLinkRefusal::MIRROR_ROLE_UNSUPPORTED),
         // The policy is `OPEN`, so the request was admitted at once, but this
         // device's own account does not hold the invite permission needed to
         // author the invite -- `ScopedRoomUseCases::invite`'s own reducer

@@ -3112,7 +3112,10 @@ mod tests {
             ),
             DesktopStateError::Scoped(ScopedErrorKind::LinkNeedsNewerApp)
         ));
-        assert_eq!(ScopedErrorKind::LinkNeedsNewerApp.code(), "scoped_link_needs_newer_app");
+        assert_eq!(
+            ScopedErrorKind::LinkNeedsNewerApp.code(),
+            "scoped_link_needs_newer_app"
+        );
     }
 
     /// P-VOICE-FORWARDERS: a full voice call says why, each reason with its

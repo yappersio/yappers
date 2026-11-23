@@ -70,8 +70,10 @@ extensions! {
     /// A join link's extension region. Field 3 is critical: a build that does
     /// not know it cannot read the link as a plain one. It is used by the
     /// server mirror feature to name the exact least-privilege role the link
-    /// grants; today its presence grants nothing, and every evaluator treats
-    /// the link exactly as one without it.
+    /// grants. Until that feature defines the role, a join through a link
+    /// carrying this field is refused (`MirrorRoleUnsupported` in the
+    /// evaluator, `MIRROR_ROLE_UNSUPPORTED` on the wire): this build and a
+    /// later one must not reduce the same signed record to different roles.
     pub struct RoomJoinLinkCreatedExt {
         3 => mirror_role: RoomOperationId,
     }

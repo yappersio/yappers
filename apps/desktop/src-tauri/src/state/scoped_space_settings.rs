@@ -626,6 +626,12 @@ fn scoped_join_link_redemption_error_kind(
         {
             ScopedErrorKind::JoinRequestsFull
         }
+        E::JoinRefused(hub_app::ScopedJoinError::LinkRefused(code))
+            if *code
+                == hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::MIRROR_ROLE_UNSUPPORTED =>
+        {
+            ScopedErrorKind::LinkNeedsNewerApp
+        }
         // The link device's own admission refused: revoked, expired, used up, its creator lost
         // the right, or the policy no longer takes requests. This is also what a joiner holding
         // a resolution cached before a revoke gets, after the Space's records caught up.
@@ -1783,6 +1789,13 @@ mod tests {
         let kind = scoped_join_link_redemption_error_kind(&full);
         assert_eq!(kind, ScopedErrorKind::JoinRequestsFull);
         assert_eq!(kind.code(), "scoped_join_requests_full");
+        let mirror = hub_app::ScopedJoinError::LinkRefused(
+            hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::MIRROR_ROLE_UNSUPPORTED,
+        )
+        .into();
+        let kind = scoped_join_link_redemption_error_kind(&mirror);
+        assert_eq!(kind, ScopedErrorKind::LinkNeedsNewerApp);
+        assert_eq!(kind.code(), "scoped_link_needs_newer_app");
         let banned = ScopedJoinLinkRedemptionError::HandshakeFailed(
             hub_app::ScopedSessionError::ClosedByPeer {
                 code: hub_core::room_scoped_session::RoomScopedCloseCode::UNAUTHORIZED.code(),

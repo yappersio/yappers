@@ -16,7 +16,7 @@
 //! unexpired, a use left. The seed never enters a record or a log: buffers
 //! holding it are zeroizing, and `Debug` shows the key's public half only.
 //!
-//! Layout, before `BASE64URL_NOPAD` (version 4): a version byte, `room_id`,
+//! Layout, before `BASE64URL_NOPAD` (version 5): a version byte, `room_id`,
 //! the link's creation operation id and the link key's seed (fixed width),
 //! the link device's [`ScopedEndpointHint`] in that type's own encoding --
 //! its endpoint id plus the relay URLs it can be dialed at (ADR 0055 plan
@@ -24,9 +24,9 @@
 //! the optional Space-name display hint
 //! that device signed ([`ScopedLinkDisplayHint`], verified against the
 //! endpoint id as the link parses), a length-prefixed link extension region,
-//! and a trailing checksum over everything before it. Version 3, which
-//! carried no link and admitted by address alone, and every earlier version
-//! are refused as unsupported. The hints' lists and name make the encoded
+//! and a trailing checksum over everything before it. Version 5 carries the
+//! extension region; version 4, which ended after the display hint, and every
+//! earlier version are refused as unsupported. The hints' lists and name make the encoded
 //! length variable, bounded by [`SCOPED_JOIN_LINK_VISIBLE_CHARS`]; `parse`
 //! still bounds its input first, the same defensive posture every other link
 //! parser in this codebase takes against attacker-supplied text. The
@@ -41,20 +41,25 @@
 //! only ever the text codec in between.
 
 use data_encoding::BASE64URL_NOPAD;
-use hub_core::ids::{RoomId, RoomOperationId};
+use hub_core::{
+    codec::{CanonicalWireError, UnknownPart},
+    ids::{RoomId, RoomOperationId},
+    scoped_link_extension::{
+        SCOPED_LINK_EXTENSION_BYTES, ScopedLinkExtension, decode_prefixed, encode_prefixed,
+    },
+};
 use hub_crypto::RoomJoinLinkKey;
 use zeroize::Zeroizing;
 
 use crate::{
     scoped_link_display_hint::{ScopedLinkDisplayHint, ScopedLinkDisplayHintError},
-    scoped_link_extension::{
-        SCOPED_LINK_EXTENSION_BYTES, ScopedLinkExtension, ScopedLinkExtensionError, varint_len,
-    },
     scoped_room::ScopedEndpointHint,
 };
 
 pub const SCOPED_JOIN_LINK_PREFIX: &str = "yapjoin1:";
-const SCOPED_JOIN_LINK_VERSION: u8 = 4;
+/// Version 5 added the length-prefixed extension region after the display
+/// hint. A version 4 link is refused as unsupported.
+const SCOPED_JOIN_LINK_VERSION: u8 = 5;
 const CHECKSUM_BYTES: usize = 4;
 const CHECKSUM_CONTEXT: &str = "hub.scoped-join-link-checksum.v1";
 const SEED_BYTES: usize = 32;
@@ -65,7 +70,7 @@ const FIXED_BYTES: usize =
 const MAX_BINARY_BYTES: usize = FIXED_BYTES
     + ScopedEndpointHint::MAX_ENCODED_BYTES
     + ScopedLinkDisplayHint::MAX_ENCODED_BYTES
-    + varint_len(SCOPED_LINK_EXTENSION_BYTES)
+    + 2
     + SCOPED_LINK_EXTENSION_BYTES;
 /// The longest text [`ScopedJoinLink::into_text`] can produce: the prefix
 /// plus the base64url (no pad) expansion of an endpoint hint at every bound
@@ -180,8 +185,7 @@ impl ScopedJoinLink {
         let (display_hint, rest) =
             ScopedLinkDisplayHint::decode_optional(rest).map_err(map_display_hint_error)?;
         let (extensions, rest) =
-            ScopedLinkExtension::read_prefixed(rest, SCOPED_LINK_EXTENSION_BYTES)
-                .map_err(map_extension_error)?;
+            decode_prefixed::<ScopedLinkExtension>(rest).map_err(map_extension_error)?;
         if !rest.is_empty() {
             return Err(ScopedJoinLinkError::InvalidEncoding);
         }
@@ -242,7 +246,7 @@ impl ScopedJoinLink {
         let capacity = FIXED_BYTES
             + hint.len()
             + ScopedLinkDisplayHint::MAX_ENCODED_BYTES
-            + varint_len(SCOPED_LINK_EXTENSION_BYTES)
+            + 2
             + SCOPED_LINK_EXTENSION_BYTES;
         let mut binary = Zeroizing::new(Vec::with_capacity(capacity));
         binary.push(SCOPED_JOIN_LINK_VERSION);
@@ -252,9 +256,7 @@ impl ScopedJoinLink {
         binary.extend_from_slice(&hint);
         ScopedLinkDisplayHint::encode_optional(self.display_hint.as_ref(), &mut binary)
             .map_err(map_display_hint_error)?;
-        self.extensions
-            .write_prefixed(&mut binary, SCOPED_LINK_EXTENSION_BYTES)
-            .map_err(map_extension_error)?;
+        binary.extend_from_slice(&encode_prefixed(&self.extensions).map_err(map_extension_error)?);
         let checksum = checksum(&binary);
         binary.extend_from_slice(&checksum);
 
@@ -285,13 +287,15 @@ fn map_display_hint_error(error: ScopedLinkDisplayHintError) -> ScopedJoinLinkEr
     }
 }
 
-fn map_extension_error(error: ScopedLinkExtensionError) -> ScopedJoinLinkError {
+fn map_extension_error(error: CanonicalWireError) -> ScopedJoinLinkError {
     match error {
-        ScopedLinkExtensionError::Malformed => ScopedJoinLinkError::InvalidEncoding,
-        ScopedLinkExtensionError::TooLarge => ScopedJoinLinkError::ExtensionTooLarge,
-        ScopedLinkExtensionError::UnknownCritical(field) => {
+        CanonicalWireError::Unknown(UnknownPart::CriticalField(field)) => {
             ScopedJoinLinkError::UnknownCriticalExtension { field }
         }
+        CanonicalWireError::ExtensionTooLarge { .. } | CanonicalWireError::BodyTooLarge { .. } => {
+            ScopedJoinLinkError::ExtensionTooLarge
+        }
+        _ => ScopedJoinLinkError::InvalidEncoding,
     }
 }
 
@@ -498,38 +502,36 @@ mod tests {
 
     #[test]
     fn link_extension_round_trips_and_refuses_critical_over_length_and_truncation() {
-        let mut link = sample_link();
-        link.extensions = ScopedLinkExtension::with_field(2, vec![1, 2, 3]);
-        let encoded = link.clone().into_text().expect("encode text");
-        let parsed = ScopedJoinLink::parse(&encoded).expect("parse text");
-        assert_eq!(parsed, link);
-        assert_eq!(parsed.extensions.field(2), Some([1, 2, 3].as_slice()));
-
-        let mut critical = sample_link();
-        critical.extensions = ScopedLinkExtension::with_field(5, vec![0]);
-        let encoded = critical.into_text().expect("encode text");
-        assert_eq!(
-            ScopedJoinLink::parse(&encoded),
-            Err(ScopedJoinLinkError::UnknownCriticalExtension { field: 5 })
-        );
-
         let valid_hint = sample_link()
             .issuer_endpoint_hint()
             .encode()
             .expect("encode hint");
+        // Field 2, three bytes: an unknown even field is ignored and kept.
+        let with_even = text_with_hint_bytes(&valid_hint, &[0], &[5, 2, 3, 1, 2, 3]);
+        let parsed = ScopedJoinLink::parse(&with_even).expect("parse text");
+        assert_eq!(parsed.into_text().expect("encode text"), with_even);
+
         assert_eq!(
-            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0], &[0x81, 0x04])),
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0], &[3, 5, 1, 0])),
+            Err(ScopedJoinLinkError::UnknownCriticalExtension { field: 5 })
+        );
+
+        let mut over_length = vec![0x83, 0x04];
+        over_length.extend(std::iter::repeat_n(0, 515));
+        assert_eq!(
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0], &over_length)),
             Err(ScopedJoinLinkError::ExtensionTooLarge)
         );
         assert_eq!(
-            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0], &[4, 6, 1])),
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0], &[5, 2, 3, 1])),
             Err(ScopedJoinLinkError::InvalidEncoding)
         );
     }
 
     #[test]
     fn the_display_hint_signature_covers_its_extension_region() {
-        let extension = ScopedLinkExtension::with_field(2, vec![0xAA, 0xBB]);
+        let extension: hub_core::scoped_link_extension::ScopedLinkHintExtension =
+            postcard::from_bytes(&[4, 2, 2, 0xAA, 0xBB]).unwrap();
         let name = hub_core::room::RoomName::new("Book club".to_owned()).unwrap();
         let hint = ScopedLinkDisplayHint::sign_with_extension(
             &link_endpoint_secret(),
