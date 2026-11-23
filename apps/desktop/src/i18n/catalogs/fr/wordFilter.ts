@@ -6,180 +6,200 @@
 
 /** "1 word", "12 words". */
 function words(count: number): string {
-  return count === 1 ? "1 word" : `${count} words`;
+  const plural = new Intl.PluralRules("fr-FR").select(count);
+  return plural === "one" ? `${count} mot` : `${count} mots`;
 }
 
 export const wordFilterMessages = {
   // Space settings > Moderation.
   section: {
-    filterTitle: "Word filter",
+    filterTitle: "Filtre de mots",
     filterLead:
-      "Mask, hold or block words in this Space.",
+      "Masque, retiens ou bloque des mots dans ce Space.",
     honesty:
-      "A modified app can still read held messages.",
-    loading: "Loading the word filter",
-    loadFailedTitle: "Couldn't load the filter",
-    noPermission: "Changing the word filter needs the Moderate messages permission.",
+      "Une appli modifiée peut quand même lire les messages retenus.",
+    loading: "Chargement du filtre de mots",
+    loadFailedTitle: "Impossible de charger le filtre",
+    noPermission: "Modifier le filtre de mots nécessite la permission Modérer les messages.",
 
-    addLabel: "Add words",
+    addLabel: "Ajouter des mots",
     addPlaceholder: "spam, spam*",
     addHint:
-      "Separate with commas. End with * to match prefixes: spam* catches spammer.",
-    addAction: "Add",
-    actionLabel: "When a message has one",
+      "Sépare par des virgules. Termine par * pour inclure les préfixes : spam* attrape spammeur.",
+    addAction: "Ajouter",
+    actionLabel: "Quand un message en contient un",
     actions: {
-      mask: "Mask",
-      hold: "Hold for review",
-      block: "Block",
+      mask: "Masquer",
+      hold: "Retenir pour vérification",
+      block: "Bloquer",
     },
     actionHints: {
-      mask: "Shows *** instead of the word, in every message.",
-      hold: "Hides it from everyone but the author and moderators until approved.",
-      block: "Holds it, and the sender's app refuses to send it.",
+      mask: "Affiche *** à la place du mot, dans chaque message.",
+      hold: "Le cache à tout le monde sauf à l'auteur et aux modérateurs jusqu'à approbation.",
+      block: "Le retient, et l'appli de l'expéditeur refuse de l'envoyer.",
     },
     entryProblem: (problem: string, label = ""): string => {
       switch (problem) {
         case "empty":
-          return "Type a word first.";
+          return "Tape d'abord un mot.";
         case "star":
-          return "Only a final * is allowed, as in spam*.";
+          return "Seul un * final est autorisé, comme dans spam*.";
         case "too_long":
-          return "Too long: keep words short.";
+          return "Trop long : garde des mots courts.";
         case "control":
-          return "Remove line breaks and special characters.";
+          return "Retire les sauts de ligne et les caractères spéciaux.";
         case "no_letter":
-          return "A word needs at least a letter or a digit.";
+          return "Un mot a besoin d'au moins une lettre ou un chiffre.";
         case "duplicate":
-          return `"${label}" is already in the list.`;
+          return `« ${label} » est déjà dans la liste.`;
         case "limit":
-          return "The list is full: at most 1,000 words.";
+          return "La liste est pleine : 1 000 mots au maximum.";
         default:
-          return "That word can't be added.";
+          return "Ce mot ne peut pas être ajouté.";
       }
     },
-    added: (count: number): string => `Added ${words(count)}.`,
+    added: (count: number): string => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} mot ajouté.` : `${count} mots ajoutés.`;
+    },
     groupTitle: (action: "mask" | "hold" | "block", count: number): string => {
-      const name = action === "mask" ? "Masked" : action === "hold" ? "Held for review" : "Blocked";
+      const name = action === "mask" ? "Masqués" : action === "hold" ? "Retenus pour vérification" : "Bloqués";
       return `${name} (${count})`;
     },
-    noEntries: "No words yet. Add some above, or switch on a built-in list.",
-    removeEntry: (label: string): string => `Remove ${label}`,
-    prefixEntry: (label: string): string => `${label}, every word that starts with it`,
+    noEntries: "Aucun mot pour l'instant. Ajoute-en ci-dessus, ou active une liste intégrée.",
+    removeEntry: (label: string): string => `Retirer ${label}`,
+    prefixEntry: (label: string): string => `${label}, tous les mots qui commencent par lui`,
 
-    presetsTitle: "Built-in lists",
+    presetsTitle: "Listes intégrées",
     presetsLead:
-      "Common profanity lists. Their words stay hidden.",
-    presetNames: { english: "English list", turkish: "Turkish list" },
-    presetOff: "Off",
+      "Listes de grossièretés courantes. Leurs mots restent cachés.",
+    presetNames: { english: "Liste anglaise", turkish: "Liste turque" },
+    presetOff: "Désactivée",
 
-    holdDaysLabel: "Held messages wait",
-    holdDaysUnit: "days",
+    holdDaysLabel: "Les messages retenus attendent",
+    holdDaysUnit: "jours",
     holdDaysHint:
-      "Unapproved held messages are deleted after this many days.",
-    holdDaysRange: "Between 1 and 90 days.",
-    holdDaysDecrement: "One day less",
-    holdDaysIncrement: "One day more",
+      "Les messages retenus non approuvés sont supprimés après ce nombre de jours.",
+    holdDaysRange: "Entre 1 et 90 jours.",
+    holdDaysDecrement: "Un jour de moins",
+    holdDaysIncrement: "Un jour de plus",
 
     limits: (count: number, max: number, bytes: number): string =>
-      `${count} of ${max.toLocaleString("en-US")} words. Each word is at most ${bytes} bytes.`,
-    save: "Save word filter",
-    revert: "Undo changes",
-    saved: "Word filter saved.",
-    nothingChanged: "Nothing changed.",
-    saveFailed: "Couldn't save the word filter.",
-    changedElsewhereTitle: "Filter changed elsewhere",
+      `${count} sur ${max.toLocaleString("fr-FR")} mots. Chaque mot fait au plus ${bytes} octets.`,
+    save: "Enregistrer le filtre de mots",
+    revert: "Annuler les changements",
+    saved: "Filtre de mots enregistré.",
+    nothingChanged: "Rien n'a changé.",
+    saveFailed: "Impossible d'enregistrer le filtre de mots.",
+    changedElsewhereTitle: "Filtre changé ailleurs",
     changedElsewhere:
-      "Another moderator saved changes. Reload to see them; yours will be lost.",
-    reload: "Reload",
-    saveConfirmTitle: "Save the word filter?",
+      "Un autre modérateur a enregistré des changements. Recharge pour les voir ; les tiens seront perdus.",
+    reload: "Recharger",
+    saveConfirmTitle: "Enregistrer le filtre de mots ?",
     saveConfirmDetail: (removedWords: number, offLists: number): string => {
       const parts: string[] = [];
       if (removedWords > 0) parts.push(words(removedWords));
-      if (offLists > 0) parts.push(offLists === 1 ? "1 built-in list" : `${offLists} built-in lists`);
-      return `${parts.join(" and ")} will stop being filtered for everyone in this Space.`;
+      if (offLists > 0) {
+        const offPlural = new Intl.PluralRules("fr-FR").select(offLists);
+        parts.push(offPlural === "one" ? `${offLists} liste intégrée` : `${offLists} listes intégrées`);
+      }
+      return `${parts.join(" et ")} cesseront d'être filtrés pour tout le monde dans ce Space.`;
     },
     saveOverwriteDetail:
-      "Another moderator changed it meanwhile. Saving replaces their changes.",
-    saveConfirmAction: "Save",
-    saveChanged: "The word filter changed while you were deciding. Nothing was saved.",
+      "Un autre modérateur l'a changé entre-temps. Enregistrer remplace ses changements.",
+    saveConfirmAction: "Enregistrer",
+    saveChanged: "Le filtre de mots a changé pendant ta décision. Rien n'a été enregistré.",
 
     // The queue of held messages.
-    queueTitle: "Held messages",
+    queueTitle: "Messages retenus",
     queueLead:
-      "Held messages wait here, visible only to the author and moderators.",
-    queueEmpty: "Nothing is waiting for review.",
-    queueLoading: "Loading held messages",
-    queueFailedTitle: "Couldn't load held messages",
-    queueRefresh: "Refresh",
-    queueTruncated: "Showing the newest 200.",
+      "Les messages retenus attendent ici, visibles seulement par l'auteur et les modérateurs.",
+    queueEmpty: "Rien n'attend de vérification.",
+    queueLoading: "Chargement des messages retenus",
+    queueFailedTitle: "Impossible de charger les messages retenus",
+    queueRefresh: "Actualiser",
+    queueTruncated: "Affichage des 200 plus récents.",
     queueChannel: (name: string): string => `#${name}`,
-    queueUnknownChannel: "a channel you can't see",
-    queueMatched: (entries: string): string => `Matched: ${entries}`,
-    queueNotReadable: "This message can't be read on this device yet.",
-    queueCount: (count: number): string => (count === 1 ? "1 message" : `${count} messages`),
-    approve: "Approve",
-    approveLabel: (author: string): string => `Approve the message from ${author}`,
-    deleteHeld: "Delete",
-    deleteLabel: (author: string): string => `Delete the message from ${author}`,
-    approveGone: "That message no longer waits for review.",
-    approveFailed: "Couldn't approve the message.",
-    deleteFailed: "Couldn't delete the message.",
-    deleteConfirmTitle: "Delete this held message?",
+    queueUnknownChannel: "un salon que tu ne peux pas voir",
+    queueMatched: (entries: string): string => `Correspondances : ${entries}`,
+    queueNotReadable: "Ce message ne peut pas encore être lu sur cet appareil.",
+    queueCount: (count: number): string => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} message` : `${count} messages`;
+    },
+    approve: "Approuver",
+    approveLabel: (author: string): string => `Approuver le message de ${author}`,
+    deleteHeld: "Supprimer",
+    deleteLabel: (author: string): string => `Supprimer le message de ${author}`,
+    approveGone: "Ce message n'attend plus de vérification.",
+    approveFailed: "Impossible d'approuver le message.",
+    deleteFailed: "Impossible de supprimer le message.",
+    deleteConfirmTitle: "Supprimer ce message retenu ?",
     deleteConfirmDetail:
-      "It is deleted for everyone, its author included. This can't be undone.",
-    deleteConfirmAction: "Delete message",
-    deleteGone: "That message is gone already.",
-    approved: "Message approved.",
-    deleted: "Message deleted.",
-    selectAll: "Select all",
-    selectRow: (author: string): string => `Select the message from ${author}`,
-    selectedCount: (count: number): string => `${count} selected`,
-    approveSelected: "Approve selected",
-    deleteSelected: "Delete selected",
-    approvedMany: (count: number): string => (count === 1 ? "1 message approved." : `${count} messages approved.`),
+      "Il est supprimé pour tout le monde, son auteur compris. C'est irréversible.",
+    deleteConfirmAction: "Supprimer le message",
+    deleteGone: "Ce message a déjà disparu.",
+    approved: "Message approuvé.",
+    deleted: "Message supprimé.",
+    selectAll: "Tout sélectionner",
+    selectRow: (author: string): string => `Sélectionner le message de ${author}`,
+    selectedCount: (count: number): string => `${count} sélectionnés`,
+    approveSelected: "Approuver la sélection",
+    deleteSelected: "Supprimer la sélection",
+    approvedMany: (count: number): string => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} message approuvé.` : `${count} messages approuvés.`;
+    },
     approveManyPartial: (done: number, failed: number): string =>
-      `${done} approved, ${failed} couldn't be approved.`,
-    deletedMany: (count: number): string => (count === 1 ? "1 message deleted." : `${count} messages deleted.`),
+      `${done} approuvés, ${failed} n'ont pas pu être approuvés.`,
+    deletedMany: (count: number): string => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} message supprimé.` : `${count} messages supprimés.`;
+    },
     deleteManyPartial: (done: number, failed: number): string =>
-      `${done} deleted, ${failed} couldn't be deleted.`,
-    deleteManyConfirmTitle: (count: number): string => `Delete ${count} held messages?`,
-    deleteManyConfirmAction: (count: number): string => `Delete ${count} messages`,
-    heldNotice: (count: number): string => (count === 1 ? "1 held message" : `${count} held messages`),
-    heldNoticeReview: "Review",
-    heldMenuEntry: (count: number): string => `Held messages (${count})`,
+      `${done} supprimés, ${failed} n'ont pas pu être supprimés.`,
+    deleteManyConfirmTitle: (count: number): string => `Supprimer ${count} messages retenus ?`,
+    deleteManyConfirmAction: (count: number): string => `Supprimer ${count} messages`,
+    heldNotice: (count: number): string => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} message retenu` : `${count} messages retenus`;
+    },
+    heldNoticeReview: "Vérifier",
+    heldMenuEntry: (count: number): string => `Messages retenus (${count})`,
 
     timeLeft: (unit: "days" | "hours" | "minutes" | "soon" | "expired", count: number): string => {
+      const plural = new Intl.PluralRules("fr-FR");
       switch (unit) {
         case "days":
-          return count === 1 ? "1 day left" : `${count} days left`;
+          return plural.select(count) === "one" ? `${count} jour restant` : `${count} jours restants`;
         case "hours":
-          return count === 1 ? "1 hour left" : `${count} hours left`;
+          return plural.select(count) === "one" ? `${count} heure restante` : `${count} heures restantes`;
         case "minutes":
-          return count === 1 ? "1 minute left" : `${count} minutes left`;
+          return plural.select(count) === "one" ? `${count} minute restante` : `${count} minutes restantes`;
         case "soon":
-          return "Less than a minute left";
+          return "Moins d'une minute restante";
         case "expired":
-          return "Expired";
+          return "Expiré";
       }
     },
   },
 
   // The note under a held message in the timeline.
   note: {
-    waiting: "Waiting for review",
-    forAuthor: "Only you and moderators can see it until one approves it.",
-    forModerator: "Only its author and moderators can see it until one approves it.",
-    matched: (entries: string): string => `Matched: ${entries}`,
-    approve: "Approve",
-    deleteHeld: "Delete",
+    waiting: "En attente de vérification",
+    forAuthor: "Seuls toi et les modérateurs pouvez le voir jusqu'à approbation.",
+    forModerator: "Seuls son auteur et les modérateurs peuvent le voir jusqu'à approbation.",
+    matched: (entries: string): string => `Correspondances : ${entries}`,
+    approve: "Approuver",
+    deleteHeld: "Supprimer",
   },
 
   // The composer, before a send.
   composer: {
     blocked: (entries: string): string =>
-      `This Space doesn't allow: ${entries}. Change the message to send it.`,
-    heldTitle: "Waiting for review",
+      `Ce Space n'autorise pas : ${entries}. Modifie le message pour l'envoyer.`,
+    heldTitle: "En attente de vérification",
     held: (entries: string): string =>
-      `A moderator has to approve it before others see it. It has: ${entries}.`,
+      `Un modérateur doit l'approuver avant que les autres le voient. Il contient : ${entries}.`,
   },
 } as const;

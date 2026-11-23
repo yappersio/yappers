@@ -7,24 +7,24 @@ import { commandErrorMessage } from "../../commandErrors";
  */
 export const dmFilesMessages = {
   // The composer.
-  attachFiles: "Attach files",
-  captionTooLarge: "The caption is too long. Shorten it.",
+  attachFiles: "Joindre des fichiers",
+  captionTooLarge: "La légende est trop longue. Raccourcis-la.",
 
   // A file's card.
-  download: "Download",
-  downloading: "Downloading…",
-  cancelDownload: "Cancel download",
-  retryDownload: "Try again",
-  save: "Save…",
-  saving: "Saving…",
-  saved: (destination: string) => `Saved to ${destination}`,
-  savedOffline: "On device",
+  download: "Télécharger",
+  downloading: "Téléchargement…",
+  cancelDownload: "Annuler le téléchargement",
+  retryDownload: "Réessayer",
+  save: "Enregistrer…",
+  saving: "Enregistrement…",
+  saved: (destination: string) => `Enregistré dans ${destination}`,
+  savedOffline: "Sur l'appareil",
 
   // The pending row of a send with files.
-  pendingFilesLabel: "Files being sent",
+  pendingFilesLabel: "Fichiers en cours d'envoi",
 
-  errorMessage: (code: string): string => commandErrorMessage("en", code, "dmFiles.errorMessage"),
+  errorMessage: (code: string): string => commandErrorMessage("fr", code, "dmFiles.errorMessage"),
 
   /** Why a send with files stopped, on its pending row; other failures read as a text message's. */
-  sendFailed: (code: string): string => commandErrorMessage("en", code, "dmFiles.sendFailed"),
+  sendFailed: (code: string): string => commandErrorMessage("fr", code, "dmFiles.sendFailed"),
 } as const;

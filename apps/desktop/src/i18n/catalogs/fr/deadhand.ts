@@ -10,80 +10,81 @@ export type DeadhandTriggerName = "panic" | "duress" | "inactivity";
 export type DeadhandModeName = "on" | "change" | "off";
 
 const TRIGGER_NAMES = {
-  panic: "the panic shortcut",
-  duress: "the duress password",
-  inactivity: "the inactivity wipe",
+  panic: "le raccourci panique",
+  duress: "le mot de passe de contrainte",
+  inactivity: "l'effacement après inactivité",
 } as const;
 
 /** "3 days", "1 day". */
 function days(count: number): string {
-  return count === 1 ? "1 day" : `${count} days`;
+  const plural = new Intl.PluralRules("fr-FR").select(count);
+  return plural === "one" ? `${count} jour` : `${count} jours`;
 }
 
 export const deadhandMessages = {
   // Settings > Privacy > Panic and deadhand.
   settings: {
-    groupTitle: "Panic and deadhand",
+    groupTitle: "Panique et effacement automatique",
     groupDescription:
-      "Quickly delete Yappers data on this device: by shortcut, second password or time away.",
+      "Supprime rapidement les données de Yappers sur cet appareil : par raccourci, second mot de passe ou après une absence.",
     // Phones have no system-wide shortcut, so their description leaves the panic shortcut out (#30).
     mobileGroupDescription:
-      "Delete Yappers data on this device: by second password or time away.",
-    unreadableTitle: "Couldn't read these settings",
-    unreadable: "Nothing was changed. Try again in a moment.",
-    needsPasswordTitle: "Set an app password first",
+      "Supprime les données de Yappers sur cet appareil : par second mot de passe ou après une absence.",
+    unreadableTitle: "Impossible de lire ces réglages",
+    unreadable: "Rien n'a été modifié. Réessaie dans un instant.",
+    needsPasswordTitle: "Définis d'abord un mot de passe d'appli",
     needsPassword:
-      "These need an app password. Removing it turns them off.",
+      "Ces options nécessitent un mot de passe d'appli. Le retirer les désactive.",
     // A trigger switch tapped without an app password says why, as a toast titled with the
     // trigger's group title that offers Set app password.
     needsPasswordFor: {
-      panic: "Set an app password first. The panic shortcut works only with one.",
-      duress: "Set an app password first. The duress password works only with one.",
-      inactivity: "Set an app password first. The wipe after time away works only with one.",
+      panic: "Définis d'abord un mot de passe d'appli. Le raccourci panique ne fonctionne qu'avec un mot de passe.",
+      duress: "Définis d'abord un mot de passe d'appli. Le mot de passe de contrainte ne fonctionne qu'avec un mot de passe.",
+      inactivity: "Définis d'abord un mot de passe d'appli. L'effacement après inactivité ne fonctionne qu'avec un mot de passe.",
     },
-    setPassword: "Set app password",
-    wipeTitle: "A wipe cannot be undone",
-    wipe: "Deletes all Yappers data on this device. Others keep their copies and your other devices aren't told. Only your recovery words or another device restore it.",
+    setPassword: "Définir un mot de passe d'appli",
+    wipeTitle: "Un effacement est irréversible",
+    wipe: "Supprime toutes les données de Yappers sur cet appareil. Les autres gardent leurs copies et tes autres appareils ne sont pas prévenus. Seuls tes mots de récupération ou un autre appareil permettent de les restaurer.",
     diskNote:
-      "Not encrypted on disk, so an SSD may keep traces of deleted data.",
+      "Non chiffrées sur le disque : un SSD peut garder des traces des données supprimées.",
 
-    panicTitle: "Panic shortcut",
+    panicTitle: "Raccourci panique",
     panicDescription:
-      "Press a shortcut anywhere, then your app password: Yappers data on this device is deleted.",
-    shortcutLabel: "Shortcut",
-    shortcutChange: "Change shortcut",
-    shortcutWorks: "Works in every app.",
+      "Appuie sur un raccourci n'importe où, puis saisis ton mot de passe d'appli : les données de Yappers sur cet appareil sont supprimées.",
+    shortcutLabel: "Raccourci",
+    shortcutChange: "Changer le raccourci",
+    shortcutWorks: "Fonctionne dans toutes les applis.",
     shortcutUnavailable:
-      "This shortcut isn't working; another app may use it. Choose another.",
-    shortcutStarting: "Getting the shortcut ready…",
+      "Ce raccourci ne fonctionne pas ; une autre appli l'utilise peut-être. Choisis-en un autre.",
+    shortcutStarting: "Préparation du raccourci…",
 
-    duressTitle: "Duress password",
+    duressTitle: "Mot de passe de contrainte",
     duressDescription:
-      "A second password. Entered at unlock, it silently deletes Yappers data on this device.",
-    duressIsSet: "Set",
-    duressHidden: "Yappers does not show it again.",
-    duressChange: "Change password",
+      "Un second mot de passe. Saisi au déverrouillage, il supprime silencieusement les données de Yappers sur cet appareil.",
+    duressIsSet: "Défini",
+    duressHidden: "Yappers ne le montre plus.",
+    duressChange: "Changer le mot de passe",
 
-    inactivityTitle: "Wipe after time away",
+    inactivityTitle: "Effacer après une absence",
     inactivityDescription:
-      "If Yappers isn't unlocked for this long, its data on this device is deleted.",
-    inactivityLabel: "Wipe after",
-    inactivityChange: "Change period",
+      "Si Yappers n'est pas déverrouillé pendant cette durée, ses données sur cet appareil sont supprimées.",
+    inactivityLabel: "Effacer après",
+    inactivityChange: "Changer la durée",
     inactivityOption: (count: number): string => days(count),
     inactivityDue: (when: string): string =>
-      `Yappers data on this device is deleted on ${when} unless you unlock before then.`,
+      `Les données de Yappers sur cet appareil seront supprimées le ${when}, sauf si tu le déverrouilles avant.`,
     inactivityClock:
-      "Counts from your last unlock. Setting the clock back can defeat it.",
+      "Compté depuis ton dernier déverrouillage. Reculer l'horloge peut le contourner.",
 
     done: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       const name = TRIGGER_NAMES[trigger];
       switch (mode) {
         case "on":
-          return `${name[0]?.toUpperCase()}${name.slice(1)} is on.`;
+          return `${name[0]?.toUpperCase()}${name.slice(1)} est activé.`;
         case "change":
-          return `${name[0]?.toUpperCase()}${name.slice(1)} was changed.`;
+          return `${name[0]?.toUpperCase()}${name.slice(1)} a été modifié.`;
         case "off":
-          return `${name[0]?.toUpperCase()}${name.slice(1)} is off.`;
+          return `${name[0]?.toUpperCase()}${name.slice(1)} est désactivé.`;
       }
     },
   },
@@ -94,145 +95,145 @@ export const deadhandMessages = {
       switch (mode) {
         case "on":
           return trigger === "panic"
-            ? "Turn on the panic shortcut"
+            ? "Activer le raccourci panique"
             : trigger === "duress"
-              ? "Turn on the duress password"
-              : "Turn on the inactivity wipe";
+              ? "Activer le mot de passe de contrainte"
+              : "Activer l'effacement après inactivité";
         case "change":
           return trigger === "panic"
-            ? "Change the panic shortcut"
+            ? "Changer le raccourci panique"
             : trigger === "duress"
-              ? "Change the duress password"
-              : "Change the inactivity period";
+              ? "Changer le mot de passe de contrainte"
+              : "Changer la durée d'inactivité";
         case "off":
           return trigger === "panic"
-            ? "Turn off the panic shortcut"
+            ? "Désactiver le raccourci panique"
             : trigger === "duress"
-              ? "Turn off the duress password"
-              : "Turn off the inactivity wipe";
+              ? "Désactiver le mot de passe de contrainte"
+              : "Désactiver l'effacement après inactivité";
       }
     },
     lead: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       if (mode === "off") {
         return trigger === "duress"
-          ? "Yappers forgets the duress password. Typing it will then count as a wrong password."
-          : `Yappers stops using ${TRIGGER_NAMES[trigger]}. Nothing on this device is deleted.`;
+          ? "Yappers oublie le mot de passe de contrainte. Le saisir comptera alors comme un mot de passe erroné."
+          : `Yappers arrête d'utiliser ${TRIGGER_NAMES[trigger]}. Rien n'est supprimé sur cet appareil.`;
       }
       switch (trigger) {
         case "panic":
-          return "Choose the keys that open the wipe prompt.";
+          return "Choisis les touches qui ouvrent la demande d'effacement.";
         case "duress":
-          return "Choose a second password that silently deletes Yappers data on this device.";
+          return "Choisis un second mot de passe qui supprime silencieusement les données de Yappers sur cet appareil.";
         case "inactivity":
-          return "Choose how long Yappers can go unopened before its data on this device is deleted.";
+          return "Choisis combien de temps Yappers peut rester fermé avant que ses données sur cet appareil soient supprimées.";
       }
     },
     submit: (mode: DeadhandModeName): string => {
       switch (mode) {
         case "on":
-          return "Turn on";
+          return "Activer";
         case "change":
-          return "Save";
+          return "Enregistrer";
         case "off":
-          return "Turn off";
+          return "Désactiver";
       }
     },
-    appPasswordLabel: "App password",
-    appPasswordHint: "Confirms this change.",
-    duressLabel: "Duress password",
-    duressRepeatLabel: "Repeat the duress password",
-    showPassword: "Show password",
-    periodLabel: "Wipe after",
-    shortcutLabel: "Shortcut",
-    shortcutHint: "Include Ctrl, Alt or Win so typing can't trigger it.",
-    shortcutNeedsModifier: "Add Ctrl, Alt or Win to that key.",
-    shortcutRecord: "Choose a shortcut",
-    shortcutRecording: "Press the keys… (Esc cancels)",
-    proofTitle: "Confirm your recovery words",
+    appPasswordLabel: "Mot de passe d'appli",
+    appPasswordHint: "Confirme ce changement.",
+    duressLabel: "Mot de passe de contrainte",
+    duressRepeatLabel: "Répète le mot de passe de contrainte",
+    showPassword: "Afficher le mot de passe",
+    periodLabel: "Effacer après",
+    shortcutLabel: "Raccourci",
+    shortcutHint: "Inclus Ctrl, Alt ou Win pour que la frappe ne puisse pas le déclencher.",
+    shortcutNeedsModifier: "Ajoute Ctrl, Alt ou Win à cette touche.",
+    shortcutRecord: "Choisir un raccourci",
+    shortcutRecording: "Appuie sur les touches… (Échap annule)",
+    proofTitle: "Confirme tes mots de récupération",
     proofWordsLead:
-      "You'll need these words after a wipe. Enter the ones asked.",
-    proofWord: (position: number): string => `Word ${position}`,
-    showWord: "Show word",
-    proofUseDevice: "Use another device",
-    proofUseWords: "Use recovery words",
+      "Tu auras besoin de ces mots après un effacement. Saisis ceux demandés.",
+    proofWord: (position: number): string => `Mot ${position}`,
+    showWord: "Afficher le mot",
+    proofUseDevice: "Utiliser un autre appareil",
+    proofUseWords: "Utiliser les mots de récupération",
     proofDeviceLead:
-      "You'll need another device to restore from. We'll check for one.",
+      "Il te faudra un autre appareil pour restaurer. Nous allons en chercher un.",
     proofNoWordsLead:
-      "Your recovery words aren't on this device, so you'll need another device to restore from.",
+      "Tes mots de récupération ne sont pas sur cet appareil, il te faudra donc un autre appareil pour restaurer.",
   },
 
   // The shared confirmation before a trigger is armed or cleared.
   confirm: {
     title: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       const name = TRIGGER_NAMES[trigger];
-      return mode === "on" ? `Turn on ${name}?` : `Turn off ${name}?`;
+      return mode === "on" ? `Activer ${name} ?` : `Désactiver ${name} ?`;
     },
     description: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       if (mode === "off") {
         return trigger === "duress"
-          ? "Typing it will count as a wrong password."
-          : "Nothing on this device is deleted.";
+          ? "Le saisir comptera comme un mot de passe erroné."
+          : "Rien n'est supprimé sur cet appareil.";
       }
       switch (trigger) {
         case "panic":
-          return "The shortcut plus your app password deletes Yappers data on this device. It can't be undone.";
+          return "Le raccourci suivi de ton mot de passe d'appli supprime les données de Yappers sur cet appareil. C'est irréversible.";
         case "duress":
-          return "Entering it at unlock silently deletes Yappers data on this device. It can't be undone.";
+          return "Le saisir au déverrouillage supprime silencieusement les données de Yappers sur cet appareil. C'est irréversible.";
         case "inactivity":
-          return "Yappers data on this device is deleted if it isn't unlocked in time. It can't be undone.";
+          return "Les données de Yappers sur cet appareil sont supprimées s'il n'est pas déverrouillé à temps. C'est irréversible.";
       }
     },
-    action: (mode: DeadhandModeName): string => (mode === "on" ? "Turn on" : "Turn off"),
-    changed: "These settings changed while you were deciding. Nothing was changed.",
+    action: (mode: DeadhandModeName): string => (mode === "on" ? "Activer" : "Désactiver"),
+    changed: "Ces réglages ont changé pendant ta décision. Rien n'a été modifié.",
   },
 
   // The panic prompt, in the look's own card.
   panic: {
-    title: "Delete Yappers data on this device?",
-    lead: "Everything Yappers keeps here is deleted. It can't be undone.",
-    passwordLabel: "App password",
-    wipe: "Delete data",
-    cancel: "Cancel",
-    wiping: "Deleting Yappers data on this device. Yappers restarts in a moment.",
-    turnedOff: "The panic shortcut was turned off. Nothing was wiped.",
+    title: "Supprimer les données de Yappers sur cet appareil ?",
+    lead: "Tout ce que Yappers garde ici est supprimé. C'est irréversible.",
+    passwordLabel: "Mot de passe d'appli",
+    wipe: "Supprimer les données",
+    cancel: "Annuler",
+    wiping: "Suppression des données de Yappers sur cet appareil. Yappers redémarre dans un instant.",
+    turnedOff: "Le raccourci panique a été désactivé. Rien n'a été effacé.",
     shortcutFailed: (keys: string): string =>
-      `Yappers could not take the panic shortcut ${keys}. Another app may be using it.`,
+      `Yappers n'a pas pu prendre le raccourci panique ${keys}. Une autre appli l'utilise peut-être.`,
   },
 
   // What a form's own check says before anything is sent.
   problem: (problem: string): string => {
     switch (problem) {
       case "password_empty":
-        return "Enter your app password.";
+        return "Saisis ton mot de passe d'appli.";
       case "password_too_long":
-        return "Too long. Use at most about 1,000 characters.";
+        return "Trop long. Utilise au maximum environ 1 000 caractères.";
       case "duress_empty":
-        return "Enter the duress password.";
+        return "Saisis le mot de passe de contrainte.";
       case "duress_too_long":
-        return "Too long. Use at most about 1,000 characters.";
+        return "Trop long. Utilise au maximum environ 1 000 caractères.";
       case "duress_mismatch":
-        return "The two duress passwords are not the same.";
+        return "Les deux mots de passe de contrainte ne sont pas identiques.";
       case "shortcut_missing":
-        return "Choose a shortcut first.";
+        return "Choisis d'abord un raccourci.";
       case "shortcut_unchanged":
-        return "That is already the panic shortcut.";
+        return "C'est déjà le raccourci panique.";
       case "shortcut_voice":
-        return "Push-to-talk already uses this key combination. Choose another.";
+        return "Appuyer pour parler utilise déjà cette combinaison. Choisis-en une autre.";
       case "shortcut_unavailable":
-        return "That shortcut isn't available. Choose another.";
+        return "Ce raccourci n'est pas disponible. Choisis-en un autre.";
       case "period_unchanged":
-        return "That is already the period.";
+        return "C'est déjà cette durée.";
       case "proof_incomplete":
-        return "Enter all three words.";
+        return "Saisis les trois mots.";
       case "locked":
-        return "Yappers is locked. Unlock it, then try again.";
+        return "Yappers est verrouillé. Déverrouille-le, puis réessaie.";
       case "stale":
-        return "These settings changed in the meantime. Nothing was changed.";
+        return "Ces réglages ont changé entre-temps. Rien n'a été modifié.";
       default:
-        return "Yappers could not do that. Nothing was changed.";
+        return "Yappers n'a pas pu le faire. Rien n'a été modifié.";
     }
   },
 
   // The refusals of the deadhand commands (the app password's own are in `lock.refusal`).
-  refusal: (code: string): string => commandErrorMessage("en", code, "deadhand.refusal"),
+  refusal: (code: string): string => commandErrorMessage("fr", code, "deadhand.refusal"),
 } as const;

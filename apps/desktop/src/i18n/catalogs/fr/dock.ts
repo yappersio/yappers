@@ -1,35 +1,35 @@
 import type { DeviceSnapshot } from "../../../bridge/backend";
 
 export const dockMessages = {
-  devices: "People and devices",
-  localDevice: "This device",
+  devices: "Personnes et appareils",
+  localDevice: "Cet appareil",
   deviceState: (state: DeviceSnapshot["status"]): string => {
     switch (state) {
       case "active":
-        return "Active";
+        return "Actif";
       case "pending":
-        return "Not paired";
+        return "Non associé";
       case "revoked":
-        return "Revoked";
+        return "Révoqué";
       case "conflict":
-        return "Conflict";
+        return "Conflit";
       case "inactive":
-        return "Inactive";
+        return "Inactif";
     }
   },
-  newGroup: "New group",
-  renameGroupTitle: "Group name",
-  groupName: "Group name",
-  groupNameInvalid: "Enter a group name.",
-  groupRenameFailed: "Group name could not be saved on this device.",
-  saveGroupName: "Save group name",
-  folderArt: "Change folder icon or photo",
-  folderArtTitle: (name: string): string => `Folder image: ${name}`,
-  folderArtLocal: "Saved on this device.",
-  folderUseIcon: "Use icon",
-  folderChoosePhoto: "Choose photo",
-  folderUsePhoto: "Use photo",
-  folderArtFailed: "The folder image could not be saved on this device.",
-  folderResetArt: "Reset folder image",
-  folderResetArtDetail: "Remove this folder's custom icon or photo on this device?",
+  newGroup: "Nouveau groupe",
+  renameGroupTitle: "Nom du groupe",
+  groupName: "Nom du groupe",
+  groupNameInvalid: "Saisis un nom de groupe.",
+  groupRenameFailed: "Impossible d'enregistrer le nom du groupe sur cet appareil.",
+  saveGroupName: "Enregistrer le nom du groupe",
+  folderArt: "Changer l'icône ou la photo du dossier",
+  folderArtTitle: (name: string): string => `Image du dossier : ${name}`,
+  folderArtLocal: "Enregistrée sur cet appareil.",
+  folderUseIcon: "Utiliser l'icône",
+  folderChoosePhoto: "Choisir une photo",
+  folderUsePhoto: "Utiliser la photo",
+  folderArtFailed: "Impossible d'enregistrer l'image du dossier sur cet appareil.",
+  folderResetArt: "Réinitialiser l'image du dossier",
+  folderResetArtDetail: "Retirer l'icône ou la photo personnalisée de ce dossier sur cet appareil ?",
 } as const;

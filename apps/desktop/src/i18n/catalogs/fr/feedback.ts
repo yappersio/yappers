@@ -1,21 +1,21 @@
 import { commandErrorMessage } from "../../commandErrors";
 export function platformVaultErrorMessage(code: string): string | null {
   return code === "platform_vault_unavailable" || code === "platform_vault_access_failed"
-    ? commandErrorMessage("en", code, "feedback.platformVaultErrorMessage") : null;
+    ? commandErrorMessage("fr", code, "feedback.platformVaultErrorMessage") : null;
 }
 
 export const feedbackMessages = {
-  close: "Dismiss notification",
-  iosBackupProtectionFailedTitle: "Backup protection failed",
+  close: "Ignorer la notification",
+  iosBackupProtectionFailedTitle: "Échec de la protection des sauvegardes",
   iosBackupProtectionFailedDetail:
-    "App data may end up in iCloud backups. Yappers retries at next start.",
-  diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
+    "Les données de l'appli peuvent se retrouver dans les sauvegardes iCloud. Yappers réessaiera au prochain démarrage.",
+  diagnosticCode: (code: string) => `Code de diagnostic : ${code}`,
   profileRefreshPending:
-    "Profile saved. The screen hasn't refreshed yet.",
+    "Profil enregistré. L'écran ne s'est pas encore actualisé.",
   deviceRefreshDegraded:
-    "Device revoked. The screen hasn't refreshed yet.",
+    "Appareil révoqué. L'écran ne s'est pas encore actualisé.",
   deviceRevokeCommittedDegraded:
-    "Device revoked, but some screens or the network haven't updated yet.",
+    "Appareil révoqué, mais certains écrans ou le réseau ne sont pas encore à jour.",
   openIntentRejected:
-    "This link is invalid or not allowed here.",
+    "Ce lien est invalide ou n'est pas autorisé ici.",
 } as const;

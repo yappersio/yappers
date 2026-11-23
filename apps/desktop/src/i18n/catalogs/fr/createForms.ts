@@ -7,101 +7,101 @@
 import type { ScopedJoinPolicy } from "../../../bridge/scopedJoinBridge";
 
 export const createFormsMessages = {
-  nameTooLong: "That name is too long.",
-  tryAgain: "Try again",
-  skip: "Skip",
+  nameTooLong: "Ce nom est trop long.",
+  tryAgain: "Réessaie",
+  skip: "Passer",
 
   // Create Space: who can join, chosen at creation.
-  admissionLegend: "Who can join",
+  admissionLegend: "Qui peut rejoindre",
   admissionLabel: (policy: ScopedJoinPolicy): string => {
     switch (policy) {
       case "invite_only":
-        return "Invite only";
+        return "Sur invitation";
       case "approval":
-        return "Approval";
+        return "Sur approbation";
       case "open":
-        return "Open";
+        return "Ouvert";
     }
   },
   admissionDescription: (policy: ScopedJoinPolicy): string => {
     switch (policy) {
       case "invite_only":
-        return "Only people with an invite can join.";
+        return "Seules les personnes invitées peuvent rejoindre.";
       case "approval":
-        return "Members approve join requests.";
+        return "Les membres approuvent les demandes d'adhésion.";
       case "open":
-        return "Anyone with the link can join.";
+        return "Toute personne avec le lien peut rejoindre.";
     }
   },
   admissionSaveFailed: (reason: string) =>
-    `This choice wasn't saved. ${reason} Try again, or change it in the Space's settings.`,
+    `Ce choix n'a pas été enregistré. ${reason} Réessaie, ou change-le dans les réglages du Space.`,
 
   // Create Space: the optional icon.
-  iconLabel: "Space icon",
-  iconHint: "PNG or JPEG, up to 512 KB. Everyone in the Space sees it.",
-  iconChoose: "Choose image",
-  iconChange: "Change image",
-  iconRemove: "Remove image",
+  iconLabel: "Icône du Space",
+  iconHint: "PNG ou JPEG, jusqu'à 512 Ko. Tout le monde dans le Space la voit.",
+  iconChoose: "Choisir une image",
+  iconChange: "Changer d'image",
+  iconRemove: "Retirer l'image",
   iconSaveFailed: (reason: string) =>
-    `The icon wasn't saved. ${reason} Try again, or set it in the Space's settings.`,
+    `L'icône n'a pas été enregistrée. ${reason} Réessaie, ou définis-la dans les réglages du Space.`,
 
   // A new Space's first channels, when they could not be made.
-  defaultChannelsFailedTitle: "First channels are missing",
-  defaultChannelsFailed: (reason: string) => `${reason} Add channels from the channel list.`,
+  defaultChannelsFailedTitle: "Les premiers salons manquent",
+  defaultChannelsFailed: (reason: string) => `${reason} Ajoute des salons depuis la liste des salons.`,
 
   // Create channel: the category and the private switch.
-  categoryLabel: "Category",
-  categoryNone: "No category",
-  categoryNotSyncedNote: "This channel won't take the category's permissions until a manager applies them.",
-  channelNotSyncedToast: "The channel was created but didn't take the category's permissions; a manager can apply them.",
+  categoryLabel: "Catégorie",
+  categoryNone: "Aucune catégorie",
+  categoryNotSyncedNote: "Ce salon ne prendra pas les permissions de la catégorie tant qu'un gestionnaire ne les applique pas.",
+  channelNotSyncedToast: "Le salon a été créé mais n'a pas pris les permissions de la catégorie ; un gestionnaire peut les appliquer.",
   categorySaveFailed: (reason: string) =>
-    `Created, but not moved to this category. ${reason} Move it from the list.`,
+    `Créé, mais pas déplacé dans cette catégorie. ${reason} Déplace-le depuis la liste.`,
   privateDescription:
-    "Only members and roles you pick can read and write. Owner and Admins always can.",
+    "Seuls les membres et les rôles que tu choisis peuvent lire et écrire. Le propriétaire et les admins le peuvent toujours.",
 
   // Create channel: the optional Channel settings section and the settings it saves after creation.
-  channelSettingsTitle: "Channel settings",
-  channelSettingsHint: "Optional. You can change these later.",
-  optional: "Optional",
+  channelSettingsTitle: "Réglages du salon",
+  channelSettingsHint: "Facultatif. Tu peux les modifier plus tard.",
+  optional: "Facultatif",
   topicSaveFailed: (reason: string) =>
-    `The channel was created, but its topic wasn't saved. ${reason} Set it in channel settings.`,
+    `Le salon a été créé, mais son sujet n'a pas été enregistré. ${reason} Définis-le dans les réglages du salon.`,
   slowModeSaveFailed: (reason: string) =>
-    `The channel was created, but its slow mode wasn't saved. ${reason} Set it in channel settings.`,
+    `Le salon a été créé, mais son mode lent n'a pas été enregistré. ${reason} Définis-le dans les réglages du salon.`,
 
   // Create channel: the type cards, the announcement's writers and the channel icon.
   channelKindLabel: (kind: "text" | "voice" | "announcement" | "app"): string => {
     switch (kind) {
       case "text":
-        return "Text channel";
+        return "Salon textuel";
       case "voice":
-        return "Voice channel";
+        return "Salon vocal";
       case "announcement":
-        return "Announcement channel";
+        return "Salon d'annonces";
       case "app":
-        return "App room";
+        return "Salle d'appli";
     }
   },
   channelKindDescription: (kind: "text" | "voice" | "announcement" | "app"): string => {
     switch (kind) {
       case "text":
-        return "Messages and files";
+        return "Messages et fichiers";
       case "voice":
-        return "Talk live";
+        return "Parle en direct";
       case "announcement":
-        return "Everyone reads, chosen people write";
+        return "Tout le monde lit, des personnes choisies écrivent";
       case "app":
-        return "One mini app for everyone here";
+        return "Une mini-appli pour tout le monde ici";
     }
   },
-  writersLegend: "Who can write",
+  writersLegend: "Qui peut écrire",
   writersDescription:
-    "Everyone reads. You, the owner and Admins can always write; add more below.",
-  channelIconLabel: "Icon",
-  channelIconNone: "No icon",
-  channelIconChoose: "Choose icon",
-  channelIconChange: "Change icon",
-  channelIconRemove: "Remove icon",
-  channelIconMissing: "This icon is gone. Pick another or remove it.",
-  channelIconSaving: "Saving the icon…",
-  channelIconSaveFailed: (reason: string) => `The icon wasn't saved. ${reason}`,
+    "Tout le monde lit. Toi, le propriétaire et les admins pouvez toujours écrire ; ajoute d'autres personnes ci-dessous.",
+  channelIconLabel: "Icône",
+  channelIconNone: "Aucune icône",
+  channelIconChoose: "Choisir une icône",
+  channelIconChange: "Changer d'icône",
+  channelIconRemove: "Retirer l'icône",
+  channelIconMissing: "Cette icône a disparu. Choisis-en une autre ou retire-la.",
+  channelIconSaving: "Enregistrement de l'icône…",
+  channelIconSaveFailed: (reason: string) => `L'icône n'a pas été enregistrée. ${reason}`,
 } as const;

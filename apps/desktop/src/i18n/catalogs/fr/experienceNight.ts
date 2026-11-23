@@ -5,38 +5,44 @@
 export const experienceNightMessages = {
   peek: {
     /** The hint on a station's peek (the mockup's "Click to travel"). */
-    travel: "Click to travel",
+    travel: "Clique pour voyager",
   },
   /** The service card (`ContextCard`): the network state of this device as transit service. */
   service: {
     title: {
-      good: "Connection stable",
-      delays: "Connection slow",
-      suspended: "No connection",
+      good: "Connexion stable",
+      delays: "Connexion lente",
+      suspended: "Aucune connexion",
     },
     detail: {
-      ready: "Your connection is working fine.",
-      storage: "Storage needs attention; what's here stays readable.",
-      starting: "Connecting…",
-      waiting_for_account: "Connects once your account is open.",
-      unconfigured: "The connection is not set up.",
-      stopped: "The connection stopped.",
-      error: "The connection hit an error.",
+      ready: "Ta connexion fonctionne bien.",
+      storage: "Le stockage nécessite ton attention ; ce qui est ici reste lisible.",
+      starting: "Connexion…",
+      waiting_for_account: "Se connecte dès que ton compte est ouvert.",
+      unconfigured: "La connexion n'est pas configurée.",
+      stopped: "La connexion s'est arrêtée.",
+      error: "La connexion a rencontré une erreur.",
     },
   },
   /** The link map (`LinkMap`): your terminus's sign and how each person is reached, for the list read aloud. */
   linkMap: {
-    you: "You",
+    you: "Toi",
     pathDirect: "direct",
-    pathRelayed: "relayed",
-    pathConnecting: "connecting",
-    pathOnline: "online, no live link",
-    yourDevice: "your device",
+    pathRelayed: "via relais",
+    pathConnecting: "connexion",
+    pathOnline: "en ligne, sans lien actif",
+    yourDevice: "ton appareil",
   },
   /** The ring flight's caption. */
   portal: {
-    kicker: "Now arriving",
-    members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
+    kicker: "Arrivée imminente",
+    members: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} membre` : `${count} membres`;
+    },
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} salon` : `${count} salons`;
+    },
   },
 } as const;

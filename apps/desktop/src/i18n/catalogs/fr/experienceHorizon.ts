@@ -5,44 +5,62 @@
 
 export const experienceHorizonMessages = {
   header: {
-    refreshing: "Refreshing",
-    failed: "Couldn't refresh",
+    refreshing: "Actualisation",
+    failed: "Impossible d'actualiser",
   },
   peek: {
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
-    unread: (count: number) => `${count} unread`,
-    voiceHere: "You're in voice here",
-    owner: "You own this Space",
-    here: "You are here",
-    travel: "Click to travel",
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} salon` : `${count} salons`;
+    },
+    unread: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} non lu` : `${count} non lus`;
+    },
+    voiceHere: "Tu es en vocal ici",
+    owner: "Tu possèdes ce Space",
+    here: "Tu es ici",
+    travel: "Clique pour voyager",
   },
   network: {
     /** The Network card's title in a call: "Voice with 4 peers". */
-    voice: (count: number) => `Voice with ${count} ${count === 1 ? "person" : "people"}`,
-    direct: (count: number) => `${count} direct`,
-    relayed: (count: number) => `${count} through a relay`,
-    connecting: (count: number) => `${count} connecting`,
-    online: "Online",
-    starting: "Connecting",
-    offline: "Offline",
-    error: "Network error",
-    notConfigured: "Not set up",
-    devices: (count: number) => `${count} device${count === 1 ? "" : "s"}`,
-    thisDevice: "This device only",
-    storage: "Storage needs attention",
+    voice: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? "Vocal avec 1 personne" : `Vocal avec ${count} personnes`;
+    },
+    direct: (count: number) => `${count} en direct`,
+    relayed: (count: number) => `${count} via un relais`,
+    connecting: (count: number) => `${count} en connexion`,
+    online: "En ligne",
+    starting: "Connexion",
+    offline: "Hors ligne",
+    error: "Erreur réseau",
+    notConfigured: "Non configuré",
+    devices: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} appareil` : `${count} appareils`;
+    },
+    thisDevice: "Cet appareil uniquement",
+    storage: "Le stockage nécessite ton attention",
   },
   linkMap: {
-    you: "You",
-    more: (count: number) => `+${count} more`,
+    you: "Toi",
+    more: (count: number) => `+${count} de plus`,
     pathDirect: "direct",
-    pathRelayed: "through a relay",
-    pathConnecting: "connecting",
-    pathOnline: "online, no live link",
-    yourDevice: "your device",
+    pathRelayed: "via un relais",
+    pathConnecting: "connexion",
+    pathOnline: "en ligne, sans lien actif",
+    yourDevice: "ton appareil",
   },
   portal: {
-    members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
-    channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
+    members: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} membre` : `${count} membres`;
+    },
+    channels: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one" ? `${count} salon` : `${count} salons`;
+    },
   },
   home: {
     /** The artworks' names, set in caps on the hero with their coordinates. */
