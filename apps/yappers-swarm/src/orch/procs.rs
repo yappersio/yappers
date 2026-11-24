@@ -1411,6 +1411,15 @@ mod tests {
             .expect("resume first");
         let kill = log.find(&format!("kill -9 {pid}")).expect("then kill");
         assert!(resume < kill, "{log}");
+
+        // A bot that never reached ready has no pid; cleanup matches its
+        // command line instead.
+        fleet.start(&slot).await.unwrap();
+        assert!(fleet.wait_online(&slot, Duration::from_secs(10)).await);
+        slot.pid.store(0, std::sync::atomic::Ordering::Release);
+        fleet.stop_all(false).await;
+        let log = std::fs::read_to_string(temp.path().join("fake-ssh.log")).unwrap();
+        assert!(log.contains("pkill -9 -f 'name a00-d1'"), "{log}");
     }
 
     #[tokio::test]
