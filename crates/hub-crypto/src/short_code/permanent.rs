@@ -11,7 +11,7 @@
 )]
 
 use super::{
-    PERMANENT_FINGERPRINT_CONTEXT, PERMANENT_SEAL_CONTEXT, PERMANENT_SIGN_CONTEXT,
+    CodeSubject, PERMANENT_FINGERPRINT_CONTEXT, PERMANENT_SEAL_CONTEXT, PERMANENT_SIGN_CONTEXT,
     PUBLIC_KEY_BYTES, SHORT_CODE_SECRET_BYTES, ShortCodeError, ShortCodeSecret,
 };
 use hub_core::{
@@ -28,15 +28,23 @@ pub struct PermanentCode {
 }
 
 impl PermanentCode {
-    /// The code `publisher` makes with `secret`: the first 16 bytes of
-    /// BLAKE3 `derive_key("yappers.code.v1.fingerprint", publisher || secret)`.
+    /// The code `publisher` makes with `secret` for `subject`: the first 16 bytes of
+    /// BLAKE3 `derive_key("yappers.code.v1.fingerprint", publisher || secret || subject)`.
     #[must_use]
-    pub fn bind(publisher: &Ed25519PublicKey, secret: &ShortCodeSecret) -> Self {
-        let mut input = Zeroizing::new([0_u8; PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES]);
-        for (target, value) in input
-            .iter_mut()
-            .zip(publisher.as_bytes().iter().chain(secret.iter()))
-        {
+    pub fn bind(
+        publisher: &Ed25519PublicKey,
+        secret: &ShortCodeSecret,
+        subject: CodeSubject,
+    ) -> Self {
+        let mut input =
+            Zeroizing::new([0_u8; PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES + CodeSubject::BYTES]);
+        for (target, value) in input.iter_mut().zip(
+            publisher
+                .as_bytes()
+                .iter()
+                .chain(secret.iter())
+                .chain(subject.to_bytes().iter()),
+        ) {
             *target = *value;
         }
         let hash = Zeroizing::new(blake3::derive_key(
@@ -123,16 +131,20 @@ mod tests {
 
     #[test]
     fn fingerprint_text_and_record_seed_vectors() {
-        let code = PermanentCode::bind(&Ed25519PublicKey::from_bytes([0x22; 32]), &[0x11; 16]);
+        let code = PermanentCode::bind(
+            &Ed25519PublicKey::from_bytes([0x22; 32]),
+            &[0x11; 16],
+            CodeSubject::None,
+        );
         // Independently computed with Python BLAKE3 derive_key and base64.b32encode.
-        assert_eq!(code.encode(), "YAPPERS:HRGRGG6PDDQHTBVMOZM3YAGDRI");
+        assert_eq!(code.encode(), "YAPPERS:RJJDFBPJIJVAQQV5ZQ22MMAH2E");
         assert_eq!(
             data_encoding::HEXLOWER.encode(code.record_seed(7).as_ref()),
-            "315ac6b26852b7c205d4806636724e700727050fb8c18f7242364eafa194fbef"
+            "228ce71b14028481f1866e905bf24f6865e608f251166e621d82f0339f83cad1"
         );
         assert_eq!(
             data_encoding::HEXLOWER.encode(code.seal_key().as_ref()),
-            "c2b71411a76429224bd4a6ef20ed816dfd5d9cccf46e533683ec03321af2a782"
+            "587ab0bd968802082bfd19f09f241e1e04d040d3580d594ae740790d68730ed7"
         );
         assert_eq!(PermanentCode::parse(&code.encode()), Ok(code));
         assert!(!format!("{code:?}").contains("HRGRGG"));
@@ -141,10 +153,17 @@ mod tests {
     #[test]
     fn another_key_or_secret_makes_another_code() {
         let publisher = Ed25519PublicKey::from_bytes([0x22; 32]);
-        let code = PermanentCode::bind(&publisher, &[0x11; 16]);
-        assert_ne!(PermanentCode::bind(&publisher, &[0x12; 16]), code);
+        let code = PermanentCode::bind(&publisher, &[0x11; 16], CodeSubject::None);
         assert_ne!(
-            PermanentCode::bind(&Ed25519PublicKey::from_bytes([0x23; 32]), &[0x11; 16]),
+            PermanentCode::bind(&publisher, &[0x12; 16], CodeSubject::None),
+            code
+        );
+        assert_ne!(
+            PermanentCode::bind(
+                &Ed25519PublicKey::from_bytes([0x23; 32]),
+                &[0x11; 16],
+                CodeSubject::None
+            ),
             code
         );
     }

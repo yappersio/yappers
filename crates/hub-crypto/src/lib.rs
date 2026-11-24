@@ -181,7 +181,7 @@ pub use room_scoped_session::{
 pub use root::RootSigningKey;
 pub use seed::{AccountMnemonic, AccountRecoveryMaterial};
 pub use short_code::{
-    LOOKUP_TICKET_CLOCK_TOLERANCE_MS, LOOKUP_TICKET_LIFETIME_MS, OpenedShortTicket,
+    CodeSubject, LOOKUP_TICKET_CLOCK_TOLERANCE_MS, LOOKUP_TICKET_LIFETIME_MS, OpenedShortTicket,
     PERMANENT_CODE_LINK_PREFIX, PERMANENT_CODE_PREFIX, PermanentCode, SHORT_CODE_CHARS,
     SHORT_CODE_CHUNK_BYTES, SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS,
     SHORT_CODE_MAX_LIFETIME_MS, SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SECRET_BYTES, ShortCode,

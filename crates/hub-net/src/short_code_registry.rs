@@ -1519,18 +1519,19 @@ mod tests {
     #[tokio::test]
     async fn only_a_signed_retirement_or_a_valid_ticket_wins_the_lookup() {
         use hub_crypto::{
-            LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode, ShortCodePublisher, ShortTicket,
-            ShortTicketKind, seal_permanent_ticket, seal_retirement,
+            CodeSubject, LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode, ShortCodePublisher,
+            ShortTicket, ShortTicketKind, seal_permanent_ticket, seal_retirement,
         };
         let now = hub_core::time::unix_now_ms_saturating();
         let publisher = ShortCodePublisher::generate(&mut OsEntropy).unwrap();
         let secret = [0x41; 16];
-        let code = PermanentCode::bind(&publisher.public_key(), &secret);
+        let code = PermanentCode::bind(&publisher.public_key(), &secret, CodeSubject::None);
         let lookup = || ShortCodeLookup::Permanent(&code);
         let chunks = seal_permanent_ticket(
             &code,
             &secret,
             &publisher,
+            CodeSubject::None,
             &ShortTicket {
                 kind: ShortTicketKind::FriendInvite,
                 ticket: b"invite",
@@ -1577,6 +1578,7 @@ mod tests {
             &code,
             &secret,
             &publisher,
+            CodeSubject::None,
             &ShortTicket {
                 kind: ShortTicketKind::FriendInvite,
                 ticket: b"invite",
@@ -1609,8 +1611,15 @@ mod tests {
         // N2: a signed retirement wins over any ticket, whichever relay holds
         // which and even one that expires later (the fast publisher's), and
         // reads as no record.
-        let retirement =
-            seal_retirement(&code, &secret, &publisher, now + 1, &mut OsEntropy).unwrap();
+        let retirement = seal_retirement(
+            &code,
+            &secret,
+            &publisher,
+            CodeSubject::None,
+            now + 1,
+            &mut OsEntropy,
+        )
+        .unwrap();
         let retired = short_code_packet(&seed, &retirement[0]).unwrap();
         for (first, second) in [
             (&ticket, &retired),

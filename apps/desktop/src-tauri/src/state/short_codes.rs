@@ -873,7 +873,7 @@ mod tests {
             state.current_friend_short_code().await,
             Err(DesktopStateError::FriendNetworkUnavailable)
         ));
-        assert!(!directory.path().join("short-codes.v3").exists());
+        assert!(!directory.path().join("short-codes").exists());
     }
 
     #[tokio::test]
@@ -899,7 +899,7 @@ mod tests {
                 serde_json::json!({"accountId": encode_id(identity.account_id().as_bytes()), "code": null})
             );
         }
-        assert!(!directory.path().join("short-codes.v3").exists());
+        assert!(!directory.path().join("short-codes").exists());
         assert_eq!(
             state
                 .app
@@ -913,7 +913,7 @@ mod tests {
     #[tokio::test]
     async fn current_friend_code_peek_preserves_an_unreadable_book_instead_of_regenerating() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("short-codes.v4");
+        let path = directory.path().join("short-codes");
         let old = b"unreadable existing short code book";
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();

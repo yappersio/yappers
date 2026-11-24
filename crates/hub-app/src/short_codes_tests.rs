@@ -23,7 +23,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    AccountMnemonic, CodeSubject, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
     PermanentCode, RootSigningKey, SHORT_CODE_CHUNK_BYTES, SHORT_CODE_MAX_CHUNKS, ShortCode,
     ShortCodePublisher, ShortTicket, ShortTicketKind, VaultPassword, VaultRecord,
     generate_code_secret, seal_short_ticket,
@@ -39,7 +39,7 @@ use hub_store::InitialIdentity;
 use hub_viewbase::validate_complete_governance;
 use tempfile::TempDir;
 
-use super::{ResolvedShortCode, ShortCodeUseError, ticket_binary};
+use super::{ResolvedShortCode, ShortCodeUseError, publish_chunks, ticket_binary};
 use crate::{
     AccountContactState, CurrentManifestAuthority, HubApp, ScopedEndpointHint, ScopedJoinLink,
 };
@@ -605,6 +605,7 @@ async fn another_account_cannot_publish_for_someone_elses_code() {
             &code,
             &secret,
             &attacker,
+            CodeSubject::Account(alice.account_id),
             &ShortTicket {
                 kind: ShortTicketKind::FriendInvite,
                 ticket: &bob_ticket,
@@ -614,31 +615,13 @@ async fn another_account_cannot_publish_for_someone_elses_code() {
             },
             &mut PatternEntropy(0x62),
         )
-        .unwrap()
     };
     let guessed = generate_code_secret(&mut PatternEntropy(0x64)).unwrap();
     for secret in [[0x63; 16], guessed] {
-        let squatter = MemoryShortCodeRegistry::default();
-        for (index, chunk) in forge(secret).iter().enumerate() {
-            let seed = code.record_seed(u8::try_from(index).unwrap());
-            squatter.publish(&seed, chunk).await.unwrap();
-            registry.publish(&seed, chunk).await.unwrap();
-        }
         assert_eq!(
-            bob.app
-                .short_codes()
-                .resolve(&squatter, &code.display(), NOW_MS)
-                .await,
-            Err(ShortCodeUseError::Unbound),
-            "a squatted code"
-        );
-        assert_eq!(
-            bob.app
-                .short_codes()
-                .resolve(&registry, &code.display(), NOW_MS)
-                .await,
-            Err(ShortCodeUseError::Unbound),
-            "an overwritten code"
+            forge(secret),
+            Err(hub_crypto::ShortCodeError::Unbound),
+            "another publisher cannot seal under Alice's code"
         );
     }
 
@@ -659,6 +642,147 @@ async fn another_account_cannot_publish_for_someone_elses_code() {
         panic!("the owner's republish puts the code back");
     };
     assert_eq!(resolved, invite);
+}
+
+/// The HIGH finding: a removed device -- or anyone who copied its kept-codes
+/// file -- holds the publisher seed and a live code's secret, but cannot make
+/// that code stand for another account or Space. The subject is part of the
+/// code derivation, and a sealed ticket's subject must name the payload.
+#[tokio::test]
+async fn a_publisher_seed_cannot_rebind_a_live_friend_or_space_code() {
+    let alice = local_account(ALICE_WORDS, "rt1-alice", 91).await;
+    let bob = local_account(BOB_WORDS, "rt1-bob", 93).await;
+    let publisher = ShortCodePublisher::generate(&mut PatternEntropy(0x71)).unwrap();
+    let secret = generate_code_secret(&mut PatternEntropy(0x72)).unwrap();
+    let bob_ticket = ticket_binary(
+        ShortTicketKind::FriendInvite,
+        &bob.published_invite().encode(),
+    )
+    .unwrap();
+
+    // Permanent friend code: Alice's code, sealed with Alice's publisher
+    // seed and secret, but carrying Bob's invite.
+    let friend_code = PermanentCode::bind(
+        &publisher.public_key(),
+        &secret,
+        CodeSubject::Account(alice.account_id),
+    );
+    let friend_chunks = hub_crypto::seal_permanent_ticket(
+        &friend_code,
+        &secret,
+        &publisher,
+        CodeSubject::Account(alice.account_id),
+        &ShortTicket {
+            kind: ShortTicketKind::FriendInvite,
+            ticket: &bob_ticket,
+            label: Some("Alice"),
+            expires_at_ms: Some(NOW_MS + hub_crypto::LOOKUP_TICKET_LIFETIME_MS),
+            friend_request_work_bits: 0,
+        },
+        NOW_MS,
+        &mut PatternEntropy(0x73),
+    )
+    .unwrap();
+    let registry = MemoryShortCodeRegistry::default();
+    publish_chunks(
+        &registry,
+        |index| friend_code.record_seed(index),
+        &friend_chunks,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &friend_code.encode(), NOW_MS)
+            .await,
+        Err(ShortCodeUseError::Unbound),
+        "a publisher seed cannot rebind a friend code to another account"
+    );
+
+    // Short friend code: the same attack under the expiring form.
+    let expires = NOW_MS + hub_crypto::SHORT_CODE_MAX_LIFETIME_MS;
+    let short_code = ShortCode::bind(
+        &publisher.public_key(),
+        &secret,
+        expires,
+        CodeSubject::Account(alice.account_id),
+    )
+    .unwrap();
+    let short_chunks = seal_short_ticket(
+        &short_code,
+        &secret,
+        &publisher,
+        CodeSubject::Account(alice.account_id),
+        &ShortTicket {
+            kind: ShortTicketKind::FriendInvite,
+            ticket: &bob_ticket,
+            label: Some("Alice"),
+            expires_at_ms: Some(expires),
+            friend_request_work_bits: 0,
+        },
+        &mut PatternEntropy(0x74),
+    )
+    .unwrap();
+    let short_registry = MemoryShortCodeRegistry::default();
+    publish_chunks(
+        &short_registry,
+        |index| short_code.record_seed(index),
+        &short_chunks,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&short_registry, &short_code.display(), NOW_MS)
+            .await,
+        Err(ShortCodeUseError::Unbound),
+        "a publisher seed cannot rebind a short friend code to another account"
+    );
+
+    // Space code: Alice's code for her Space, carrying Bob's join link for
+    // another Space.
+    let alice_room = RoomId::from_bytes([0xa1; 32]);
+    let space_code = PermanentCode::bind(
+        &publisher.public_key(),
+        &secret,
+        CodeSubject::Room(alice_room),
+    );
+    let attacker_link = join_link_text(0xa2);
+    let space_ticket = ticket_binary(ShortTicketKind::SpaceJoin, &attacker_link).unwrap();
+    let space_chunks = hub_crypto::seal_permanent_ticket(
+        &space_code,
+        &secret,
+        &publisher,
+        CodeSubject::Room(alice_room),
+        &ShortTicket {
+            kind: ShortTicketKind::SpaceJoin,
+            ticket: &space_ticket,
+            label: None,
+            expires_at_ms: Some(NOW_MS + hub_crypto::LOOKUP_TICKET_LIFETIME_MS),
+            friend_request_work_bits: 0,
+        },
+        NOW_MS,
+        &mut PatternEntropy(0x75),
+    )
+    .unwrap();
+    let space_registry = MemoryShortCodeRegistry::default();
+    publish_chunks(
+        &space_registry,
+        |index| space_code.record_seed(index),
+        &space_chunks,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&space_registry, &space_code.encode(), NOW_MS)
+            .await,
+        Err(ShortCodeUseError::Unbound),
+        "a publisher seed cannot rebind a Space code to another Space"
+    );
 }
 
 /// R-FRIEND-1: a short friend code lives a day. Resolved after that, it is
@@ -1203,12 +1327,20 @@ async fn codes_fail_as_they_should() {
 
     // Records sealed under one code, published under another's keys.
     let publisher = ShortCodePublisher::generate(&mut PatternEntropy(1)).unwrap();
-    let sealed_under = ShortCode::parse("4XH2K-9MQ7R").unwrap();
+    let secret = [0x11; 16];
+    let sealed_under = ShortCode::bind(
+        &publisher.public_key(),
+        &secret,
+        NOW_MS + DAY_MS,
+        CodeSubject::None,
+    )
+    .unwrap();
     let published_under = ShortCode::parse("4XH2K-9MQ7S").unwrap();
     let chunks = seal_short_ticket(
         &sealed_under,
-        &[0x11; 16],
+        &secret,
         &publisher,
+        CodeSubject::None,
         &ShortTicket {
             kind: ShortTicketKind::SpaceJoin,
             ticket: b"ticket",
