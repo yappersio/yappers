@@ -17,5 +17,6 @@ export const experienceSkyMessages = {
     channels: (count: number) => {
       const plural = new Intl.PluralRules("pt-BR");
       return `${count} ${plural.select(count) === "one" ? "canal" : "canais"}`;
-    },  },
+    },
+  },
 } as const;

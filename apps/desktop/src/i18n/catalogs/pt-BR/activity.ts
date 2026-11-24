@@ -52,7 +52,7 @@ export const activityMessages = {
       case "confirmation_pending": return "Aguardando o dispositivo da pessoa confirmar.";
       case "confirmation_unverified": return "A resposta não confirmou a entrega.";
       case "peer_unreachable": return "Não foi possível alcançar o dispositivo da pessoa.";
-      case "peer_needs_update": return "O contato precisa atualizar o Yappers para isso.";
+      case "peer_needs_update": return "A pessoa precisa atualizar o Yappers para isso.";
       case "local_failure": return "Esta tentativa não conseguiu concluir a entrega.";
       case "delivery_stopped": return "As novas tentativas automáticas pararam. Abra a conversa para reenviar.";
       case "local_receipt_missing": return "Entrega registrada, mas sem detalhes de recibo aqui.";
@@ -83,7 +83,7 @@ export const activityMessages = {
   /** A retry's failure stage in words; a stage this build does not know is named as it came. */
   failureStageLabel: (stage: string): string => {
     switch (stage) {
-      case "route_authority": return "Verificando a rota do dispositivo do contato";
+      case "route_authority": return "Verificando a rota do dispositivo da pessoa";
       case "connect": return "Conectando";
       case "stream": return "Abrindo o fluxo";
       case "frame": return "Enviando os dados";
@@ -96,7 +96,7 @@ export const activityMessages = {
   failureCode: "Código de diagnóstico da tentativa",
   retryOutcome: (outcome: DeliveryRetryOutcome["outcome"] | null): string => {
     switch (outcome) {
-      case "delivered": return "Tentado: o dispositivo do contato confirmou a entrega.";
+      case "delivered": return "Tentado: o dispositivo da pessoa confirmou a entrega.";
       case "still_waiting": return "Tentado: ainda aguardando confirmação de entrega.";
       case "mailbox_queued": return "Tentado: uma cópia foi colocada na caixa de correio; a entrega ainda não foi confirmada.";
       case "not_attempted": return "Nenhuma tentativa de entrega foi executada para esta solicitação.";
@@ -186,7 +186,7 @@ export const activityMessages = {
       case "rejected":
         return "Rejeitado";
       case "rate_limited":
-        return "Limite de taxa";
+        return "Limite de requisições";
       case "timed_out":
         return "Tempo esgotado";
       case "retry_scheduled":

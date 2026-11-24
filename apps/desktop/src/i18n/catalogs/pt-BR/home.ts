@@ -42,7 +42,7 @@ export const homeMessages = {
   unreadMentionsPartial: "Algumas menções podem estar faltando",
   unreadSpaceLabel: (space: string, count: string, channel: string) =>
     `${space}: ${count} não lidas. Abrir #${channel}`,
-  moreDevices: (count: number) => `+${count} mais`,
+  moreDevices: (count: number) => `+${count}`,
   recentActivityTitle: "Atividade recente",
   recentActivityLoading: "Carregando atividade recente…",
   recentActivityEmpty: "Nenhuma atividade recente.",

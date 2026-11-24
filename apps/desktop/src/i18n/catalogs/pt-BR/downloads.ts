@@ -15,7 +15,7 @@ export const downloadsMessages = {
   failed: "Falhou",
   cancelled: "Cancelado",
   /** Where a file came from: a DM, or a Space's channel. */
-  fromDm: (peer: string) => `DM · ${peer}`,
+  fromDm: (peer: string) => `Mensagem direta · ${peer}`,
   fromSpace: (space: string, channel: string) => `${space} · #${channel}`,
   /** "4.2 MB/s". */
   speed: (size: string) => `${size}/s`,

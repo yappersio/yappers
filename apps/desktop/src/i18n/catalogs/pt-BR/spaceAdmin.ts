@@ -102,8 +102,8 @@ export const spaceAdminMessages = {
   ownStatusHidden: "Status oculto",
   online: "On-line",
   offline: "Off-line",
-  lastSeen: (ago: string) => `Visto por último ${ago}`,
-  lastSeenNow: "Visto por último agora mesmo",
+  lastSeen: (ago: string) => `Visto pela última vez ${ago}`,
+  lastSeenNow: "Visto pela última vez agora mesmo",
   lastSeenNowShort: "agora",
   pathDirect: "direto",
   pathRelayed: "via relay",
@@ -112,7 +112,7 @@ export const spaceAdminMessages = {
   rtt: (ms: number) => `${ms} ms`,
   // Finding a member (Aperture).
   findMember: "Encontrar membro",
-  findClose: "Parar de encontrar",
+  findClose: "Fechar busca",
   findClear: "Limpar",
   findPlaceholder: "Nome",
   findNone: "Nenhum membro tem esse nome.",
@@ -135,7 +135,7 @@ export const spaceAdminMessages = {
   directCount: (count: number) => `${count} diretos`,
   relayedCount: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");
-    return plural.select(count) === "one" ? "1 por relay" : `${count} por relay`;
+    return plural.select(count) === "one" ? `${count} por relay` : `${count} por relay`;
   },
   shelfNote: (direct: number, relayed: number) => {
     const plural = new Intl.PluralRules("pt-BR");

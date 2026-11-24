@@ -170,7 +170,7 @@ export const callsMessages = {
       : `Isto encerra sua chamada em ${channel} e para sua transmissão.`,
   endsCallWith: (name: string) => `Isto também encerra sua chamada com ${name}.`,
   declinesCallFrom: (name: string) => `Isto também recusa a chamada de ${name}.`,
-  stopsWatching: (name: string) => `Isto também para a transmissão que você assiste de ${name}.`,
+  stopsWatching: (name: string) => `Isto também para a transmissão de ${name} que você está assistindo.`,
 
   // The system notification for a ring (the name is left out when message content is hidden).
   notificationTitle: (name: string) => `Chamada recebida de ${name}`,

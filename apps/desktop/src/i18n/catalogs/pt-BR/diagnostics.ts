@@ -62,7 +62,7 @@ export const diagnosticsMessages = {
   },
   pathsNote: (spaces: number, unread: number) => {
     const plural = new Intl.PluralRules("pt-BR");
-    const spacesText = plural.select(spaces) === "one" ? "1 Space" : `${spaces} Spaces`;
+    const spacesText = plural.select(spaces) === "one" ? `${spaces} Space` : `${spaces} Spaces`;
     return `Contados por Space e pessoa, em ${spacesText}` +
       `${unread > 0 ? `; ${unread} não puderam ser lidos` : ""}.`;
   },
@@ -113,7 +113,7 @@ export const diagnosticsMessages = {
   syncFailures: "Falhas",
   syncFailuresNone: "Nenhuma",
   syncLastFailure: "Última falha de sincronização do dispositivo",
-  syncSkippedContacts: "Contatos ignorados",
+  syncSkippedContacts: "Contatos não sincronizados",
   syncLastGovernanceFailure: "Última falha de sincronização das configurações do Space",
   // The app's health (R-STORE-8): the diagnostics group and the shell's notice.
   healthTitle: "Saúde",
@@ -122,8 +122,8 @@ export const diagnosticsMessages = {
     const plural = new Intl.PluralRules("pt-BR");
     const running = checking ? "; verificações ainda em andamento" : "";
     if (damaged === 0 && repaired === 0) return `Nenhum problema encontrado${running}`;
-    const damagedText = plural.select(damaged) === "one" ? "1 danificado" : `${damaged} danificados`;
-    const repairedText = plural.select(repaired) === "one" ? "1 reparado" : `${repaired} reparados`;
+    const damagedText = plural.select(damaged) === "one" ? `${damaged} danificado` : `${damaged} danificados`;
+    const repairedText = plural.select(repaired) === "one" ? `${repaired} reparado` : `${repaired} reparados`;
     return `${damagedText}, ${repairedText}${running}`;
   },
   healthStorage: "Armazenamento",
@@ -144,7 +144,7 @@ export const diagnosticsMessages = {
     scoped_room_sessions: "Conexões dos Spaces",
     profile_publication: "Atualizações do perfil",
     profile_photos: "Fotos do perfil",
-    backup_buddies: "Amigos de backup",
+    backup_buddies: "Amigos de confiança",
     dm_history: "Histórico de mensagens",
     cached_mirrors: "Spaces salvos",
     attachment_retries: "Downloads de arquivos",

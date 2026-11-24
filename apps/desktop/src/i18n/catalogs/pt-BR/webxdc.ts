@@ -41,7 +41,7 @@ export const webxdcMessages = {
   catalogTitle: "Catálogo de apps",
   catalogLoading: "Verificando o catálogo",
   catalogEmpty: "Nenhum app no catálogo ainda",
-  catalogNeedsNewer: "Precisa de uma versão mais nova do Yappers",
+  catalogNeedsNewer: "Precisa de um Yappers mais novo",
   catalogVersion: "Versão",
   catalogSize: "Tamanho",
   catalogLicence: "Licença",

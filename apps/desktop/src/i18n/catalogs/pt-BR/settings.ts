@@ -23,8 +23,8 @@ export const settingsMessages = {
   downloadsRemoveAllConfirm: "Os arquivos que você enviou ficam. Outras pessoas não poderão mais baixar o resto de você.",
   downloadsRemovedAll: (removed: number, kept: number): string => {
     const plural = new Intl.PluralRules("pt-BR");
-    const removedText = plural.select(removed) === "one" ? "1 removido" : `${removed} removidos`;
-    const keptText = plural.select(kept) === "one" ? "1 em uso fica" : `${kept} em uso ficam`;
+    const removedText = plural.select(removed) === "one" ? `${removed} removido` : `${removed} removidos`;
+    const keptText = plural.select(kept) === "one" ? `${kept} em uso fica` : `${kept} em uso ficam`;
     return kept > 0 ? `${removedText}, ${keptText}.` : `${removedText}.`;
   },
   cacheTitle: "Cache",
@@ -36,7 +36,7 @@ export const settingsMessages = {
   cacheCleared: (size: string, kept: number): string => {
     const plural = new Intl.PluralRules("pt-BR");
     return kept > 0
-      ? `${size} liberados, ${plural.select(kept) === "one" ? "1 em uso fica" : `${kept} em uso ficam`}.`
+      ? `${size} liberados, ${plural.select(kept) === "one" ? `${kept} em uso fica` : `${kept} em uso ficam`}.`
       : `${size} liberados.`;
   },
   downloadsError: (code: string) =>
@@ -55,11 +55,11 @@ export const settingsMessages = {
   accountBackupImportConfirmLabel: "Escolher arquivo",
   accountBackupImported: (contacts: number, spaces: number, blocks: number, waiting: number, failed: number) => {
     const plural = new Intl.PluralRules("pt-BR");
-    const friends = plural.select(contacts) === "one" ? "1 amigo restaurado" : `${contacts} amigos restaurados`;
-    const waitingText = plural.select(waiting) === "one" ? "1 amigo aguardando" : `${waiting} amigos aguardando`;
-    const failedText = plural.select(failed) === "one" ? "1 não verificado" : `${failed} não verificados`;
-    const spacesText = plural.select(spaces) === "one" ? "1 Space" : `${spaces} Spaces`;
-    const blocksText = plural.select(blocks) === "one" ? "1 bloqueio" : `${blocks} bloqueios`;
+    const friends = plural.select(contacts) === "one" ? `${contacts} amigo restaurado` : `${contacts} amigos restaurados`;
+    const waitingText = plural.select(waiting) === "one" ? `${waiting} amigo aguardando` : `${waiting} amigos aguardando`;
+    const failedText = plural.select(failed) === "one" ? `${failed} não verificado` : `${failed} não verificados`;
+    const spacesText = plural.select(spaces) === "one" ? `${spaces} Space` : `${spaces} Spaces`;
+    const blocksText = plural.select(blocks) === "one" ? `${blocks} bloqueio` : `${blocks} bloqueios`;
     return `Backup importado: ${friends}, ${waitingText}, ${failedText}; ${spacesText}, ${blocksText}.`;
   },
   accountBackupImportLeft: "Alguns itens aparecem quando seus amigos ou dispositivos sincronizarem.",
@@ -76,7 +76,7 @@ export const settingsMessages = {
   accountBackupFriendsOffDescription:
     "Seus amigos de confiança param de guardar seu backup, e você para de guardar o deles.",
   accountBackupFriendsOffConfirm: "Desativar",
-  accountBackupBuddiesTitle: "Amigos de backup",
+  accountBackupBuddiesTitle: "Amigos de confiança",
   accountBackupBuddiesDescription: "Amigos de confiança guardam os backups criptografados uns dos outros.",
   accountBackupHeldTotal: (friends: number, size: string) => {
     const plural = new Intl.PluralRules("pt-BR");
@@ -90,7 +90,7 @@ export const settingsMessages = {
   accountBackupBuddyMutual: (name: string) => `${name} vai guardar seu backup; ainda não verificado`,
   accountBackupBuddyWaiting: (name: string) => `Aguardando ${name} confiar em você também`,
   accountBackupBuddyTrustsYou: (name: string) => `${name} pediu para vocês serem amigos de confiança`,
-  accountBackupBuddyHolding: (size: string) => `Você guarda esse backup (${size})`,
+  accountBackupBuddyHolding: (size: string) => `Você guarda o backup dessa pessoa (${size})`,
   accountBackupBuddyFailed: (code: string) =>
     commandErrorMessage("pt-BR", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Fazer backup agora",
@@ -151,7 +151,7 @@ export const settingsMessages = {
   sectionVoice: "Voz e áudio",
   languageSectionTitle: "Idioma",
   languagePickerLabel: "Idioma do app",
-  languageSystem: (resolved: string): string => `Padrão do sistema (${resolved})`,
+  languageSystem: (resolved: string): string => `Padrão do sistema: ${resolved}`,
   languageNames: {
     en: "Inglês",
     tr: "Turco",
@@ -260,7 +260,7 @@ export const settingsMessages = {
   emojiLicenseTrigger: "Origens e licenças dos emojis",
   noiseCreditTitle: "Supressão de ruído",
   noiseCredit:
-    "A supressão de ruído por IA usa o RNNoise, de Jean-Marc Valin, Mozilla e Xiph.Org Foundation, através da biblioteca nnnoiseless de Joe Neeman (BSD-3-Clause).",
+    "A supressão de ruído por IA usa o RNNoise, de Jean-Marc Valin, Mozilla e Xiph.Org Foundation, por meio da biblioteca nnnoiseless de Joe Neeman (BSD-3-Clause).",
   noiseLicenseTrigger: "Licença do RNNoise",
   soundsCreditTitle: "Sons da interface",
   soundsCredit:

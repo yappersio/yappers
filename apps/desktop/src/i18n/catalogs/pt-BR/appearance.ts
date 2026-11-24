@@ -12,7 +12,7 @@ export const appearanceMessages = {
     },
     night: {
       name: "Night Transit",
-      description: "Estações em linhas de trânsito neon na hora azul.",
+      description: "Estações em linhas de transporte neon na hora azul.",
     },
     lens: {
       name: "Aperture",
@@ -101,7 +101,7 @@ export const appearanceMessages = {
 
   theme: {
     title: "Tema",
-    description: "Uma recoloração de um layout. O layout em si continua integrado.",
+    description: "Uma troca de cores de um layout. O layout em si continua integrado.",
     installed: "Tema instalado",
     none: "Nenhum. As cores do próprio layout estão em uso.",
     by: (author: string) => `por ${author}`,

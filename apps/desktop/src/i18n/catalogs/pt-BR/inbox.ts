@@ -64,7 +64,7 @@ export const inboxMessages = {
         declined: "Recusado",
         handled: "Tratado em outro lugar",
         read: "Lida",
-        returned: "Retornada",
+        returned: "Ligou de volta",
         joined: "Space aberto",
         added: "Adicionado",
         verified: "Verificado",

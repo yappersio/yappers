@@ -36,7 +36,7 @@ export const accountsMessages = {
     toast: "Nome salvo",
   },
   row: {
-    lastUsed: (time: string): string => `Usada por último ${time}`,
+    lastUsed: (time: string): string => `Usada pela última vez ${time}`,
     attention: "Precisa de atenção",
     setup: "Ainda não configurada",
     unnamed: "Conta sem nome",

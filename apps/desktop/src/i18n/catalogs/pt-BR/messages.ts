@@ -151,7 +151,7 @@ export const messagesMessages = {
   draftTooLarge: "Esta mensagem é longa demais. Encurte para enviar.",
   send: "Enviar",
   sending: "Enviando…",
-  sent: "Enviado",
+  sent: "Enviada",
   retrySend: "Enviar de novo",
   discardMessage: "Descartar",
   sendFailed: (code: string) => commandErrorMessage("pt-BR", code, "messages.sendFailed"),
@@ -174,9 +174,9 @@ export const messagesMessages = {
       case "sending":
         return "Enviando";
       case "notSent":
-        return "Não enviado";
+        return "Não enviada";
       case "sent":
-        return "Enviado";
+        return "Enviada";
       case "delivered":
         return "Entregue";
       case "read":
@@ -296,8 +296,12 @@ export const messagesMessages = {
     chooseLine: (name: string) => `${name} aprova uma vez no dispositivo dessa pessoa.`,
     ask: (name: string) => `Pedir a ${name}`,
     waiting: (name: string) => `Aguardando ${name}`,
-    getting: (done: number, total: number | null) =>
-      total === null ? `${done} mensagens até agora` : `${done} de cerca de ${total} mensagens`,
+    getting: (done: number, total: number | null) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      const doneText = plural.select(done) === "one" ? `${done} mensagem` : `${done} mensagens`;
+      if (total === null) return `${doneText} até agora`;
+      return `${done} de cerca de ${total} mensagens`;
+    },
     done: "Histórico adicionado",
     doneButton: "Concluir",
     ended: "Algumas mensagens não chegaram",

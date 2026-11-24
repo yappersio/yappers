@@ -46,7 +46,7 @@ export const onboardingMessages = {
   importWithSeed: "Usar palavras de recuperação",
   pairThisDevice: "Parear com outro dispositivo",
   preparing: "Preparando",
-  entryFailed: "Não funcionou",
+  entryFailed: "Não deu certo",
   // Create and backup (10.13.3).
   backupTitle: "Suas palavras de recuperação",
   backupWarningTitle: "Mantenha estas palavras em segredo",

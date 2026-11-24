@@ -57,8 +57,8 @@ export const salvageMessages = {
   categoryFriends: "Amigos",
   categoryBlocks: "Pessoas bloqueadas e ignoradas",
   categorySpaces: "Spaces",
-  categoryDmHistory: "Histórico de DMs",
-  categoryBackupBuddies: "Amigos de backup",
+  categoryDmHistory: "Histórico de mensagens diretas",
+  categoryBackupBuddies: "Amigos de confiança",
   categoryHeldCopies: "Backups que você guarda para amigos",
   categorySettings: "Configurações",
   categorySentFiles: "Arquivos que você enviou",
@@ -83,12 +83,12 @@ export const salvageMessages = {
     const readCount = Number(read.replace(/\D/g, ""));
     const damagedCount = Number(damaged.replace(/\D/g, ""));
     const skippedCount = Number(skipped.replace(/\D/g, ""));
-    const parts = [plural.select(readCount) === "one" ? "1 item recuperado." : `${read} itens recuperados.`];
+    const parts = [plural.select(readCount) === "one" ? `${read} item recuperado.` : `${read} itens recuperados.`];
     if (damaged !== "0") {
-      parts.push(plural.select(damagedCount) === "one" ? "1 linha danificada ignorada." : `${damaged} linhas danificadas ignoradas.`);
+      parts.push(plural.select(damagedCount) === "one" ? `${damaged} linha danificada ignorada.` : `${damaged} linhas danificadas ignoradas.`);
     }
     if (skipped !== "0") {
-      parts.push(plural.select(skippedCount) === "one" ? "1 item ignorado." : `${skipped} itens ignorados.`);
+      parts.push(plural.select(skippedCount) === "one" ? `${skipped} item ignorado.` : `${skipped} itens ignorados.`);
     }
     return parts.join(" ");
   },

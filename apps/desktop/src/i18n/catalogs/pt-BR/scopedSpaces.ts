@@ -105,16 +105,16 @@ export const scopedSpacesMessages = {
     return `${formatted} ${plural.select(count) === "one" ? "pessoa" : "pessoas"}`;
   },
   dashboardVoiceEmpty:"Ninguém aqui",
-  dashboardPeopleMore: (count: string) => `+${count} mais`,
+  dashboardPeopleMore: (count: string) => `+${count}`,
   dashboardChannelsMore: (count: string) => {
     const value = Number(count.replace(/\D/g, ""));
     const plural = new Intl.PluralRules("pt-BR");
-    return `+${count} mais ${plural.select(value) === "one" ? "canal" : "canais"}`;
+    return `+${count} ${plural.select(value) === "one" ? "canal" : "canais"}`;
   },
   dashboardVoiceMore: (count: string) => {
     const value = Number(count.replace(/\D/g, ""));
     const plural = new Intl.PluralRules("pt-BR");
-    return `+${count} mais ${plural.select(value) === "one" ? "sala de voz" : "salas de voz"}`;
+    return `+${count} ${plural.select(value) === "one" ? "sala de voz" : "salas de voz"}`;
   },
 
   createSpace: "Criar Space",
@@ -157,7 +157,7 @@ export const scopedSpacesMessages = {
   messageSent: "Enviada",
   messageDelivered: "Entregue",
   deletedMessage: "Mensagem excluída",
-  keyPendingMessage: "Aguardando para desbloquear esta mensagem…",
+  keyPendingMessage: "Aguardando o desbloqueio desta mensagem…",
   // #168: the (?) on the first message of a run of locked messages.
   keyPendingTipLabel: "Sobre mensagens bloqueadas",
   keyPendingTipNote:
@@ -173,7 +173,7 @@ export const scopedSpacesMessages = {
   attachmentDownload: "Baixar",
   attachmentPending: "Aguardando…",
   attachmentUnavailable: "Indisponível",
-  attachmentWaitingHolder: "Aguardando alguém que tenha este arquivo ficar on-line",
+  attachmentWaitingHolder: "Aguardando alguém com este arquivo ficar on-line",
   attachmentPaused: (received: string, total: string) => `Pausado, ${received} de ${total}`,
   attachmentRetrying: (received: string, total: string) => `Tentando de novo, ${received} de ${total}`,
   attachmentRetryingShort: "Tentando de novo",
@@ -321,7 +321,7 @@ export const scopedSpacesMessages = {
   newcomerLeft: (left: { unit: "hour" | "minute"; value: number }) => (left.unit === "hour" ? `${left.value} h` : `${left.value} min`),
   composerNewcomer: (left: string) => `Novo por aqui: links, arquivos e menções extras liberam em ${left}`,
   composerNewcomerLink: (left: string) => `Os links liberam em ${left}. Remova o link para enviar.`,
-  composerNewcomerMentions: (left: string) => `Até 3 menções até ${left} passar. Remova algumas para enviar.`,
+  composerNewcomerMentions: (left: string) => `Limite de 3 menções até ${left} passar. Remova algumas para enviar.`,
   attachNewcomer: (left: string) => `Os arquivos liberam em ${left}`,
 
   // Roles and the Admin class (S36b, owner decision 30).
@@ -340,7 +340,7 @@ export const scopedSpacesMessages = {
   roleRemoveTitle: (name: string, role: string) => `Remover ${role} de ${name}?`,
   roleRemoveDetail: (role: string) => `A pessoa perde todas as permissões que ${role} concede.`,
   roleRemoveConfirm: "Remover cargo",
-  roleNotGrantableHint: "Ele tem uma permissão que você não possui.",
+  roleNotGrantableHint: "Ele inclui uma permissão que você não tem.",
   roleUpdating: "Salvando…",
   makeAdmin: "Tornar administrador",
   makeAdminTitle: (name: string) => `Tornar ${name} administrador?`,
@@ -420,7 +420,7 @@ export const scopedSpacesMessages = {
   roleAllPermissions: "Todas as permissões",
   roleAllPermissionsDetail: "Seleciona todas as permissões. Só o proprietário do Space pode nomear administradores.",
   roleMaskRestrictedTitle: "Não é possível salvar o cargo",
-  roleMaskRestricted: "Para salvar, remova as permissões selecionadas que você não possui, ou peça a alguém que as tenha.",
+  roleMaskRestricted: "Para salvar, remova as permissões selecionadas que você não tem, ou peça a alguém que as tenha.",
   roleAllPermissionsNotHeld: "Você precisa de todas as permissões para usar este atalho.",
   permissionGroupLabel: (group: "general" | "voice" | "moderation" | "management"): string => {
     switch (group) {
@@ -555,7 +555,7 @@ export const scopedSpacesMessages = {
   syncWithCategoryConfirm: "Sincronizar",
   syncedWithCategoryToast: "Sincronizado com a categoria",
   permissionsSyncedWith: (category: string) => `Sincronizado com ${category}`,
-  permissionsFollowTip: "Um canal segue uma categoria só depois que você aplica. Movê-lo não muda nada.",
+  permissionsFollowTip: "Um canal segue uma categoria só depois que você aplica as configurações dela. Movê-lo não muda nada.",
   permissionsFollows: (name: string, archived: boolean): string => (archived ? `Segue ${name} (excluída)` : `Segue ${name}`),
   keepOwn: "Manter como próprio",
   keepOwnTitle: (channel: string) => `Manter as permissões de #${channel} como próprias?`,
@@ -643,15 +643,15 @@ export const scopedSpacesMessages = {
     const plural = new Intl.PluralRules("pt-BR");
     const hours = lifetimeMs / 3_600_000;
     if (hours < 1) return `${Math.round(hours * 60)} minutos`;
-    if (hours < 24) return plural.select(hours) === "one" ? "1 hora" : `${hours} horas`;
+    if (hours < 24) return plural.select(hours) === "one" ? `${hours} hora` : `${hours} horas`;
     const days = hours / 24;
-    return plural.select(days) === "one" ? "1 dia" : `${days} dias`;
+    return plural.select(days) === "one" ? `${days} dia` : `${days} dias`;
   },
   joinLinkUsesLabel: "Usos máximos",
   joinLinkUses: (uses: number | null): string => {
     if (uses === null) return "Sem limite";
     const plural = new Intl.PluralRules("pt-BR");
-    return plural.select(uses) === "one" ? "1 uso" : `${uses} usos`;
+    return plural.select(uses) === "one" ? `${uses} uso` : `${uses} usos`;
   },
   joinLinkApprovalLabel: "Aprovar cada entrada",
   joinLinksHeading: "Links ativos",
@@ -705,7 +705,7 @@ export const scopedSpacesMessages = {
     const base = plural.select(count) === "one"
       ? "1 solicitação foi recusada porque a lista estava cheia."
       : `${count} solicitações foram recusadas porque a lista estava cheia.`;
-    return when === null ? base : `${base} A última ${when}.`;
+    return when === null ? base : `${base} A última foi ${when}.`;
   },
   joinRequestUnnamed: "Alguém",
   approveRequest: "Aprovar",
@@ -732,7 +732,7 @@ export const scopedSpacesMessages = {
     const plural = new Intl.PluralRules("pt-BR");
     return `${count} ${plural.select(count) === "one" ? "solicitação de entrada" : "solicitações de entrada"}`;
   },
-  approveAllRequests: (count: number) => `Aprovar todos (${count})`,
+  approveAllRequests: (count: number) => `Aprovar todas (${count})`,
   approveAllTitle: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");
     return plural.select(count) === "one" ? "Aprovar 1 solicitação?" : `Aprovar ${count} solicitações?`;
@@ -775,14 +775,14 @@ export const scopedSpacesMessages = {
   channelTypeLegend: "Tipo de canal",
 
   // The Spaces route rebuilt on the shell (plan 7.9, design-system 10.2 and 10.8).
-  noSpacesNavNote: "Os Spaces que você cria ou entra aparecem no seletor.",
+  noSpacesNavNote: "Os Spaces que você cria ou em que entra aparecem no seletor.",
   pickChannelTitle: "Escolha um canal",
   noChannelsTitle: "Nenhum canal ainda",
   channelMissingTitle: "Este canal não está aqui",
   channelMissingDescription: "Ele foi excluído, ou você não tem mais acesso a ele.",
   spaceDepartedTitle: "Você não é mais membro",
   invitePeople: "Convidar pessoas",
-  markAllRead: "Marcar todos como lidos",
+  markAllRead: "Marcar tudo como lido",
   markAllReadFailed: "Não foi possível marcar o Space como lido.",
   spaceMenu: (name: string) => `Menu de ${name}`,
   changeBackdrop: "Mudar plano de fundo…",
@@ -828,7 +828,7 @@ export const scopedSpacesMessages = {
   pollSingleChoice: "Escolha única",
   pollMultipleChoice: "Múltipla escolha",
   pollShowVoters: "Mostrar quem votou",
-  pollShowVotersNote: "Desativado mostra só as contagens. Os votos continuam assinados, então membros que inspecionarem podem ver quem votou.",
+  pollShowVotersNote: "Desativado mostra só as contagens. Os votos continuam assinados, então membros que verificarem podem ver quem votou.",
   pollCountsOnly: "Somente contagens",
   pollNoEnd: "Sem fim",
   pollOneHour: "1 hora",
@@ -837,19 +837,19 @@ export const scopedSpacesMessages = {
   pollOneWeek: "1 semana",
   pollVotes: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");
-    return plural.select(count) === "one" ? "1 voto" : `${count} votos`;
+    return plural.select(count) === "one" ? `${count} voto` : `${count} votos`;
   },
-  pollVoters: "Votantes",
+  pollVoters: "Quem votou",
   pollEnded: "Encerrada",
   pollEnd: "Encerrar enquete",
   pollEndTitle: "Encerrar esta enquete?",
   pollEndDetail: "Ninguém pode votar depois disso. Os resultados continuam visíveis.",
   pollFailed: "Não foi possível atualizar a enquete",
   pollCreateFailed: "Não foi possível criar a enquete",
-  pollVotersLoading: "Carregando votantes…",
+  pollVotersLoading: "Carregando quem votou…",
   pollVotersEmpty: "Ninguém escolheu esta opção ainda.",
   pollLoadMore: "Carregar mais",
-  pollVotersFailed: "Não foi possível carregar os votantes.",
+  pollVotersFailed: "Não foi possível carregar quem votou.",
   pollOptionAria: (option: string, count: number, percent: number) => {
     const plural = new Intl.PluralRules("pt-BR");
     return `${option}, ${count} ${plural.select(count) === "one" ? "voto" : "votos"}, ${percent} por cento`;

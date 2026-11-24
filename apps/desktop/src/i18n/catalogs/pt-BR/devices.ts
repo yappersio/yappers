@@ -178,11 +178,11 @@ export const deviceMessages = {
   cleanupCount: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");
     if (count === 0) return "Nada será excluído";
-    return plural.select(count) === "one" ? "1 mensagem será excluída" : `${count} mensagens serão excluídas`;
+    return plural.select(count) === "one" ? `${count} mensagem será excluída` : `${count} mensagens serão excluídas`;
   },
   cleanupDone: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");
-    return plural.select(count) === "one" ? "1 mensagem excluída" : `${count} mensagens excluídas`;
+    return plural.select(count) === "one" ? `${count} mensagem excluída` : `${count} mensagens excluídas`;
   },
   revoked: "Dispositivo revogado",
   neverConnectedNote: "Este dispositivo nunca terminou o pareamento.",
@@ -234,7 +234,7 @@ export const deviceMessages = {
   },
   retryRemoval: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");
-    return plural.select(count) === "one" ? "Tentar remover de novo" : `Tentar remover ${count} de novo`;
+    return plural.select(count) === "one" ? "Tentar remover de novo" : `Tentar remover os ${count} de novo`;
   },
   removalTitle: "Remoções de dispositivos",
   // #32/#34: the restore step (the backup search, then the devices you no longer use) and the
@@ -250,10 +250,10 @@ export const deviceMessages = {
     installed: "Amigos e Spaces restaurados",
     installedDetail: (contacts: number, spaces: number, waiting: number, failed: number) => {
       const plural = new Intl.PluralRules("pt-BR");
-      const contactsText = plural.select(contacts) === "one" ? "1 amigo restaurado" : `${contacts} amigos restaurados`;
-      const waitingText = plural.select(waiting) === "one" ? "1 amigo aguardando" : `${waiting} amigos aguardando`;
-      const failedText = plural.select(failed) === "one" ? "1 não verificado" : `${failed} não verificados`;
-      const spacesText = plural.select(spaces) === "one" ? "1 Space restaurado" : `${spaces} Spaces restaurados`;
+      const contactsText = plural.select(contacts) === "one" ? `${contacts} amigo restaurado` : `${contacts} amigos restaurados`;
+      const waitingText = plural.select(waiting) === "one" ? `${waiting} amigo aguardando` : `${waiting} amigos aguardando`;
+      const failedText = plural.select(failed) === "one" ? `${failed} não verificado` : `${failed} não verificados`;
+      const spacesText = plural.select(spaces) === "one" ? `${spaces} Space restaurado` : `${spaces} Spaces restaurados`;
       return `${contactsText}, ${waitingText}, ${failedText}; ${spacesText}.`;
     },
     continueWithoutBackup: "Pular backup",
@@ -262,7 +262,7 @@ export const deviceMessages = {
     continue: "Continuar",
     reviewTitle: "Remover dispositivos não usados",
     reviewLead: "Até você removê-los, estes dispositivos ainda podem ler suas novas mensagens.",
-    lastSeen: (ago: string) => `Visto por último ${ago}`,
+    lastSeen: (ago: string) => `Visto pela última vez ${ago}`,
     notSeen: "Não visto desde a restauração",
     removeSelected: (count: number) => `Remover selecionados (${count})`,
     keepAll: "Manter todos",
@@ -274,7 +274,7 @@ export const deviceMessages = {
     removeDescription: "Eles param de receber suas mensagens. Um dispositivo que você ainda tem pode ser pareado de novo.",
     removed: (count: number) => {
       const plural = new Intl.PluralRules("pt-BR");
-      return plural.select(count) === "one" ? "1 dispositivo removido" : `${count} dispositivos removidos`;
+      return plural.select(count) === "one" ? `${count} dispositivo removido` : `${count} dispositivos removidos`;
     },
     removeIncomplete: "Alguns dispositivos não foram removidos. Tente de novo em Dispositivos.",
     confirmTitle: "Seu backup foi encontrado",
@@ -304,7 +304,7 @@ export const deviceMessages = {
     askFriend: "Pedir a um amigo",
     ask: {
       title: "Restaurar de um amigo",
-      lead: "Peça a um amigo de confiança que guarda seu backup: digite o código de amigo dele ou escolha-o.",
+      lead: "Peça a um amigo de confiança que guarda seu backup: digite o código de amigo dessa pessoa ou escolha-a.",
       codeLabel: "Código de amigo",
       friendsLabel: "Seus amigos",
       send: "Pedir",

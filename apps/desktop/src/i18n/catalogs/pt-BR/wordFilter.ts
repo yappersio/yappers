@@ -97,7 +97,7 @@ export const wordFilterMessages = {
       const plural = new Intl.PluralRules("pt-BR");
       const parts: string[] = [];
       if (removedWords > 0) parts.push(words(removedWords));
-      if (offLists > 0) parts.push(plural.select(offLists) === "one" ? "1 lista integrada" : `${offLists} listas integradas`);
+      if (offLists > 0) parts.push(plural.select(offLists) === "one" ? `${offLists} lista integrada` : `${offLists} listas integradas`);
       return `Isto deixa de filtrar ${parts.join(" e ")} para todos neste Space.`;
     },
     saveOverwriteDetail:
@@ -143,21 +143,27 @@ export const wordFilterMessages = {
     deleteSelected: "Excluir selecionadas",
     approvedMany: (count: number): string => {
       const plural = new Intl.PluralRules("pt-BR");
-      return plural.select(count) === "one" ? "1 mensagem aprovada." : `${count} mensagens aprovadas.`;
+      return plural.select(count) === "one" ? `${count} mensagem aprovada.` : `${count} mensagens aprovadas.`;
     },
     approveManyPartial: (done: number, failed: number): string =>
       `${done} aprovadas, ${failed} não puderam ser aprovadas.`,
     deletedMany: (count: number): string => {
       const plural = new Intl.PluralRules("pt-BR");
-      return plural.select(count) === "one" ? "1 mensagem excluída." : `${count} mensagens excluídas.`;
+      return plural.select(count) === "one" ? `${count} mensagem excluída.` : `${count} mensagens excluídas.`;
     },
     deleteManyPartial: (done: number, failed: number): string =>
       `${done} excluídas, ${failed} não puderam ser excluídas.`,
-    deleteManyConfirmTitle: (count: number): string => `Excluir ${count} mensagens retidas?`,
-    deleteManyConfirmAction: (count: number): string => `Excluir ${count} mensagens`,
+    deleteManyConfirmTitle: (count: number): string => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return plural.select(count) === "one" ? "Excluir 1 mensagem retida?" : `Excluir ${count} mensagens retidas?`;
+    },
+    deleteManyConfirmAction: (count: number): string => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return plural.select(count) === "one" ? "Excluir 1 mensagem" : `Excluir ${count} mensagens`;
+    },
     heldNotice: (count: number): string => {
       const plural = new Intl.PluralRules("pt-BR");
-      return plural.select(count) === "one" ? "1 mensagem retida" : `${count} mensagens retidas`;
+      return plural.select(count) === "one" ? `${count} mensagem retida` : `${count} mensagens retidas`;
     },
     heldNoticeReview: "Revisar",
     heldMenuEntry: (count: number): string => `Mensagens retidas (${count})`,

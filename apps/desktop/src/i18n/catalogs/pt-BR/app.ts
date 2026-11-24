@@ -19,8 +19,8 @@ export const appMessages = {
   networkServiceStopped: "Serviço de rede parado",
   peerPresenceNotInferred: "Isso não mostra quem está on-line",
   durableOutboxPreserved: "Mensagens não enviadas ficam neste dispositivo",
-  utilityHelp: "Ajuda da utilidade",
-  closeUtilityHelp: "Fechar ajuda da utilidade",
+  utilityHelp: "Ajuda das ferramentas",
+  closeUtilityHelp: "Fechar ajuda das ferramentas",
   activityInspectorHelp:
     "Mostra os registros de rede deste dispositivo. Não comprova a entrega nem que alguém está on-line.",
 } as const;
