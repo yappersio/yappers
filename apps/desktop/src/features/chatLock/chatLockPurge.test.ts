@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSlot } from "../../test/scopedStorage";
 import type { ChatKey } from "../groups/chatModel";
 
+vi.mock("../../bridge/notificationBridge", () => ({
+  clearSystemNotifications: vi.fn(() => Promise.resolve()),
+}));
+
 const ACCOUNT = "a".repeat(64);
 const PEER = "b".repeat(64);
 const KEY = `dm:${PEER}` as ChatKey;
@@ -10,6 +14,7 @@ const SLOT = "0123456789abcdef";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.clearAllMocks();
 });
 
 /** Opens the account's storage and loads the purge with fresh stores over it. */
@@ -57,6 +62,16 @@ describe("purging a locked chat's local traces", () => {
     expect(readCommandRecents(accountStorage, ACCOUNT).some((item) => item.destinationId === `message:${PEER}`)).toBe(false);
     expect(readChatPreferences(ACCOUNT).lastChat).toBeNull();
     expect(JSON.stringify({ ...conversationStore.getState(), ...dmSummaryStore.getState() })).not.toContain("MARKER");
+  });
+
+  it("retracts the delivered notices of a locked direct chat", async () => {
+    const { purgeChatLockTraces } = await load();
+    const { clearSystemNotifications } = await import("../../bridge/notificationBridge");
+    purgeChatLockTraces(ACCOUNT, new Set([KEY]));
+    expect(clearSystemNotifications).toHaveBeenCalledWith({
+      accountId: ACCOUNT,
+      target: { kind: "direct", peerAccountId: PEER },
+    });
   });
 
   it("keeps pins, archive and mute", async () => {
