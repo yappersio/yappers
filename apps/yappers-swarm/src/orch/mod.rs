@@ -646,6 +646,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
         eprintln!("yappers-swarm: {error}");
         return ExitCode::from(2);
     }
+    if all_devices.iter().any(|device| !hosts.assigned(device)) {
+        eprintln!("yappers-swarm: host placement missed a device");
+        return ExitCode::from(2);
+    }
     let started = now_ms();
     let run_id = format!(
         "{}-{}-s{}",
@@ -671,6 +675,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         },
         config.seed
     );
+    hosts.set_run_id(&run_id);
     let out = args.out.clone().unwrap_or_else(|| {
         exe_dir()
             .parent()
@@ -1234,7 +1239,10 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     }
     if run.hosts.has_ssh() {
         if let Some(expected) = &run.expected_commit
-            && let Err(error) = run.fleet.preflight_commit(expected).await
+            && let Err(error) = run
+                .fleet
+                .preflight_commit(expected, Duration::from_secs(run.config.timeouts.startup_s))
+                .await
         {
             eprintln!("yappers-swarm: build-commit preflight: {error}");
             run.outcome
@@ -1935,6 +1943,16 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut extra = std::mem::take(&mut outcome.extra);
+    for error in run.fleet.shutdown_errors() {
+        extra.push(Finding {
+            category: "remote_cleanup_failed".to_owned(),
+            hard: true,
+            device: None,
+            account: None,
+            item: None,
+            detail: error,
+        });
+    }
     extra.extend(log_panics(run));
     // A spammer bot's own incidents go to the Spam section; they fail
     // nothing there or here.
@@ -1962,6 +1980,7 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         &run.run_dir.join("bots"),
         &run.run_dir.join("hosts"),
         &devices,
+        &run.fleet.device_clock_offsets(),
     );
     let (voice_report, voice_findings) = {
         let ledger = ledger::lock(&run.ledger);

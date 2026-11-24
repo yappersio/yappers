@@ -102,6 +102,9 @@ pub struct Hosts {
     assignments: BTreeMap<String, String>,
     /// `--hosts` was given (the report names the hosts).
     configured: bool,
+    /// This run's id; a host with `data_root` keeps devices under
+    /// `<data_root>/<run_id>/<device>` so two runs never share logs or stores.
+    run_id: String,
 }
 
 impl Hosts {
@@ -123,6 +126,7 @@ impl Hosts {
             }],
             assignments: BTreeMap::new(),
             configured: false,
+            run_id: String::new(),
         }
     }
 
@@ -152,8 +156,22 @@ impl Hosts {
             if host.name.trim().is_empty() {
                 return Err("a host has an empty name".to_owned());
             }
-            if !names.insert(host.name.as_str()) {
-                return Err(format!("host `{}` is listed twice", host.name));
+            if !host
+                .name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "_-".contains(character))
+            {
+                return Err(format!(
+                    "host `{}` is not a safe name (use ASCII letters, digits, `_` and `-`)",
+                    host.name
+                ));
+            }
+            let key = host.name.to_ascii_lowercase();
+            if !names.insert(key) {
+                return Err(format!(
+                    "host `{}` collides with another host (names are case-insensitive on disk)",
+                    host.name
+                ));
             }
             if host.weight == 0 {
                 return Err(format!("host `{}` has weight 0", host.name));
@@ -170,7 +188,24 @@ impl Hosts {
             hosts,
             assignments: BTreeMap::new(),
             configured,
+            run_id: String::new(),
         })
+    }
+
+    /// Scopes host paths to this run (`<data_root>/<run_id>/<device>`).
+    pub fn set_run_id(&mut self, run_id: &str) {
+        self.run_id = run_id.to_owned();
+    }
+
+    #[must_use]
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    /// Whether `device` received a host in [`Self::place`].
+    #[must_use]
+    pub fn assigned(&self, device: &str) -> bool {
+        self.assignments.contains_key(device)
     }
 
     #[must_use]
@@ -360,7 +395,22 @@ impl Hosts {
                 entry.collection_error = Some("host names no data_root".to_owned());
                 continue;
             };
-            let destination = run_dir.join("hosts").join(&host.name);
+            let root = expand_home(root);
+            let scope = if self.run_id.is_empty() {
+                root
+            } else {
+                format!("{}/{}", root.trim_end_matches('/'), self.run_id)
+            };
+            let hosts_root = run_dir.join("hosts");
+            let destination = hosts_root.join(&host.name);
+            if !destination.starts_with(&hosts_root) {
+                entry.collection_error = Some(format!(
+                    "host `{}` would extract outside {}",
+                    host.name,
+                    hosts_root.display()
+                ));
+                continue;
+            }
             if let Err(error) = std::fs::create_dir_all(&destination) {
                 entry.collection_error = Some(format!("{}: {error}", destination.display()));
                 continue;
@@ -368,7 +418,7 @@ impl Hosts {
             let mut tokens = vec![
                 "tar".to_owned(),
                 "-C".to_owned(),
-                root.to_owned(),
+                scope,
                 "-cf".to_owned(),
                 "-".to_owned(),
             ];
@@ -396,6 +446,7 @@ impl Hosts {
                     continue;
                 }
             };
+            let ssh_stderr = drain_stderr(ssh.stderr.take());
             let stdout = ssh.stdout.take();
             let mut tar = match Command::new("tar")
                 .arg("-xf")
@@ -414,29 +465,64 @@ impl Hosts {
                     continue;
                 }
             };
-            let extracted = tar.wait();
-            let ssh_status = ssh.wait_with_output();
+            let tar_stderr = drain_stderr(tar.stderr.take());
+            let extracted = wait_child_limited(&mut tar, "tar");
+            let ssh_status = wait_child_limited(&mut ssh, "ssh");
+            let tar_stderr = tar_stderr.join().unwrap_or_default();
+            let ssh_stderr = ssh_stderr.join().unwrap_or_default();
             let mut problems = Vec::new();
             match extracted {
                 Ok(status) if status.success() => {}
-                Ok(status) => problems.push(format!("tar exited {status}")),
-                Err(error) => problems.push(format!("tar: {error}")),
+                Ok(status) => problems.push(format!(
+                    "tar exited {status}: {}",
+                    tar_stderr.trim().chars().take(200).collect::<String>()
+                )),
+                Err(error) => problems.push(error),
             }
             match ssh_status {
-                Ok(output) if output.status.success() => {}
-                Ok(output) => {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    problems.push(format!(
-                        "ssh exited {}: {}",
-                        output.status,
-                        stderr.trim().chars().take(300).collect::<String>()
-                    ));
-                }
-                Err(error) => problems.push(format!("ssh: {error}")),
+                Ok(status) if status.success() => {}
+                Ok(status) => problems.push(format!(
+                    "ssh exited {status}: {}",
+                    ssh_stderr.trim().chars().take(200).collect::<String>()
+                )),
+                Err(error) => problems.push(error),
             }
             if !problems.is_empty() {
                 entry.collection_error = Some(problems.join("; "));
             }
+        }
+    }
+}
+
+fn drain_stderr(stderr: Option<std::process::ChildStderr>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let Some(mut stderr) = stderr else {
+            return String::new();
+        };
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    })
+}
+
+fn wait_child_limited(
+    child: &mut std::process::Child,
+    what: &str,
+) -> Result<std::process::ExitStatus, String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{what} timed out after 60 s"));
+            }
+            Err(error) => return Err(format!("{what}: {error}")),
         }
     }
 }
@@ -452,12 +538,18 @@ pub struct DevicePaths {
 
 impl DevicePaths {
     #[must_use]
-    pub fn for_host(host: &HostConfig, device: &str, local_root: &Path) -> Self {
+    pub fn for_host(host: &HostConfig, device: &str, local_root: &Path, run_id: &str) -> Self {
         if let Some(root) = host.data_root.as_deref().filter(|root| !root.is_empty()) {
+            let root = expand_home(root);
+            let root = if run_id.is_empty() {
+                root
+            } else {
+                format!("{}/{run_id}", root.trim_end_matches('/'))
+            };
             return Self {
-                data_dir: join_remote(root, device, "data"),
-                work_dir: join_remote(root, device, "work"),
-                log: join_remote(root, device, "bot.log"),
+                data_dir: join_remote(&root, device, "data"),
+                work_dir: join_remote(&root, device, "work"),
+                log: join_remote(&root, device, "bot.log"),
             };
         }
         Self {
@@ -470,6 +562,19 @@ impl DevicePaths {
 
 fn join_remote(root: &str, device: &str, leaf: &str) -> String {
     format!("{}/{}/{leaf}", root.trim_end_matches('/'), device)
+}
+
+/// Expands a leading `~/` to `$HOME/`, which [`ssh_command`] leaves
+/// unquoted so the remote shell expands it.
+#[must_use]
+pub fn expand_home(path: &str) -> String {
+    if path == "~" {
+        "$HOME".to_owned()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        format!("$HOME/{rest}")
+    } else {
+        path.to_owned()
+    }
 }
 
 /// A command line to run: program and arguments.
@@ -515,6 +620,18 @@ pub fn shell_quote(word: &str) -> String {
     quoted
 }
 
+/// Quotes one remote word, keeping a leading `$HOME` expandable.
+fn remote_word(word: &str) -> String {
+    let word = expand_home(word);
+    if word == "$HOME" {
+        return "\"$HOME\"".to_owned();
+    }
+    if let Some(rest) = word.strip_prefix("$HOME/") {
+        return format!("\"$HOME\"/{}", shell_quote(rest));
+    }
+    shell_quote(&word)
+}
+
 /// The system `ssh` invocation for `remote` (one shell command string).
 pub fn ssh_command(host: &HostConfig, remote: &[String]) -> Result<CommandLine, String> {
     let target = host.ssh_target()?;
@@ -526,7 +643,7 @@ pub fn ssh_command(host: &HostConfig, remote: &[String]) -> Result<CommandLine, 
     args.push(target.to_owned());
     let remote = remote
         .iter()
-        .map(|token| shell_quote(token))
+        .map(|token| remote_word(token))
         .collect::<Vec<_>>()
         .join(" ");
     args.push(remote);
@@ -566,10 +683,10 @@ pub fn ssh_bot_command(
         remote.push_str(&shell_quote(value));
     }
     remote.push(' ');
-    remote.push_str(&shell_quote(exe));
+    remote.push_str(&remote_word(exe));
     for arg in args {
         remote.push(' ');
-        remote.push_str(&shell_quote(arg));
+        remote.push_str(&remote_word(arg));
     }
     ssh_args.push(remote);
     Ok(CommandLine {
@@ -609,6 +726,66 @@ pub fn clock_offset(
         .saturating_sub(sent_local)
         .saturating_sub(finished_bot.saturating_sub(started_bot));
     (offset, round_trip)
+}
+
+/// Converts a bot timestamp to this machine's clock (`bot - offset`).
+#[must_use]
+pub fn to_local_ms(ms: u64, offset: i64) -> u64 {
+    let local = i128::from(ms) - i128::from(offset);
+    u64::try_from(local.max(0)).unwrap_or(u64::MAX)
+}
+
+/// Best-effort synchronous remote signal for `Drop`: bounded wait, then the
+/// local ssh client is killed.
+pub fn blocking_remote_signal(host: &HostConfig, signal: &str, pid: u32) {
+    blocking_remote_tokens(
+        host,
+        &["kill".to_owned(), signal.to_owned(), pid.to_string()],
+    );
+}
+
+/// [`blocking_remote_signal`] for a remote process with no known pid: kill
+/// whatever command line names this device.
+pub fn blocking_remote_pkill(host: &HostConfig, device: &str) {
+    blocking_remote_tokens(
+        host,
+        &[
+            "pkill".to_owned(),
+            "-9".to_owned(),
+            "-f".to_owned(),
+            "--".to_owned(),
+            format!("--name {device}"),
+        ],
+    );
+}
+
+fn blocking_remote_tokens(host: &HostConfig, tokens: &[String]) {
+    let Ok(line) = ssh_command(host, tokens) else {
+        return;
+    };
+    let Ok(mut child) = Command::new(&line.program)
+        .args(&line.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
 }
 
 /// One host's place in the report.
@@ -708,7 +885,7 @@ mod tests {
     fn a_bad_hosts_file_is_refused_with_the_reason() {
         let duplicate =
             Hosts::from_json(r#"[{"name":"a"},{"name":"a"}]"#).expect_err("duplicate names");
-        assert!(duplicate.contains("twice"), "{duplicate}");
+        assert!(duplicate.contains("collides"), "{duplicate}");
         let no_ssh = Hosts::from_json(r#"[{"name":"a","kind":"ssh","data_root":"/x","exe":"/b"}]"#)
             .expect_err("missing target");
         assert!(no_ssh.contains("no `ssh` target"), "{no_ssh}");
@@ -774,6 +951,69 @@ mod tests {
     }
 
     #[test]
+    fn collection_refuses_unsafe_or_colliding_host_names() {
+        for name in ["../bots", "C:\\bots", "/tmp/bots", "my host", "mac."] {
+            let text = format!(r#"[{{"name":"{name}"}}]"#);
+            assert!(Hosts::from_json(&text).is_err(), "{name} must be refused");
+        }
+        let collision = Hosts::from_json(r#"[{"name":"Mac"},{"name":"mac"}]"#)
+            .expect_err("case-insensitive collision");
+        assert!(collision.contains("collides"), "{collision}");
+    }
+
+    #[test]
+    fn remote_root_is_run_scoped() {
+        let host = HostConfig {
+            name: "linux".to_owned(),
+            kind: HostKind::Ssh,
+            ssh: Some("user@192.168.1.10".to_owned()),
+            exe: Some("/srv/yappers-bot".to_owned()),
+            data_root: Some("/srv/runs".to_owned()),
+            env: BTreeMap::new(),
+            weight: 1,
+            launch_prefix: None,
+            ssh_program: None,
+            loopback: false,
+        };
+        let first = DevicePaths::for_host(&host, "a00-d1", Path::new("C:/run"), "run-1");
+        let second = DevicePaths::for_host(&host, "a00-d1", Path::new("C:/run"), "run-2");
+        assert_eq!(first.data_dir, "/srv/runs/run-1/a00-d1/data");
+        assert_eq!(second.data_dir, "/srv/runs/run-2/a00-d1/data");
+        assert_ne!(first.log, second.log);
+    }
+
+    #[test]
+    fn a_home_relative_remote_path_stays_expandable() {
+        let host = HostConfig {
+            name: "linux".to_owned(),
+            kind: HostKind::Ssh,
+            ssh: Some("user@192.168.1.10".to_owned()),
+            exe: Some("~/yappers/yappers-bot".to_owned()),
+            data_root: Some("~/runs".to_owned()),
+            env: BTreeMap::new(),
+            weight: 1,
+            launch_prefix: None,
+            ssh_program: None,
+            loopback: false,
+        };
+        let paths = DevicePaths::for_host(&host, "a00-d1", Path::new("C:/run"), "run-1");
+        assert_eq!(paths.data_dir, "$HOME/runs/run-1/a00-d1/data");
+        let line = ssh_bot_command(
+            &host,
+            "~/yappers/yappers-bot",
+            &["--data-dir".to_owned(), paths.data_dir],
+            &[],
+        )
+        .unwrap();
+        let remote = line.args.last().unwrap();
+        assert!(remote.contains("\"$HOME\"/yappers/yappers-bot"), "{remote}");
+        assert!(
+            remote.contains("\"$HOME\"/runs/run-1/a00-d1/data"),
+            "{remote}"
+        );
+    }
+
+    #[test]
     fn a_data_dir_is_rewritten_under_the_hosts_root() {
         let host = HostConfig {
             name: "linux".to_owned(),
@@ -787,16 +1027,16 @@ mod tests {
             ssh_program: None,
             loopback: false,
         };
-        let paths = DevicePaths::for_host(&host, "a00-d1", Path::new("C:/run"));
-        assert_eq!(paths.data_dir, "/srv/runs/a00-d1/data");
-        assert_eq!(paths.work_dir, "/srv/runs/a00-d1/work");
-        assert_eq!(paths.log, "/srv/runs/a00-d1/bot.log");
+        let paths = DevicePaths::for_host(&host, "a00-d1", Path::new("C:/run"), "run-1");
+        assert_eq!(paths.data_dir, "/srv/runs/run-1/a00-d1/data");
+        assert_eq!(paths.work_dir, "/srv/runs/run-1/a00-d1/work");
+        assert_eq!(paths.log, "/srv/runs/run-1/a00-d1/bot.log");
         let local = HostConfig {
             kind: HostKind::Local,
             data_root: None,
             ..host
         };
-        let paths = DevicePaths::for_host(&local, "a00-d1", Path::new("C:/run"));
+        let paths = DevicePaths::for_host(&local, "a00-d1", Path::new("C:/run"), "run-1");
         assert!(paths.data_dir.ends_with("run\\data") || paths.data_dir.ends_with("run/data"));
         assert!(paths.log.ends_with("run\\bot.log") || paths.log.ends_with("run/bot.log"));
     }
@@ -869,6 +1109,9 @@ mod tests {
         assert_eq!(rtt, 100);
         let (offset, _) = clock_offset(1_000, 1_000, 1_000, 1_000);
         assert_eq!(offset, 0);
+        assert_eq!(to_local_ms(2_000, 2_000), 0);
+        assert_eq!(to_local_ms(1_000, -90_000), 91_000);
+        assert_eq!(to_local_ms(100, 90_000), 0);
     }
 
     #[test]

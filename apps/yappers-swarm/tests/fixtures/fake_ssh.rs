@@ -2,7 +2,26 @@
 //! builds and runs it on this machine, so the protocol, restarts and log
 //! collection cross a process boundary without a network.
 
-use std::process::Command;
+use std::{
+    io::Write as _,
+    process::Command,
+};
+
+fn log(command: &str) {
+    let Some(directory) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+    else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("fake-ssh.log"))
+    {
+        let _ = writeln!(file, "{command}");
+    }
+}
 
 fn split(command: &str) -> Vec<String> {
     let mut words = Vec::new();
@@ -53,6 +72,7 @@ fn main() {
     for arg in args.by_ref() {
         command = arg;
     }
+    log(&command);
     let mut words = split(&command);
     if words.is_empty() {
         eprintln!("fake-ssh: no remote command");
@@ -74,6 +94,19 @@ fn main() {
         std::process::exit(2);
     }
     let program = words.remove(0);
+    if program == "kill" || program == "pkill" {
+        std::process::exit(0);
+    }
+    if program.ends_with("fake-bot") {
+        let ready = format!(
+            "{{\"event\":\"ready\",\"pid\":{},\"info\":{{\"apiVersion\":1,\"buildCommit\":\"test\"}}}}\n",
+            std::process::id()
+        );
+        print!("{ready}");
+        let _ = std::io::stdout().flush();
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        std::process::exit(0);
+    }
     let mut child = Command::new(&program);
     child.args(&words);
     for (key, value) in env {

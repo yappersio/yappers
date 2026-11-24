@@ -10,7 +10,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -153,6 +153,9 @@ pub struct BotSlot {
     api_version: AtomicU64,
     /// The build commit its last `ready` event named.
     build_commit: Mutex<Option<String>>,
+    /// Bot clock minus this machine's clock, in milliseconds; bot timestamps
+    /// are converted to this clock as they enter the ledger.
+    clock_offset: AtomicI64,
     /// A ready event named a command API this runner must not drive.
     api_refused: AtomicBool,
 }
@@ -200,6 +203,16 @@ impl BotSlot {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    /// Bot clock minus this machine's clock, in milliseconds.
+    #[must_use]
+    pub fn clock_offset(&self) -> i64 {
+        self.clock_offset.load(Ordering::Acquire)
+    }
+
+    fn set_clock_offset(&self, offset: i64) {
+        self.clock_offset.store(offset, Ordering::Release);
+    }
 }
 
 /// How bots are started.
@@ -238,6 +251,9 @@ pub struct Fleet {
     /// Bots that exited unexpectedly (a crash), for the supervisor to start
     /// again, as the person would.
     crashed: mpsc::UnboundedSender<String>,
+    /// Remote bots a shutdown signal could not reach; the report fails the
+    /// run when this is not empty.
+    shutdown_errors: Mutex<Vec<String>>,
 }
 
 /// Restarts a crashed bot after a pause, unless it keeps failing to start.
@@ -271,19 +287,33 @@ impl Fleet {
             .into_iter()
             .map(|(id, root)| {
                 let host = launch.hosts.host_for(&id).clone();
-                let paths = DevicePaths::for_host(&host, &id, &root);
+                let paths = DevicePaths::for_host(&host, &id, &root, launch.hosts.run_id());
                 let remote = host.is_ssh().then(|| paths.clone());
-                let (data_dir, work_dir, log) = if remote.is_some() {
+                let local_root = if host.is_ssh() {
                     // The run keeps a local mirror for the report; the bot's
                     // real files are gathered from the host at the end.
-                    (root.join("data"), root.join("work"), root.join("bot.log"))
+                    root.clone()
                 } else {
-                    (
-                        PathBuf::from(&paths.data_dir),
-                        PathBuf::from(&paths.work_dir),
-                        PathBuf::from(&paths.log),
-                    )
+                    host.data_root
+                        .as_deref()
+                        .filter(|value| !value.is_empty())
+                        .map_or_else(
+                            || root.clone(),
+                            |value| {
+                                let value = PathBuf::from(value);
+                                if launch.hosts.run_id().is_empty() {
+                                    value.join(&id)
+                                } else {
+                                    value.join(launch.hosts.run_id()).join(&id)
+                                }
+                            },
+                        )
                 };
+                let (data_dir, work_dir, log) = (
+                    local_root.join("data"),
+                    local_root.join("work"),
+                    local_root.join("bot.log"),
+                );
                 let slot = BotSlot {
                     id: id.clone(),
                     data_dir,
@@ -302,6 +332,7 @@ impl Fleet {
                     pid: AtomicU32::new(0),
                     api_version: AtomicU64::new(0),
                     build_commit: Mutex::new(None),
+                    clock_offset: AtomicI64::new(0),
                     api_refused: AtomicBool::new(false),
                 };
                 (id, Arc::new(slot))
@@ -315,6 +346,7 @@ impl Fleet {
             job,
             shutting_down: AtomicBool::new(false),
             crashed,
+            shutdown_errors: Mutex::new(Vec::new()),
         });
         spawn_supervisor(Arc::clone(&fleet), crashes);
         Ok(fleet)
@@ -372,33 +404,29 @@ impl Fleet {
         if generation > 1 {
             slot.restarts.fetch_add(1, Ordering::AcqRel);
         }
-        let paths = slot.remote.clone().unwrap_or_else(|| DevicePaths {
-            data_dir: slot.data_dir.clone().display().to_string(),
-            work_dir: slot.work_dir.clone().display().to_string(),
-            log: slot.log.clone().display().to_string(),
-        });
-        let mut args = vec![
-            "--name".to_owned(),
-            slot.id.clone(),
-            "--data-dir".to_owned(),
-            paths.data_dir,
-            "--work-dir".to_owned(),
-            paths.work_dir,
-            "--log".to_owned(),
-            paths.log,
-            "--worker-threads".to_owned(),
-            self.launch.worker_threads.to_string(),
-            "--log-filter".to_owned(),
-            self.launch.log_filter.clone(),
-            "--poll-ms".to_owned(),
-            self.launch.poll_ms.to_string(),
-        ];
-        if self.launch.relay_only.contains(&slot.id) {
-            args.push("--relay-only".to_owned());
-        }
         let mut env: BTreeMap<String, String> = self.launch.env.iter().cloned().collect();
         env.extend(slot.host.env.clone());
         let mut command = if slot.host.is_ssh() {
+            let paths = slot.remote.clone().ok_or("remote slot without paths")?;
+            let mut args = vec![
+                "--name".to_owned(),
+                slot.id.clone(),
+                "--data-dir".to_owned(),
+                paths.data_dir,
+                "--work-dir".to_owned(),
+                paths.work_dir,
+                "--log".to_owned(),
+                paths.log,
+                "--worker-threads".to_owned(),
+                self.launch.worker_threads.to_string(),
+                "--log-filter".to_owned(),
+                self.launch.log_filter.clone(),
+                "--poll-ms".to_owned(),
+                self.launch.poll_ms.to_string(),
+            ];
+            if self.launch.relay_only.contains(&slot.id) {
+                args.push("--relay-only".to_owned());
+            }
             let exe = slot
                 .host
                 .exe
@@ -415,7 +443,25 @@ impl Fleet {
                 PathBuf::from,
             );
             let mut command = tokio::process::Command::new(exe);
-            command.args(&args).envs(env);
+            command
+                .arg("--name")
+                .arg(&slot.id)
+                .arg("--data-dir")
+                .arg(&slot.data_dir)
+                .arg("--work-dir")
+                .arg(&slot.work_dir)
+                .arg("--log")
+                .arg(&slot.log)
+                .arg("--worker-threads")
+                .arg(self.launch.worker_threads.to_string())
+                .arg("--log-filter")
+                .arg(&self.launch.log_filter)
+                .arg("--poll-ms")
+                .arg(self.launch.poll_ms.to_string());
+            if self.launch.relay_only.contains(&slot.id) {
+                command.arg("--relay-only");
+            }
+            command.envs(env);
             command
         };
         command
@@ -553,6 +599,12 @@ impl Fleet {
     ) {
         let expected = slot.expected_exit.load(Ordering::Acquire)
             || self.shutting_down.load(Ordering::Acquire);
+        if !expected {
+            // The ssh client went away on its own; the remote bot can still
+            // run (a stopped process cannot see stdin EOF). End it before the
+            // supervisor opens the same remote data directory again.
+            self.shutdown_remote(slot).await;
+        }
         {
             let mut running = slot.running.lock().await;
             if running
@@ -641,10 +693,11 @@ impl Fleet {
         match tokio::time::timeout(timeout, waiter).await {
             Ok(Ok(response)) => {
                 if response.ok {
+                    let offset = slot.clock_offset();
                     Ok(Answer {
                         result: response.result.unwrap_or(Value::Null),
-                        started_ms: response.started_ms,
-                        finished_ms: response.finished_ms,
+                        started_ms: hosts::to_local_ms(response.started_ms, offset),
+                        finished_ms: hosts::to_local_ms(response.finished_ms, offset),
                     })
                 } else {
                     let error = response.error.unwrap_or(protocol::ErrorBody {
@@ -669,15 +722,11 @@ impl Fleet {
     }
 
     /// Ends `slot`'s bot at once (TerminateProcess / kill -9). A remote bot
-    /// gets `SIGKILL` over a second ssh command before its ssh process ends.
+    /// is resumed and killed over a second ssh command before its ssh process
+    /// ends.
     pub async fn kill(&self, slot: &BotSlot) {
         slot.expected_exit.store(true, Ordering::Release);
-        if slot.host.is_remote() {
-            let pid = slot.pid();
-            if pid != 0 {
-                let _ = self.remote_signal(slot, "-9", pid).await;
-            }
-        }
+        self.shutdown_remote(slot).await;
         let kill = slot
             .running
             .lock()
@@ -718,24 +767,97 @@ impl Fleet {
 
     async fn remote_signal(&self, slot: &BotSlot, signal: &str, pid: u32) -> Result<(), String> {
         let tokens = vec!["kill".to_owned(), signal.to_owned(), pid.to_string()];
-        let line = hosts::ssh_command(&slot.host, &tokens)?;
-        let status = tokio::time::timeout(
+        self.run_remote_signal(slot, &tokens).await
+    }
+
+    async fn run_remote_signal(&self, slot: &BotSlot, tokens: &[String]) -> Result<(), String> {
+        let line = hosts::ssh_command(&slot.host, tokens)?;
+        let output = tokio::time::timeout(
             Duration::from_secs(15),
             tokio::process::Command::new(&line.program)
                 .args(&line.args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status(),
+                .stderr(Stdio::piped())
+                .output(),
         )
         .await
-        .map_err(|_| format!("ssh kill {signal} {pid} timed out"))?
-        .map_err(|error| format!("ssh kill {signal} {pid}: {error}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("ssh kill {signal} {pid} exited {status}"))
+        .map_err(|_| format!("ssh `{}` timed out", tokens.join(" ")))?
+        .map_err(|error| format!("ssh `{}`: {error}", tokens.join(" ")))?;
+        if output.status.success() {
+            return Ok(());
         }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // pkill answers 1 when no process matched; kill says so on stderr.
+        if (tokens.first().map(String::as_str) == Some("pkill") && output.status.code() == Some(1))
+            || stderr.contains("No such process")
+            || stderr.contains("no such process")
+            || stderr.contains("not found")
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "ssh `{}` exited {}: {}",
+            tokens.join(" "),
+            output.status,
+            stderr.trim().chars().take(200).collect::<String>()
+        ))
+    }
+
+    /// Resumes a frozen remote bot and kills it; a signal that cannot reach
+    /// it is kept for the report instead of being dropped.
+    async fn shutdown_remote(&self, slot: &BotSlot) {
+        if !slot.host.is_ssh() {
+            return;
+        }
+        let pid = slot.pid();
+        if pid == 0 {
+            // It never reached ready: no pid, but its command line still
+            // names this device.
+            if let Err(error) = self.remote_pkill(slot, "-9").await {
+                self.record_shutdown_error(slot, None, error);
+            }
+            return;
+        }
+        let resumed = self.remote_signal(slot, "-CONT", pid).await;
+        if let Err(error) = self.remote_signal(slot, "-9", pid).await {
+            let detail = match resumed {
+                Err(resume) => format!("{error}; resume also failed: {resume}"),
+                Ok(()) => error,
+            };
+            self.record_shutdown_error(slot, Some(pid), detail);
+        }
+    }
+
+    async fn remote_pkill(&self, slot: &BotSlot, signal: &str) -> Result<(), String> {
+        let tokens = vec![
+            "pkill".to_owned(),
+            signal.to_owned(),
+            "-f".to_owned(),
+            "--".to_owned(),
+            format!("--name {}", slot.id),
+        ];
+        self.run_remote_signal(slot, &tokens).await
+    }
+
+    fn record_shutdown_error(&self, slot: &BotSlot, pid: Option<u32>, detail: String) {
+        let process = pid.map_or_else(|| "unknown pid".to_owned(), |pid| format!("pid {pid}"));
+        self.shutdown_errors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(format!(
+                "host `{}` process ({}) for {} could not be stopped: {detail}",
+                slot.host.name, process, slot.id
+            ));
+    }
+
+    /// Remote shutdown signals that could not reach their bot.
+    #[must_use]
+    pub fn shutdown_errors(&self) -> Vec<String> {
+        self.shutdown_errors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Asks `slot`'s bot to shut its network down and exit; kills it when it
@@ -768,19 +890,20 @@ impl Fleet {
 
     /// Every host's build commit matches `expected` (each host's first online
     /// bot is asked; a missing commit is a mismatch).
-    pub async fn preflight_commit(&self, expected: &str) -> Result<(), String> {
+    pub async fn preflight_commit(&self, expected: &str, wait: Duration) -> Result<(), String> {
         for (host, slots) in self.slots_by_host() {
             let mut online = None;
             for slot in &slots {
-                if self.wait_online(slot, Duration::from_secs(5)).await {
+                if self.wait_online(slot, wait).await {
                     online = Some(slot);
                     break;
                 }
             }
             let Some(slot) = online else {
-                return Err(format!(
-                    "host `{host}`: no bot came online, so its build commit could not be checked"
-                ));
+                // A host placed only with spam/fault/mirror bots has none
+                // started yet; do not turn its later start into a preflight
+                // failure. The report shows the missing commit.
+                continue;
             };
             let commit = slot.build_commit();
             hosts::commit_verdict(&host, expected, commit.as_deref())?;
@@ -823,7 +946,27 @@ impl Fleet {
                 );
             }
         }
+        // Apply only now, so the exchanges above all ran on raw times.
+        for slot in self.bots.values() {
+            let offset = if slot.host.is_ssh() {
+                offsets
+                    .get(&slot.host.name)
+                    .map_or(0, |(offset, _)| *offset)
+            } else {
+                0
+            };
+            slot.set_clock_offset(offset);
+        }
         offsets
+    }
+
+    /// Device -> bot clock minus this machine's clock.
+    #[must_use]
+    pub fn device_clock_offsets(&self) -> BTreeMap<String, i64> {
+        self.bots
+            .values()
+            .map(|slot| (slot.id.clone(), slot.clock_offset()))
+            .collect()
     }
 
     fn slots_by_host(&self) -> BTreeMap<String, Vec<Arc<BotSlot>>> {
@@ -837,8 +980,9 @@ impl Fleet {
         by_host
     }
 
-    /// Ends every bot (at the end of the run, or on Ctrl+C).
-    pub async fn stop_all(&self, graceful: bool) {
+    /// Ends every bot (at the end of the run, or on Ctrl+C). A remote bot is
+    /// resumed and killed over ssh before its local ssh client is closed.
+    pub async fn stop_all(self: &Arc<Self>, graceful: bool) {
         self.begin_shutdown();
         let mut tasks = tokio::task::JoinSet::new();
         for slot in self.bots.values() {
@@ -853,6 +997,7 @@ impl Fleet {
                 continue;
             };
             slot.expected_exit.store(true, Ordering::Release);
+            let fleet = Arc::clone(self);
             tasks.spawn(async move {
                 if graceful {
                     let _ = stdin.send(
@@ -873,10 +1018,38 @@ impl Fleet {
                     })
                     .await;
                 }
+                fleet.shutdown_remote(&slot).await;
                 let _ = kill.send(());
             });
         }
         while tasks.join_next().await.is_some() {}
+    }
+}
+
+impl Drop for Fleet {
+    fn drop(&mut self) {
+        // A panic unwinds past `stop_all`; the remote bots must not outlive
+        // the orchestrator. Best effort, bounded, one detached thread each.
+        let mut threads = Vec::new();
+        for slot in self.bots.values() {
+            if !slot.host.is_ssh() {
+                continue;
+            }
+            let pid = slot.pid();
+            let host = slot.host.clone();
+            let device = slot.id.clone();
+            threads.push(std::thread::spawn(move || {
+                if pid == 0 {
+                    hosts::blocking_remote_pkill(&host, &device);
+                } else {
+                    hosts::blocking_remote_signal(&host, "-CONT", pid);
+                    hosts::blocking_remote_signal(&host, "-9", pid);
+                }
+            }));
+        }
+        for thread in threads {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -896,7 +1069,7 @@ fn handle_event(
     let at = value
         .get("at")
         .and_then(Value::as_u64)
-        .unwrap_or_else(now_ms);
+        .map_or_else(now_ms, |at| hosts::to_local_ms(at, slot.clock_offset()));
     match value.get("event").and_then(Value::as_str) {
         Some(protocol::EVENT_SEEN) => {
             let _ = events.send(FleetEvent::Seen {
@@ -1150,8 +1323,136 @@ mod job {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hosts, LaunchConfig};
-    use std::collections::BTreeMap;
+    use super::{Fleet, Hosts, LaunchConfig};
+    use std::{collections::BTreeMap, path::PathBuf, process::Command, time::Duration};
+
+    fn rustc() -> PathBuf {
+        if let Some(path) = std::env::var_os("RUSTC") {
+            return PathBuf::from(path);
+        }
+        if let Some(cargo) = std::env::var_os("CARGO") {
+            let cargo = PathBuf::from(cargo);
+            if let Some(parent) = cargo.parent() {
+                let candidate = parent.join(if cfg!(windows) { "rustc.exe" } else { "rustc" });
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+        PathBuf::from("rustc")
+    }
+
+    fn compile_fake_ssh(directory: &std::path::Path) -> PathBuf {
+        let source = directory.join("fake_ssh.rs");
+        std::fs::write(&source, include_str!("../../tests/fixtures/fake_ssh.rs")).unwrap();
+        let exe = directory.join(if cfg!(windows) {
+            "fake-ssh.exe"
+        } else {
+            "fake-ssh"
+        });
+        assert!(
+            Command::new(rustc())
+                .arg("--edition=2021")
+                .arg("-O")
+                .arg("-o")
+                .arg(&exe)
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        exe
+    }
+
+    #[tokio::test]
+    async fn stop_all_kills_a_frozen_remote_pid() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let fake_ssh = compile_fake_ssh(temp.path());
+        let hosts = serde_json::json!([{
+            "name": "linux",
+            "kind": "ssh",
+            "ssh": "cs@fake",
+            "exe": "fake-bot",
+            "data_root": temp.path().join("remote").display().to_string().replace('\\', "/"),
+            "loopback": true,
+            "ssh_program": fake_ssh.display().to_string().replace('\\', "/"),
+        }]);
+        let mut hosts = Hosts::from_json(&hosts.to_string()).unwrap();
+        let devices = vec!["a00-d1".to_owned()];
+        hosts.place(&devices, &BTreeMap::new(), 1).unwrap();
+        hosts.set_run_id("run-1");
+        let launch = LaunchConfig {
+            bot_exe: "unused".into(),
+            bot_exes: BTreeMap::new(),
+            env: Vec::new(),
+            worker_threads: 2,
+            log_filter: "info".to_owned(),
+            poll_ms: 1_000,
+            relay_only: std::collections::BTreeSet::new(),
+            hosts,
+        };
+        let (events, mut drain) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move { while drain.recv().await.is_some() {} });
+        let fleet = Fleet::new(
+            launch,
+            vec![(devices[0].clone(), temp.path().join("bots").join("a00-d1"))],
+            events,
+        )
+        .unwrap();
+        let slot = fleet.slot("a00-d1").unwrap();
+        fleet.start(&slot).await.unwrap();
+        assert!(fleet.wait_online(&slot, Duration::from_secs(10)).await);
+        let pid = slot.pid();
+        assert_ne!(pid, 0);
+        fleet.stop_all(false).await;
+        assert!(fleet.shutdown_errors().is_empty());
+        let log = std::fs::read_to_string(temp.path().join("fake-ssh.log")).unwrap();
+        let resume = log
+            .find(&format!("kill -CONT {pid}"))
+            .expect("resume first");
+        let kill = log.find(&format!("kill -9 {pid}")).expect("then kill");
+        assert!(resume < kill, "{log}");
+    }
+
+    #[tokio::test]
+    async fn preflight_skips_a_host_with_no_started_bot() {
+        let hosts = serde_json::json!([{
+            "name": "linux",
+            "kind": "ssh",
+            "ssh": "cs@fake",
+            "exe": "fake-bot",
+            "data_root": "/tmp/runs",
+            "loopback": true,
+            "ssh_program": "does-not-exist",
+        }]);
+        let mut hosts = Hosts::from_json(&hosts.to_string()).unwrap();
+        let devices = vec!["a00-d1".to_owned()];
+        hosts.place(&devices, &BTreeMap::new(), 1).unwrap();
+        let launch = LaunchConfig {
+            bot_exe: "unused".into(),
+            bot_exes: BTreeMap::new(),
+            env: Vec::new(),
+            worker_threads: 2,
+            log_filter: "info".to_owned(),
+            poll_ms: 1_000,
+            relay_only: std::collections::BTreeSet::new(),
+            hosts,
+        };
+        let (events, mut drain) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move { while drain.recv().await.is_some() {} });
+        let fleet = Fleet::new(
+            launch,
+            vec![(devices[0].clone(), std::env::temp_dir().join("unused"))],
+            events,
+        )
+        .unwrap();
+        assert!(
+            fleet
+                .preflight_commit("abc", Duration::from_millis(50))
+                .await
+                .is_ok()
+        );
+    }
 
     #[test]
     fn a_device_uses_its_own_binary_and_the_rest_the_default() {
