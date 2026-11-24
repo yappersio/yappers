@@ -2,6 +2,8 @@
 //! The shared endpoint factory owns routing/privacy; custody commits never await
 //! provider I/O. Shutdown closes admission and retains ownership with live jobs.
 
+use axum::response::IntoResponse;
+
 use super::{HostError, HostIdentity, LEDGER_FILE, MESSAGE_FILE};
 use crate::{
     PushGateway, Service, ServiceConfigError, ServiceStartError,
@@ -13,7 +15,7 @@ use hub_net::{
     IrohEndpointAddr, ProtocolLimits, RelayChoice,
     mailbox::{MailboxHandler, ServiceError},
 };
-use std::{num::NonZeroU16, sync::Arc, time::Duration};
+use std::{net::SocketAddr, num::NonZeroU16, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -40,6 +42,10 @@ pub struct ServeOptions {
     pub push_gateway: Option<String>,
     /// Combined message/ledger cache bytes, checked against the reference ceiling.
     pub cache_bytes: usize,
+    /// Loopback stats listener; absent keeps the endpoint off.
+    pub stats_listen: Option<SocketAddr>,
+    /// Optional local GeoIP CSV; absent keeps country counts off.
+    pub stats_geoip: Option<PathBuf>,
 }
 impl Default for ServeOptions {
     fn default() -> Self {
@@ -51,6 +57,8 @@ impl Default for ServeOptions {
             region: String::new(),
             push_gateway: None,
             cache_bytes: 512 * 1024 * 1024,
+            stats_listen: None,
+            stats_geoip: None,
         }
     }
 }
@@ -97,6 +105,15 @@ pub enum ServeError {
     /// The transport could not complete shutdown.
     #[error("mailbox router shutdown failed")]
     RouterShutdown,
+    /// The stats listener must be loopback only.
+    #[error("mailbox stats listener must be loopback")]
+    StatsLoopback,
+    /// The stats listener could not bind.
+    #[error("mailbox stats listener could not bind: {0}")]
+    StatsBind(#[from] std::io::Error),
+    /// The local GeoIP table could not be read or parsed.
+    #[error("mailbox stats GeoIP: {0}")]
+    StatsGeoIp(String),
 }
 
 /// Owns the sole mailbox listener and one optional content-free R5 dispatch loop.
@@ -105,6 +122,8 @@ pub struct HostedService {
     service: Arc<Service>,
     stop: watch::Sender<bool>,
     push: Option<JoinHandle<()>>,
+    stats: Option<JoinHandle<std::io::Result<()>>>,
+    stats_stop: Option<watch::Sender<bool>>,
 }
 impl HostedService {
     /// Opens current custody, binds once and registers only the current mailbox handler.
@@ -133,11 +152,32 @@ impl HostedService {
             .filter(|bytes| bytes.len() <= 256)
             .cloned()
             .unwrap_or_default();
+        let geoip = match options.stats_geoip.as_deref() {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).map_err(|error| {
+                    ServeError::StatsGeoIp(format!("{}: {error}", path.display()))
+                })?;
+                Some(Arc::new(hub_ops_stats::GeoIp::parse(&text).map_err(
+                    |error| ServeError::StatsGeoIp(error.to_string()),
+                )?))
+            }
+            None => None,
+        };
+        let stats_listener = match options.stats_listen {
+            Some(address) => {
+                if !address.ip().is_loopback() {
+                    return Err(ServeError::StatsLoopback);
+                }
+                Some(tokio::net::TcpListener::bind(address).await?)
+            }
+            None => None,
+        };
         let config = identity
             .service_config(Arc::clone(&clock))?
             .routing(&options.region, relays, hint)?
             .allowed_accounts(options.allowed_accounts)
-            .push_enabled(options.push_gateway.is_some());
+            .push_enabled(options.push_gateway.is_some())
+            .stats_geoip(geoip);
         let mut store_config = config.store_config(identity.store_id());
         store_config.cache_bytes = options.cache_bytes;
         let message = identity.directory().join(MESSAGE_FILE);
@@ -183,6 +223,8 @@ impl HostedService {
             service,
             stop,
             push: None,
+            stats: None,
+            stats_stop: None,
         };
         if options.mode != EndpointMode::LocalOnly
             && tokio::time::timeout(START_TIMEOUT, hosted.router.endpoint().online())
@@ -194,6 +236,15 @@ impl HostedService {
         }
         if let Some(gateway) = gateway {
             hosted.push = Some(spawn_push(gateway, Arc::clone(&hosted.service), cancelled));
+        }
+        if let Some(listener) = stats_listener {
+            let (stats_stop, stopped) = watch::channel(false);
+            hosted.stats = Some(tokio::spawn(serve_stats(
+                listener,
+                Arc::clone(&hosted.service),
+                stopped,
+            )));
+            hosted.stats_stop = Some(stats_stop);
         }
         Ok(hosted)
     }
@@ -212,10 +263,18 @@ impl HostedService {
     /// Live store-only work retains its directory lock even if a deadline expires.
     pub async fn shutdown(mut self) -> Result<(), ServeError> {
         let _ = self.stop.send(true);
+        if let Some(stop) = self.stats_stop.take() {
+            let _ = stop.send(true);
+        }
         let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
         let drain = tokio::time::timeout_at(deadline, self.service.shutdown()).await;
         let router = tokio::time::timeout_at(deadline, self.router.shutdown()).await;
         let push = if let Some(task) = self.push.take() {
+            Some(tokio::time::timeout_at(deadline, task).await)
+        } else {
+            None
+        };
+        let stats = if let Some(task) = self.stats.take() {
             Some(tokio::time::timeout_at(deadline, task).await)
         } else {
             None
@@ -226,6 +285,9 @@ impl HostedService {
             .map_err(|_| ServeError::RouterShutdown)?;
         if let Some(result) = push {
             result.map_err(|_| ServeError::Timeout)??;
+        }
+        if let Some(result) = stats {
+            result.map_err(|_| ServeError::Timeout)???;
         }
         Ok(())
     }
@@ -242,6 +304,37 @@ impl Drop for HostedService {
                 endpoint.close().await;
             });
         }
+    }
+}
+
+async fn serve_stats(
+    listener: tokio::net::TcpListener,
+    service: Arc<Service>,
+    mut stop: watch::Receiver<bool>,
+) -> std::io::Result<()> {
+    let router = axum::Router::new()
+        .route("/stats", axum::routing::get(stats_body))
+        .with_state(service);
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            let _ = stop.changed().await;
+        })
+        .await
+}
+
+async fn stats_body(
+    axum::extract::State(service): axum::extract::State<Arc<Service>>,
+) -> axum::response::Response {
+    match serde_json::to_vec(&service.stats_snapshot()) {
+        Ok(body) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "application/json; charset=utf-8",
+            )],
+            body,
+        )
+            .into_response(),
+        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

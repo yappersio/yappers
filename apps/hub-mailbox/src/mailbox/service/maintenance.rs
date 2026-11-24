@@ -42,7 +42,10 @@ impl Shared {
             self.store()?.maintenance_turn(sample, &mut cursor)
         })();
         match result {
-            Ok(progress) => progress.more_due_work,
+            Ok(progress) => {
+                self.stats.add_expired(progress.expired_items);
+                progress.more_due_work
+            }
             Err(error) => {
                 tracing::warn!(target: "hub_mailbox::mailbox", error_code = ?error.code(),
                     "mailbox maintenance failed");

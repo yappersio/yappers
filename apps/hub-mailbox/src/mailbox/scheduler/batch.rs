@@ -48,6 +48,7 @@ pub(super) fn execute(shared: &Shared, mut queued: VecDeque<Job>) {
             }
             mutations(shared, jobs);
         } else {
+            let observation = first.input.observation;
             let result = shared.sample().and_then(|sample| {
                 shared.execute(
                     first.input.operation,
@@ -58,6 +59,7 @@ pub(super) fn execute(shared: &Shared, mut queued: VecDeque<Job>) {
                     first.input.prepared,
                 )
             });
+            shared.stats.record_outcome(&observation, &result);
             shared.hint_result(first.input.kind, first.lease.allocation, &result);
             send(
                 first.input.kind,
@@ -91,6 +93,7 @@ fn mutations(shared: &Shared, jobs: Vec<Job>) {
     let mut replies = Vec::with_capacity(jobs.len());
     for job in jobs {
         work_guards.push(job._work);
+        let observation = job.input.observation.clone();
         match job.input.operation.mutation() {
             Some(request) => {
                 requests.push(ReadyMutation {
@@ -105,17 +108,21 @@ fn mutations(shared: &Shared, jobs: Vec<Job>) {
                     job.input.response_context,
                     job.lease,
                     job.response,
+                    observation,
                 ));
             }
-            None => send(
-                job.input.kind,
-                job.input.context.request_id,
-                job.input.receive,
-                job.input.response_context,
-                job.lease,
-                job.response,
-                Err(StoreError::Malformed),
-            ),
+            None => {
+                shared.stats.store_error(&StoreError::Malformed);
+                send(
+                    job.input.kind,
+                    job.input.context.request_id,
+                    job.input.receive,
+                    job.input.response_context,
+                    job.lease,
+                    job.response,
+                    Err(StoreError::Malformed),
+                );
+            }
         }
     }
     let result = shared.sample().and_then(|sample| {
@@ -129,7 +136,7 @@ fn mutations(shared: &Shared, jobs: Vec<Job>) {
     match result {
         Ok(results) => {
             let mut results = results.into_iter();
-            for (kind, id, receive, response_context, lease, response) in replies {
+            for (kind, id, receive, response_context, lease, response, observation) in replies {
                 let result = results
                     .next()
                     .ok_or(StoreError::Integrity)
@@ -139,12 +146,14 @@ fn mutations(shared: &Shared, jobs: Vec<Job>) {
                         frames: vec![frame],
                         actor: None,
                     });
+                shared.stats.record_outcome(&observation, &result);
                 shared.hint_result(kind, lease.allocation, &result);
                 send(kind, id, receive, response_context, lease, response, result);
             }
         }
         Err(error) => {
-            for (kind, id, receive, response_context, lease, response) in replies {
+            for (kind, id, receive, response_context, lease, response, _observation) in replies {
+                shared.stats.store_error(&error);
                 let result = protocol::error_reply(kind, id, error.code()).map(|frame| Outcome {
                     frames: vec![frame],
                     actor: None,
