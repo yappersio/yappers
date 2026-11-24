@@ -865,6 +865,19 @@ mod stored_form_tests {
         assert_eq!(clock_bytes, 1 + subject + 1 + 2 + 2 + 36);
     }
 
+    /// ROOM-D01 fix round 2: an epoch stub's optional region survives the
+    /// stored form with its epoch number.
+    #[test]
+    fn an_epoch_stub_keeps_its_number_in_the_stored_form() {
+        let mut stub = stub();
+        stub.ext.epoch = Some(9);
+        let bytes = stub.to_bytes();
+        assert_eq!(
+            GovernanceStub::from_bytes(&bytes).map(|stub| stub.ext.epoch),
+            Some(Some(9))
+        );
+    }
+
     /// Every value has one stored form: an overlong varint is refused.
     #[test]
     fn an_overlong_varint_is_refused() {
