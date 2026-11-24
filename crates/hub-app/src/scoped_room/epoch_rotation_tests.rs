@@ -910,11 +910,11 @@ fn kicked_device_cannot_open_a_message_written_after_the_rotation() {
     assert!(opens(&bob, owner_lane, after, &rotated_key));
 }
 
-/// A leave rotates nothing by itself: the leaver holds no
-/// `manage_channels`, nor does a member that admitted the leave and writes
-/// on under the old epoch. The owner's device, once it admitted the leave,
-/// rotates the channel the next time it writes there, before encrypting
-/// anything, and only that once.
+/// A leave rotates nothing by itself. Inside the ten-minute coalescing
+/// window a member that admitted the leave writes on under the old epoch
+/// too; the owner's device, once it admitted the leave, rotates the channel
+/// the next time it writes there, before encrypting anything, and only that
+/// once.
 #[test]
 fn leave_is_rotated_by_the_owners_next_send() {
     let owner = TestAccount::create("s32-leave-owner");
@@ -961,6 +961,301 @@ fn leave_is_rotated_by_the_owners_next_send() {
     let expected = ["carol first", "owner first", "owner second"];
     assert_eq!(readable_texts(&owner, room_id, channel_id), expected);
     assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
+}
+
+/// ROOM-D01: a remaining reader holding no `manage_channels` rotates the
+/// channel after a kick, outside the coalescing window. Every client admits
+/// the new epoch, the kicked member gets no key for it, and a second
+/// rotation naming the same answered loss is refused.
+#[test]
+fn a_remaining_reader_rotates_after_a_kick_and_every_client_admits_it() {
+    let owner = TestAccount::create("d01-kick-owner");
+    let bob = TestAccount::create("d01-kick-bob");
+    let carol = TestAccount::create("d01-kick-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let replaced = current_epoch(&owner, room_id, channel_id);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        replaced,
+        "a kick inside the window rotates nothing by itself"
+    );
+    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
+    let channel = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &carol, room_id, channel);
+
+    let sent = send(&carol, room_id, channel_id, "after the kick", 700_000);
+    let rotated = rotated_epoch(&carol, room_id, channel_id, &replaced);
+    assert_eq!(
+        bound_epoch(&carol, room_id, channel_id, sent),
+        rotated.epoch_id
+    );
+    let carol_state = space_state(&carol, room_id);
+    assert_eq!(
+        sealed_accounts(&carol, &carol_state, rotated.epoch_id),
+        BTreeSet::from([owner.account_id(), carol.account_id()]),
+        "the new epoch reaches exactly the remaining readers"
+    );
+    assert_eq!(
+        refresh(&carol, &carol_state, channel_id),
+        EpochRefresh::Fresh
+    );
+
+    // A second rotation for the same loss names the epoch that already
+    // answered it, so the evaluator refuses it.
+    let refused = carol
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(carol.device(), &carol_state, channel_id, 700_001)
+        .expect_err("a second rotation for one loss is refused");
+    assert!(
+        matches!(
+            refused,
+            super::ScopedRoomError::Rejected(
+                hub_room::ScopedRejectReason::ChannelKeyEpochPermissionDenied
+            )
+        ),
+        "{refused:?}"
+    );
+
+    // The owner admits the reader's epoch, including the Space root carrier
+    // a public channel's rotation announces.
+    import_scope(&carol, &owner, room_id, authoring::space_scope(room_id));
+    import_scope(&carol, &owner, room_id, channel);
+    let carol_lane = writer_lane(&carol, room_id, channel_id, &carol);
+    import_scope(&carol, &owner, room_id, carol_lane);
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id).epoch_id,
+        rotated.epoch_id
+    );
+    assert_eq!(
+        readable_texts(&owner, room_id, channel_id),
+        ["after the kick"]
+    );
+
+    // The kicked member admits the epoch but holds no key of it.
+    import_scope(&carol, &bob, room_id, authoring::space_scope(room_id));
+    import_scope(&carol, &bob, room_id, channel);
+    import_scope(&carol, &bob, room_id, carol_lane);
+    assert_eq!(
+        current_epoch(&bob, room_id, channel_id).epoch_id,
+        rotated.epoch_id
+    );
+    assert!(
+        bob.app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room_id, channel_id, bob.device(), rotated.epoch_id)
+            .expect("resolve bob's key for the new epoch")
+            .is_none(),
+        "no key of the new epoch was sealed to the kicked member"
+    );
+}
+
+/// ROOM-D01: two remaining readers race for one leave. Both epochs are
+/// admitted, the existing conflict rule makes one current, and both devices
+/// converge on it with each other's messages readable.
+#[test]
+fn two_readers_racing_for_one_loss_converge_on_one_epoch() {
+    let owner = TestAccount::create("d01-race-owner");
+    let bob = TestAccount::create("d01-race-bob");
+    let carol = TestAccount::create("d01-race-carol");
+    let dave = TestAccount::create("d01-race-dave");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let replaced = current_epoch(&owner, room_id, channel_id);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 700_000)
+        .expect("bob leaves");
+    for member in [&owner, &carol, &dave] {
+        import_scope(&bob, member, room_id, authoring::space_scope(room_id));
+        import_scope(
+            &bob,
+            member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+    }
+
+    let carol_sent = send(&carol, room_id, channel_id, "carol after", 700_010);
+    let dave_sent = send(&dave, room_id, channel_id, "dave after", 700_010);
+    let carol_epoch = rotated_epoch(&carol, room_id, channel_id, &replaced);
+    let dave_epoch = rotated_epoch(&dave, room_id, channel_id, &replaced);
+    assert_ne!(
+        carol_epoch.epoch_id, dave_epoch.epoch_id,
+        "each reader authored its own alternative"
+    );
+
+    let space = authoring::space_scope(room_id);
+    let channel = authoring::channel_scope(room_id, channel_id);
+    let carol_lane = writer_lane(&carol, room_id, channel_id, &carol);
+    let dave_lane = writer_lane(&dave, room_id, channel_id, &dave);
+    import_scope(&carol, &dave, room_id, space);
+    import_scope(&carol, &dave, room_id, channel);
+    import_scope(&carol, &dave, room_id, carol_lane);
+    import_scope(&dave, &carol, room_id, space);
+    import_scope(&dave, &carol, room_id, channel);
+    import_scope(&dave, &carol, room_id, dave_lane);
+    let current = current_epoch(&carol, room_id, channel_id).epoch_id;
+    assert_eq!(
+        current_epoch(&dave, room_id, channel_id).epoch_id,
+        current,
+        "both readers converge on the conflict rule's winner"
+    );
+
+    import_scope(&carol, &owner, room_id, space);
+    import_scope(&carol, &owner, room_id, channel);
+    import_scope(&carol, &owner, room_id, carol_lane);
+    import_scope(&dave, &owner, room_id, space);
+    import_scope(&dave, &owner, room_id, channel);
+    import_scope(&dave, &owner, room_id, dave_lane);
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id).epoch_id,
+        current,
+        "the owner admits the same winner"
+    );
+    assert_eq!(
+        bound_epoch(&carol, room_id, channel_id, carol_sent),
+        carol_epoch.epoch_id
+    );
+    assert_eq!(
+        bound_epoch(&dave, room_id, channel_id, dave_sent),
+        dave_epoch.epoch_id
+    );
+    let mut texts = readable_texts(&carol, room_id, channel_id);
+    texts.sort();
+    assert_eq!(texts, ["carol after", "dave after"]);
+    let mut texts = readable_texts(&dave, room_id, channel_id);
+    texts.sort();
+    assert_eq!(texts, ["carol after", "dave after"]);
+}
+
+/// ROOM-D01 rate limit: a second loss inside the ten-minute coalescing
+/// window waits, then one rotation answers both losses.
+#[test]
+fn a_second_loss_inside_the_window_waits_for_the_coalescing_delay() {
+    let owner = TestAccount::create("d01-rate-owner");
+    let bob = TestAccount::create("d01-rate-bob");
+    let carol = TestAccount::create("d01-rate-carol");
+    let dave = TestAccount::create("d01-rate-dave");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = authoring::channel_scope(room_id, channel_id);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 700_000)
+        .expect("bob leaves");
+    import_scope(&bob, &carol, room_id, authoring::space_scope(room_id));
+    import_scope(&bob, &carol, room_id, channel);
+    send(&carol, room_id, channel_id, "after bob", 700_010);
+    let after_first = current_epoch(&carol, room_id, channel_id);
+    assert_eq!(after_first.epoch, 2);
+
+    dave.app
+        .scoped_rooms()
+        .leave_space(dave.device(), room_id, 700_020)
+        .expect("dave leaves inside the window");
+    import_scope(&dave, &carol, room_id, authoring::space_scope(room_id));
+    import_scope(&dave, &carol, room_id, channel);
+    let sent = send(&carol, room_id, channel_id, "after dave", 700_030);
+    assert_eq!(
+        current_epoch(&carol, room_id, channel_id),
+        after_first,
+        "a loss inside the window shares the current epoch"
+    );
+    assert_eq!(
+        bound_epoch(&carol, room_id, channel_id, sent),
+        after_first.epoch_id
+    );
+
+    send(&carol, room_id, channel_id, "after the window", 1_400_000);
+    let after_second = rotated_epoch(&carol, room_id, channel_id, &after_first);
+    assert_eq!(
+        after_second.epoch, 3,
+        "both losses share one later rotation"
+    );
+}
+
+/// ROOM-D01's delayed path: a send inside the coalescing window records the
+/// owed rotation locally, and the room's watcher pays it after the window.
+#[test]
+fn a_reader_records_the_owed_rotation_inside_the_window_and_the_watcher_pays_it() {
+    let owner = TestAccount::create("d01-owed-owner");
+    let bob = TestAccount::create("d01-owed-bob");
+    let carol = TestAccount::create("d01-owed-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let replaced = current_epoch(&owner, room_id, channel_id);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 2_000)
+        .expect("bob leaves");
+    import_scope(&bob, &carol, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &bob,
+        &carol,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+
+    send(&carol, room_id, channel_id, "inside the window", 2_010);
+    assert_eq!(
+        current_epoch(&carol, room_id, channel_id),
+        replaced,
+        "the send keeps the epoch until the window ends"
+    );
+    let line = space_state(&carol, room_id).space_line();
+    let row = carol
+        .app
+        .store()
+        .room_scoped_owed_rotation(room_id, line)
+        .expect("read the owed rotation")
+        .expect("the send records the owed rotation");
+    assert!(row.due_at_ms > 2_010);
+
+    carol
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(carol.device(), room_id, row.due_at_ms - 1)
+        .expect("a pass before the due time pays nothing");
+    assert_eq!(
+        current_epoch(&carol, room_id, channel_id),
+        replaced,
+        "the row waits for its due time"
+    );
+    assert!(
+        carol
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation")
+            .is_some()
+    );
+
+    carol
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(carol.device(), room_id, row.due_at_ms)
+        .expect("the watcher pays the due row");
+    assert_ne!(
+        current_epoch(&carol, room_id, channel_id),
+        replaced,
+        "the reader's owed rotation lands after the window"
+    );
+    assert_eq!(
+        carol
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation"),
+        None,
+        "the paid row is cleared"
+    );
 }
 
 /// P-KEY-BUNDLE D2: a voluntary leave from an OPEN Space buys nothing -- the

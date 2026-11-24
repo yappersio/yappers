@@ -7194,9 +7194,10 @@ fn counted_key_rows(
 /// rows alone, never from the seals -- what every holder check needs
 /// (P-SPACE-SCALE R-SPACE-1 A). A key counts when its seal has effect, its
 /// recipient incarnation does, and -- review finding 2 -- its sealer may
-/// vouch for it: an account holding `manage_channels` now, or the key's own
-/// account sealing its own devices. A member who seals junk to another
-/// leaves that one unsealed, for a `manage_channels` holder to seal. A seal
+/// vouch for it: an account holding `manage_channels` now, the epoch's own
+/// announcer (ROOM-D01), or the key's own account sealing its own devices. A
+/// member who seals junk to another leaves that one unsealed, for a
+/// `manage_channels` holder to seal. A seal
 /// a device said its key does not open (`super::key_wanted`) is left out
 /// for that device.
 pub(super) fn counted_key_holders(
@@ -7223,8 +7224,12 @@ pub(super) fn counted_key_holders_exact(
         seal_holders_key(epoch_id, RoomOperationId::from_bytes(ZERO_ID)),
         seal_holders_key(epoch_id, RoomOperationId::from_bytes(MAX_ID)),
     );
+    let issuer = state.channel_key_epoch_issuer(epoch_id);
     let vouches = |grantor: AccountId, target: AccountId| {
         grantor == target
+            // ROOM-D01: the epoch's announcer vouches for the readers it
+            // sealed its own epoch to, even without `manage_channels`.
+            || Some(grantor) == issuer
             || state
                 .permission_of(grantor)
                 .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))

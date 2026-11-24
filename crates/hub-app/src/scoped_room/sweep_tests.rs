@@ -2168,10 +2168,10 @@ fn a_manager_leaving_owes_the_rooms_rotation() {
     );
 }
 
-/// SEC-1: a device without `manage_channels` cannot pay a row: its first pass
-/// clears every row of the room and authors nothing.
+/// SEC-1 and ROOM-D01: a device without `manage_channels` pays a row too, but
+/// a line that exposes nothing is only cleared: it authors nothing.
 #[tokio::test(start_paused = true)]
-async fn a_non_manager_clears_the_rooms_rows_and_authors_nothing() {
+async fn a_non_manager_clears_a_row_that_exposes_nothing_and_authors_nothing() {
     let owner = TestAccount::create("sec1-nonmanager-owner");
     let bob = TestAccount::create("sec1-nonmanager-bob");
     let room_id = space_with_members(&owner, &[&bob], 1_000);
@@ -2179,8 +2179,8 @@ async fn a_non_manager_clears_the_rooms_rows_and_authors_nothing() {
     let now_ms = current_time_ms().expect("the local clock is readable");
     bob.app
         .store()
-        .record_room_scoped_owed_rotation(room_id, line, now_ms + 60_000)
-        .expect("record a row");
+        .record_room_scoped_owed_rotation(room_id, line, now_ms)
+        .expect("record a due row");
     let epochs = space_state(&bob, room_id).channel_key_epochs(line).count();
 
     let cancel = CancellationToken::new();
@@ -2204,10 +2204,11 @@ async fn a_non_manager_clears_the_rooms_rows_and_authors_nothing() {
     sweeps.shutdown().await;
 }
 
-/// F4: a non-manager's send does not consume the window a lazy loss leaves;
-/// a manager's send still makes the rotation.
+/// F4 and ROOM-D01: inside the ten-minute coalescing window a non-manager's
+/// send leaves the lazy loss for the delayed rotation; a manager's send still
+/// makes it at once.
 #[test]
-fn a_non_managers_send_does_not_rotate_a_lazy_loss() {
+fn a_non_managers_send_inside_the_window_leaves_the_lazy_loss() {
     let owner = TestAccount::create("f4-sender-owner");
     let bob = TestAccount::create("f4-sender-bob");
     let carol = TestAccount::create("f4-sender-carol");
@@ -2238,7 +2239,7 @@ fn a_non_managers_send_does_not_rotate_a_lazy_loss() {
     assert_eq!(
         current_epoch(&owner, room_id, channel),
         before,
-        "a non-manager's send leaves the lazy loss for a manager"
+        "a non-manager's send inside the window leaves the lazy loss"
     );
 
     send(&owner, room_id, channel, "owner", 700_030);
