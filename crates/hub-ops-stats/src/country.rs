@@ -338,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn first_octet_buckets_keep_lookups_small() {
+    fn prefix_buckets_keep_lookups_small() {
         let mut text = String::new();
         for second in 0_u16..200 {
             text.push_str(&format!("10.{second}.0.0/16,TR\n"));
