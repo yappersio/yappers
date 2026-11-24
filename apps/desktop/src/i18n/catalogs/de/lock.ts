@@ -117,14 +117,14 @@ export const lockMessages = {
   // Settings > Privacy > App password.
   settings: {
     groupTitle: "App-Passwort",
-    groupDescriptionOffMobile: "Frage beim Start von Yappers nach einem Passwort.",
+    groupDescriptionOffMobile: "Beim Start von Yappers nach einem Passwort fragen.",
     groupDescriptionOnMobile: "Yappers fragt beim Start nach dem Passwort.",
     protectsMobile: "Hält andere auf diesem Gerät fern. Kann ein gehacktes Gerät nicht schützen.",
     removeDescriptionMobile: "Yappers fragt nicht mehr nach einem Passwort.",
     removeConfirmDescriptionMobile: "Jeder, der dieses Gerät benutzt, kann Yappers öffnen.",
     idleDescriptionMobile: "Sperrt nach dieser Zeit ohne Nutzung, nie während eines Anrufs oder Streams.",
     groupDescriptionOff:
-      "Frage beim Start nach einem Passwort. Sperre jederzeit mit Strg+L.",
+      "Beim Start nach einem Passwort fragen. Sperre jederzeit mit Strg+L.",
     groupDescriptionOn:
       "Fragt beim Start nach dem Passwort. Sperre jederzeit mit Strg+L.",
     protects:
@@ -145,7 +145,7 @@ export const lockMessages = {
     removeConfirmAction: "Passwort entfernen",
     removeConfirmDeadhand: (triggers: readonly ("panic" | "duress" | "inactivity")[]): string =>
       `Es schaltet auch ${nameList(triggers.map((trigger) => TRIGGER_NAMES[trigger]))} aus; sie brauchen das Passwort.`,
-    removeChanged: "Das App-Passwort hat sich geändert, während du entschieden hast. Nichts wurde entfernt.",
+    removeChanged: "Das App-Passwort hat sich geändert, während du überlegt hast. Nichts wurde entfernt.",
     staleForm: "Das App-Passwort hat sich inzwischen geändert. Nichts wurde geändert.",
     lockNowAction: "Jetzt sperren",
     idleLabel: "Automatisch sperren",

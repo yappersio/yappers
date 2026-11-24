@@ -54,7 +54,7 @@ export const helpMessages = {
         },
         wordsDiffer: {
           q: "Wenn die vier Wörter nicht übereinstimmen",
-          a: "Wähle „Sie stimmen nicht überein“. Jemand anderes hat deinen Code möglicherweise gesehen. Beginne mit einem neuen Code von vorn und halte ihn aus Bildschirmfreigaben und Fotos heraus.",
+          a: "Wähle „Wörter stimmen nicht überein“. Jemand anderes hat deinen Code möglicherweise gesehen. Beginne mit einem neuen Code von vorn und halte ihn aus Bildschirmfreigaben und Fotos heraus.",
         },
         removeDevice: {
           q: "Wenn du ein Gerät entfernst",
@@ -78,7 +78,7 @@ export const helpMessages = {
         },
         historyMissing: {
           q: "Wenn ein neues Gerät keine alten Nachrichten zeigt",
-          a: "Der Nachrichtenverlauf liegt auf Geräten, nicht auf einem Server, daher startet ein neues Gerät ohne ein anderes online Gerät leer. In einem Chat bittet Verlauf anfordern die Person, ihre Kopie zu teilen; sie stimmt einmal zu, und der Zugriff gilt 7 Tage.",
+          a: "Der Nachrichtenverlauf liegt auf Geräten, nicht auf einem Server, daher startet ein neues Gerät leer, wenn kein anderes Gerät online ist. In einem Chat bittet Verlauf anfordern die Person, ihre Kopie zu teilen; sie stimmt einmal zu, und der Zugriff gilt 7 Tage.",
         },
       },
     },
@@ -115,7 +115,7 @@ export const helpMessages = {
         },
         restoreServersDown: {
           q: "Wenn die Server von Yappers während einer Wiederherstellung ausfallen",
-          a: "Freunde können deine Spaces trotzdem zurückbringen, wenn du dich wieder verbindest. Die Kopie im öffentlichen Verzeichnis hält etwa 2 Stunden und wird von einem deiner online Geräte aktualisiert. Im privaten Modus wird sie nur über die eigenen Relays von Yappers gesendet.",
+          a: "Freunde können deine Spaces trotzdem zurückbringen, wenn du dich wieder verbindest. Die Kopie im öffentlichen Verzeichnis hält etwa 2 Stunden und wird von einem deiner Geräte aktualisiert, das online ist. Im privaten Modus wird sie nur über die eigenen Relays von Yappers gesendet.",
         },
         fileBackup: {
           q: "Wenn du eine Backup-Datei verwendest",
@@ -144,7 +144,7 @@ export const helpMessages = {
       entries: {
         block: {
           q: "Wenn du jemanden blockierst",
-          a: "Eure Freundschaft endet, und Anfragen und Nachrichten der Person werden abgelehnt. Sie wird nicht informiert, und dein Chatverlauf bleibt.",
+          a: "Eure Freundschaft endet, und Anfragen und Nachrichten der Person werden abgelehnt. Die Person wird nicht informiert, und dein Chatverlauf bleibt.",
         },
         unblock: {
           q: "Wenn du die Blockierung aufhebst",
@@ -213,7 +213,7 @@ export const helpMessages = {
         },
         roles: {
           q: "Wenn eine Option in einem Space fehlt",
-          a: "Deine Rolle entscheidet darüber. Das Soundboard verwenden, Sounds verwalten, Ausdrücke verwalten, Apps installieren und Spiegeln sind separate Berechtigungen, die ein Admin vergeben kann.",
+          a: "Deine Rolle entscheidet darüber. Das Soundboard verwenden, Sounds verwalten, Emoji und Sticker verwalten, Apps installieren und Spiegeln sind separate Berechtigungen, die ein Admin vergeben kann.",
         },
         mirror: {
           q: "Wenn du einen Space spiegelst",
@@ -278,7 +278,7 @@ export const helpMessages = {
         },
         lostAccess: {
           q: "Wenn jemand entfernt wird oder eine Berechtigung verliert",
-          a: "Die Person kann keine neuen Aktualisierungen senden, aber frühere bleiben, wie Nachrichten. Eine Aktualisierung, die die Änderung gekreuzt hat, kann auf Geräten bleiben, die sie bereits angewendet haben. Um einen Raum zu leeren, ersetze seine App.",
+          a: "Die Person kann keine neuen Aktualisierungen senden, aber frühere bleiben, wie Nachrichten. Eine Aktualisierung, die gleichzeitig mit der Änderung gesendet wurde, kann auf Geräten bleiben, die sie bereits angewendet haben. Um einen Raum zu leeren, ersetze seine App.",
         },
         polls: {
           q: "Wenn du eine Umfrage erstellst",

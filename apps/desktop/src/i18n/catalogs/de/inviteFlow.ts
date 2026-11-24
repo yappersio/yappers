@@ -23,7 +23,7 @@ interface LeftOut {
 export const inviteFlowMessages = {
   title: "Personen einladen",
   sendingTitle: "Einladungen werden gesendet",
-  description: (spaceName: string) => `Bring Personen in ${spaceName}.`,
+  description: (spaceName: string) => `Lade Personen zu ${spaceName} ein.`,
   sendingDescription: "Jede Person bekommt eine eigene Einladung als Nachricht.",
 
   // The two tabs.

@@ -40,7 +40,7 @@ export const deadhandMessages = {
     needsPasswordFor: {
       panic: "Lege zuerst ein App-Passwort fest. Die Panik-Tastenkombination funktioniert nur damit.",
       duress: "Lege zuerst ein App-Passwort fest. Das Duress-Passwort funktioniert nur damit.",
-      inactivity: "Lege zuerst ein App-Passwort fest. Das Löschen nach Zeitabstand funktioniert nur damit.",
+      inactivity: "Lege zuerst ein App-Passwort fest. Das Löschen bei Inaktivität funktioniert nur damit.",
     },
     setPassword: "App-Passwort festlegen",
     wipeTitle: "Ein Löschen kann nicht rückgängig gemacht werden",
@@ -65,10 +65,10 @@ export const deadhandMessages = {
     duressHidden: "Yappers zeigt es nicht erneut an.",
     duressChange: "Passwort ändern",
 
-    inactivityTitle: "Löschen nach Zeitabstand",
+    inactivityTitle: "Löschen bei Inaktivität",
     inactivityDescription:
       "Wenn Yappers so lange nicht entsperrt wird, werden seine Daten auf diesem Gerät gelöscht.",
-    inactivityLabel: "Löschen nach",
+    inactivityLabel: "Löschen bei Inaktivität",
     inactivityChange: "Zeitraum ändern",
     inactivityOption: (count: number): string => days(count),
     inactivityDue: (when: string): string =>
@@ -144,7 +144,7 @@ export const deadhandMessages = {
     duressLabel: "Duress-Passwort",
     duressRepeatLabel: "Duress-Passwort wiederholen",
     showPassword: "Passwort anzeigen",
-    periodLabel: "Löschen nach",
+    periodLabel: "Löschen bei Inaktivität",
     shortcutLabel: "Tastenkombination",
     shortcutHint: "Füge Strg, Alt oder Win hinzu, damit Tippen es nicht auslöst.",
     shortcutNeedsModifier: "Füge dieser Taste Strg, Alt oder Win hinzu.",
@@ -186,7 +186,7 @@ export const deadhandMessages = {
       }
     },
     action: (mode: DeadhandModeName): string => (mode === "on" ? "Einschalten" : "Ausschalten"),
-    changed: "Diese Einstellungen haben sich geändert, während du entschieden hast. Nichts wurde geändert.",
+    changed: "Diese Einstellungen haben sich geändert, während du überlegt hast. Nichts wurde geändert.",
   },
 
   // The panic prompt, in the look's own card.

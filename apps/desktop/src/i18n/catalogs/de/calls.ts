@@ -122,18 +122,18 @@ export const callsMessages = {
   noticeNoMicrophone: "Kein Mikrofon gefunden. Du bleibst stummgeschaltet, bis du eines anschließt.",
 
   // The questions asked before one call ends another (`callArbiter.ts`).
-  askLeaveAndCall: (channel: string, name: string) => `Verlasse ${channel} und rufe ${name} an?`,
-  askHangUpAndCall: (current: string, name: string) => `Beende den Anruf mit ${current} und rufe ${name} an?`,
+  askLeaveAndCall: (channel: string, name: string) => `${channel} verlassen und ${name} anrufen?`,
+  askHangUpAndCall: (current: string, name: string) => `Anruf mit ${current} beenden und ${name} anrufen?`,
   askCancelAndCall: (current: string, name: string) =>
-    `Brich den Anruf an ${current} ab und rufe ${name} an?`,
+    `Anruf an ${current} abbrechen und ${name} anrufen?`,
   askDeclineAndCall: (caller: string, name: string) =>
-    `Lehne den Anruf von ${caller} ab und rufe ${name} an?`,
+    `Anruf von ${caller} ablehnen und ${name} anrufen?`,
   askLeaveDeclineAndCall: (channel: string, caller: string, name: string) =>
-    `Verlasse ${channel}, lehne den Anruf von ${caller} ab und rufe ${name} an?`,
+    `${channel} verlassen, Anruf von ${caller} ablehnen und ${name} anrufen?`,
   askCancelAndJoin: (name: string, channel: string) =>
-    `Brich den Anruf an ${name} ab und tritt ${channel} bei?`,
+    `Anruf an ${name} abbrechen und ${channel} beitreten?`,
   askHangUpAndJoin: (name: string, channel: string) =>
-    `Beende den Anruf mit ${name} und tritt ${channel} bei?`,
+    `Anruf mit ${name} beenden und ${channel} beitreten?`,
   askStopStreamAndMove: (channel: string) => `Beim Wechseln endet dein Stream. Zu ${channel} wechseln?`,
   askDescriptionStopStream: "Deine Bildschirmfreigabe endet, wenn du diesen Sprachkanal verlässt.",
   askAlsoStopsStream: "Deine Bildschirmfreigabe endet ebenfalls.",
@@ -156,7 +156,7 @@ export const callsMessages = {
   confirmHangUpAndJoin: "Auflegen und beitreten",
   confirmStopStreamAndMove: "Beenden und wechseln",
   unknownChannel: "diesen Sprachkanal",
-  askChanged: "Dein Anruf hat sich geändert, während du entschieden hast. Versuche es erneut.",
+  askChanged: "Dein Anruf hat sich geändert, während du überlegt hast. Versuche es erneut.",
   endFailed: "Der aktuelle Anruf wurde nicht beendet. Versuche es erneut.",
   ringGone: "Dieser Anruf endete, bevor du antworten konntest.",
 

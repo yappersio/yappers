@@ -60,7 +60,7 @@ export const accountsMessages = {
     lightHint: "Nachrichten und Anrufe kommen an und benachrichtigen dich.",
     seeder: "Hinweise und Teilen",
     seederHint:
-      "Hält auch seine Spaces und Dateien für andere verfügbar. Verbraucht etwas Bandbreite und pausiert bei Akkubetrieb oder getakteten Netzwerken. Zeigt online an, wenn du deinen Status teilst.",
+      "Hält auch seine Spaces und Dateien für andere verfügbar. Verbraucht etwas Bandbreite und pausiert bei Akkubetrieb oder getakteten Netzwerken. Zeigt dich als online an, wenn du deinen Status teilst.",
     lockedHint: "Konten mit einem App-Passwort erhalten nur Push-Benachrichtigungen.",
     unavailableHint: "Vorerst erreichen es nur Push-Benachrichtigungen.",
     linkHint: "Personen in deinen Spaces sehen vielleicht, dass diese Konten auf demselben Gerät sind.",

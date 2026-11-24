@@ -74,7 +74,7 @@ export const scopedSpacesMessages = {
   dashboardSortDock: "Dock-Reihenfolge",
   dashboardNavSpaces: "Spaces nach letzter Aktivität",
   dashboardUnreadTitle: "Ungelesen und Erwähnungen",
-  dashboardVoiceTitle: "Aktive Sprache",
+  dashboardVoiceTitle: "Aktive Sprachchats",
   dashboardRecentTitle: "Letzte Kanäle",
   dashboardChannelsEmpty: "Keine Textkanäle verfügbar.",
   dashboardNoUnread: "Du bist auf dem neuesten Stand.",
@@ -264,7 +264,7 @@ export const scopedSpacesMessages = {
   deleteRecentMessages: "Letzte Nachrichten löschen",
   deleteRecentMessagesTitle: (name: string) => `Nachrichten von ${name} löschen?`,
   deleteRecentMessagesDetail:
-    "Sie verschwinden für alle, mit ihren Anhängen und Reaktionen. Das kann nicht rückgängig gemacht werden.",
+    "Die Nachrichten verschwinden für alle, mit ihren Anhängen und Reaktionen. Das kann nicht rückgängig gemacht werden.",
   deleteMessagesConfirm: "Nachrichten löschen",
   purgeWindowLabel: "Nachrichten von",
   banPurgeLabel: "Auch die Nachrichten der Person löschen",
@@ -319,7 +319,7 @@ export const scopedSpacesMessages = {
   newcomerLeft: (left: { unit: "hour" | "minute"; value: number }) => (left.unit === "hour" ? `${left.value} Std.` : `${left.value} Min.`),
   composerNewcomer: (left: string) => `Neu hier: Links, Dateien und zusätzliche Erwähnungen werden in ${left} freigeschaltet`,
   composerNewcomerLink: (left: string) => `Links werden in ${left} freigeschaltet. Entferne den Link, um zu senden.`,
-  composerNewcomerMentions: (left: string) => `Bis ${left} vergehen, sind bis zu 3 Erwähnungen möglich. Entferne einige, um zu senden.`,
+  composerNewcomerMentions: (left: string) => `Für die nächsten ${left} sind bis zu 3 Erwähnungen möglich. Entferne einige, um zu senden.`,
   attachNewcomer: (left: string) => `Dateien werden in ${left} freigeschaltet`,
 
   // Roles and the Admin class (S36b, owner decision 30).
@@ -425,7 +425,7 @@ export const scopedSpacesMessages = {
       case "general":
         return "Allgemein";
       case "voice":
-        return "Sprache";
+        return "Sprachchat";
       case "moderation":
         return "Moderation";
       case "management":
@@ -443,7 +443,7 @@ export const scopedSpacesMessages = {
       case "send_message":
         return "Nachrichten senden";
       case "join_voice":
-        return "Sprache beitreten";
+        return "Sprachkanal beitreten";
       case "speak":
         return "Sprechen";
       case "stream":
@@ -465,7 +465,7 @@ export const scopedSpacesMessages = {
       case "manage_channels":
         return "Kanäle verwalten";
       case "manage_expressions":
-        return "Ausdrücke verwalten";
+        return "Emoji und Sticker verwalten";
       case "manage_roles":
         return "Rollen verwalten";
       case "manage_sounds":
@@ -865,10 +865,10 @@ export const scopedSpacesMessages = {
     `${names.join(", ")}${more > 0 ? ` und ${more} weitere` : ""} reagierten mit ${emoji}`,
   reactionFailed: "Deine Reaktion konnte nicht aktualisiert werden",
   pinMessage: "Nachricht anheften",
-  unpinMessage: "Nachricht lösen",
+  unpinMessage: "Anheftung aufheben",
   pinnedMarker: "Angeheftet",
   pinFailed: "Die Nachricht konnte nicht angeheftet werden",
-  unpinFailed: "Die Nachricht konnte nicht gelöst werden",
+  unpinFailed: "Die Anheftung konnte nicht aufgehoben werden",
   pinnedMessages: "Angeheftete Nachrichten",
   pinnedPanelTitle: (channelName: string) => `Angeheftet in #${channelName}`,
   pinnedListLabel: (channelName: string) => `Angeheftete Nachrichten in #${channelName}`,

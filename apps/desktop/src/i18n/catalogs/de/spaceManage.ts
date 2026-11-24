@@ -62,7 +62,7 @@ export const spaceManageMessages = {
   expandCategory: "Ausklappen",
   categoryPermissions: "Berechtigungen…",
   deleteCategoryTitle: (name: string) => `Kategorie ${name} löschen?`,
-  deleteCategoryDetail: "Ihre Kanäle bleiben und gehören danach zu keiner Kategorie.",
+  deleteCategoryDetail: "Die Kanäle darin bleiben und gehören danach zu keiner Kategorie.",
   deleteCategoryConfirm: "Kategorie löschen",
 
   // The channel header's topic.

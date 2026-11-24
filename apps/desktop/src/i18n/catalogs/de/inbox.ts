@@ -25,7 +25,7 @@ export const inboxMessages = {
   categories: "Benachrichtigungskategorien",
   reactions: "Reaktionen auf meine Nachrichten",
   voice: "Sprachaktivität von Freunden",
-  inviteBackground: "Lass Nachrichten an, um Einladungen zu erhalten, während die App geschlossen ist.",
+  inviteBackground: "Aktiviere Nachrichten, um Einladungen zu erhalten, während die App geschlossen ist.",
   failed: "Konnte nicht abgeschlossen werden. Versuche es erneut.",
   storage: "Benachrichtigungen konnten auf diesem Gerät nicht gespeichert werden",
   delivery: "Zustellprotokoll",
@@ -75,7 +75,7 @@ export const inboxMessages = {
 };
 export const inboxTitles = {
   reportReceived: "Meldung eingegangen",
-  friendRequest: (a: string) => `${a} möchte befreundet sein`,
+  friendRequest: (a: string) => `${a} möchte mit dir befreundet sein`,
   friendAccepted: (a: string) => `${a} ist jetzt dein Freund`,
   messageRequest: (a: string) => `${a} hat eine Nachrichtenanfrage gesendet`,
   joinRequest: (a: string) => `${a} möchte beitreten`,
@@ -131,12 +131,12 @@ export const backupBuddyMessages = {
     verified: (name: string) => `${name} bewahrt dein Backup auf, geprüft`,
   },
   addBack: "Gegenseitig hinzufügen",
-  tagWaiting: "Wartet auf sie",
+  tagWaiting: "Wartet auf die Person",
   tag: "Vertraut",
   protectedBy: (names: string) => `Geschützt von ${names}`,
   youProtect: (names: string) => `Du schützt ${names}`,
   nudge: "Mit einem Freund sichern",
   nudgeAction: "Einrichten",
-  notFriend: "Werde zuerst Freunde",
+  notFriend: "Befreundet euch zuerst",
   failed: "Dein vertrauenswürdiger Freund konnte nicht aktualisiert werden. Versuche es erneut.",
 };
