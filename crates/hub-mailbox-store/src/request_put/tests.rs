@@ -3,6 +3,7 @@
 
 use crate::{
     StoreError, counters,
+    put::tests::ack,
     records::fixtures::{publication, publish},
     schema, tables,
     test_support::Fixture,
@@ -678,15 +679,16 @@ fn young_senders_pay_a_targets_load_and_established_ones_do_not() {
 }
 
 /// When a target's public pool is full, an older sender's request displaces
-/// the youngest sender's, never one of equal or greater age.
+/// the youngest sender's delivered request, never one of equal or greater age.
 #[test]
-fn a_full_public_pool_displaces_the_youngest_senders_request() {
-    let fixture = Fixture::new(1);
+fn a_full_public_pool_displaces_the_youngest_delivered_senders_request() {
+    let fixture = Fixture::new(2);
     install(&fixture, &policy(&fixture, 9, true), 1);
     let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
     let last = u32::try_from(today).unwrap();
     let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
-    // The first request comes from a fresh endpoint, the rest from aged ones.
+    // The first request comes from a fresh endpoint, the rest from aged ones. It is
+    // delivered (STORED on one slot) so releasing it cannot lose its only body.
     fixture
         .store
         .request_put(
@@ -696,6 +698,12 @@ fn a_full_public_pool_displaces_the_youngest_senders_request() {
         )
         .unwrap()
         .into_outcome();
+    ack(
+        &fixture,
+        0,
+        1,
+        hub_core::mailbox::inbox::AckDisposition::STORED,
+    );
     for id in 2..=pool + 1 {
         set_sender_row(
             &fixture,
@@ -750,6 +758,76 @@ fn a_full_public_pool_displaces_the_youngest_senders_request() {
         u32::from(usage.request_public_items),
         crate::policy::PUBLIC_POOL_ITEMS
     );
+}
+
+/// A full public pool must not displace a request no device has stored: its
+/// body is the only copy, and losing it also hides the loss from the sender's
+/// retry. The older sender is refused instead.
+#[test]
+fn a_full_public_pool_never_displaces_an_un_acknowledged_request() {
+    let fixture = Fixture::new(2);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    let last = u32::try_from(today).unwrap();
+    let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
+    // The youngest request is un-ACKed; every later resident is aged.
+    fixture
+        .store
+        .request_put(
+            fixture.clock,
+            &requester(&fixture, 1, 1),
+            &public_from(&fixture, 1, 9, 1, [1; 32], 0),
+        )
+        .unwrap()
+        .into_outcome();
+    for id in 2..=pool {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            last,
+        );
+        fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
+            )
+            .unwrap()
+            .into_outcome();
+    }
+    let late = pool + 1;
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        [late; 32],
+        today - 5,
+        last,
+    );
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, late, late),
+            &public_from(&fixture, late, 9, late, [late; 32], 0),
+        ),
+        Err(StoreError::Quota)
+    ));
+    fixture
+        .store
+        .read(|tx| {
+            assert!(
+                tables::raw_get(tx, schema::COPY_META, &[1; 32])?.is_some(),
+                "the un-ACKed request body was displaced"
+            );
+            assert!(
+                tables::raw_get(tx, schema::COPY_BODIES, &[1; 32])?.is_some(),
+                "the only copy of the request body was deleted"
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 /// Request pools are charged to one store-wide reserve that refuses with
