@@ -10,6 +10,15 @@ use crate::orch::{life::ledger::RemovalRecord, verify::Finding};
 
 use super::ledger::{BlockRecord, hard};
 
+/// Whether a contacts list holds a pending or accepted request from `peer`.
+#[must_use]
+pub fn contact_lists_request(contacts: &[serde_json::Value], peer: &str) -> bool {
+    contacts.iter().any(|contact| {
+        contact["accountId"] == peer
+            && matches!(contact["state"].as_str(), Some("pending" | "accepted"))
+    })
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BlockObservation {
     /// Devices that show the blocked one's probe DM.
@@ -525,6 +534,19 @@ mod tests {
         );
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].category, "life_link_not_in_message");
+    }
+
+    #[test]
+    fn a_blocked_contact_is_not_a_pending_request() {
+        let contacts = vec![
+            serde_json::json!({"accountId":"peer-a","state":"blocked"}),
+            serde_json::json!({"accountId":"peer-b","state":"pending"}),
+            serde_json::json!({"accountId":"peer-c","state":"accepted"}),
+        ];
+        assert!(!contact_lists_request(&contacts, "peer-a"));
+        assert!(contact_lists_request(&contacts, "peer-b"));
+        assert!(contact_lists_request(&contacts, "peer-c"));
+        assert!(!contact_lists_request(&contacts, "peer-d"));
     }
 
     #[test]

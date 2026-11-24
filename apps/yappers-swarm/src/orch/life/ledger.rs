@@ -29,6 +29,9 @@ pub struct LifeLedger {
     /// Canonical blocked pairs.
     pub blocked: BTreeSet<(String, String)>,
     pub blocks: Vec<BlockRecord>,
+    /// Link message nonces whose share was skipped because the pair was not
+    /// an accepted friendship, so the planned join is not a violation.
+    pub skipped_links: BTreeSet<String>,
     pub spaces: BTreeMap<String, LifeSpace>,
     pub groups: BTreeMap<String, LifeGroup>,
     pub messages: Vec<MessageRecord>,
@@ -81,6 +84,9 @@ pub struct BlockRecord {
     pub id: String,
     pub blocker: String,
     pub blocked: String,
+    /// The blocker device that issued the block and the code the blocked
+    /// account tries afterwards.
+    pub device: Option<String>,
     pub blocked_at: Option<u64>,
     pub probe_nonce: String,
     pub probe_at: Option<u64>,
@@ -292,6 +298,15 @@ impl LifeLedger {
         self.friends.remove(&pair(a, b));
     }
 
+    pub fn skip_link(&mut self, nonce: &str) {
+        self.skipped_links.insert(nonce.to_owned());
+    }
+
+    #[must_use]
+    pub fn link_skipped(&self, nonce: &str) -> bool {
+        self.skipped_links.contains(nonce)
+    }
+
     pub fn block(&mut self, a: &str, b: &str) {
         self.blocked.insert(pair(a, b));
         self.remove_friend(a, b);
@@ -390,5 +405,19 @@ pub fn hard(
         account: account.map(str::to_owned),
         item: item.map(str::to_owned),
         detail,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skipped_link_is_kept_for_its_join() {
+        let mut ledger = LifeLedger::default();
+        assert!(!ledger.link_skipped("link-1"));
+        ledger.skip_link("link-1");
+        assert!(ledger.link_skipped("link-1"));
+        assert!(!ledger.link_skipped("link-2"));
     }
 }

@@ -903,6 +903,10 @@ impl Life {
         exec: &Arc<Exec>,
         action: &LifeAction,
     ) -> Result<Option<String>, String> {
+        if !self.lock().friend(&action.actor, &action.peer) {
+            self.lock().skip_link(&action_nonce(action));
+            return Err("not_friends".to_owned());
+        }
         let (space_id, channel_id) = self.channel(exec, &action.space, action.group, 0)?;
         let admin = {
             let ledger = self.lock();
@@ -1088,6 +1092,9 @@ impl Life {
     ) -> Result<Option<String>, String> {
         let link = self.lock().links.get(&action.item).cloned();
         let Some(link) = link else {
+            if self.lock().link_skipped(&action.item) {
+                return Ok(Some("link share skipped: not friends".to_owned()));
+            }
             self.lock().joins.push(JoinRecord {
                 message_nonce: action.item.clone(),
                 account: action.actor.clone(),
@@ -1907,23 +1914,24 @@ impl Life {
         };
         let joined = if let Ok(text) = found {
             if let Some(link) = link_in_text(&text) {
-                self.act(
-                    exec,
-                    "life_rejoin_redeem",
-                    &action.id,
-                    &action.peer,
-                    Some(&device),
-                    "redeem_invite",
-                    json!({
-                        "linkText": link,
-                        "spaceId": space_id,
-                        "joinHistory": join_history,
-                    }),
-                    exec.command_timeout(),
-                    Retry::Always,
-                )
-                .await
-                .is_ok_and(|done| done.answer.result["outcome"] == "joined")
+                let redeemed = self
+                    .act(
+                        exec,
+                        "life_rejoin_redeem",
+                        &action.id,
+                        &action.peer,
+                        Some(&device),
+                        "redeem_invite",
+                        json!({
+                            "linkText": link,
+                            "spaceId": space_id,
+                            "joinHistory": join_history,
+                        }),
+                        exec.command_timeout(),
+                        Retry::Always,
+                    )
+                    .await;
+                invite_redeemed(&redeemed)
             } else {
                 false
             }
@@ -2063,24 +2071,26 @@ impl Life {
         let Some(peer) = self.real(exec, &action.peer) else {
             return Err("account_missing".to_owned());
         };
-        self.act(
-            exec,
-            "life_block",
-            &action.id,
-            &action.actor,
-            action.device.as_deref(),
-            "block",
-            json!({ "peer": peer }),
-            exec.command_timeout(),
-            Retry::Always,
-        )
-        .await?;
+        let blocked = self
+            .act(
+                exec,
+                "life_block",
+                &action.id,
+                &action.actor,
+                action.device.as_deref(),
+                "block",
+                json!({ "peer": peer }),
+                exec.command_timeout(),
+                Retry::Always,
+            )
+            .await?;
         let mut ledger = self.lock();
         ledger.block(&action.actor, &action.peer);
         ledger.blocks.push(BlockRecord {
             id: action.id.clone(),
             blocker: action.actor.clone(),
             blocked: action.peer.clone(),
+            device: Some(blocked.device),
             blocked_at: Some(now_ms()),
             probe_nonce: action.note.clone(),
             ..BlockRecord::default()
@@ -2139,6 +2149,51 @@ impl Life {
         Ok(None)
     }
 
+    async fn blocker_lists_request(
+        &self,
+        exec: &Arc<Exec>,
+        blocker: &str,
+        requester: &str,
+        device: &Option<String>,
+    ) -> Option<bool> {
+        let requester_id = self.real(exec, requester)?;
+        let current = device.clone().or_else(|| {
+            self.lock()
+                .blocks
+                .iter()
+                .rev()
+                .find(|block| block.blocker == blocker && block.blocked == requester)
+                .and_then(|block| block.device.clone())
+        });
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_secs(self.config.timeouts.request_arrival_s.min(30));
+        loop {
+            let device = if let Some(device) = &current {
+                Some(device.clone())
+            } else {
+                self.online_device(exec, blocker, None, Duration::from_secs(5))
+                    .await
+            };
+            if let Some(device) = device
+                && let Ok(contacts) = self
+                    .call(exec, &device, "contacts", json!({}), exec.command_timeout())
+                    .await
+            {
+                let listed = oracle::contact_lists_request(
+                    contacts["contacts"].as_array().map_or(&[], Vec::as_slice),
+                    &requester_id,
+                );
+                if listed || tokio::time::Instant::now() >= deadline {
+                    return Some(listed);
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Some(false);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     async fn blocked_friend_request(
         &self,
         exec: &Arc<Exec>,
@@ -2147,13 +2202,20 @@ impl Life {
         let Some(target) = self.real(exec, &action.peer) else {
             return Err("account_missing".to_owned());
         };
+        let code_device = self
+            .lock()
+            .blocks
+            .iter()
+            .rev()
+            .find(|block| block.blocker == action.peer && block.blocked == action.actor)
+            .and_then(|block| block.device.clone());
         let code = self
             .act(
                 exec,
                 "life_blocked_code",
                 &action.id,
                 &action.peer,
-                None,
+                code_device.as_deref(),
                 "friend_code",
                 json!({ "kind": "permanent" }),
                 exec.command_timeout(),
@@ -2167,26 +2229,33 @@ impl Life {
                 .account(&action.actor)
                 .map(|account| account.display_name.clone())
                 .unwrap_or_default();
-            self.act(
-                exec,
-                "life_blocked_request",
-                &action.id,
-                &action.actor,
-                None,
-                "request_friend",
-                json!({
-                    "kind": "permanent",
-                    "code": code,
-                    "displayName": display,
-                    "expectedAccountId": target,
-                }),
-                exec.command_timeout(),
-                Retry::Optional,
-            )
-            .await
-            .is_err()
+            let requested = self
+                .act(
+                    exec,
+                    "life_blocked_request",
+                    &action.id,
+                    &action.actor,
+                    None,
+                    "request_friend",
+                    json!({
+                        "kind": "permanent",
+                        "code": code,
+                        "displayName": display,
+                        "expectedAccountId": target,
+                    }),
+                    exec.command_timeout(),
+                    Retry::Optional,
+                )
+                .await;
+            if requested.is_err() {
+                Some(true)
+            } else {
+                self.blocker_lists_request(exec, &action.peer, &action.actor, &code_device)
+                    .await
+                    .map(|listed| !listed)
+            }
         } else {
-            false
+            None
         };
         if let Some(block) = self
             .lock()
@@ -2195,7 +2264,7 @@ impl Life {
             .rev()
             .find(|block| block.blocker == action.peer && block.blocked == action.actor)
         {
-            block.friend_request_refused = Some(refused);
+            block.friend_request_refused = refused;
         }
         Ok(None)
     }
@@ -3307,6 +3376,12 @@ impl Life {
     }
 }
 
+fn invite_redeemed<T>(result: &Result<T, String>) -> bool {
+    // A targeted invite answers with the joined Space, not an `outcome`
+    // field; any successful redemption is a join.
+    result.is_ok()
+}
+
 fn transient(category: &str) -> bool {
     matches!(
         category,
@@ -3362,7 +3437,13 @@ pub fn link_in_text(text: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::link_in_text;
+    use super::{invite_redeemed, link_in_text};
+
+    #[test]
+    fn a_successful_targeted_invite_counts_as_joined() {
+        assert!(invite_redeemed::<()>(&Ok(())));
+        assert!(!invite_redeemed::<()>(&Err("blocked".to_owned())));
+    }
 
     #[test]
     fn a_link_is_read_from_surrounding_chat_text() {
