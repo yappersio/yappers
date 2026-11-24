@@ -22,7 +22,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["account_while_inactive_write_failed", "Could not save this setting.", "Bu ayar kaydedilemedi."],
   ["account_notice_settings_write_failed", "The account's notification settings could not be saved. Check disk space and try again.", "Hesabın bildirim ayarları kaydedilemedi. Disk alanını kontrol edip tekrar dene."],
   ["account_duplicate_on_device", "This account is already on this device.", "Bu hesap bu cihazda zaten var."],
-  ["state_unavailable", "Local state is unavailable. Restart Yappers and try again.", "Yerel veriler okunamıyor. Yappers'ı yeniden başlatıp tekrar dene."],
+  ["state_unavailable local_identity_unavailable", "Local state is unavailable. Restart Yappers and try again.", "Yerel veriler okunamıyor. Yappers'ı yeniden başlatıp tekrar dene."],
   ["history_share_not_friend", "Chat history can only be requested from an accepted friend.", "Sohbet geçmişi yalnızca kabul edilmiş bir arkadaştan istenebilir."],
   ["history_share_pending", "A history request to this friend is already waiting.", "Bu arkadaşa gönderilen bir geçmiş isteği zaten bekliyor."],
   ["history_share_gone", "This history request is no longer available.", "Bu geçmiş isteği artık kullanılamıyor."],
