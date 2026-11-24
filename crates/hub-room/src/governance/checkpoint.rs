@@ -1329,6 +1329,7 @@ fn replay_evaluator(
 ) -> (GovernanceEvaluator, InsertReport) {
     let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
     evaluator.graph.nested = true;
+    evaluator.graph.cut_proofs = graph.cut_proofs.clone();
     let (judged, judged_stubs) = judged_from(graph, covered, covered_stubs);
     evaluator.seed_stubs(
         judged_stubs
@@ -1812,7 +1813,11 @@ fn replaceable_writes(
 ) -> BTreeMap<SubjectId, BTreeSet<NodeId>> {
     let mut subjects: BTreeMap<SubjectId, BTreeSet<NodeId>> = BTreeMap::new();
     for (node, record) in graph.nodes.iter().enumerate() {
-        if record.removed || record.body().scope != scope || !replaceable(&record.action) {
+        if record.removed
+            || record.body().scope != scope
+            || record.automatic_cut.is_some()
+            || !replaceable(&record.action)
+        {
             continue;
         }
         for write in record.header.writes.as_slice() {
@@ -2120,7 +2125,7 @@ fn stubs_over_history(
                 .or_default()
                 .push(node);
         }
-        if replaceable(&record.action) {
+        if record.automatic_cut.is_none() && replaceable(&record.action) {
             unpruned.insert(node);
         }
     }
@@ -2264,6 +2269,7 @@ fn stubs_oracle(
     for (node, record) in graph.nodes.iter().enumerate() {
         if record.removed
             || record.body().scope != scope
+            || record.automatic_cut.is_some()
             || !replaceable(&record.action)
             || !covered_by(graph, node, tops)
         {

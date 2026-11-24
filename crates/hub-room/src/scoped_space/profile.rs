@@ -142,6 +142,18 @@ pub fn lane_profile<G: GovernanceView>(
     let mut breakpoints = BTreeSet::from([1]);
     breakpoints.extend(anchors.breakpoints());
     let mut tips = Vec::new();
+    // ADR 0066: a verified opening moves the lane's boundary at its tip.
+    for (loss_id, tip) in &anchors.automatic_cuts {
+        if let Some(tip) = tip {
+            breakpoints.insert(tip.seq.saturating_add(1));
+            tips.push(StatementTip {
+                loss_id: *loss_id,
+                cutoff: tip.seq,
+                tip: tip.operation,
+                stored: stored(tip.operation),
+            });
+        }
+    }
     for loss_id in lane_losses(view, &chain) {
         let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {
             continue;

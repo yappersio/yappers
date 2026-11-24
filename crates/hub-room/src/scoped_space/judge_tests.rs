@@ -135,6 +135,7 @@ mod tests {
         let anchors = ChainAnchors {
             anchored_from: Some(1),
             holds_from: Default::default(),
+            automatic_cuts: Default::default(),
         };
         need_verdicts(&view, &anchors, &position, StatementReading::Reach).to_vec()
     }

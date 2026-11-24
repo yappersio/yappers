@@ -87,6 +87,8 @@ pub(super) enum Watch {
     /// reads them (round 11): a notification only, with no bucket; the
     /// evaluator touches it whenever the rules memo says they may change.
     IncarnationEnds(RoomOperationId),
+    /// ADR 0066: one chain's verified opening of one signed cut, by selector.
+    AutomaticCut([u8; 32]),
 }
 
 impl Watch {
@@ -123,6 +125,8 @@ pub(super) struct Node {
     /// the Space-scope heads a channel-scope record was written under
     /// (P-SPACE-AUTHZ).
     pub(super) statement_free: bool,
+    /// ADR 0066: the immutable frontier this loss cuts, when it carries one.
+    pub(super) automatic_cut: Option<hub_core::wire::SparseMerkleRoot>,
     pub(super) anchor: Option<RoomScopedAnchor>,
     pub(super) chain: usize,
     /// The record's scope id, derived once when stored (ADR 0063 R3/F1).
@@ -668,9 +672,27 @@ impl LinkClasses {
     }
 }
 
+/// Every automatic-cut opening a judgment needs but has not verified yet
+/// (ADR 0066): the work queue the session drains in bounded requests.
+#[derive(Default)]
+pub(super) struct CutNeeds {
+    pub(super) entries: BTreeMap<[u8; 32], CutNeed>,
+    pub(super) work: BTreeSet<[u8; 32]>,
+}
+pub(super) struct CutNeed {
+    pub(super) loss: RoomOperationId,
+    pub(super) root: hub_core::wire::SparseMerkleRoot,
+    pub(super) chain: hub_core::room_cut::CutChain,
+    pub(super) users: BTreeSet<RoomOperationId>,
+}
+
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) member_chains: MemberChains,
+    /// ADR 0066: verified openings by selector, kept with the records they
+    /// judge and inherited by checkpoint recomputations.
+    pub(super) cut_proofs: BTreeMap<[u8; 32], Option<hub_core::room_cut::CutTip>>,
+    pub(super) cut_needs: Mutex<CutNeeds>,
     /// Checkpoint digests by the root of the records they cover and the
     /// previous checkpoint the stub delta subtracts, the most recent first
     /// (verified-6 H3): a checkpoint covering a frontier already digested --
@@ -1215,9 +1237,13 @@ impl Graph {
         let control = decode_governance_record(&operation)
             .ok()
             .map(|record| record.action);
-        let statement_free = control
+        let automatic_cut = control
             .as_ref()
-            .is_some_and(|control| control.is_statement_free());
+            .and_then(|control| control.ext.automatic_cut);
+        let statement_free = automatic_cut.is_some()
+            || control
+                .as_ref()
+                .is_some_and(|control| control.is_statement_free());
         let anchor = control.and_then(|control| control.ext.anchor);
         let seeded_digest = self.seeded_digests.remove(&operation_id);
         self.nodes.push(Node {
@@ -1225,6 +1251,7 @@ impl Graph {
             header,
             action,
             statement_free,
+            automatic_cut,
             anchor,
             chain,
             scope_id,
@@ -1331,7 +1358,9 @@ impl Graph {
     /// other record under each subject it writes.
     fn index_stub_writers(&mut self, node: NodeId, add: bool) {
         let record = &self.nodes[node];
-        if super::checkpoint::replaceable(&record.action) {
+        // ADR 0066: a record carrying a signed frontier is never replaced by a
+        // stub; a checkpoint keeps it whole so its cut stays judgeable.
+        if record.automatic_cut.is_none() && super::checkpoint::replaceable(&record.action) {
             let (chain, seq) = (record.chain, record.seq());
             let by_seq = self.replaceable_by_chain.entry(chain).or_default();
             let nodes = by_seq.entry(seq).or_default();

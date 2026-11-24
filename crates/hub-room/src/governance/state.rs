@@ -670,6 +670,8 @@ mod row {
     /// Soundboard design 2.3: one live sound of the Space's pack.
     pub(super) const SOUND: u8 = 45;
     pub(super) const CATEGORY_OVERRIDE: u8 = 23;
+    /// ADR 0066: one admitted automatic-cut root, by loss.
+    pub(super) const AUTOMATIC_CUT: u8 = 46;
 }
 
 /// A grantee as a checkpoint row writes it: its kind, then its ids.
@@ -722,6 +724,7 @@ pub(super) enum SpaceRowKey {
     CategoryOverrides(RoomCategoryId),
     JoinLink(RoomOperationId),
     Sound(RoomOperationId),
+    AutomaticCut(RoomOperationId),
 }
 
 impl GovernanceState {
@@ -811,6 +814,12 @@ impl GovernanceState {
                 self.space_sounds
                     .keys()
                     .map(|sound| SpaceRowKey::Sound(*sound)),
+            )
+            .chain(
+                self.view
+                    .automatic_cuts
+                    .iter()
+                    .map(|(loss, _)| SpaceRowKey::AutomaticCut(*loss)),
             )
     }
 
@@ -1024,6 +1033,15 @@ impl GovernanceState {
                             .flag(link.requires_approval)
                             .flag(self.join_link_revoked(link_id))
                             .u32(self.join_link_uses(link_id)),
+                    );
+                }
+            }
+            SpaceRowKey::AutomaticCut(loss) => {
+                if let Some(root) = self.view.automatic_cut(loss) {
+                    push(
+                        CheckpointEntry::new(row::AUTOMATIC_CUT)
+                            .id(loss.as_bytes())
+                            .id(root.as_bytes()),
                     );
                 }
             }
@@ -2388,6 +2406,15 @@ impl GovernanceState {
         incarnations
     }
 
+    /// ADR 0066: the immutable frontier one admitted loss cuts, if it signs one.
+    #[must_use]
+    pub fn automatic_cut_root(
+        &self,
+        loss: RoomOperationId,
+    ) -> Option<hub_core::wire::SparseMerkleRoot> {
+        self.view.automatic_cut(loss)
+    }
+
     /// Every effective statement-free loss that takes something of
     /// `account_id`'s standing, ascending by id (P-SPACE-AUTHZ section 4):
     /// what an on-demand cut of the account may state in a channel.
@@ -3578,6 +3605,9 @@ impl GovernanceView for GovernanceState {
         self.view.statement(loss_id, channel_id, account_id)
     }
 
+    fn automatic_cut(&self, loss_id: RoomOperationId) -> Option<hub_core::wire::SparseMerkleRoot> {
+        self.view.automatic_cut(loss_id)
+    }
     fn statement_free(&self, loss_id: RoomOperationId) -> bool {
         self.view.statement_free(loss_id)
     }

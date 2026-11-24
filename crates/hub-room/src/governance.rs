@@ -1287,6 +1287,80 @@ impl GovernanceEvaluator {
         report
     }
 
+    /// Missing openings used by channel-governance judgments, bounded before
+    /// allocation (ADR 0066).
+    pub fn cut_requests(
+        &self,
+        limit: usize,
+    ) -> Vec<(
+        RoomOperationId,
+        hub_core::wire::SparseMerkleRoot,
+        hub_core::room_cut::CutChain,
+    )> {
+        let needs = self
+            .graph
+            .cut_needs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        needs
+            .work
+            .iter()
+            .take(limit)
+            .filter_map(|key| needs.entries.get(key))
+            .map(|need| (need.loss, need.root, need.chain))
+            .collect()
+    }
+    /// A missing opening waits in the session's retry book rather than
+    /// starving later locally available openings at the head of this queue.
+    pub fn defer_cut_request(
+        &self,
+        root: hub_core::wire::SparseMerkleRoot,
+        chain: &hub_core::room_cut::CutChain,
+    ) {
+        let key = hub_core::room_cut::selector_key(root, chain).expect("admitted cut chain");
+        self.graph
+            .cut_needs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .work
+            .remove(&key);
+    }
+    /// Accepts one verified opening and re-judges only the records that read
+    /// it. The demotion's own signature is checked where the loss is stored;
+    /// this checks the immutable opening against its signed root.
+    pub fn accept_cut_proof(
+        &mut self,
+        proof: &hub_core::room_cut::CutProof,
+    ) -> Result<InsertReport, hub_core::room_cut::CutError> {
+        proof.verify()?;
+        let key = hub_core::room_cut::opening_key(proof.root, proof.key);
+        if self.graph.cut_proofs.contains_key(&key) {
+            return Ok(InsertReport::default());
+        }
+        self.graph.cut_proofs.insert(key, proof.tip);
+        {
+            let mut needs = self
+                .graph
+                .cut_needs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            needs.entries.remove(&key);
+            needs.work.remove(&key);
+        }
+        let readers: Vec<_> = self
+            .readers
+            .every(&Watch::AutomaticCut(key))
+            .into_iter()
+            .collect();
+        let mut dirty = BTreeSet::new();
+        for node in readers {
+            self.mark(&mut dirty, node);
+        }
+        let mut report = InsertReport::default();
+        report.capped = self.propagate(dirty, &mut report.changed);
+        Ok(report)
+    }
+
     /// Removes `records`, and every stored record naming one of them however
     /// indirectly, as if they never arrived, judging again only the records
     /// that read them (see the module documentation). For records a device

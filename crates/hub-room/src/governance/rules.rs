@@ -4382,6 +4382,64 @@ impl<'a> Ctx<'a> {
                 return Kept::Cuts;
             }
         }
+        if let Some(root) = self.record(loss).automatic_cut {
+            if self.anchor_holds(node, loss) {
+                return Kept::Cuts;
+            }
+            let body = judged.body();
+            let chain = hub_core::room_cut::CutChain {
+                scope: body.scope,
+                account: body.author_account_id,
+                device: body.author_device_id,
+                generation: body.author_device_generation,
+            };
+            let key =
+                hub_core::room_cut::selector_key(root, &chain).expect("admitted governance chain");
+            self.read(Watch::AutomaticCut(key));
+            let tip = if root.as_bytes() == &[0; 32] {
+                Some(None)
+            } else {
+                self.graph.cut_proofs.get(&key).copied()
+            };
+            match tip {
+                Some(tip) if body.author_seq > tip.map_or(0, |tip| tip.seq) => {
+                    return Kept::Cuts;
+                }
+                None => {
+                    let mut needs = self
+                        .graph
+                        .cut_needs
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if !needs.entries.contains_key(&key) {
+                        needs.work.insert(key);
+                    }
+                    let need = needs
+                        .entries
+                        .entry(key)
+                        .or_insert_with(|| super::graph::CutNeed {
+                            loss: loss_id,
+                            root,
+                            chain,
+                            users: Default::default(),
+                        });
+                    need.users.insert(self.record(node).id());
+                    return Kept::Missing;
+                }
+                Some(Some(tip)) => {
+                    let Some(end) = self.lookup(tip.operation) else {
+                        return Kept::Missing;
+                    };
+                    if end != node && !self.graph.reaches(end, node) {
+                        return Kept::Cuts;
+                    }
+                    if records.is_empty() {
+                        return Kept::Keeps;
+                    }
+                }
+                _ => {}
+            }
+        }
         if records.is_empty() {
             // P-SPACE-AUTHZ: with no record, an anchor holding the loss cuts
             // the record at once, and a statement-free loss takes nothing
@@ -7135,6 +7193,37 @@ impl<'a> Ctx<'a> {
         if let Some(reason) = checkpoint::precheck(&covered, checkpoint) {
             return Ok(reject(reason));
         }
+        // ADR 0066: a channel checkpoint cannot digest a prefix whose cut is
+        // still unknown; it waits for the opening like the content it covers.
+        if self.record(node).channel().is_some() {
+            let missing = self
+                .graph
+                .cut_needs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entries
+                .iter()
+                .find_map(|(key, need)| {
+                    (need.chain.scope == self.record(node).body().scope
+                        && self
+                            .graph
+                            .get(need.loss)
+                            .is_some_and(|loss| self.anchor_holds(node, loss))
+                        && need
+                            .users
+                            .iter()
+                            .filter_map(|id| self.graph.get(*id))
+                            .any(|user| {
+                                self.record(user).verdict == GovernanceVerdict::Held
+                                    && self.frontier_contains(node, user)
+                            }))
+                    .then_some(*key)
+                });
+            if let Some(key) = missing {
+                self.read(Watch::AutomaticCut(key));
+                return Ok(GovernanceVerdict::Held);
+            }
+        }
         let digest = checkpoint::of_record(self.graph, node, self.now_ms);
         Ok(if digest.matches(checkpoint) {
             GovernanceVerdict::Effective
@@ -7712,6 +7801,32 @@ impl<'a> Ctx<'a> {
         permissions: RoomPermissions,
     ) -> Judged<GovernanceVerdict> {
         self.role_standing(node, role)?;
+        if self.record(node).statement_free && self.record(node).automatic_cut.is_none() {
+            // ADR 0066: a mask reduction must sign its frontier. Compare the
+            // role at this record's causal position, never today's
+            // concurrent projection. Metadata-only changes need no frontier.
+            let subject = SubjectId::Role(role);
+            let past: Vec<_> = self
+                .role_snapshot(role)
+                .writes
+                .iter()
+                .copied()
+                .filter(|write| self.frontier_contains(node, *write))
+                .collect();
+            let previous = past
+                .iter()
+                .filter(|write| {
+                    !past
+                        .iter()
+                        .any(|other| self.dominates(*other, subject, **write))
+                })
+                .map(|write| self.mask_of(*write))
+                .reduce(RoomPermissions::intersection)
+                .unwrap_or_else(|| self.mask_at(node, role));
+            if !permissions.contains(previous) {
+                return Ok(reject(ScopedRejectReason::InvalidPayload));
+            }
+        }
         self.require_grant(node, permissions)
     }
 

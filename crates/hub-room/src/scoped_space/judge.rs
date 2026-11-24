@@ -150,6 +150,11 @@ pub trait GovernanceView {
     /// Whether the loss `loss_id` states nothing in channels (P-SPACE-AUTHZ
     /// section 6): it takes from a lane position only by its anchor.
     fn statement_free(&self, loss_id: RoomOperationId) -> bool;
+
+    /// ADR 0066: the frontier root the loss signs, when it carries one.
+    fn automatic_cut(&self, _loss_id: RoomOperationId) -> Option<hub_core::wire::SparseMerkleRoot> {
+        None
+    }
 }
 
 /// What a writer lane chain's anchors hold (P-SPACE-AUTHZ sections 1 and 2):
@@ -163,6 +168,9 @@ pub trait GovernanceView {
 pub struct ChainAnchors {
     pub anchored_from: Option<u64>,
     pub holds_from: BTreeMap<RoomOperationId, u64>,
+    /// ADR 0066: verified openings for this one chain. Missing openings keep
+    /// its lost uses pending.
+    pub automatic_cuts: BTreeMap<RoomOperationId, Option<hub_core::room_cut::CutTip>>,
 }
 
 impl ChainAnchors {
@@ -513,7 +521,27 @@ fn record_verdict<G: GovernanceView>(
     reading: StatementReading,
 ) -> RecordVerdict {
     let chain = &position.chain;
+    if view.automatic_cut(loss_id).is_some() {
+        if anchors.holds(position.author_seq, loss_id) {
+            return RecordVerdict::Cuts;
+        }
+        match anchors.automatic_cuts.get(&loss_id) {
+            Some(tip) if position.author_seq > tip.map_or(0, |tip| tip.seq) => {
+                return RecordVerdict::Cuts;
+            }
+            None => {
+                return match reading {
+                    StatementReading::Reach => RecordVerdict::Keeps,
+                    StatementReading::Kept => RecordVerdict::Missing,
+                };
+            }
+            _ => {}
+        }
+    }
     let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {
+        if anchors.automatic_cuts.contains_key(&loss_id) {
+            return RecordVerdict::Keeps;
+        }
         if anchors.holds(position.author_seq, loss_id) {
             return RecordVerdict::Cuts;
         }

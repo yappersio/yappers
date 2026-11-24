@@ -6023,7 +6023,7 @@ fn unassign_as(
     };
     let mut control = RoomScopedControlAction::role_unassigned(&action).unwrap();
     if statement_free {
-        control = control.statement_free();
+        control = control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
     }
     story.space_record(0, &control, parents)
 }
@@ -6183,7 +6183,7 @@ fn governance_by_an_admin_removed_concurrently_loses_its_effect() {
     };
     let control = RoomScopedControlAction::admin_removed(&action)
         .unwrap()
-        .statement_free();
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
     let removal = story.space_record(0, &control, vec![before]);
     let kick = story.deny(
         2,
@@ -13456,7 +13456,7 @@ fn a_stale_anchor_keeps_its_credit_until_a_cutoff_cuts_it() {
             },
         )
         .unwrap()
-        .statement_free(),
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
     );
     assert_eq!(
         history.evaluator.verdict(reduction),
@@ -14566,4 +14566,136 @@ fn a_pruned_peer_keeps_the_same_sounds_as_a_keeping_peer() {
         space_sound_rows(&kept_state)
     );
     assert_eq!(space_sound_rows(&kept_state).len(), 1);
+}
+
+#[test]
+fn automatic_cut_keeps_the_signed_prefix_and_cuts_a_later_stale_governance_use() {
+    use hub_core::room_cut::{CutChain, CutHasher, CutProof, CutTip};
+    use sparse_merkle_tree::{H256, SparseMerkleTree, default_store::DefaultStore};
+    let cast = cast();
+    let mut story = Story::new(&cast, 137, plain_member_bits());
+    let (_, channel, grant, assignment) = channel_crew(&mut story);
+    let before = rename_under(
+        &mut story,
+        2,
+        channel,
+        Some(space_anchor(vec![assignment])),
+        vec![grant],
+    );
+    let body = &story.history().last().unwrap().unsigned.id_body;
+    let chain = CutChain {
+        scope: body.scope,
+        account: body.author_account_id,
+        device: body.author_device_id,
+        generation: body.author_device_generation,
+    };
+    let tip = CutTip {
+        seq: body.author_seq,
+        operation: before,
+    };
+    let mut tree: SparseMerkleTree<CutHasher, H256, DefaultStore<H256>> =
+        SparseMerkleTree::default();
+    tree.update(
+        hub_core::room_cut::tree_key([11; 32], chain.key().unwrap().into()),
+        CutTip::hash([11; 32], Some(tip)).unwrap(),
+    )
+    .unwrap();
+    let proof =
+        CutProof::from_tree(&tree, chain.key().unwrap().into(), Some(tip), [11; 32]).unwrap();
+    proof.verify().unwrap();
+    story.tick();
+    let action = RoomRoleUnassignedAction {
+        version: WireVersion::new(),
+        assignment_operation_id: assignment,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::role_unassigned(&action)
+        .unwrap()
+        .automatically_cut(proof.root);
+    let loss = story.space_record(0, &control, vec![assignment]);
+    let after = rename_under(
+        &mut story,
+        2,
+        channel,
+        Some(space_anchor(vec![assignment])),
+        vec![],
+    );
+    let inputs = story.inputs();
+    for early in [false, true] {
+        let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+        if early {
+            evaluator.accept_cut_proof(&proof).unwrap();
+        }
+        evaluator.insert(inputs.clone());
+        if !early {
+            assert!(!evaluator.cut_requests(8).is_empty());
+            evaluator.defer_cut_request(proof.root, &chain);
+            assert!(evaluator.cut_requests(8).is_empty());
+        }
+        evaluator.accept_cut_proof(&proof).unwrap();
+        assert_eq!(verdict(&evaluator, loss), GovernanceVerdict::Effective);
+        assert_eq!(verdict(&evaluator, before), GovernanceVerdict::Effective);
+        assert!(!verdict(&evaluator, after).is_effective());
+        assert_eq!(
+            evaluator.current_state().automatic_cut_root(loss),
+            Some(proof.root)
+        );
+    }
+    // A different operation at the committed sequence is not its selected
+    // predecessor path, even before the original tip reaches this reader.
+    let source = inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == before)
+        .unwrap();
+    let mut fork = (*source.operation).clone();
+    fork.unsigned.id_body.created_at_ms += 1;
+    fork.unsigned.operation_id = derive_room_scoped_operation_id(&fork.unsigned.id_body).unwrap();
+    let fork_id = fork.unsigned.operation_id;
+    let mut fork_input = source.clone();
+    fork_input.operation = Arc::new(fork);
+    let mut delayed: Vec<_> = inputs
+        .iter()
+        .filter(|input| ![before, after].contains(&input.operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    delayed.push(fork_input);
+    let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+    evaluator.accept_cut_proof(&proof).unwrap();
+    evaluator.insert(delayed);
+    assert!(!verdict(&evaluator, fork_id).is_effective());
+}
+
+#[test]
+fn a_statement_free_mask_reduction_cannot_omit_its_cut() {
+    let cast = cast();
+    for (seed, permissions, allowed) in [
+        (141, RoomPermissions::NONE, false),
+        (142, RoomPermissions::MANAGE_CHANNELS, true),
+    ] {
+        let mut story = Story::new(&cast, seed, plain_member_bits());
+        let role = story.define_role(0, RoomPermissions::MANAGE_CHANNELS, vec![]);
+        story.tick();
+        let control = RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            name: RoomChannelName::new("Renamed".to_owned()).unwrap(),
+            permissions,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap()
+        .statement_free();
+        let update = story.space_record(0, &control, vec![role]);
+        let evaluator = assert_order_independent(&story, seed);
+        if allowed {
+            assert!(verdict(&evaluator, update).is_effective());
+        } else {
+            assert!(matches!(
+                verdict(&evaluator, update),
+                GovernanceVerdict::Reject(_)
+            ));
+        }
+    }
 }

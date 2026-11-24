@@ -8123,6 +8123,7 @@ fn chain_anchors(
     let mut anchors = ChainAnchors {
         anchored_from: anchored.first().map(|(author_seq, _)| *author_seq),
         holds_from: BTreeMap::new(),
+        automatic_cuts: Default::default(),
     };
     for loss_id in lane_losses(state, chain) {
         let first = anchored.iter().find(|(_, heads)| {
