@@ -20,7 +20,7 @@ export const webxdcMessages = {
   paneLive: "Canlı",
   paneLiveFull: "Canlı oturum dolu",
   paneLiveBusy: "Aramadasın",
-  paneWarning: "Mini uygulama: kurtarma ifadeni asla buraya yazma",
+  paneWarning: "Mini uygulama: kurtarma kelimelerini asla buraya yazma",
   // Mini uygulama açılmadan önceki güvenlik kapısı (2026-11-23): tek seferlik tanıtım, sonra her
   // yeni paket karma değeri için bir güven kartı.
   introTitle: "Uygulama güvenliği",
