@@ -113,12 +113,14 @@ pub(crate) async fn apply_friend_entry(
                 LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
                 LocalMessageDirection::Outgoing => ActivityDirection::SENT,
             });
-            // Only the friend's own message, or a friend copy already here, may be edited, and
-            // only by its author.
+            // A friend's page may edit only the friend's own message: on this device that is an
+            // incoming DM. An edit that maps to an outgoing DM would be attributed to this
+            // account and could replace the account's own text, so it is refused whether the
+            // target is held or only a friend copy.
             let target = archive.message(identity.account_id(), edit.target)?;
             let applies = target.is_some_and(|target| {
-                (target.is_friend_copy() || target.direction() == LocalMessageDirection::Incoming)
-                    && author.is_none_or(|author| target.direction() == author)
+                target.direction() == LocalMessageDirection::Incoming
+                    && author == Some(LocalMessageDirection::Incoming)
             });
             if !applies {
                 return Ok(false);

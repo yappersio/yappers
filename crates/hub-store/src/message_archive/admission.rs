@@ -628,12 +628,14 @@ fn prepare_over_existing(
         return Ok(PreparedMessageArchiveInsert::existing(existing, encoded));
     }
     if existing.is_friend_copy() {
+        // A friend's copy names its own creation time and packet. The authoritative copy wins
+        // them, including a different creation time: keeping the friend's would hide the real
+        // timeline position and let a conflicting authoritative entry stay parked.
         let selectors_match = existing.device_id == device.device_id()
             && existing.device_generation == device.generation()
             && existing.peer_account_id == identity.peer_account_id
             && existing.direction == identity.direction
-            && existing.delivery_id == identity.delivery_id
-            && existing.created_at_ms == identity.created_at_ms;
+            && existing.delivery_id == identity.delivery_id;
         if !selectors_match {
             return Err(MessageArchiveStoreError::DeliveryConflict);
         }
@@ -656,6 +658,7 @@ fn prepare_over_existing(
             origin: ArchivedMessageOrigin::Delivered,
             sealed,
             packet_id: identity.packet_id,
+            created_at_ms: identity.created_at_ms,
             admitted_at_ms,
             ..existing
         };
@@ -1064,6 +1067,28 @@ fn apply_replacement_in_write(
         message.account_id,
         message.delivery_id,
     )?;
+    if previous.created_at_ms != message.created_at_ms {
+        let mut timeline = write.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
+        timeline.remove(
+            timeline_key(
+                message.account_id,
+                message.peer_account_id,
+                previous.created_at_ms,
+                previous.archive_seq,
+            )
+            .as_slice(),
+        )?;
+        timeline.insert(
+            timeline_key(
+                message.account_id,
+                message.peer_account_id,
+                message.created_at_ms,
+                message.archive_seq,
+            )
+            .as_slice(),
+            message.delivery_id.as_bytes().as_slice(),
+        )?;
+    }
     write
         .open_table(schema::MESSAGE_ARCHIVE_RECORDS)?
         .insert(key.as_slice(), replacement.encoded)?;
