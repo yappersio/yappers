@@ -89,6 +89,17 @@ pub use lookup::{ShortCodeLookup, ShortCodeLookupError};
 
 use crate::{IrohEndpoint, relays::bundled_pkarr_relays};
 
+/// How far past the resolver's clock a packet may be dated and still be used:
+/// the same allowance signed message times take ([`hub_core::limits::ALLOWED_CLOCK_SKEW_MS`]).
+pub const PACKET_FUTURE_SKEW_MS: u64 = hub_crypto::LOOKUP_TICKET_CLOCK_TOLERANCE_MS;
+
+/// Whether `packet`'s timestamp is not further past `now_ms` than the allowed
+/// clock skew. A future-dated packet must never pin a record: any holder can
+/// write one under a code's record keys.
+fn packet_timestamp_acceptable(packet: &SignedPacket, now_ms: u64) -> bool {
+    packet.timestamp().as_micros() / 1_000 <= now_ms.saturating_add(PACKET_FUTURE_SKEW_MS)
+}
+
 /// The DNS name, under the record's key, whose TXT strings carry a chunk.
 pub const SHORT_CODE_RECORD_NAME: &str = "_hub";
 /// The DNS TTL a record carries: how long a resolver may cache it.
@@ -558,6 +569,9 @@ impl PkarrShortCodeRegistry {
         &self,
         packet: &SignedPacket,
     ) -> Result<ShortCodePublishReport, ShortCodeRegistryError> {
+        if !packet_timestamp_acceptable(packet, hub_core::time::unix_now_ms_saturating()) {
+            return Err(ShortCodeRegistryError::Corrupt);
+        }
         let mut answers: FuturesUnordered<_> = self
             .relays
             .iter()
@@ -656,6 +670,7 @@ impl PkarrShortCodeRegistry {
         key: iroh::PublicKey,
     ) -> Result<Option<SignedPacket>, ShortCodeRegistryError> {
         let answers = self.resolve_all(key).await;
+        let now_ms = hub_core::time::unix_now_ms_saturating();
         let mut newest: Option<SignedPacket> = None;
         let mut unavailable = false;
         for answer in answers {
@@ -663,6 +678,9 @@ impl PkarrShortCodeRegistry {
                 Ok(Some(packet)) => {
                     if packet.public_key() != key {
                         return Err(ShortCodeRegistryError::Corrupt);
+                    }
+                    if !packet_timestamp_acceptable(&packet, now_ms) {
+                        continue;
                     }
                     if newest
                         .as_ref()
@@ -1210,6 +1228,7 @@ mod tests {
         test_support::{Health, SimulatedRelay as FakeRelay},
         *,
     };
+    use hub_crypto::CodeSubject;
     use n0_future::join_all;
 
     /// A restore locator lives under the words-derived locator key, never the
@@ -1663,6 +1682,70 @@ mod tests {
         assert_eq!(
             registry.resolve(&seed(8)).await.unwrap_err(),
             ShortCodeRegistryError::Unreachable
+        );
+    }
+
+    /// The MEDIUM finding: a future-dated packet cannot pin a code record. A
+    /// holder who dates a valid ticket far ahead loses to the publisher's
+    /// honest ticket on another relay, and a future-dated packet is refused
+    /// when someone tries to publish it.
+    #[tokio::test]
+    async fn a_future_dated_packet_cannot_pin_a_code_record() {
+        use hub_crypto::{
+            LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode, ShortCodePublisher, ShortTicket,
+            ShortTicketKind, seal_permanent_ticket,
+        };
+        let now = hub_core::time::unix_now_ms_saturating();
+        let publisher = ShortCodePublisher::generate(&mut OsEntropy).unwrap();
+        let secret = [0x51; 16];
+        let code = PermanentCode::bind(&publisher.public_key(), &secret, CodeSubject::None);
+        let sealed = |bytes: &[u8], expiry: u64| {
+            seal_permanent_ticket(
+                &code,
+                &secret,
+                &publisher,
+                CodeSubject::None,
+                &ShortTicket {
+                    kind: ShortTicketKind::FriendInvite,
+                    ticket: bytes,
+                    label: None,
+                    expires_at_ms: Some(expiry),
+                    friend_request_work_bits: 0,
+                },
+                now,
+                &mut OsEntropy,
+            )
+            .unwrap()
+        };
+        let honest = sealed(b"honest", now + LOOKUP_TICKET_LIFETIME_MS / 2);
+        // The attacker also has the publisher seed and signs a ticket that
+        // would otherwise win on its later signed expiry.
+        let attacker = sealed(b"attacker", now + LOOKUP_TICKET_LIFETIME_MS - 1_000);
+        let seed = code.record_seed(0);
+        let honest_packet = short_code_packet(&seed, &honest[0]).unwrap();
+        let future_packet = forged_packet(
+            &seed,
+            &attacker[0],
+            iroh_dns::pkarr::Timestamp::from_micros((now + 365 * 86_400_000) * 1_000),
+        );
+        let ours = FakeRelay::new(Health::Up);
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
+        ours.store(&honest_packet);
+        theirs.store(&future_packet);
+        let opened = registry
+            .resolve_ticket(ShortCodeLookup::Permanent(&code), now)
+            .await
+            .unwrap();
+        assert_eq!(opened.ticket, b"honest");
+
+        let refuses = PkarrShortCodeRegistry::over_simulated(&[&FakeRelay::new(Health::Up)]);
+        assert_eq!(
+            refuses
+                .publish_packet(future_packet.as_bytes())
+                .await
+                .unwrap_err(),
+            ShortCodeRegistryError::Corrupt
         );
     }
 

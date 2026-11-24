@@ -153,12 +153,19 @@ fn record(
     index: usize,
     key: iroh::PublicKey,
     answer: Result<Option<SignedPacket>, ShortCodeRegistryError>,
+    now: u64,
 ) -> Result<bool, ShortCodeLookupError> {
     let Some(packet) = answer? else {
         return Ok(false);
     };
     if packet.public_key() != key {
         return Err(ShortCodeRegistryError::Corrupt.into());
+    }
+    // A packet dated past the allowed skew is ignored, by whichever relay
+    // holds it: a code holder can write one under any record key, and it must
+    // not pin the record or outrank a valid ticket elsewhere.
+    if !packet_timestamp_acceptable(&packet, now) {
+        return Ok(false);
     }
     let payload = short_code_payload(&packet)?;
     if index == 0 {
@@ -212,7 +219,7 @@ pub(super) async fn replicas(
             }
         };
         let (source, index, key, answer) = answer;
-        match record(&mut packets, &mut required, source, index, key, answer) {
+        match record(&mut packets, &mut required, source, index, key, answer, now) {
             Ok(false) => continue,
             Ok(true) => {}
             Err(error) => {
