@@ -27,7 +27,9 @@ use std::{collections::BTreeMap, sync::PoisonError};
 use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
     limits::ROOM_JOIN_LINKS_ACTIVE,
-    room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction},
+    room_join_link::{
+        RoomJoinLinkCreatedAction, RoomJoinLinkCreatedExt, RoomJoinLinkRevokedAction,
+    },
     room_permissions::RoomPermissions,
     room_scoped_control::{RoomScopedControlAction, RoomScopedJoinPolicy},
     wire::WireVersion,
@@ -51,6 +53,17 @@ use super::{
 /// without `invite` -- as of `now_ms`: what ends a Space code standing for it
 /// (`crate::short_codes`). A link the state does not know (yet), or a Space
 /// whose state cannot be read, is not closed.
+/// The extension region a new link record carries. A product link carries
+/// none; a swarm probe may set the mirror role through the test-only switch.
+fn join_link_created_ext() -> RoomJoinLinkCreatedExt {
+    let mut ext = RoomJoinLinkCreatedExt::default();
+    #[cfg(feature = "swarm-hooks")]
+    {
+        ext.mirror_role = crate::swarm_hooks::join_link_mirror_role();
+    }
+    ext
+}
+
 pub(crate) fn join_link_closed(
     app: &crate::HubApp,
     room_id: RoomId,
@@ -177,7 +190,7 @@ impl ScopedRoomUseCases {
                 .map(|expires_in_ms| now_ms.saturating_add(expires_in_ms)),
             max_uses: options.max_uses,
             requires_approval: options.requires_approval,
-            ext: Default::default(),
+            ext: join_link_created_ext(),
         };
         let control = RoomScopedControlAction::join_link_created(&action)?;
         let space = authoring::space_scope(room_id);
@@ -351,6 +364,26 @@ impl ScopedRoomUseCases {
     /// Revokes `room_id`'s join link `link_operation_id`
     /// (`JOIN_LINK_REVOKED`): no invite minted through it after this has
     /// effect, on any device. This device's key of it goes too.
+    /// Harness only: what the evaluator holds for one join link -- whether its
+    /// record names a mirror role and whether it still admits.
+    #[cfg(feature = "swarm-hooks")]
+    pub fn swarm_join_link_state(
+        &self,
+        room_id: RoomId,
+        link_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<serde_json::Value, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        let link = state.join_link(link_operation_id);
+        Ok(serde_json::json!({
+            "known": link.is_some(),
+            "mirrorRole": link
+                .and_then(|link| link.mirror_role)
+                .map(|role| data_encoding::HEXLOWER.encode(role.as_bytes())),
+            "admits": state.join_link_admits(link_operation_id, now_ms),
+        }))
+    }
+
     pub fn revoke_join_link(
         &self,
         device: &DeviceKeyBundle,

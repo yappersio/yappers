@@ -203,6 +203,12 @@ impl HubApp {
 
     /// #53: a possession check or a held copy changed; the UI refreshes the backup status at
     /// once. A scope of its own, so backup production does not run again on it.
+    /// Harness only: wake the backup runtime now, as a trust change would.
+    #[cfg(feature = "swarm-hooks")]
+    pub fn wake_backup_buddies(&self) {
+        self.backup_buddy_wake.notify_one();
+    }
+
     pub(crate) fn notify_backup_buddies_changed(&self, local: AccountId) {
         let _ =
             self.publish_state_invalidation(local, [crate::StateInvalidationScope::BackupBuddies]);

@@ -93,6 +93,30 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             }
             .await
         }
+        "backup_wake" => {
+            swarm_hooks::coverage::backup_wake(&bot.state);
+            Ok(json!({"woken": true}))
+        }
+        "backup_untrust" => {
+            async {
+                let peers = args
+                    .get("peers")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                faults::backup_untrust(&bot.state, text("accountId")?, peers)
+                    .await
+                    .map(|()| json!({}))
+                    .map_err(|code| CmdError::new(&code, "set_backup_buddies"))
+            }
+            .await
+        }
         "backup_now" => {
             async {
                 let account = text("accountId")?;

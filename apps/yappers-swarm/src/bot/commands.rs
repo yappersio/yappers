@@ -815,6 +815,133 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .scoped_voice_set_noise_suppression(a.bool_or("enabled", true))
                 .await?,
         )?),
+        "clock_offset" => {
+            swarm_hooks::coverage::set_clock_offset(
+                a.0.get("offsetMs").and_then(Value::as_i64).unwrap_or(0),
+            );
+            Ok(json!({"offsetMs": a.0.get("offsetMs").and_then(Value::as_i64).unwrap_or(0)}))
+        }
+        "attachment_throttle" => {
+            let step = a.u64_or("stepBytes", 0);
+            let delay = a.u64_or("delayMs", 0);
+            swarm_hooks::coverage::set_attachment_throttle(step, delay);
+            Ok(json!({"stepBytes":step,"delayMs":delay}))
+        }
+        "friend_safety_words" => {
+            swarm_hooks::coverage::friend_safety_words(&bot.state, &a.str("peer")?)
+                .map_err(|code| CmdError::new(&code, "friend_safety_words"))
+        }
+        "safety_verify" => swarm_hooks::coverage::set_friend_safety_verified(
+            &bot.state,
+            &a.str("peer")?,
+            a.bool_or("verified", true),
+        )
+        .map_err(|code| CmdError::new(&code, "set_friend_safety_verified")),
+        "join_link_info" => join_link_info(&a.str("linkText")?),
+        "join_link_mirror" => join_link_mirror(bot, &a).await,
+        "join_link_state" => swarm_hooks::coverage::join_link_state(
+            &bot.state,
+            &a.str("spaceId")?,
+            &a.str("linkOperationId")?,
+        )
+        .map_err(|code| CmdError::new(&code, "join_link_state")),
+        "mailbox_sources" => mailbox_sources(),
+        "backup_trust_standing" => {
+            swarm_hooks::coverage::backup_trust_standing(&bot.state, &a.str("peer")?)
+                .map_err(|code| CmdError::new(&code, "backup_trust_standing"))
+        }
+        "backup_trust_statement" => {
+            swarm_hooks::coverage::backup_trust_statement(&bot.state, &a.str("peer")?)
+                .map_err(|code| CmdError::new(&code, "backup_trust_statement"))
+        }
+        "backup_trust_replay" => swarm_hooks::coverage::backup_trust_replay(
+            &bot.state,
+            &a.str("statement")?,
+            a.u64_or("receivedAtMs", now_ms()),
+        )
+        .map_err(|code| CmdError::new(&code, "backup_trust_replay")),
+        "webxdc_probe_bundle" => Ok(json!({
+            "bundle": swarm_hooks::coverage::webxdc_probe_bundle(&a.str("kind")?)
+                .map_err(|code| CmdError::new(&code, "webxdc_probe_bundle"))?,
+        })),
+        "webxdc_set_room_app_bundle" => swarm_hooks::coverage::webxdc_set_room_app_bundle(
+            &bot.state,
+            &a.str("spaceId")?,
+            &a.str("channelId")?,
+            &a.str("kind")?,
+            a.bool_or("reset", false),
+        )
+        .await
+        .map_err(|code| CmdError::new(&code, "webxdc_set_room_app_bundle")),
+        "webxdc_send_dm_app" => {
+            let bundle = serde_json::from_value::<Vec<u8>>(args["bundle"].clone())
+                .map_err(|error| CmdError::bad_args(error.to_string()))?;
+            swarm_hooks::coverage::webxdc_send_dm_app(&bot.state, &a.str("peer")?, bundle)
+                .await
+                .map_err(|code| CmdError::new(&code, "webxdc_send_dm_app"))
+        }
+        "webxdc_open_probe" => swarm_hooks::coverage::webxdc_open_probe(&bot.state, &args)
+            .await
+            .map_err(|code| CmdError::new(&code, "webxdc_open_probe")),
+        "webxdc_find_dm_instance" => swarm_hooks::coverage::webxdc_find_dm_instance(
+            &bot.state,
+            &a.str("peer")?,
+            &a.str("bundleHash")?,
+        )
+        .map_err(|code| CmdError::new(&code, "webxdc_find_dm_instance")),
+        "webxdc_instance_info" => {
+            swarm_hooks::coverage::webxdc_instance_info(&bot.state, &a.str("instance")?)
+                .map_err(|code| CmdError::new(&code, "webxdc_instance_info"))
+        }
+        "webxdc_fetch_dm_bundle" => {
+            swarm_hooks::coverage::webxdc_fetch_dm_bundle(&bot.state, &a.str("instance")?)
+                .await
+                .map_err(|code| CmdError::new(&code, "webxdc_fetch_dm_bundle"))
+        }
+        "webxdc_fetch_room_bundle" => swarm_hooks::coverage::webxdc_fetch_room_bundle(
+            &bot.state,
+            &a.str("spaceId")?,
+            &a.str("channelId")?,
+        )
+        .await
+        .map_err(|code| CmdError::new(&code, "webxdc_fetch_room_bundle")),
+        "webxdc_tamper_room_bundle" => swarm_hooks::coverage::webxdc_tamper_room_bundle(
+            &bot.state,
+            &a.str("spaceId")?,
+            &a.str("channelId")?,
+        )
+        .await
+        .map_err(|code| CmdError::new(&code, "webxdc_tamper_room_bundle")),
+        "attachment_progress" => Ok(to_json(&bot.state.attachment_download_progress().await)?),
+        "space_fetch_start" => space_fetch_start(bot, &a).await,
+        "space_fetch_cancel" => Ok(to_json(
+            &bot.state
+                .scoped_cancel_attachment_fetch(
+                    a.str("spaceId")?,
+                    a.str("channelId")?,
+                    a.str("originOperationId")?,
+                )
+                .await?,
+        )?),
+        "dm_fetch_start" => dm_fetch_start(bot, &a).await,
+        "dm_fetch_cancel" => Ok(json!({
+            "cancelled": bot
+                .state
+                .dm_cancel_attachment_fetch(
+                    a.str("peer")?,
+                    a.str("deliveryId")?,
+                    a.str("contentId")?,
+                    a.str("fetchCancelId")?,
+                )
+                .await?,
+        })),
+        "remove_download" => swarm_hooks::coverage::remove_download(
+            &bot.state,
+            args["target"].clone(),
+            args["expected"].clone(),
+        )
+        .await
+        .map_err(|code| CmdError::new(&code, "remove_download")),
         "dump" => dump(bot, &a).await,
         "file_safety_probe" => file_safety_probe(bot, &args).await,
         "fetch_verify" => fetch_verify(bot, &a).await,
@@ -1421,6 +1548,138 @@ async fn join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
             )
             .await?,
     )
+}
+
+fn join_link_info(link_text: &str) -> CmdResult {
+    let version = link_text
+        .strip_prefix(hub_app::SCOPED_JOIN_LINK_PREFIX)
+        .and_then(|body| data_encoding::BASE64URL_NOPAD.decode(body.as_bytes()).ok())
+        .and_then(|binary| binary.first().copied())
+        .ok_or_else(|| CmdError::bad_args("join link shape"))?;
+    match hub_app::ScopedJoinLink::parse(link_text) {
+        Ok(link) => Ok(json!({
+            "ok": true,
+            "version": version,
+            "roomId": crate::hex(link.room_id().as_bytes()),
+            "linkOperationId": crate::hex(link.link_operation_id().as_bytes()),
+        })),
+        Err(error) => Ok(json!({
+            "ok": false,
+            "version": version,
+            "error": format!("{error:?}"),
+        })),
+    }
+}
+
+/// Creates a join link whose signed record names a mirror role, through the
+/// test-only switch (the product has no way to ask for one yet).
+async fn join_link_mirror(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let role = data_encoding::HEXLOWER
+        .decode(a.str("mirrorRole")?.as_bytes())
+        .map_err(|_| CmdError::bad_args("mirrorRole"))?;
+    let role: [u8; 32] = role
+        .try_into()
+        .map_err(|_| CmdError::bad_args("mirrorRole length"))?;
+    if role == [0; 32] {
+        return Err(CmdError::bad_args("mirrorRole must be nonzero"));
+    }
+    hub_app::swarm_hooks::set_join_link_mirror_role(Some(
+        hub_core::ids::RoomOperationId::from_bytes(role),
+    ));
+    let created = bot
+        .state
+        .scoped_create_join_link(
+            a.str("spaceId")?,
+            a.0.get("expiresInMs").and_then(Value::as_u64),
+            a.0.get("maxUses")
+                .and_then(Value::as_u64)
+                .and_then(|uses| u16::try_from(uses).ok()),
+            a.bool_or("requiresApproval", false),
+        )
+        .await;
+    hub_app::swarm_hooks::set_join_link_mirror_role(None);
+    to_json(&created?)
+}
+
+fn mailbox_sources() -> CmdResult {
+    let path =
+        std::env::var_os("HUB_MAILBOX_CATALOG").ok_or_else(|| CmdError::bad_args("no catalog"))?;
+    let bytes = std::fs::read(path).map_err(|error| CmdError::new("catalog", error.to_string()))?;
+    let sources: Value =
+        serde_json::from_slice(&bytes).map_err(|error| CmdError::bad_args(error.to_string()))?;
+    Ok(json!({"sources": sources}))
+}
+
+async fn space_fetch_start(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let nonce = a.str("nonce")?;
+    let file_name = a.str("fileName")?;
+    let message = view::find_space_message(bot, &space, &channel, &nonce).await?;
+    let operation = str_field(&message, "createOperationId")
+        .unwrap_or_default()
+        .to_owned();
+    let attachment = message["content"]["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|attachment| str_field(attachment, "fileName") == Some(file_name.as_str()))
+        .cloned()
+        .ok_or_else(|| CmdError::new("attachment_not_listed", file_name.clone()))?;
+    let origin = str_field(&attachment, "originOperationId")
+        .unwrap_or_default()
+        .to_owned();
+    let metadata = expected_metadata(&attachment)?;
+    let state = Arc::clone(&bot.state);
+    tokio::spawn(async move {
+        let result = state
+            .scoped_fetch_attachment(
+                space,
+                channel,
+                operation,
+                origin,
+                ReceivedAttachmentFetchPurpose::Manual,
+                metadata,
+            )
+            .await;
+        tracing::info!(target: "swarm", ok = result.is_ok(), "coverage Space fetch ended");
+    });
+    Ok(json!({"started":true}))
+}
+
+async fn dm_fetch_start(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
+    let peer = a.str("peer")?;
+    let nonce = a.str("nonce")?;
+    let file_name = a.str("fileName")?;
+    let message = view::find_dm(bot, &peer, &nonce).await?;
+    let delivery = str_field(&message, "deliveryId")
+        .unwrap_or_default()
+        .to_owned();
+    let attachment = message["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|attachment| str_field(attachment, "fileName") == Some(file_name.as_str()))
+        .cloned()
+        .ok_or_else(|| CmdError::new("attachment_not_listed", file_name.clone()))?;
+    let content = str_field(&attachment, "contentId")
+        .unwrap_or_default()
+        .to_owned();
+    let metadata = expected_metadata(&attachment)?;
+    let state = Arc::clone(&bot.state);
+    tokio::spawn(async move {
+        let result = state
+            .dm_fetch_attachment(
+                peer,
+                delivery,
+                content,
+                ReceivedAttachmentFetchPurpose::Manual,
+                metadata,
+            )
+            .await;
+        tracing::info!(target: "swarm", ok = result.is_ok(), "coverage DM fetch ended");
+    });
+    Ok(json!({"started":true}))
 }
 
 async fn redeem_join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
