@@ -4428,7 +4428,22 @@ impl<'a> Ctx<'a> {
                 }
                 Some(Some(tip)) => {
                     let Some(end) = self.lookup(tip.operation) else {
-                        return Kept::Missing;
+                        // A checkpoint may have pruned the tip operation. Its
+                        // stub still knows the chain prefix it continued, so
+                        // resolve the judged record through it instead of
+                        // waiting forever for an operation this build refuses
+                        // to re-add.
+                        let Some(stub) = self.graph.stubs.get(&tip.operation) else {
+                            return Kept::Missing;
+                        };
+                        return if self
+                            .graph
+                            .stub_holds_id(stub, judged.id(), judged.body().author_seq)
+                        {
+                            Kept::Keeps
+                        } else {
+                            Kept::Cuts
+                        };
                     };
                     if end != node && !self.graph.reaches(end, node) {
                         return Kept::Cuts;
@@ -5294,6 +5309,11 @@ impl<'a> Ctx<'a> {
                 &cutoff.cutoffs,
             ),
             Action::SpaceEveryonePermissionsSet(action) => {
+                if self.record(node).automatic_cut.is_none()
+                    && self.everyone_removed_bits(node) != RoomPermissions::NONE
+                {
+                    return Ok(reject(Reason::InvalidPayload));
+                }
                 self.require_grant(node, action.permissions)
             }
             Action::ChannelPermissionOverrideSet(action) => {
@@ -5331,6 +5351,17 @@ impl<'a> Ctx<'a> {
                             override_subject(channel, action.target, source),
                         )
                     });
+                if self.record(node).automatic_cut.is_none() {
+                    let reduces = if applying == (RoomPermissions::NONE, RoomPermissions::NONE)
+                    {
+                        action.deny != RoomPermissions::NONE
+                    } else {
+                        !action.allow.contains(applying.0) || !applying.1.contains(action.deny)
+                    };
+                    if reduces {
+                        return Ok(reject(Reason::InvalidPayload));
+                    }
+                }
                 let added = action
                     .allow
                     .difference(applying.0)
@@ -5355,6 +5386,43 @@ impl<'a> Ctx<'a> {
                 if !created {
                     return Err(unresolved());
                 }
+                if self.record(node).automatic_cut.is_none() {
+                    let subject = SubjectId::CategoryOverride(action.category_id, action.target);
+                    let snapshot = self.override_snapshot(subject);
+                    let versions: Vec<NodeId> = snapshot
+                        .versions
+                        .iter()
+                        .copied()
+                        .filter(|version| *version != node)
+                        .collect();
+                    let seen: Vec<NodeId> = versions
+                        .iter()
+                        .copied()
+                        .filter(|version| self.anchor_head_holds(node, *version))
+                        .collect();
+                    let latest = maxima_of(self.graph, subject, &seen);
+                    let mut allow = None;
+                    let mut deny = RoomPermissions::NONE;
+                    for version in &seen {
+                        if !latest.contains(version) {
+                            continue;
+                        }
+                        if let Some((_, version_allow, version_deny)) =
+                            override_pair(&self.record(*version).action)
+                        {
+                            allow = Some(allow.map_or(version_allow, |mask: RoomPermissions| {
+                                mask.intersection(version_allow)
+                            }));
+                            deny = deny.union(version_deny);
+                        }
+                    }
+                    let reduces = allow.map_or(action.deny != RoomPermissions::NONE, |allow| {
+                        !action.allow.contains(allow) || !deny.contains(action.deny)
+                    });
+                    if reduces {
+                        return Ok(reject(Reason::InvalidPayload));
+                    }
+                }
                 let standing = self.standing(node)?;
                 let verdict =
                     standing.verdict(RoomPermissions::MANAGE_ROLES, Reason::RolePermissionDenied);
@@ -5367,6 +5435,12 @@ impl<'a> Ctx<'a> {
                 Ok(GovernanceVerdict::Effective)
             }
             Action::ChannelPermissionSyncSet(sync) => {
+                // ADR 0066: the sync commits the moment the category's
+                // reductions begin to reach this channel, so it always signs
+                // its own frontier.
+                if self.record(node).automatic_cut.is_none() {
+                    return Ok(reject(Reason::InvalidPayload));
+                }
                 let Some(channel) = self.record(node).channel() else {
                     return Ok(reject(Reason::InvalidPayload));
                 };
@@ -7801,7 +7875,7 @@ impl<'a> Ctx<'a> {
         permissions: RoomPermissions,
     ) -> Judged<GovernanceVerdict> {
         self.role_standing(node, role)?;
-        if self.record(node).statement_free && self.record(node).automatic_cut.is_none() {
+        if self.record(node).automatic_cut.is_none() {
             // ADR 0066: a mask reduction must sign its frontier. Compare the
             // role at this record's causal position, never today's
             // concurrent projection. Metadata-only changes need no frontier.

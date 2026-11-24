@@ -1469,6 +1469,11 @@ fn denial_operation(
         ext: Default::default(),
     };
     let control = RoomScopedControlAction::denial(&action).unwrap();
+    let control = if kind == RoomScopedDenialKind::MEMBER_LEFT {
+        control
+    } else {
+        control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+    };
     build_operation(
         space_scope(room),
         author_key,
@@ -7949,6 +7954,7 @@ fn role_unassigned_control(assignment: RoomOperationId) -> RoomScopedControlActi
         ext: Default::default(),
     })
     .unwrap()
+    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
 }
 
 fn admin_appointed_control(
@@ -7971,6 +7977,7 @@ fn admin_removed_control(appointment: RoomOperationId) -> RoomScopedControlActio
         ext: Default::default(),
     })
     .unwrap()
+    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
 }
 
 /// A sound clip reference naming the blob hash `[blob; 32]` (soundboard

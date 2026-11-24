@@ -1763,6 +1763,11 @@ impl HistoryBuilder<'_> {
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::denial(&action).unwrap();
+        let control = if kind == RoomScopedDenialKind::MEMBER_LEFT {
+            control
+        } else {
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+        };
         let mut draft = self.space_draft(&control);
         draft.parents = parents;
         draft.name_heads = false;
@@ -2110,7 +2115,9 @@ impl HistoryBuilder<'_> {
             assignment_operation_id: assignment_id,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
+        let control = RoomScopedControlAction::role_unassigned(&action)
+            .unwrap()
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
         let mut draft = self.space_draft(&control);
         draft.parents.push(assignment_id);
         let (unassignment_id, _) = self.sign(author, draft);
@@ -2153,7 +2160,9 @@ impl HistoryBuilder<'_> {
             appointment_operation_id: appointment_id,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::admin_removed(&action).unwrap();
+        let control = RoomScopedControlAction::admin_removed(&action)
+            .unwrap()
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
         let mut draft = self.space_draft(&control);
         draft.parents.push(appointment_id);
         let (removal_id, _) = self.sign(author, draft);

@@ -692,6 +692,9 @@ pub(super) struct Graph {
     /// ADR 0066: verified openings by selector, kept with the records they
     /// judge and inherited by checkpoint recomputations.
     pub(super) cut_proofs: BTreeMap<[u8; 32], Option<hub_core::room_cut::CutTip>>,
+    /// Operations a verified opening names as a committed tip: a checkpoint
+    /// never replaces them with a stub.
+    pub(super) cut_tips: BTreeSet<RoomOperationId>,
     pub(super) cut_needs: Mutex<CutNeeds>,
     /// Checkpoint digests by the root of the records they cover and the
     /// previous checkpoint the stub delta subtracts, the most recent first
@@ -1356,11 +1359,24 @@ impl Graph {
     /// Keeps `node`'s place in the stub delta's indexes as it is stored
     /// (`add`) or leaves: a replaceable record by its chain and sequence, any
     /// other record under each subject it writes.
+    /// Keeps a newly learned committed tip out of the stub set (ADR 0066).
+    pub(super) fn keep_cut_tip(&mut self, operation_id: RoomOperationId) {
+        self.cut_tips.insert(operation_id);
+        if let Some(node) = self.get(operation_id) {
+            self.index_stub_writers(node, false);
+            self.index_stub_writers(node, true);
+        }
+    }
+
     fn index_stub_writers(&mut self, node: NodeId, add: bool) {
         let record = &self.nodes[node];
-        // ADR 0066: a record carrying a signed frontier is never replaced by a
-        // stub; a checkpoint keeps it whole so its cut stays judgeable.
-        if record.automatic_cut.is_none() && super::checkpoint::replaceable(&record.action) {
+        // ADR 0066: neither a record carrying a signed frontier nor the
+        // operation its opening names as the tip is replaced by a stub; a
+        // checkpoint keeps both whole so the cut stays judgeable.
+        if record.automatic_cut.is_none()
+            && !self.cut_tips.contains(&record.id())
+            && super::checkpoint::replaceable(&record.action)
+        {
             let (chain, seq) = (record.chain, record.seq());
             let by_seq = self.replaceable_by_chain.entry(chain).or_default();
             let nodes = by_seq.entry(seq).or_default();

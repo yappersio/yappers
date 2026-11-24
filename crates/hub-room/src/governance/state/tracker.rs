@@ -169,7 +169,7 @@ enum Contribution {
     Created(u64),
     ChannelAuthor(RoomChannelId, AccountId),
     StatementFree,
-    AutomaticCut(hub_core::wire::SparseMerkleRoot),
+    AutomaticCut(hub_core::wire::SparseMerkleRoot, Option<RoomChannelId>),
     Admitted(Option<ScopedRejectReason>),
     Founder(AccountId),
     IneffectiveEpoch(ChannelKeyEpochId, RoomChannelId),
@@ -1053,11 +1053,17 @@ impl Book {
                     add,
                 );
             }
-            Contribution::AutomaticCut(root) => {
+            Contribution::AutomaticCut(root, channel) => {
                 set(
                     &mut Arc::make_mut(&mut state.view).automatic_cuts,
                     id,
                     *root,
+                    add,
+                );
+                set(
+                    &mut Arc::make_mut(&mut state.view).automatic_cut_scopes,
+                    id,
+                    *channel,
                     add,
                 );
                 self.row_keys.insert(SpaceRowKey::AutomaticCut(id));
@@ -2041,7 +2047,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
     if record.verdict.is_admitted()
         && let Some(root) = record.automatic_cut
     {
-        given.push(Contribution::AutomaticCut(root));
+        given.push(Contribution::AutomaticCut(root, record.channel()));
     }
     let reason = match &record.verdict {
         GovernanceVerdict::Effective => None,

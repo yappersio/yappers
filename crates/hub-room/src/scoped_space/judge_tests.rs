@@ -9,14 +9,16 @@ mod tests {
     };
 
     use super::super::judge::{
-        AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLosses,
-        LaneChainId, LanePosition, StatementReading, need_verdicts,
+        AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss,
+        GrantLosses, LaneChainId, LanePosition, PermissionLayer, StatementReading, need_verdicts,
     };
 
     struct MembershipView {
         membership: RoomOperationId,
         expressions: bool,
         mask: RoomPermissions,
+        cut: Option<(RoomOperationId, hub_core::wire::SparseMerkleRoot)>,
+        losses: Vec<GrantLoss>,
     }
 
     impl GovernanceView for MembershipView {
@@ -26,6 +28,14 @@ mod tests {
 
         fn default_mask(&self) -> RoomPermissions {
             self.mask
+        }
+
+        fn everyone_permissions(&self) -> PermissionLayer<'_> {
+            PermissionLayer {
+                standing: self.mask,
+                had: self.mask,
+                losses: &self.losses,
+            }
         }
 
         fn channel_kind(&self, _channel_id: RoomChannelId) -> Option<RoomChannelType> {
@@ -100,6 +110,15 @@ mod tests {
         fn statement_free(&self, _loss_id: RoomOperationId) -> bool {
             true
         }
+
+        fn automatic_cut(
+            &self,
+            loss_id: RoomOperationId,
+        ) -> Option<hub_core::wire::SparseMerkleRoot> {
+            self.cut
+                .filter(|(loss, _)| *loss == loss_id)
+                .map(|(_, root)| root)
+        }
     }
 
     /// A member's mask: view, send and attach.
@@ -120,6 +139,8 @@ mod tests {
             membership,
             expressions,
             mask,
+            cut: None,
+            losses: Vec::new(),
         };
         let chain = LaneChainId {
             channel_id: channel,
@@ -131,6 +152,7 @@ mod tests {
         let position = LanePosition {
             chain,
             author_seq: 1,
+            operation: None,
         };
         let anchors = ChainAnchors {
             anchored_from: Some(1),
@@ -170,6 +192,66 @@ mod tests {
 
     /// Review M3: a moderator who deletes others' messages may remove a pack
     /// item without holding `manage_expressions`; a plain member still may not.
+    /// ADR 0066: the committed tip keeps its own position, but a different
+    /// signed operation at the same sequence is a fork outside that prefix and
+    /// must lose effect.
+    #[test]
+    fn a_content_fork_at_the_committed_tip_seq_is_cut() {
+        use hub_core::room_cut::CutTip;
+        use std::collections::BTreeMap;
+        let channel = RoomChannelId::from_bytes([7; 32]);
+        let membership = RoomOperationId::from_bytes([8; 32]);
+        let loss = RoomOperationId::from_bytes([11; 32]);
+        let tip = CutTip {
+            seq: 2,
+            operation: RoomOperationId::from_bytes([12; 32]),
+        };
+        let chain = LaneChainId {
+            channel_id: channel,
+            account_id: AccountId::from_bytes([9; 32]),
+            membership,
+            device_id: DeviceId::from_bytes([10; 32]),
+            device_generation: 1,
+        };
+        let view = MembershipView {
+            membership,
+            expressions: false,
+            mask: member_mask(),
+            cut: Some((loss, hub_core::wire::SparseMerkleRoot::from_bytes([13; 32]))),
+            losses: vec![GrantLoss {
+                revocation_id: loss,
+                bits: RoomPermissions::SEND_MESSAGE,
+                reduction: true,
+            }],
+        };
+        let anchors = ChainAnchors {
+            anchored_from: Some(1),
+            holds_from: BTreeMap::new(),
+            automatic_cuts: BTreeMap::from([(loss, Some(tip))]),
+        };
+        let at = |operation| LanePosition {
+            chain,
+            author_seq: 2,
+            operation: Some(operation),
+        };
+        let kept = need_verdicts(&view, &anchors, &at(tip.operation), StatementReading::Reach);
+        assert_eq!(
+            kept[ContentNeed::WriteSend.index()],
+            crate::ScopedAuthorization::Admit,
+            "the committed tip stays"
+        );
+        let fork = need_verdicts(
+            &view,
+            &anchors,
+            &at(RoomOperationId::from_bytes([14; 32])),
+            StatementReading::Reach,
+        );
+        assert!(matches!(
+            fork[ContentNeed::WriteSend.index()],
+            crate::ScopedAuthorization::NoEffect(_)
+        ), "a same-sequence fork is cut");
+    }
+
     #[test]
     fn a_moderator_removes_a_pack_item_without_manage_expressions() {
         let moderator = verdicts_with(

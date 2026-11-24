@@ -644,7 +644,8 @@ fn takes_statement_free(action: &DecodedRoomScopedControlAction) -> bool {
         | DecodedRoomScopedControlAction::OwnershipAccepted(_)
         | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
         | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
-        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_) => true,
+        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
+        | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_) => true,
         DecodedRoomScopedControlAction::Denial(denial) => {
             denial.kind == RoomScopedDenialKind::MEMBER_LEFT
         }
@@ -694,7 +695,26 @@ impl CanonicalBody for RoomScopedControlAction {
             return Err(CanonicalShapeError::new("automatic cut requires a loss"));
         }
         // A manager-authored reduction states no channel records only when it
-        // carries the signed frontier that replaces them.
+        // carries the signed frontier that replaces them. A loss that is
+        // always a reduction must carry it whether or not it also sets the
+        // legacy statement-free marker; no plain format remains.
+        if self.ext.automatic_cut.is_none()
+            && decoded.as_ref().is_some_and(|action| match action {
+                DecodedRoomScopedControlAction::Denial(denial) => {
+                    denial.kind != RoomScopedDenialKind::MEMBER_LEFT
+                }
+                DecodedRoomScopedControlAction::RoleDeleted(_)
+                | DecodedRoomScopedControlAction::RoleUnassigned(_)
+                | DecodedRoomScopedControlAction::AdminRemoved(_)
+                | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+                | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_) => true,
+                _ => false,
+            })
+        {
+            return Err(CanonicalShapeError::new(
+                "a manager reduction requires its automatic cut",
+            ));
+        }
         if self.ext.statement_free.is_some()
             && self.ext.automatic_cut.is_none()
             && decoded.as_ref().is_some_and(|action| {
@@ -707,6 +727,7 @@ impl CanonicalBody for RoomScopedControlAction {
                         | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
                         | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
                         | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
+                        | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_)
                 )
             })
         {

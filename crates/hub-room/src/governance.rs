@@ -1338,6 +1338,22 @@ impl GovernanceEvaluator {
             return Ok(InsertReport::default());
         }
         self.graph.cut_proofs.insert(key, proof.tip);
+        if let Some(tip) = proof.tip {
+            self.graph.keep_cut_tip(tip.operation);
+        }
+        // A kept nested evaluator or cached digest that predates this proof
+        // would compute a checkpoint without it (ADR 0066). Drop both so the
+        // next digest replays with every opening this device holds.
+        self.graph
+            .last_digest
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        self.graph
+            .checkpoint_digests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         {
             let mut needs = self
                 .graph

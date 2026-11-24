@@ -74,6 +74,8 @@ pub struct GovernanceSnapshot {
     pub(super) statement_free: Sharded<RoomOperationId, ()>,
     /// ADR 0066: every admitted loss's immutable cut root, by loss.
     pub(super) automatic_cuts: Sharded<RoomOperationId, hub_core::wire::SparseMerkleRoot>,
+    /// The channel each cut root belongs to; `None` for a Space-scope loss.
+    pub(super) automatic_cut_scopes: Sharded<RoomOperationId, Option<RoomChannelId>>,
 }
 
 impl GovernanceSnapshot {
@@ -95,6 +97,7 @@ impl GovernanceSnapshot {
             statements: Sharded::default(),
             statement_free: Sharded::default(),
             automatic_cuts: Sharded::default(),
+            automatic_cut_scopes: Sharded::default(),
         }
     }
 
@@ -126,6 +129,7 @@ impl GovernanceSnapshot {
             statements,
             statement_free,
             automatic_cuts,
+            automatic_cut_scopes,
         );
         None
     }

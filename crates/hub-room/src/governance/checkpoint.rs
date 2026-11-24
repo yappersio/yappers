@@ -1816,6 +1816,7 @@ fn replaceable_writes(
         if record.removed
             || record.body().scope != scope
             || record.automatic_cut.is_some()
+            || graph.cut_tips.contains(&record.id())
             || !replaceable(&record.action)
         {
             continue;
@@ -2125,7 +2126,10 @@ fn stubs_over_history(
                 .or_default()
                 .push(node);
         }
-        if record.automatic_cut.is_none() && replaceable(&record.action) {
+        if record.automatic_cut.is_none()
+            && !graph.cut_tips.contains(&record.id())
+            && replaceable(&record.action)
+        {
             unpruned.insert(node);
         }
     }
@@ -2270,6 +2274,7 @@ fn stubs_oracle(
         if record.removed
             || record.body().scope != scope
             || record.automatic_cut.is_some()
+            || graph.cut_tips.contains(&record.id())
             || !replaceable(&record.action)
             || !covered_by(graph, node, tops)
         {

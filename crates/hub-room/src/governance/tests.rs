@@ -2826,6 +2826,11 @@ impl<'a> Story<'a> {
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::denial(&action).unwrap();
+        let control = if kind == RoomScopedDenialKind::MEMBER_LEFT {
+            control
+        } else {
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+        };
         let draft = self.builder.space_draft(&control);
         self.sign(author, draft, parents, Some((author_seq, previous)))
     }
@@ -3182,7 +3187,9 @@ impl<'a> Story<'a> {
             assignment_operation_id: assignment,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
+        let control = RoomScopedControlAction::role_unassigned(&action)
+            .unwrap()
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
         self.space_record(author, &control, parents)
     }
 
@@ -3266,7 +3273,9 @@ impl<'a> Story<'a> {
             appointment_operation_id: appointment,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::admin_removed(&action).unwrap();
+        let control = RoomScopedControlAction::admin_removed(&action)
+            .unwrap()
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
         self.space_record(author, &control, parents)
     }
 
@@ -5820,7 +5829,9 @@ fn denial_scope_cut_comes_from_the_frontier() {
         cutoffs: BoundedVec::new(Vec::new()).unwrap(),
         ext: Default::default(),
     };
-    let control = RoomScopedControlAction::denial(&action).unwrap();
+    let control = RoomScopedControlAction::denial(&action)
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
     let kick = story.space_record(0, &control, vec![first, second]);
     let concurrent = story.invite(3, AccountId::from_bytes([11; 32]), vec![second]);
 
@@ -5891,6 +5902,11 @@ fn crowded_denial<'a>(
         ext: Default::default(),
     };
     let control = RoomScopedControlAction::denial(&action).unwrap();
+    let control = if kind == RoomScopedDenialKind::MEMBER_LEFT {
+        control
+    } else {
+        control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+    };
     let denial = story.space_record(0, &control, vec![before[69]]);
     (story, denial, before)
 }
@@ -8654,7 +8670,8 @@ fn channel_checkpoint_with_a_later_space_loss() -> (Vec<GovernanceInput>, RoomOp
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
             ext: Default::default(),
         })
-        .unwrap(),
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
     );
     let _ = story.evaluator.current_state();
     let uses_before = story.evaluator.measurements().live_digest_uses;
@@ -14663,6 +14680,42 @@ fn automatic_cut_keeps_the_signed_prefix_and_cuts_a_later_stale_governance_use()
     evaluator.accept_cut_proof(&proof).unwrap();
     evaluator.insert(delayed);
     assert!(!verdict(&evaluator, fork_id).is_effective());
+}
+
+/// The review's M7: a manager client cannot bypass the cut by setting
+/// neither marker; an always-loss action is refused at encoding, and a role
+/// mask reduction is refused by the evaluator.
+#[test]
+fn a_plain_reduction_without_a_cut_is_rejected() {
+    let missing_cut = RoomScopedControlAction::role_unassigned(&RoomRoleUnassignedAction {
+        version: WireVersion::new(),
+        assignment_operation_id: RoomOperationId::from_bytes([1; 32]),
+        ext: Default::default(),
+    })
+    .unwrap();
+    assert!(encode_canonical_body(&missing_cut).is_err());
+
+    let cast = cast();
+    let mut story = Story::new(&cast, 143, plain_member_bits());
+    let role = story.define_role(0, RoomPermissions::MANAGE_CHANNELS, vec![]);
+    story.tick();
+    let control = RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
+        version: WireVersion::new(),
+        role_id: role,
+        name: RoomChannelName::new("Renamed".to_owned()).unwrap(),
+        permissions: RoomPermissions::NONE,
+        color: None,
+        badge: None,
+        hoist: false,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let update = story.space_record(0, &control, vec![role]);
+    let evaluator = assert_order_independent(&story, 143);
+    assert!(matches!(
+        verdict(&evaluator, update),
+        GovernanceVerdict::Reject(_)
+    ));
 }
 
 #[test]

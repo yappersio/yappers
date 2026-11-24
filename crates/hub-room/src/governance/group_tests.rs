@@ -340,7 +340,8 @@ fn group_custom_role_lifecycle_stays_without_effect() {
         assignment_operation_id: assigned,
         ext: Default::default(),
     })
-    .unwrap();
+    .unwrap()
+    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
     let removed = story.space_record(0, &unassign, vec![assigned]);
     assert_group_parity(
         &story,

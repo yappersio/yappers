@@ -6825,6 +6825,26 @@ impl GovernanceView for ScopedSpaceState {
             decode_governance_record(loss).is_ok_and(|record| record.action.is_statement_free())
         })
     }
+
+    fn operation_precedes(
+        &self,
+        ancestor: RoomOperationId,
+        descendant: RoomOperationId,
+    ) -> Option<bool> {
+        if ancestor == descendant {
+            return Some(true);
+        }
+        let mut current = descendant;
+        for _ in 0..=crate::MAX_SCOPED_LOG_ACTIONS {
+            let operation = self.admitted.get(&current)?;
+            let previous = operation.unsigned.id_body.previous_operation_id?;
+            if previous == ancestor {
+                return Some(true);
+            }
+            current = previous;
+        }
+        Some(false)
+    }
 }
 
 /// Where one operation sits among its author's chains in its channel: what

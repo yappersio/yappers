@@ -155,6 +155,17 @@ pub trait GovernanceView {
     fn automatic_cut(&self, _loss_id: RoomOperationId) -> Option<hub_core::wire::SparseMerkleRoot> {
         None
     }
+
+    /// Whether `descendant` lies on `ancestor`'s predecessor path, when this
+    /// view can tell. `None` means unknown; a caller judging a concrete
+    /// operation then cuts it conservatively.
+    fn operation_precedes(
+        &self,
+        _ancestor: RoomOperationId,
+        _descendant: RoomOperationId,
+    ) -> Option<bool> {
+        None
+    }
 }
 
 /// What a writer lane chain's anchors hold (P-SPACE-AUTHZ sections 1 and 2):
@@ -257,6 +268,7 @@ impl LaneChainId {
         LanePosition {
             chain: self,
             author_seq,
+            operation: None,
         }
     }
 
@@ -276,6 +288,9 @@ impl LaneChainId {
 pub struct LanePosition {
     pub chain: LaneChainId,
     pub author_seq: u64,
+    /// The exact operation at this position, when the caller judges a
+    /// concrete signed record (ADR 0066 fork discrimination).
+    pub operation: Option<RoomOperationId>,
 }
 
 impl LanePosition {
@@ -283,7 +298,11 @@ impl LanePosition {
     #[must_use]
     pub fn of(operation: &SignedRoomScopedOperation) -> Option<Self> {
         let chain = LaneChainId::of(operation)?;
-        Some(chain.at(operation.unsigned.id_body.author_seq))
+        Some(Self {
+            chain,
+            author_seq: operation.unsigned.id_body.author_seq,
+            operation: Some(operation.unsigned.operation_id),
+        })
     }
 }
 
@@ -526,7 +545,22 @@ fn record_verdict<G: GovernanceView>(
             return RecordVerdict::Cuts;
         }
         match anchors.automatic_cuts.get(&loss_id) {
-            Some(tip) if position.author_seq > tip.map_or(0, |tip| tip.seq) => {
+            Some(Some(tip)) => {
+                let on_path = position.operation.is_some_and(|operation| {
+                    operation == tip.operation
+                        || view
+                            .operation_precedes(tip.operation, operation)
+                            .unwrap_or(false)
+                });
+                if position.operation.is_some() {
+                    if !on_path {
+                        return RecordVerdict::Cuts;
+                    }
+                } else if position.author_seq > tip.seq {
+                    return RecordVerdict::Cuts;
+                }
+            }
+            Some(None) if position.operation.is_some() => {
                 return RecordVerdict::Cuts;
             }
             None => {

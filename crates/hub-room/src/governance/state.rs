@@ -817,8 +817,9 @@ impl GovernanceState {
             )
             .chain(
                 self.view
-                    .automatic_cuts
+                    .automatic_cut_scopes
                     .iter()
+                    .filter(|(_, channel)| channel.is_none())
                     .map(|(loss, _)| SpaceRowKey::AutomaticCut(*loss)),
             )
     }
@@ -1037,7 +1038,9 @@ impl GovernanceState {
                 }
             }
             SpaceRowKey::AutomaticCut(loss) => {
-                if let Some(root) = self.view.automatic_cut(loss) {
+                if self.view.automatic_cut_scopes.get(&loss).copied().flatten().is_none()
+                    && let Some(root) = self.view.automatic_cut(loss)
+                {
                     push(
                         CheckpointEntry::new(row::AUTOMATIC_CUT)
                             .id(loss.as_bytes())
@@ -1080,6 +1083,20 @@ impl GovernanceState {
         let mut rows: Vec<Vec<u8>> = Vec::new();
         let mut push = |entry: CheckpointEntry| rows.push(entry.into_bytes());
         let id = channel.as_bytes();
+        // ADR 0066: a channel-scope loss commits its root in this channel's
+        // checkpoint, never in the Space's.
+        for (loss, scope) in self.view.automatic_cut_scopes.iter() {
+            if scope.as_ref() != Some(&channel) {
+                continue;
+            }
+            if let Some(root) = self.view.automatic_cut(*loss) {
+                push(
+                    CheckpointEntry::new(row::AUTOMATIC_CUT)
+                        .id(loss.as_bytes())
+                        .id(root.as_bytes()),
+                );
+            }
+        }
         if let Some(synced) = self.permission_syncs.get(&channel) {
             let entry = CheckpointEntry::new(row::PERMISSION_SYNC)
                 .id(id)
@@ -3824,5 +3841,50 @@ mod member_range_tests {
                 .is_some_and(|mask| !mask.contains(RoomPermissions::MANAGE_SOUNDS))
         );
         assert_eq!(GovernanceState::take_member_visits_for_test(), 0);
+    }
+
+    /// ADR 0066: a channel-scope cut root belongs to that channel's
+    /// checkpoint rows, not to the Space's, so a member who cannot read the
+    /// channel computes the same Space commitment.
+    #[test]
+    fn a_private_channel_cut_root_is_not_in_the_space_checkpoint() {
+        let room = RoomId::from_bytes([1; 32]);
+        let channel = RoomChannelId::from_bytes([2; 32]);
+        let space_loss = RoomOperationId::from_bytes([3; 32]);
+        let channel_loss = RoomOperationId::from_bytes([4; 32]);
+        let mut state = GovernanceState::empty(room);
+        let mut view = GovernanceSnapshot::empty();
+        view.automatic_cuts
+            .insert(space_loss, hub_core::wire::SparseMerkleRoot::from_bytes([5; 32]));
+        view.automatic_cut_scopes.insert(space_loss, None);
+        view.automatic_cuts.insert(
+            channel_loss,
+            hub_core::wire::SparseMerkleRoot::from_bytes([6; 32]),
+        );
+        view.automatic_cut_scopes
+            .insert(channel_loss, Some(channel));
+        state.view = Arc::new(view);
+
+        let has_cut = |rows: &[Vec<u8>]| rows.iter().any(|row| row.first() == Some(&46));
+        assert!(has_cut(&state.space_checkpoint_entries()));
+        assert_eq!(
+            state
+                .space_checkpoint_entries()
+                .iter()
+                .filter(|row| row.first() == Some(&46))
+                .count(),
+            1,
+            "the channel root stays out of the Space rows"
+        );
+        assert!(has_cut(&state.channel_checkpoint_entries(channel)));
+        assert_eq!(
+            state
+                .channel_checkpoint_entries(channel)
+                .iter()
+                .filter(|row| row.first() == Some(&46))
+                .count(),
+            1,
+            "the channel checkpoint commits its own root"
+        );
     }
 }
