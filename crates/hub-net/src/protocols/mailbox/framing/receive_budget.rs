@@ -9,12 +9,12 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// Initial body allocation and subsequent growth quantum; headers cannot reserve more.
-pub const RECEIVE_CHUNK_BYTES: usize = 64 * 1024;
 /// One connection's encoded receive share under the service-wide 32-MiB ceiling.
 pub const CONNECTION_RECEIVE_BYTES: usize = 2 * 1024 * 1024;
-/// One direct IP or relayed endpoint's share across all its current connections.
+/// One direct IP or relayed endpoint's byte share across all its current connections.
 pub const SOURCE_RECEIVE_BYTES: usize = 8 * 1024 * 1024;
+/// Incomplete frames one source may hold, so cheap headers cannot accumulate tasks.
+pub const SOURCE_INCOMPLETE_FRAMES: usize = 128;
 // Bounds weak registry bookkeeping independently from how quickly peers reconnect.
 const MAX_RECEIVE_SOURCES: usize = 4096;
 
@@ -24,14 +24,20 @@ pub(super) enum BudgetSource {
     Direct(IpAddr),
 }
 
+#[derive(Debug)]
+struct SourceBudget {
+    bytes: Arc<Semaphore>,
+    frames: Arc<Semaphore>,
+}
+
 /// Shared encoded receive admission, optionally narrowed to one connection/source.
-/// Reservations grow with received chunks; unknown declared lengths allocate no
-/// complete body and cannot consume the global allowance on their own.
+/// Reservations grow with received bytes; header-only frames reserve no body and
+/// each source also bounds how many incomplete frames it can hold.
 #[derive(Clone, Debug)]
 pub struct ReceiveBudget {
     global: Arc<Semaphore>,
-    sources: Arc<Mutex<BTreeMap<BudgetSource, Weak<Semaphore>>>>,
-    source: Option<Arc<Semaphore>>,
+    sources: Arc<Mutex<BTreeMap<BudgetSource, Weak<SourceBudget>>>>,
+    source: Option<Arc<SourceBudget>>,
     connection: Option<Arc<Semaphore>>,
 }
 impl Default for ReceiveBudget {
@@ -62,7 +68,10 @@ impl ReceiveBudget {
             if registry.len() >= MAX_RECEIVE_SOURCES {
                 return Err(ClientError::Capacity);
             }
-            let budget = Arc::new(Semaphore::new(SOURCE_RECEIVE_BYTES));
+            let budget = Arc::new(SourceBudget {
+                bytes: Arc::new(Semaphore::new(SOURCE_RECEIVE_BYTES)),
+                frames: Arc::new(Semaphore::new(SOURCE_INCOMPLETE_FRAMES)),
+            });
             registry.insert(source, Arc::downgrade(&budget));
             budget
         };
@@ -87,10 +96,22 @@ impl ReceiveBudget {
     pub fn source_available_bytes(&self) -> Option<usize> {
         self.source
             .as_ref()
-            .map(|budget| budget.available_permits())
+            .map(|budget| budget.bytes.available_permits())
     }
     pub(super) fn reserve(&self, bytes: usize) -> Result<ReceivePermit, ClientError> {
-        let mut reservation = ReceivePermit { chunks: Vec::new() };
+        let frame = self
+            .source
+            .as_ref()
+            .map(|budget| {
+                Arc::clone(&budget.frames)
+                    .try_acquire_owned()
+                    .map_err(|_| ClientError::Capacity)
+            })
+            .transpose()?;
+        let mut reservation = ReceivePermit {
+            chunks: Vec::new(),
+            _frame: frame,
+        };
         reservation.grow(self, bytes)?;
         Ok(reservation)
     }
@@ -99,6 +120,7 @@ impl ReceiveBudget {
 /// Keeps every received chunk charged until its decoded frame is dropped.
 pub struct ReceivePermit {
     chunks: Vec<Charge>,
+    _frame: Option<OwnedSemaphorePermit>,
 }
 struct Charge {
     _global: OwnedSemaphorePermit,
@@ -114,7 +136,11 @@ impl ReceivePermit {
                 .map_err(|_| ClientError::Capacity)
         };
         let global = take(&budget.global)?;
-        let source = budget.source.as_ref().map(take).transpose()?;
+        let source = budget
+            .source
+            .as_ref()
+            .map(|source| take(&source.bytes))
+            .transpose()?;
         let connection = budget.connection.as_ref().map(take).transpose()?;
         self.chunks.push(Charge {
             _global: global,

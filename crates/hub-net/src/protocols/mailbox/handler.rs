@@ -149,6 +149,7 @@ impl<S: MailboxService> MailboxHandler<S> {
         recv: &mut ScopedControlledRecvStream,
     ) -> Result<(), ClientError> {
         let deadline = Instant::now() + framing::FRAME_DEADLINE;
+        let account = self.service.response_account(session);
         let received = framing::read_frame(recv, receive).await?;
         let received_wire_bytes = received.received_bytes();
         let (decoded, receive_permit) = received.into_parts();
@@ -170,6 +171,7 @@ impl<S: MailboxService> MailboxHandler<S> {
                     Vec::new(),
                     framing::REPLY_OVERHEAD_BYTES,
                     response_budget,
+                    account,
                 );
                 let response = context
                     .clone()
@@ -192,7 +194,7 @@ impl<S: MailboxService> MailboxHandler<S> {
         } else {
             Vec::new()
         };
-        let context = ResponseContext::new(id, kind, get_ids, maximum, response_budget);
+        let context = ResponseContext::new(id, kind, get_ids, maximum, response_budget, account);
         let response = match decoded.payload {
             PayloadStatus::Unknown { .. } => {
                 let reply = decoded
