@@ -35,13 +35,13 @@ pub fn parse(text: &str) -> RelaySample {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (name, value) = match line.rsplit_once(char::is_whitespace) {
-            Some(parts) => parts,
-            None => continue,
+        let mut fields = line.split_whitespace();
+        let Some(name) = fields.next() else {
+            continue;
         };
-        let value: f64 = match value.parse() {
-            Ok(value) => value,
-            Err(_) => continue,
+        let value: f64 = match fields.next().and_then(|value| value.parse().ok()) {
+            Some(value) => value,
+            None => continue,
         };
         if !value.is_finite() {
             continue;
