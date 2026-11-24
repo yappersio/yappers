@@ -619,6 +619,7 @@ pub fn run() {
             webxdc::webxdc_forget_instance,
             webxdc::webxdc_instances,
             webxdc::webxdc_instance,
+            webxdc::webxdc_manifest,
             webxdc::webxdc_send_instance,
             webxdc::webxdc_channel_instance,
             webxdc::webxdc_send_channel_instance,

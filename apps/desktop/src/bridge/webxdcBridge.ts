@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import { parseSpaceAttachmentSelection, type SpaceAttachmentSelection } from "./backend";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
 import type { Locale } from "../i18n/locale";
@@ -60,6 +61,62 @@ export interface WebxdcChannelInstance {
 
 /** A DM's or a channel's instance: what the card, the pane and App info show. */
 export type WebxdcAnyInstance = WebxdcInstance | WebxdcChannelInstance;
+
+/** One `[yappers.l10n.<lang>]` entry; either field may be absent and falls back to the base text. */
+export interface WebxdcManifestLocalized {
+  name: string | null;
+  description: string | null;
+}
+
+/** What a Yapp says about itself in `[yappers]` (`ManifestMetadata` in the host). */
+export interface WebxdcManifest {
+  description: string | null;
+  author: string | null;
+  homepage: string | null;
+  categories: string[];
+  icon: string | null;
+  l10n: Readonly<Record<string, WebxdcManifestLocalized>>;
+}
+
+const MANIFEST_KEYS = ["description", "author", "homepage", "categories", "icon", "l10n"] as const;
+const LOCALIZED_KEYS = ["name", "description"] as const;
+const MANIFEST_CATEGORIES = new Set(["games", "productivity", "social", "tools", "fun"]);
+
+function optionalText(value: unknown, field: string): string | null {
+  if (value === null) return null;
+  assertText(value, field);
+  return value;
+}
+
+export function parseWebxdcManifest(value: unknown): WebxdcManifest {
+  const dto = record(value, "Yapp manifest");
+  exactKeys(dto, MANIFEST_KEYS, "Yapp manifest");
+  const categories = array(dto.categories, "Yapp manifest categories");
+  if (categories.length > 5 || !categories.every((category) => typeof category === "string" && MANIFEST_CATEGORIES.has(category))) {
+    throw new BridgeValidationError("Yapp manifest categories are invalid");
+  }
+  const l10n = record(dto.l10n, "Yapp manifest l10n");
+  const localized: Record<string, WebxdcManifestLocalized> = Object.create(null);
+  for (const [language, entry] of Object.entries(l10n)) {
+    if (!/^[A-Za-z][A-Za-z0-9-]{1,34}$/u.test(language)) {
+      throw new BridgeValidationError("Yapp manifest language is invalid");
+    }
+    const text = record(entry, "Yapp manifest localized text");
+    exactKeys(text, LOCALIZED_KEYS, "Yapp manifest localized text");
+    localized[language] = {
+      name: optionalText(text.name, "Yapp manifest localized name"),
+      description: optionalText(text.description, "Yapp manifest localized description"),
+    };
+  }
+  return {
+    description: optionalText(dto.description, "Yapp manifest description"),
+    author: optionalText(dto.author, "Yapp manifest author"),
+    homepage: optionalText(dto.homepage, "Yapp manifest homepage"),
+    categories: categories as string[],
+    icon: optionalText(dto.icon, "Yapp manifest icon"),
+    l10n: localized,
+  };
+}
 
 /**
  * Webxdc S6: an app room's current pin (`WebxdcAppRoomPinDto`): the app, its version (the bundle
@@ -241,6 +298,15 @@ export async function webxdcInstances(peerAccountId: string): Promise<WebxdcInst
   return array(await invoke<unknown>("webxdc_instances", { peerAccountId }), "Mini app instances").map(parseWebxdcInstance);
 }
 
+/** The trust card's self-description, read from the exact bundle this device would run. */
+export async function webxdcManifest(instance: string, expectedBundleHash: string): Promise<WebxdcManifest> {
+  assertHexId(instance, "instance");
+  if (!SHA256.test(expectedBundleHash)) throw new BridgeValidationError("Yapp manifest hash is invalid");
+  return parseWebxdcManifest(await invoke<unknown>("webxdc_manifest", {
+    request: { instance, expectedBundleHash },
+  }));
+}
+
 /** Send one verified `.xdc` into a DM as a new instance. */
 export async function webxdcSendInstance(peerAccountId: string, fileName: string, bundle: Uint8Array): Promise<string> {
   assertScopedId(peerAccountId, "peerAccountId");
@@ -409,6 +475,71 @@ export function listenWebxdcSendRefused(onRefused: (refused: WebxdcSendRefused) 
       return;
     }
     onRefused(refused);
+  });
+}
+
+/** Standard webxdc `sendToChat`: the host staged a draft for one conversation. */
+export const WEBXDC_DRAFT_EVENT = "webxdc-draft";
+
+export type WebxdcDraftTarget =
+  | { kind: "dm"; peerAccountId: string }
+  | { kind: "space"; spaceId: string; channelId: string };
+
+export interface WebxdcDraftEvent {
+  instance: string;
+  target: WebxdcDraftTarget;
+  text: string;
+  /** The file the app attached, already staged as this conversation's selection. */
+  selection: SpaceAttachmentSelection | null;
+}
+
+export function webxdcDraftKey(target: WebxdcDraftTarget): string {
+  return target.kind === "dm"
+    ? `dm:${target.peerAccountId}`
+    : `space:${target.spaceId}:${target.channelId}`;
+}
+
+export function parseWebxdcDraft(value: unknown): WebxdcDraftEvent {
+  const dto = record(value, "Yapp draft");
+  exactKeys(dto, ["instance", "target", "text", "selection"], "Yapp draft");
+  assertHexId(dto.instance, "Yapp draft instance");
+  assertText(dto.text, "Yapp draft text");
+  const target = record(dto.target, "Yapp draft target");
+  let parsedTarget: WebxdcDraftTarget;
+  if (target.kind === "dm") {
+    exactKeys(target, ["kind", "peerAccountId"], "Yapp draft target");
+    assertScopedId(target.peerAccountId, "Yapp draft peer");
+    parsedTarget = { kind: "dm", peerAccountId: target.peerAccountId };
+  } else if (target.kind === "space") {
+    exactKeys(target, ["kind", "spaceId", "channelId"], "Yapp draft target");
+    assertScopedId(target.spaceId, "Yapp draft Space");
+    assertScopedId(target.channelId, "Yapp draft channel");
+    parsedTarget = {
+      kind: "space",
+      spaceId: target.spaceId,
+      channelId: target.channelId,
+    };
+  } else {
+    throw new BridgeValidationError("Yapp draft target is invalid");
+  }
+  return {
+    instance: dto.instance,
+    target: parsedTarget,
+    text: dto.text,
+    selection: dto.selection === null ? null : parseSpaceAttachmentSelection(dto.selection),
+  };
+}
+
+/** Hands on every well-formed draft; a malformed event is ignored. */
+export function listenWebxdcDraft(onDraft: (draft: WebxdcDraftEvent) => void): Promise<UnlistenFn> {
+  return listen<unknown>(WEBXDC_DRAFT_EVENT, (event) => {
+    let draft: WebxdcDraftEvent;
+    try {
+      draft = parseWebxdcDraft(event.payload);
+    } catch {
+      return;
+    }
+    onDraft(draft);
   });
 }
 

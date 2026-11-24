@@ -491,6 +491,18 @@
   white-space: nowrap;
 }
 
+.hub-scope-webxdc-gate.hub-part-trust-description {
+  margin: 0;
+  color: var(--hub-text-body);
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-webxdc-gate.hub-part-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1);
+}
+
 .hub-scope-webxdc-gate.hub-part-trust .hub-scope-message-info.hub-part-row > dd {
   overflow-wrap: anywhere;
 }

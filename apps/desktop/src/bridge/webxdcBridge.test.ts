@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   parseWebxdcAppRoom,
   parseWebxdcChannelInstance,
+  parseWebxdcDraft,
   parseWebxdcInstance,
+  parseWebxdcManifest,
   parseWebxdcRealtimeChange,
   parseWebxdcStatus,
   webxdcAppRoom,
@@ -44,6 +46,53 @@ describe("mini app bridge", () => {
     expect(() => parseWebxdcInstance({ ...instance, url: "https://example.com" })).toThrow();
     expect(() => parseWebxdcInstance({ ...instance, context: "web" })).toThrow();
     expect(() => parseWebxdcInstance({ ...instance, instance: "../x" })).toThrow();
+  });
+
+  it("reads a Yapp's manifest self-description and its language fallback", () => {
+    const manifest = parseWebxdcManifest({
+      description: "Play chess.",
+      author: "Yappers",
+      homepage: "https://yappers.io/yapps/chess",
+      categories: ["games"],
+      icon: "assets/icon.svg",
+      l10n: { tr: { name: "Satranç", description: null } },
+    });
+    expect(manifest.categories).toEqual(["games"]);
+    expect(manifest.l10n.tr).toEqual({ name: "Satranç", description: null });
+    expect(() => parseWebxdcManifest({
+      description: null, author: null, homepage: null, categories: ["other"], icon: null, l10n: {},
+    })).toThrow();
+    expect(() => parseWebxdcManifest({
+      description: null, author: null, homepage: null, categories: [], icon: null, l10n: {},
+      extra: true,
+    })).toThrow();
+  });
+
+  it("reads a sendToChat draft for a DM or a Space channel", () => {
+    const selection = {
+      selectionToken: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+      files: [{ fileName: "hello.txt", sizeBytes: "5" }],
+      expiresAtMs: "1700000000000",
+      generation: 0,
+    };
+    expect(parseWebxdcDraft({
+      instance: "a".repeat(32),
+      target: { kind: "dm", peerAccountId: "b".repeat(64) },
+      text: "hello",
+      selection,
+    }).target).toEqual({ kind: "dm", peerAccountId: "b".repeat(64) });
+    expect(parseWebxdcDraft({
+      instance: "a".repeat(32),
+      target: { kind: "space", spaceId: "c".repeat(64), channelId: "d".repeat(64) },
+      text: "",
+      selection: null,
+    }).target).toEqual({ kind: "space", spaceId: "c".repeat(64), channelId: "d".repeat(64) });
+    expect(() => parseWebxdcDraft({
+      instance: "a".repeat(32),
+      target: { kind: "group", peerAccountId: "b".repeat(64) },
+      text: "hello",
+      selection: null,
+    })).toThrow();
   });
 
   it("reads a realtime change and refuses any other shape", () => {

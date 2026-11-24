@@ -444,6 +444,45 @@ pub(crate) async fn webxdc_instance(
         .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WebxdcManifestRequest {
+    pub(crate) instance: String,
+    pub(crate) expected_bundle_hash: String,
+}
+
+/// The self-description inside a Yapp's manifest, for the trust card. The
+/// bundle is read and hash-checked through the same path an open takes, so the
+/// card describes the bytes this device would actually run.
+#[tauri::command]
+pub(crate) async fn webxdc_manifest(
+    state: Active,
+    request: WebxdcManifestRequest,
+) -> Result<archive::ManifestMetadata, CommandError> {
+    let expected = parse_bundle_hash(&request.expected_bundle_hash)?;
+    let prepared = state
+        .webxdc_storage_open(&request.instance, Some(expected))
+        .await
+        .map_err(|error| match error {
+            crate::state::webxdc::WebxdcHostError::BundleUnavailable => {
+                CommandError::from_code("webxdc_bundle_missing")
+            }
+            crate::state::webxdc::WebxdcHostError::BundleMismatch => {
+                CommandError::from_code("webxdc_bundle_mismatch")
+            }
+            crate::state::webxdc::WebxdcHostError::BundleChanged => {
+                CommandError::from_code("webxdc_bundle_changed")
+            }
+            crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
+                CommandError::from_code("webxdc_instance_missing")
+            }
+            _ => CommandError::from_code("webxdc_storage_unavailable"),
+        })?;
+    archive::XdcArchive::summary(&prepared.bundle)
+        .map(|summary| summary.metadata)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))
+}
+
 /// Webxdc S5: one group or Space text channel message's mini app, as its card shows it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
