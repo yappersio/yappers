@@ -646,7 +646,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
         eprintln!("yappers-swarm: {error}");
         return ExitCode::from(2);
     }
-    if all_devices.iter().any(|device| !hosts.assigned(device)) {
+    if all_devices.iter().any(|device| !hosts.assigned(device))
+        || plan
+            .devices
+            .iter()
+            .any(|device| !hosts.assigned(&device.id))
+    {
         eprintln!("yappers-swarm: host placement missed a device");
         return ExitCode::from(2);
     }
