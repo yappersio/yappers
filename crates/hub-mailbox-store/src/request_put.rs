@@ -113,6 +113,18 @@ impl Store {
                     verified,
                 )?;
             }
+            if admission.pool == PoolKind::PUBLIC
+                && crate::pools::sender_resident(
+                    tx,
+                    admission.allocation,
+                    &context.remote_endpoint,
+                )?
+                .is_some()
+            {
+                // One outstanding request per sender and target. Exact committed
+                // retries returned above; this is a genuinely different request.
+                return Err(StoreError::RetryLater);
+            }
             crate::work_floor::take_request(tx, admission.stranger(context), now)?;
             let reply = self.admit_copy_tx(
                 tx,
@@ -124,7 +136,7 @@ impl Store {
                     author_slot: None,
                     grant: None,
                     pool: admission.pool,
-                    sender_age: admission.sender_age,
+                    sender: (admission.pool == PoolKind::PUBLIC).then_some(context.remote_endpoint),
                 },
                 now,
             )?;
@@ -206,12 +218,11 @@ impl Store {
             }
             _ => return Err(StoreError::Denied),
         };
-        let sender_age = if pool == PoolKind::PUBLIC {
-            let age = crate::work_floor::sender_age(tx, &context.remote_endpoint, now)?;
-            Some(u16::try_from(age).unwrap_or(u16::MAX))
-        } else {
-            None
-        };
+        if let Some(proof) = &proof {
+            // A spent or expired offer keeps its exact refusal even when the
+            // sender already holds a resident request.
+            crate::request_work::check_proof_nonce(tx, &self.config, proof, now)?;
+        }
         let admission = RequestAdmission {
             allocation,
             plan: roster.plan.decode()?,
@@ -219,7 +230,6 @@ impl Store {
             pool,
             proof,
             limit,
-            sender_age,
         };
         // The budget is the sender's, never the target's; one spammer
         // exhausts only its own (owner decision 2026-11-22).
@@ -244,7 +254,6 @@ struct RequestAdmission {
     pool: PoolKind,
     proof: Option<WorkProof>,
     limit: u16,
-    sender_age: Option<u16>,
 }
 
 impl RequestAdmission {

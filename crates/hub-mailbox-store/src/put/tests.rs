@@ -332,6 +332,28 @@ fn unknown_metadata_is_parked_without_stopping_pending_or_later_get_ids() {
     assert!(results[1].as_ref().unwrap().last);
 }
 
+/// Ordinary body growth cannot consume the protected disk headroom; ACKs and
+/// expiry still run because their transactions release rather than grow bodies.
+#[test]
+fn ordinary_body_growth_respects_the_capacity_probe() {
+    let free = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(64 * 1024 * 1024 * 1024));
+    let probe = std::sync::Arc::clone(&free);
+    let f = Fixture::with_config(1, move |config| {
+        config.capacity_probe = Some(std::sync::Arc::new(move |_| {
+            Ok(probe.load(std::sync::atomic::Ordering::SeqCst))
+        }));
+    });
+    free.store(1024 * 1024, std::sync::atomic::Ordering::SeqCst);
+    let request = copy_request(&f, 71, Wake::NONE);
+    assert!(
+        f.store
+            .put(f.clock, Some(&f.actors[0]), &f.context(0, 50), &request)
+            .is_err()
+    );
+    free.store(64 * 1024 * 1024 * 1024, std::sync::atomic::Ordering::SeqCst);
+    submit(&f, &request);
+}
+
 #[test]
 fn expiry_fence_survives_equality_and_unhealthy_clock_refuses_pruning() {
     let mut f = Fixture::new(1);

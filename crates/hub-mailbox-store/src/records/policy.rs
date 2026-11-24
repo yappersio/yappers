@@ -99,7 +99,12 @@ pub(super) fn global_budget(
         return Err(StoreError::Full);
     }
     let pressure = config.record_bytes / 4 * 3;
-    let share = (config.record_bytes / u64::from(global.allocations.max(1)))
+    // Only allocations with records share the budget; empty Sybil allocations
+    // must not dilute an active account's publication share.
+    let holders = global
+        .record_allocations
+        .saturating_add(u32::from(allocation.record_bytes == 0));
+    let share = (config.record_bytes / u64::from(holders.max(1)))
         .max(256 * 1024)
         .min(plan_budget(config, plan, kind));
     let default = Plan::DEFAULT_CERTIFICATE;

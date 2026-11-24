@@ -22,9 +22,9 @@ impl super::super::limits::WireMaximum for PoolKind {
 crate::codec::extensions! {
     /// Optional resident-metadata fields; every one is ignorable.
     pub struct CopyMetaExtensions {
-        /// A public request's sender age in days when it was admitted; when
-        /// the target's pool is full the youngest sender's request goes first.
-        2 => sender_age: u16,
+        /// A public request's transport sender, so one sender holds one resident
+        /// request per target and displacement never silently drops a newer one.
+        2 => sender: [u8; 32],
     }
 }
 

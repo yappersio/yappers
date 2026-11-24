@@ -1,25 +1,25 @@
-//! Stranger request pools stay bounded store-wide and favor established
-//! senders (owner decision 2026-11-22).
+//! Stranger request pools stay bounded store-wide and per sender.
 //!
 //! - **Store-wide reserve.** Every resident public or invitation request is
 //!   charged to one store-wide total, refused with `Full` past
 //!   `StoreConfig::request_pool_bytes` or once records plus pools would pass
 //!   the record budget, so the larger per-allocation pools cannot outgrow
 //!   the disk.
-//! - **Youngest first.** A resident public request remembers its sender's
-//!   age (`CopyMetaRow` ext). When a target's public pool is full, a request
-//!   from an older sender displaces the request of the youngest sender, never
-//!   one of equal or greater age, so a flood of fresh endpoints cannot keep
-//!   established senders out.
+//! - **One resident request per sender and target.** A resident public request
+//!   snapshots its transport sender (`CopyMetaRow` ext). A second request from
+//!   the same sender waits instead of occupying another pool slot, so filling a
+//!   target needs many distinct senders rather than one endpoint's hourly quota.
+//! - **No silent displacement.** A full pool refuses the newcomer; it never
+//!   terminalizes an unread request whose sender was told `COMMITTED`.
 //!
 //! Both live in `RATES` under tags no other key uses: the total at
-//! `[POOL_TOTAL]`, the age index at `REQUEST_AGE || allocation || age (u16
-//! BE) || sequence (u64 BE)` with the copy ID as value. Terminalizing a copy
-//! removes its index entry, so the index never outgrows the resident pool.
+//! `[POOL_TOTAL]`, the sender index at `REQUEST_SENDER || allocation || sender`
+//! with the copy ID as value. Terminalizing a copy removes its index entry, so
+//! the index never outgrows the resident pool.
 
 use crate::transaction::WriteTransaction;
 use crate::{
-    Result, StoreConfig, StoreError, counters, data, schema,
+    Result, StoreConfig, StoreError, counters, schema,
     tables::{self, ReadTables},
 };
 use hub_core::mailbox::{
@@ -28,7 +28,7 @@ use hub_core::mailbox::{
 };
 
 const POOL_TOTAL: &[u8] = &[0xb9];
-const REQUEST_AGE: u8 = 0xb8;
+const REQUEST_SENDER: u8 = 0xb8;
 
 /// The resident request bytes of the whole store.
 pub(crate) fn total(tx: &impl ReadTables) -> Result<u64> {
@@ -105,77 +105,58 @@ pub(crate) fn check_reserve(tx: &impl ReadTables, config: &StoreConfig, charge: 
     Ok(())
 }
 
-fn age_prefix(allocation: AllocationId) -> Vec<u8> {
-    [&[REQUEST_AGE][..], allocation.as_bytes()].concat()
-}
-
-fn age_key(row: &CopyMetaRow, age: u16) -> Vec<u8> {
+fn sender_key(allocation: AllocationId, sender: &[u8; 32]) -> Vec<u8> {
     [
-        age_prefix(row.allocation).as_slice(),
-        &age.to_be_bytes(),
-        &row.sequence.to_be_bytes(),
+        &[REQUEST_SENDER][..],
+        allocation.as_bytes(),
+        sender.as_slice(),
     ]
     .concat()
 }
 
-/// Indexes a new resident public request by its sender's age.
+/// The resident public request `sender` already holds for `allocation`, if any.
+pub(crate) fn sender_resident(
+    tx: &impl ReadTables,
+    allocation: AllocationId,
+    sender: &[u8; 32],
+) -> Result<Option<CopyId>> {
+    tables::raw_get(tx, schema::RATES, &sender_key(allocation, sender))?
+        .map(|bytes| {
+            bytes
+                .as_slice()
+                .try_into()
+                .map(CopyId::from_bytes)
+                .map_err(|_| StoreError::Integrity)
+        })
+        .transpose()
+}
+
+/// Indexes a new resident public request by its transport sender.
 pub(crate) fn index(tx: &WriteTransaction, row: &CopyMetaRow) -> Result<()> {
     if row.pool == PoolKind::PUBLIC
-        && let Some(age) = row.ext.sender_age
+        && let Some(sender) = row.ext.sender
     {
         tables::raw_put(
             tx,
             schema::RATES,
-            &age_key(row, age),
+            &sender_key(row.allocation, &sender),
             row.header.decode()?.copy_id.as_bytes(),
         )?;
     }
     Ok(())
 }
 
-/// Removes a terminal copy's age index entry.
+/// Removes a terminal copy's sender index entry.
 pub(crate) fn unindex(tx: &WriteTransaction, row: &CopyMetaRow) -> Result<()> {
     if row.pool == PoolKind::PUBLIC
-        && let Some(age) = row.ext.sender_age
+        && let Some(sender) = row.ext.sender
     {
-        tables::delete(tx, schema::RATES, &age_key(row, age))?;
+        let key = sender_key(row.allocation, &sender);
+        if tables::raw_get(tx, schema::RATES, &key)?.as_deref()
+            == Some(row.header.decode()?.copy_id.as_bytes().as_slice())
+        {
+            tables::delete(tx, schema::RATES, &key)?;
+        }
     }
     Ok(())
-}
-
-/// Terminalizes the youngest sender's resident public request to
-/// `allocation` when that sender is younger than `age`. False when no
-/// younger request is resident.
-pub(crate) fn displace_younger(
-    tx: &WriteTransaction,
-    allocation: AllocationId,
-    age: u16,
-) -> Result<bool> {
-    let prefix = age_prefix(allocation);
-    let Some((key, value)) = tables::scan_prefix(tx, schema::RATES, &prefix, None, 1, 1024)?
-        .into_iter()
-        .next()
-    else {
-        return Ok(false);
-    };
-    let youngest = key
-        .get(33..35)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(u16::from_be_bytes)
-        .ok_or(StoreError::Integrity)?;
-    if youngest >= age {
-        return Ok(false);
-    }
-    let id = CopyId::from_bytes(value.try_into().map_err(|_| StoreError::Integrity)?);
-    match data::metadata(tx, id)? {
-        Some(row) if row.pool == PoolKind::PUBLIC && row.allocation == allocation => {
-            data::terminalize_copy_tx(tx, &row, false)?;
-            Ok(true)
-        }
-        // An entry without its copy cannot hold space; drop it.
-        _ => {
-            tables::delete(tx, schema::RATES, &key)?;
-            Ok(false)
-        }
-    }
 }

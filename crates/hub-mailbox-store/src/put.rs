@@ -35,8 +35,8 @@ pub(crate) struct Placement<'a> {
     pub(crate) author_slot: Option<SlotId>,
     pub(crate) grant: Option<&'a Grant>,
     pub(crate) pool: PoolKind,
-    /// A public request's sender age in days (`pools.rs`).
-    pub(crate) sender_age: Option<u16>,
+    /// A public request's transport sender (`pools.rs`).
+    pub(crate) sender: Option<[u8; 32]>,
 }
 
 impl Store {
@@ -104,7 +104,7 @@ impl Store {
             author_slot: access.own_slot,
             grant: access.grant_policy.as_ref(),
             pool: PoolKind::ORDINARY,
-            sender_age: None,
+            sender: None,
         };
         self.admit_copy_tx(tx, &request.copy, placement, now)
     }
@@ -277,31 +277,16 @@ impl Store {
                 ),
                 _ => return Err(StoreError::Unsupported),
             };
-            let fitted = eviction::ensure(
+            // A full pool refuses explicitly; it never deletes a resident
+            // stranger request that its sender was told was committed.
+            eviction::ensure(
                 tx,
                 scope,
                 maximum,
                 crate::policy::pool_bytes(maximum),
                 charge,
                 &mut budget,
-            );
-            // A full public pool: an older sender displaces the youngest.
-            if matches!(fitted, Err(StoreError::Quota))
-                && placement.pool == PoolKind::PUBLIC
-                && let Some(age) = placement.sender_age
-                && crate::pools::displace_younger(tx, placement.allocation, age)?
-            {
-                eviction::ensure(
-                    tx,
-                    scope,
-                    maximum,
-                    crate::policy::pool_bytes(maximum),
-                    charge,
-                    &mut budget,
-                )?;
-            } else {
-                fitted?;
-            }
+            )?;
             let requests = crate::policy::PUBLIC_POOL_ITEMS + crate::policy::INVITATION_POOL_ITEMS;
             eviction::ensure(
                 tx,
@@ -312,6 +297,9 @@ impl Store {
                 &mut budget,
             )?;
         }
+        // Resident body growth is physical protected growth too: it must leave
+        // the configured inbox/control headroom instead of consuming the disk.
+        tx.mark_control_growth()?;
         let mut usage = counters::allocation_usage(tx, placement.allocation)?;
         let sequence = usage.next_sequence;
         usage.next_sequence = sequence.checked_add(1).ok_or(StoreError::Integrity)?;
@@ -327,8 +315,8 @@ impl Store {
             author_slot: placement.author_slot,
             pool: placement.pool,
             ext: hub_core::mailbox::storage_types::data_rows::CopyMetaExtensions {
-                sender_age: placement
-                    .sender_age
+                sender: placement
+                    .sender
                     .filter(|_| placement.pool == PoolKind::PUBLIC),
                 ..Default::default()
             },

@@ -677,32 +677,21 @@ fn young_senders_pay_a_targets_load_and_established_ones_do_not() {
     assert_eq!(floor(old), 0);
 }
 
-/// When a target's public pool is full, an older sender's request displaces
-/// the youngest sender's, never one of equal or greater age.
+/// A full public pool refuses a newcomer explicitly and keeps every resident
+/// request; it never terminalizes one whose sender was told COMMITTED.
 #[test]
-fn a_full_public_pool_displaces_the_youngest_senders_request() {
+fn a_full_public_pool_refuses_instead_of_displacing_a_resident_request() {
     let fixture = Fixture::new(1);
     install(&fixture, &policy(&fixture, 9, true), 1);
     let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
-    let last = u32::try_from(today).unwrap();
     let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
-    // The first request comes from a fresh endpoint, the rest from aged ones.
-    fixture
-        .store
-        .request_put(
-            fixture.clock,
-            &requester(&fixture, 1, 1),
-            &public_from(&fixture, 1, 9, 1, [1; 32], 0),
-        )
-        .unwrap()
-        .into_outcome();
-    for id in 2..=pool + 1 {
+    for id in 1..=pool {
         set_sender_row(
             &fixture,
             crate::work_floor::SENDER_AGE,
             [id; 32],
             today - 5,
-            last,
+            u32::try_from(today).unwrap(),
         );
         let reply = fixture
             .store
@@ -723,16 +712,13 @@ fn a_full_public_pool_displaces_the_youngest_senders_request() {
             .read(|tx| Ok(tables::raw_get(tx, schema::COPY_META, &[id; 32])?.is_some()))
             .unwrap()
     };
-    assert!(!resident(1), "the youngest sender's request made room");
-    assert!(resident(2) && resident(pool + 1));
-    // Every remaining request is from an equally old sender: no displacement.
-    let late = pool + 2;
+    let late = pool + 1;
     set_sender_row(
         &fixture,
         crate::work_floor::SENDER_AGE,
         [late; 32],
         today - 5,
-        last,
+        u32::try_from(today).unwrap(),
     );
     assert!(matches!(
         fixture.store.request_put(
@@ -742,6 +728,8 @@ fn a_full_public_pool_displaces_the_youngest_senders_request() {
         ),
         Err(StoreError::Quota)
     ));
+    assert!(resident(1) && resident(pool), "no resident request moved");
+    assert!(!resident(late));
     let usage = fixture
         .store
         .read(|tx| counters::allocation_usage(tx, fixture.allocation))
@@ -750,6 +738,85 @@ fn a_full_public_pool_displaces_the_youngest_senders_request() {
         u32::from(usage.request_public_items),
         crate::policy::PUBLIC_POOL_ITEMS
     );
+}
+
+/// An aged sender cannot silently delete a fresh resident request and tell its
+/// sender the request was committed.
+#[test]
+fn an_aged_sender_cannot_displace_an_unread_request() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    for id in 1..=pool {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            u32::try_from(today).unwrap(),
+        );
+        let _ = fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
+            )
+            .unwrap();
+    }
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        [70; 32],
+        today - 5,
+        u32::try_from(today).unwrap(),
+    );
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, 70, 70),
+            &public_from(&fixture, 70, 9, 70, [70; 32], 0)
+        ),
+        Err(StoreError::Quota)
+    ));
+    let resident = |id: u8| {
+        fixture
+            .store
+            .read(|tx| Ok(tables::raw_get(tx, schema::COPY_META, &[id; 32])?.is_some()))
+            .unwrap()
+    };
+    assert!(resident(1), "the fresh sender's request was not deleted");
+    assert!(!resident(70));
+}
+
+/// One sender holds at most one resident request for a target; another copy
+/// waits instead of taking a second pool slot.
+#[test]
+fn one_sender_holds_one_resident_public_request_per_target() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let sender = [7; 32];
+    for id in 1..=2 {
+        let result = fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, 7, id),
+            &public_from(&fixture, id, 9, id, sender, 0),
+        );
+        if id == 1 {
+            assert_eq!(
+                result.unwrap().outcome().state,
+                hub_core::mailbox::replies::PutState::COMMITTED
+            );
+        } else {
+            assert!(matches!(result, Err(StoreError::RetryLater)));
+        }
+    }
+    let usage = fixture
+        .store
+        .read(|tx| counters::allocation_usage(tx, fixture.allocation))
+        .unwrap();
+    assert_eq!(usage.request_public_items, 1);
 }
 
 /// Request pools are charged to one store-wide reserve that refuses with
