@@ -42,9 +42,9 @@ export const experienceHorizonMessages = {
   },
   linkMap: {
     you: "Você",
-    more: (count: number) => `+${count} mais`,
-    pathDirect: "direta",
-    pathRelayed: "por um relay",
+    more: (count: number) => `+${count}`,
+    pathDirect: "direto",
+    pathRelayed: "via relay",
     pathConnecting: "conectando",
     pathOnline: "on-line, sem conexão ativa",
     yourDevice: "seu dispositivo",

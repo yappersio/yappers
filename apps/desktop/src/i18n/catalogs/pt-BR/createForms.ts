@@ -52,8 +52,8 @@ export const createFormsMessages = {
   // Create channel: the category and the private switch.
   categoryLabel: "Categoria",
   categoryNone: "Sem categoria",
-  categoryNotSyncedNote: "Este canal não vai receber as permissões da categoria até um gerente aplicá-las.",
-  channelNotSyncedToast: "O canal foi criado, mas não recebeu as permissões da categoria; um gerente pode aplicá-las.",
+  categoryNotSyncedNote: "Este canal não vai receber as permissões da categoria até alguém que gerencia canais aplicá-las.",
+  channelNotSyncedToast: "O canal foi criado, mas não recebeu as permissões da categoria; quem gerencia canais pode aplicá-las.",
   categorySaveFailed: (reason: string) =>
     `Criado, mas não movido para esta categoria. ${reason} Mova-o pela lista.`,
   privateDescription:

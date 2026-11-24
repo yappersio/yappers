@@ -66,7 +66,7 @@ export const commonMessages = {
       text: "Se você perder o acesso aos seus dispositivos, pode recuperar os backups que seu amigo guarda depois de entrar com suas palavras de recuperação. Os backups são atualizados regularmente.",
     },
     trustedPending: {
-      label: "O que ele está esperando?",
+      label: "O que está faltando?",
       text: (name: string) =>
         `Assim que ${name} também fizer de você um amigo de confiança, você poderá baixar seus dados dos seus amigos se perder o acesso aos seus dispositivos.`,
     },
@@ -80,7 +80,7 @@ export const commonMessages = {
     },
     cache: {
       label: "O que é o cache?",
-      text: "Arquivos de outras pessoas que você abriu em Spaces, mantidos neste dispositivo para abrirem na hora da próxima vez. Os arquivos das suas conversas ficam separados.",
+      text: "Arquivos de outras pessoas que você abriu em Spaces, mantidos neste dispositivo para abrirem imediatamente na próxima vez. Os arquivos das suas conversas ficam separados.",
     },
     devicePairing: {
       label: "O que é o pareamento de dispositivos?",

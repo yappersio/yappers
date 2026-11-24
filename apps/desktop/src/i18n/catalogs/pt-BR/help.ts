@@ -90,7 +90,7 @@ export const helpMessages = {
           a: "Qualquer pessoa com suas 12 ou 24 palavras controla sua conta, então mantenha-as em segredo e off-line. Digitá-las em um teclado turco funciona normalmente.",
         },
         buddies: {
-          q: "O que um amigo de backup faz",
+          q: "O que um amigo de confiança faz",
           a: "Um amigo de confiança guarda uma cópia criptografada dos seus amigos, Spaces e configurações, e você guarda a dele. Nenhum dos dois consegue ler a cópia do outro, e as mensagens não estão nela. Se ninguém verificar sua cópia por 14 dias, o Yappers avisa.",
         },
         restoreWords: {

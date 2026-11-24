@@ -25,7 +25,7 @@ export const voiceMessages = {
   cameraUnfocus: (name: string) => `Reduzir a câmera de ${name}`,
   callPeople: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");
-    return plural.select(count) === "one" ? "1 pessoa nesta chamada" : `${count} pessoas nesta chamada`;
+    return plural.select(count) === "one" ? `${count} pessoa nesta chamada` : `${count} pessoas nesta chamada`;
   },
 
   // Channel list.
@@ -100,8 +100,8 @@ export const voiceMessages = {
   pathSelf: "Este dispositivo",
   pathDirect: "Direto",
   pathDirectRtt: (ms: number) => `Direto \u00b7 ${ms} ms`,
-  pathRelayed: "Por um relay",
-  pathRelayedRtt: (ms: number) => `Por um relay \u00b7 ${ms} ms`,
+  pathRelayed: "Via relay",
+  pathRelayedRtt: (ms: number) => `Via relay \u00b7 ${ms} ms`,
   pathRelayShort: "Relay",
   viaRelay: "Via relay",
   emptyTitle: "Ninguém aqui ainda.",
@@ -114,7 +114,7 @@ export const voiceMessages = {
   sessionTitle: "Sessão de voz",
   sessionPeople: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");
-    return plural.select(count) === "one" ? "1 pessoa" : `${count} pessoas`;
+    return plural.select(count) === "one" ? `${count} pessoa` : `${count} pessoas`;
   },
   linksTitle: "Conexões",
   connectedOf: (linked: number, total: number) => `${linked}/${total}`,
@@ -162,7 +162,7 @@ export const voiceMessages = {
       case "needs_update":
         return "Alguém aqui precisa atualizar o Yappers antes que mais pessoas entrem.";
       case "struggling":
-        return "Sua conexão está difícil: você ouve menos pessoas ao mesmo tempo.";
+        return "Sua conexão está instável: você ouve menos pessoas ao mesmo tempo.";
       case "reconnecting":
         return "Reconectando áudio\u2026";
       case "links_down":
@@ -232,13 +232,13 @@ export const voiceMessages = {
       case "PageDown":
         return "Página abaixo";
       case "ArrowUp":
-        return "Seta para cima";
+        return "Cima";
       case "ArrowDown":
-        return "Seta para baixo";
+        return "Baixo";
       case "ArrowLeft":
-        return "Seta para a esquerda";
+        return "Esquerda";
       case "ArrowRight":
-        return "Seta para a direita";
+        return "Direita";
       default:
         return fallback;
     }

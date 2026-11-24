@@ -11,7 +11,7 @@ export const notificationsMessages = {
   pushLabel: "Notificações de despertar",
   pushHint: "Recebe novas mensagens enquanto o Yappers está fechado. Nenhum conteúdo de mensagem é enviado.",
   pushPrivacy: "Desativado por padrão no modo privado.",
-  pushUnsupported: "As notificações de despertar não estão disponíveis.",
+  pushUnsupported: "Notificações de despertar indisponíveis.",
   pushEnabled: "Notificações de despertar ativadas.",
   pushDisabled: "Notificações de despertar desativadas.",
   pushFailed: "Não foi possível atualizar as notificações de despertar. Tente de novo.",
@@ -113,7 +113,7 @@ export const notificationsMessages = {
     status: (remaining: { unit: "minutes" | "hours"; amount: number } | null): string =>
       remaining === null
         ? "Silenciado \u{b7} até você reativar"
-        : `Silenciado \u{b7} faltam ${remaining.amount} ${remaining.unit === "minutes" ? "min" : "h"}`,
+        : `Silenciado \u{b7} ${remaining.amount === 1 ? "falta" : "faltam"} ${remaining.amount} ${remaining.unit === "minutes" ? "min" : "h"}`,
   },
   conversationGone: "Essa conversa não está mais disponível.",
   toast: {

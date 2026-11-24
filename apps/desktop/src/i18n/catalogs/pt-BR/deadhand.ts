@@ -26,10 +26,10 @@ export const deadhandMessages = {
   settings: {
     groupTitle: "Pânico e exclusão automática",
     groupDescription:
-      "Apague rapidamente os dados do Yappers neste dispositivo: por atalho, segunda senha ou tempo ausente.",
+      "Apagar rapidamente os dados do Yappers neste dispositivo: por atalho, segunda senha ou tempo ausente.",
     // Phones have no system-wide shortcut, so their description leaves the panic shortcut out (#30).
     mobileGroupDescription:
-      "Apague os dados do Yappers neste dispositivo: por segunda senha ou tempo ausente.",
+      "Apagar os dados do Yappers neste dispositivo: por segunda senha ou tempo ausente.",
     unreadableTitle: "Não foi possível ler estas configurações",
     unreadable: "Nada foi alterado. Tente de novo em um instante.",
     needsPasswordTitle: "Defina uma senha do app primeiro",
@@ -151,7 +151,7 @@ export const deadhandMessages = {
     shortcutRecording: "Pressione as teclas… (Esc cancela)",
     proofTitle: "Confirme suas palavras de recuperação",
     proofWordsLead:
-      "Você precisará destas palavras depois de uma exclusão. Digite as pedidas.",
+      "Você precisará destas palavras depois de uma exclusão. Digite as palavras pedidas.",
     proofWord: (position: number): string => `Palavra ${position}`,
     showWord: "Mostrar palavra",
     proofUseDevice: "Usar outro dispositivo",

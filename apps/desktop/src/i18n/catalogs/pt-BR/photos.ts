@@ -52,8 +52,8 @@ export const photosMessages = {
   // The profile photo (Settings > Profile and onboarding).
   profileLabel: "Foto do perfil",
   profileHint:
-    "Amigos e membros dos Spaces veem.",
-  profileOptionalHint: "Opcional. Amigos e as pessoas nos seus Spaces veem.",
+    "Amigos e membros dos Spaces veem a foto.",
+  profileOptionalHint: "Opcional. Amigos e as pessoas nos seus Spaces veem a foto.",
   choose: "Escolher foto",
   change: "Mudar foto",
   changeShort: "Mudar",
@@ -78,7 +78,7 @@ export const photosMessages = {
   saveError: (code: string | null): string => commandErrorMessage("pt-BR", code, "photos.saveError"),
 
   // The Space icon editor.
-  spaceHint: "Todos no Space veem. Escolha qualquer imagem; ela é recortada em quadrado.",
+  spaceHint: "Todos no Space veem o ícone. Escolha qualquer imagem; ela é recortada em quadrado.",
   spaceCropTitle: "Recortar o ícone do Space",
   spaceUse: "Usar como ícone",
   spaceRemoved: "Ícone removido.",

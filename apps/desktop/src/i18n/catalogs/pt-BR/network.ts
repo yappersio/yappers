@@ -35,7 +35,7 @@ export const networkMessages = {
   statusFallenBack: "Seus relays preferidos não respondem; usando relays do Yappers.",
   statusLastResort: "Nossos relays não respondem, então o Yappers está usando relays públicos.",
   toastLastResort: "Nossos relays não respondem, então o Yappers está usando relays públicos.",
-  toastLastResortEnded: "Nossos relays voltaram a responder. O Yappers está usando eles.",
+  toastLastResortEnded: "Nossos relays voltaram a responder. O Yappers está usando esses relays.",
   toastReconnected: "Reconectado por um relay de backup.",
   statusApplying: "Aplicando...",
   statusTesting: "Testando seus relays...",
@@ -82,7 +82,7 @@ export const networkMessages = {
     host === null
       ? "Os relays preferidos não respondem. O Yappers está usando outro relay."
       : `${host} não responde. O Yappers está usando outro relay.`,
-  toastRecovered: (host: string) => `${host} voltou a responder. O Yappers está usando ele.`,
+  toastRecovered: (host: string) => `${host} voltou a responder. O Yappers está usando esse relay.`,
   serverTitle: "Adicionar seu servidor",
   serverHint: "Define seu relay e caixa de correio; o yappers-server fornece o link.",
   serverGuide: "Guia de configuração",

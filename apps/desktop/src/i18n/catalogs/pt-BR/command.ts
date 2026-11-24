@@ -35,11 +35,11 @@ export const commandMessages = {
     settings: ["Configurações", "Abrir configurações de conta e dispositivo", "preferências"] as const,
   },
   settings: {
-    workspaces: ["Atalhos do Canvas", "Organize conversas com suas próprias teclas", "canvas", "espaço de trabalho", "atalhos"] as const,
+    workspaces: ["Atalhos do Canvas", "Organize conversas com seus próprios atalhos", "canvas", "espaço de trabalho", "atalhos"] as const,
     profile: ["Perfil", "Seu nome, sobre e status", "nome de exibição"] as const,
     accounts: ["Contas", "Troque, adicione ou gerencie contas neste dispositivo", "trocar", "conta"] as const,
     privacy: ["Privacidade", "Identidade e privacidade", "identidade"] as const,
-    appearance: ["Aparência", "Experiência, esquema e movimento", "tema", "experiência", "movimento"] as const,
+    appearance: ["Aparência", "Experiência, cores e movimento", "tema", "experiência", "movimento"] as const,
     language: ["Idioma", "O idioma que o Yappers fala", "localidade", "turco", "inglês"] as const,
     voice: ["Voz", "Dispositivos, falar ao apertar e níveis", "microfone", "áudio"] as const,
     notifications: [
@@ -74,7 +74,7 @@ export const commandMessages = {
     `${device.isLocal ? "Este dispositivo" : "Dispositivo da conta"} \u00b7 ${device.status}`,
   activitySubtitle: (item: ActivityItemSnapshot) =>
     `${item.direction} \u00b7 ${item.state} \u00b7 ${item.contentType}`,
-  providerActivityTitle: "Atividade de compartilhamento de arquivos",
+  providerActivityTitle: "Compartilhamento de arquivos",
   providerActivitySubtitle: (item: ContentProviderActivitySnapshot) =>
     `${item.direction} \u00b7 ${item.outcome}`,
   spaceSubtitle: "Space",

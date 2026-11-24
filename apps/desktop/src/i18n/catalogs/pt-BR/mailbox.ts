@@ -68,7 +68,7 @@ export const mailboxMessages = {
     checking: "Verificando…",
     review: "Revisar mudança",
     probe: "A verificação pode criar uma alocação e um teste criptografado temporário. Ela não notifica amigos.",
-    labels: ["Identidade do servidor", "Resposta do servidor", "Conta permitida", "Conta aceita", "Teste salvo", "Teste lido de volta"],
+    labels: ["Identidade do servidor", "Resposta do servidor", "Conta permitida", "Conta aceita", "Teste salvo", "Teste relido"],
     passed: "Aprovado",
     failed: "Falhou",
     pending: "Não verificado",

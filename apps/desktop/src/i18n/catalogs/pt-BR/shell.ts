@@ -129,8 +129,8 @@ export const shellMessages = {
       noPeerReachable: "Aguardando um membro on-line",
       unreachable: "Não foi possível sincronizar",
     },
-    lastTried: (ago: string) => `Tentado por último ${ago}`,
-    lastTriedNow: "Tentado por último agora mesmo",
+    lastTried: (ago: string) => `Tentado pela última vez ${ago}`,
+    lastTriedNow: "Tentado pela última vez agora mesmo",
     notTried: "Ainda não tentado",
     members: (count: number, formatted: string) => {
       const plural = new Intl.PluralRules("pt-BR");
@@ -150,7 +150,7 @@ export const shellMessages = {
   /** The link maps of Open Sky, Aperture and the default: how each node is reached, for the list read aloud. */
   linkMap: {
     pathDirect: "direto",
-    pathRelayed: "por um relay",
+    pathRelayed: "via relay",
     pathConnecting: "conectando",
     pathOnline: "on-line, sem conexão ativa",
     yourDevice: "seu dispositivo",
@@ -165,7 +165,7 @@ export const shellMessages = {
     deviceOnly: "Somente este dispositivo",
     statusUnknown: "Status indisponível",
     changeStatus: (status: string) => `${status}. Mudar status`,
-    retryStatus: "Tentar de novo o status",
+    retryStatus: "Tentar atualizar o status",
     mute: "Silenciar",
     deafen: "Ensurdecer",
     settings: "Configurações",
@@ -225,7 +225,7 @@ export const shellMessages = {
       sharedContent: "Mídia, arquivos e links compartilhados desta conversa",
       mute: "Silenciar",
       deafen: "Ensurdecer",
-      pushToTalk: "Falar ao apertar, enquanto mantiver pressionado",
+      pushToTalk: "Falar enquanto segura",
     },
     range: (from: string, to: string) => `${from} até ${to}`,
   },

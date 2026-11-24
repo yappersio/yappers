@@ -67,7 +67,7 @@ export const peopleMessages = {
     commandErrorMessage("pt-BR", code, "people.relationshipError"),
   /** The collections' designed empty states (THEME2): a short title, one true line. */
   emptyAcceptedTitle: "Nenhum amigo ainda",
-  emptyAcceptedDetail: "Compartilhe seu código de amigo ou adicione alguém usando o código de amigo.",
+  emptyAcceptedDetail: "Compartilhe seu código de amigo ou adicione alguém com o código dessa pessoa.",
   /** Between your own code and the field for a friend's, on the empty friends list. */
   emptyAcceptedOr: "OU",
   emptyPendingTitle: "Nenhuma solicitação",

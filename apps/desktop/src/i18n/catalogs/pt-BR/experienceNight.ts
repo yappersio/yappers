@@ -27,7 +27,7 @@ export const experienceNightMessages = {
   /** The link map (`LinkMap`): your terminus's sign and how each person is reached, for the list read aloud. */
   linkMap: {
     you: "Você",
-    pathDirect: "direta",
+    pathDirect: "direto",
     pathRelayed: "via relay",
     pathConnecting: "conectando",
     pathOnline: "on-line, sem conexão ativa",

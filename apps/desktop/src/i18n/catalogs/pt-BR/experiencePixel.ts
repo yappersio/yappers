@@ -33,8 +33,8 @@ export const experiencePixelMessages = {
     you: "Você",
     more: (count: number) => `+${count}`,
     /** How a peer in the list is reached, for assistive technology. */
-    pathDirect: "direta",
-    pathRelayed: "por um relay",
+    pathDirect: "direto",
+    pathRelayed: "via relay",
     pathConnecting: "conectando",
     pathOnline: "on-line, sem conexão ativa",
     yourDevice: "seu dispositivo",
