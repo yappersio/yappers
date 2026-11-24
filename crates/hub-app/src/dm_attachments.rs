@@ -1367,7 +1367,7 @@ async fn fetch_from_device(
         }
     })?;
     let _stream_slot = connection.stream_slot().await;
-    within(
+    let result = within(
         AttachmentFetchPhase::Transfer,
         transfer_deadline(ciphertext_bytes),
         async {
@@ -1378,7 +1378,12 @@ async fn fetch_from_device(
         },
         DirectMessageAttachmentFetchError::Stalled,
     )
-    .await
+    .await;
+    #[cfg(feature = "swarm-hooks")]
+    if result.is_ok() {
+        crate::swarm_hooks::note_dm_transfer(&connection.connection());
+    }
+    result
 }
 
 /// Checks the fresh archived descriptor and current contact authority before

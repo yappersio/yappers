@@ -865,6 +865,9 @@ async fn dispatch_module(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
     if let Some(result) = super::soundboard::dispatch(bot, cmd, args).await {
         return result;
     }
+    if let Some(result) = super::speed::dispatch(bot, cmd, args).await {
+        return result;
+    }
     Err(CmdError::new("unknown_command", cmd))
 }
 

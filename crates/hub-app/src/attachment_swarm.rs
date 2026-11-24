@@ -389,6 +389,8 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
     source: Arc<S>,
     holders: Vec<S::Holder>,
 ) -> Result<SwarmOutcome<S::Done, S::Holder, S::Failure>, S::Error> {
+    #[cfg(feature = "swarm-hooks")]
+    let traced_from = Instant::now();
     let file_bytes = source.file_bytes();
     let first_span = SWARM_SPAN_MIN_BYTES.min(file_bytes.max(1));
     let initial_slots = if file_bytes < SWARM_MANY_GETS_FILE_BYTES {
@@ -475,6 +477,15 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
             running.abort_all();
             return Ok(SwarmOutcome::Whole { done, served_by });
         }
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::note_swarm_state(
+            traced_from.elapsed(),
+            running.len(),
+            in_flight
+                .iter()
+                .map(|range| range.end.saturating_sub(range.start))
+                .sum(),
+        );
         if running.is_empty() {
             if states.iter().all(|state| state.dropped) {
                 return Ok(SwarmOutcome::Exhausted(failures));

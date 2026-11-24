@@ -18,6 +18,7 @@ pub(crate) mod procs;
 mod report;
 mod resources;
 mod spam;
+pub mod speed;
 mod verify;
 mod voice;
 mod voice_policy;
@@ -30,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
 use self::{
@@ -210,6 +211,16 @@ pub struct SwarmArgs {
         conflicts_with_all = ["smoke", "spam_smoke", "faults", "chaos", "mirror_smoke", "plan_only"]
     )]
     pub infra_off: bool,
+    /// The file download speed probe (`speed --role seed|fetch ...`).
+    #[command(subcommand)]
+    pub command: Option<SwarmCommand>,
+}
+
+/// The orchestrator's subcommands.
+#[derive(Clone, Debug, Subcommand)]
+pub enum SwarmCommand {
+    /// Measure one file's download from one to four seeders over a real network.
+    Speed(speed::SpeedArgs),
 }
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -454,6 +465,11 @@ fn validate_coverage(config: &Config, infra_off: bool) -> Result<(), String> {
 }
 
 async fn run(args: SwarmArgs) -> ExitCode {
+    if let Some(command) = args.command.clone() {
+        return match command {
+            SwarmCommand::Speed(speed) => speed::run(speed).await,
+        };
+    }
     if let [before, after] = args.compare_scaling.as_slice() {
         return compare_scaling(before, after);
     }
