@@ -379,7 +379,16 @@ fn unrecorded_losses_ignore_an_old_incarnation_lane() {
     let invite_again = story.invite(0, MEMBER, vec![left]);
     let rejoin = story.accept(3, invite_again, vec![invite_again]);
     let assignment = story.assign(0, role, MEMBER, rejoin, vec![rejoin]);
-    let revocation = story.delete_role(0, role, vec![assignment]);
+    // A self-leave states no channel record and has no automatic cut: the
+    // unrecorded-loss walk still judges the lane's incarnation.
+    let revocation = story.deny(
+        3,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(rejoin),
+        vec![rejoin],
+    );
+    let _ = assignment;
     let inputs = story.inputs();
     let mut evaluator = evaluate(&inputs);
     let state = evaluator.current_state();

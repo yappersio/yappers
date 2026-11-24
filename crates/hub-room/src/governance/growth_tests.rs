@@ -446,7 +446,8 @@ fn channel_history(
             grant_operation_id: grant,
             ext: Default::default(),
         })
-        .unwrap(),
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
     );
     let mut records = Vec::new();
     let mut checkpoint_ids = Vec::new();
@@ -1651,7 +1652,8 @@ fn measure_access_revocations() {
                 grant_operation_id: *grant,
                 ext: Default::default(),
             })
-            .unwrap(),
+            .unwrap()
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
         );
     }
     let inputs = growth_inputs(&story);
@@ -1873,7 +1875,8 @@ fn shared_loss_descriptors_take_no_per_member_rows() {
             hoist: false,
             ext: Default::default(),
         })
-        .unwrap(),
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
     );
     let revocation = story.control(
         0,
@@ -1883,7 +1886,8 @@ fn shared_loss_descriptors_take_no_per_member_rows() {
             grant_operation_id: grant,
             ext: Default::default(),
         })
-        .unwrap(),
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
     );
     assert_eq!(
         story.evaluator.verdict(grant),

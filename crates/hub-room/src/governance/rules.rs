@@ -7891,23 +7891,38 @@ impl<'a> Ctx<'a> {
             // role at this record's causal position, never today's
             // concurrent projection. Metadata-only changes need no frontier.
             let subject = SubjectId::Role(role);
-            let past: Vec<_> = self
-                .role_snapshot(role)
-                .writes
+            // A metadata update that contains every version's mask cannot
+            // take a bit from any of them, so it needs no causal walk. This
+            // keeps a role's ordinary renames from folding its history.
+            let pure_grant = self
+                .graph
+                .bucket(Watch::Subject(subject))
                 .iter()
-                .copied()
-                .filter(|write| self.frontier_contains(node, *write))
-                .collect();
-            let previous = past
-                .iter()
-                .filter(|write| {
-                    !past
-                        .iter()
-                        .any(|other| self.dominates(*other, subject, **write))
-                })
-                .map(|write| self.mask_of(*write))
-                .reduce(RoomPermissions::intersection)
-                .unwrap_or_else(|| self.mask_at(node, role));
+                .all(|write| match &self.record(*write).action {
+                    Action::RoleDefined(definition) => permissions.contains(definition.permissions),
+                    Action::RoleUpdated(update) => permissions.contains(update.permissions),
+                    _ => true,
+                });
+            let previous = if pure_grant {
+                permissions
+            } else {
+                let snapshot = self.role_snapshot(role);
+                let past: Vec<_> = snapshot
+                    .writes
+                    .iter()
+                    .copied()
+                    .filter(|write| self.frontier_contains(node, *write))
+                    .collect();
+                past.iter()
+                    .filter(|write| {
+                        !past
+                            .iter()
+                            .any(|other| self.dominates(*other, subject, **write))
+                    })
+                    .map(|write| self.mask_of(*write))
+                    .reduce(RoomPermissions::intersection)
+                    .unwrap_or_else(|| self.mask_at(node, role))
+            };
             if !permissions.contains(previous) {
                 return Ok(reject(ScopedRejectReason::InvalidPayload));
             }

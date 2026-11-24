@@ -7930,6 +7930,7 @@ fn role_deleted_control(role_id: RoomOperationId) -> RoomScopedControlAction {
         ext: Default::default(),
     })
     .unwrap()
+    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
 }
 
 fn role_assigned_control(
@@ -9953,7 +9954,9 @@ fn access_revocation_operation_by(
         grant_operation_id: grant,
         ext: Default::default(),
     };
-    let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
+    let control = RoomScopedControlAction::channel_access_revoked(&action)
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
     channel_control_operation(
         key,
         account,

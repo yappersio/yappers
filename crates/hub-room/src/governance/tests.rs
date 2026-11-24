@@ -3205,7 +3205,9 @@ impl<'a> Story<'a> {
             role_id: role,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::role_deleted(&action).unwrap();
+        let control = RoomScopedControlAction::role_deleted(&action)
+            .unwrap()
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
         self.space_record(author, &control, parents)
     }
 
@@ -7403,7 +7405,9 @@ fn channel_line_is_judged_at_the_anchor() {
         grant_operation_id: opened,
         ext: Default::default(),
     };
-    let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
+    let control = RoomScopedControlAction::channel_access_revoked(&action)
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
     let closed = story.channel_record(0, channel, &control, vec![opened]);
     let evaluator = evaluate(&story.inputs());
     let space_line = evaluator.state().space_line();
@@ -8651,7 +8655,8 @@ fn channel_checkpoint_with_a_later_space_loss() -> (Vec<GovernanceInput>, RoomOp
             role_id: role,
             ext: Default::default(),
         })
-        .unwrap(),
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
     );
     let scope = story.story.space();
     let (_, previous) = story.story.next(0, &scope);
@@ -8854,7 +8859,8 @@ fn channel_checkpoint_over_a_forked_space_chain() -> (Vec<GovernanceInput>, Room
             role_id: role,
             ext: Default::default(),
         })
-        .unwrap(),
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
     );
     story.parents = Some(vec![prefix]);
     story.place = Some((sequence, Some(prefix)));
@@ -11663,18 +11669,25 @@ impl<'a> SignedPermissionStory<'a> {
         id
     }
     fn everyone(&mut self, mask: RoomPermissions) -> RoomOperationId {
-        self.control(
-            0,
-            None,
-            RoomScopedControlAction::space_everyone_permissions_set(
-                &hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
-                    version: WireVersion::new(),
-                    permissions: mask,
-                    ext: Default::default(),
-                },
-            )
-            .unwrap(),
+        let reduces = self
+            .evaluator
+            .current_state()
+            .default_member_permissions()
+            .is_some_and(|held| !mask.contains(held));
+        let control = RoomScopedControlAction::space_everyone_permissions_set(
+            &hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
+                version: WireVersion::new(),
+                permissions: mask,
+                ext: Default::default(),
+            },
         )
+        .unwrap();
+        let control = if reduces {
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+        } else {
+            control
+        };
+        self.control(0, None, control)
     }
     fn override_(
         &mut self,
@@ -11684,20 +11697,31 @@ impl<'a> SignedPermissionStory<'a> {
         allow: RoomPermissions,
         deny: RoomPermissions,
     ) -> RoomOperationId {
-        self.control(
-            author,
-            Some(channel),
-            RoomScopedControlAction::channel_permission_override_set(
-                &hub_core::room_permission_controls::RoomChannelPermissionOverrideSetAction {
-                    version: WireVersion::new(),
-                    target,
-                    allow,
-                    deny,
-                    ext: Default::default(),
-                },
-            )
-            .unwrap(),
+        let previous = self
+            .evaluator
+            .current_state()
+            .permission_overrides(channel)
+            .find(|(held, _, _)| *held == target);
+        let reduces = previous.map_or(
+            deny != RoomPermissions::NONE,
+            |(_, held_allow, held_deny)| !allow.contains(held_allow) || !held_deny.contains(deny),
+        );
+        let control = RoomScopedControlAction::channel_permission_override_set(
+            &hub_core::room_permission_controls::RoomChannelPermissionOverrideSetAction {
+                version: WireVersion::new(),
+                target,
+                allow,
+                deny,
+                ext: Default::default(),
+            },
         )
+        .unwrap();
+        let control = if reduces {
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+        } else {
+            control
+        };
+        self.control(author, Some(channel), control)
     }
     fn parity(&mut self, channels: &[RoomChannelId]) {
         let folded = fold(&self.story);
@@ -12058,7 +12082,8 @@ fn signed_role_allow_beats_everyone_deny_and_admin_bypasses_both_then_deleted_ro
             role_id: role,
             ext: Default::default(),
         })
-        .unwrap(),
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
     );
     let state = history.evaluator.current_state();
     assert!(
@@ -12111,6 +12136,11 @@ fn signed_concurrent_overrides_intersect_allow_and_union_deny_in_every_arrival_o
             },
         )
         .unwrap();
+        let control = if deny != RoomPermissions::NONE {
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+        } else {
+            control
+        };
         let control = control.anchored(history.space_heads_anchor());
         let mut draft = history.story.builder.channel_draft(channel, &control);
         let (seq, _) = history.story.next(author, &draft.scope);
@@ -12539,7 +12569,8 @@ impl SignedPermissionStory<'_> {
                     ext: Default::default(),
                 },
             )
-            .unwrap(),
+            .unwrap()
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
         )
     }
     fn category_override(
@@ -12550,21 +12581,32 @@ impl SignedPermissionStory<'_> {
         allow: RoomPermissions,
         deny: RoomPermissions,
     ) -> RoomOperationId {
-        self.control(
-            author,
-            None,
-            RoomScopedControlAction::category_permission_override_set(
-                &hub_core::room_permission_controls::RoomCategoryPermissionOverrideSetAction {
-                    version: WireVersion::new(),
-                    category_id: category,
-                    target,
-                    allow,
-                    deny,
-                    ext: Default::default(),
-                },
-            )
-            .unwrap(),
+        let previous = self
+            .evaluator
+            .current_state()
+            .category_permission_overrides(category)
+            .find(|(held, _, _)| *held == target);
+        let reduces = previous.map_or(
+            deny != RoomPermissions::NONE,
+            |(_, held_allow, held_deny)| !allow.contains(held_allow) || !held_deny.contains(deny),
+        );
+        let control = RoomScopedControlAction::category_permission_override_set(
+            &hub_core::room_permission_controls::RoomCategoryPermissionOverrideSetAction {
+                version: WireVersion::new(),
+                category_id: category,
+                target,
+                allow,
+                deny,
+                ext: Default::default(),
+            },
         )
+        .unwrap();
+        let control = if reduces {
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+        } else {
+            control
+        };
+        self.control(author, None, control)
     }
     fn pin(&mut self, author: usize, channel: RoomChannelId, nonce: u8) -> RoomOperationId {
         self.control(
@@ -13255,6 +13297,7 @@ fn concurrent_syncs_by_two_moderators_converge_in_every_arrival_order() {
             },
         )
         .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
         .anchored(anchor.clone());
         let mut draft = history.story.builder.channel_draft(channel, &control);
         let (seq, _) = history.story.next(author, &draft.scope);
