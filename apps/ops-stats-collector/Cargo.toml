@@ -1,0 +1,25 @@
+[package]
+name = "ops-stats-collector"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+clap.workspace = true
+hub-ops-stats.workspace = true
+redb.workspace = true
+reqwest = { version = "=0.13.4", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["std", "parsing", "formatting", "macros"] }
+tokio.workspace = true
+toml.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.20.0"
