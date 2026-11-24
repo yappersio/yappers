@@ -36,7 +36,7 @@ export function WorkspaceSourceInspector(props: WorkspaceSourceInspectorProps) {
   return <ScopedTools {...props} />;
 }
 function DirectTools({ accountId, contacts, peerId, kind, onClose, onOpenSource }: WorkspaceSourceInspectorProps & { peerId: string }) {
-  const { localeTag } = useI18n();
+  const { messages } = useI18n();
   const generation = useRef(0);
   useEffect(() => () => { generation.current++; }, [accountId, peerId]);
   const showMessage = useCallback((deliveryId: string): Promise<DmShowOutcome> => {
@@ -51,7 +51,7 @@ function DirectTools({ accountId, contacts, peerId, kind, onClose, onOpenSource 
   const contact = contacts.find(row => row.accountId === peerId);
   if (contact?.state !== "accepted") return <SourceUnavailable blocked={contact?.state === "blocked"} />;
   if (kind === "members") return <WorkspaceProfileSummary accountId={accountId} peerId={peerId} contacts={contacts} />;
-  if (kind === "pins") return <p className="workspace-source-state">{localeTag.startsWith("tr") ? "Özel mesajlarda sabitlenen mesajlar henüz desteklenmiyor." : "Pinned messages are not available in direct chats."}</p>;
+  if (kind === "pins") return <p className="workspace-source-state">{messages.workspaces.pinnedDirectUnavailable}</p>;
   return <div className="workspace-source-tool"><DmSharedContent accountId={accountId} peerAccountId={peerId} peerName={contact.profile?.displayName ?? peerId.slice(0, 8)} onBack={onClose} onShowMessage={showMessage} /></div>;
 }
 function ScopedTools({ source, accountId, contacts, onSnapshot, kind, onClose, onOpenSource }: WorkspaceSourceInspectorProps) {

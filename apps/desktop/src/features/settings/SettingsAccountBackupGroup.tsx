@@ -22,7 +22,7 @@ import {
   type AccountBackupImportResult, type AccountBackupStatus, type AccountExportResult, type BackupBuddyStatus,
 } from "./accountStateExport";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
-import { buddyProtection } from "../backup/backupBuddyModel";
+import { backupTrustNotice, buddyProtection } from "../backup/backupBuddyModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
@@ -68,13 +68,14 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   const [exported, setExported] = useState<AccountExportResult | null>(null);
   const [imported, setImported] = useState<AccountBackupImportResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const generation = useRef(0);
   const restore = useStore(restoreAskStore, (state) => state.accountId === accountId && state.available
     ? searchSummary(state.status) : null);
 
   useEffect(() => {
     generation.current += 1;
-    setExported(null); setImported(null); setFailure(null); setBusy(null);
+    setExported(null); setImported(null); setFailure(null); setNotice(null); setBusy(null);
     void refreshBackupBuddies().catch(() => {});
     return () => { generation.current += 1; };
   }, [accountId]);
@@ -84,7 +85,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     const own = generation.current;
     const secret = signs ? await password.request() : "";
     if (secret === null || generation.current !== own) return null;
-    setBusy(kind); setExported(null); setImported(null); setFailure(null);
+    setBusy(kind); setExported(null); setImported(null); setFailure(null); setNotice(null);
     const next = await action(secret);
     if (generation.current !== own) return null;
     setBusy(null);
@@ -92,7 +93,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   }
   async function refreshStatus() { await refreshBackupBuddies().catch(() => {}); }
   async function exportBackup() {
-    const next = await run("export", (secret) => exportAccountBackup(accountId, preference, secret));
+    const next = await run("export", (secret) => exportAccountBackup(accountId, preference, secret, messages.common.fileFilters.backup));
     if (next !== null) { setExported(next); void refreshStatus(); }
   }
   function importBackup(resume: boolean) {
@@ -103,7 +104,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     }).then(async (answer) => {
       if (answer.status !== "confirmed") return;
       const next = await run("import", (secret) =>
-        resume ? resumeAccountBackupImport(accountId, secret) : importAccountBackup(accountId, secret));
+        resume ? resumeAccountBackupImport(accountId, secret) : importAccountBackup(accountId, secret, messages.common.fileFilters.backup));
       if (next !== null) { setImported(next); void refreshStatus(); }
     });
   }
@@ -150,7 +151,9 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       const revoked = await run("buddy", (secret) => settled(setBackupBuddies(accountId, trusted, false, secret)));
       if (revoked === null) return;
       if (!revoked.ok) { setFailure(text.accountBackupBuddyFailed(revoked.code)); return; }
-      void setEnabled(false);
+      const notice = backupTrustNotice(revoked.value.outcome);
+      await setEnabled(false);
+      if (notice !== null) setNotice(messages.backupBuddy[notice]);
     });
   }
 
@@ -239,6 +242,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       {/* The no-guarantee warning leads the backup group above; the switch does not repeat it. */}
       <HubSwitch checked={friendBackups} disabled={status === null || busy !== null} label={text.accountBackupFriendsToggle}
         onCheckedChange={toggleFriendBackups} />
+      {notice !== null && <HubCallout tone="info">{notice}</HubCallout>}
       {friendBackups && (friends.length === 0 && others.length === 0
         ? <HubCallout tone="info">{text.accountBackupNoFriends}</HubCallout>
         : <>

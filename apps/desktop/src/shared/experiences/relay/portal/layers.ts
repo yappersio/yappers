@@ -19,6 +19,7 @@
 
 import { enCatalog } from "../../../../i18n/catalogs/en";
 import { loadedCatalog } from "../../../../i18n/catalogs/loadCatalog";
+import { preferredLocale } from "../../../../i18n/locale";
 import type { MessageCatalog } from "../../../../i18n/types";
 import type { PortalContext } from "../../../theme/themePack";
 import { effects } from "../../../ui/portal/effectsClient";
@@ -73,8 +74,8 @@ const LEADERS = " ..................";
 
 /** The words of the pack in the document's language (the portal runs outside React). */
 function relayText(doc: Document): MessageCatalog["experienceRelay"] {
-  const turkish = doc.documentElement.lang.toLowerCase().startsWith("tr") ? loadedCatalog("tr") : null;
-  return (turkish ?? enCatalog).experienceRelay;
+  const locale = preferredLocale([doc.documentElement.lang]);
+  return (loadedCatalog(locale) ?? enCatalog).experienceRelay;
 }
 
 // ---------------------------------------------------------------------------

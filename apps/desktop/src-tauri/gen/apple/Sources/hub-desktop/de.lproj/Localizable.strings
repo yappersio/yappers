@@ -1,0 +1,9 @@
+"WAKE_MESSAGE" = "Neue Nachricht";
+"WAKE_ACTIVITY" = "Neue Aktivität · %@";
+"WAKE_CALL" = "Anruf auf %@";
+"WAKE_GENERIC_CALL" = "Eingehender Anruf";
+"SCREEN_STOPPED_MESSAGE" = "Der Bildschirm wurde angehalten. Versuche, ihn neu zu laden.";
+"RELOAD" = "Neu laden";
+"OPENING_PHOTO" = "Foto wird geöffnet…";
+"CANCEL_ACTION" = "Abbrechen";
+"CALL_UNLOCK_REASON" = "Entsperre dein Telefon, um den Anruf anzunehmen.";

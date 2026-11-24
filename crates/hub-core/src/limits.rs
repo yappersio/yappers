@@ -1617,9 +1617,15 @@ pub const CONTENT_CONTROL_BODY_BYTES: usize = 65_536;
 pub const CONTENT_FILE_NAME_BYTES: usize = 255;
 pub const AUDIO_CONTROL_BODY_BYTES: usize = 8_192;
 pub const AUDIO_CONTROL_TTL_MS: u64 = 120_000;
-/// The longest a DM call runs: owner decision 2026-10-24, a day; a dead call
-/// ends sooner, on its link's liveness checks.
-pub const AUDIO_MAX_DURATION_MS: u64 = 24 * 60 * 60_000;
+/// The longest signed call lifetime a reader accepts. This is the wire
+/// ceiling, not the product cap: it is raised now, before the 0.0.2 tag, so a
+/// later authoring change needs no compatibility path. A dead call ends much
+/// sooner, on its link's liveness checks.
+pub const AUDIO_MAX_DURATION_MS: u64 = 7 * 24 * 60 * 60_000;
+/// The longest DM call this build authors: owner decision 2026-10-24, a day.
+/// Authoring and the UI use this; readers accept any signed lifetime up to
+/// [`AUDIO_MAX_DURATION_MS`].
+pub const AUDIO_AUTHORING_MAX_DURATION_MS: u64 = 24 * 60 * 60_000;
 pub const AUDIO_CHANNELS: u16 = 1;
 pub const AUDIO_SAMPLE_RATE_HZ: u32 = 48_000;
 pub const AUDIO_FRAME_DURATION_MS: u16 = 20;

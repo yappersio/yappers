@@ -26,6 +26,8 @@ export interface ScopedChannelHeaderProps {
   categoryName: string | null;
   membersOpen: boolean;
   onToggleMembers(): void;
+  /** The id of the context column this header's people icon controls (`hub-shell-context`, or its overlay). */
+  membersControlsId?: string | null;
   pinsOpen: boolean;
   onTogglePins(): void;
   /** The shared-content panel (test round 1, T23) is open. */
@@ -63,6 +65,7 @@ export function ScopedChannelHeader({
   categoryName,
   membersOpen,
   onToggleMembers,
+  membersControlsId = null,
   pinsOpen,
   onTogglePins,
   sharedOpen,
@@ -165,6 +168,8 @@ export function ScopedChannelHeader({
           <MobileChannelTool
             label={text.members}
             pressed={membersOpen}
+            ariaExpanded={membersOpen}
+            ariaControls={membersControlsId ?? undefined}
             icon={<UsersRound aria-hidden="true" />}
             onClick={onToggleMembers}
           />

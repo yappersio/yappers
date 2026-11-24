@@ -16,7 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const REPORT = "Yappers diagnostics\nRead at 2026-09-30T12:34:56.000Z\n";
-type Save = (report: string) => Promise<SavedFile | null>;
+type Save = (report: string, filterName: string) => Promise<SavedFile | null>;
 const CODES = [
   "save_file_busy",
   "save_file_write_failed",
@@ -28,16 +28,16 @@ describe("ZIP log export", () => {
   const input = { look: "sky-dark", locale: "en" } as const;
   it("sends only look and locale to the archive command", async () => {
     vi.mocked(invoke).mockResolvedValue({ destination: "C:/logs/test.zip" });
-    await expect(runExportLogs(input)).resolves.toEqual({ kind: "saved", destination: "C:/logs/test.zip" });
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("export_logs", { input });
+    await expect(runExportLogs(input, "ZIP archive")).resolves.toEqual({ kind: "saved", destination: "C:/logs/test.zip" });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("export_logs", { input, filterName: "ZIP archive" });
   });
   it("leaves a cancelled native save quiet", async () => {
     vi.mocked(invoke).mockResolvedValue(null);
-    await expect(runExportLogs(input)).resolves.toEqual({ kind: "cancelled" });
+    await expect(runExportLogs(input, "ZIP archive")).resolves.toEqual({ kind: "cancelled" });
   });
   it("surfaces archive write errors through the existing toast copy", async () => {
     vi.mocked(invoke).mockRejectedValue({ code: "save_file_write_failed" });
-    const result = await runExportLogs(input);
+    const result = await runExportLogs(input, "ZIP archive");
     expect(result).toEqual({ kind: "failed", code: "save_file_write_failed" });
     expect(saveLogsNotice(result, enCatalog.diagnostics)).toMatchObject({ tone: "danger" });
   });
@@ -45,7 +45,7 @@ describe("ZIP log export", () => {
     vi.stubGlobal("navigator", { userAgent: "Android" });
     vi.mocked(invoke).mockResolvedValue({ destination: "/cache/log.zip" });
     vi.mocked(requestAndroidNative).mockResolvedValue({ destination: "share-sheet" });
-    await expect(runExportLogs(input)).resolves.toEqual({ kind: "shared" });
+    await expect(runExportLogs(input, "ZIP archive")).resolves.toEqual({ kind: "shared" });
     expect(requestAndroidNative).toHaveBeenCalledExactlyOnceWith("files.share", { path: "/cache/log.zip", mime: "application/zip" });
   });
   it("waits for iOS sharing and discards a cancelled archive without success", async () => {
@@ -53,7 +53,7 @@ describe("ZIP log export", () => {
     vi.mocked(invoke).mockResolvedValue({ destination: "/cache/log.zip" });
     vi.mocked(requestAndroidNative).mockResolvedValueOnce({ requestId: "share" })
       .mockResolvedValueOnce({ destination: null }).mockResolvedValueOnce({});
-    await expect(runExportLogs(input)).resolves.toEqual({ kind: "cancelled" });
+    await expect(runExportLogs(input, "ZIP archive")).resolves.toEqual({ kind: "cancelled" });
     expect(requestAndroidNative).toHaveBeenNthCalledWith(2, "files.save", { requestId: "share", path: "/cache/log.zip" });
     expect(requestAndroidNative).toHaveBeenLastCalledWith("files.discard", { requestId: "share", path: "/cache/log.zip" });
   });
@@ -64,7 +64,7 @@ describe("runSaveLogs (test round 1, T26)", () => {
     vi.stubGlobal("navigator", { userAgent: "iPhone" });
     vi.mocked(requestAndroidNative).mockResolvedValueOnce({ requestId: "share" })
       .mockResolvedValueOnce({ destination: "share-sheet" }).mockResolvedValueOnce({});
-    await expect(runSaveLogs(async () => REPORT, async () => ({ destination: "/cache/log.txt" })))
+    await expect(runSaveLogs(async () => REPORT, "Text", async () => ({ destination: "/cache/log.txt" })))
       .resolves.toEqual({ kind: "shared" });
     expect(requestAndroidNative).toHaveBeenNthCalledWith(2, "files.save", { requestId: "share", path: "/cache/log.txt" });
     expect(requestAndroidNative).toHaveBeenLastCalledWith("files.discard", { requestId: "share", path: "/cache/log.txt" });
@@ -74,7 +74,7 @@ describe("runSaveLogs (test round 1, T26)", () => {
     vi.stubGlobal("navigator", { userAgent: "iPhone" });
     vi.mocked(requestAndroidNative).mockResolvedValueOnce({ requestId: "share" })
       .mockRejectedValueOnce({ code: "mobile_file_save_failed" }).mockResolvedValueOnce({});
-    await expect(runSaveLogs(async () => REPORT, async () => ({ destination: "/cache/log.txt" })))
+    await expect(runSaveLogs(async () => REPORT, "Text", async () => ({ destination: "/cache/log.txt" })))
       .resolves.toEqual({ kind: "failed", code: "mobile_file_save_failed" });
     expect(requestAndroidNative).toHaveBeenLastCalledWith("files.discard", { requestId: "share", path: "/cache/log.txt" });
   });
@@ -82,25 +82,25 @@ describe("runSaveLogs (test round 1, T26)", () => {
   it("makes the report once and hands exactly it to the save dialog", async () => {
     const makeReport = vi.fn(async () => REPORT);
     const save = vi.fn<Save>(async () => ({ destination: "C:\\logs\\hub-logs.txt" }));
-    await expect(runSaveLogs(makeReport, save)).resolves.toEqual({
+    await expect(runSaveLogs(makeReport, "Text", save)).resolves.toEqual({
       kind: "saved",
       destination: "C:\\logs\\hub-logs.txt",
     });
     expect(makeReport).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith(REPORT);
+    expect(save).toHaveBeenCalledWith(REPORT, "Text");
   });
 
   it("makes a fresh report for every run, so the file is never older than the click", async () => {
     let reading = 0;
     const makeReport = async () => `reading ${++reading}`;
     const save = vi.fn<Save>(async () => null);
-    await runSaveLogs(makeReport, save);
-    await runSaveLogs(makeReport, save);
+    await runSaveLogs(makeReport, "Text", save);
+    await runSaveLogs(makeReport, "Text", save);
     expect(save.mock.calls.map(([report]) => report)).toEqual(["reading 1", "reading 2"]);
   });
 
   it("says nothing was saved when the user cancelled the dialog", async () => {
-    await expect(runSaveLogs(async () => REPORT, async () => null)).resolves.toEqual({
+    await expect(runSaveLogs(async () => REPORT, "Text", async () => null)).resolves.toEqual({
       kind: "cancelled",
     });
   });
@@ -110,14 +110,14 @@ describe("runSaveLogs (test round 1, T26)", () => {
       throw { code };
     };
     for (const code of CODES) {
-      await expect(runSaveLogs(async () => REPORT, refuse(code))).resolves.toEqual({
+      await expect(runSaveLogs(async () => REPORT, "Text", refuse(code))).resolves.toEqual({
         kind: "failed",
         code,
       });
     }
     // Something that is not a refusal is an unreachable backend.
     await expect(
-      runSaveLogs(async () => REPORT, async () => {
+      runSaveLogs(async () => REPORT, "Text", async () => {
         throw new Error("boom");
       }),
     ).resolves.toEqual({ kind: "failed", code: "backend_unavailable" });
@@ -127,7 +127,7 @@ describe("runSaveLogs (test round 1, T26)", () => {
     const save = vi.fn<Save>(async () => null);
     const result = await runSaveLogs(async () => {
       throw new Error("no report");
-    }, save);
+    }, "Text", save);
     expect(result).toEqual({ kind: "failed", code: "backend_unavailable" });
     expect(save).not.toHaveBeenCalled();
   });

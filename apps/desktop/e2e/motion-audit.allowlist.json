@@ -23,6 +23,22 @@
     {
       "key": "src/styles/features/spaces-channel.css|transition|box-shadow|.hub-scope-spaces-dashboard.hub-part-space-link",
       "reason": "A dashboard Space tile's hover shadow fades; the tile's geometry and press are unchanged, and the shadow is painted on a tile that is already isolated. Converting it would need a new pseudo-element across every look's tile recipe."
+    },
+    {
+      "key": "src/styles/skins/shell-horizon.css|transition|clip-path|.hub-scope-shell.hub-part-nav[data-drawer]",
+      "reason": "The tablet nav drawer (below 900 px) unfolds from its own start edge beside Horizon's floating ornament instead of sliding in from the window's edge, which carried the panel across Horizon's floating ornament. A one-shot inset reveal of one panel on open and close, owner report 2026-11-23; a transform-only slide cannot avoid crossing the lane."
+    },
+    {
+      "key": "src/styles/skins/shell-horizon.css|transition|clip-path|.hub-scope-shell.hub-part-nav[data-drawer=\"closed\"]",
+      "reason": "The tablet nav drawer (below 900 px) unfolds from its own start edge beside Horizon's floating ornament instead of sliding in from the window's edge, which carried the panel across Horizon's floating ornament. A one-shot inset reveal of one panel on open and close, owner report 2026-11-23; a transform-only slide cannot avoid crossing the lane."
+    },
+    {
+      "key": "src/styles/skins/shell-relay.css|transition|clip-path|.hub-exp-relay [data-layout=\"relay\"] .hub-scope-shell.hub-part-nav[data-drawer]",
+      "reason": "The tablet nav drawer (below 900 px) unfolds from its own start edge beside Relay's door column instead of sliding in from the window's edge, which carried the panel across Relay's door column. A one-shot inset reveal of one panel on open and close, owner report 2026-11-23; a transform-only slide cannot avoid crossing the lane."
+    },
+    {
+      "key": "src/styles/skins/shell-relay.css|transition|clip-path|.hub-exp-relay [data-layout=\"relay\"] .hub-scope-shell.hub-part-nav[data-drawer=\"closed\"]",
+      "reason": "The tablet nav drawer (below 900 px) unfolds from its own start edge beside Relay's door column instead of sliding in from the window's edge, which carried the panel across Relay's door column. A one-shot inset reveal of one panel on open and close, owner report 2026-11-23; a transform-only slide cannot avoid crossing the lane."
     }
   ]
 }

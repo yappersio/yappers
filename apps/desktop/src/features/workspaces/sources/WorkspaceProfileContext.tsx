@@ -34,8 +34,8 @@ export function WorkspaceProfileSummary({ accountId, peerId, contacts }: { accou
 }
 
 export function WorkspaceRecipient({ source, onMembers }: { source: WorkspaceSource; onMembers(): void }) {
-  const { localeTag } = useI18n(), open = usePersonProfileHost();
+  const { messages } = useI18n(), open = usePersonProfileHost();
   const target = underlyingSource(source), dm = target.kind === "dm";
-  const label = localeTag.startsWith("tr") ? (dm ? "Profil" : "Üyeler") : (dm ? "Profile" : "Members");
+  const label = dm ? messages.workspaces.profile : messages.workspaces.members;
   return <button type="button" className="workspace-recipient-button" aria-label={label} aria-haspopup={dm ? "dialog" : undefined} onClick={event => { if (target.kind === "dm") open?.(target.peerId, event.currentTarget); else onMembers(); }}>{dm ? <UserRound size={16} /> : <Users size={16} />}</button>;
 }

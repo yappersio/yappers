@@ -413,13 +413,14 @@ pub async fn webxdc_send_channel_app(
     channel_id: &str,
     bundle: Vec<u8>,
 ) -> Result<serde_json::Value, DesktopStateError> {
+    let bundle_hash = hub_core::webxdc::app_bundle_hash(&bundle);
     state
         .scoped_send_app(
             space_id,
             channel_id,
             "probe.xdc".to_owned(),
             bundle,
-            Some(("Probe".to_owned(), None)),
+            Some(("Probe".to_owned(), None, bundle_hash)),
         )
         .await
         .and_then(|sent| {

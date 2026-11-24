@@ -814,12 +814,8 @@
     box-shadow: var(--hub-shadow-panel);
   }
 
-  .hub-scope-shell.hub-part-nav-footer {
-    gap: var(--hub-space-2);
-    padding: 0 var(--hub-space-2-5) var(--hub-space-2-5);
-  }
-
-  /* The identity strip (`.me`): a raised card at the foot of the nav sheet. */
+  /* The identity strip (`.me`): a raised card at the foot of the nav sheet; the footer's
+     inset and rhythm are shared by the cover family (spaces.css). */
   .hub-scope-identity-strip.hub-part-root {
     --hub-identity-avatar-size: 36px;
     column-gap: var(--hub-space-2-5);
@@ -920,7 +916,8 @@
       --_nav-gap: 0px;
     }
     .hub-scope-shell.hub-part-nav {
-      grid-area: 3 / 1 / 5 / -1;
+      grid-area: 3 / 1 / 4 / -1;
+      margin-block-end: 0;
     }
   }
 

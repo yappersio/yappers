@@ -20,7 +20,7 @@ describe("About copy", () => {
     const header = parts(parseMarkup(html), "settings-page", "header")[0];
     expect(parts(header, "settings-page", "description")).toHaveLength(0);
     expect(textContent(header)).not.toContain(locale === "en" ? "This device" : "Bu cihaz");
-    expect(byRole(html, "heading", locale === "en" ? "About & diagnostics" : "Hakkında")).not.toBeNull();
+    expect(byRole(html, "heading", locale === "en" ? "About & diagnostics" : "Hakkında ve tanılama")).not.toBeNull();
     expect(parts(parseMarkup(html), "settings-page", "diagnostics")).toHaveLength(1);
     const exportRow = parts(parseMarkup(html), "settings-page", "row").find(row =>
       textContent(row).includes(locale === "en" ? "Export logs" : "Günlükleri dışa aktar"));

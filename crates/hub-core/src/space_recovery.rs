@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
+    codec::{
+        CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, extensions, private,
+    },
     ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
     limits::{SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_ROOMS},
     manifest::DirectRouteAddress,
@@ -128,9 +130,14 @@ impl SpaceRecoveryDirectory {
     }
 }
 
-/// The most compact entries one DHT leaf page carries. The builder packs fewer when their
-/// encoded bytes would exceed [`SPACE_DHT_PAGE_PLAINTEXT_BYTES`].
-pub const SPACE_DHT_LEAF_ENTRIES: usize = 3;
+/// The most compact entries one DHT leaf page carries. Leaves usually end earlier, at a
+/// content-defined boundary (see [`SPACE_DHT_LEAF_SPLIT`]), and only their encoded bytes force
+/// an earlier cut.
+pub const SPACE_DHT_LEAF_ENTRIES: usize = 4;
+/// The first-byte ceiling of BLAKE3 of an entry's `room_id` that ends its leaf. About one
+/// entry in three ends a leaf, so a join or leave regroups the entries around it rather than
+/// shifting every later leaf.
+pub const SPACE_DHT_LEAF_SPLIT: u8 = 85;
 /// The most child page ids one internal DHT page names.
 pub const SPACE_DHT_FANOUT: usize = 16;
 /// The deepest page tree this format accepts: 16^8 leaves is far above the 1,024-Space bound.
@@ -200,32 +207,31 @@ impl CanonicalBody for SpaceDhtEntry {
 /// entries; every level above holds the child page ids in [`SPACE_DHT_FANOUT`] slots. A page's
 /// id is BLAKE3 of its canonical plaintext, so every parent commits to the exact bytes below
 /// it: pages from another publication cannot be mixed in, and an unchanged subtree keeps its
-/// id (and therefore its pkarr key) across publications.
+/// id (and therefore its pkarr key) across publications. The parent's child order gives a
+/// page's position; pages carry no position of their own, so inserting an entry does not
+/// change every later page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceDhtPage {
     pub version: WireVersion,
     pub level: u8,
-    /// Position among the pages of this level.
-    pub index: u16,
-    /// How many pages this level has.
-    pub total: u16,
-    /// Level 0 only; strictly ascending by `(room_id, membership_operation_id)`.
+    /// Level 0 only; strictly ascending by `(room_id, membership_operation_id)`. Leaves end
+    /// at content-defined boundaries (see [`SPACE_DHT_LEAF_SPLIT`]).
     pub entries: BoundedVec<SpaceDhtEntry, SPACE_DHT_LEAF_ENTRIES>,
-    /// Levels above 0 only.
+    /// Levels above 0 only, in directory order.
     pub children: BoundedVec<[u8; 32], SPACE_DHT_FANOUT>,
     pub ext: OpaqueExtensions,
 }
 
 impl private::Sealed for SpaceDhtPage {}
 impl CanonicalBody for SpaceDhtPage {
-    const BODY_NAME: &'static str = "space-dht-page-v1";
+    const BODY_NAME: &'static str = "space-dht-page-v2";
     const MAX_BODY_BYTES: usize = SPACE_DHT_PAGE_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = 8;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
     }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.level > SPACE_DHT_MAX_LEVEL || self.total == 0 || self.index >= self.total {
+        if self.level > SPACE_DHT_MAX_LEVEL {
             return Err(CanonicalShapeError::new("invalid space dht page"));
         }
         if self.level == 0 {
@@ -246,8 +252,29 @@ impl CanonicalBody for SpaceDhtPage {
             }
         } else if self.children.is_empty() || !self.entries.is_empty() {
             return Err(CanonicalShapeError::new("invalid space dht node"));
+        } else {
+            let mut seen = std::collections::BTreeSet::new();
+            if self
+                .children
+                .as_slice()
+                .iter()
+                .any(|child| child == &[0; 32] || !seen.insert(*child))
+            {
+                return Err(CanonicalShapeError::new(
+                    "space dht node repeats or zeroes a child",
+                ));
+            }
         }
         Ok(())
+    }
+}
+
+extensions! {
+    /// Optional manifest facts. Every field is ignorable.
+    pub struct SpaceDhtManifestExt {
+        /// This publication wrote every page record in the tree, not only changed ones. A
+        /// sibling's scheduled refresh may stand down while this manifest is fresh.
+        2 => full_page_set: bool,
     }
 }
 
@@ -257,7 +284,7 @@ impl CanonicalBody for SpaceDhtPage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceDhtManifest {
     pub version: WireVersion,
-    /// When the publishing device published it; the newest of two epochs' manifests wins.
+    /// When the publishing device published it; a tie on `revision` is broken by this.
     pub issued_at_ms: u64,
     /// The account directory's revision it carries: a device never replaces a higher revision.
     pub revision: u64,
@@ -269,9 +296,9 @@ pub struct SpaceDhtManifest {
     pub root_level: u8,
     /// Compact entries in the tree.
     pub entries: u16,
-    /// Unique page records a publication wrote (the manifest itself not counted).
+    /// Unique page records the tree holds (the manifest itself not counted).
     pub records: u16,
-    pub ext: OpaqueExtensions,
+    pub ext: SpaceDhtManifestExt,
 }
 
 impl private::Sealed for SpaceDhtManifest {}

@@ -250,6 +250,9 @@ function hintIcon(hint: AccountHint): ReactNode {
   }
 }
 
+/** Where a catalog sentence puts a name, to set the name apart as the person's own text. */
+const NAME_SLOT = " ";
+
 /** A hint's words; a name in it is user text, shown as typed. */
 function hintWords(hint: AccountHint, text: IdentityText): ReactNode {
   const name = (value: string) => (
@@ -258,8 +261,12 @@ function hintWords(hint: AccountHint, text: IdentityText): ReactNode {
     </span>
   );
   switch (hint.kind) {
-    case "notFriend":
-      return <>{text.notFriendBefore} {name(hint.friendName)} {text.notFriendAfter}</>;
+    case "notFriend": {
+      // The warning leads, so a row too narrow for the whole line never reads as "your friend";
+      // the sentence is the catalog's, the name inside it the person's own text.
+      const [before = "", after = ""] = text.notFriendLabel(NAME_SLOT).split(NAME_SLOT);
+      return <>{before}{name(hint.friendName)}{after}</>;
+    }
     case "sameNameMember":
       return text.sameNameMember;
     case "friend":

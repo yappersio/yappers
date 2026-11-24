@@ -126,7 +126,7 @@ class MainActivity : TauriActivity() {
       @JavascriptInterface fun drawerBand():String=drawerBandJson
       @JavascriptInterface fun drawers(active:Boolean){runOnUiThread{if(view===activeWebView){drawerGesturesWanted=active;updateDrawerGestureRects(view)}}}
       @JavascriptInterface fun language(value: String) {
-        val locale = when { value == "tr" || value.startsWith("tr-") -> "tr"; value == "en" || value.startsWith("en-") -> "en"; else -> return }
+        val locale = NativeLocale.resolve(value) ?: return
         val preferences = applicationContext.getSharedPreferences("voice_ui", MODE_PRIVATE)
         if (preferences.getString("locale", null) == locale) return
         preferences.edit().putString("locale", locale).apply()

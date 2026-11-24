@@ -165,12 +165,9 @@ impl HubHandle {
             let memory = upload_memory.lock().unwrap_or_else(PoisonError::into_inner);
             // Publisher writes and generation installation share this lock.
             current.store(id, Ordering::Release);
-            let mut relay = memory.settings;
-            if let Some(previous) = memory.last_admission_bps {
-                // Old-call history is advisory, not confidence on a new path.
-                relay.upload_estimate_bps = relay.upload_estimate_bps.min(previous);
-            }
-            (relay, Arc::clone(&memory.token))
+            // Every call starts from the settings' seed (owner 2026-11-23): a previous call's
+            // measurement is shown in stats but never lowers a new call's start.
+            (memory.settings, Arc::clone(&memory.token))
         };
         state.send_replace(ScreenShareState::default());
         link_wants.send_replace(LinkWants::default());

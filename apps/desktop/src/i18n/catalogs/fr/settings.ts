@@ -1,0 +1,397 @@
+import { commandErrorMessage } from "../../commandErrors";
+import type { ContentResourceSettings } from "../../../bridge/backend";
+
+export const settingsMessages = {
+  exportLogs: "Exporter les journaux",
+  exportLogsDescription: "Journaux récents de l'appli pour le dépannage.",
+  exportLogsAction: "Enregistrer le ZIP",
+  logsExported: "Journaux exportés.",
+  blockedPeople: "Personnes bloquées",
+  downloadsTitle: "Téléchargements",
+  downloadsDm: "Message privé",
+  downloadsRefresh: "Actualiser",
+  downloadsEmpty: "Aucun fichier sur cet appareil pour l'instant.",
+  downloadsPartial: "Certaines conversations n'ont pas pu être lues. Actualise pour réessayer.",
+  downloadsSentByYou: "Envoyé par toi",
+  downloadsRemove: "Retirer",
+  downloadsRemoveTitle: "Retirer de cet appareil ?",
+  downloadsConfirm: "Les autres ne pourront plus le télécharger depuis toi.",
+  downloadsChanged: "Ce fichier ou ta session a changé. Actualise et réessaie.",
+  downloadsRemoved: "Fichier retiré de cet appareil.",
+  downloadsRemoveAll: "Tout retirer",
+  downloadsRemoveAllTitle: "Retirer tous les fichiers de cet appareil ?",
+  downloadsRemoveAllConfirm: "Les fichiers que tu as envoyés restent. Les autres ne pourront plus télécharger le reste depuis toi.",
+  downloadsRemovedAll: (removed: number, kept: number): string => {
+    const plural = new Intl.PluralRules("fr-FR");
+    const removedText = plural.select(removed) === "one" ? `${removed} retiré` : `${removed} retirés`;
+    const keptText = plural.select(kept) === "one" ? "reste" : "restent";
+    return kept > 0
+      ? `${removedText}, ${kept} en cours d'utilisation ${keptText}.`
+      : `${removedText}.`;
+  },
+  cacheTitle: "Cache",
+  cacheEmpty: "Rien à effacer.",
+  cacheClear: "Vider le cache",
+  cacheConfirmTitle: "Vider le cache ?",
+  cacheConfirm: (size: string): string =>
+    `Retire ${size} de fichiers de Space des autres de cet appareil. Les fichiers des messages privés et tes propres envois restent.`,
+  cacheCleared: (size: string, kept: number): string => {
+    const verb = new Intl.PluralRules("fr-FR").select(kept) === "one" ? "reste" : "restent";
+    return kept > 0
+      ? `Espace libéré : ${size}, ${kept} en cours d'utilisation ${verb}.`
+      : `Espace libéré : ${size}.`;
+  },
+  downloadsError: (code: string) =>
+    code === "download_held"
+      ? "Ce fichier est en cours d'utilisation. Réessaie plus tard."
+      : code === "download_sent_by_you"
+        ? "Les fichiers que tu as envoyés sont gardés sur cet appareil."
+        : code === "download_changed"
+          ? "Ce fichier ou ta session a changé. Actualise et réessaie."
+          : "L'opération sur le fichier n'a pas pu aboutir. Actualise et réessaie.",
+  accountBackupImport: "Importer une sauvegarde",
+  accountBackupImporting: "Importation…",
+  accountBackupImportConfirmTitle: "Importer un fichier de sauvegarde ?",
+  accountBackupImportConfirm:
+    "Fusionne les amis, les Spaces, les blocages et le profil. Les réglages viennent de la sauvegarde.",
+  accountBackupImportConfirmLabel: "Choisir un fichier",
+  accountBackupImported: (contacts: number, spaces: number, blocks: number, waiting: number, failed: number) => {
+    const plural = new Intl.PluralRules("fr-FR");
+    const friends = plural.select(contacts) === "one"
+      ? `${contacts} ami restauré` : `${contacts} amis restaurés`;
+    const blocked = plural.select(blocks) === "one" ? `${blocks} blocage` : `${blocks} blocages`;
+    return `Sauvegarde importée : ${friends}, ${waiting} en attente d'amis, ${failed} non vérifiés ; ${spaces} Spaces, ${blocked}.`;
+  },
+  accountBackupImportLeft: "Certains éléments apparaîtront quand tes amis ou tes appareils se synchroniseront.",
+  accountBackupImportOlder:
+    "Cette copie est plus ancienne que ta sauvegarde la plus récente, tes réglages ont donc été conservés.",
+  accountBackupSettingsSkipped: "Certains réglages ne se sont pas appliqués. Redéfinis-les dans les réglages.",
+  accountBackupImportRestart: "Redémarrer pour appliquer",
+  accountBackupImportFailed: (code: string) =>
+    commandErrorMessage("fr", code, "settings.accountBackupImportFailed"),
+  accountBackupPendingImport: "Un import de sauvegarde attend d'être terminé.",
+  accountBackupFinishImport: "Terminer l'importation",
+  accountBackupFriendsToggle: "Sauvegarder avec des amis",
+  accountBackupFriendsOffTitle: "Arrêter les sauvegardes entre amis ?",
+  accountBackupFriendsOffDescription:
+    "Tes amis de confiance cessent de garder ta sauvegarde, et tu cesses de garder la leur.",
+  accountBackupFriendsOffConfirm: "Désactiver",
+  accountBackupBuddiesTitle: "Amis de sauvegarde",
+  accountBackupBuddiesDescription: "Des amis de confiance gardent chacun la sauvegarde chiffrée de l'autre.",
+  accountBackupHeldTotal: (friends: number, size: string) => {
+    const plural = new Intl.PluralRules("fr-FR").select(friends);
+    return plural === "one"
+      ? `Tu gardes la sauvegarde de ${friends} ami (${size}).`
+      : `Tu gardes les sauvegardes de ${friends} amis (${size}).`;
+  },
+  accountBackupWaitingUnlock: "Sauvegarde en attente de déverrouillage.",
+  accountBackupFinishPrompt: "Ton fichier de sauvegarde est prêt à être importé.",
+  accountBackupNoFriends: "Ajoute des amis pour choisir des amis de confiance.",
+  accountBackupBuddyVerified: (ago: string) => `Protection vérifiée ${ago}`,
+  accountBackupBuddyVerifiedNow: "Protection vérifiée à l'instant",
+  accountBackupBuddyMutual: (name: string) => `${name} gardera ta sauvegarde ; pas encore vérifiée`,
+  accountBackupBuddyWaiting: (name: string) => `En attente que ${name} te fasse confiance en retour`,
+  accountBackupBuddyTrustsYou: (name: string) => `${name} t'a demandé d'être amis de confiance`,
+  accountBackupBuddyHolding: (size: string) => `Tu gardes sa sauvegarde (${size})`,
+  accountBackupBuddyFailed: (code: string) =>
+    commandErrorMessage("fr", code, "settings.accountBackupBuddyFailed"),
+  accountBackupBackUpNow: "Sauvegarder maintenant",
+  accountBackupBackingUp: "Sauvegarde…",
+  accountBackupLast: (when: string) => `Dernière sauvegarde ${when}`,
+  accountBackupNone: "Aucune sauvegarde pour tes amis pour l'instant.",
+  accountBackupJustNow: "à l'instant",
+  accountBackupUnverified: "Aucun ami de confiance n'a vérifié ta sauvegarde depuis 14 jours.",
+  accountBackupOldKept:
+    "Cet appareil a été restauré sans l'intégralité de ta sauvegarde précédente. Tes amis gardent cette sauvegarde et n'accepteront pas celles de cet appareil tant que tu ne l'auras pas remplacée.",
+  accountBackupReplaceOld: "Remplacer la sauvegarde précédente",
+  accountBackupReplaceOldTitle: "Remplacer ta sauvegarde précédente ?",
+  accountBackupReplaceOldDescription:
+    "Tes amis suppriment la sauvegarde précédente et gardent désormais celles de cet appareil. Les amis, les Spaces et les réglages présents uniquement dans la sauvegarde précédente ne pourront plus être restaurés ensuite.",
+  accountBackupReplaceOldConfirm: "Remplacer",
+  accountBackupTitle: "Sauvegarde du compte",
+  accountBackupWarning: "Ce n'est pas une garantie. Pour être sûr, exporte une copie ou associe un autre appareil.",
+  accountBackupPassword: "Mot de passe d'appli",
+  accountBackupPasswordTitle: "Mot de passe d'appli",
+  accountBackupPasswordReason: "Pour protéger la sauvegarde de ton compte.",
+  accountBackupPasswordContinue: "Continuer",
+  accountBackupRevealPassword: "Afficher le mot de passe",
+  accountBackupExport: "Exporter la sauvegarde",
+  accountBackupSaving: "Exportation…",
+  accountBackupSaved: (destination: string) => `Sauvegarde du compte enregistrée dans ${destination}`,
+  accountBackupDurabilityUnconfirmed: (destination: string) =>
+    `Sauvegarde enregistrée dans ${destination}, mais l'enregistrement n'a pas pu être confirmé.`,
+  accountBackupFailed: (code: string) =>
+    commandErrorMessage("fr", code, "settings.accountBackupFailed"),
+
+  routeTitle: "Réglages",
+  autoDownloadTitle: "Téléchargements automatiques",
+  autoDownloadPhotos: "Photos",
+  autoDownloadEveryone: "De tout le monde",
+  autoDownloadTrusted: "Amis et mes Spaces",
+  autoDownloadWifi: "Uniquement en Wi-Fi",
+  autoDownloadNever: "Jamais",
+  autoDownloadOtherFiles: "Vidéos et fichiers",
+  autoDownloadOnTap: "Quand tu appuies",
+  mobileDataStorage: "Données et stockage",
+  changeSection: "Changer de section de réglages",
+  groupAccount: "Compte",
+  groupExperience: "Ambiance",
+  groupNetwork: "Réseau",
+  groupSystem: "Système",
+  sectionProfile: "Profil",
+  sectionAccounts: "Comptes",
+  sectionAppearance: "Apparence",
+  sectionLanguage: "Langue",
+  sectionPrivacy: "Confidentialité",
+  sectionContribution: "Partage de fichiers",
+  sectionNetwork: "Relais",
+  sectionDevices: "Appareils",
+  sectionDiagnostics: "Diagnostics",
+  sectionAbout: "À propos",
+  sectionHelp: "Aide",
+  sectionWorkspaces: "Canvas",
+  sectionVoice: "Voix et audio",
+  languageSectionTitle: "Langue",
+  languagePickerLabel: "Langue de l'appli",
+  languageSystem: (resolved: string): string => `Langue du système (${resolved})`,
+  languageNames: {
+    en: "Anglais",
+    tr: "Turc",
+    de: "Allemand",
+    es: "Espagnol",
+    fr: "Français",
+    "pt-BR": "Portugais (Brésil)",
+  },
+  languageNativeNames: {
+    en: "English",
+    tr: "Türkçe",
+    de: "Deutsch",
+    es: "Español",
+    fr: "Français",
+    "pt-BR": "Português (Brasil)",
+  },
+  profileTitle: "Profil",
+
+  profileAccountId: "L'ID de ton compte",
+  profileAccountIdCopy: "Copier l'ID du compte",
+  profileAccountIdCopied: "ID du compte copié",
+  profileAccountIdCopyFailed: "Impossible de copier. Sélectionne l'ID et copie-le.",
+  profileBanner: "Bannière",
+  profileSaved: "Profil enregistré sur cet appareil.",
+  profileSavedOffline: "Partagé quand tu seras de nouveau en ligne.",
+  profileRefreshPending: "Ton profil a peut-être été enregistré. Affichage de la dernière version.",
+  profileRefreshFailed: "Ton profil a peut-être été enregistré, mais il n'a pas pu être actualisé.",
+  profileStale: "Le profil a changé pendant que ce brouillon était ouvert. Réinitialise le brouillon avant d'enregistrer.",
+  resetDraft: "Réinitialiser le brouillon",
+  /** The save bar of a section whose draft differs from what is saved. */
+  unsavedChanges: "Modifications non enregistrées",
+  discardChanges: "Abandonner",
+  statusNotPresence: "Affiché aux amis, ce n'est pas ton statut en ligne.",
+  appearanceTitle: "Apparence",
+  renderingTitle: "Rendu",
+  material: "Matière",
+  materialGlass: "Verre",
+  materialTinted: "Teinté",
+  materialSolid: "Uni",
+
+  motion: "Animations",
+  motionSystem: "Système",
+  motionFull: "Complètes",
+  motionReduced: "Réduites",
+  portals: "Transitions de portail",
+  portalsFull: "Complètes",
+  portalsQuick: "Rapides",
+  portalsOff: "Désactivées",
+  playPreview: "Lire",
+  portalPreviewLabel: "Aperçu du portail",
+  ambientEffects: "Effets d'ambiance",
+  ambientOn: "Activés",
+  ambientLow: "Faibles",
+  ambientOff: "Désactivés",
+
+  density: "Densité",
+  densityComfortable: "Confortable",
+  densityCompact: "Compacte",
+  appIconMatch: "Icône assortie à l'apparence",
+  appIconMatchDescription: "L'icône de l'écran d'accueil suit l'apparence active.",
+  relayLabels: "Libellés des onglets",
+
+  homePlace: "Lieu d'accueil",
+
+  keepChanges: "Garder les changements",
+  cancelPreview: "Annuler l'aperçu",
+  /** The bar that keeps a previewed look (THEME2). */
+  previewBarLabel: "Aperçu",
+  previewNote: "Tu prévisualises des changements. Garde-les, sinon ils sont annulés quand tu quittes.",
+  resetAppearance: "Réinitialiser l'apparence",
+  resetAppearanceConfirmTitle: "Réinitialiser l'apparence ?",
+  resetAppearanceConfirmBody:
+    "Cela remet tous les réglages d'apparence de cet appareil à leurs valeurs par défaut.",
+  resetAppearanceConfirmAction: "Réinitialiser",
+  appearanceSaveError: "Impossible d'enregistrer l'apparence sur cet appareil.",
+  privacyTitle: "Identité et confidentialité",
+
+  contributionTitle: "Partage de fichiers",
+  contributionDescription: "La part des fichiers des autres que cet appareil garde et partage.",
+  contributionSaved: "Réglages de partage enregistrés.",
+  contributionRefreshPending: "Les réglages ont peut-être été enregistrés. Affichage des dernières valeurs.",
+  voiceTitle: "Voix et audio",
+
+  voiceKeyboardTitle: "Clavier",
+  aboutTitle: "À propos et diagnostics",
+  windowsStartupTitle: "Démarrage",
+  startWithWindows: "Démarrer avec Windows",
+  windowsStartupFailed: "Impossible de lire ou de modifier le démarrage avec Windows. Réessaie.",
+  schemaVersion: "Version du format de données",
+  supportedSchemaVersion: "Format pris en charge le plus récent",
+  storeOpen: "Données locales ouvertes",
+  contentDegraded: "Le stockage des fichiers a des problèmes",
+  coarseNetwork: "Réseau",
+  fontsTitle: "Polices",
+  fontLicensesTrigger: "Licences des polices (OFL)",
+  iconsTitle: "Icônes",
+  /** `authors` is the artists' names joined into a list, `site` and `license` the library's. */
+  iconsCredit: (authors: string, site: string, license: string) =>
+    `Icônes de ${authors}, depuis ${site} (${license})`,
+  iconLicenseTrigger: "Licence des icônes (CC BY 3.0)",
+  emojiCreditTitle: "Émojis",
+  emojiGraphicsCredit:
+    "Illustrations Twemoji par Twitter et ses contributeurs, maintenues par jdecked/twemoji, sous Creative Commons Attribution 4.0 (CC BY 4.0). Source : github.com/jdecked/twemoji. Licence : creativecommons.org/licenses/by/4.0/.",
+  emojiDataCredit:
+    "Données d'émojis par Emojibase (MIT), avec les annotations Unicode CLDR sous licence Unicode v3. Illustrations et données sont intégrées localement.",
+  emojiLicenseTrigger: "Sources et licences des émojis",
+  noiseCreditTitle: "Suppression du bruit",
+  noiseCredit:
+    "La suppression du bruit par IA utilise RNNoise, de Jean-Marc Valin, Mozilla et la Xiph.Org Foundation, via la bibliothèque nnnoiseless de Joe Neeman (BSD-3-Clause).",
+  noiseLicenseTrigger: "Licence RNNoise",
+  soundsCreditTitle: "Sons d'interface",
+  soundsCredit:
+    "Les sons d'interface sont synthétisés avec une copie adaptée de Cuelume, de Daniel Belyi, un ensemble sélectionné de sons d'interaction Web Audio (MIT).",
+  soundsLicenseTrigger: "Licence des sons (MIT)",
+  yes: "Oui",
+  no: "Non",
+  sharingTitle: "Partage",
+  usageTitle: "Utilisation",
+  storageTitle: "Stockage",
+  storageFile: "Fichier de stockage",
+  storageLastCleanup: "Dernier nettoyage",
+  storageResultNever: "Pas encore lancé",
+  storageResultStarted: "Interrompu la dernière fois",
+  storageResultCompacted: (when: string): string => `Compacté ${when}`,
+  storageResultTooLarge: "Trop volumineux pour le nettoyage automatique",
+  storageResultNotWorth: "Aucun nettoyage nécessaire",
+  storageFreeUp: "Libérer de l'espace",
+  storageFreeUpDetail: "Récupère l'espace inutilisé au démarrage de Yappers.",
+  storageCompactionQueued: "Le nettoyage se lancera au prochain démarrage de Yappers.",
+  storageRequested: "Demandé",
+  storageRestartNow: "Redémarrer maintenant",
+  storageRestartFailed: "Yappers n'a pas pu redémarrer. Redémarre-le toi-même.",
+  oldDataTitle: "Anciennes données",
+  oldDataDescription:
+    "Les dossiers mis de côté par Yappers restent jusqu'à ce que tu les supprimes. Supprimer l'un d'eux détruit d'abord ses clés.",
+  oldDataKept: (date: string): string => `Mis de côté ${date}`,
+  oldDataDatabase: "base de données",
+  oldDataVault: "clés",
+  oldDataContains: (parts: readonly string[]): string => `Contient ${parts.join(" et ")}`,
+  oldDataContainsNone: "Aucune base de données ni clé à l'intérieur",
+  oldDataFound: "Anciennes données trouvées",
+  oldDataRecovered: "Récupérées",
+  oldDataRecover: "Récupérer",
+  oldDataDelete: "Supprimer",
+  oldDataDeleteTitle: (name: string): string => `Supprimer ${name} ?`,
+  oldDataDeleteDescription:
+    "Cela supprime définitivement le dossier des anciennes données. Ses clés sont détruites d'abord, et c'est irréversible.",
+  oldDataDeletePrompt: (name: string): string => `Tape ${name} pour le supprimer.`,
+  oldDataDeleteConfirm: "Supprimer les anciennes données",
+  oldDataDeleteFailed: (code: string): string =>
+    commandErrorMessage("fr", code, "settings.oldDataDeleteFailed"),
+  oldDataDeleted: "Anciennes données supprimées.",
+  oldDataReminder:
+    "Tes anciennes données sont toujours gardées de côté. Supprime-les quand tu n'en as plus besoin.",
+  oldDataLoadFailed: "Impossible de lire les dossiers des anciennes données.",
+  reshare: "Repartage",
+  pause: "Pause",
+  pauseDetail: "Cesse de servir les copies jusqu'à ta reprise, y compris les transferts en cours.",
+  resources: "Ressources",
+  cacheSize: "Taille du cache",
+  /** `used` is the formatted size the copies take now. */
+  cacheSizeDetail: (used: string): string =>
+    `Les fichiers de Space des autres que tu as ouverts ; les moins utilisés partent en premier. Les fichiers des conversations sont gardés à part. Utilisation actuelle : ${used}.`,
+  cacheSizeNone: "Aucun",
+  cacheSizeUnlimited: "Illimitée",
+  contentLimit: "Limite de contenu",
+  contentLimitDetail: "Combien de copies garder. 0 : n'en garder aucune.",
+  concurrentTransfers: "Transferts simultanés",
+  concurrentTransfersDetail: "Copies servies à la fois. 0 : ne jamais servir de copies.",
+  uploadRate: "Débit d'envoi",
+  uploadRateDetail: "Vitesse d'envoi des copies. 0 : ne jamais envoyer de copies.",
+  /** The native custody preview supplies the estimated release count and bytes. */
+  releaseCopiesTitle: "Laisser partir des copies ?",
+  contributionStale: "Ces réglages ont changé. Vérifie les valeurs actualisées et enregistre à nouveau.",
+  releaseCopiesEstimate: (count: number, bytes: string) => {
+    const plural = new Intl.PluralRules("fr-FR").select(count);
+    const copies = plural === "one" ? `${count} copie` : `${count} copies`;
+    const verb = plural === "one" ? "sera retirée" : "seront retirées";
+    return `Environ ${copies} (${bytes}) ${verb}. Tes envois et les fichiers de conversation reçus restent ; les retélécharger demandera quelqu'un en ligne.`;
+  },
+  releaseCopiesConfirm: "Enregistrer et laisser partir",
+  releaseCopiesChanged: "Ces réglages ont changé pendant ta décision.",
+  conditions: "Conditions",
+  network: "Réseau",
+  battery: "Batterie",
+  content: "Copies",
+  /** `used` and `limit` are formatted amounts of one kind (bytes or a count). */
+  usageOfLimit: (used: string, limit: string): string => `${used} sur ${limit}`,
+  ownUsage: "Tes fichiers",
+  /** `size` is a formatted byte size. */
+  receivedUsage: "Reçus dans les conversations",
+  ownUsageValue: (size: string, count: number): string => {
+    const plural = new Intl.PluralRules("fr-FR").select(count);
+    return plural === "one" ? `${size} dans ${count} fichier` : `${size} dans ${count} fichiers`;
+  },
+  networkRequireAllowed: "Uniquement sur un réseau non limité",
+  networkAllowUnknown: "Pause sur un réseau limité",
+  networkAllowConstrained: "Aussi sur un réseau limité",
+  batteryRequireAllowed: "Uniquement sur secteur",
+  batteryAllowUnknown: "Pause sur batterie",
+  batteryAllowConstrained: "Aussi sur batterie",
+  networkSignal: (signal: ContentResourceSettings["networkSignal"]): string => {
+    switch (signal) {
+      case "allowed":
+        return "Maintenant : non limité";
+      case "constrained":
+        return "Maintenant : limité";
+      case "unknown":
+        return "Maintenant : inconnu sur cet appareil";
+    }
+  },
+  batterySignal: (signal: ContentResourceSettings["batterySignal"]): string => {
+    switch (signal) {
+      case "allowed":
+        return "Maintenant : sur secteur";
+      case "constrained":
+        return "Maintenant : sur batterie";
+      case "unknown":
+        return "Maintenant : inconnu sur cet appareil";
+    }
+  },
+  decision: (decision: ContentResourceSettings["decision"]): string => {
+    switch (decision) {
+      case "allowed":
+        return "Activé : les copies sont servies aux membres qui les demandent";
+      case "disabled":
+        return "Désactivé : seuls tes propres envois sont servis";
+      case "paused":
+        return "En pause : seuls tes propres envois sont servis";
+      case "bandwidth_limit":
+        return "Arrêté : le débit d'envoi est à 0";
+      case "network_constrained":
+        return "En attente : ce réseau est limité";
+      case "battery_constrained":
+        return "En attente : cet appareil est sur batterie";
+      case "serve_concurrency_limit":
+        return "Arrêté : les transferts simultanés sont à 0";
+    }
+  },
+  error: (code: string): string => commandErrorMessage("fr", code, "settings.error"),
+} as const;

@@ -137,7 +137,19 @@ export const settingsMessages = {
   languageSystem: (resolved: string): string => `System default (${resolved})`,
   languageNames: {
     en: "English",
+    tr: "Turkish",
+    de: "German",
+    es: "Spanish",
+    fr: "French",
+    "pt-BR": "Portuguese (Brazil)",
+  },
+  languageNativeNames: {
+    en: "English",
     tr: "Türkçe",
+    de: "Deutsch",
+    es: "Español",
+    fr: "Français",
+    "pt-BR": "Português (Brasil)",
   },
   profileTitle: "Profile",
 

@@ -77,7 +77,7 @@ export const viewerMessages = {
     play: "Oynat",
     pause: "Duraklat",
     seek: "Konum",
-    position: (elapsed: string, total: string) => `${total} içinde ${elapsed}`,
+    position: (elapsed: string, total: string) => `${elapsed} / ${total}`,
     volume: "Ses düzeyi",
     mute: "Sesi kapat",
     unmute: "Sesi aç",

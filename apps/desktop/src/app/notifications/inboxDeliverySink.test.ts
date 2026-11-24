@@ -84,7 +84,7 @@ it.each(["friend", "reply", "invite"])(
   },
 );
 
-it.each(["en", "tr"])("keeps the buddy OS body in %s without adding row context", async (locale) => {
+it.each(["en", "tr"] as const)("keeps the buddy OS body in %s without adding row context", async (locale) => {
   const harness = createHarness();
   harness.world.focused = false;
   const show = vi.fn();

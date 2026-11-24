@@ -8,7 +8,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -16,7 +15,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
-import java.util.Locale
 import java.util.UUID
 
 /** Cold delivery reads native preferences only: no Activity, Rust library, vault or network boot. */
@@ -54,7 +52,7 @@ internal object ColdPushNotifications {
         PushNoticePolicy.tokenMatches(prefs(c).getString(TAP_TOKEN, null), intent.getStringExtra(EXTRA_TOKEN))
     private fun strings(c: Context): Context {
         val locale = c.getSharedPreferences("voice_ui", 0).getString("locale", null)
-        return if (locale == "en" || locale == "tr") c.createConfigurationContext(Configuration(c.resources.configuration).apply { setLocale(Locale.forLanguageTag(locale)) }) else c
+        return NativeLocale.context(c, locale)
     }
     private fun permitted(c: Context): Boolean = AndroidPushBridge.enabled(c) &&
         prefs(c).getBoolean("pushNotifyEnabled", true) && !prefs(c).getBoolean("pushDoNotDisturb", false) &&

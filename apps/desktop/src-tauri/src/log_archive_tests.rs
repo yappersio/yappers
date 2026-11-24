@@ -101,6 +101,47 @@ fn exported_contact_ids_become_per_export_pseudonyms() {
 }
 
 #[test]
+fn english_about_labels_follow_an_english_export() {
+    let input: LogExportInput =
+        serde_json::from_str(r#"{"look":"lens-light","locale":"en"}"#).unwrap();
+    let mut bytes = Cursor::new(Vec::new());
+    write_archive(&mut bytes, &input, &[], None).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.into_inner())).unwrap();
+    let mut text = String::new();
+    zip.by_name("about.txt")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(text.contains(concat!("App version: ", env!("CARGO_PKG_VERSION"))));
+    assert!(text.contains("Look: lens-light\nLocale: en\n"));
+}
+
+#[test]
+fn every_shipped_locale_exports_its_own_tag() {
+    for (locale, tag) in [
+        ("en", "en"),
+        ("tr", "tr"),
+        ("de", "de"),
+        ("es", "es"),
+        ("fr", "fr"),
+        ("pt-BR", "pt-BR"),
+    ] {
+        let input: LogExportInput =
+            serde_json::from_str(&format!(r#"{{"look":"lens-light","locale":"{locale}"}}"#))
+                .unwrap();
+        let mut bytes = Cursor::new(Vec::new());
+        write_archive(&mut bytes, &input, &[], None).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes.into_inner())).unwrap();
+        let mut text = String::new();
+        zip.by_name("about.txt")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(text.contains(&format!("Locale: {tag}\n")), "{locale}");
+    }
+}
+
+#[test]
 fn export_metadata_rejects_free_text_and_unknown_fields() {
     for json in [
         r#"{"look":"private message","locale":"en"}"#,

@@ -7,7 +7,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   title: "Bildirimler",
   pushLabel: "Uyandırma bildirimi",
   pushHint: "Yappers kapalıyken yeni mesajları alır. Mesaj içeriği gönderilmez.",
-  pushPrivacy: "Gizlilik modunda varsayılan olarak kapalı.",
+  pushPrivacy: "Gizli modda varsayılan olarak kapalı.",
   pushUnsupported: "Uyandırma bildirimi kullanılamıyor.",
   pushEnabled: "Uyandırma bildirimi açıldı.",
   pushDisabled: "Uyandırma bildirimi kapatıldı.",
@@ -43,7 +43,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   iosSoundLimited: "Bildirim sesleri iOS ayarlarında kapalı.",
   iosDeliveryScope: "iOS'e ve uyandırma bildirimine bağlı.",
   iosSoundScope: "Bildirim sesleri iOS ayarlarına uyar.",
-  mobileSystemUnavailable: "Telefonda bildirimler henüz yok. Aşağıdaki sesler Yappers açıkken çalar.",
+  mobileSystemUnavailable: "Sistem bildirimleri henüz kullanılamıyor. Aşağıdaki sesler Yappers açıkken çalar.",
   mobileDoNotDisturbDescription: "Bu cihazda bildirimleri susturur. Arayüz sesleri ve titreşim açık kalır.",
   haptics: "Titreşim",
 
@@ -68,7 +68,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
 
   doNotDisturb: "Rahatsız etme",
   doNotDisturbDescription:
-    "Bu cihazda tüm bildirimleri susturur. Arayüz sesleri ve sayılar sürer.",
+    "Bu cihazda tüm bildirimleri susturur. Arayüz sesleri ve okunmamış sayıları kalır.",
 
   spaceNotifications: "Bildirimler",
   notificationLevel: (level: NotificationLevel): string => {

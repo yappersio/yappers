@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { I18nProvider } from "../i18n/I18nProvider";
-import type { Locale } from "../i18n/types";
+import { isLocale, type Locale } from "../i18n/locale";
 import { HubMotionProvider } from "../shared/ui/motion/HubMotionProvider";
 import "../styles/index.css";
 import { PrimitiveFixture } from "./PrimitiveFixture";
@@ -12,7 +12,8 @@ import { PrimitiveFixture } from "./PrimitiveFixture";
 // order previewBackend.ts uses for every gallery page.
 function urlLocale(): Locale {
   if (typeof window === "undefined") return "en";
-  return new URLSearchParams(window.location.search).get("locale") === "tr" ? "tr" : "en";
+  const value = new URLSearchParams(window.location.search).get("locale");
+  return value !== null && isLocale(value) ? value : "en";
 }
 
 const locale = urlLocale();

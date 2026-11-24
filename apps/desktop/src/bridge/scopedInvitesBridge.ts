@@ -23,7 +23,7 @@ import {
 /** `hub_app::SCOPED_INVITE_LINK_PREFIX` (`crates/hub-app/src/scoped_invite_link.rs`). */
 const SCOPED_INVITE_LINK_PREFIX = "yapinvite1:";
 /** `hub_app::scoped_invite_link::SCOPED_INVITE_LINK_VISIBLE_CHARS`. */
-const SCOPED_INVITE_LINK_MAX_CHARS = 8_192;
+const SCOPED_INVITE_LINK_MAX_CHARS = 8_970;
 
 export interface ScopedInviteLinkResponse {
   linkText: string;

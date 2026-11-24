@@ -16,7 +16,7 @@ export const composerMessages: MessageCatalog["composer"] = {
   replyAttachment: "Ek",
   cancelReply: "Yanıtı iptal et",
   replyKeyEscape: "Esc",
-  replyHintCancel: "iptal",
+  replyHintCancel: "iptal etmek için",
   replyStarted: (name: string) => `${name} kişisine yanıt. Yanıtını yaz.`,
   replyStartedToSelf: "Kendi mesajına yanıt. Yanıtını yaz.",
   replyDropsEditTitle: "Değişiklikler atılsın mı?",

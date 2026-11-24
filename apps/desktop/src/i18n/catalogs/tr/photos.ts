@@ -87,7 +87,7 @@ export const photosMessages: MessageCatalog["photos"] = {
     "Çevrimdışısın. Simge çevrimiçi olunca paylaşılır.",
   spaceChangedNotice:
     "Simge az önce değişti. Seninki herkes için onun yerine geçer.",
-  spaceReplaceTitle: "Yeni simge değiştirilsin mi?",
+  spaceReplaceTitle: "Yeni simgenin yerine seninki geçsin mi?",
   spaceReplaceDetail:
     "Biri az önce değiştirdi. Seninki herkes için onunkinin yerine geçer.",
   spaceReplaceConfirm: "Simgeyi değiştir",

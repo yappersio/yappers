@@ -22,10 +22,11 @@ export interface WordsStatus {
 export async function runSaveWords(
   words: string,
   header: string,
-  save: (words: string, header: string) => Promise<SavedFile | null> = saveRecoveryWords,
+  filterName: string,
+  save: (words: string, header: string, filterName: string) => Promise<SavedFile | null> = saveRecoveryWords,
 ): Promise<SaveWordsResult> {
   try {
-    const saved = await save(words, header);
+    const saved = await save(words, header, filterName);
     if (saved === null) return { kind: "cancelled" };
     return { kind: "saved", destination: saved.destination };
   } catch (error) {

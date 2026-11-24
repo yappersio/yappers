@@ -42,8 +42,8 @@ import {
 
 /** `hub_app::SCOPED_JOIN_LINK_PREFIX` (`crates/hub-app/src/scoped_join_link.rs`). */
 const SCOPED_JOIN_LINK_PREFIX = "yapjoin1:";
-/** `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: the link carries its record id and key (6e E1), its device's addresses (ADR 0055 plan slice S17b) and a signed Space name (test round 1, T8). */
-const SCOPED_JOIN_LINK_MAX_CHARS = 5_941;
+/** `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: the link carries its record id and key (6e E1), its device's addresses (ADR 0055 plan slice S17b), a signed Space name (test round 1, T8) and a bounded extension region. */
+const SCOPED_JOIN_LINK_MAX_CHARS = 6_971;
 
 /** `join_policy_wire_string`/`parse_join_policy_wire_string` in `state/scoped_space_settings.rs`: the only three values `RoomScopedJoinPolicy` can ever hold on the wire. */
 export type ScopedJoinPolicy = "invite_only" | "approval" | "open";

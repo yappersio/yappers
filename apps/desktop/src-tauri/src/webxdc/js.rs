@@ -26,6 +26,8 @@ pub(crate) struct InitialData {
     /// Webxdc S6r2: the app room is a ledger (`webxdc.yappers.ledger`), so the
     /// app knows at startup that every update carries `yappers.ledger.time`.
     pub(crate) ledger: bool,
+    /// The one host API number, `window.webxdc.yappers.api` and the manifest's gate.
+    pub(crate) api: u16,
     pub(crate) local: BTreeMap<String, String>,
     pub(crate) storage_quota_bytes: usize,
 }
@@ -45,6 +47,7 @@ impl InitialData {
             context,
             can_write,
             ledger,
+            api: hub_core::webxdc::MINIAPP_HOST_API,
             local,
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
         }
@@ -224,7 +227,7 @@ mod tests {
             "setUpdateListener",
             "sendUpdateInterval: 1000",
             "sendUpdateMaxSize: 16000",
-            "api: 1",
+            "api: initial.api",
             "context: initial.context",
             "canWrite: Boolean(initial.canWrite)",
             "ledger: Boolean(initial.ledger)",

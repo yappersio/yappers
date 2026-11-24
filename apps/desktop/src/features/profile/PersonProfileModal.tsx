@@ -23,6 +23,7 @@ import { useAccountHints } from "../people/useAccountHints";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import { contactDisplayName, unnamedContactName, useKnownMemberNames } from "../people/personName";
+import { FriendSafetyEntry, VerifiedFriendTag } from "../friendSafety/FriendSafetyWords";
 import { ProfileSummary } from "./ProfileSummary";
 import { TrustedFriendTag } from "../../shared/backup/BackupBuddyProfile";
 
@@ -113,10 +114,22 @@ export function PersonProfileCard({
             <dt data-type="section-label">{text.identity.fieldLabel}</dt>
             <dd>
               <AccountIdentity accountId={peerAccountId} claimedName={friend === null ? name : null}
-                trailing={<TrustedFriendTag peer={peerAccountId} name={name} />} />
+                trailing={
+                  <>
+                    <VerifiedFriendTag accountId={accountId} peerAccountId={peerAccountId}
+                      friend={friend !== null} />
+                    <TrustedFriendTag peer={peerAccountId} name={name} />
+                  </>
+                } />
             </dd>
           </div>
         }
+      />
+      <FriendSafetyEntry
+        accountId={accountId}
+        peerAccountId={peerAccountId}
+        name={name}
+        friend={friend !== null}
       />
     </section>
   );

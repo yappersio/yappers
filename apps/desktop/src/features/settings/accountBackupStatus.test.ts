@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
-import { loadAccountBackupStatus } from "./accountStateExport";
+import { loadAccountBackupStatus, setBackupBuddies } from "./accountStateExport";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -45,5 +45,16 @@ it("accepts required null and zero fields", async () => {
     const value = { ...status, ownBackup };
     vi.mocked(invoke).mockResolvedValue(value);
     await expect(loadAccountBackupStatus()).resolves.toEqual(value);
+  }
+});
+
+it("reads the trust change outcome and refuses a missing or unknown one", async () => {
+  vi.mocked(invoke).mockResolvedValue({ status, outcome: "alreadyKnown" });
+  await expect(setBackupBuddies("a", ["b"], true, ""))
+    .resolves.toEqual({ status, outcome: "alreadyKnown" });
+  for (const outcome of [undefined, "done"]) {
+    vi.mocked(invoke).mockResolvedValue({ status, outcome });
+    await expect(setBackupBuddies("a", ["b"], true, ""))
+      .rejects.toMatchObject({ code: "backup_status_unavailable" });
   }
 });

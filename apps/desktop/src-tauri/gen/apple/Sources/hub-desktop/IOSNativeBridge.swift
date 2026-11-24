@@ -391,10 +391,9 @@ private final class IOSNavigationRecovery: NSObject, WKNavigationDelegate {
         webView?.reload()
       }
     } else if let host = topController() {
-      let tr = Locale.preferredLanguages.first?.hasPrefix("tr") == true
       let alert = UIAlertController(title: "Yappers",
-        message: tr ? "Ekran kapandı. Yeniden yüklemeyi dene." : "The screen stopped. Try reloading it.", preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: tr ? "Yeniden yükle" : "Reload", style: .default) { [weak self, weak webView] _ in
+        message: NSLocalizedString("SCREEN_STOPPED_MESSAGE", comment: ""), preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: NSLocalizedString("RELOAD", comment: ""), style: .default) { [weak self, weak webView] _ in
         self?.attempts = 0
         webView?.reload()
       })
@@ -433,10 +432,9 @@ private final class IOSPhotoPicker: NSObject, PHPickerViewControllerDelegate {
       guard let host = topController() else {
         finish(IOSNativeBridge.failure("mobile_photo_failed")); return
       }
-      let tr = Locale.preferredLanguages.first?.hasPrefix("tr") == true
-      let alert = UIAlertController(title: tr ? "Fotoğraf açılıyor…" : "Opening photo…",
+      let alert = UIAlertController(title: NSLocalizedString("OPENING_PHOTO", comment: ""),
         message: "0%", preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: tr ? "İptal" : "Cancel", style: .cancel) { [weak self] _ in
+      alert.addAction(UIAlertAction(title: NSLocalizedString("CANCEL_ACTION", comment: ""), style: .cancel) { [weak self] _ in
         self?.progress?.cancel()
         self?.finish(IOSNativeBridge.ok(["jpeg": NSNull()]))
       })
@@ -793,7 +791,7 @@ private final class IOSQrScanner: NSObject, AVCaptureMetadataOutputObjectsDelega
     preview.frame = UIScreen.main.bounds
     screen.view.layer.addSublayer(preview)
     let close = UIButton(type: .system)
-    close.setTitle(args["cancel"] as? String ?? "Cancel", for: .normal)
+    close.setTitle(args["cancel"] as? String ?? NSLocalizedString("CANCEL_ACTION", comment: ""), for: .normal)
     close.tintColor = .white
     close.frame = CGRect(x: 24, y: 48, width: 100, height: 48)
     close.addTarget(self, action: #selector(cancel), for: .touchUpInside)

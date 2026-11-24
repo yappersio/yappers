@@ -29,8 +29,8 @@ export interface LogExportInput {
 }
 
 /** The backend alone reads log files, redacts them, and chooses the export destination. */
-export async function exportLogs(input: LogExportInput): Promise<SavedFile | null> {
-  return invoke<unknown>("export_logs", { input }).then(parseSavedFile);
+export async function exportLogs(input: LogExportInput, filterName: string): Promise<SavedFile | null> {
+  return invoke<unknown>("export_logs", { input, filterName }).then(parseSavedFile);
 }
 
 /**
@@ -58,8 +58,8 @@ function parseSavedFile(value: unknown): SavedFile | null {
  * to a file the user picks. The log is the desktop's own, kept in memory, and every secret shaped
  * text is cut out of the file. `null`: the user cancelled.
  */
-export async function saveLogs(diagnostics: string): Promise<SavedFile | null> {
-  return invoke<unknown>("save_logs", { diagnostics }).then(parseSavedFile);
+export async function saveLogs(diagnostics: string, filterName: string): Promise<SavedFile | null> {
+  return invoke<unknown>("save_logs", { diagnostics, filterName }).then(parseSavedFile);
 }
 
 /**
@@ -67,9 +67,9 @@ export async function saveLogs(diagnostics: string): Promise<SavedFile | null> {
  * reader's language) to a file the user picks. The desktop checks that the words are a recovery
  * phrase before it asks where to save. `null`: the user cancelled.
  */
-export async function saveRecoveryWords(words: string, header: string): Promise<SavedFile | null> {
+export async function saveRecoveryWords(words: string, header: string, filterName: string): Promise<SavedFile | null> {
   assertNonEmptyString(words, "words");
-  const stage = () => invoke<unknown>("save_recovery_words", { words, header }).then(parseSavedFile);
+  const stage = () => invoke<unknown>("save_recovery_words", { words, header, filterName }).then(parseSavedFile);
   // Android: the system picker chooses the document; the result names it (#pickers).
   if (isMobileRuntime()) {
     const saved = await saveViaAndroidPicker("yappers-recovery-words.txt", "text/plain", stage);

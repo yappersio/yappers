@@ -3356,6 +3356,7 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
                 salt: [0x53; 32],
                 manifest_name: "Checklist".to_owned(),
                 icon_hash: None,
+                bundle_hash: [0x56; 32],
                 bundle: hub_store::WebxdcBundleRef {
                     content_id: hub_core::ids::ContentId::from_bytes([0x54; 32]),
                     ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x55; 32]),

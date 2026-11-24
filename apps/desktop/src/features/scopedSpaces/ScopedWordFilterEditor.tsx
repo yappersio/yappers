@@ -74,6 +74,8 @@ export function ScopedWordFilterEditorView({
   onRetry,
 }: WordFilterEditorViewProps) {
   const { localeTag, messages } = useI18n();
+  const decimalSeparator = new Intl.NumberFormat(localeTag).formatToParts(1.1)
+    .find(part => part.type === "decimal")?.value === "," ? "," : ".";
   const text = messages.wordFilter.section;
   const errors = messages.scopedSpaces;
   const outcome =
@@ -318,7 +320,7 @@ export function ScopedWordFilterEditorView({
           rangeMessage={text.holdDaysRange}
           decrementLabel={text.holdDaysDecrement}
           incrementLabel={text.holdDaysIncrement}
-          decimalSeparator={localeTag.startsWith("tr") ? "," : "."}
+          decimalSeparator={decimalSeparator}
           onCommit={onHoldDays}
         />
       </HubField>

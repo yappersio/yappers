@@ -65,7 +65,7 @@ const APPS = {
   "tictactoe.xdc": { name: "Tic-tac-toe", summary: null, updates: 0, bytes: 0 },
 };
 
-function seededInstances(world, localAccountId) {
+export function seededWebxdcInstances(world, localAccountId) {
   const history = world.directMessages[KENJI];
   if (history === undefined) return [];
   return history.messages.flatMap(([direction, , , files], index) => {
@@ -80,6 +80,7 @@ function seededInstances(world, localAccountId) {
       context: "dm",
       manifestName: app.name,
       iconHash: null,
+      bundleHash: hexId(`bundle:${bundle.file}`),
       deliveryId: deliveryIdFor(KENJI, seq),
       bundleContentId: dmContentId(KENJI, seq, 0),
       bundleFileName: bundle.file,
@@ -174,7 +175,7 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
   const outdated = params.get("webxdc") === "webview-outdated";
   const available = params.get("webxdc") !== "unavailable" && !outdated;
   let ipConfirmed = params.get("catalog") === "confirmed";
-  let instances = seededInstances(world, localAccountId);
+  let instances = seededWebxdcInstances(world, localAccountId);
   let open = null;
   let visible = false;
 
@@ -258,6 +259,7 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
         context: "group",
         manifestName: "Shared checklist",
         iconHash: null,
+        bundleHash: hexId("bundle:channel:checklist"),
         bundleOriginId: bundleOriginId ?? bundle?.originOperationId ?? hexId(`origin:${operationId}`),
         bundleFileName: "checklist.xdc",
         bundleBytes: 18_432,
@@ -297,6 +299,7 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       context: "room",
       manifestName: roomPin.name,
       iconHash: null,
+      bundleHash: roomPin.bundleHash,
       bundleOriginId: roomPin.bundleOriginId,
       bundleFileName: roomPin.bundleFileName,
       bundleBytes: roomPin.bundleBytes,

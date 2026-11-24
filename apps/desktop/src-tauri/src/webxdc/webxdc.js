@@ -387,7 +387,7 @@
     joinRealtimeChannel: joinRealtimeChannel
   };
   api.yappers = Object.freeze({
-    api: 1,
+    api: initial.api,
     context: initial.context,
     canWrite: Boolean(initial.canWrite),
     ledger: Boolean(initial.ledger)

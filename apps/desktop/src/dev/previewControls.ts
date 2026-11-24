@@ -11,7 +11,13 @@ import { openIntentCoordinator } from "../app/open-intents/OpenIntentCoordinator
 import { parseOpenIntent } from "../app/open-intents/parseOpenIntent";
 import { enCatalog } from "../i18n/catalogs/en";
 import { trCatalog } from "../i18n/catalogs/tr";
+import { deCatalog } from "../i18n/catalogs/de";
+import { esCatalog } from "../i18n/catalogs/es";
+import { frCatalog } from "../i18n/catalogs/fr";
+import { ptBrCatalog } from "../i18n/catalogs/pt-BR";
+import type { Locale } from "../i18n/locale";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
+import type { MessageCatalog } from "../i18n/types";
 import { productRouter } from "../app/router/router";
 import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { loadOlderScopedChannelMessages, loadScopedChannelMessages } from "../features/scopedSpaces/scopedChannelMessagesQuery";
@@ -142,9 +148,16 @@ declare global {
   }
 }
 
-const catalogs = { en: enCatalog, tr: trCatalog };
+const catalogs: Record<Locale, MessageCatalog> = {
+  en: enCatalog,
+  tr: trCatalog,
+  de: deCatalog,
+  es: esCatalog,
+  fr: frCatalog,
+  "pt-BR": ptBrCatalog,
+};
 
-function activeLocale(): "en" | "tr" {
+function activeLocale(): Locale {
   return resolveLocalePreference(readLocalePreference(), navigator.languages);
 }
 
@@ -244,6 +257,12 @@ async function waitForRole(role: string, name: string, scope: string | null = nu
   }
 }
 
+/** The control that owns the context column now: the title-bar toggle, or a Space room header's people icon where that bar slot is empty. */
+function contextToggle(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]:not([data-hidden])')
+    ?? document.querySelector<HTMLElement>('[data-scope="channel-header"][data-tool="members"] button');
+}
+
 async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
   for (const step of steps) {
     switch (step.kind) {
@@ -306,7 +325,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const context = document.querySelector<HTMLElement>(
           '[data-scope="shell"][data-part="context"]');
         if ((context?.getBoundingClientRect().width ?? 0) < 1) {
-          document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]')?.click();
+          contextToggle()?.click();
         }
         break;
       }
@@ -314,7 +333,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const context = document.querySelector<HTMLElement>(
           '[data-scope="shell"][data-part="context"]');
         if ((context?.getBoundingClientRect().width ?? 0) > 0) {
-          document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]')?.click();
+          contextToggle()?.click();
         }
         break;
       }

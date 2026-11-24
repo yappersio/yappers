@@ -20,6 +20,12 @@ const CONTACT_GRANT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// device of the account is offline takes eight or more contacts. A sender past its grant's share
 /// keeps the mail in its outbox until a device fetches; none is lost. `None` when the share does
 /// not fit a grant's fields.
+/// Wake budget a contact grant asks for (owner 2026-11-23: a reasonable level, not a tight cap):
+/// a friend can wake this device for up to 300 messages and 100 calls an hour; past that the
+/// copies still arrive, only extra wakes are skipped. The gateway's own buckets stay the ceiling.
+pub(crate) const CONTACT_MESSAGE_WAKES_PER_HOUR: u16 = 300;
+pub(crate) const CONTACT_CALL_WAKES_PER_HOUR: u16 = 100;
+
 pub(crate) fn contact_grant_share(plan: &Plan) -> Option<(u16, u32)> {
     let items = (u64::from(plan.max_items) / CONTACT_GRANT_SHARE).min(CONTACT_GRANT_MAX_ITEMS);
     let bytes = (plan.max_bytes / CONTACT_GRANT_SHARE).min(CONTACT_GRANT_MAX_BYTES);
@@ -120,8 +126,8 @@ pub fn prepare_reply_grants(
             OwnGrantPolicy {
                 max_items,
                 max_bytes,
-                message_wakes_per_hour: 20,
-                call_wakes_per_hour: 4,
+                message_wakes_per_hour: CONTACT_MESSAGE_WAKES_PER_HOUR,
+                call_wakes_per_hour: CONTACT_CALL_WAKES_PER_HOUR,
             }
         };
         store.mailbox().prepare_own_grant(

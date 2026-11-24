@@ -180,13 +180,31 @@ fn three_thousand_friends_and_one_thousand_twenty_four_spaces_always_fit_the_sea
         bytes.len(),
         3_000 - saved
     );
-    // Oversized low-priority desktop documents do not strand any recovery-list entry. The
-    // 32-document bound times the 512 KiB value bound is the whole export ceiling, so these
-    // alone force the preference region to shed them.
+    // The 16 MiB cap holds the oversized low-priority documents too; nothing is omitted.
+    snapshot.preferences.desktop_documents = BoundedVec::new(
+        (0..8)
+            .map(|n| ExportPreferenceDocument {
+                key: BoundedString::new(format!("document-{n}")).unwrap(),
+                value: BoundedString::new("x".repeat(512 * 1024)).unwrap(),
+            })
+            .collect(),
+    )
+    .unwrap();
+    crate::account_state_export::budget::fit(&mut snapshot, &activity).unwrap();
+    assert_eq!(snapshot.contacts.len(), 3_000);
+    assert_eq!(snapshot.spaces.len(), 1_024);
+    assert_eq!(snapshot.omitted.preferences, 0);
+    assert_eq!(snapshot.preferences.desktop_documents.len(), 8);
+    assert!(
+        encode_canonical_body(&snapshot).unwrap().len()
+            < hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES
+    );
+    // A synthetic load past 16 MiB keeps the omission order: the low-priority desktop
+    // documents go, while contacts and Spaces stay.
     snapshot.preferences.desktop_documents = BoundedVec::new(
         (0..32)
             .map(|n| ExportPreferenceDocument {
-                key: BoundedString::new(format!("document-{n}")).unwrap(),
+                key: BoundedString::new(format!("document-{n:02}")).unwrap(),
                 value: BoundedString::new("x".repeat(512 * 1024)).unwrap(),
             })
             .collect(),

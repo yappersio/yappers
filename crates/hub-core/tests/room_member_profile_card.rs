@@ -122,6 +122,24 @@ fn signed(unsigned: RoomMemberProfileCardUnsigned) -> RoomMemberProfileCard {
     }
 }
 
+/// The server mirror badge is reserved as even field 6, so a reader without
+/// it keeps the card and shows no badge.
+#[test]
+fn a_server_mirror_badge_is_an_ignorable_even_field() {
+    let mut card = unsigned();
+    card.profile_revision = 11;
+    card.ext.server_mirror = Some(true);
+    let encoded = encode_canonical_body(&card).unwrap();
+    assert!(encoded.ends_with(&[3, 6, 1, 1]), "field 6 entry");
+    assert_eq!(
+        decode_canonical_body::<RoomMemberProfileCardUnsigned>(&encoded).unwrap(),
+        card
+    );
+    let mut without = card.clone();
+    without.ext.server_mirror = None;
+    assert_ne!(encode_canonical_body(&without).unwrap(), encoded);
+}
+
 #[test]
 fn room_member_profile_card_matches_independent_vectors() {
     for (label, expected) in [

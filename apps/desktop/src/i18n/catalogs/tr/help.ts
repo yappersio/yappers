@@ -58,7 +58,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         readSync: {
           q: "Bir sohbeti bir cihazda okursan",
-          a: "Diğer cihazlarında da okundu görünür ve oradaki bildirimleri temizlenir; o sırada çevrimdışı olan cihazda bile. Bu, en son 128 kanalını kapsar; daha eskiler cihazların buluşunca eşitlenir.",
+          a: "Diğer cihazlarında da okundu görünür ve oradaki bildirimler de temizlenir; o sırada çevrimdışı olan cihazda bile. Bu, en son 128 kanalını kapsar; daha eskiler cihazların buluşunca eşitlenir.",
         },
         longOffline: {
           q: "Bir cihaz uzun süre çevrimdışı kaldıysa",
@@ -87,7 +87,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         buddies: {
           q: "Güvenilir arkadaş yedeği ne işe yarar",
-          a: "Güvendiğin bir arkadaşın arkadaşlarının, Space'lerinin ve ayarlarının şifreli bir kopyasını tutar, sen de onunkini. İkiniz de birbirinizin kopyasını okuyamaz, mesajlar içinde yer almaz. 14 gün kimse kopyanı doğrulamazsa Yappers sana söyler.",
+          a: "Güvendiğin bir arkadaşın, senin arkadaşlarının, Space'lerinin ve ayarlarının şifreli bir kopyasını tutar; sen de onunkini. İkiniz de birbirinizin kopyasını okuyamaz, mesajlar içinde yer almaz. 14 gün kimse kopyanı doğrulamazsa Yappers sana söyler.",
         },
         restoreWords: {
           q: "Kurtarma kelimelerinle geri yüklersen",
@@ -95,7 +95,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         startEmpty: {
           q: "Boş başla'yı seçersen",
-          a: "Hesaba hemen girersin. Arkadaşların eski yedeğini şimdilik saklar; bu cihazın yedekleri, onunla ne yapacağına karar verene kadar bekler.",
+          a: "Hesaba hemen girersin. Arkadaşların eski yedeğini şimdilik saklar; bu cihazın yedekleri, eski yedekle ne yapacağına karar verene kadar bekler.",
         },
         replaceEarlier: {
           q: "Yappers önceki yedeğini değiştirmek isterse",
@@ -103,7 +103,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         noBackup: {
           q: "Hiç yedek olmadan geri yüklersen",
-          a: "Yappers eski cihazında son açıldığında arkadaşın olanlar, 7 gün içinde Yappers'ı açınca seni yeniden bulur: yaklaşık bir dakikada ya da uygulaması zaten açıksa en fazla 6 dakikada. Ondan sonra eklediğin bir arkadaşa yeni istek göndermen gerekebilir.",
+          a: "Eski cihazında Yappers son kez açıldığında arkadaşın olan kişiler, 7 gün içinde Yappers'ı açınca seni yeniden bulur: yaklaşık bir dakikada ya da uygulaması zaten açıksa en fazla 6 dakikada. Ondan sonra eklediğin bir arkadaşa yeni istek göndermen gerekebilir.",
         },
         noBackupSpaces: {
           q: "Yedek olmadan geri yüklersen Space'lerin ne olur",
@@ -111,7 +111,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         restoreServersDown: {
           q: "Geri yüklerken Yappers sunucuları kapalıysa",
-          a: "Arkadaşların yeniden bağlandığında Space'lerini yine de geri getirebilir. Herkese açık dizindeki kopya yaklaşık 2 saat durur ve çevrimiçi bir cihazın onu tazeler. Gizli modda bu kopya yalnızca Yappers'ın kendi röleleri üzerinden gönderilir.",
+          a: "Arkadaşların yeniden bağlandığında Space'lerini yine de geri getirebilir. Herkese açık dizindeki kopya yaklaşık 2 saat durur ve çevrimiçi bir cihazın onu tazeler. Gizli modda bu kopya yalnızca Yappers'ın kendi aktarma sunucuları üzerinden gönderilir.",
         },
         fileBackup: {
           q: "Yedek dosyası kullanırsan",
@@ -131,7 +131,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         revealWords: {
           q: "Kurtarma kelimelerini gösterirsen",
-          a: "Yappers uygulama şifreni ister; şifren yoksa cihazının kendi onayını ister. Bir web sayfası ya da ekran paylaşımı bunu onaylayamaz.",
+          a: "Yappers uygulama parolanı ister; parolan yoksa cihazının kendi onayını ister. Bir web sayfası ya da ekran paylaşımı bunu onaylayamaz.",
         },
       },
     },
@@ -182,6 +182,10 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Bir arkadaş kodu çalışmıyorsa",
           a: "Kısa arkadaş kodu 24 saat geçerlidir ve her gün değişir. Kalıcı kodun ya da QR'ın, sen değiştirene kadar çalışır.",
         },
+        safetyWords: {
+          q: "Bir arkadaşın gerçekten o olduğundan emin olmak istersen",
+          a: "Profilini aç ve Güvenlik kelimelerini doğrula'yı seç. İki satır altı kelimeyi yüz yüze ya da aramada karşılaştır. Eşleşiyorsa kimse hesap anahtarını değiştirmedi; eşleşmiyorsa o sohbete güvenme ve kodunu nasıl aldığını kontrol et.",
+        },
       },
     },
     spaces: {
@@ -209,7 +213,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         roles: {
           q: "Space'te bir seçenek yoksa",
-          a: "Bunu rolün belirler. Ses tahtasını kullanmak, sesleri yönetmek, ifadeleri yönetmek, uygulama yüklemek ve ayna olmak ayrı izinlerdir; bir yönetici verebilir.",
+          a: "Bunu rolün belirler. Ses panelini kullanmak, sesleri yönetmek, ifadeleri yönetmek, uygulama yüklemek ve ayna olmak ayrı izinlerdir; bir yönetici verebilir.",
         },
         mirror: {
           q: "Bir Space'in aynası olursan",
@@ -246,7 +250,7 @@ export const helpMessages: MessageCatalog["help"] = {
       entries: {
         sealed: {
           q: "Mini uygulama nelere ulaşabilir",
-          a: "Mini uygulamalar internete erişimi olmayan kapalı bir görünümde çalışır. Kurtarma kelimelerini asla birine yazma.",
+          a: "Mini uygulamalar internete erişimi olmayan kapalı bir görünümde çalışır. Kurtarma kelimelerini asla bunlardan birine yazma.",
         },
         appRoom: {
           q: "Uygulama odası nedir",
@@ -284,13 +288,17 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Bir mini uygulama çok büyükse",
           a: "Bir mini uygulama dosyası en fazla 10 MiB olabilir. Daha büyükleri eklenmeden önce reddedilir.",
         },
+        asksForWords: {
+          q: "Bir mini uygulama kurtarma kelimelerini isterse",
+          a: "Bu bir dolandırıcılıktır. Bir mini uygulama kurtarma kelimelerini, parolanı veya kart bilgilerini asla istemez. Kapat ve gönderene bildir.",
+        },
       },
     },
     media: {
       title: "Aramalar, sesler ve GIF'ler",
       entries: {
         soundboard: {
-          q: "Ses tahtası sınırları",
+          q: "Ses paneli sınırları",
           a: "Bir Space en çok 48 ses tutar, her biri en çok 5 saniye. Bir kişinin seslerini kısabilir ya da susturabilirsin.",
         },
         windowShare: {
@@ -337,7 +345,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         accounts: {
           q: "Birden fazla hesabın varsa",
-          a: "Aynı anda bir hesap açıktır; diğerleri yine bildirim gönderir ve mesajları 30 güne kadar bekler. Uygulama şifresi olan hesaplara yalnızca anlık bildirim gelir.",
+          a: "Aynı anda bir hesap açıktır; diğerleri yine bildirim gönderir ve mesajları 30 güne kadar bekler. Uygulama parolası olan hesaplara yalnızca anlık bildirim gelir.",
         },
         sharing: {
           q: "Kullanmadığın hesap paylaşmaya devam ederse",
@@ -349,7 +357,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         appLock: {
           q: "Yappers'ı kilitlersen",
-          a: "Uygulama şifren varsa Yappers kilitli başlar ve sen açana kadar hiçbir şey bağlanmaz. Sonradan kilitlemek eşitlemeyi, aramaları ve aktarımları sürdürür; ama bildirimler içerik göstermez.",
+          a: "Uygulama parolan varsa Yappers kilitli başlar ve sen açana kadar hiçbir şey bağlanmaz. Sonradan kilitlemek eşitlemeyi, aramaları ve aktarımları sürdürür; ama bildirimler içerik göstermez.",
         },
       },
     },
@@ -370,7 +378,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         ownRelay: {
           q: "Kendi aktarma sunucunu çalıştırırsan",
-          a: "En fazla üç kendi aktarma sunucunu ekleyebilir ve varsayılanların yerine onları kullanabilirsin. Bir Space'in önerdiği sunucu, o Space'e güvenene kadar kullanılmaz.",
+          a: "En fazla üç kendi aktarma sunucunu ekleyebilir ve varsayılanların yerine onları kullanabilirsin. Bir Space'in önerdiği sunucu, o Space'e güvene kadar kullanılmaz.",
         },
       },
     },

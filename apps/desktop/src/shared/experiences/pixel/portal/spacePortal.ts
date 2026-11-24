@@ -23,7 +23,8 @@ import { textures } from "../../../ui/portal/textureCache";
 import { workerProgram } from "../../../ui/portal/workerDrawRegistry";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { experiencePixelMessages as enPixel } from "../../../../i18n/catalogs/en/experiencePixel";
-import { experiencePixelMessages as trPixel } from "../../../../i18n/catalogs/tr/experiencePixel";
+import { loadedCatalog } from "../../../../i18n/catalogs/loadCatalog";
+import { preferredLocale } from "../../../../i18n/locale";
 import { CARD_FULL, CARD_IN, CARD_OUT, MOSAIC_PX, PORTAL_COVER_AT_MS, PORTAL_DURATION_MS, PORTAL_MS, PORTAL_REVEAL_AT_MS, heldKeys } from "./curves";
 import {
   bakePicture,
@@ -269,7 +270,8 @@ export function createRebuildDirector(options: RebuildOptions): PortalDirector {
 
 /** The card's words in the document's language: "Entering", then the destination's facts the backend reported. */
 export function cardWords(req: PortalRequest): { entering: string; facts: string[] } {
-  const text = document.documentElement.lang.toLowerCase().startsWith("tr") ? trPixel.portal : enPixel.portal;
+  const text = loadedCatalog(preferredLocale([document.documentElement.lang]))?.experiencePixel.portal
+    ?? enPixel.portal;
   const facts: string[] = [];
   if (req.to.facts?.channels !== undefined) facts.push(text.channels(req.to.facts.channels));
   if (req.to.facts?.members !== undefined) facts.push(text.members(req.to.facts.members));

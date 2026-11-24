@@ -327,10 +327,10 @@ async fn a_words_only_restore_gets_its_spaces_back_from_the_dht_alone() {
             .unwrap()
             .space_directory_dht_keys()
     };
-    let dht = FakeDht::at(now_ms());
+    let dht = Arc::new(FakeDht::at(now_ms()));
     let content = space_dht::content(&own_directory(&owner).unwrap(), 1).unwrap();
     space_dht::publish(
-        &dht,
+        dht.as_ref(),
         &keys(),
         &content,
         now_ms(),

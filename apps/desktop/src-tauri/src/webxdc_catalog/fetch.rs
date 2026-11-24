@@ -242,14 +242,14 @@ mod tests {
     fn app_with(sha256: String, size: u64) -> CatalogApp {
         CatalogApp {
             id: "org.yappers.checklist".to_owned(),
-            name: Localized {
-                en: "Checklist".to_owned(),
-                tr: "Yapılacaklar".to_owned(),
-            },
-            description: Localized {
-                en: "A shared list.".to_owned(),
-                tr: "Ortak bir liste.".to_owned(),
-            },
+            name: Localized(std::collections::BTreeMap::from([
+                ("en".to_owned(), "Checklist".to_owned()),
+                ("tr".to_owned(), "Yapılacaklar".to_owned()),
+            ])),
+            description: Localized(std::collections::BTreeMap::from([
+                ("en".to_owned(), "A shared list.".to_owned()),
+                ("tr".to_owned(), "Ortak bir liste.".to_owned()),
+            ])),
             icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icon.png".to_owned(),
             version: "1.0.0".to_owned(),
             url: "https://github.com/yappers/yappers-apps/releases/download/v1/a.xdc".to_owned(),

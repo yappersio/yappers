@@ -65,7 +65,7 @@ export function mountDesktopApp(container: HTMLElement): void {
       </StrictMode>,
     ));
   };
-  // A Turkish device fetches its catalog first (a few ms from the app's own files); English is
+  // A non-English device fetches its catalog first (a few ms from the app's own files); English is
   // always at hand. A failed fetch still renders, in English.
   if (loadedCatalog(locale) !== null) render();
   else void loadCatalog(locale).then(render, render);

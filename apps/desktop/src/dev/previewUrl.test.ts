@@ -45,10 +45,13 @@ describe("parsePreviewUrl", () => {
     expect(parsePreviewUrl(`?look=${"a".repeat(41)}`).look).toBeNull();
   });
 
-  it("reads locale strictly as en or tr", () => {
-    expect(parsePreviewUrl("?locale=en").locale).toBe("en");
-    expect(parsePreviewUrl("?locale=tr").locale).toBe("tr");
-    expect(parsePreviewUrl("?locale=fr").locale).toBeNull();
+  it("reads an exact supported locale, and rejects anything else", () => {
+    for (const locale of ["en", "tr", "de", "es", "fr", "pt-BR"] as const) {
+      expect(parsePreviewUrl(`?locale=${locale}`).locale).toBe(locale);
+    }
+    expect(parsePreviewUrl("?locale=ja").locale).toBeNull();
+    expect(parsePreviewUrl("?locale=pt-br").locale).toBeNull();
+    expect(parsePreviewUrl("?locale=fr-CA").locale).toBeNull();
   });
 
   it("parses and caps delay", () => {

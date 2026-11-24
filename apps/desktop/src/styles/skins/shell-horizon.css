@@ -295,6 +295,29 @@
     .hub-scope-shell.hub-part-nav[data-drawer] {
       margin-inline-start: var(--_lead);
     }
+
+    /* The drawer unfolds from its own start edge, beside the ornament, instead of sliding in
+       from the window's edge: a slide would carry the panel across the floating pill. Closed,
+       it is clipped to nothing where it stands, so no edge peeks out under the pill either. */
+    .hub-scope-shell.hub-part-nav[data-drawer] {
+      clip-path: inset(-48px -48px -48px 0);
+      opacity: 1;
+      transform: none;
+      transition: clip-path var(--hub-motion-route) var(--hub-ease-standard),
+        transform var(--hub-motion-route) var(--hub-ease-standard),
+        opacity var(--hub-motion-control) var(--hub-ease-standard),
+        visibility var(--hub-motion-instant) linear var(--hub-motion-instant);
+    }
+
+    .hub-scope-shell.hub-part-nav[data-drawer="closed"] {
+      clip-path: inset(-48px 100% -48px 0);
+      opacity: 0;
+      transform: translateX(calc(-1 * var(--hub-space-3)));
+      transition: clip-path var(--hub-motion-route) var(--hub-ease-standard),
+        transform var(--hub-motion-route) var(--hub-ease-standard),
+        opacity var(--hub-motion-route) var(--hub-ease-standard),
+        visibility var(--hub-motion-instant) linear var(--hub-motion-route);
+    }
   }
 
   /* ---------------------------------------------------------------------------------------- */
@@ -1013,11 +1036,7 @@
     mask-image: var(--hub-paint-skins-shell-horizon-38);
   }
 
-  /* .me and .vdock: the footer's cards 8 px in; the voice dock 8 above the identity card */
-  .hub-scope-shell.hub-part-nav-footer {
-    gap: 8px;
-    padding: 0 8px 8px;
-  }
+  /* .me and .vdock: the footer's cards sit in the column's shared inset (spaces.css). */
 
   .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
     border-radius: var(--hub-radius-stage);
@@ -1117,11 +1136,11 @@
   /* The Space header (.sb-head): 16 12 0 18; the name row 30 high with the screen's actions,   */
   /* the place line 3 under it, the meta line 8 under that; the list starts 104 down.          */
 
-  /* .sb-list starts 104 px down: 16.8 under the header's 87.2. */
+  /* .sb-list starts at the header's foot: the header keeps only its own box, the cover's inset
+     sets the column's top edge. */
   .hub-scope-space-nav.hub-part-header {
     position: relative;
     display: block;
-    margin-block-end: 16.8px;
     padding: 16px 12px 0 18px;
   }
 
@@ -2149,4 +2168,9 @@
 /* The Space header's trailing keys end on the channel list's column edge (#87). */
 .hub-exp-horizon {
   --hub-space-nav-end-offset: 7px;
+}
+
+/* Reduced motion: the drawer beside the ornament appears and leaves at once, no unfold. */
+:root.hub-exp-horizon[data-hub-motion="reduced"] .hub-scope-shell.hub-part-nav[data-drawer] {
+  transition-property: opacity, visibility;
 }

@@ -1,0 +1,20 @@
+export const connectionPrivacyMessages = {
+  "readFailed": "No se pudo leer tu elección de conexión. El modo privado está activado.",
+  "title": "Elige cómo conectarte",
+  "loadFailed": "No se pudo cargar tu elección de conexión.",
+  "standard": "Estándar",
+  "recommended": "Recomendado",
+  "standardSpeed": "Llamadas y transferencias de archivos más rápidas",
+  "standardDirect": "Se conecta directamente cuando puede",
+  "standardIp": "Las personas con las que hablas y los miembros del Space pueden ver tu dirección de red",
+  "private": "Privado",
+  "privateIp": "Nuestros servidores de retransmisión ven tu dirección, pero nunca tus mensajes",
+  "privateRelay": "A través de retransmisiones independientes o gestionadas por Yappers",
+  "privateLan": "Los dispositivos en la misma red local siguen conectándose directamente; tu IP pública permanece oculta.",
+  "privateSpeed": "Las llamadas y el uso compartido de pantalla pueden perder calidad y FPS",
+  "privateFiles": "Las transferencias de archivos pueden ser más lentas, según la distancia y la velocidad de la retransmisión.",
+  "privateDefaults": "Las vistas previas y las notificaciones push empiezan desactivadas",
+  "footer": "Puedes cambiarlo más tarde en Ajustes → Privacidad.",
+  "device": "La conexión de este dispositivo",
+  "saved": "Elección de conexión guardada."
+};

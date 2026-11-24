@@ -3,18 +3,13 @@ import { syncTrayLocale } from "../bridge/trayLocaleBridge";
 
 import { enCatalog } from "./catalogs/en";
 import { loadCatalog, loadedCatalog } from "./catalogs/loadCatalog";
-import { preferredLocale } from "./locale";
+import { localeTags, preferredLocale } from "./locale";
 import {
   resolveLocalePreference,
   writeLocalePreference,
   type LocalePreference,
 } from "./localePreference";
 import type { Locale, MessageCatalog } from "./types";
-
-const localeTags: Record<Locale, string> = {
-  en: "en-US",
-  tr: "tr-TR",
-};
 
 interface I18nContextValue {
   locale: Locale;

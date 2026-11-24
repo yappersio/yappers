@@ -241,6 +241,331 @@ fn holder_checks_keep_the_newest_verified_version() {
     assert_eq!(buddies.holder_checks().unwrap(), vec![check(2, 300)]);
 }
 
+/// HUNT-sync-backup-6: a holder reports the sequence it holds when a revocation is stale, and
+/// the owner's re-signed statement at held + 1 then lands.
+#[test]
+fn a_holder_reports_the_held_sequence_and_accepts_the_re_signed_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let now = 1_700_000_000_000;
+    let grant_sequence = 1_700_000_000_000;
+    buddies
+        .record_trust_at(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), grant_sequence, true),
+            now,
+        )
+        .unwrap();
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), 1_000, false),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale {
+            held_sequence: grant_sequence
+        }
+    );
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), grant_sequence + 1, false),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        !standing
+            .peer
+            .as_ref()
+            .is_some_and(|statement| statement.unsigned.granted),
+        "the re-signed revocation replaced the grant"
+    );
+}
+
+/// HIGH: a statement beyond `now + ALLOWED_CLOCK_SKEW_MS` is refused outright, so a wrong
+/// clock cannot store a floor at all; a valid revocation then lands normally.
+#[test]
+fn a_far_future_statement_cannot_freeze_trust() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let now = 1_000_000;
+    let limit = now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), limit + 1, true),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale { held_sequence: 0 }
+    );
+    assert!(
+        buddies
+            .trust(local.account_id(), owner())
+            .unwrap()
+            .peer
+            .is_none(),
+        "the far-future statement was never stored"
+    );
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), limit, false),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
+    assert!(
+        !buddies
+            .trust(local.account_id(), owner())
+            .unwrap()
+            .peer
+            .as_ref()
+            .is_some_and(|statement| statement.unsigned.granted)
+    );
+}
+
+/// HIGH-2: a grant carried by an older backup -- or signed by another device -- cannot undo
+/// a later revocation. It reports the revocation's sequence and leaves the standing opinion.
+#[test]
+fn a_stale_grant_never_undoes_a_later_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let now = 1_700_000_000_000;
+    buddies
+        .record_trust_at(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), 100, true),
+            now,
+        )
+        .unwrap();
+    buddies
+        .record_trust_at(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), 150, false),
+            now,
+        )
+        .unwrap();
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), 120, true),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale { held_sequence: 150 }
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        standing
+            .peer
+            .as_ref()
+            .is_some_and(|statement| !statement.unsigned.granted),
+        "the later revocation stays"
+    );
+}
+
+/// HIGH, two clocks: the owner signs a grant while its clock is one hour ahead; the holder
+/// refuses it at its earlier now, then accepts the same statement once its own clock reaches
+/// the signed time. The owner's later revocation lands above it.
+#[test]
+fn a_one_hour_ahead_statement_is_refused_until_its_time_arrives() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let owner_now = 1_700_000_000_000;
+    let high = owner_now + 60 * 60 * 1_000;
+    let grant = statement(&owner_key, local.account_id(), high, true);
+    assert_eq!(
+        buddies
+            .record_trust_at(local.account_id(), &grant, owner_now)
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale { held_sequence: 0 }
+    );
+    assert_eq!(
+        buddies
+            .record_trust_at(local.account_id(), &grant, high)
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded,
+        "the same statement is accepted once the holder's clock reaches it"
+    );
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), high + 1, false),
+                high + 1,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded,
+        "the owner's revocation above the held grant lands"
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        standing
+            .peer
+            .as_ref()
+            .is_some_and(|statement| !statement.unsigned.granted),
+        "the revocation is the standing statement"
+    );
+}
+
+/// HIGH: two real clocks. The owner revokes at its own `t_o + skew`; the holder records that
+/// later, at `t_h`. The holder never stored the u64::MAX grant in the first place, so the
+/// revocation lands and the pair is not frozen. A later re-grant still works.
+#[test]
+fn a_u64_max_statement_cannot_freeze_the_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let owner_now = 1_700_000_000_000;
+    let holder_now = owner_now + 60_000;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), u64::MAX, true),
+                holder_now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale { held_sequence: 0 }
+    );
+    let owner_limit = owner_now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), owner_limit, false),
+                holder_now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded,
+        "the owner's revocation at its own accepted limit lands on the holder"
+    );
+    let later = holder_now + 10 * hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(
+                    &owner_key,
+                    local.account_id(),
+                    later + hub_core::limits::ALLOWED_CLOCK_SKEW_MS,
+                    true,
+                ),
+                later,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        standing
+            .peer
+            .as_ref()
+            .is_some_and(|statement| statement.unsigned.granted),
+        "a later re-grant after the revoke works"
+    );
+}
+
+/// A revocation from a fast clock is accepted even beyond the skew bound: it fails closed.
+#[test]
+fn a_far_future_revocation_is_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let now = 1_700_000_000_000;
+    let sequence = now + 60 * 60 * 1_000;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), sequence, false),
+                now,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        standing.peer.as_ref().is_some_and(
+            |statement| !statement.unsigned.granted && statement.unsigned.sequence == sequence
+        ),
+        "the fast-clock revocation is stored at face value"
+    );
+}
+
+/// MEDIUM (review 2026-11-24): a revocation stored while this device's clock was ahead stands
+/// at face value after the clock rolls back. An older grant replayed inside the new window is
+/// stale, so trust cannot revive.
+#[test]
+fn a_rolled_back_clock_does_not_revive_trust_from_an_old_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let owner_key = owner_root();
+    let buddies = store.backup_buddies();
+    let ahead = 1_700_000_000_000;
+    let revocation_sequence = ahead + 60 * 60 * 1_000;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), revocation_sequence, false,),
+                ahead,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Recorded
+    );
+    let rolled_back = ahead - 60 * 60 * 1_000;
+    let old_grant_sequence = rolled_back + hub_core::limits::ALLOWED_CLOCK_SKEW_MS - 1_000;
+    assert_eq!(
+        buddies
+            .record_trust_at(
+                local.account_id(),
+                &statement(&owner_key, local.account_id(), old_grant_sequence, true),
+                rolled_back,
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::Stale {
+            held_sequence: revocation_sequence
+        },
+        "the old grant is inside the new window but below the stored revocation"
+    );
+    let standing = buddies.trust(local.account_id(), owner()).unwrap();
+    assert!(
+        standing.peer.as_ref().is_some_and(|statement| {
+            !statement.unsigned.granted && statement.unsigned.sequence == revocation_sequence
+        }),
+        "the revocation stays standing"
+    );
+}
+
 #[test]
 fn equal_sequence_statements_converge_independently_of_arrival_order() {
     let signer = owner_root();

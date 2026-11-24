@@ -27,6 +27,30 @@ pub fn pairing_comparison_word_list() -> &'static [&'static str; 2048] {
     bip39::Language::English.word_list()
 }
 
+/// Maps a byte string to `N` BIP39 English words, 11 bits each, most significant bit first.
+/// The pairing words and a friend's safety words share this one mapping.
+///
+/// # Panics
+///
+/// Panics when `bytes` holds fewer than `N * 11` bits.
+#[must_use]
+pub fn comparison_words_from_bytes<const N: usize>(bytes: &[u8]) -> [&'static str; N] {
+    assert!(
+        bytes.len() * 8 >= N * 11,
+        "not enough bytes for the comparison words"
+    );
+    let list = pairing_comparison_word_list();
+    std::array::from_fn(|word| {
+        let mut index = 0_usize;
+        for bit in 0..11 {
+            let position = word * 11 + bit;
+            let value = (bytes[position / 8] >> (7 - position % 8)) & 1;
+            index = (index << 1) | usize::from(value);
+        }
+        list[index]
+    })
+}
+
 /// Draws three decoys for one shown approval from the same word list, none of them a real
 /// word and none repeated. The random order of the seven candidates is the UI's.
 pub fn pairing_comparison_decoys<E: EntropySource>(
@@ -66,14 +90,7 @@ impl PairingComparisonSecret {
     #[must_use]
     pub fn words(&self) -> [&'static str; PAIRING_COMPARISON_WORDS] {
         let derived = blake3::derive_key(WORDS_CONTEXT, &self.0);
-        let mut value_bytes = [0_u8; 8];
-        value_bytes[2..].copy_from_slice(&derived[..6]);
-        let value = u64::from_be_bytes(value_bytes) >> 4;
-        let list = bip39::Language::English.word_list();
-        std::array::from_fn(|k| {
-            let index = ((value >> (11 * (3 - k))) & 0x7ff) as usize;
-            list[index]
-        })
+        comparison_words_from_bytes(&derived)
     }
 
     /// The role-bound confirmation tag for `transcript`.

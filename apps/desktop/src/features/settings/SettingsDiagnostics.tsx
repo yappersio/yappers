@@ -76,7 +76,7 @@ export function SettingsDiagnostics() {
     useCallback(async () => {
       setSaveState("busy");
       try {
-        const result = await runSaveLogs(async () => diagnosticsReport(await read()));
+        const result = await runSaveLogs(async () => diagnosticsReport(await read()), messages.common.fileFilters.text);
         const notice = saveLogsNotice(result, messages.diagnostics);
         if (notice !== null) toast.show(notice);
       } finally {

@@ -99,6 +99,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         status.endpoint_id,
         Arc::clone(&secrets),
     );
+    let current_candidate = handler.clone();
     // The restored device's own endpoint key serves only the rendezvous until the restore
     // ends; friends dialing it on anything else are told "not now", never "lacks it" (D7).
     let listener = hub_net::HubRouterBuilder::new(endpoint.clone())
@@ -221,6 +222,9 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         candidates_closed = true;
                         continue;
                     };
+                    let candidate = current_candidate
+                        .current(holder)
+                        .unwrap_or(candidate);
                     // REC-11: a proven friend is re-linked once the account network runs.
                     app.account_restore
                         .proven_holders

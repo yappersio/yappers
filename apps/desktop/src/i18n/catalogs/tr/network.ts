@@ -29,10 +29,10 @@ export const networkMessages: MessageCatalog["network"] = {
   statusSpaceConnecting: "Space sunucusuna bağlanılıyor…",
   statusFallenBack:
     "Tercih ettiğin sunucular yanıt vermiyor; Yappers aktarma sunucuları kullanılıyor.",
-  statusLastResort: "Sunucularımız yanıt vermiyor; Yappers genel sunucuları kullanıyor.",
-  toastLastResort: "Sunucularımız yanıt vermiyor; Yappers genel sunucuları kullanıyor.",
+  statusLastResort: "Sunucularımız yanıt vermiyor; Yappers herkese açık aktarma sunucularını kullanıyor.",
+  toastLastResort: "Sunucularımız yanıt vermiyor; Yappers herkese açık aktarma sunucularını kullanıyor.",
   toastLastResortEnded: "Sunucularımız yeniden yanıt veriyor ve kullanılıyor.",
-  toastReconnected: "Yedek relay üzerinden yeniden bağlanıldı.",
+  toastReconnected: "Yedek aktarma sunucusu üzerinden yeniden bağlanıldı.",
   statusApplying: "Uygulanıyor…",
   statusTesting: "Sunucuların deneniyor…",
   pkarrLabel: "Adres arama",
@@ -71,7 +71,7 @@ export const networkMessages: MessageCatalog["network"] = {
     "Süren aramalar ve dosya aktarımları kesilir.",
   restartInCallDescription:
     "Araman ve süren dosya aktarımları kesilir.",
-  restartConfirm: "Yeniden başlat",
+  restartConfirm: "Uygula ve yeniden başlat",
   restartStale:
     "Bu arada ayarlar değişti; hiçbir şey uygulanmadı. Kontrol edip tekrar uygula.",
   toastFellBack: (host: string | null): string =>

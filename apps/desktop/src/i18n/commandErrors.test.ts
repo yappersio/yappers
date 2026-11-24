@@ -2,32 +2,58 @@ import { describe, expect, it } from "vitest";
 import { enCatalog } from "./catalogs/en";
 import { trCatalog } from "./catalogs/tr";
 import { classifiedCommandCodes, commandErrorMessage, presentCommandError, serverLinkErrorCode, unclassifiedCommandCodes } from "./commandErrors";
+import { communicationErrorCopy } from "./communicationErrorCopy";
+import { supportedLocales } from "./locale";
+import { securityErrorCopy } from "./securityErrorCopy";
 
-describe("EN/TR command error presentation", () => {
-  it("names the join-link capacity and recovery action in both locales", () => {
-    expect(commandErrorMessage("en", "scoped_join_links_full", "scopedSpaces.errorMessage"))
-      .toMatch(/64 active links.*Revoke/);
-    expect(commandErrorMessage("tr", "scoped_join_links_full", "scopedSpaces.errorMessage"))
-      .toMatch(/64 etkin bağlantı.*iptal et/);
+describe("six-language command error presentation", () => {
+  it("names the join-link capacity and recovery action in every locale", () => {
+    const expected = {
+      en: /64 active links.*Revoke/,
+      tr: /64 etkin bağlantı.*iptal et/,
+      de: /64 aktive Links.*Widerrufe/,
+      es: /64 enlaces activos.*Revoca/,
+      fr: /64 liens actifs.*Révoque/,
+      "pt-BR": /64 links ativos.*Revogue/,
+    } as const;
+    for (const locale of supportedLocales) {
+      expect(commandErrorMessage(locale, "scoped_join_links_full", "scopedSpaces.errorMessage"), locale)
+        .toMatch(expected[locale]);
+    }
   });
-  it("gives classified codes short human copy in both languages without code or debug text", () => {
+  it("gives classified codes short human copy in every language without code or debug text", () => {
     expect(classifiedCommandCodes.length).toBeGreaterThan(180);
     for (const code of classifiedCommandCodes) {
-      const en = presentCommandError("en", code), tr = presentCommandError("tr", code);
-      expect(en.detailCode, code).toBeNull();
-      expect(tr.detailCode, code).toBeNull();
-      expect(en.message, code).not.toBe(tr.message);
-      for (const { message } of [en, tr]) {
-        expect(message.length, code).toBeLessThan(185);
-        if (code.includes("_")) expect(message, code).not.toContain(code);
-        expect(message, code).not.toMatch(/::|\{.*\}|[a-z]+_[a-z]+/);
+      const messages = supportedLocales.map(locale => presentCommandError(locale, code));
+      for (const [index, locale] of supportedLocales.entries()) {
+        const { message, detailCode } = messages[index]!;
+        expect(detailCode, `${code} ${locale}`).toBeNull();
+        expect(message.length, `${code} ${locale}`).toBeLessThan(250);
+        if (code.includes("_")) expect(message, `${code} ${locale}`).not.toContain(code);
+        expect(message, `${code} ${locale}`).not.toMatch(/::|\{.*\}|[a-z]+_[a-z]+/);
+      }
+      expect(new Set(messages.map(({ message }) => message)).size, code).toBe(supportedLocales.length);
+    }
+  });
+
+  it("has a native message for every contextual row in every language", () => {
+    const rows = [...communicationErrorCopy, ...securityErrorCopy];
+    expect(rows.length).toBeGreaterThan(380);
+    for (const [context, code, value] of rows) {
+      for (const locale of supportedLocales) {
+        expect(value[locale].trim().length, `${context}:${code} ${locale}`).toBeGreaterThan(0);
+      }
+      for (const locale of supportedLocales.slice(1)) {
+        expect(value[locale], `${context}:${code} ${locale}`).not.toBe(value.en);
       }
     }
   });
 
   it("gives every unknown/coarse code exactly the same generic message and a safe detail code", () => {
-    for (const locale of ["en", "tr"] as const) {
+    const genericMessages: string[] = [];
+    for (const locale of supportedLocales) {
       const generic = presentCommandError(locale, "future_code").message;
+      genericMessages.push(generic);
       for (const code of [...unclassifiedCommandCodes, "future_code", "another_future_code"]) {
         expect(presentCommandError(locale, code)).toEqual({ message: generic, detailCode: code });
         expect(commandErrorMessage(locale, code)).toContain(code);
@@ -37,23 +63,44 @@ describe("EN/TR command error presentation", () => {
         expect(commandErrorMessage(locale, value)).not.toContain("secret");
       }
     }
+    expect(new Set(genericMessages).size).toBe(supportedLocales.length);
   });
 
   it("keeps important recovery actions precise", () => {
-    for (const locale of ["en", "tr"] as const) {
-      expect(commandErrorMessage(locale, "account_restore_device_limit", "recovery.restoreReason"))
+    for (const locale of supportedLocales) {
+      expect(commandErrorMessage(locale, "account_restore_device_limit", "recovery.restoreReason"), locale)
         .toBe(presentCommandError(locale, "account_restore_device_limit").message);
     }
     expect(presentCommandError("en", "account_restore_device_limit").message).toContain("Remove a device on another device");
     expect(presentCommandError("tr", "account_restore_device_limit").message).toContain("tekrar dene");
+    expect(presentCommandError("de", "account_restore_device_limit").message).toContain("anderen Gerät ein Gerät");
+    expect(presentCommandError("es", "account_restore_device_limit").message).toContain("en otro dispositivo");
+    expect(presentCommandError("fr", "account_restore_device_limit").message).toContain("depuis un autre appareil");
+    expect(presentCommandError("pt-BR", "account_restore_device_limit").message).toContain("em outro dispositivo");
     expect(commandErrorMessage("en", "app_locked")).toContain("Unlock");
     expect(commandErrorMessage("tr", "app_locked")).toContain("Kilidi açıp");
+    expect(commandErrorMessage("de", "app_locked")).toContain("Entsperre");
+    expect(commandErrorMessage("es", "app_locked")).toContain("Desbloquéalo");
+    expect(commandErrorMessage("fr", "app_locked")).toContain("Déverrouille");
+    expect(commandErrorMessage("pt-BR", "app_locked")).toContain("Desbloqueie");
     expect(commandErrorMessage("en", "code_expired")).toContain("new one");
     expect(commandErrorMessage("tr", "code_expired")).toContain("Yeni bir kod");
+    expect(commandErrorMessage("de", "code_expired")).toContain("neuen");
+    expect(commandErrorMessage("es", "code_expired")).toContain("nuevo");
+    expect(commandErrorMessage("fr", "code_expired")).toContain("nouveau");
+    expect(commandErrorMessage("pt-BR", "code_expired")).toContain("novo");
     expect(commandErrorMessage("en", "scoped_word_filter_blocked")).toContain("Change the words");
     expect(commandErrorMessage("tr", "scoped_word_filter_blocked")).toContain("Kelimeleri değiştir");
+    expect(commandErrorMessage("de", "scoped_word_filter_blocked")).toContain("Ändere die Wörter");
+    expect(commandErrorMessage("es", "scoped_word_filter_blocked")).toContain("Cambia las palabras");
+    expect(commandErrorMessage("fr", "scoped_word_filter_blocked")).toContain("Change les mots");
+    expect(commandErrorMessage("pt-BR", "scoped_word_filter_blocked")).toContain("Mude as palavras");
     expect(commandErrorMessage("en", "dm_attachment_not_downloaded")).toContain("Download");
     expect(commandErrorMessage("tr", "permission_denied")).toContain("izin ver");
+    expect(commandErrorMessage("de", "permission_denied")).toContain("Erlaube");
+    expect(commandErrorMessage("es", "permission_denied")).toContain("Permítelo");
+    expect(commandErrorMessage("fr", "permission_denied")).toContain("Autorise");
+    expect(commandErrorMessage("pt-BR", "permission_denied")).toContain("Permita");
   });
 
   it("does not infer permission loss, successful rollback or an ended call from broad failures", () => {
@@ -102,7 +149,27 @@ describe("EN/TR command error presentation", () => {
     expect(serverLinkErrorCode("DeviceUnavailable")).toBe("backend_unavailable");
   });
 
-  it("preserves current contextual refusals in EN and TR", () => {
+  it("preserves contextual refusals and placeholders in every locale", () => {
+    const confirmation = {
+      en: "type the confirmation",
+      tr: "onay ifadesini",
+      de: "gib die Bestätigung ein",
+      es: "escribe la confirmación",
+      fr: "saisis la confirmation",
+      "pt-BR": "digite a confirmação",
+    } as const;
+    for (const locale of supportedLocales) {
+      expect(commandErrorMessage(locale, "mailbox_settings_in_use", "mailbox.refusal"), locale)
+        .toContain(confirmation[locale]);
+      expect(commandErrorMessage(locale, "app_locked", "lock.refusal"), locale)
+        .not.toBe(presentCommandError(locale, "app_locked").message);
+      expect(commandErrorMessage(locale, "relay_test_unreachable", "network.serverRelayFailed", "relay.example"), locale)
+        .toContain("relay.example");
+      expect(commandErrorMessage(locale, "relay_test_unreachable", "network.serverRelayFailed", "relay.example"), locale)
+        .not.toContain("{host}");
+      expect(commandErrorMessage(locale, "future_relay_error", "network.serverRelayFailed", "relay.example"), locale)
+        .toContain("future_relay_error");
+    }
     expect(enCatalog.mailbox.refusal("mailbox_settings_in_use", null)).toContain("type the confirmation");
     expect(trCatalog.mailbox.refusal("mailbox_settings_in_use", null)).toContain("onay ifadesini");
     expect(enCatalog.mailbox.refusal("app_locked", null)).toContain("Unlock it");

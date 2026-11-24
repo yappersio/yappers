@@ -24,7 +24,7 @@ export const syncStatusMessages: MessageCatalog["syncStatus"] = {
   messages: {
     waiting: (formatted: string) => `${formatted} mesaj gönderilmeyi bekliyor`,
     noneWaiting: "Gönderilmeyi bekleyen mesaj yok",
-    checked: (ago: string) => `kontrol edildi ${ago}`,
+    checked: (ago: string) => `${ago} kontrol edildi`,
     checkedNow: "az önce kontrol edildi",
   },
   files: {

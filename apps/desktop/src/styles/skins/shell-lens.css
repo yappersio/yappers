@@ -611,24 +611,14 @@
     visibility: hidden;
   }
 
-  /* The footer: the voice panel (`.vpanel`, margin 0 10 4) and the identity (`.me`, margin
-   * 0 10 8, 58 px, radius 12, on the frame). */
-  [data-layout="lens"] .hub-scope-shell.hub-part-nav-footer {
-    gap: 0;
-    padding: 0;
-  }
-
-  [data-layout="lens"] .hub-scope-shell.hub-part-voice-slot {
-    margin: 0 10px 4px;
-  }
-
+  /* The footer: the voice panel (`.vpanel`) and the identity (`.me`, 58 px, radius 12, on the
+   * frame). The shared cover-family rule (spaces.css) gives both the column's 12 px inset. */
   [data-layout="lens"] .hub-scope-identity-strip.hub-part-root {
     --hub-identity-avatar-size: 34px;
     column-gap: 11px;
 
     row-gap: 0;
     min-height: 58px;
-    margin: 0 10px 8px;
     padding: 0 4px 0 8px;
     border-radius: var(--hub-radius-lg);
     background: none;

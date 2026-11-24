@@ -5,17 +5,12 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubShortcutRecorder } from "../../shared/ui/primitive/HubShortcutRecorder";
 import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
-import { bindingConflict, bindingFromEvent, WORKSPACE_COMMAND_LABELS, WORKSPACE_COMMANDS, type WorkspaceCommand } from "../workspaces/shortcuts/commands";
+import { bindingConflict, bindingFromEvent, WORKSPACE_COMMANDS, type WorkspaceCommand } from "../workspaces/shortcuts/commands";
 import { useWorkspaceShortcutState, workspaceShortcutStore } from "../workspaces/shortcuts/shortcutStore";
 import { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsPage";
 
-const COPY = {
-  en: { title: "Canvas", keys: "Keyboard shortcuts", detail: "Choose the keys you use while the Canvas is open.", record: "Set shortcut", listening: "Press a key combination", clear: "Clear shortcut", reset: "Reset shortcuts", saved: "Shortcut saved", failed: "Couldn’t save shortcut", conflict: "That shortcut is already in use.", reserved: "Choose another key combination.", voice: "That shortcut is used for push-to-talk." },
-  tr: { title: "Kanvas", keys: "Klavye kısayolları", detail: "Kanvas açıkken kullanacağın tuşları seç.", record: "Kısayol ata", listening: "Tuş birleşimine bas", clear: "Kısayolu kaldır", reset: "Kısayolları sıfırla", saved: "Kısayol kaydedildi", failed: "Kısayol kaydedilemedi", conflict: "Bu kısayol zaten kullanılıyor.", reserved: "Başka bir tuş birleşimi seç.", voice: "Bu kısayol bas konuş için kullanılıyor." },
-} as const;
-
 export function SettingsWorkspaceSection({ accountId }: { accountId: string }) {
-  const { locale, messages } = useI18n(), text = COPY[locale];
+  const { messages } = useI18n(), text = messages.workspaces.shortcuts.settings;
   const state = useWorkspaceShortcutState(), voice = useScopedVoiceStore(value => value.shortcut.binding);
   const [rejection, setRejection] = useState<{ command: WorkspaceCommand; text: string } | null>(null);
   useEffect(() => workspaceShortcutStore.hydrate(accountId), [accountId]);
@@ -27,7 +22,7 @@ export function SettingsWorkspaceSection({ accountId }: { accountId: string }) {
         const current = state.bindings[command];
         const conflict = current && bindingConflict(command, current, state.bindings, voice);
         const warning = rejection?.command === command ? rejection.text : conflict?.kind === "voice" ? text.voice : conflict ? text.conflict : undefined;
-        return <SettingsRow key={command} label={WORKSPACE_COMMAND_LABELS[locale][command]}>
+        return <SettingsRow key={command} label={messages.workspaces.shortcuts.commands[command]}>
         <HubShortcutRecorder value={state.bindings[command] ? shortcutKeyNames(state.bindings[command]!, names) : null}
           disabled={!state.hydrated || state.accountId !== accountId} recordLabel={text.record} listeningLabel={text.listening} clearLabel={text.clear}
           status={warning ? "unavailable" : "idle"} statusLabel={warning}

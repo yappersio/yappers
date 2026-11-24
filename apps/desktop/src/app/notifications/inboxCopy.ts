@@ -1,6 +1,9 @@
-import { inboxMessages as en } from "../../i18n/catalogs/en/inbox";
-import { inboxMessages as tr } from "../../i18n/catalogs/tr/inbox";
-export function inboxCopy(locale: string) {
-  return locale === "tr" ? tr : en;
+import { enCatalog } from "../../i18n/catalogs/en";
+import { loadedCatalog } from "../../i18n/catalogs/loadCatalog";
+import type { Locale } from "../../i18n/locale";
+
+export function inboxCopy(locale: Locale) {
+  return (loadedCatalog(locale) ?? enCatalog).inbox;
 }
+
 export { registeredInboxTitle as inboxTitle } from "./inboxRegistry";
