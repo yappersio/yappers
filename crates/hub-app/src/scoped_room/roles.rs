@@ -161,27 +161,36 @@ impl ScopedRoomUseCases {
         permissions: RoomPermissions,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        let cut_root = self.prepare_automatic_cut(room_id)?;
-        let owner = self.room_owner(room_id)?;
-        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        let (author, state) = self.role_author_state(room_id)?;
-        require_grantable(&state, author.account_id(), permissions)?;
-        let action = hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
-            version: WireVersion::new(),
-            permissions,
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::space_everyone_permissions_set(&action)?;
-        if permissions.contains(state.everyone_permissions().standing) {
-            self.author_role_operation(device, author, &control, now_ms)
-        } else {
-            self.author_role_revocation(
-                device,
-                author,
-                &state,
-                &control.automatically_cut(cut_root),
-                now_ms,
-            )
+        let mut cut_root = None;
+        loop {
+            let owner = self.room_owner(room_id)?;
+            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+            let (author, state) = self.role_author_state(room_id)?;
+            require_grantable(&state, author.account_id(), permissions)?;
+            let reduces = !permissions.contains(state.everyone_permissions().standing);
+            if reduces && cut_root.is_none() {
+                drop(_guard);
+                cut_root = Some(self.prepare_automatic_cut(room_id)?);
+                continue;
+            }
+            let action =
+                hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
+                    version: WireVersion::new(),
+                    permissions,
+                    ext: Default::default(),
+                };
+            let control = RoomScopedControlAction::space_everyone_permissions_set(&action)?;
+            return if reduces {
+                self.author_role_revocation(
+                    device,
+                    author,
+                    &state,
+                    &control.automatically_cut(cut_root.expect("a captured reduction")),
+                    now_ms,
+                )
+            } else {
+                self.author_role_operation(device, author, &control, now_ms)
+            };
         }
     }
 
@@ -206,75 +215,82 @@ impl ScopedRoomUseCases {
         use hub_core::room_permission_controls::{
             RoomChannelPermissionOverrideSetAction, RoomPermissionOverrideTarget as Target,
         };
-        let cut_root = self.prepare_automatic_cut(room_id)?;
-        let owner = self.room_owner(room_id)?;
-        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        let (author, state) = self.role_author_state(room_id)?;
-        let account_id = author.account_id();
-        super::channel_settings::require_live_channel(&state, channel_id)?;
-        if state.channel_lane_basis(channel_id, account_id).is_none() {
-            return Err(ScopedRoomError::NoChannelAccess {
+        let mut cut_root = None;
+        loop {
+            let owner = self.room_owner(room_id)?;
+            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+            let (author, state) = self.role_author_state(room_id)?;
+            let account_id = author.account_id();
+            super::channel_settings::require_live_channel(&state, channel_id)?;
+            if state.channel_lane_basis(channel_id, account_id).is_none() {
+                return Err(ScopedRoomError::NoChannelAccess {
+                    room_id,
+                    channel_id,
+                    account_id,
+                });
+            }
+            require_grantable(&state, account_id, RoomPermissions::NONE)?;
+            if !state
+                .channel_permissions(account_id, channel_id)
+                .is_some_and(|held| held.contains(allow.union(deny)))
+            {
+                return Err(ScopedRoomError::Rejected(
+                    ScopedRejectReason::RoleGrantExceedsAuthor,
+                ));
+            }
+            if let Target::Role { role_id } = target {
+                standing_role(&state, room_id, role_id)?;
+            }
+            let previous = state.channel_permission_override(channel_id, target);
+            let reduces = previous.map_or(deny != RoomPermissions::NONE, |layer| {
+                !allow.contains(layer.allow) || !layer.deny.contains(deny)
+            });
+            if reduces && cut_root.is_none() {
+                drop(_guard);
+                cut_root = Some(self.prepare_automatic_cut(room_id)?);
+                continue;
+            }
+            let scope = authoring::channel_scope(room_id, channel_id);
+            // ADR 0061: a channel following a category first keeps a copy of
+            // what applies as its own; one keeping its own is edited in place.
+            let detach = state.channel_permission_source(channel_id).is_some();
+            let mut batch = if detach {
+                self.detach_batch(device, &author, &state, channel_id, Some(target), now_ms)?
+            } else {
+                Vec::new()
+            };
+            let action = RoomChannelPermissionOverrideSetAction {
+                version: WireVersion::new(),
+                target,
+                allow,
+                deny,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::channel_permission_override_set(&action)?;
+            let control = if reduces {
+                control.automatically_cut(cut_root.expect("a captured reduction"))
+            } else {
+                control
+            };
+            let operation =
+                governance::sign(&self.app, device, scope, &author, &control, &batch, now_ms)?;
+            let operation_id = operation.unsigned.operation_id;
+            batch.push(operation);
+            let mut invalidations = role_invalidations(room_id);
+            invalidations.push(StateInvalidationScope::SpaceChannel {
                 room_id,
                 channel_id,
-                account_id,
             });
+            if reduces || detach {
+                let rotate = manages_channels(&state, account_id);
+                self.author_loss_batch(device, author, batch, rotate, invalidations, now_ms)?;
+            } else {
+                let mut authorities = BTreeMap::new();
+                authorities.insert((room_id, account_id), author);
+                self.commit_operations(room_id, batch, Vec::new(), &authorities, invalidations)?;
+            }
+            return Ok(operation_id);
         }
-        require_grantable(&state, account_id, RoomPermissions::NONE)?;
-        if !state
-            .channel_permissions(account_id, channel_id)
-            .is_some_and(|held| held.contains(allow.union(deny)))
-        {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::RoleGrantExceedsAuthor,
-            ));
-        }
-        if let Target::Role { role_id } = target {
-            standing_role(&state, room_id, role_id)?;
-        }
-        let previous = state.channel_permission_override(channel_id, target);
-        let reduces = previous.map_or(deny != RoomPermissions::NONE, |layer| {
-            !allow.contains(layer.allow) || !layer.deny.contains(deny)
-        });
-        let scope = authoring::channel_scope(room_id, channel_id);
-        // ADR 0061: a channel following a category first keeps a copy of
-        // what applies as its own; one keeping its own is edited in place.
-        let detach = state.channel_permission_source(channel_id).is_some();
-        let mut batch = if detach {
-            self.detach_batch(device, &author, &state, channel_id, Some(target), now_ms)?
-        } else {
-            Vec::new()
-        };
-        let action = RoomChannelPermissionOverrideSetAction {
-            version: WireVersion::new(),
-            target,
-            allow,
-            deny,
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::channel_permission_override_set(&action)?;
-        let control = if reduces {
-            control.automatically_cut(cut_root)
-        } else {
-            control
-        };
-        let operation =
-            governance::sign(&self.app, device, scope, &author, &control, &batch, now_ms)?;
-        let operation_id = operation.unsigned.operation_id;
-        batch.push(operation);
-        let mut invalidations = role_invalidations(room_id);
-        invalidations.push(StateInvalidationScope::SpaceChannel {
-            room_id,
-            channel_id,
-        });
-        if reduces || detach {
-            let rotate = manages_channels(&state, account_id);
-            self.author_loss_batch(device, author, batch, rotate, invalidations, now_ms)?;
-        } else {
-            let mut authorities = BTreeMap::new();
-            authorities.insert((room_id, account_id), author);
-            self.commit_operations(room_id, batch, Vec::new(), &authorities, invalidations)?;
-        }
-        Ok(operation_id)
     }
 
     /// ADR 0061: the batch that makes a channel following a category keep
@@ -403,49 +419,58 @@ impl ScopedRoomUseCases {
         use hub_core::room_permission_controls::{
             RoomCategoryPermissionOverrideSetAction, RoomPermissionOverrideTarget as Target,
         };
-        let cut_root = self.prepare_automatic_cut(room_id)?;
-        let owner = self.room_owner(room_id)?;
-        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        let (author, state) = self.role_author_state(room_id)?;
-        super::channel_settings::require_live_space(&state)?;
-        if state
-            .category(category_id)
-            .is_none_or(|category| category.archived)
-        {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::UnknownCategory,
-            ));
-        }
-        require_grantable(&state, author.account_id(), allow.union(deny))?;
-        if let Target::Role { role_id } = target {
-            standing_role(&state, room_id, role_id)?;
-        }
-        let previous = state
-            .category_permission_overrides(category_id)
-            .find(|(held, _, _)| *held == target);
-        let reduces = previous.map_or(
-            deny != RoomPermissions::NONE,
-            |(_, held_allow, held_deny)| !allow.contains(held_allow) || !held_deny.contains(deny),
-        );
-        let action = RoomCategoryPermissionOverrideSetAction {
-            version: WireVersion::new(),
-            category_id,
-            target,
-            allow,
-            deny,
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::category_permission_override_set(&action)?;
-        if reduces {
-            self.author_role_revocation(
-                device,
-                author,
-                &state,
-                &control.automatically_cut(cut_root),
-                now_ms,
-            )
-        } else {
-            self.author_role_operation(device, author, &control, now_ms)
+        let mut cut_root = None;
+        loop {
+            let owner = self.room_owner(room_id)?;
+            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+            let (author, state) = self.role_author_state(room_id)?;
+            super::channel_settings::require_live_space(&state)?;
+            if state
+                .category(category_id)
+                .is_none_or(|category| category.archived)
+            {
+                return Err(ScopedRoomError::Rejected(
+                    ScopedRejectReason::UnknownCategory,
+                ));
+            }
+            require_grantable(&state, author.account_id(), allow.union(deny))?;
+            if let Target::Role { role_id } = target {
+                standing_role(&state, room_id, role_id)?;
+            }
+            let previous = state
+                .category_permission_overrides(category_id)
+                .find(|(held, _, _)| *held == target);
+            let reduces = previous.map_or(
+                deny != RoomPermissions::NONE,
+                |(_, held_allow, held_deny)| {
+                    !allow.contains(held_allow) || !held_deny.contains(deny)
+                },
+            );
+            if reduces && cut_root.is_none() {
+                drop(_guard);
+                cut_root = Some(self.prepare_automatic_cut(room_id)?);
+                continue;
+            }
+            let action = RoomCategoryPermissionOverrideSetAction {
+                version: WireVersion::new(),
+                category_id,
+                target,
+                allow,
+                deny,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::category_permission_override_set(&action)?;
+            return if reduces {
+                self.author_role_revocation(
+                    device,
+                    author,
+                    &state,
+                    &control.automatically_cut(cut_root.expect("a captured reduction")),
+                    now_ms,
+                )
+            } else {
+                self.author_role_operation(device, author, &control, now_ms)
+            };
         }
     }
 
@@ -460,6 +485,11 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         use hub_core::room_permission_controls::RoomChannelPermissionSyncSetAction;
+        // ADR 0066: the sync is the moment the category's reductions begin
+        // reaching this channel, so it commits the observed prefix then;
+        // reusing the older category root would cut content written while
+        // the channel still had its own permissive layer.
+        let cut_root = self.prepare_automatic_cut(room_id)?;
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let (author, state) = self.role_author_state(room_id)?;
@@ -493,7 +523,8 @@ impl ScopedRoomUseCases {
             category_id: Some(category),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::channel_permission_sync_set(&action)?;
+        let control = RoomScopedControlAction::channel_permission_sync_set(&action)?
+            .automatically_cut(cut_root);
         let operation = governance::sign(
             &self.app,
             device,

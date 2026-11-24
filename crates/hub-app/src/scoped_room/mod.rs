@@ -3019,6 +3019,13 @@ impl ScopedRoomUseCases {
         sync: bool,
         now_ms: u64,
     ) -> Result<(RoomOperationId, bool), ScopedRoomError> {
+        // A move-and-sync may switch the channel to its category's
+        // reductions, so its sync record signs the frontier at the switch.
+        let cut_root = if sync {
+            Some(self.prepare_automatic_cut(room_id)?)
+        } else {
+            None
+        };
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -3074,7 +3081,8 @@ impl ScopedRoomUseCases {
                 category_id: Some(category),
                 ext: Default::default(),
             };
-            let control = RoomScopedControlAction::channel_permission_sync_set(&action)?;
+            let control = RoomScopedControlAction::channel_permission_sync_set(&action)?
+                .automatically_cut(cut_root.expect("a move-and-sync captured its cut"));
             match governance::sign(
                 &self.app,
                 device,

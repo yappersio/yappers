@@ -4436,10 +4436,11 @@ impl<'a> Ctx<'a> {
                         let Some(stub) = self.graph.stubs.get(&tip.operation) else {
                             return Kept::Missing;
                         };
-                        return if self
-                            .graph
-                            .stub_holds_id(stub, judged.id(), judged.body().author_seq)
-                        {
+                        return if self.graph.stub_holds_id(
+                            stub,
+                            judged.id(),
+                            judged.body().author_seq,
+                        ) {
                             Kept::Keeps
                         } else {
                             Kept::Cuts
@@ -5352,8 +5353,7 @@ impl<'a> Ctx<'a> {
                         )
                     });
                 if self.record(node).automatic_cut.is_none() {
-                    let reduces = if applying == (RoomPermissions::NONE, RoomPermissions::NONE)
-                    {
+                    let reduces = if applying == (RoomPermissions::NONE, RoomPermissions::NONE) {
                         action.deny != RoomPermissions::NONE
                     } else {
                         !action.allow.contains(applying.0) || !applying.1.contains(action.deny)

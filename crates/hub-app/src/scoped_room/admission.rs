@@ -2094,8 +2094,8 @@ impl ScopedRoomUseCases {
         index_batch
             .seed_history_floors(history_floors, history_positions.keys().copied().collect());
         index_batch.plan_governance(&changed_epochs, &stored_governance, &changed_content)?;
-        for (chain, _) in &cut_profiles {
-            index_batch.plan_cut_opening(chain)?;
+        for (chain, _, empty) in &cut_profiles {
+            index_batch.plan_cut_opening(chain, *empty)?;
         }
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);
@@ -2649,7 +2649,7 @@ impl ScopedRoomUseCases {
             Some(committed)
         };
         if committed.is_some() {
-            for (chain, root) in cut_profiles {
+            for (chain, root, _) in cut_profiles {
                 store.complete_room_cut_opening(chain, root)?;
             }
         }

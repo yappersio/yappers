@@ -1584,6 +1584,7 @@ fn sign_with_pending(
             | DecodedRoomScopedControlAction::RoleUnassigned(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+            | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_)
     ) || matches!(&action, DecodedRoomScopedControlAction::Denial(denial)
         if denial.kind != hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT)
         || matches!(&action, DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(update)
@@ -1994,6 +1995,7 @@ pub(super) struct AdmittedGovernance {
     pub(super) cut_profiles: Vec<(
         hub_core::room_cut::CutChain,
         hub_core::wire::SparseMerkleRoot,
+        bool,
     )>,
 }
 
@@ -2147,7 +2149,7 @@ pub(super) fn admit(
     let mut cut_profiles = Vec::with_capacity(pending_cuts.len());
     for (chain, proof) in pending_cuts {
         governance.accept_cut(&proof)?;
-        cut_profiles.push((chain, proof.root));
+        cut_profiles.push((chain, proof.root, proof.tip.is_none()));
     }
     resolve_local_cuts(app, room_id, governance)?;
     let mut changed = governance.advance(admission_now_ms(app)?);

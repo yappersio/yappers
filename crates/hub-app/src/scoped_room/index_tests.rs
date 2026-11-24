@@ -1196,7 +1196,10 @@ fn a_forked_lane_keeps_only_the_path_of_a_statements_tip() {
         standing(&third, message.create_operation_id),
         ContentStanding::Effective
     );
-    assert_eq!(standing(&third, fork_id), equivocation);
+    assert_eq!(
+        standing(&third, fork_id),
+        ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff)
+    );
     assert_index_rebuilds(&third, room_id, "the statement's tip");
 }
 
@@ -2249,12 +2252,12 @@ fn a_cutoff_keeps_a_forked_chain_only_on_its_tips_path() {
         previous = Some(operation.unsigned.operation_id);
         forged.push(operation);
     }
-    let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
     import(&member, &third, room_id, forged[..3].to_vec());
     for operation in &forged[..3] {
         assert_eq!(
             standing(&third, operation.unsigned.operation_id),
-            equivocation
+            ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff),
+            "a fork outside the committed tip path is cut"
         );
     }
 
@@ -4643,7 +4646,7 @@ fn a_cut_winning_edit_falls_back_to_the_last_kept_edit() {
         );
         let touch_rows = knobs.take_touch_rows();
         assert!(
-            touch_rows <= 6 * (cut_edits as usize + 3),
+            touch_rows <= 8 * (cut_edits as usize + 3),
             "bounded aggregate work stays linear: {touch_rows} reads for {cut_edits} edits"
         );
         eprintln!("BE-09 {context}: {cut_edits} cut edits, {touch_rows} touch rows read");

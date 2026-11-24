@@ -246,10 +246,13 @@ mod tests {
             &at(RoomOperationId::from_bytes([14; 32])),
             StatementReading::Reach,
         );
-        assert!(matches!(
-            fork[ContentNeed::WriteSend.index()],
-            crate::ScopedAuthorization::NoEffect(_)
-        ), "a same-sequence fork is cut");
+        assert!(
+            matches!(
+                fork[ContentNeed::WriteSend.index()],
+                crate::ScopedAuthorization::NoEffect(_)
+            ),
+            "a same-sequence fork is cut"
+        );
     }
 
     #[test]

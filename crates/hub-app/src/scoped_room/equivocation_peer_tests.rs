@@ -67,7 +67,7 @@ fn equivocation_sent_to_different_peers_merges_to_the_same_verdicts() {
     import_governance(&owner, &third, room_id, channel_id);
     let picked = vec![
         ContentStanding::Effective,
-        equivocation,
+        ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff),
         ContentStanding::Effective,
     ];
     assert_eq!(standings(&owner, &all), picked);

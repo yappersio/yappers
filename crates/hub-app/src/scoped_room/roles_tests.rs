@@ -1786,8 +1786,32 @@ fn a_referenced_kick_cuts_an_unobserved_private_prefix_without_a_second_action()
         channel_contents(&owner, room_id, staff),
         vec![ScopedMessageContent::ContentPending]
     );
-
-    super::automatic_cuts::relay_for_tests(&moderator.app, &owner.app, room_id, true);
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    let root = space_state(&moderator, room_id)
+        .automatic_cut_root(kick)
+        .unwrap();
+    let chain = hub_core::room_cut::CutChain {
+        scope: lane_of(&bob, room_id, staff, bob_account),
+        account: bob_account,
+        device: bob.device().device_id(),
+        generation: bob.device().generation(),
+    };
+    let opening = moderator
+        .app
+        .store()
+        .room_cut_proof(root, chain)
+        .unwrap()
+        .unwrap();
+    owner
+        .app
+        .store()
+        .accept_room_cut_proof(chain, &opening)
+        .unwrap();
+    governance::reload(&owner.app, room_id);
+    while super::automatic_cuts::reconcile_local_chunk(&owner.app, room_id).unwrap() {}
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    super::index::drain(&owner.app, room_id).unwrap();
+    super::test_support::finish_deferred_index(&owner.app, room_id);
     assert!(channel_contents(&owner, room_id, staff).is_empty());
     send(&owner, room_id, staff, "after", 3_100);
     let owner_staff = space_state(&owner, room_id);
@@ -3208,6 +3232,93 @@ fn a_refused_offer_does_not_appoint_the_heir() {
         "a refused offer must not leave the heir an Admin"
     );
     assert!(state.ownership_offers().is_empty());
+}
+
+/// ADR 0066 and the review's M6: a grant mints no tree at all.
+#[test]
+fn a_permission_grant_writes_no_cut_tree() {
+    let owner = TestAccount::create("66-grant-no-tree-owner");
+    let (room, _) = room_with_members(&owner, &[], 1_000);
+    let captures = || {
+        owner
+            .app
+            .scoped_room_runtime
+            .automatic_cuts
+            .captures
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = captures();
+    let current = space_state(&owner, room)
+        .default_member_permissions()
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(owner.device(), room, current, 1_100)
+        .unwrap();
+    assert_eq!(
+        captures(),
+        before,
+        "a grant carries no automatic cut and captures no frontier"
+    );
+}
+
+/// ADR 0066: a channel synced to a category after a category reduction cuts
+/// only from the sync, so content written while the channel still kept its own
+/// permissive layer survives.
+#[test]
+fn a_sync_after_a_category_reduction_keeps_the_pre_sync_prefix() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
+    let owner = TestAccount::create("66-sync-prefix-owner");
+    let bob = TestAccount::create("66-sync-prefix-bob");
+    let (room, channel) = room_with_members(&owner, &[&bob], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let category = rooms
+        .create_category(owner.device(), room, "quiet", 1_100)
+        .unwrap();
+    rooms
+        .move_channel(
+            owner.device(),
+            room,
+            channel,
+            Some(category),
+            NO_NEIGHBORS,
+            1_110,
+        )
+        .unwrap();
+    rooms
+        .set_category_permission_override(
+            owner.device(),
+            room,
+            category,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            1_200,
+        )
+        .unwrap();
+    let pre_sync = bob
+        .app
+        .scoped_rooms()
+        .send_text(bob.device(), room, channel, "pre sync", 1_300)
+        .unwrap();
+    let bob_lane = lane_of(&bob, room, channel, bob.account_id());
+    import_scope(&bob, &owner, room, bob_lane);
+    super::test_support::finish_deferred_index(&owner.app, room);
+    rooms
+        .sync_channel_permissions(owner.device(), room, channel, 1_400)
+        .unwrap();
+    super::test_support::finish_deferred_index(&owner.app, room);
+    assert_eq!(
+        channel_contents(&owner, room, channel),
+        vec![available("pre sync")],
+        "the sync commits the prefix it observed"
+    );
+    assert!(
+        authoring::find_scope_operation(owner.app.store(), bob_lane, pre_sync.operation_id)
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// ADR 0066: a reduction through a category override is a loss and signs the

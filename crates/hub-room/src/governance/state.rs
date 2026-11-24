@@ -1038,7 +1038,13 @@ impl GovernanceState {
                 }
             }
             SpaceRowKey::AutomaticCut(loss) => {
-                if self.view.automatic_cut_scopes.get(&loss).copied().flatten().is_none()
+                if self
+                    .view
+                    .automatic_cut_scopes
+                    .get(&loss)
+                    .copied()
+                    .flatten()
+                    .is_none()
                     && let Some(root) = self.view.automatic_cut(loss)
                 {
                     push(
@@ -3854,8 +3860,10 @@ mod member_range_tests {
         let channel_loss = RoomOperationId::from_bytes([4; 32]);
         let mut state = GovernanceState::empty(room);
         let mut view = GovernanceSnapshot::empty();
-        view.automatic_cuts
-            .insert(space_loss, hub_core::wire::SparseMerkleRoot::from_bytes([5; 32]));
+        view.automatic_cuts.insert(
+            space_loss,
+            hub_core::wire::SparseMerkleRoot::from_bytes([5; 32]),
+        );
         view.automatic_cut_scopes.insert(space_loss, None);
         view.automatic_cuts.insert(
             channel_loss,

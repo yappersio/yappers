@@ -213,6 +213,9 @@ const FALLOUT_READ_ROWS: usize = 64;
 /// How many touch rows below an edit that stops taking effect while it wins its message are
 /// walked for the next winner before a recount is queued instead (BE-09).
 pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
+/// How far a cut-tip opening walks a forked lane's predecessor path before it
+/// treats an unseen position as outside the signed prefix.
+const MAX_CUT_TIP_WALK: usize = 65_536;
 
 /// The content index's own version (design section 3.3, "index version
 /// stamp", ADR 0055 plan slice S46e): bumped whenever a change to the lane
@@ -2906,6 +2909,29 @@ impl<'a> IndexBatch<'a> {
         clippy::too_many_arguments,
         reason = "Index judgment binds one chain and epoch to its exact sequence, operation, original anchor and creation time."
     )]
+    /// Whether `tip`'s predecessor path reaches `candidate` (ADR 0066).
+    fn cut_tip_precedes(
+        &self,
+        lane_scope: RoomScopeId,
+        tip: RoomOperationId,
+        candidate: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let mut current = tip;
+        for _ in 0..=MAX_CUT_TIP_WALK {
+            if current == candidate {
+                return Ok(true);
+            }
+            let Some(operation) = self.operation(lane_scope, current)? else {
+                return Ok(false);
+            };
+            let Some(previous) = operation.unsigned.id_body.previous_operation_id else {
+                return Ok(false);
+            };
+            current = previous;
+        }
+        Ok(false)
+    }
+
     fn standing(
         &mut self,
         state: &GovernanceState,
@@ -2954,6 +2980,39 @@ impl<'a> IndexBatch<'a> {
         } else {
             chain_state.profile.at(seq).reach[kind.need().index()]
         };
+        // ADR 0066: a signed frontier keeps exactly the operations on the
+        // committed tip's predecessor path, including one at the tip's own
+        // sequence. A same-sequence fork is not a position above the tip and
+        // must lose effect too. A known empty frontier cuts everything.
+        // The latest frontier a loss observed subsumes every earlier one for
+        // the same chain: everything it did not observe is cut. A sync after
+        // a category reduction is exactly this case.
+        let latest_cut = self
+            .chain_anchors(&chain, state)?
+            .automatic_cuts
+            .into_iter()
+            .filter(|(loss, _)| state.automatic_cut_root(*loss).is_some())
+            .max_by_key(|(_, tip)| tip.map_or(0, |tip| tip.seq));
+        if let Some((_, tip)) = latest_cut {
+            let Some(tip) = tip else {
+                return Ok(ContentStanding::NoEffect(
+                    ScopedRejectReason::AfterDenialCutoff,
+                ));
+            };
+            let keeps = operation_id == tip.operation
+                || (seq < tip.seq
+                    && (chain_state.fork_floor.is_none()
+                        || self.cut_tip_precedes(
+                            chain.lane_scope,
+                            tip.operation,
+                            operation_id,
+                        )?));
+            if !keeps {
+                return Ok(ContentStanding::NoEffect(
+                    ScopedRejectReason::AfterDenialCutoff,
+                ));
+            }
+        }
         // P-SPACE-AUTHZ section 1: a position no anchor covers has no effect,
         // decided after its chain's forks.
         let unanchored = reach == LaneVerdict::NoEffect(ScopedRejectReason::Unanchored);
@@ -5417,6 +5476,7 @@ impl<'a> IndexBatch<'a> {
     pub(super) fn plan_cut_opening(
         &mut self,
         chain: &hub_core::room_cut::CutChain,
+        empty: bool,
     ) -> Result<(), ScopedRoomError> {
         let channel = chain.scope.channel_id.ok_or_else(corrupt)?;
         if chain.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY {
@@ -5429,6 +5489,27 @@ impl<'a> IndexBatch<'a> {
             );
             self.plan_channel(channel, &BTreeSet::from([chain.account]), &BTreeSet::new())?;
             self.mark_permission_scope(Some(channel), false)?;
+            // Rebuild this one chain now: an opening with an empty frontier
+            // changes no fingerprint row (there is no lane tip to compare),
+            // yet every position on the chain must lose effect.
+            if empty && let Some(membership) = chain.scope.authority_grant_id {
+                let lane = LaneChainId {
+                    channel_id: channel,
+                    account_id: chain.account,
+                    membership,
+                    device_id: chain.device,
+                    device_generation: chain.generation,
+                };
+                let index_chain = IndexChain::of(self.room_id, lane)?;
+                let state = self.state()?;
+                let old = self.chain_state(index_chain, &state)?;
+                self.recompute_chain(index_chain, &old, old.clone(), &state)?;
+                // The chain's cached profile may already have been rebuilt
+                // with the opening in this batch, so force its content rows
+                // through the normal bounded rejudge queue regardless.
+                self.enqueue_chain(&index_chain, 0, u64::MAX, ALL_NEEDS)?;
+                self.counter_stale(channel)?;
+            }
         }
         Ok(())
     }
