@@ -14,7 +14,7 @@ reqwest = { version = "=0.13.4", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["std", "parsing", "formatting", "macros"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 toml.workspace = true
 url.workspace = true
 

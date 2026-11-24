@@ -38,6 +38,15 @@ pub struct StoredPoint {
     pub max: Option<f64>,
 }
 
+/// Last cumulative counter plus the app process start that produced it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RawCounter {
+    /// Cumulative value.
+    pub value: u64,
+    /// App process start in Unix milliseconds, when the source has one.
+    pub process_start_ms: Option<i64>,
+}
+
 impl StoredPoint {
     /// A single scalar sample.
     #[must_use]
@@ -156,7 +165,7 @@ impl StatsDb {
     }
 
     /// Reads the last cumulative counter for restart-safe deltas.
-    pub fn raw(&self, metric: &str) -> Result<Option<u64>, String> {
+    pub fn raw(&self, metric: &str) -> Result<Option<RawCounter>, String> {
         let read = self
             .database
             .begin_read()
@@ -168,24 +177,31 @@ impl StatsDb {
         else {
             return Ok(None);
         };
-        let bytes = value.value();
-        let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-        text.parse::<u64>()
+        serde_json::from_slice(value.value())
             .map(Some)
             .map_err(|error| error.to_string())
     }
 
-    /// Stores the last cumulative counter.
-    pub fn set_raw(&mut self, metric: &str, value: u64) -> Result<(), String> {
+    /// Stores the last cumulative counter and its process identity.
+    pub fn set_raw(
+        &mut self,
+        metric: &str,
+        value: u64,
+        process_start_ms: Option<i64>,
+    ) -> Result<(), String> {
         let write = self
             .database
             .begin_write()
             .map_err(|error| error.to_string())?;
         {
             let mut table = write.open_table(RAW).map_err(|error| error.to_string())?;
-            let text = value.to_string();
+            let text = serde_json::to_vec(&RawCounter {
+                value,
+                process_start_ms,
+            })
+            .map_err(|error| error.to_string())?;
             table
-                .insert(metric.as_bytes(), text.as_bytes())
+                .insert(metric.as_bytes(), text.as_slice())
                 .map_err(|error| error.to_string())?;
         }
         write.commit().map_err(|error| error.to_string())?;

@@ -173,7 +173,11 @@ pub fn parse_since(value: &str, now_ms: i64) -> Result<i64, String> {
         return i64::try_from(nanos / 1_000_000)
             .map_err(|_| "since is outside the supported range".to_owned());
     }
-    let (number, unit) = value.split_at(value.len().saturating_sub(1));
+    let split = value
+        .char_indices()
+        .next_back()
+        .map_or(0, |(index, _)| index);
+    let (number, unit) = value.split_at(split);
     let amount: i64 = number
         .parse()
         .map_err(|_| "since must be RFC3339 or a duration such as 48h".to_owned())?;
@@ -227,6 +231,7 @@ mod tests {
             1_700_000_000_000
         );
         assert!(parse_since("yesterday", now).is_err());
+        assert!(parse_since("1é", now).is_err());
     }
 
     #[test]

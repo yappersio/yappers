@@ -101,6 +101,9 @@ pub struct StatsSnapshot {
     pub service: String,
     /// Snapshot wall time in Unix milliseconds.
     pub generated_at_ms: i64,
+    /// Process start in Unix milliseconds; lets the collector detect a restart.
+    #[serde(default)]
+    pub process_start_ms: i64,
     /// Named counters and gauges.
     pub counters: Vec<CounterSample>,
     /// Unique estimates.
@@ -117,6 +120,7 @@ impl StatsSnapshot {
             version: SNAPSHOT_VERSION,
             service: service.to_owned(),
             generated_at_ms,
+            process_start_ms: 0,
             counters: Vec::new(),
             unique: UniqueSnapshot::default(),
             countries: Vec::new(),

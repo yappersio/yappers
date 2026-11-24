@@ -89,14 +89,13 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut host = host::HostState::default();
             let interval = std::time::Duration::from_secs(config.interval_seconds.max(1));
             loop {
-                // Keep the writer lock only for the short scrape so a local
-                // export can read the file between cycles.
+                // Fetch and parse before taking the writer lock; export only
+                // races the short write/rollup phase.
+                let scrape = ingest::fetch_once(&config, &client, &mut host).await;
                 match StatsDb::open(&config.database) {
                     Ok(mut db) => {
-                        if let Err(error) =
-                            ingest::scrape_once(&mut db, &config, &client, &mut host).await
-                        {
-                            eprintln!("ops-stats-collector: scrape failed: {error}");
+                        if let Err(error) = ingest::write_once(&mut db, &scrape) {
+                            eprintln!("ops-stats-collector: write failed: {error}");
                         }
                     }
                     Err(error) => {
