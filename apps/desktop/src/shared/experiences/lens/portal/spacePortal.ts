@@ -37,7 +37,8 @@
 // are allowed in this module (plan 6.6).
 
 import { experienceLensMessages as enLens } from "../../../../i18n/catalogs/en/experienceLens";
-import { experienceLensMessages as trLens } from "../../../../i18n/catalogs/tr/experienceLens";
+import { loadedCatalog } from "../../../../i18n/catalogs/loadCatalog";
+import { preferredLocale, type Locale } from "../../../../i18n/locale";
 import type { PortalContext, PortalDirector, PortalRequest, PreparedPortal } from "../../../theme/themePack";
 import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
@@ -179,8 +180,8 @@ function headerWindow(ctx: PortalContext, zoom: number): SettleTarget["win"] {
 }
 
 /** The engraving: the destination's name as typed, then the facts the backend reported in capitals. */
-export function engravingText(req: PortalRequest, lang: "en" | "tr"): string {
-  const text = (lang === "tr" ? trLens : enLens).portal;
+export function engravingText(req: PortalRequest, lang: Locale): string {
+  const text = (loadedCatalog(lang)?.experienceLens ?? enLens).portal;
   const facts = req.to.facts ?? {};
   const parts = [req.to.label];
   if (facts.members !== undefined) parts.push(text.members(facts.members));
@@ -190,14 +191,15 @@ export function engravingText(req: PortalRequest, lang: "en" | "tr"): string {
   return parts.map((part, index) => (index === 0 ? part : part.toLocaleUpperCase(lang))).join(separator) + separator;
 }
 
-function uiLang(doc: Document): "en" | "tr" {
-  return doc.documentElement.lang.toLowerCase().startsWith("tr") ? "tr" : "en";
+function uiLang(doc: Document): Locale {
+  return preferredLocale([doc.documentElement.lang]);
 }
 
 /** The caption pill (`.p-caption`): from, the arrow, to, and the members when reported. */
 export async function captionLayer(doc: Document, req: PortalRequest, dpr: number): Promise<HTMLDivElement> {
   const layer = portalLayer(doc, "caption");
-  const text = (uiLang(doc) === "tr" ? trLens : enLens).portal;
+  const language = uiLang(doc);
+  const text = (loadedCatalog(language)?.experienceLens ?? enLens).portal;
   const lensOf = async (place: PortalRequest["to"]["place"]) => {
     const lease = acquireApertureBitmap(place, 17, 17, CATALOG_FRAMINGS.lens.k * 17, CATALOG_FRAMINGS.lens.f, dpr);
     let owned: ImageBitmap | null = null;

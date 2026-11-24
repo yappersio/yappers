@@ -27,7 +27,8 @@
 // Raw colours and durations are allowed in this module (plan 6.6).
 
 import { experienceNightMessages as enNight } from "../../../../i18n/catalogs/en/experienceNight";
-import { experienceNightMessages as trNight } from "../../../../i18n/catalogs/tr/experienceNight";
+import { loadedCatalog } from "../../../../i18n/catalogs/loadCatalog";
+import { preferredLocale } from "../../../../i18n/locale";
 import { syncSwitcherScroll } from "../../../../app/shell/useSwitcherScroller";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { shortId } from "../../../format/shortId";
@@ -139,8 +140,8 @@ export interface Geometry {
 }
 
 /** The pack's words for the document's language (a portal runs outside React). */
-function nightText(doc: Document): typeof enNight | typeof trNight {
-  return doc.documentElement.lang.toLowerCase().startsWith("tr") ? trNight : enNight;
+function nightText(doc: Document) {
+  return loadedCatalog(preferredLocale([doc.documentElement.lang]))?.experienceNight ?? enNight;
 }
 
 function focusOf(_place:PlaceRef,w:number,h:number):Point {return [w/2,.5*h];}

@@ -17,7 +17,25 @@ describe("locale normalization", () => {
     },
   );
 
-  it.each(["fr-FR", "", "   "])(
+  it.each([
+    ["de", "de"],
+    ["de-DE", "de"],
+    ["de-AT", "de"],
+    ["es", "es"],
+    ["es-MX", "es"],
+    ["es-419", "es"],
+    ["fr", "fr"],
+    ["fr-CA", "fr"],
+    ["pt", "pt-BR"],
+    ["pt-BR", "pt-BR"],
+    ["pt_BR", "pt-BR"],
+    ["pt-br", "pt-BR"],
+    ["pt-PT", "pt-BR"],
+  ])("maps %s to %s", (input, expected) => {
+    expect(preferredLocale([input])).toBe(expected);
+  });
+
+  it.each(["ja", "", "   "])(
     "falls back for unsupported locale %s",
     (input) => {
       expect(preferredLocale([input])).toBe(DEFAULT_LOCALE);
@@ -27,16 +45,17 @@ describe("locale normalization", () => {
 
 describe("preferredLocale", () => {
   it("picks the first supported preference", () => {
-    expect(preferredLocale(["fr-FR", "tr-TR", "en-US"])).toBe("tr");
+    expect(preferredLocale(["fr-FR", "tr-TR", "en-US"])).toBe("fr");
   });
 
   it("skips unsupported preferences in favor of a later supported one", () => {
-    expect(preferredLocale(["de-DE", "es-ES", "en-US"])).toBe("en");
+    expect(preferredLocale(["ja", "fr"])).toBe("fr");
+    expect(preferredLocale(["ja", "de-AT", "en-US"])).toBe("de");
   });
 
   it("does not let a fallback resolution count as a match", () => {
-    expect(preferredLocale(["fr-FR", "tr-TR"])).toBe("tr");
-    expect(preferredLocale(["fr-FR", "de-DE"])).toBe(DEFAULT_LOCALE);
+    expect(preferredLocale(["ja", "tr-TR"])).toBe("tr");
+    expect(preferredLocale(["ja", "ko"])).toBe(DEFAULT_LOCALE);
   });
 
   it("returns the default locale for an empty preference list", () => {
@@ -49,11 +68,14 @@ describe("preferredLocale", () => {
 });
 
 describe("isLocale", () => {
-  it.each(["en", "tr"])("accepts the exact supported code %s", (input) => {
-    expect(isLocale(input)).toBe(true);
-  });
+  it.each(["en", "tr", "de", "es", "fr", "pt-BR"])(
+    "accepts the exact supported code %s",
+    (input) => {
+      expect(isLocale(input)).toBe(true);
+    },
+  );
 
-  it.each(["EN", "en-US", "tr_TR", "fr", "", " en", "system"])(
+  it.each(["EN", "en-US", "tr_TR", "de-AT", "pt", "pt-br", "", " en", "system"])(
     "rejects anything that is not an exact supported code: %s",
     (input) => {
       expect(isLocale(input)).toBe(false);

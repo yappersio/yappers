@@ -1,0 +1,5 @@
+"NSFaceIDUsageDescription" = "Face ID zum Entsperren von Yappers mit deinem App-Passwort als Ersatz verwenden.";
+"NSCameraUsageDescription" = "Yappers verwendet deine Kamera für Videoanrufe und QR-Codes.";
+"NSMicrophoneUsageDescription" = "Yappers verwendet dein Mikrofon für Sprachanrufe.";
+"NSPhotoLibraryAddUsageDescription" = "Yappers speichert Fotos, die du zum Teilen auswählst.";
+"NSLocalNetworkUsageDescription" = "Yappers verbindet sich mit deinen Geräten in der Nähe und deinen Freunden.";

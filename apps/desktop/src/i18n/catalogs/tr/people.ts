@@ -12,7 +12,7 @@ export const peopleMessages: MessageCatalog["people"] = {
   title: "Kişiler",
   addFriend: "Arkadaş ekle",
   friendInvite: "Arkadaş daveti",
-  prepareFriendInvite: "Tekrar dene",
+  prepareFriendInvite: "Arkadaş davetini yeniden dene",
   friendInviteUnavailable: "Arkadaş daveti hazırlanamadı.",
   friendInvitePreparing: "Arkadaş daveti hazırlanıyor…",
   showFriendInviteQr: "QR kodunu göster",
@@ -78,7 +78,7 @@ export const peopleMessages: MessageCatalog["people"] = {
       detail: "Çevrimiçi olunca gider. Yappers açık kalsın.",
     },
     retry_later: {
-      title: "Şu an istek alamıyor",
+      title: "Şu an istek kabul edemiyor",
       detail: "Yappers isteğini sonra yeniden gönderir.",
     },
   },
@@ -114,10 +114,10 @@ export const peopleMessages: MessageCatalog["people"] = {
     bannedBefore: "Daha önce burada yasaklandı",
     removedBefore: "Daha önce buradan çıkarıldı",
     noteLabel: "Notu",
-    notFriendLabel: (name: string) => `Başka hesap — arkadaşın ${name} değil`,
+    notFriendLabel: (name: string) => `Başka hesap — ${name} arkadaşın değil`,
     sameNameMember: "Burada aynı adda bir üye var",
   },
-  contextEmpty: "Profilini görmek için bir kişi seç.",
+  contextEmpty: "Bir kişiyi seç, profili burada görünsün.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
       case "restoring":

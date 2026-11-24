@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { BridgeValidationError } from "./commandErrors";
+import type { Locale } from "../i18n/locale";
 import {
   array,
   assertBoolean,
@@ -141,7 +142,7 @@ export function parseMailboxChecks(value: unknown): MailboxCheck[] {
 export async function checkMailboxChange(settings: MailboxSettingInput): Promise<MailboxCheck[]> {
   return invoke<unknown>("check_mailbox_change", { settings }).then(parseMailboxChecks);
 }
-export async function confirmMailboxChange(settings: MailboxSettingInput, confirmation: string, language: "en" | "tr"): Promise<MailboxSettings> {
+export async function confirmMailboxChange(settings: MailboxSettingInput, confirmation: string, language: Locale): Promise<MailboxSettings> {
   return invoke<unknown>("confirm_mailbox_change", { settings, confirmation, language }).then(parseMailboxSettings);
 }
 function parseMailboxTestResult(value: unknown): MailboxTestResult {

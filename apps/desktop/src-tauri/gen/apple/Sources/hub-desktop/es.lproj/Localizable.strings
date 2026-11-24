@@ -1,0 +1,9 @@
+"WAKE_MESSAGE" = "Nuevo mensaje";
+"WAKE_ACTIVITY" = "Nueva actividad · %@";
+"WAKE_CALL" = "Llamada en %@";
+"WAKE_GENERIC_CALL" = "Llamada entrante";
+"SCREEN_STOPPED_MESSAGE" = "La pantalla se detuvo. Intenta recargarla.";
+"RELOAD" = "Recargar";
+"OPENING_PHOTO" = "Abriendo foto…";
+"CANCEL_ACTION" = "Cancelar";
+"CALL_UNLOCK_REASON" = "Desbloquea tu teléfono para responder la llamada.";

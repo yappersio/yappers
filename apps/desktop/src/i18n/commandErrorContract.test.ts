@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { classifiedCommandCodes, presentCommandError, unclassifiedCommandCodes } from "./commandErrors";
+import { supportedLocales } from "./locale";
 
 // Source text is an input fixture, not a native build or a component test. Check the actual
 // IPC serializers so adding a Rust code without copy or an explicit coarse bucket fails here.
@@ -31,7 +32,7 @@ function literals(source: string): string[] {
   return [...source.matchAll(/"([a-z][a-z0-9]*(?:_[a-z0-9]+)*)"/g)].map(match => match[1]!).filter(value => value !== "macos" && value !== "windows");
 }
 
-it("covers every current command error serializer in both locales, without changing its code", () => {
+it("covers every current command error serializer in every locale, without changing its code", () => {
   const recognized = new Set([...classifiedCommandCodes, ...unclassifiedCommandCodes]);
   const codes = new Set<string>(["store_unavailable", "audio_failed"]);
   const serializers = ["DesktopStartupFailure", "AppLockErrorKind", "DeadhandErrorKind", "DmCallErrorKind",
@@ -53,17 +54,21 @@ it("covers every current command error serializer in both locales, without chang
   expect(codes.size).toBeGreaterThan(240);
   for (const code of codes) {
     expect(recognized.has(code), `Unreviewed backend code: ${code}`).toBe(true);
-    for (const locale of ["en", "tr"] as const) {
+    for (const locale of supportedLocales) {
       const error = presentCommandError(locale, code);
-      expect(error.message.length, code).toBeGreaterThan(15);
-      expect(error.detailCode, code).toBe(unclassifiedCommandCodes.has(code) ? code : null);
+      expect(error.message.length, `${code} ${locale}`).toBeGreaterThan(15);
+      expect(error.detailCode, `${code} ${locale}`).toBe(unclassifiedCommandCodes.has(code) ? code : null);
     }
   }
 });
 
-it("explains the retryable unsynced friend request in both locales", () => {
+it("explains the retryable unsynced friend request in every locale", () => {
   expect(presentCommandError("en", "friend_request_not_synced").message).toBe("This request hasn't reached this device yet. Try again in a moment.");
   expect(presentCommandError("tr", "friend_request_not_synced").message).toBe("Bu istek henüz bu cihaza ulaşmadı. Birazdan tekrar dene.");
+  expect(presentCommandError("de", "friend_request_not_synced").message).toBe("Diese Anfrage hat dieses Gerät noch nicht erreicht. Versuche es gleich noch einmal.");
+  expect(presentCommandError("es", "friend_request_not_synced").message).toBe("Esta solicitud aún no ha llegado a este dispositivo. Reinténtalo en un momento.");
+  expect(presentCommandError("fr", "friend_request_not_synced").message).toBe("Cette demande n'est pas encore arrivée sur cet appareil. Réessaie dans un instant.");
+  expect(presentCommandError("pt-BR", "friend_request_not_synced").message).toBe("Este pedido ainda não chegou a este dispositivo. Tente de novo em instantes.");
 });
 
 it("explains a mini app that needs a newer host or has a mismatched file", () => {
@@ -75,17 +80,18 @@ it("explains a mini app that needs a newer host or has a mismatched file", () =>
   expect(presentCommandError("tr", "webxdc_bundle_changed").message).toContain("değişti");
 });
 
-it("covers every mini app catalog refusal in both locales", () => {  const codes = [
+it("covers every mini app catalog refusal in every locale", () => {
+  const codes = [
     "webxdc_catalog_not_configured", "webxdc_catalog_privacy_required", "webxdc_catalog_not_fetched",
     "webxdc_catalog_unknown_app", "webxdc_catalog_needs_newer_app", "webxdc_catalog_offline",
     "webxdc_catalog_too_large", "webxdc_catalog_size_mismatch", "webxdc_catalog_sha_mismatch",
     "webxdc_catalog_signature", "webxdc_catalog_invalid",
   ];
   for (const code of codes) {
-    for (const locale of ["en", "tr"] as const) {
+    for (const locale of supportedLocales) {
       const error = presentCommandError(locale, code);
-      expect(error.message.length, code).toBeGreaterThan(15);
-      expect(error.detailCode, code).toBeNull();
+      expect(error.message.length, `${code} ${locale}`).toBeGreaterThan(15);
+      expect(error.detailCode, `${code} ${locale}`).toBeNull();
     }
   }
 });

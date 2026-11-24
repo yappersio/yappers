@@ -14,7 +14,7 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
     noPermission: "Kelime filtresini değiştirmek için “Mesajları yönet” izni gerekir.",
 
     addLabel: "Kelime ekle",
-    addPlaceholder: "spam, salak*",
+    addPlaceholder: "spam, spam*",
     addHint:
       "Virgülle ayır. Sonuna * koyarsan onunla başlayanlar da yakalanır: salak*.",
     addAction: "Ekle",
@@ -25,7 +25,7 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
       block: "Engelle",
     },
     actionHints: {
-      mask: "Kelimenin yerine *** gösterir.",
+      mask: "Her mesajda kelimenin yerine *** gösterir.",
       hold: "Onaylanana kadar yazarı ve moderatörler dışında herkesten gizler.",
       block:
         "Mesajı bekletir; ayrıca gönderen, kelime yüzünden mesajı gönderemez.",
@@ -69,7 +69,7 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
     holdDaysLabel: "Bekletilen mesajların süresi",
     holdDaysUnit: "gün",
     holdDaysHint:
-      "Kimsenin onaylamadığı mesaj bu kadar gün sonra herkes için silinir (1–90).",
+      "Kimsenin onaylamadığı mesajlar bu kadar gün sonra herkes için silinir (1–90).",
     holdDaysRange: "1 ile 90 gün arasında.",
     holdDaysDecrement: "Bir gün az",
     holdDaysIncrement: "Bir gün fazla",
@@ -99,10 +99,10 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
 
     queueTitle: "Bekleyen mesajlar",
     queueLead:
-      "Bekletilen mesajlar burada; yalnızca yazarı ve moderatörler görür.",
+      "Bekleyen mesajlar burada; yalnızca yazarı ve moderatörler görür.",
     queueEmpty: "İncelemede bekleyen bir şey yok.",
-    queueLoading: "Bekletilen mesajlar yükleniyor",
-    queueFailedTitle: "Bekleyenler yüklenemedi",
+    queueLoading: "Bekleyen mesajlar yükleniyor",
+    queueFailedTitle: "Bekleyen mesajlar yüklenemedi",
     queueRefresh: "Yenile",
     queueTruncated: "En yeni 200 gösteriliyor.",
     queueChannel: (name: string): string => `#${name}`,

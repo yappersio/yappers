@@ -12,13 +12,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
-import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.net.Uri
 import java.lang.ref.WeakReference
-import java.util.Locale
 
 /** Started while the activity is resumed, before opening microphone streams. Never auto-rejoins. */
 class AndroidVoiceService : Service() {
@@ -126,7 +124,7 @@ class AndroidVoiceService : Service() {
   private fun show() {
     val manager=getSystemService(NotificationManager::class.java)
     val locale=getSharedPreferences("voice_ui",MODE_PRIVATE).getString("locale",null)
-    val strings=if(locale=="en"||locale=="tr")createConfigurationContext(Configuration(resources.configuration).apply{setLocale(Locale.forLanguageTag(locale))}) else this
+    val strings=NativeLocale.context(this,locale)
     fun text(id:Int)=strings.getString(id)
     manager.createNotificationChannel(NotificationChannel("hub_voice",text(R.string.voice_service_direct),NotificationManager.IMPORTANCE_LOW))
     if(!privacyAvailable(requireNotice=observed))throw SecurityException("Voice microphone permission and visible notification required")

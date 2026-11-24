@@ -36,11 +36,12 @@ import {
 import { groupMessages, localDayKey, type MessageGroup } from "../../shared/ui/composite/messageGrouping";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubLiveRegion } from "../../shared/ui/primitive/HubLiveRegion";
+import type { Locale } from "../../i18n/types";
 
 // ---------------------------------------------------------------------------
 // Copy (a gallery page has no catalog of its own; both locales live here).
 
-type Locale = "en" | "tr";
+type GalleryLocale = "en" | "tr";
 
 interface GalleryCopy {
   title: string;
@@ -80,7 +81,7 @@ interface GalleryCopy {
   composerStates: { empty: string; ready: string; sending: string; failed: string; readOnly: string; editing: string; counter: string; bytes: string };
 }
 
-const COPY: Record<Locale, GalleryCopy> = {
+const COPY: Record<GalleryLocale, GalleryCopy> = {
   en: {
     title: "Message composites",
     channel: "general",
@@ -229,6 +230,15 @@ const COPY: Record<Locale, GalleryCopy> = {
       bytes: "Bayt sayac\u0131 (do\u011frudan mesajlar)",
     },
   },
+};
+
+const COPY_BY_LOCALE: Record<Locale, GalleryCopy> = {
+  en: COPY.en,
+  tr: COPY.tr,
+  de: COPY.en,
+  es: COPY.en,
+  fr: COPY.en,
+  "pt-BR": COPY.en,
 };
 
 // ---------------------------------------------------------------------------
@@ -444,7 +454,7 @@ const OLDER_DELAY_MS = 700;
 
 export function CompositesSection() {
   const { locale } = useI18n();
-  const copy = COPY[locale];
+  const copy = COPY_BY_LOCALE[locale];
   // A gallery page mounts without the app's layer roots, so it brings its own live region.
   return (
     <HubLiveRegion>

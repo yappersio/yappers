@@ -8,6 +8,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
+import type { Locale } from "../i18n/locale";
 
 const HEX_ID = /^[0-9a-f]{32}(?:[0-9a-f]{32})?$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -420,11 +421,14 @@ export async function webxdcRemoveInstance(instance: string): Promise<void> {
 // ---------------------------------------------------------------------------
 // The signed catalog (docs/design/webxdc-catalog.md).
 
+/** A catalog text in every language the signed catalog carries; `en` is required and unknown language keys are kept. */
+export type WebxdcCatalogText = Partial<Record<Locale, string>> & Record<string, string> & { en: string };
+
 export interface WebxdcCatalogApp {
   id: string;
-  /** Localized text: `en` is required, any other language key is accepted. */
-  name: Record<string, string>;
-  description: Record<string, string>;
+  /** `en` is required; the signed catalog may carry any other language key. */
+  name: WebxdcCatalogText;
+  description: WebxdcCatalogText;
   version: string;
   sha256: string;
   size: number;
@@ -442,20 +446,20 @@ export interface WebxdcCatalog {
 
 export interface WebxdcCatalogBundle {
   id: string;
-  name: Record<string, string>;
+  name: WebxdcCatalogText;
   version: string;
   sha256: string;
   size: number;
   bytes: Uint8Array;
 }
 
-function localized(value: unknown, field: string): Record<string, string> {
+function localized(value: unknown, field: string): WebxdcCatalogText {
   const dto = record(value, field);
   if (typeof dto.en !== "string") throw new BridgeValidationError(`${field} en is invalid`);
-  const text: Record<string, string> = {};
+  const text: WebxdcCatalogText = { en: dto.en };
   for (const [language, entry] of Object.entries(dto)) {
     if (typeof entry !== "string") throw new BridgeValidationError(`${field} ${language} is invalid`);
-    text[language] = entry;
+    if (language !== "en") text[language] = entry;
   }
   return text;
 }

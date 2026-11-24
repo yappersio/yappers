@@ -51,7 +51,7 @@ describe("readLocalePreference", () => {
   });
 
   it("reads system for an invalid stored value", () => {
-    const storage = fakeStorage({ "hub.locale.v1": "fr" });
+    const storage = fakeStorage({ "hub.locale.v1": "ja" });
     expect(readLocalePreference(() => storage)).toBe("system");
   });
 
@@ -109,7 +109,7 @@ describe("writeLocalePreference", () => {
 describe("resolveLocalePreference", () => {
   it("defers to preferredLocale for system", () => {
     expect(resolveLocalePreference("system", ["tr-TR", "en-US"])).toBe("tr");
-    expect(resolveLocalePreference("system", ["fr-FR", "en-US"])).toBe("en");
+    expect(resolveLocalePreference("system", ["ja-JP", "en-US"])).toBe("en");
     expect(resolveLocalePreference("system", undefined)).toBe("en");
   });
 

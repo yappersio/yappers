@@ -31,7 +31,8 @@
 // colours and durations are allowed in this module (plan 6.6).
 
 import { experienceSkyMessages as enSky } from "../../../../i18n/catalogs/en/experienceSky";
-import { experienceSkyMessages as trSky } from "../../../../i18n/catalogs/tr/experienceSky";
+import { loadedCatalog } from "../../../../i18n/catalogs/loadCatalog";
+import { preferredLocale } from "../../../../i18n/locale";
 import { syncSwitcherScroll } from "../../../../app/shell/useSwitcherScroller";
 import type { LookId } from "../../../theme/experiences";
 import type {
@@ -327,8 +328,8 @@ function titleLayer(doc: Document, req: PortalRequest): HTMLDivElement {
   layer.style.inset = "auto";
   layer.style.left = "0px";
   layer.style.top = "0px";
-  const lang = doc.documentElement.lang.toLowerCase().startsWith("tr") ? "tr" : "en";
-  const text = lang === "tr" ? trSky.portal : enSky.portal;
+  const locale = preferredLocale([doc.documentElement.lang]);
+  const text = (loadedCatalog(locale)?.experienceSky ?? enSky).portal;
   const halo = doc.createElement("div");
   halo.dataset.part = "halo";
   syncAnatomy(halo);

@@ -17,6 +17,7 @@ import {
   webxdcSetChannelApp,
   type WebxdcCatalog,
   type WebxdcCatalogApp,
+  type WebxdcCatalogText,
 } from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { formatBytes } from "../../i18n/format";
@@ -88,8 +89,7 @@ export function WebxdcAddDialog() {
   const file = useRef<HTMLInputElement | null>(null);
   if (chat === null) return null;
   const target = chat;
-  const lang = locale === "tr" ? "tr" : "en";
-  const textIn = (value: Record<string, string>) => value[lang] ?? value.en ?? "";
+  const catalogText = (value: WebxdcCatalogText) => value[locale] ?? value.en;
   const bytes = (value: number) => formatBytes(value, localeTag, messages.common.units);
 
   function close() {
@@ -151,7 +151,7 @@ export function WebxdcAddDialog() {
         sha256: bundle.sha256,
         keyFingerprint: catalog.keyFingerprint,
       });
-      await sent(textIn(app.name));
+      await sent(catalogText(app.name));
     } catch (failure) {
       setError(commandErrorMessage(locale, commandErrorCode(failure)));
     } finally {
@@ -227,9 +227,9 @@ export function WebxdcAddDialog() {
               >
                 <WebxdcAppIcon />
                 <span {...scope("app-text")}>
-                  <span data-type="label" {...scope("app-name")}>{textIn(app.name)}</span>
+                  <span data-type="label" {...scope("app-name")}>{catalogText(app.name)}</span>
                   <span data-type="caption" {...scope("app-line")}>
-                    {app.supported ? textIn(app.description) : text.catalogNeedsNewer}
+                    {app.supported ? catalogText(app.description) : text.catalogNeedsNewer}
                   </span>
                 </span>
                 <span data-type="caption" data-numeric="" {...scope("app-size")}>{bytes(app.size)}</span>
@@ -242,12 +242,12 @@ export function WebxdcAddDialog() {
       break;
     case "details": {
       const { app, catalog } = step;
-      title = textIn(app.name);
+      title = catalogText(app.name);
       body = (
         <div {...scope("details")}>
           <div {...scope("details-head")}>
             <WebxdcAppIcon />
-            <p data-type="body">{textIn(app.description)}</p>
+            <p data-type="body">{catalogText(app.description)}</p>
           </div>
           <dl data-scope="message-info" data-part="list" data-webxdc="" className="hub-has-scope hub-scope-message-info hub-has-part hub-part-list">
             {([

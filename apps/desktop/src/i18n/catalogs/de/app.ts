@@ -1,0 +1,26 @@
+export const appMessages = {
+  startupFailureTitle: "Yappers konnte nicht geöffnet werden",
+  refreshStatus: "Status aktualisieren",
+  backupOpening: "Backup wird geöffnet",
+  appOpening: "Yappers wird geöffnet",
+  optimizingStorage: "Speicher auf diesem Gerät wird optimiert…",
+  localDataUnavailable: "Lokale Daten konnten nicht gelesen werden.",
+  schemaResetRequired:
+    "Eine andere Yappers-Version hat diese Daten geschrieben. Mit einem Neuanfang bleiben sie in einem umbenannten Ordner erhalten.",
+  backendUnavailable: "Yappers antwortet nicht.",
+  diagnosticCode: (code: string) => `Diagnosecode: ${code}`,
+  contentStorageDegraded: "Der Speicher braucht Aufmerksamkeit.",
+  pairing: "Kopplung",
+  networkServiceRunning: "Netzwerkdienst läuft",
+  networkServiceStarting: "Netzwerkdienst startet",
+  networkWaitingForAccount: "Netzwerk wartet auf ein Konto",
+  networkNotConfigured: "Netzwerk nicht eingerichtet",
+  networkServiceError: "Netzwerkdienstfehler",
+  networkServiceStopped: "Netzwerkdienst gestoppt",
+  peerPresenceNotInferred: "Das zeigt nicht, wer online ist",
+  durableOutboxPreserved: "Ungesendete Nachrichten bleiben auf diesem Gerät",
+  utilityHelp: "Hilfe zu den Werkzeugen",
+  closeUtilityHelp: "Hilfe zu den Werkzeugen schließen",
+  activityInspectorHelp:
+    "Zeigt die Netzwerkaufzeichnungen dieses Geräts. Es beweist keine Zustellung und nicht, dass jemand online ist.",
+} as const;

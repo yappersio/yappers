@@ -7,6 +7,7 @@
 import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { formatBytes, formatNumber } from "../../i18n/format";
+import type { Locale } from "../../i18n/locale";
 import type { SalvageCategory, SalvageStatus } from "../../bridge/salvageBridge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -64,7 +65,7 @@ export function salvagePhase(
 /** The one error line a failed command or a failed journal states, never backend prose. */
 export function salvageFailure(
   code: string | null,
-  locale: "en" | "tr",
+  locale: Locale,
   fallback: string,
 ): string {
   if (code === null || !code.startsWith("salvage_")) return fallback;

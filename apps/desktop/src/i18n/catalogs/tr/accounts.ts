@@ -45,7 +45,7 @@ export const accountsMessages = {
   remove: {
     title: (label: string): string => `${label} bu cihazdan kaldırılsın mı?`,
     body:
-      "Bu cihazdaki mesajları ve anahtarları silinir. Geri dönmek için kurtarma sözcüklerin ya da başka bir cihazın gerekir.",
+      "Bu cihazdaki mesajlar ve anahtarlar silinir. Geri dönmek için kurtarma kelimelerin ya da başka bir cihazın gerekir.",
     ok: "Kaldır",
     inactive: "Kaldırmak için önce bu hesaba geç.",
     offline: "Bildirimleri kapatılamadı. Yine de kaldırılsın mı?",
@@ -61,7 +61,7 @@ export const accountsMessages = {
     seeder: "Bildirimler ve paylaşım",
     seederHint:
       "Ayrıca Space'lerini ve dosyalarını başkalarına açık tutar. Biraz internet kullanır, pilde veya kotalı ağda durur. Durumunu paylaşıyorsan çevrimiçi görünür.",
-    lockedHint: "Uygulama şifresi olan hesaplara yalnızca anlık bildirim gelir.",
+    lockedHint: "Uygulama parolası olan hesaplara yalnızca anlık bildirim gelir.",
     unavailableHint: "Şimdilik yalnızca anlık bildirimler gelir.",
     linkHint: "Space'lerindeki kişiler bu hesapların aynı cihazda olduğunu görebilir.",
   },
