@@ -665,8 +665,10 @@ async fn holder_offline(
         // A DM fetch has no retry book of its own; a person asks again once
         // the holder is back. Space fetches are retried by the channel.
         start(exec, device, item).await?;
+        wait_after_a_restart(exec, device, item).await?;
+    } else {
+        wait_state(exec, device, item, "available").await?;
     }
-    wait_state(exec, device, item, "available").await?;
     unthrottle(exec, device).await?;
     verify(exec, device, item).await?;
     exec.log.write(&json!({
@@ -675,6 +677,26 @@ async fn holder_offline(
         "holder": holder_device,
     }));
     Ok(())
+}
+
+async fn wait_after_a_restart(exec: &Exec, device: &str, item: &Item) -> Result<(), String> {
+    for attempt in 0..3 {
+        match wait_state(exec, device, item, "available").await {
+            Ok(()) => return Ok(()),
+            // A DM transfer that lost its holder may fail its first new GET
+            // while the holder's session comes back; a person asks again.
+            Err(code)
+                if item.kind == Kind::Dm
+                    && code == "dm_attachment_transfer_failed"
+                    && attempt < 2 =>
+            {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                start(exec, device, item).await?;
+            }
+            Err(code) => return Err(code),
+        }
+    }
+    Err("the restarted download never settled".into())
 }
 
 async fn two_holders(
@@ -710,7 +732,7 @@ async fn network_change(exec: &Exec, device: &str, item: &Item) -> Result<(), St
     if state_of(exec, device, item).await? != "available" {
         start(exec, device, item).await?;
     }
-    wait_state(exec, device, item, "available").await?;
+    wait_after_a_restart(exec, device, item).await?;
     unthrottle(exec, device).await?;
     verify(exec, device, item).await?;
     exec.log.write(&json!({
