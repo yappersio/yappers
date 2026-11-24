@@ -321,8 +321,8 @@ pub struct GovernanceState {
     roles: Sharded<RoomOperationId, ScopedSpaceRole>,
     /// Each effective epoch, to its effective announcements.
     epochs: Sharded<ChannelKeyEpochId, BTreeMap<RoomOperationId, ScopedChannelKeyEpoch>>,
-    /// Each channel's effective announcements, by (epoch, id): the last is
-    /// its current epoch.
+    /// Each channel's effective announcements, by (epoch, id): the highest
+    /// epoch number, and within it the smallest id, is its current epoch.
     channel_epochs: Sharded<RoomChannelId, BTreeMap<(u32, RoomOperationId), ChannelKeyEpochId>>,
     audience_successors: Sharded<[u8; 32], BTreeSet<RoomOperationId>>,
     #[expect(
@@ -2977,11 +2977,11 @@ impl GovernanceState {
     }
 
     /// One effective epoch by its id: of its effective announcements, the
-    /// greatest by id.
+    /// smallest by id (the fold's canonical order).
     fn epoch(&self, epoch_id: &ChannelKeyEpochId) -> Option<&ScopedChannelKeyEpoch> {
         self.epochs
             .get(epoch_id)?
-            .last_key_value()
+            .first_key_value()
             .map(|(_, epoch)| epoch)
     }
 
@@ -3029,10 +3029,13 @@ impl GovernanceState {
     }
 
     /// The channel's current epoch: of its effective announcements, the
-    /// highest number, then the greatest operation id.
+    /// highest number, then the smallest operation id, exactly the first one
+    /// canonical order admits in the fold.
     #[must_use]
     pub fn channel_key_epoch(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelKeyEpoch> {
-        let (_, epoch_id) = self.channel_epochs.get(&channel_id)?.last_key_value()?;
+        let epochs = self.channel_epochs.get(&channel_id)?;
+        let (number, _) = *epochs.last_key_value()?.0;
+        let (_, epoch_id) = epochs.iter().find(|((epoch, _), _)| *epoch == number)?;
         self.epoch(epoch_id)
     }
 

@@ -4863,15 +4863,26 @@ fn fold_losses_in_reach(
     for operation_id in causal_past(state, operation) {
         take(state, operation_id, &mut losses);
     }
-    if let Ok(record) = decode_governance_record(operation)
+    // ROOM-D01: only a channel-scope announcement reads its anchor as a loss
+    // witness, and only Space-scope anchor heads may witness a loss. A
+    // Space-scope announcement names its Space losses directly in its causal
+    // parents.
+    if operation.unsigned.id_body.scope.channel_id.is_some()
+        && let Ok(record) = decode_governance_record(operation)
         && let Some(anchor) = record.action.anchor()
     {
+        let room = operation.unsigned.id_body.scope.room_id;
         for head in anchor.space.as_slice() {
+            let Some(head_operation) = state.admitted.get(head) else {
+                continue;
+            };
+            let scope = head_operation.unsigned.id_body.scope;
+            if scope.kind != RoomScopeKind::SPACE_GOVERNANCE || scope.room_id != room {
+                continue;
+            }
             take(state, *head, &mut losses);
-            if let Some(head) = state.admitted.get(head) {
-                for operation_id in causal_past(state, head) {
-                    take(state, operation_id, &mut losses);
-                }
+            for operation_id in causal_past(state, head_operation) {
+                take(state, operation_id, &mut losses);
             }
         }
     }

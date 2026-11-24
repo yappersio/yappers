@@ -6631,60 +6631,81 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    /// ROOM-D01: whether `node` was written under the loss `loss` -- a loss
-    /// of its own scope in its causal past, or one a Space head of its anchor
-    /// names or rests on. The anchor is named in every signed record's
-    /// governance header already, so binding a rotation to its loss adds no
-    /// field.
-    fn epoch_loss_in_reach(&self, node: NodeId, loss: NodeId) -> bool {
+    /// The anchor heads that may witness a loss for `node` (ROOM-D01): a
+    /// channel-scope announcement's `anchor.space` heads that are Space-scope
+    /// records of the same room. A Space-scope announcement has no anchor
+    /// witness: its own causal parents already carry the Space losses it saw.
+    /// The admission check enforces the same scope rule, so a mixed anchor is
+    /// refused before it reaches a rule.
+    fn epoch_anchor_space_heads(&self, node: NodeId) -> Vec<RoomOperationId> {
         let record = self.record(node);
-        if record.body().scope == self.record(loss).body().scope && self.graph.reaches(node, loss) {
-            return true;
+        if record.channel().is_none() {
+            return Vec::new();
         }
-        let loss_id = self.record(loss).id();
         let Some(anchor) = &record.anchor else {
-            return false;
+            return Vec::new();
         };
-        anchor.space.as_slice().iter().any(|head| {
-            if *head == loss_id {
-                return true;
-            }
-            match self.lookup(*head) {
-                Some(head) => self.graph.reaches(head, loss),
-                None => self
-                    .graph
-                    .stubs
-                    .get(head)
-                    .is_some_and(|stub| self.graph.stub_holds(stub, loss)),
-            }
-        })
+        let room = record.body().scope.room_id;
+        anchor
+            .space
+            .as_slice()
+            .iter()
+            .copied()
+            .filter(|head| {
+                let scope = match self.lookup(*head) {
+                    Some(head) => Some(&self.record(head).body().scope),
+                    None => self
+                        .graph
+                        .stubs
+                        .get(head)
+                        .map(|stub| self.graph.stub_scope(stub)),
+                };
+                scope.is_some_and(|scope| {
+                    scope.kind == RoomScopeKind::SPACE_GOVERNANCE && scope.room_id == room
+                })
+            })
+            .collect()
     }
 
-    /// Every loss `node`'s governance could answer (ROOM-D01): the losses of
-    /// its own scope in its causal past, and those its anchor's Space heads
-    /// name or rest on, both read from their newest-loss antichains.
-    fn epoch_loss_candidates(&self, node: NodeId) -> BTreeSet<NodeId> {
-        let record = self.record(node);
-        let mut candidates: BTreeSet<NodeId> = record.newest_losses.iter().copied().collect();
-        if let Some(anchor) = &record.anchor {
-            for head in anchor.space.as_slice() {
-                match self.lookup(*head) {
-                    Some(head) => {
-                        candidates.extend(self.record(head).newest_losses.iter().copied());
+    /// Every effective loss `node` was written under (ROOM-D01): its own
+    /// scope's causal past, plus -- for a channel-scope record -- the pasts of
+    /// its anchor's Space heads. Read from the whole causal reach, not the
+    /// present newest-loss antichain, so an ineffective loss never shadows an
+    /// effective one.
+    fn epoch_losses_in_reach(&self, node: NodeId) -> BTreeSet<NodeId> {
+        let mut losses = BTreeSet::new();
+        let mut take = |id: NodeId| {
+            let record = self.record(id);
+            if self.verdict(id).is_effective() && subject::is_loss(&record.action) {
+                losses.insert(id);
+            }
+        };
+        for id in checkpoint::covered(self.graph, &[node], false) {
+            take(id);
+        }
+        for head in self.epoch_anchor_space_heads(node) {
+            match self.lookup(head) {
+                Some(head) => {
+                    for id in checkpoint::covered(self.graph, &[head], true) {
+                        take(id);
                     }
-                    None => {
-                        if let Some(stub) = self.graph.stubs.get(head) {
-                            candidates.extend(
-                                stub.newest_losses
-                                    .iter()
-                                    .filter_map(|loss| self.lookup(*loss)),
-                            );
+                }
+                // A pruned head keeps its newest losses as evidence; read
+                // those when its original is gone.
+                None => {
+                    if let Some(stub) = self.graph.stubs.get(&head) {
+                        for loss in stub
+                            .newest_losses
+                            .iter()
+                            .filter_map(|loss| self.lookup(*loss))
+                        {
+                            take(loss);
                         }
                     }
                 }
             }
         }
-        candidates
+        losses
     }
 
     /// ROOM-D01: whether `node`, a non-manager's epoch announcement, answers a
@@ -6693,11 +6714,10 @@ impl<'a> Ctx<'a> {
     /// `previous`'s governance is answered, so a second rotation for it is
     /// refused.
     fn epoch_answers_loss(&self, node: NodeId, previous: NodeId) -> bool {
-        self.epoch_loss_candidates(node).into_iter().any(|loss| {
-            self.verdict(loss).is_effective()
-                && self.epoch_loss_in_reach(node, loss)
-                && !self.epoch_loss_in_reach(previous, loss)
-        })
+        let answered = self.epoch_losses_in_reach(previous);
+        self.epoch_losses_in_reach(node)
+            .into_iter()
+            .any(|loss| !answered.contains(&loss))
     }
 
     /// An epoch announcement (today's `authorize_channel_key_epoch`); a second

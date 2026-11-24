@@ -13,7 +13,7 @@ use hub_core::{
         AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId,
         RoomOperationId, RoomScopeId,
     },
-    room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::DecodedRoomScopedControlAction,
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, decode_governance_record,
@@ -1194,6 +1194,21 @@ impl Graph {
         self.chain_by_ref.get(&chain_ref).copied()
     }
 
+    /// The scope the stub `stub` stands in (ROOM-D01: an anchor head may be
+    /// pruned, and its scope still decides whether it can witness a loss).
+    pub(super) fn stub_scope(&self, stub: &Stub) -> &RoomScopeIdBody {
+        &self.chains[stub.chain].scope
+    }
+
+    /// The scope of the record or stub `anchor_id` names, if this device
+    /// knows it.
+    fn anchor_head_scope(&self, anchor_id: RoomOperationId) -> Option<&RoomScopeIdBody> {
+        match self.get(anchor_id) {
+            Some(node) => Some(&self.nodes[node].body().scope),
+            None => self.stubs.get(&anchor_id).map(|stub| self.stub_scope(stub)),
+        }
+    }
+
     /// Stores a record as waiting; `None` when its chain reference does not
     /// derive.
     pub(super) fn add(
@@ -2154,6 +2169,19 @@ impl Graph {
     /// are its anchor.
     fn anchor_covers_parents(&self, node: NodeId) -> bool {
         let record = &self.nodes[node];
+        let room = record.body().scope.room_id;
+        // ROOM-D01: an anchor's `space` part holds Space-scope heads only,
+        // whatever the record's own scope. A mixed anchor must not lend a
+        // channel-scope loss to another channel or to the Space line.
+        if let Some(anchor) = &record.anchor
+            && !anchor.space.as_slice().iter().all(|head| {
+                self.anchor_head_scope(*head).is_some_and(|scope| {
+                    scope.kind == RoomScopeKind::SPACE_GOVERNANCE && scope.room_id == room
+                })
+            })
+        {
+            return false;
+        }
         if record.channel().is_none() {
             return true;
         }
