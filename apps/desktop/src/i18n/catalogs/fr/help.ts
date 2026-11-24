@@ -244,8 +244,8 @@ export const helpMessages = {
           a: "Un Space en miroir garde les fichiers jusqu'à 25 Go par défaut ; tu peux choisir 1 Go ou plus, ou illimité. Un appareil peut faire miroir de 256 Spaces au maximum, et seulement pendant que Yappers tourne.",
         },
         spaceCap: {
-          q: "Si tu atteins la limite de Spaces",
-          a: "Un compte peut être dans 200 Spaces à la fois. Quitte-en un avant d'en rejoindre ou d'en créer un autre.",
+          q: "Si tu atteins la limite du répertoire des Spaces",
+          a: "Le répertoire des Spaces d'un compte contient jusqu'à 1 024 Spaces à la fois. Quand il est plein, créer ou rejoindre un autre Space est refusé ; quitte d'abord un Space. Les Spaces que tu n'as pas ouverts depuis longtemps dorment en arrière-plan et ne coûtent presque rien.",
         },
       },
     },

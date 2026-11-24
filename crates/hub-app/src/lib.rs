@@ -31,7 +31,6 @@ pub use hub_store::salvage::dm::{SalvageDmError, SalvageDmReport};
 pub use salvage::{SalvageAccountBody, SalvageAccountError, build_account_body};
 mod account_friendship;
 mod action_limits;
-pub use action_limits::SPACE_SOFT_CAP;
 pub use chat_lock::{
     CHAT_LOCK_CODE_MAX_CHARS, CHAT_LOCK_CODE_MIN_CHARS, ChatLockError, normalise_chat_lock_code,
 };
@@ -354,7 +353,7 @@ pub use audio_runtime::{
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,
 };
-pub use content_contact::ContentContactError;
+pub use content_contact::{ACCOUNT_VIEW_WAIT, ContentContactError};
 pub use content_gc::{
     ContentGcError, ContentGcPassReport, ContentGcRecoveryFailure, ContentGcRecoveryReport,
     ContentGcReport, collect_content_gc_pass, collect_next_content_gc, recover_content_gc_claims,
@@ -422,9 +421,7 @@ pub use friend_code_resolution::{
     resolve_friend_code,
 };
 pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
-pub use friend_packet_authoring::{
-    ACCOUNT_VIEW_WAIT, FriendPacketAuthoring, FriendPacketAuthoringError,
-};
+pub use friend_packet_authoring::{FriendPacketAuthoring, FriendPacketAuthoringError};
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
     FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_completing_send,

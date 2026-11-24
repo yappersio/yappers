@@ -95,6 +95,7 @@ describe("scopedListSpaces", () => {
       spaces: [spaceWithAvatar, spaceWithoutAvatar],
       syncing: [syncingSpace, { ...syncingSpace, spaceId: "8".repeat(64), name: null,
         state: "unreachable", lastAttemptMs: null }],
+      directoryOverflow: 0,
     });
     const response = await scopedListSpaces();
     expect(invoke).toHaveBeenCalledWith("scoped_list_spaces");
@@ -103,19 +104,21 @@ describe("scopedListSpaces", () => {
       syncingSpace,
       { ...syncingSpace, spaceId: "8".repeat(64), name: null, state: "unreachable", lastAttemptMs: null },
     ]);
+    expect(response.directoryOverflow).toBe(0);
   });
 
   it.each([
-    ["extra top-level key", { spaces: [], syncing: [], extra: true }],
-    ["missing syncing", { spaces: [] }],
-    ["extra syncing key", { spaces: [], syncing: [{ ...syncingSpace, members: 3 }] }],
-    ["empty syncing name", { spaces: [], syncing: [{ ...syncingSpace, name: "" }] }],
-    ["missing syncing knownMembers", { spaces: [], syncing: [{ ...syncingSpace, knownMembers: undefined }] }],
-    ["negative syncing lastAttemptMs", { spaces: [], syncing: [{ ...syncingSpace, lastAttemptMs: -1 }] }],
-    ["unknown syncing state", { spaces: [], syncing: [{ ...syncingSpace, state: "synced" }] }],
-    ["bad syncing spaceId", { spaces: [], syncing: [{ ...syncingSpace, spaceId: "short" }] }],
-    ["negative syncing sinceMs", { spaces: [], syncing: [{ ...syncingSpace, sinceMs: -1 }] }],
-    ["extra space key", { spaces: [{ ...spaceWithoutAvatar, extra: true }], syncing: [] }],
+    ["extra top-level key", { spaces: [], syncing: [], directoryOverflow: 0, extra: true }],
+    ["missing syncing", { spaces: [], directoryOverflow: 0 }],
+    ["extra syncing key", { spaces: [], syncing: [{ ...syncingSpace, members: 3 }], directoryOverflow: 0 }],
+    ["empty syncing name", { spaces: [], syncing: [{ ...syncingSpace, name: "" }], directoryOverflow: 0 }],
+    ["missing syncing knownMembers", { spaces: [], syncing: [{ ...syncingSpace, knownMembers: undefined }], directoryOverflow: 0 }],
+    ["negative syncing lastAttemptMs", { spaces: [], syncing: [{ ...syncingSpace, lastAttemptMs: -1 }], directoryOverflow: 0 }],
+    ["unknown syncing state", { spaces: [], syncing: [{ ...syncingSpace, state: "synced" }], directoryOverflow: 0 }],
+    ["bad syncing spaceId", { spaces: [], syncing: [{ ...syncingSpace, spaceId: "short" }], directoryOverflow: 0 }],
+    ["negative syncing sinceMs", { spaces: [], syncing: [{ ...syncingSpace, sinceMs: -1 }], directoryOverflow: 0 }],
+    ["negative directory overflow", { spaces: [], syncing: [], directoryOverflow: -1 }],
+    ["extra space key", { spaces: [{ ...spaceWithoutAvatar, extra: true }], syncing: [], directoryOverflow: 0 }],
     [
       "missing space key",
       {
@@ -130,16 +133,17 @@ describe("scopedListSpaces", () => {
           },
         ],
         syncing: [],
+        directoryOverflow: 0,
       },
     ],
-    ["bad spaceId", { spaces: [{ ...spaceWithoutAvatar, spaceId: "short" }], syncing: [] }],
-    ["extra avatar key", { spaces: [{ ...spaceWithAvatar, avatar: { ...spaceWithAvatar.avatar, extra: 1 } }], syncing: [] }],
-    ["avatar pixelWidth out of u16 range", { spaces: [{ ...spaceWithAvatar, avatar: { ...spaceWithAvatar.avatar, pixelWidth: 70_000 } }], syncing: [] }],
-    ["permissions as a raw mask", { spaces: [{ ...spaceWithoutAvatar, permissions: 3 }], syncing: [] }],
-    ["unknown permission", { spaces: [{ ...spaceWithoutAvatar, permissions: ["administrator"] }], syncing: [] }],
-    ["unsorted permissions", { spaces: [{ ...spaceWithoutAvatar, permissions: ["view_channel", "send_message"] }], syncing: [] }],
-    ["non-boolean isAdmin", { spaces: [{ ...spaceWithoutAvatar, isAdmin: "no" }], syncing: [] }],
-    ["non-boolean archived", { spaces: [{ ...spaceWithoutAvatar, archived: "yes" }], syncing: [] }],
+    ["bad spaceId", { spaces: [{ ...spaceWithoutAvatar, spaceId: "short" }], syncing: [], directoryOverflow: 0 }],
+    ["extra avatar key", { spaces: [{ ...spaceWithAvatar, avatar: { ...spaceWithAvatar.avatar, extra: 1 } }], syncing: [], directoryOverflow: 0 }],
+    ["avatar pixelWidth out of u16 range", { spaces: [{ ...spaceWithAvatar, avatar: { ...spaceWithAvatar.avatar, pixelWidth: 70_000 } }], syncing: [], directoryOverflow: 0 }],
+    ["permissions as a raw mask", { spaces: [{ ...spaceWithoutAvatar, permissions: 3 }], syncing: [], directoryOverflow: 0 }],
+    ["unknown permission", { spaces: [{ ...spaceWithoutAvatar, permissions: ["administrator"] }], syncing: [], directoryOverflow: 0 }],
+    ["unsorted permissions", { spaces: [{ ...spaceWithoutAvatar, permissions: ["view_channel", "send_message"] }], syncing: [], directoryOverflow: 0 }],
+    ["non-boolean isAdmin", { spaces: [{ ...spaceWithoutAvatar, isAdmin: "no" }], syncing: [], directoryOverflow: 0 }],
+    ["non-boolean archived", { spaces: [{ ...spaceWithoutAvatar, archived: "yes" }], syncing: [], directoryOverflow: 0 }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedListSpaces()).rejects.toThrow();

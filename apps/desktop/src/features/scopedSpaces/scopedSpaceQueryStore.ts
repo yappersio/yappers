@@ -65,6 +65,8 @@ export interface ScopedSpaceListEntry extends ScopedEntryBase {
   spaces: ScopedSpaceSummary[];
   /** Spaces the account's directory lists that this device holds nothing of yet (ADR 0055 decision 63). */
   syncing: ScopedSyncingSpace[];
+  /** Live Spaces past the 1,024-entry directory bound that the list cannot show. */
+  directoryOverflow?: number;
 }
 
 export interface ScopedSpaceChannelsEntry extends ScopedEntryBase {
