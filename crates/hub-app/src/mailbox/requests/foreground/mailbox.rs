@@ -21,7 +21,7 @@ impl HubApp {
             .message_clock()
             .now_ms(hub_core::time::unix_now_ms_saturating());
         let claimed = self
-            .claim_mailbox_control(resources, opportunity, endpoint, device, now)
+            .claim_mailbox_control(resources, opportunity, endpoint, Arc::clone(&device), now)
             .await?;
         let mut report = ControlCompletion {
             pending: claimed.more,
@@ -78,7 +78,13 @@ impl HubApp {
                 .now_ms(hub_core::time::unix_now_ms_saturating());
             match timeout_at(
                 opportunity.deadline(),
-                admit_verified_request(Arc::clone(self), event, now, opportunity.lease()),
+                admit_verified_request(
+                    Arc::clone(self),
+                    event,
+                    now,
+                    opportunity.lease(),
+                    Arc::clone(&device),
+                ),
             )
             .await
             {

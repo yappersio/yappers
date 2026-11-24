@@ -336,6 +336,41 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             .retired_peer_reservation_count,
         1
     );
+    // The inbound-window replacement uses the same signed IGNORE+RETIRE but never spends the
+    // outgoing replacement budget, so a full stranger window always makes room for a new peer.
+    let replacement = AcceptedFixture::with_pending_request(true);
+    let replacement_account = replacement.local.account_id();
+    assert_eq!(
+        replacement
+            .app
+            .action_projection(replacement_account)
+            .unwrap()
+            .0
+            .pending_inbound_slots(),
+        1
+    );
+    assert!(
+        replacement
+            .app
+            .friend_private_decisions()
+            .evict_oldest_pending_for_incoming(
+                &replacement.local.device(0),
+                AccountId::from_bytes([0xF4; 32]),
+                2_701,
+                crate::SettleWait::Wait,
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        replacement
+            .app
+            .action_projection(replacement_account)
+            .unwrap()
+            .0
+            .pending_inbound_slots(),
+        0
+    );
+
     let fixture = AcceptedFixture::new();
     let account = fixture.local.account_id();
     let peer = fixture.peer.account_id();

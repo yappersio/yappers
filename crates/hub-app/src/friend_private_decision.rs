@@ -689,15 +689,47 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         now_ms: u64,
         wait: SettleWait,
     ) -> Result<bool, FriendPrivateDecisionError> {
+        self.evict_oldest_pending_inner(device, exclude, now_ms, wait, true)
+    }
+
+    /// A full inbound window makes room for the request now being admitted, so a stranger
+    /// fleet cannot refuse every later peer for a month. The same signed IGNORE+RETIRE is
+    /// used, but no outgoing replacement budget is spent: this path is driven by a
+    /// rate-limited sender and must always let the next distinct peer in.
+    pub(crate) fn evict_oldest_pending_for_incoming(
+        &self,
+        device: &DeviceKeyBundle,
+        exclude: AccountId,
+        now_ms: u64,
+        wait: SettleWait,
+    ) -> Result<bool, FriendPrivateDecisionError> {
+        self.evict_oldest_pending_inner(device, exclude, now_ms, wait, false)
+    }
+
+    fn evict_oldest_pending_inner(
+        &self,
+        device: &DeviceKeyBundle,
+        exclude: AccountId,
+        now_ms: u64,
+        wait: SettleWait,
+        budgeted: bool,
+    ) -> Result<bool, FriendPrivateDecisionError> {
         let identity = self
             .app
             .store()
             .local_identity()?
             .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
         let account = identity.account_id();
-        let Some((mut budget, after)) = self.app.action_slots.reserve_eviction(account, now_ms)
-        else {
-            return Ok(false);
+        let mut budget = None;
+        let after = if budgeted {
+            let Some((reserved, after)) = self.app.action_slots.reserve_eviction(account, now_ms)
+            else {
+                return Ok(false);
+            };
+            budget = Some(reserved);
+            after
+        } else {
+            None
         };
         let (view, receipt) = self.app.friend_view(account, wait)?;
         let page = self
@@ -749,9 +781,11 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 .set_synced_eviction_cursor(account, legacy.next_document_id);
         }
         let Some((peer, request)) = oldest else {
-            self.app
-                .action_slots
-                .eviction_cursor(account, page.next_sequence);
+            if budgeted {
+                self.app
+                    .action_slots
+                    .eviction_cursor(account, page.next_sequence);
+            }
             return Ok(false);
         };
         // A signed IGNORE is a real mutation even if a racing metadata quota
@@ -764,11 +798,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             now_ms,
             wait,
         )?;
-        budget.spend();
-        self.app.action_slots.eviction_cursor(account, None);
-        self.app
-            .action_slots
-            .set_synced_eviction_cursor(account, None);
+        if let Some(mut budget) = budget {
+            budget.spend();
+            self.app.action_slots.eviction_cursor(account, None);
+            self.app
+                .action_slots
+                .set_synced_eviction_cursor(account, None);
+        }
         Ok(self
             .retire_ended_settled(device, peer, now_ms, wait)?
             .is_some())

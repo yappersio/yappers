@@ -2,7 +2,8 @@
 //! bounded disk lane. Raw stages never call this owner or enter DeviceSync (I15).
 use crate::{HubApp, SettleWait};
 use hub_core::mailbox::storage_types::client_ticket::ClientControlSemanticRow;
-use hub_store::mailbox::{MailboxError, requests::IncomingRequestCommit};
+use hub_crypto::DeviceKeyBundle;
+use hub_store::mailbox::{MailboxError, MailboxPool, requests::IncomingRequestCommit};
 use std::sync::Arc;
 mod state;
 #[cfg(test)]
@@ -51,9 +52,10 @@ pub async fn admit_verified_request(
     event: ClientControlSemanticRow,
     now_ms: u64,
     lease: super::fetch::FetchLease,
+    device: Arc<DeviceKeyBundle>,
 ) -> Result<RequestAdmission, RequestAdmissionError> {
     let (account, peer) = (event.account, event.peer);
-    let result = admit_verified_request_once(Arc::clone(&app), event, now_ms, lease).await;
+    let result = admit_verified_request_once(Arc::clone(&app), event, now_ms, lease, device).await;
     log_admission(&app, account, peer, &result);
     result
 }
@@ -117,6 +119,7 @@ async fn admit_verified_request_once(
     event: ClientControlSemanticRow,
     now_ms: u64,
     lease: super::fetch::FetchLease,
+    device: Arc<DeviceKeyBundle>,
 ) -> Result<RequestAdmission, RequestAdmissionError> {
     let resources = app
         .mailbox_resources
@@ -153,13 +156,38 @@ async fn admit_verified_request_once(
                 now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
             #[cfg(test)]
             app.request_admission_preparations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let result = app
-                .store()
-                .mailbox()
-                .prepare_incoming_request(&event, &receipt, &view, now, |store| {
-                    catalog.pin(store).map(|pin| pin.service_key())
-                })
-                .and_then(|prepared| app.store().mailbox().commit_incoming_request(prepared));
+            let prepare = |view: &hub_viewbase::ValidatedAccountViewCheckpoint,
+                           receipt: &hub_store::PublishedAccountViewReceipt| {
+                app.store()
+                    .mailbox()
+                    .prepare_incoming_request(&event, receipt, view, now, |store| {
+                        catalog.pin(store).map(|pin| pin.service_key())
+                    })
+                    .and_then(|prepared| app.store().mailbox().commit_incoming_request(prepared))
+            };
+            let mut result = prepare(&view, &receipt);
+            if matches!(
+                result,
+                Err(MailboxError::Capacity(MailboxPool::Control))
+            ) {
+                // A stranger fleet filled the unanswered window. Retire the oldest pending
+                // request through the same signed IGNORE+RETIRE, then admit this peer against
+                // the projection that now has room.
+                match app.friend_private_decisions().evict_oldest_pending_for_incoming(
+                    &device,
+                    event.peer,
+                    now,
+                    SettleWait::Wait,
+                ) {
+                    Ok(true) => {
+                        let (view, receipt) = app
+                            .friend_view(event.account, SettleWait::Skip)
+                            .map_err(Box::new)?;
+                        result = prepare(&view, &receipt);
+                    }
+                    Ok(false) | Err(_) => {}
+                }
+            }
             if refresh
                 && matches!(&result, Err(MailboxError::Relationship(error))
                     if matches!(error.as_ref(), hub_store::RelationshipStoreError::RetirementCasConflict))
