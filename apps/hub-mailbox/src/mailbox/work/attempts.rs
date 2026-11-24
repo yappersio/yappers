@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(attempts.0.len(), MAX_WORK_ATTEMPTS_PER_ENDPOINT);
         let victim = (WorkPurpose::SIGNUP.code(), [8; 16]);
         attempts.enter(victim, [8; 32], 100, 0).unwrap();
-        assert!(attempts.0.get(&victim).is_some());
+        assert!(attempts.0.contains_key(&victim));
         attempts.finished(victim, false);
     }
     #[test]
