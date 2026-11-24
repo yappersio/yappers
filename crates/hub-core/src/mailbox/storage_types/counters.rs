@@ -4,7 +4,7 @@ use super::super::mailbox_body;
 
 mailbox_body! {
     /// Global logical reservations; physical file headroom is checked separately.
-    GlobalUsage, max=119, ext=64, {
+    GlobalUsage, max=127, ext=64, {
         /// Accepted live or terminal identities whose replay fences are reserved.
         terminal_entries:u64,
         /// Bytes reserved for terminal records and expiry indexes.
@@ -15,6 +15,8 @@ mailbox_body! {
         record_steady_bytes:u64,
         /// Current and retired control metadata bytes.
         control_bytes:u64,
+        /// Current resident copy charge, maintained on every add/release.
+        resident_body_bytes:u64,
         /// Allocations with installed message-store control.
         allocations:u32,
     }
@@ -28,6 +30,7 @@ impl GlobalUsage {
             record_bytes: 0,
             record_steady_bytes: 0,
             control_bytes: 0,
+            resident_body_bytes: 0,
             allocations: 0,
             ext: Default::default(),
         }
