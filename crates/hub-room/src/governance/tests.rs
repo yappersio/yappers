@@ -7719,6 +7719,78 @@ fn a_reader_rotates_the_space_line_for_a_space_loss() {
     );
 }
 
+/// ROOM-D01 fix round 2: a previous epoch whose announcement is only a
+/// checkpoint stub still funds a manager's and a reader's successor. The
+/// stub's optional region keeps its epoch number.
+#[test]
+fn a_reader_rotates_after_a_checkpoint_stub_previous_epoch() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 88, reader_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let (first, _, first_body) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let (manager, _, _) = channel_epoch(
+        &mut story,
+        0,
+        channel,
+        2,
+        Some(first_body),
+        None,
+        vec![first],
+    );
+    let (reader, _, _) = channel_epoch(
+        &mut story,
+        4,
+        channel,
+        2,
+        Some(first_body),
+        Some(space_anchor(vec![kick])),
+        vec![first],
+    );
+    let full = evaluate(&story.inputs());
+    assert_eq!(verdict(&full, manager), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&full, reader), GovernanceVerdict::Effective);
+    let stub = full.stub(first).expect("the epoch has a stub");
+    assert_eq!(
+        stub.ext.epoch,
+        Some(1),
+        "the stub carries the epoch number in its optional region"
+    );
+
+    let inputs: Vec<_> = story
+        .inputs()
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != first)
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(BTreeMap::from([(first, stub)]));
+    let report = pruned.insert(inputs);
+    assert!(report.refused.is_empty(), "{report:?}");
+    assert_eq!(
+        verdict(&pruned, manager),
+        GovernanceVerdict::Effective,
+        "a manager's successor names the stubbed previous epoch"
+    );
+    assert_eq!(
+        verdict(&pruned, reader),
+        GovernanceVerdict::Effective,
+        "a reader's successor names the stubbed previous epoch and answers the kick"
+    );
+}
+
 /// P-KEY-BUNDLE: a root carrier that commits to its bundle still stands, and
 /// a channel announcement bound to it does too.
 #[test]

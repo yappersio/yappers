@@ -185,6 +185,54 @@ pub fn validate_channel_key_epoch_context(
     else {
         return Err(ChannelKeyEpochContextError::WrongAction);
     };
+    validate_channel_key_epoch_binding(operation, &action)?;
+    match (action.previous_epoch_id, previous) {
+        (None, _) if action.epoch.epoch == 1 => Ok(()),
+        (None, _) => Err(ChannelKeyEpochContextError::EpochNotNext),
+        (Some(_), None) => Err(ChannelKeyEpochContextError::MissingPreviousEpoch),
+        (Some(id), Some(previous)) => {
+            if id != derive_channel_key_epoch_id(previous)? {
+                return Err(ChannelKeyEpochContextError::BindingMismatch);
+            }
+            if previous.epoch.checked_add(1) != Some(action.epoch.epoch) {
+                return Err(ChannelKeyEpochContextError::EpochNotNext);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// [`validate_channel_key_epoch_context`] when the named previous epoch is a
+/// checkpoint stub: its body is pruned, but the stub keeps its epoch id and
+/// number (ROOM-D01). The only facts a successor needs from the predecessor
+/// are its id and number; the scope and issuer binding are checked against
+/// the successor itself.
+pub fn validate_channel_key_epoch_context_after_stub(
+    operation: &SignedRoomScopedOperation,
+    previous_epoch_id: ChannelKeyEpochId,
+    previous_epoch: u32,
+) -> Result<(), ChannelKeyEpochContextError> {
+    let DecodedRoomScopedControlAction::ChannelKeyEpoch(action) =
+        decode_room_scoped_control_action(operation)?
+    else {
+        return Err(ChannelKeyEpochContextError::WrongAction);
+    };
+    validate_channel_key_epoch_binding(operation, &action)?;
+    if action.previous_epoch_id != Some(previous_epoch_id) {
+        return Err(ChannelKeyEpochContextError::BindingMismatch);
+    }
+    if previous_epoch.checked_add(1) != Some(action.epoch.epoch) {
+        return Err(ChannelKeyEpochContextError::EpochNotNext);
+    }
+    Ok(())
+}
+
+/// The scope, room and issuer binding a channel key epoch announcement needs
+/// in either predecessor form.
+fn validate_channel_key_epoch_binding(
+    operation: &SignedRoomScopedOperation,
+    action: &ChannelKeyEpochAnnouncementAction,
+) -> Result<(), ChannelKeyEpochContextError> {
     let body = &operation.unsigned.id_body;
     // P-KEY-BUNDLE section 1: a channel's line in its own scope, the Space's
     // line in the Space scope.
@@ -203,20 +251,7 @@ pub fn validate_channel_key_epoch_context(
     {
         return Err(ChannelKeyEpochContextError::BindingMismatch);
     }
-    match (action.previous_epoch_id, previous) {
-        (None, _) if action.epoch.epoch == 1 => Ok(()),
-        (None, _) => Err(ChannelKeyEpochContextError::EpochNotNext),
-        (Some(_), None) => Err(ChannelKeyEpochContextError::MissingPreviousEpoch),
-        (Some(id), Some(previous)) => {
-            if id != derive_channel_key_epoch_id(previous)? {
-                return Err(ChannelKeyEpochContextError::BindingMismatch);
-            }
-            if previous.epoch.checked_add(1) != Some(action.epoch.epoch) {
-                return Err(ChannelKeyEpochContextError::EpochNotNext);
-            }
-            Ok(())
-        }
-    }
+    Ok(())
 }
 
 /// Binding only (ADR 0055 owner decision 28): a leave (`MEMBER_LEFT`) is

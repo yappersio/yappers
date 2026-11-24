@@ -965,6 +965,10 @@ pub(super) struct Graph {
     /// The stubs standing in for records pruned below a final checkpoint
     /// (P-SPACE-CHECKPOINTS SC4b), by the pruned record's id.
     pub(super) stubs: BTreeMap<RoomOperationId, Stub>,
+    /// ROOM-D01: each epoch a stub stands for, by its line and epoch id, to
+    /// the stub's operation id and epoch number. A successor can then be
+    /// judged when the announcement itself is pruned.
+    pub(super) stub_epochs: BTreeMap<(RoomChannelId, ChannelKeyEpochId), (RoomOperationId, u32)>,
     /// Each present record that reaches a stub to the lowest stub id its
     /// parents and named records reach (see [`Graph::derive_stub_reach`]):
     /// what [`super::checkpoint::unresolved_stub`] reads instead of walking.
@@ -1198,6 +1202,16 @@ impl Graph {
     /// pruned, and its scope still decides whether it can witness a loss).
     pub(super) fn stub_scope(&self, stub: &Stub) -> &RoomScopeIdBody {
         &self.chains[stub.chain].scope
+    }
+
+    /// The stub standing for `channel`'s epoch `epoch_id`, if this device
+    /// pruned it (ROOM-D01): its operation id and epoch number.
+    pub(super) fn stub_epoch(
+        &self,
+        channel: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<(RoomOperationId, u32)> {
+        self.stub_epochs.get(&(channel, epoch_id)).copied()
     }
 
     /// The scope of the record or stub `anchor_id` names, if this device

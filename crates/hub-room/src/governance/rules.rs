@@ -22,12 +22,12 @@ use hub_core::{
         RoomScopedChainCutoffs, RoomScopedDenialKind, validate_admin_removal_context,
         validate_category_created_context, validate_channel_access_revocation_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_device_past_fixed_context, validate_message_unpin_context,
-        validate_ownership_acceptance_context, validate_ownership_offer_closed_context,
-        validate_ownership_offer_context, validate_revocation_cutoff_context,
-        validate_role_reference_context, validate_role_unassignment_context,
-        validate_scoped_denial_context, validate_space_created_context,
-        validate_target_invite_cancellation_context,
+        validate_channel_key_epoch_context_after_stub, validate_device_past_fixed_context,
+        validate_message_unpin_context, validate_ownership_acceptance_context,
+        validate_ownership_offer_closed_context, validate_ownership_offer_context,
+        validate_revocation_cutoff_context, validate_role_reference_context,
+        validate_role_unassignment_context, validate_scoped_denial_context,
+        validate_space_created_context, validate_target_invite_cancellation_context,
     },
 };
 
@@ -381,6 +381,21 @@ fn both(first: GovernanceVerdict, second: GovernanceVerdict) -> GovernanceVerdic
     } else {
         first
     }
+}
+
+/// The predecessor an epoch announcement names, as this device can still
+/// judge it (ROOM-D01): its present announcement, or the checkpoint stub
+/// left when it was pruned.
+enum EpochPredecessor {
+    Present {
+        body: ChannelKeyEpochIdBody,
+        node: NodeId,
+    },
+    Stub {
+        id: ChannelKeyEpochId,
+        number: u32,
+        operation: RoomOperationId,
+    },
 }
 
 /// How a loss's records in one channel judge one record there.
@@ -6708,13 +6723,31 @@ impl<'a> Ctx<'a> {
         losses
     }
 
+    /// The effective losses a checkpoint stub's pruned epoch was written
+    /// under (ROOM-D01): its newest-loss evidence, filtered as every other
+    /// reach is.
+    fn epoch_stub_losses_in_reach(&self, stub: RoomOperationId) -> BTreeSet<NodeId> {
+        let Some(stub) = self.graph.stubs.get(&stub) else {
+            return BTreeSet::new();
+        };
+        stub.newest_losses
+            .iter()
+            .filter_map(|loss| self.lookup(*loss))
+            .filter(|loss| {
+                self.verdict(*loss).is_effective() && subject::is_loss(&self.record(*loss).action)
+            })
+            .collect()
+    }
+
     /// ROOM-D01: whether `node`, a non-manager's epoch announcement, answers a
-    /// loss that `previous`, the epoch it replaces, did not: the per-loss
-    /// guard behind the relaxed announcement rule. A loss already in
-    /// `previous`'s governance is answered, so a second rotation for it is
-    /// refused.
-    fn epoch_answers_loss(&self, node: NodeId, previous: NodeId) -> bool {
-        let answered = self.epoch_losses_in_reach(previous);
+    /// loss that the epoch it replaces did not: the per-loss guard behind the
+    /// relaxed announcement rule. A loss already in the predecessor's
+    /// governance is answered, so a second rotation for it is refused.
+    fn epoch_answers_loss(&self, node: NodeId, previous: &EpochPredecessor) -> bool {
+        let answered = match previous {
+            EpochPredecessor::Present { node, .. } => self.epoch_losses_in_reach(*node),
+            EpochPredecessor::Stub { operation, .. } => self.epoch_stub_losses_in_reach(*operation),
+        };
         self.epoch_losses_in_reach(node)
             .into_iter()
             .any(|loss| !answered.contains(&loss))
@@ -6900,11 +6933,38 @@ impl<'a> Ctx<'a> {
         if let Some(channel) = channel {
             self.channel_exists(channel)?;
         }
-        let previous_body = match previous {
-            Some(previous) => Some(self.epoch_standing(line, previous)?),
+        let predecessor = match previous {
+            Some(previous) => match self.epoch_standing(line, previous) {
+                Ok(body) => {
+                    let Some(node) = self.effective_epoch_announcement(line, previous) else {
+                        return Err(unresolved());
+                    };
+                    Some(EpochPredecessor::Present { body, node })
+                }
+                Err(verdict @ GovernanceVerdict::Pending(_)) => {
+                    let Some((operation, number)) = self.graph.stub_epoch(line, previous) else {
+                        return Err(verdict);
+                    };
+                    Some(EpochPredecessor::Stub {
+                        id: previous,
+                        number,
+                        operation,
+                    })
+                }
+                Err(verdict) => return Err(verdict),
+            },
             None => None,
         };
-        if validate_channel_key_epoch_context(&record.operation, previous_body.as_ref()).is_err() {
+        let context = match &predecessor {
+            Some(EpochPredecessor::Present { body, .. }) => {
+                validate_channel_key_epoch_context(&record.operation, Some(body))
+            }
+            Some(EpochPredecessor::Stub { id, number, .. }) => {
+                validate_channel_key_epoch_context_after_stub(&record.operation, *id, *number)
+            }
+            None => validate_channel_key_epoch_context(&record.operation, None),
+        };
+        if context.is_err() {
             return Ok(reject(Reason::InvalidChannelKeyEpochContext));
         }
         let Ok(epoch_id) = derive_channel_key_epoch_id(epoch) else {
@@ -6942,13 +7002,10 @@ impl<'a> Ctx<'a> {
         if !reads.is_effective() {
             return Ok(reads);
         }
-        let Some(previous) = previous else {
+        let Some(predecessor) = predecessor.as_ref() else {
             return Ok(reject(denied));
         };
-        let Some(previous_node) = self.effective_epoch_announcement(line, previous) else {
-            return Ok(reject(denied));
-        };
-        if !self.epoch_answers_loss(node, previous_node) {
+        if !self.epoch_answers_loss(node, predecessor) {
             return Ok(reject(denied));
         }
         Ok(GovernanceVerdict::Effective)

@@ -509,15 +509,28 @@ impl CheckpointEntry {
     }
 }
 
+crate::codec::extensions! {
+    /// A checkpoint stub's optional fields: the smallest additive region a
+    /// later build needs without a new entry kind (ROOM-D01).
+    pub struct CheckpointStubExtensions {
+        /// The epoch number of a stub standing for an effective
+        /// `CHANNEL_KEY_EPOCH`; absent for every other stub. A manager's or
+        /// reader's successor can then be judged after the announcement
+        /// itself is pruned.
+        2 => epoch: u32,
+    }
+}
+
 /// The committed stub entry, independent of untrusted transport details:
 /// tag, operation id, chain ref, sequence, whether the stub carries a
 /// previous operation and that id, counted newest-loss ids, the counted
 /// causal frontier (`chain ref` then maximal operation id), depth:u32,
-/// ORIGINAL canonical body_bytes:u32, then the digest of the stub's
-/// per-subject write clocks, big-endian. The previous operation tells a fork
-/// below the stub apart: membership follows the stub's branch, not its
-/// sequence alone. The frontier is the past's maxima on every chain the
-/// record held, so a later record's frontier can be built from it.
+/// ORIGINAL canonical body_bytes:u32, the digest of the stub's per-subject
+/// write clocks, big-endian, then the stub's optional region behind its
+/// 4-byte length (ROOM-D01: an epoch number for an epoch stub). The previous
+/// operation tells a fork below the stub apart: membership follows the stub's
+/// branch, not its sequence alone. The frontier is the past's maxima on every
+/// chain the record held, so a later record's frontier can be built from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointStubCommitment {
     pub operation: RoomOperationId,
@@ -534,6 +547,9 @@ pub struct CheckpointStubCommitment {
     /// BLAKE3 derive-key digest of the stub's write clocks, in canonical
     /// subject order (`hub_room::governance::stub::write_clocks_digest`).
     pub write_clocks: [u8; 32],
+    /// The stub's optional region (ROOM-D01): the epoch number when the stub
+    /// stands for an epoch announcement.
+    pub ext: CheckpointStubExtensions,
 }
 
 impl CheckpointStubCommitment {
@@ -552,10 +568,12 @@ impl CheckpointStubCommitment {
         for (chain, seq, id) in &self.frontier {
             entry = entry.id(chain.as_bytes()).u64(*seq).id(id.as_bytes());
         }
+        let ext = postcard::to_allocvec(&self.ext).unwrap_or_default();
         entry
             .u32(self.depth)
             .u32(self.body_bytes)
             .id(&self.write_clocks)
+            .bytes(&ext)
             .into_bytes()
     }
 
@@ -620,9 +638,6 @@ impl CheckpointStubCommitment {
             return None;
         }
         let end = frontier_end;
-        if bytes.len() != end.checked_add(40)? {
-            return None;
-        }
         let depth = u32::from_be_bytes(bytes.get(end..end + 4)?.try_into().ok()?);
         let body_bytes = u32::from_be_bytes(bytes.get(end + 4..end + 8)?.try_into().ok()?);
         if body_bytes == 0
@@ -631,6 +646,16 @@ impl CheckpointStubCommitment {
             return None;
         }
         let write_clocks = bytes.get(end + 8..end + 40)?.try_into().ok()?;
+        let ext_at = end.checked_add(40)?;
+        let ext_len = usize::try_from(u32::from_be_bytes(
+            bytes.get(ext_at..ext_at + 4)?.try_into().ok()?,
+        ))
+        .ok()?;
+        let ext_end = ext_at.checked_add(4)?.checked_add(ext_len)?;
+        if ext_end != bytes.len() {
+            return None;
+        }
+        let ext = postcard::from_bytes(bytes.get(ext_at + 4..ext_end)?).ok()?;
         Some(Self {
             operation,
             chain,
@@ -641,6 +666,7 @@ impl CheckpointStubCommitment {
             depth,
             body_bytes,
             write_clocks,
+            ext,
         })
     }
 }
@@ -1165,6 +1191,10 @@ mod tests {
             depth: 7,
             body_bytes: 4096,
             write_clocks: [0x44; 32],
+            ext: CheckpointStubExtensions {
+                epoch: Some(7),
+                ..Default::default()
+            },
         }
     }
 
@@ -1182,10 +1212,12 @@ mod tests {
             CheckpointStubCommitment::from_entry(&entry),
             Some(committed.clone())
         );
-        // An entry without the trailing write-clock digest is not one.
-        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 32]).is_none());
-        // Nor is one without the depth and byte count before it.
+        // An entry without its trailing optional region is not one.
+        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 8]).is_none());
+        // Nor is one without the write-clock digest and the region before it.
         assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 40]).is_none());
+        // Nor is one without the depth and byte count before those.
+        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 48]).is_none());
         let mut set = CheckpointSet::new(CheckpointList::Stubs);
         set.add(&entry);
         let root = set.root();

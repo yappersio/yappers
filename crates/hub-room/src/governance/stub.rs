@@ -104,6 +104,9 @@ pub struct GovernanceStub {
     /// a later head naming the stub joins these instead of walking the causal
     /// past for every dot the stub covered.
     pub(crate) writes: Vec<(SubjectKey, DerivedClock)>,
+    /// The stub's optional region (ROOM-D01): the epoch number when the stub
+    /// stands for an effective `CHANNEL_KEY_EPOCH`.
+    pub ext: hub_core::governance_checkpoint::CheckpointStubExtensions,
 }
 
 impl GovernanceStub {
@@ -164,6 +167,7 @@ impl GovernanceStub {
             newest_losses: commitment.newest_losses.clone(),
             frontier: commitment.frontier.clone(),
             writes,
+            ext: commitment.ext.clone(),
         };
         (*chain.as_bytes() == commitment.chain && stub.clocks_match(commitment)).then_some(stub)
     }
@@ -234,6 +238,9 @@ impl GovernanceStub {
             }
         }
         bytes.extend_from_slice(&self.write_clocks_digest());
+        let ext = postcard::to_allocvec(&self.ext).unwrap_or_default();
+        put_varint(&mut bytes, ext.len() as u64);
+        bytes.extend_from_slice(&ext);
         bytes
     }
 
@@ -332,6 +339,10 @@ impl GovernanceStub {
         }
         let digest: [u8; 32] = rest.get(at..at + 32)?.try_into().ok()?;
         at += 32;
+        let ext_len = read_count(&mut at)?;
+        let ext_end = at.checked_add(ext_len)?;
+        let ext = postcard::from_bytes(rest.get(at..ext_end)?).ok()?;
+        at = ext_end;
         if at != rest.len() {
             return None;
         }
@@ -348,6 +359,7 @@ impl GovernanceStub {
             newest_losses: loss_ids,
             frontier,
             writes,
+            ext,
         };
         (stub.write_clocks_digest() == digest).then_some(stub)
     }
@@ -398,6 +410,9 @@ pub(super) struct Stub {
     pub(super) frontier: Vec<(ChainRef, u64, RoomOperationId)>,
     /// The write clock of each subject the pruned record wrote, by subject.
     pub(super) writes: BTreeMap<SubjectId, (SubjectKey, DerivedClock)>,
+    /// The epoch number when this stub stands for an effective
+    /// `CHANNEL_KEY_EPOCH` (ROOM-D01); `None` for every other stub.
+    pub(super) epoch: Option<u32>,
 }
 
 impl Graph {
@@ -424,9 +439,20 @@ impl Graph {
             else {
                 continue;
             };
+            let epoch = stub.ext.epoch.and_then(|number| {
+                stub.writes.iter().find_map(|(subject, _)| match subject {
+                    SubjectKey::Epoch {
+                        channel_id,
+                        epoch_id,
+                    } => Some(((*channel_id, *epoch_id), number)),
+                    _ => None,
+                })
+            });
             let replaced = self.stubs.remove(&operation_id).is_some();
             if replaced {
                 self.count_stub(chain, stub.body_bytes, false);
+                self.stub_epochs
+                    .retain(|_, (stub_id, _)| *stub_id != operation_id);
             }
             self.count_stub(chain, stub.body_bytes, true);
             if !replaced {
@@ -448,8 +474,12 @@ impl Graph {
                         .into_iter()
                         .map(|(subject, clock)| (SubjectId::of(&subject), (subject, clock)))
                         .collect(),
+                    epoch: stub.ext.epoch,
                 },
             );
+            if let Some((epoch, number)) = epoch {
+                self.stub_epochs.insert(epoch, (operation_id, number));
+            }
         }
     }
 
@@ -704,6 +734,17 @@ impl Graph {
                 Some((write.subject, record.clocks.get(&subject)?.clone()))
             })
             .collect();
+        let ext = match &record.action {
+            hub_core::room_scoped_control::DecodedRoomScopedControlAction::ChannelKeyEpoch(
+                announcement,
+            ) if record.verdict.is_effective() => {
+                hub_core::governance_checkpoint::CheckpointStubExtensions {
+                    epoch: Some(announcement.epoch.epoch),
+                    ..Default::default()
+                }
+            }
+            _ => Default::default(),
+        };
         GovernanceStub {
             scope: chain.scope,
             account: chain.account,
@@ -718,6 +759,7 @@ impl Graph {
             newest_losses: self.newest_loss_ids(node),
             frontier,
             writes,
+            ext,
         }
     }
 }
@@ -802,6 +844,7 @@ mod stored_form_tests {
                     (chain(10), 70_000),
                 ])),
             )],
+            ext: Default::default(),
         }
     }
 
