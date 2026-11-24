@@ -285,7 +285,7 @@ describe("ExperiencePickerView", () => {
 
   it("Settings in Turkish", () => {
     const html = view(LENS_LIGHT, "settings", { locale: "tr" });
-    expect(html).toContain("Koyu modda farkl\u0131 tema");
+    expect(html).toContain("Koyu modda farkl\u0131 görünüm");
     expect(html).toContain(">Cihaz<");
   });
 });
