@@ -214,13 +214,11 @@ mod tests {
         };
         let mut held = Vec::new();
         for endpoint in 1..=4 {
-            for _ in 0..2 {
-                held.push(
-                    make(Source::Endpoint([endpoint; 32]))
-                        .reserve(CONNECTION_RESPONSE_BYTES / 2, Some(account))
-                        .unwrap(),
-                );
-            }
+            held.push(
+                make(Source::Endpoint([endpoint; 32]))
+                    .reserve(CONNECTION_RESPONSE_BYTES / 2, Some(account))
+                    .unwrap(),
+            );
         }
         assert!(matches!(
             make(Source::Endpoint([9; 32])).reserve(1, Some(account)),
