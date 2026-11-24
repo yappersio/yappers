@@ -125,6 +125,31 @@ fn statistics_bytes_come_from_the_committed_counter() {
     );
 }
 
+/// The last ACK is often an active sibling saying NOT_ADDRESSED for a copy addressed to a
+/// dormant slot. Without any STORED holder evidence the only body must stay for backfill.
+#[test]
+fn a_last_not_addressed_ack_keeps_the_only_copy_for_a_dormant_slot() {
+    let f = Fixture::new(2);
+    submit(&f, &copy_request(&f, 14, Wake::NONE));
+    ack(&f, 0, 14, AckDisposition::NOT_ADDRESSED);
+    ack(&f, 1, 14, AckDisposition::NOT_ADDRESSED);
+    let row = meta(&f, 14).expect("the un-ACKed body was terminalized");
+    assert_eq!(row.pending_bitmap, 0);
+    assert!(row.retained_for_backfill);
+    assert!(!row.holder_evidence);
+    f.store
+        .read(|tx| {
+            assert!(tables::raw_get(tx, schema::COPY_BODIES, &[14; 32])?.is_some());
+            assert_eq!(
+                crate::order::rows(tx, f.allocation, 0, 8, data::TURN_BYTES)?.len(),
+                1,
+                "the dormant slot lost its ORDER row"
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn ack_is_slot_isolated_and_retained_identity_is_uniform() {
     let f = Fixture::new(2);
