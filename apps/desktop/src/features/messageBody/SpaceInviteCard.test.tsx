@@ -133,6 +133,11 @@ describe("the words on a card", () => {
       status: null,
     });
     expect(inviteCardLines(plain, "join", text, NOW, "en-US").lines).toEqual(["Space join link"]);
+    const notAsked = inviteCardFacts({ kind: "notAsked" });
+    expect(notAsked.action).toBe("load");
+    expect(inviteCardLines(notAsked, "invite", text, NOW, "en-US").lines).toEqual([
+      text.loadHint,
+    ]);
     const waiting = inviteCardFacts({ kind: "waiting" });
     expect(inviteCardLines(waiting, "invite", text, NOW, "en-US").lines).toEqual([
       "Looking up this invitation\u{2026}",
@@ -202,6 +207,13 @@ describe("the card as a group", () => {
       expect(textContent(buttons(html)[0]!)).toBe("Try again");
       expect(textContent(parts(html, "status")[0]!)).toBe("Unreachable");
     }
+  });
+
+  it("asks nothing when the card appears, and offers Load preview instead", () => {
+    const html = draw({ kind: "notAsked" });
+    expect(textContent(buttons(html)[0]!)).toBe("Load preview");
+    expect(textContent(parts(html, "detail")[0]!)).toBe(text.loadHint);
+    expect(card(html).attrs["data-tone"]).toBe("plain");
   });
 
   it("offers Load preview for a link it would not dial unasked, and says why", () => {
