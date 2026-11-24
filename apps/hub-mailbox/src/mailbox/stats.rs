@@ -176,6 +176,12 @@ impl MailboxStats {
         }
     }
 
+    /// Whether the loopback listener enabled request observations.
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// Starts the off-request-path unique worker and period timer.
     pub fn start_worker(self: &Arc<Self>) {
         let receiver = self

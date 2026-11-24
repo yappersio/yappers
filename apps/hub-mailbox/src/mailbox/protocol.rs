@@ -104,6 +104,7 @@ impl Shared {
         self.test_execution(kind)?;
         let id = context.request_id;
         let mut authenticated = None;
+        let track_delivery = self.stats.is_enabled();
         let mut delivered = Vec::new();
         macro_rules! one {
             ($value:expr) => {
@@ -157,11 +158,13 @@ impl Shared {
                 let replies =
                     self.store()?
                         .get(sample, actor.ok_or(StoreError::Auth)?, context, &request)?;
-                for result in &replies {
-                    if let Ok(body) = result
-                        && body.state == hub_core::mailbox::replies::GetState::BODY
-                    {
-                        delivered.push(*body.id.as_bytes());
+                if track_delivery {
+                    for result in &replies {
+                        if let Ok(body) = result
+                            && body.state == hub_core::mailbox::replies::GetState::BODY
+                        {
+                            delivered.push(*body.id.as_bytes());
+                        }
                     }
                 }
                 replies
