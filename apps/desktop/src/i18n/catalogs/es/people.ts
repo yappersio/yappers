@@ -49,7 +49,7 @@ export const peopleMessages = {
   unblock: "Desbloquear",
   blockMemberTitle: (name: string) => `¿Bloquear a ${name}?`,
   blockMemberDetail:
-    "Sus mensajes se pliegan, no los oirás y cualquier amistad termina. No se le avisa.",
+    "Sus mensajes se ocultan, no los oirás y cualquier amistad termina. No se le avisa.",
   blockMemberAlready: "Esta persona ya está bloqueada.",
   unblockPerson: (name: string) => `Desbloquear a ${name}`,
   unblockTitle: (name: string) => `¿Desbloquear a ${name}?`,
@@ -64,7 +64,7 @@ export const peopleMessages = {
   removeFriendTitle: (name: string) => `¿Quitar a ${name}?`,
   removeFriendDetail:
     "La amistad termina. Cualquiera de los dos puede enviar una solicitud nueva.",
-  removeFriendNotFriend: "Esta persona ya no es tu amigo.",
+  removeFriendNotFriend: "Esta persona ya no está en tu lista de amigos.",
   relationshipError: (code: string) =>
     commandErrorMessage("en", code, "people.relationshipError"),
   /** The collections' designed empty states (THEME2): a short title, one true line. */
@@ -114,8 +114,8 @@ export const peopleMessages = {
     copied: "Código de cuenta completo copiado",
     copyFailed: "No se pudo copiar el código de cuenta",
     hintsLabel: "Lo que sabes",
-    friend: "Tu amigo",
-    blocked: "Lo bloqueaste",
+    friend: "En tu lista de amigos",
+    blocked: "Bloqueaste a esta persona",
     ownLink: "Tu enlace de invitación",
     memberLink: "Enlace de invitación de",
     unnamedLink: "El enlace de invitación de un miembro",
@@ -123,10 +123,10 @@ export const peopleMessages = {
       const rules = new Intl.PluralRules("es-ES");
       return rules.select(count) === "one" ? "Space compartido" : "Spaces compartidos";
     },
-    bannedBefore: "Baneado aquí antes",
-    removedBefore: "Expulsado de aquí antes",
+    bannedBefore: "Se le baneó aquí antes",
+    removedBefore: "Se le expulsó de aquí antes",
     noteLabel: "Su nota",
-    notFriendLabel: (name: string) => `Cuenta distinta — no es tu amigo ${name}`,
+    notFriendLabel: (name: string) => `Cuenta distinta — no es la misma cuenta que ${name}`,
     sameNameMember: "Mismo nombre que un miembro de aquí",
   },
   contextEmpty: "Elige a una persona para ver su perfil aquí.",

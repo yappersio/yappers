@@ -23,7 +23,7 @@ interface LeftOut {
 export const inviteFlowMessages = {
   title: "Invitar a personas",
   sendingTitle: "Enviando invitaciones",
-  description: (spaceName: string) => `Trae a personas a ${spaceName}.`,
+  description: (spaceName: string) => `Invita a personas a ${spaceName}.`,
   sendingDescription: "Cada persona recibe su propia invitación, como mensaje.",
 
   // The two tabs.
@@ -72,7 +72,7 @@ export const inviteFlowMessages = {
           case "blocked":
             return `Bloqueaste a ${name}, así que no se envió ninguna invitación.`;
           case "not_friend":
-            return `${name} ya no es tu amigo, así que no se envió ninguna invitación.`;
+            return `${name} ya no está en tu lista de amigos, así que no se envió ninguna invitación.`;
         }
       }
       return `${people.length} personas quedaron fuera: se unieron a este Space o ya no están disponibles.`;

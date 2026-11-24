@@ -224,7 +224,7 @@ export const deadhandMessages = {
     wiping: "Borrando los datos de Yappers en este dispositivo. Yappers se reiniciará en un momento.",
     turnedOff: "El atajo de pánico se desactivó. No se borró nada.",
     shortcutFailed: (keys: string): string =>
-      `Yappers no pudo tomar el atajo de pánico ${keys}. Puede que otra app lo esté usando.`,
+      `Yappers no pudo registrar el atajo de pánico ${keys}. Puede que otra app lo esté usando.`,
   },
 
   // What a form's own check says before anything is sent.

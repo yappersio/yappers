@@ -16,14 +16,14 @@ export const composerMessages = {
   // A reply (T20).
   reply: "Responder",
   replyingTo: (name: string) => `Respondiendo a ${name}`,
-  replyingToSelf: "Respondiéndote a ti mismo",
+  replyingToSelf: "Respondiéndote a ti",
   replyAttachment: "Adjunto",
   cancelReply: "Cancelar respuesta",
   replyKeyEscape: "Esc",
   replyHintCancel: "para cancelar",
   /** Read out when a reply begins. */
   replyStarted: (name: string) => `Respondiendo a ${name}. Escribe tu respuesta.`,
-  replyStartedToSelf: "Respondiéndote a ti mismo. Escribe tu respuesta.",
+  replyStartedToSelf: "Respondiéndote a ti. Escribe tu respuesta.",
   /** A reply asked for while an edit with unsaved changes is open. */
   replyDropsEditTitle: "¿Descartar tus cambios?",
   replyDropsEditDescription:
@@ -63,7 +63,7 @@ export const composerMessages = {
   },
   // The hidden "/perf-diags" (test 0.0.1, m6): a timed tour of every look, its report in the tray.
   perfDiagnostics: {
-    title: "¿Medir la fluidez con que se mueve la app?",
+    title: "¿Medir la fluidez de la app?",
     description: "Durante unos dos minutos la app recorre sola cada aspecto y sus páginas principales, y luego añade un informe a este chat. No contiene nombres ni mensajes.",
     confirmLabel: "Empezar",
     progressTitle: "Midiendo",

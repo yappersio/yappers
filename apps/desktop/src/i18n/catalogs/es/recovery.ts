@@ -36,7 +36,7 @@ export const recoveryMessages = {
   startupNewerAppTitle: "Actualiza Yappers primero",
   startupNewerAppDetail: "Una versión más nueva de Yappers escribió estos datos. Actualiza la app para abrirlos.",
   startupWipeTitle: "Termina primero la limpieza",
-  startupWipeDetail: "No se abre nada hasta que termine el borrado sin terminar. Reintenta para continuar.",
+  startupWipeDetail: "No se abre nada hasta que termine el borrado pendiente. Reintenta para continuar.",
   startupFreshUnavailableTitle: "Empezar de cero no está disponible",
   startupFreshUnavailableDetail:
     "Este fallo no se puede apartar desde esta pantalla. Reintenta o actualiza Yappers.",
@@ -97,7 +97,7 @@ export const recoveryMessages = {
   restorePaused: "La restauración está en pausa.",
   // Dropping a restore that installed nothing: wrong words, or history nobody answered.
   startOver: "Empezar de nuevo",
-  startOverHint: "Si puede que las palabras de recuperación estén mal, empieza de nuevo e introdúcelas otra vez.",
+  startOverHint: "Si crees que las palabras de recuperación pueden ser incorrectas, empieza de nuevo e introdúcelas otra vez.",
   startOverTitle: "¿Empezar la restauración de nuevo?",
   startOverDetail:
     "Este dispositivo olvida las palabras de recuperación que introdujiste. Nada cambia en tu cuenta.",

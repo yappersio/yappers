@@ -101,7 +101,7 @@ export const appearanceMessages = {
 
   theme: {
     title: "Tema",
-    description: "Un cambio de colores de un diseño. El diseño en sí sigue integrado.",
+    description: "Cambia los colores de un diseño. El diseño en sí no cambia.",
     installed: "Tema instalado",
     none: "Ninguno. Se usan los colores propios del diseño.",
     by: (author: string) => `de ${author}`,

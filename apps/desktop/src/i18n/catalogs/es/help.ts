@@ -29,10 +29,10 @@ export const helpMessages = {
         },
         selfHostedPush: {
           q: "Si usas tu propio servidor de buzón",
-          a: "Las notificaciones push de aviso también funcionan con él. Tu servidor se presenta al servicio push con un mensaje que firma, así nadie tiene que añadirlo a una lista. Una notificación push nunca lleva el contenido del mensaje.",
+          a: "Las notificaciones push también funcionan con él. Tu servidor se presenta al servicio push con un mensaje que firma, así nadie tiene que añadirlo a una lista. Una notificación push nunca lleva el contenido del mensaje.",
         },
         wake: {
-          q: "Si llega una notificación push de aviso",
+          q: "Si llega una notificación push",
           a: "Solo dice que hay un mensaje o una llamada esperando. No lleva remitente, texto, número de mensajes sin leer ni enlace; Yappers busca la copia en tu buzón y la abre en tu dispositivo.",
         },
         delivery: {
@@ -315,7 +315,7 @@ export const helpMessages = {
         },
         callRing: {
           q: "Si una llamada no se responde",
-          a: "Una llamada directa suena durante 30 segundos; el marcado de un dispositivo se rinde a los 15 segundos. Una llamada puede durar hasta 24 horas, y Yappers no graba llamadas.",
+          a: "Una llamada directa suena durante 30 segundos; la llamada a un dispositivo se corta a los 15 segundos. Una llamada puede durar hasta 24 horas, y Yappers no graba llamadas.",
         },
       },
     },
@@ -337,7 +337,7 @@ export const helpMessages = {
       entries: {
         privateMode: {
           q: "Qué cambia el modo privado",
-          a: "Todo pasa por retransmisiones, así que las personas con las que hablas no ven tu dirección de red. Las retransmisiones la ven, pero nunca tus mensajes. Las llamadas y el uso compartido de pantalla pueden perder calidad, y las vistas previas y las notificaciones push de aviso empiezan desactivadas.",
+          a: "Todo pasa por retransmisiones, así que las personas con las que hablas no ven tu dirección de red. Las retransmisiones la ven, pero nunca tus mensajes. Las llamadas y el uso compartido de pantalla pueden perder calidad, y las vistas previas y las notificaciones push empiezan desactivadas.",
         },
         accounts: {
           q: "Si tienes más de una cuenta",

@@ -8,14 +8,14 @@ import type { NotificationLevel } from "../../../app/notifications/notificationL
 export const notificationsMessages = {
   section: "Notificaciones",
   title: "Notificaciones",
-  pushLabel: "Avisos push",
+  pushLabel: "Notificaciones push",
   pushHint: "Recibe mensajes nuevos mientras Yappers está cerrado. No se envía el contenido de los mensajes.",
-  pushPrivacy: "Desactivados por defecto en modo privado.",
-  pushUnsupported: "Los avisos push no están disponibles.",
-  pushEnabled: "Avisos push activados.",
-  pushDisabled: "Avisos push desactivados.",
-  pushFailed: "No se pudieron actualizar los avisos push. Inténtalo de nuevo.",
-  pushPending: "Actualizando los avisos push…",
+  pushPrivacy: "Desactivadas por defecto en modo privado.",
+  pushUnsupported: "Las notificaciones push no están disponibles.",
+  pushEnabled: "Notificaciones push activadas.",
+  pushDisabled: "Notificaciones push desactivadas.",
+  pushFailed: "No se pudieron actualizar las notificaciones push. Inténtalo de nuevo.",
+  pushPending: "Actualizando las notificaciones push…",
 
   mobileSystemTitle: "Notificaciones del sistema",
   mobileEnable: "Mostrar notificaciones del sistema",
@@ -48,7 +48,7 @@ export const notificationsMessages = {
   iosPermissionBlocked: "Las notificaciones del sistema están bloqueadas. Permítelas aquí o en los ajustes de iOS.",
   iosPermissionFailed: "No se pudieron leer los ajustes de notificaciones. Prueba en los ajustes de iOS.",
   iosSoundLimited: "Los sonidos de notificación están desactivados en los ajustes de iOS.",
-  iosDeliveryScope: "Depende de iOS y de los avisos push.",
+  iosDeliveryScope: "Depende de iOS y de las notificaciones push.",
   iosSoundScope: "Los sonidos de notificación siguen los ajustes de iOS.",
   mobileSystemUnavailable: "Las notificaciones del sistema aún no están disponibles. Los sonidos de abajo suenan mientras Yappers está abierto.",
   mobileDoNotDisturbDescription: "Silencia las notificaciones aquí. Los sonidos de la interfaz y la respuesta táctil siguen activos.",
@@ -151,8 +151,8 @@ export const notificationsMessages = {
     friendRequestsBody: (count: string): string => {
       const rules = new Intl.PluralRules("es-ES");
       return rules.select(Number(count)) === "one"
-        ? `${count} persona quiere ser tu amiga.`
-        : `${count} personas quieren ser tus amigas.`;
+        ? `${count} persona quiere ser tu amigo.`
+        : `${count} personas quieren ser tus amigos.`;
     },
     friendAcceptedTitle: "Solicitud de amistad aceptada",
     friendAcceptedBody: (name: string): string => `${name} aceptó tu solicitud de amistad.`,

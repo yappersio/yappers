@@ -139,7 +139,7 @@ export const diagnosticsMessages = {
     scoped_room_sessions: "Conexiones de Space",
     profile_publication: "Actualizaciones de perfil",
     profile_photos: "Fotos de perfil",
-    backup_buddies: "Amigos de copia",
+    backup_buddies: "Compañeros de copia de seguridad",
     dm_history: "Historial de mensajes",
     cached_mirrors: "Spaces guardados",
     attachment_retries: "Descargas de archivos",

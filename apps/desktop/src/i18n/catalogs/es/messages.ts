@@ -60,7 +60,7 @@ export const messagesMessages = {
   appearanceImageContain: "Ajustar",
   appearanceImagePositionX: "Posición horizontal",
   appearanceImagePositionY: "Posición vertical",
-  appearanceImageDim: "Oscurecer",
+  appearanceImageDim: "Oscurecimiento",
   appearanceImageBlur: "Desenfoque",
   appearanceImageTint: "Tinte",
   appearanceImageTintNone: "Ninguno",
@@ -241,7 +241,7 @@ export const messagesMessages = {
   profileAdvanced: "Avanzado",
   profileUnavailable: "Perfil no disponible",
   profileUnavailableDetail:
-    "Esta persona ya no es tu amiga, así que su perfil está oculto.",
+    "La amistad terminó, así que su perfil está oculto.",
   profileAbout: "Acerca de",
   localControls: "En este dispositivo",
   localControlsDetail:
@@ -275,7 +275,7 @@ export const messagesMessages = {
   clockFixTitle: "Arreglar el reloj de este dispositivo",
   clockFixLead: "Activa la fecha y la hora automáticas:",
   clockFixSteps: {
-    windows: "Ajustes > Hora e idioma > Fecha y hora: activa Establecer la hora automáticamente y pulsa Sincronizar ahora.",
+    windows: "Configuración > Hora e idioma > Fecha y hora: activa Establecer la hora automáticamente y pulsa Sincronizar ahora.",
     macos: "Ajustes del Sistema > General > Fecha y hora: activa Establecer la fecha y la hora automáticamente.",
     linux: "En una terminal, ejecuta timedatectl set-ntp true.",
     android: "Ajustes > Sistema > Fecha y hora: activa Establecer la hora automáticamente.",

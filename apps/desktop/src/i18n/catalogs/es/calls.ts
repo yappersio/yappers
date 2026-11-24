@@ -86,7 +86,7 @@ export const callsMessages = {
       case "declined_try_later":
         return "Rechazada. Inténtalo más tarde.";
       case "busy":
-        return incoming ? "Llamada perdida (estabas ocupado)" : "Ocupado";
+        return incoming ? "Llamada perdida (estabas en otra llamada)" : "Ocupado";
       case "unavailable":
         return "No se pudo contactar";
       case "cancelled":

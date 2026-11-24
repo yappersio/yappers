@@ -28,7 +28,7 @@ export const shortCodesMessages = {
   friendCodeRetry: "Reintentar",
   connecting: "Conectando…",
   friendCodeQrTitle: "QR del código de amigo",
-  friendCodeQrDetail: "Este QR no caduca. Compártelo solo con las personas de las que quieras saber.",
+  friendCodeQrDetail: "Este QR no caduca. Compártelo solo con quienes quieras que te escriban.",
   friendLinkLabel: "Enlace de amigo",
   fullInviteShow: "Enlace completo",
   fullInviteHide: "Ocultar enlace completo",

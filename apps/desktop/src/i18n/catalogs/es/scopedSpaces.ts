@@ -257,7 +257,7 @@ export const scopedSpacesMessages = {
     date !== null && by !== null ? `Baneado el ${date} por ${by}` : date !== null ? `Baneado el ${date}` : by !== null ? `Baneado por ${by}` : "Baneado",
   unbanTitle: (name: string) => `¿Readmitir a ${name}?`,
   unbanDetail: "Puede volver a unirse al Space con una invitación nueva.",
-  unbanned: (name: string) => `${name} fue readmitido.`,
+  unbanned: (name: string) => `Se readmitió a ${name}.`,
   spaceDepartedNotice: (name: string) => `Ya no eres miembro de ${name}.`,
 
   // P-MODERATION-SCALE: purges, prunes, slow mode and the new-member wait.
@@ -321,7 +321,7 @@ export const scopedSpacesMessages = {
   composerSlowModeOn: (interval: string) => `Modo lento: ${interval}`,
   // #56: a newcomer's first day in a Space with a new-member wait, said before a send.
   newcomerLeft: (left: { unit: "hour" | "minute"; value: number }) => (left.unit === "hour" ? `${left.value} h` : `${left.value} min`),
-  composerNewcomer: (left: string) => `Eres nuevo aquí: los enlaces, archivos y menciones adicionales se desbloquean en ${left}`,
+  composerNewcomer: (left: string) => `Acabas de llegar: los enlaces, archivos y menciones adicionales se desbloquean en ${left}`,
   composerNewcomerLink: (left: string) => `Los enlaces se desbloquean en ${left}. Quita el enlace para enviar.`,
   composerNewcomerMentions: (left: string) => `Hasta 3 menciones hasta que pasen ${left}. Quita algunas para enviar.`,
   attachNewcomer: (left: string) => `Los archivos se desbloquean en ${left}`,
@@ -382,7 +382,7 @@ export const scopedSpacesMessages = {
   offerDone: (name: string, space: string) => `Se ofreció ${space} a ${name}.`,
   offerRejected: "Solo el propietario puede ofrecer este Space, y solo a otro miembro.",
   memberNoLongerMember: (name: string) => `${name} ya no es miembro de este Space.`,
-  offerSelf: "No puedes ofrecerte el Space a ti mismo.",
+  offerSelf: "No puedes ofrecerte la propiedad de este Space.",
   offerStale: "La propiedad de este Space cambió mientras tanto.",
   offeredToWaiting: (name: string) => `Ofrecido a ${name}: esperando que acepte`,
   offerWithdraw: "Retirar",
@@ -393,7 +393,7 @@ export const scopedSpacesMessages = {
   ownershipAcceptTitle: (space: string) => `¿Aceptar la propiedad de ${space}?`,
   ownershipAcceptDetail:
     "La propiedad cambia de manos ahora. No puedes devolverla por tu cuenta.",
-  ownershipAccepted: (space: string) => `Ahora eres propietario de ${space}.`,
+  ownershipAccepted: (space: string) => `Ahora ${space} es tuyo.`,
   ownershipDecline: "Rechazar",
   ownershipDeclined: "Oferta de propiedad rechazada.",
   rolesLoading: "Cargando roles…",
@@ -657,7 +657,7 @@ export const scopedSpacesMessages = {
     const rules = new Intl.PluralRules("es-ES");
     return uses === null ? "Sin límite" : rules.select(uses) === "one" ? "1 uso" : `${uses} usos`;
   },
-  joinLinkApprovalLabel: "Aprobar cada unión",
+  joinLinkApprovalLabel: "Aprobar cada solicitud",
   joinLinksHeading: "Enlaces activos",
   joinLinksLoading: "Cargando enlaces…",
   joinLinkUsed: (uses: number, maxUses: number | null): string => {
