@@ -558,6 +558,11 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .scoped_assign_role(a.str("spaceId")?, a.str("roleId")?, a.str("accountId")?)
                 .await?,
         )?),
+        "unassign_role" => Ok(to_json(
+            &bot.state
+                .scoped_unassign_role(a.str("spaceId")?, a.str("roleId")?, a.str("accountId")?)
+                .await?,
+        )?),
         "kick" => Ok(to_json(
             &bot.state
                 .scoped_kick_member(a.str("spaceId")?, a.str("accountId")?)
@@ -777,6 +782,24 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         )?),
         "group_info" => Ok(to_json(
             &bot.state.scoped_group_info(a.str("groupId")?).await?,
+        )?),
+        "group_members" => Ok(to_json(
+            &bot.state
+                .scoped_group_members(a.str("groupId")?, None, 500)
+                .await?,
+        )?),
+        // A join link for a group, as the group settings dialog makes it.
+        "group_link" => Ok(to_json(
+            &bot.state
+                .scoped_create_group_link(
+                    a.str("groupId")?,
+                    a.0.get("expiresInMs").and_then(Value::as_u64),
+                    a.0.get("maxUses")
+                        .and_then(Value::as_u64)
+                        .and_then(|uses| u16::try_from(uses).ok()),
+                    a.bool_or("requiresApproval", false),
+                )
+                .await?,
         )?),
         "group_call" => Ok(to_json(
             &bot.state.scoped_group_call(a.str("groupId")?).await?,

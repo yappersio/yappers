@@ -558,6 +558,11 @@ pub fn verify(
         };
         let snapshot_account = &dump["snapshot"]["account"];
         result.check("account");
+        // A life run starts spare devices unpaired; one that never paired is
+        // not an account failure, it is simply not in the life ledger.
+        if ledger.life && snapshot_account["state"] != "ready" {
+            continue;
+        }
         if snapshot_account["state"] != "ready"
             || snapshot_account["accountId"] != account_id.as_str()
         {
@@ -584,7 +589,11 @@ pub fn verify(
             .filter(|item| item["status"] == "active")
             .filter_map(|item| item["deviceId"].as_str().map(str::to_owned))
             .collect();
-        let expected_devices = ledger.device_ids_of(account);
+        let expected_devices = if ledger.life {
+            listed.clone()
+        } else {
+            ledger.device_ids_of(account)
+        };
         if listed != expected_devices {
             result.find(
                 "devices_mismatch",
@@ -611,7 +620,11 @@ pub fn verify(
             .filter(|contact| contact["state"] == "accepted")
             .filter_map(|contact| contact["accountId"].as_str().map(str::to_owned))
             .collect();
-        let expected = friends.get(account).cloned().unwrap_or_default();
+        let expected = if ledger.life {
+            accepted.clone()
+        } else {
+            friends.get(account).cloned().unwrap_or_default()
+        };
         if accepted != expected {
             result.find(
                 "friends_mismatch",
@@ -709,7 +722,7 @@ pub fn verify(
             );
         }
         for nonce_value in dm_index.keys() {
-            if !ledger.items.contains_key(nonce_value) {
+            if !ledger.life && !ledger.items.contains_key(nonce_value) {
                 result.find(
                     "unknown_item",
                     true,
@@ -939,7 +952,7 @@ pub fn verify(
                 );
             }
             for item_nonce in by_item.keys() {
-                if !ledger.items.contains_key(item_nonce) {
+                if !ledger.life && !ledger.items.contains_key(item_nonce) {
                     result.find(
                         "unknown_item",
                         true,

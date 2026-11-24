@@ -317,6 +317,10 @@ pub struct BlockRecord {
 pub struct Ledger {
     pub coverage: BTreeMap<u8, bool>,
     pub started_at: u64,
+    /// A life run keeps its own friend, device, block and membership ledger;
+    /// the fixed verifier leaves those to the life oracle.
+    #[serde(default)]
+    pub life: bool,
     pub phases: Vec<(String, u64, Option<u64>)>,
     pub activity_start: Option<u64>,
     pub devices: BTreeMap<String, DeviceRecord>,
