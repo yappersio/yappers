@@ -36,6 +36,9 @@ use serde::{Deserialize, Serialize};
 use crate::{Store, StoreError, schema};
 
 const ROW_VERSION: u8 = 1;
+/// Instance rows gained the plaintext app hash; they are local and unreleased, so the version
+/// moves and an older row is quarantined rather than migrated.
+const INSTANCE_ROW_VERSION: u8 = 2;
 const INSTANCE_ID_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES;
 
 /// What kind of chat an instance lives in: a DM, a group or Space text
@@ -112,6 +115,8 @@ pub struct WebxdcInstance {
     pub salt: WebxdcSalt,
     pub manifest_name: String,
     pub icon_hash: Option<[u8; 32]>,
+    /// BLAKE3 of the plaintext `.xdc` bytes: the trust key every chat shares.
+    pub bundle_hash: [u8; 32],
     /// What this device knows of the bundle without holding its key: the DM
     /// body keeps the key sealed, and opening reads it from there.
     pub bundle: WebxdcBundleRef,
@@ -827,7 +832,7 @@ pub(crate) fn encode_instance(record: &WebxdcInstance) -> Result<Vec<u8>, Webxdc
     let encoded = postcard::to_allocvec(record)
         .map_err(|_| WebxdcStateError::Corrupt("instance row could not be encoded"))?;
     let mut row = Vec::with_capacity(1 + encoded.len());
-    row.push(ROW_VERSION);
+    row.push(INSTANCE_ROW_VERSION);
     row.extend_from_slice(&encoded);
     Ok(row)
 }
@@ -836,7 +841,7 @@ pub(crate) fn decode_instance(row: &[u8]) -> Result<WebxdcInstance, WebxdcStateE
     let (version, encoded) = row
         .split_first()
         .ok_or(WebxdcStateError::Corrupt("instance row is empty"))?;
-    if *version != ROW_VERSION {
+    if *version != INSTANCE_ROW_VERSION {
         return Err(WebxdcStateError::Corrupt(
             "instance row version is unsupported",
         ));
@@ -875,7 +880,11 @@ pub(crate) fn decode_instance(row: &[u8]) -> Result<WebxdcInstance, WebxdcStateE
                 && !all_zero(bundle_origin.as_bytes())
         }
     };
-    if all_zero(&record.instance) || all_zero(&record.salt) || !place_named {
+    if all_zero(&record.instance)
+        || all_zero(&record.salt)
+        || all_zero(&record.bundle_hash)
+        || !place_named
+    {
         return Err(WebxdcStateError::Corrupt(
             "instance row names no instance or peer",
         ));
@@ -1181,6 +1190,7 @@ impl<'store> WebxdcStateRepository<'store> {
                 held.created_by = record.created_by;
                 held.manifest_name = hub_core::webxdc::display_safe(&record.manifest_name);
                 held.icon_hash = record.icon_hash;
+                held.bundle_hash = record.bundle_hash;
                 held.bundle = record.bundle.clone();
                 write.open_table(schema::WEBXDC_INSTANCES)?.insert(
                     instance_key(record.account, &record.instance).as_slice(),
@@ -2190,6 +2200,7 @@ mod tests {
             salt: SALT,
             manifest_name: "Shared list".to_owned(),
             icon_hash: None,
+            bundle_hash: [0x12; 32],
             bundle: bundle(),
             next_sequence: 1,
             next_serial: 1,
@@ -2197,6 +2208,32 @@ mod tests {
             last_seen_serial: 0,
             created_at_ms: 1,
         }
+    }
+
+    /// Two sends of one `.xdc` encrypt differently but name the same app hash; a changed bundle
+    /// names another. The row keeps the hash across its encode and decode.
+    #[test]
+    fn two_sends_of_one_bundle_share_the_bundle_hash_and_a_changed_bundle_does_not() {
+        let first = record();
+        let mut second = record();
+        second.salt = [0x23; 32];
+        second.instance = hub_core::webxdc::dm_instance_id(PEER, ACCOUNT, &second.salt);
+        second.bundle = WebxdcBundleRef {
+            content_id: ContentId::from_bytes([0x24; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([0x25; 32]),
+            ciphertext_bytes: 99,
+            ..bundle()
+        };
+        assert_ne!(
+            first.bundle.ciphertext_blob_hash,
+            second.bundle.ciphertext_blob_hash
+        );
+        assert_eq!(first.bundle_hash, second.bundle_hash);
+        let decoded = decode_instance(&encode_instance(&second).unwrap()).unwrap();
+        assert_eq!(decoded.bundle_hash, first.bundle_hash);
+        let mut changed = second;
+        changed.bundle_hash = [0x26; 32];
+        assert_ne!(first.bundle_hash, changed.bundle_hash);
     }
 
     /// One device for the whole module, so every row a test writes opens again.

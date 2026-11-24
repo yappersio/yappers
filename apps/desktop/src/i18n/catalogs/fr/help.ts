@@ -186,6 +186,10 @@ export const helpMessages = {
           q: "Si un code d'ami cesse de fonctionner",
           a: "Un code d'ami court dure 24 heures et change chaque jour. Ton code permanent ou ton QR fonctionne jusqu'à ce que tu le changes.",
         },
+        safetyWords: {
+          q: "Si tu veux être sûr qu'un ami est bien lui",
+          a: "Ouvre son profil et choisis Vérifier les mots de sécurité. Compare les deux rangées de six mots en personne ou en appel. Si elles correspondent, personne n'a échangé la clé de son compte ; sinon, ne fais pas confiance à cette conversation et vérifie comment tu as obtenu son code.",
+        },
       },
     },
     spaces: {
@@ -287,6 +291,10 @@ export const helpMessages = {
         appSize: {
           q: "Si une mini-appli est trop grande",
           a: "Un fichier de mini-appli peut faire jusqu'à 10 Mio. Les plus gros sont refusés avant d'être ajoutés.",
+        },
+        asksForWords: {
+          q: "Si une mini-appli te demande tes mots de récupération",
+          a: "C'est une arnaque. Une mini-appli n'a jamais besoin de tes mots de récupération, de ton mot de passe ou de tes données bancaires. Ferme-la et signale-la à la personne qui l'a envoyée.",
         },
       },
     },

@@ -152,7 +152,10 @@ pub struct RestoreLocatorBody {
 impl RestoreLocatorBody {
     pub fn validate_at(&self, now_ms: u64) -> Result<(), CanonicalShapeError> {
         CanonicalBody::validate_shape(self)?;
-        if now_ms < self.issued_at_ms || now_ms >= self.expires_at_ms {
+        let skew = crate::limits::ALLOWED_CLOCK_SKEW_MS;
+        if self.issued_at_ms > now_ms.saturating_add(skew)
+            || now_ms > self.expires_at_ms.saturating_add(skew)
+        {
             return Err(CanonicalShapeError::new(
                 "expired or future restore locator",
             ));
@@ -319,6 +322,52 @@ mod tests {
         let mut changed = base;
         changed.expires_at_ms += 1;
         assert_ne!(changed.proof_transcript(claimant), transcript);
+    }
+
+    fn locator(issued_at_ms: u64, expires_at_ms: u64) -> RestoreLocatorBody {
+        RestoreLocatorBody {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            claimant_endpoint_id: IrohEndpointId::from_bytes([2; 32]),
+            nonce: [3; 32],
+            issued_at_ms,
+            expires_at_ms,
+            direct_addresses: DirectAddresses::new(vec![]).unwrap(),
+            relay_urls: RelayUrls::new(vec![]).unwrap(),
+            ext: OpaqueExtensions::default(),
+        }
+    }
+
+    /// HUNT-sync-backup-5: a friend whose clock is minutes ahead still publishes a locator
+    /// this device must use now, not after its own clock catches up: the published times are
+    /// signed times, and `ALLOWED_CLOCK_SKEW_MS` is the project's bound for those. A device
+    /// whose clock is behind likewise keeps using a locator just past its stamped expiry.
+    #[test]
+    fn a_locator_issued_within_the_allowed_clock_skew_is_not_future() {
+        let now = 1_000_000;
+        let ahead = now + crate::limits::ALLOWED_CLOCK_SKEW_MS - 1;
+        assert!(
+            locator(ahead, ahead + RESTORE_LOCATOR_LIFETIME_MS)
+                .validate_at(now)
+                .is_ok(),
+            "a friend's clock ahead by less than the allowed skew is no future locator"
+        );
+        assert!(
+            locator(
+                now + crate::limits::ALLOWED_CLOCK_SKEW_MS + 1,
+                now + 600_000
+            )
+            .validate_at(now)
+            .is_err(),
+            "a locator past the allowed skew is still future"
+        );
+        let expires = now - 1;
+        assert!(
+            locator(expires - RESTORE_LOCATOR_LIFETIME_MS, expires)
+                .validate_at(now)
+                .is_ok(),
+            "a device behind the publisher keeps the locator for the same allowance"
+        );
     }
 
     #[test]

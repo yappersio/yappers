@@ -137,6 +137,8 @@ export const backupBuddyMessages = {
   stopDescription: "Este amigo dejará de ser un amigo de confianza.",
   done: "Amigo de confianza añadido",
   stopped: "Amigo de confianza quitado",
+  alreadyKnown: "Ese cambio ya estaba aplicado.",
+  stale: "Ya hay una declaración de confianza más reciente. Actualiza y vuelve a intentarlo.",
   states: {
     none: (name: string) => `${name} aún no es un amigo de confianza`,
     requested: (name: string) => `${name} te pidió ser amigos de confianza`,

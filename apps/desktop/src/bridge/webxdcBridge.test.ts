@@ -8,7 +8,9 @@ import {
   parseWebxdcRealtimeChange,
   parseWebxdcStatus,
   webxdcAppRoom,
+  webxdcCatalogFetch,
   webxdcChannelInstance,
+  webxdcOpen,
   webxdcSendChannelInstance,
   webxdcSetChannelApp,
 } from "./webxdcBridge";
@@ -26,6 +28,7 @@ const instance = {
   context: "dm",
   manifestName: "Checklist",
   iconHash: null,
+  bundleHash: "f".repeat(64),
   deliveryId: "d".repeat(32),
   bundleContentId: "e".repeat(64),
   bundleFileName: "checklist.xdc",
@@ -81,6 +84,7 @@ const channelApp = {
   context: "group",
   manifestName: "Checklist",
   iconHash: null,
+  bundleHash: "f".repeat(64),
   bundleOriginId: "4".repeat(64),
   bundleFileName: "checklist.xdc",
   bundleBytes: 62_743,
@@ -173,5 +177,43 @@ describe("mini app bridge in app rooms (S6)", () => {
     vi.mocked(invoke).mockResolvedValueOnce({ canInstall: true, pin: null });
     await expect(webxdcAppRoom("1".repeat(64), "2".repeat(64))).resolves.toEqual({ canInstall: true, pin: null });
     expect(invoke).toHaveBeenLastCalledWith("webxdc_app_room", { request: { roomId: "1".repeat(64), channelId: "2".repeat(64) } });
+  });
+});
+
+describe("mini app open", () => {
+  it("sends the hash the gate trusted and refuses a malformed one", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      available: true, reasonCode: null, open: true, visible: true, instance: "a".repeat(32),
+      manifestName: "Checklist", storageBytes: 1, storageError: false,
+    });
+    await webxdcOpen("a".repeat(32), { x: 1, y: 2, width: 300, height: 400 }, "Deniz", "b".repeat(64));
+    expect(invoke).toHaveBeenCalledWith("webxdc_open", {
+      request: { x: 1, y: 2, width: 300, height: 400, instance: "a".repeat(32), selfName: "Deniz", expectedBundleHash: "b".repeat(64) },
+    });
+    await expect(webxdcOpen("a".repeat(32), { x: 1, y: 2, width: 300, height: 400 }, "Deniz", "not-a-hash")).rejects.toThrow();
+  });
+});
+
+describe("mini app catalog text", () => {  it("reads an unknown field and another language", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      apps: [{
+        id: "org.yappers.checklist",
+        name: { en: "Checklist", de: "Checkliste" },
+        description: { en: "A shared list.", de: "Eine gemeinsame Liste." },
+        version: "1.0.0",
+        sha256: "a".repeat(64),
+        size: 62_743,
+        licence: "MIT",
+        source: "https://github.com/yappers/yappers-apps",
+        minApi: 1,
+        supported: true,
+        permissions: ["net"],
+      }],
+      catalogSha256: "b".repeat(64),
+      keyFingerprint: "b3c9",
+    });
+    const catalog = await webxdcCatalogFetch(true);
+    expect(catalog.apps[0]?.name).toEqual({ en: "Checklist", de: "Checkliste" });
+    expect(catalog.apps[0]?.description.de).toBe("Eine gemeinsame Liste.");
   });
 });

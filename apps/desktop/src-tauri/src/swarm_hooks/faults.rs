@@ -92,6 +92,7 @@ pub async fn backup_trust(
     state
         .set_desktop_backup_buddies(account_id, peers, true, None)
         .await
+        .map(|_| ())
         .map_err(|error| code(&error))
 }
 

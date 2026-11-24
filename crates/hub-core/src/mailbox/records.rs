@@ -23,10 +23,23 @@ pub const MAX_RECORD_BYTES: usize = 128 * 1024 * 1024;
 /// and the region's longer length prefix.
 pub const RECOVERY_SPACES_EXT_BYTES: usize =
     crate::space_recovery::SPACE_RECOVERY_DIRECTORY_BYTES + 16;
-/// Maximum canonical [`RecoveryMetadata`].
-pub const RECOVERY_METADATA_BYTES: usize = 85_558_542 + RECOVERY_SPACES_EXT_BYTES;
-/// Maximum canonical [`RecoveryStart`]: its metadata's length prefix stays four bytes.
-pub const RECOVERY_START_BYTES: usize = 85_558_980 + RECOVERY_SPACES_EXT_BYTES;
+/// The extension bytes [`RecoveryMetadata`] keeps besides its Space directory. Raised from
+/// the former 256-byte base before the 0.0.2 tag, so a later field needs no cap change:
+/// ADR 0064 forbids raising it afterwards.
+pub const RECOVERY_METADATA_EXT_BASE_BYTES: usize = 4 * 1024;
+/// The whole [`RecoveryMetadata`] extension region: the non-directory headroom plus a
+/// full Space directory.
+pub const RECOVERY_METADATA_EXT_BYTES: usize =
+    RECOVERY_METADATA_EXT_BASE_BYTES + RECOVERY_SPACES_EXT_BYTES;
+/// Maximum canonical [`RecoveryMetadata`]: the non-extension fields (85,558,286 bytes) plus
+/// the extension region. It stays below [`MAX_RECORD_BYTES`].
+pub const RECOVERY_METADATA_BYTES: usize = 85_558_286 + RECOVERY_METADATA_EXT_BYTES;
+/// Maximum canonical [`RecoveryStart`]: its metadata's length prefix stays four bytes. It
+/// stays below [`MAX_RECORD_BYTES`].
+pub const RECOVERY_START_BYTES: usize = 85_558_724 + RECOVERY_METADATA_EXT_BYTES;
+const _: () = assert!(RECOVERY_METADATA_BYTES <= MAX_RECORD_BYTES);
+const _: () = assert!(RECOVERY_START_BYTES <= MAX_RECORD_BYTES);
+const _: () = assert!(RECOVERY_METADATA_BYTES < RECOVERY_START_BYTES);
 
 crate::wire::open_u16_registry!(
     /// Encrypted record publication families.
@@ -105,10 +118,10 @@ crate::codec::extensions! {
     /// The recovery metadata's optional fields.
     pub struct RecoveryMetadataExtensions {
         /// Rank 35: the account's Space directory, so a device restored from the recovery
-        /// words alone gets its Spaces back. The field is ignorable, but readers built before
-        /// it bound this region at 256 bytes, so they refuse a record carrying a larger
-        /// directory: accepted before the tag, since every client updates together. Field 2
-        /// stays unassigned: earlier golden records hold opaque bytes there.
+        /// words alone gets its Spaces back. The field is ignorable; the region keeps a
+        /// 4 KiB non-directory headroom plus the directory's own bound, so a later field
+        /// needs no cap raise. Field 2 stays unassigned: earlier golden records hold opaque
+        /// bytes there.
         4 => spaces: CanonicalBytes<
             crate::space_recovery::SpaceRecoveryDirectory,
             { crate::space_recovery::SPACE_RECOVERY_DIRECTORY_BYTES },
@@ -129,7 +142,7 @@ impl std::fmt::Debug
 
 mailbox_body! {
     /// Bounded account recovery metadata, excluding the governance page stream.
-    RecoveryMetadata, max = RECOVERY_METADATA_BYTES, ext = 256 + RECOVERY_SPACES_EXT_BYTES,
+    RecoveryMetadata, max = RECOVERY_METADATA_BYTES, ext = RECOVERY_METADATA_EXT_BYTES,
         ext_type = RecoveryMetadataExtensions, {
         /// Exact synchronized mailbox state, including secrets and grant decisions.
         mailbox: CanonicalBytes<MailboxSyncState, 67108864>,

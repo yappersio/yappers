@@ -28,6 +28,7 @@ import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
 import { expressionsMessages } from "./expressions";
+import { friendSafetyMessages } from "./friendSafety";
 import { groupsMessages } from "./groups";
 import { helpMessages } from "./help";
 import { homeMessages } from "./home";
@@ -77,6 +78,7 @@ export const esCatalog: MessageCatalog = isolateCatalog({
   app: appMessages,
   onboarding: onboardingMessages,
   people: peopleMessages,
+  friendSafety: friendSafetyMessages,
   shortCodes: shortCodesMessages,
   devices: deviceMessages,
   diagnostics: diagnosticsMessages,

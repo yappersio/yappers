@@ -21,6 +21,8 @@ export interface WebxdcInstance {
   context: "dm" | "group" | "room";
   manifestName: string;
   iconHash: string | null;
+  /** BLAKE3 of the plaintext `.xdc` bytes: the trust key every chat shares. */
+  bundleHash: string;
   deliveryId: string;
   bundleContentId: string;
   bundleFileName: string;
@@ -46,6 +48,8 @@ export interface WebxdcChannelInstance {
   context: "group" | "room";
   manifestName: string;
   iconHash: string | null;
+  /** BLAKE3 of the plaintext `.xdc` bytes: the trust key every chat shares. */
+  bundleHash: string;
   bundleOriginId: string;
   bundleFileName: string;
   bundleBytes: number;
@@ -140,7 +144,7 @@ export interface WebxdcRect {
 }
 
 const INSTANCE_KEYS = [
-  "instance", "peerAccountId", "createdBy", "context", "manifestName", "iconHash", "deliveryId",
+  "instance", "peerAccountId", "createdBy", "context", "manifestName", "iconHash", "bundleHash", "deliveryId",
   "bundleContentId", "bundleFileName", "bundleBytes", "lastSerial",
   "lastSeenSerial", "summary",
 ] as const;
@@ -164,6 +168,9 @@ export function parseWebxdcInstance(value: unknown): WebxdcInstance {
   }
   assertText(dto.manifestName, "Mini app name");
   if (dto.iconHash !== null) assertText(dto.iconHash, "Mini app icon hash");
+  if (typeof dto.bundleHash !== "string" || !SHA256.test(dto.bundleHash)) {
+    throw new BridgeValidationError("Mini app bundle hash is invalid");
+  }
   assertHexId(dto.deliveryId, "Mini app message");
   assertHexId(dto.bundleContentId, "Mini app bundle");
   assertText(dto.bundleFileName, "Mini app file name");
@@ -176,7 +183,7 @@ export function parseWebxdcInstance(value: unknown): WebxdcInstance {
 
 const CHANNEL_INSTANCE_KEYS = [
   "instance", "roomId", "channelId", "operationId", "createdBy", "context", "manifestName", "iconHash",
-  "bundleOriginId", "bundleFileName", "bundleBytes", "lastSerial",
+  "bundleHash", "bundleOriginId", "bundleFileName", "bundleBytes", "lastSerial",
   "lastSeenSerial", "summary",
 ] as const;
 
@@ -190,6 +197,9 @@ export function parseWebxdcChannelInstance(value: unknown): WebxdcChannelInstanc
   if (dto.context !== "group") throw new BridgeValidationError("Mini app context is invalid");
   assertText(dto.manifestName, "Mini app name");
   if (dto.iconHash !== null) assertText(dto.iconHash, "Mini app icon hash");
+  if (typeof dto.bundleHash !== "string" || !SHA256.test(dto.bundleHash)) {
+    throw new BridgeValidationError("Mini app channel bundle hash is invalid");
+  }
   assertText(dto.bundleFileName, "Mini app file name");
   for (const field of ["bundleBytes", "lastSerial", "lastSeenSerial"] as const) {
     assertSafeCount(dto[field], `Mini app ${field}`);
@@ -307,9 +317,17 @@ export async function webxdcSendChannelInstance(
 }
 
 /** Open the instance's native view over `rect` (CSS pixels of the main window). */
-export async function webxdcOpen(instance: string, rect: WebxdcRect, selfName: string): Promise<WebxdcStatus> {
+export async function webxdcOpen(
+  instance: string,
+  rect: WebxdcRect,
+  selfName: string,
+  expectedBundleHash: string,
+): Promise<WebxdcStatus> {
   assertHexId(instance, "instance");
-  return parseWebxdcStatus(await invoke<unknown>("webxdc_open", { request: { ...rect, instance, selfName } }));
+  if (!SHA256.test(expectedBundleHash)) throw new BridgeValidationError("Mini app expected hash is invalid");
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_open", {
+    request: { ...rect, instance, selfName, expectedBundleHash },
+  }));
 }
 
 export async function webxdcClose(): Promise<WebxdcStatus> {
@@ -403,11 +421,12 @@ export async function webxdcRemoveInstance(instance: string): Promise<void> {
 // ---------------------------------------------------------------------------
 // The signed catalog (docs/design/webxdc-catalog.md).
 
-/** A catalog text in every language the signed catalog carries; English is always present. */
-export type WebxdcCatalogText = Partial<Record<Locale, string>> & { en: string };
+/** A catalog text in every language the signed catalog carries; `en` is required and unknown language keys are kept. */
+export type WebxdcCatalogText = Partial<Record<Locale, string>> & Record<string, string> & { en: string };
 
 export interface WebxdcCatalogApp {
   id: string;
+  /** `en` is required; the signed catalog may carry any other language key. */
   name: WebxdcCatalogText;
   description: WebxdcCatalogText;
   version: string;
@@ -434,11 +453,15 @@ export interface WebxdcCatalogBundle {
   bytes: Uint8Array;
 }
 
-function localized(value: unknown, field: string): { en: string; tr: string } {
+function localized(value: unknown, field: string): WebxdcCatalogText {
   const dto = record(value, field);
-  assertText(dto.en, `${field} en`);
-  assertText(dto.tr, `${field} tr`);
-  return { en: dto.en, tr: dto.tr };
+  if (typeof dto.en !== "string") throw new BridgeValidationError(`${field} en is invalid`);
+  const text: WebxdcCatalogText = { en: dto.en };
+  for (const [language, entry] of Object.entries(dto)) {
+    if (typeof entry !== "string") throw new BridgeValidationError(`${field} ${language} is invalid`);
+    if (language !== "en") text[language] = entry;
+  }
+  return text;
 }
 
 function parseCatalogApp(value: unknown): WebxdcCatalogApp {

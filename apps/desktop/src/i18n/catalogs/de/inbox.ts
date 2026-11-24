@@ -123,6 +123,8 @@ export const backupBuddyMessages = {
   stopDescription: "Dieser Freund ist danach kein vertrauenswürdiger Freund mehr.",
   done: "Vertrauenswürdiger Freund hinzugefügt",
   stopped: "Vertrauenswürdiger Freund entfernt",
+  alreadyKnown: "Diese Änderung war bereits so.",
+  stale: "Es gilt bereits eine neuere Vertrauensaussage. Aktualisiere und versuche es erneut.",
   states: {
     none: (name: string) => `${name} ist noch kein vertrauenswürdiger Freund`,
     requested: (name: string) => `${name} hat dich gebeten, vertrauenswürdige Freunde zu werden`,

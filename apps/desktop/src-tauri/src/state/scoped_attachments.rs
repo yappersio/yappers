@@ -793,16 +793,16 @@ impl DesktopState {
 
     /// Webxdc S5: send one `.xdc` into a group or Space text channel as a mini app message:
     /// the bundle bytes become the message's one file, staged and committed as any
-    /// attachment message, and with `app` (its name and icon hash) the message starts the
-    /// app. Without `app` it is an app room's published bundle (S6), a plain file the pin
-    /// names. The caller verified the bundle.
+    /// attachment message, and with `app` (its name, icon hash and plaintext app hash) the
+    /// message starts the app. Without `app` it is an app room's published bundle (S6), a plain
+    /// file the pin names. The caller verified the bundle.
     pub(crate) async fn scoped_send_app(
         &self,
         room_id: &str,
         channel_id: &str,
         file_name: String,
         bundle: Vec<u8>,
-        app: Option<(String, Option<[u8; 32]>)>,
+        app: Option<(String, Option<[u8; 32]>, [u8; 32])>,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         let room_id = super::scoped_spaces::parse_scoped_room_id(room_id)?;
         let channel_id = super::scoped_spaces::parse_scoped_channel_id(channel_id)?;
@@ -931,8 +931,8 @@ impl DesktopState {
             }
         };
         let prepared = started.elapsed();
-        if let Some((manifest_name, icon_hash)) = app
-            && let Err(error) = staged.start_app(&manifest_name, icon_hash)
+        if let Some((manifest_name, icon_hash, bundle_hash)) = app
+            && let Err(error) = staged.start_app(&manifest_name, icon_hash, bundle_hash)
         {
             device.lock();
             return Err(map_scoped_room_error(error));
@@ -2000,8 +2000,9 @@ struct ScopedAttachmentMessage<'a> {
     text: &'a str,
     refs: &'a [hub_core::channel_message_payload::TextRef],
     reply_to: Option<RoomOperationId>,
-    /// The mini app the message starts: the manifest's name and the bundle icon's hash.
-    app: Option<(String, Option<[u8; 32]>)>,
+    /// The mini app the message starts: the manifest's name, the bundle icon's hash and the
+    /// BLAKE3 hash of the plaintext bundle.
+    app: Option<(String, Option<[u8; 32]>, [u8; 32])>,
 }
 
 #[cfg(test)]

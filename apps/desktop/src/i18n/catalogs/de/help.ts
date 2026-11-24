@@ -186,6 +186,10 @@ export const helpMessages = {
           q: "Wenn ein Freundescode nicht mehr funktioniert",
           a: "Ein kurzer Freundescode gilt 24 Stunden und ändert sich täglich. Dein dauerhafter Code oder QR-Code funktioniert, bis du ihn änderst.",
         },
+        safetyWords: {
+          q: "Wenn du sicher sein willst, dass ein Freund wirklich er ist",
+          a: "Öffne sein Profil und wähle Sicherheitswörter prüfen. Vergleiche beide Reihen mit sechs Wörtern persönlich oder in einem Anruf. Wenn sie übereinstimmen, hat niemand seinen Kontoschlüssel ausgetauscht; wenn nicht, vertraue diesem Chat nicht und prüfe, wie du an seinen Code gekommen bist.",
+        },
       },
     },
     spaces: {
@@ -287,6 +291,10 @@ export const helpMessages = {
         appSize: {
           q: "Wenn eine Mini-App zu groß ist",
           a: "Eine Mini-App-Datei kann bis zu 10 MiB groß sein. Größere werden abgelehnt, bevor sie hinzugefügt werden.",
+        },
+        asksForWords: {
+          q: "Wenn eine Mini-App nach deinen Wiederherstellungswörtern fragt",
+          a: "Das ist ein Betrugsversuch. Eine Mini-App braucht niemals deine Wiederherstellungswörter, dein Passwort oder Kartendaten. Schließe sie und melde es der Person, die sie gesendet hat.",
         },
       },
     },

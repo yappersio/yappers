@@ -648,6 +648,8 @@ pub(super) struct PreparedWebxdcInstance {
     pub salt: hub_core::webxdc::WebxdcSalt,
     pub manifest_name: String,
     pub icon_hash: Option<[u8; 32]>,
+    /// BLAKE3 of the plaintext `.xdc` bytes named by the DM's app metadata.
+    pub bundle_hash: [u8; 32],
     pub bundle: hub_core::direct_message::DirectMessageAttachment,
     pub created_at_ms: u64,
 }

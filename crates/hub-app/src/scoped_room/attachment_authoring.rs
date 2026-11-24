@@ -260,7 +260,11 @@ impl ScopedStagedAttachments {
         &mut self,
         manifest_name: &str,
         icon_hash: Option<[u8; 32]>,
+        bundle_hash: [u8; 32],
     ) -> Result<hub_core::webxdc::WebxdcAppMeta, ScopedRoomError> {
+        if bundle_hash == [0; 32] {
+            return Err(ScopedRoomError::InvalidAppUpdate);
+        }
         let [bundle] = self.attachments.as_slice() else {
             return Err(ScopedRoomError::InvalidAppUpdate);
         };
@@ -280,6 +284,7 @@ impl ScopedStagedAttachments {
             manifest_name: hub_core::bounded::BoundedString::new(manifest_name.to_owned())
                 .map_err(|_| ScopedRoomError::InvalidAppUpdate)?,
             icon_hash,
+            bundle_hash,
         };
         app.validate_shape()
             .map_err(|_| ScopedRoomError::InvalidAppUpdate)?;

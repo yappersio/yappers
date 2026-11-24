@@ -29,11 +29,13 @@ import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { rememberCatalogSource } from "./catalogSources";
 import { WebxdcAppIcon } from "./WebxdcCard";
 import {
+  appRoomKey,
   closeWebxdcAdd,
   refreshAppRoom,
   refreshChannelApp,
   refreshWebxdcInstances,
   useWebxdcStore,
+  webxdcStore,
   type WebxdcChat,
   type WebxdcPinOptions,
 } from "./webxdcStore";
@@ -41,7 +43,7 @@ import {
 /**
  * Send `bundle` into `chat` as a new app: a DM instance, a channel message that starts one (S5),
  * or an app room's pinned app (S6; `pin` says whether it keeps the room's data). Answers the
- * instance's catalog key: the DM instance id, or null where the instance is resolved later.
+ * instance's catalog key, the id App info and the trust card's catalog badge read.
  */
 async function sendApp(chat: WebxdcChat, fileName: string, bundle: Uint8Array, pin: WebxdcPinOptions): Promise<string | null> {
   if (chat.kind === "dm") {
@@ -52,11 +54,11 @@ async function sendApp(chat: WebxdcChat, fileName: string, bundle: Uint8Array, p
   if (chat.kind === "room") {
     await webxdcSetChannelApp(chat.roomId, chat.channelId, fileName, bundle, pin);
     await refreshAppRoom(chat.roomId, chat.channelId);
-    return null;
+    return webxdcStore.getState().appRooms.get(appRoomKey(chat.roomId, chat.channelId))?.pin?.instance ?? null;
   }
   const operationId = await webxdcSendChannelInstance(chat.roomId, chat.channelId, fileName, bundle);
-  await refreshChannelApp(chat.roomId, chat.channelId, operationId);
-  return null;
+  const app = await refreshChannelApp(chat.roomId, chat.channelId, operationId);
+  return app?.instance ?? null;
 }
 
 type Step =

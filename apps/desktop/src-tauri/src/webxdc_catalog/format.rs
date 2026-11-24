@@ -2,9 +2,10 @@
 //! verified apps out. The network and command layers live in `fetch.rs` and
 //! `mod.rs`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ed25519_dalek::{Signature, VerifyingKey};
+use hub_core::webxdc::MINIAPP_HOST_API;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,7 +19,6 @@ pub(crate) const MAX_CATALOG_APPS: usize = 500;
 /// The S2 archive bound, compressed.
 pub(crate) const MAX_APP_BYTES: u64 = 10 * 1024 * 1024;
 /// The host's `webxdc.yappers.api`.
-pub(crate) const HOST_API: u16 = 1;
 pub(crate) const MAX_API: u16 = 1_000;
 
 const MAX_ID_BYTES: usize = 64;
@@ -29,6 +29,7 @@ const MAX_DESCRIPTION_BYTES: usize = 2_000;
 const MAX_VERSION_BYTES: usize = 32;
 const MAX_URL_BYTES: usize = 2_048;
 const MAX_LICENCE_BYTES: usize = 64;
+const MAX_LANGUAGES: usize = 16;
 
 const ICON_HOSTS: &[&str] = &[
     "raw.githubusercontent.com",
@@ -37,18 +38,18 @@ const ICON_HOSTS: &[&str] = &[
 ];
 const APP_HOSTS: &[&str] = &["github.com", "objects.githubusercontent.com"];
 
-/// The catalog's localized text. Both languages are required.
+/// The catalog's localized text: a map of BCP-47-ish language key to text.
+/// `en` is required; any other language is kept, and the renderer picks the
+/// person's locale with English as the fallback.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Localized {
-    pub(crate) en: String,
-    pub(crate) tr: String,
-}
+pub(crate) struct Localized(pub(crate) BTreeMap<String, String>);
 
-/// One signed catalog entry. The download URL, size and hash are authoritative
-/// only because they arrived inside the signed bytes.
+/// One signed catalog entry. Unknown fields are ignored: a later catalog may
+/// add `permissions`, a BLAKE3 hash or another language without breaking this
+/// host. The download URL, size and hash are authoritative because they
+/// arrived inside the signed bytes.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct CatalogApp {
     pub(crate) id: String,
     pub(crate) name: Localized,
@@ -95,7 +96,7 @@ impl From<&CatalogApp> for CatalogAppView {
             licence: app.licence.clone(),
             source: app.source.clone(),
             min_api: app.min_api,
-            supported: app.min_api <= HOST_API,
+            supported: app.min_api <= MINIAPP_HOST_API,
         }
     }
 }
@@ -118,7 +119,6 @@ pub(crate) enum CatalogError {
     InvalidJson,
     TooManyApps,
     InvalidApp,
-    DuplicateId,
     WrongHost,
 }
 
@@ -140,14 +140,14 @@ impl CatalogError {
             | Self::InvalidJson
             | Self::TooManyApps
             | Self::InvalidApp
-            | Self::DuplicateId
             | Self::WrongHost => "webxdc_catalog_invalid",
         }
     }
 }
 
-/// Verify the exact catalog bytes against the pinned key, then enforce every
-/// bound. The signature is checked before any JSON is parsed.
+/// Verify the exact catalog bytes against the pinned key, then keep every valid
+/// app. The signature is checked before any JSON is parsed; a broken or invalid
+/// entry is skipped alone, never the whole catalog.
 pub(crate) fn verify_catalog(
     bytes: &[u8],
     signature: &[u8],
@@ -160,19 +160,28 @@ pub(crate) fn verify_catalog(
     key.verify_strict(bytes, &signature)
         .map_err(|_| CatalogError::BadSignature)?;
 
-    let apps: Vec<CatalogApp> =
-        serde_json::from_slice(bytes).map_err(|_| CatalogError::InvalidJson)?;
-    if apps.len() > MAX_CATALOG_APPS {
+    #[derive(Deserialize)]
+    struct CatalogFile {
+        apps: Vec<serde_json::Value>,
+    }
+    let file: CatalogFile = serde_json::from_slice(bytes).map_err(|_| CatalogError::InvalidJson)?;
+    if file.apps.len() > MAX_CATALOG_APPS {
         return Err(CatalogError::TooManyApps);
     }
     let mut ids = BTreeSet::new();
-    for app in &apps {
-        validate_app(app)?;
-        if !ids.insert(app.id.as_str()) {
-            return Err(CatalogError::DuplicateId);
+    let mut kept = Vec::new();
+    for value in file.apps {
+        let Ok(mut app) = serde_json::from_value::<CatalogApp>(value) else {
+            continue;
+        };
+        sanitize_localized(&mut app.name);
+        sanitize_localized(&mut app.description);
+        if validate_app(&app).is_err() || !ids.insert(app.id.clone()) {
+            continue;
         }
+        kept.push(app);
     }
-    Ok(apps)
+    Ok(kept)
 }
 
 /// `catalog.sig` is 128 lowercase hex characters and may end with whitespace.
@@ -200,15 +209,9 @@ fn validate_app(app: &CatalogApp) -> Result<(), CatalogError> {
     if !valid_id(&app.id) {
         return Err(CatalogError::InvalidApp);
     }
-    if !bounded_text(&app.name.en, MAX_NAME_CHARS, MAX_NAME_BYTES)
-        || !bounded_text(&app.name.tr, MAX_NAME_CHARS, MAX_NAME_BYTES)
-        || !bounded_text(
-            &app.description.en,
-            MAX_DESCRIPTION_CHARS,
-            MAX_DESCRIPTION_BYTES,
-        )
-        || !bounded_text(
-            &app.description.tr,
+    if !valid_localized(&app.name, MAX_NAME_CHARS, MAX_NAME_BYTES)
+        || !valid_localized(
+            &app.description,
             MAX_DESCRIPTION_CHARS,
             MAX_DESCRIPTION_BYTES,
         )
@@ -256,6 +259,47 @@ fn bounded_text(value: &str, max_chars: usize, max_bytes: usize) -> bool {
         && value.chars().count() <= max_chars
         && value.len() <= max_bytes
         && !value.chars().any(char::is_control)
+}
+
+/// Keep English and as many other valid-tag languages as the cap allows. Extra
+/// languages and bad tags are dropped silently; text bounds are checked when
+/// the app is validated, so a bad `en` makes the app invalid.
+fn sanitize_localized(value: &mut Localized) {
+    let mut kept = BTreeMap::new();
+    if let Some(en) = value.0.remove("en") {
+        kept.insert("en".to_owned(), en);
+    }
+    for (language, text) in std::mem::take(&mut value.0) {
+        if kept.len() >= MAX_LANGUAGES {
+            break;
+        }
+        if valid_language(&language) {
+            kept.insert(language, text);
+        }
+    }
+    value.0 = kept;
+}
+
+/// Every language's text obeys the same bound; `en` must be present and every
+/// key is one BCP-47-ish tag. A future `de` or `pt-BR` is just another entry.
+fn valid_localized(value: &Localized, max_chars: usize, max_bytes: usize) -> bool {
+    (1..=MAX_LANGUAGES).contains(&value.0.len())
+        && value
+            .0
+            .get("en")
+            .is_some_and(|text| bounded_text(text, max_chars, max_bytes))
+        && value.0.iter().all(|(language, text)| {
+            valid_language(language) && bounded_text(text, max_chars, max_bytes)
+        })
+}
+
+fn valid_language(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (2..=35).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
 
 fn valid_version(value: &str) -> bool {
@@ -380,17 +424,18 @@ mod tests {
         SigningKey::from_bytes(&[seed; 32])
     }
 
+    fn localized(en: &str, tr: &str) -> Localized {
+        Localized(BTreeMap::from([
+            ("en".to_owned(), en.to_owned()),
+            ("tr".to_owned(), tr.to_owned()),
+        ]))
+    }
+
     fn sample_app(id: &str) -> CatalogApp {
         CatalogApp {
             id: id.to_owned(),
-            name: Localized {
-                en: "Checklist".to_owned(),
-                tr: "Yapılacaklar".to_owned(),
-            },
-            description: Localized {
-                en: "A shared list.".to_owned(),
-                tr: "Ortak bir liste.".to_owned(),
-            },
+            name: localized("Checklist", "Yapılacaklar"),
+            description: localized("A shared list.", "Ortak bir liste."),
             icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icons/checklist.png"
                 .to_owned(),
             version: "1.0.0".to_owned(),
@@ -405,7 +450,11 @@ mod tests {
     }
 
     fn signed(apps: &[CatalogApp]) -> (Vec<u8>, Vec<u8>) {
-        let bytes = serde_json::to_vec(apps).unwrap();
+        signed_json(serde_json::json!({ "apps": apps }))
+    }
+
+    fn signed_json(value: serde_json::Value) -> (Vec<u8>, Vec<u8>) {
+        let bytes = serde_json::to_vec(&value).unwrap();
         let signature = signing_key(7).sign(&bytes);
         let signature = data_encoding::HEXLOWER.encode(signature.to_bytes().as_ref());
         (bytes, signature.into_bytes())
@@ -483,32 +532,44 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_download_host_is_refused() {
+    fn a_wrong_download_host_is_skipped() {
         let mut app = sample_app("org.yappers.checklist");
         app.url = "https://example.com/checklist.xdc".to_owned();
         let (bytes, signature) = signed(&[app]);
-        assert_eq!(
-            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
-            Err(CatalogError::WrongHost)
+        assert!(
+            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key())
+                .unwrap()
+                .is_empty()
         );
     }
 
     #[test]
-    fn a_wrong_icon_host_is_refused() {
+    fn a_wrong_icon_host_is_skipped() {
         let mut app = sample_app("org.yappers.checklist");
         app.icon = "https://example.com/icon.png".to_owned();
         let (bytes, signature) = signed(&[app]);
-        assert_eq!(
-            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
-            Err(CatalogError::WrongHost)
+        assert!(
+            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key())
+                .unwrap()
+                .is_empty()
         );
     }
 
     #[test]
-    fn field_bounds_are_enforced() {
+    fn field_bounds_are_enforced_per_app() {
         let cases: Vec<fn(&mut CatalogApp)> = vec![
-            |app| app.name.en = "a".repeat(MAX_NAME_CHARS + 1),
-            |app| app.description.tr = "a".repeat(MAX_DESCRIPTION_CHARS + 1),
+            |app| {
+                _ = app
+                    .name
+                    .0
+                    .insert("en".to_owned(), "a".repeat(MAX_NAME_CHARS + 1))
+            },
+            |app| {
+                _ = app
+                    .description
+                    .0
+                    .insert("tr".to_owned(), "a".repeat(MAX_DESCRIPTION_CHARS + 1))
+            },
             |app| app.version = "1.0".to_owned(),
             |app| app.sha256 = "A".repeat(64),
             |app| app.size = 0,
@@ -521,38 +582,92 @@ mod tests {
             let mut app = sample_app("org.yappers.checklist");
             mutate(&mut app);
             let (bytes, signature) = signed(&[app]);
-            assert_eq!(
-                verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
-                Err(CatalogError::InvalidApp)
+            assert!(
+                verify_catalog(&bytes, &signature, &signing_key(7).verifying_key())
+                    .unwrap()
+                    .is_empty()
             );
         }
     }
 
     #[test]
-    fn a_duplicate_id_is_refused() {
+    fn a_duplicate_id_keeps_the_first_app() {
         let (bytes, signature) = signed(&[
             sample_app("org.yappers.checklist"),
             sample_app("org.yappers.checklist"),
         ]);
+        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        assert_eq!(verified.len(), 1);
+        assert_eq!(verified[0].id, "org.yappers.checklist");
+    }
+
+    #[test]
+    fn unknown_fields_and_another_language_parse() {
+        let mut value = serde_json::to_value(sample_app("org.yappers.checklist")).unwrap();
+        value["extra"] = serde_json::json!(true);
+        value["name"]["de"] = serde_json::json!("Checkliste");
+        value["description"]["de"] = serde_json::json!("Eine gemeinsame Liste.");
+        let (bytes, signature) = signed_json(serde_json::json!({
+            "apps": [value],
+            "later": { "permissions": ["net"] }
+        }));
+        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        assert_eq!(verified.len(), 1);
         assert_eq!(
-            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
-            Err(CatalogError::DuplicateId)
+            verified[0].name.0.get("de").map(String::as_str),
+            Some("Checkliste")
         );
     }
 
     #[test]
-    fn an_unknown_field_is_refused() {
-        let mut value = serde_json::to_value(sample_app("org.yappers.checklist")).unwrap();
-        value["extra"] = serde_json::json!(true);
-        let bytes = serde_json::to_vec(&[value]).unwrap();
-        let signature = signing_key(7).sign(&bytes);
-        let signature = data_encoding::HEXLOWER
-            .encode(signature.to_bytes().as_ref())
-            .into_bytes();
+    fn a_missing_english_text_skips_that_app() {
+        let mut app = sample_app("org.yappers.checklist");
+        app.name.0.remove("en");
+        let good = sample_app("org.yappers.good");
+        let (bytes, signature) = signed(&[app, good]);
+        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        assert_eq!(verified.len(), 1);
+        assert_eq!(verified[0].id, "org.yappers.good");
+    }
+
+    #[test]
+    fn one_bad_app_does_not_refuse_the_others() {
+        let good = sample_app("org.yappers.good");
+        let mut many = sample_app("org.yappers.many");
+        for index in 0..20 {
+            many.name
+                .0
+                .insert(format!("l{index}"), format!("Name {index}"));
+        }
+        let mut bad_tag = sample_app("org.yappers.badtag");
+        bad_tag
+            .name
+            .0
+            .insert("bad tag!".to_owned(), "Bad".to_owned());
+        let mut overlong = sample_app("org.yappers.overlong");
+        overlong
+            .name
+            .0
+            .insert("en".to_owned(), "a".repeat(MAX_NAME_CHARS + 1));
+        let mut missing_field = serde_json::to_value(sample_app("org.yappers.missing")).unwrap();
+        missing_field.as_object_mut().unwrap().remove("version");
+        let (bytes, signature) = signed_json(serde_json::json!({
+            "apps": [
+                serde_json::to_value(&many).unwrap(),
+                serde_json::to_value(&bad_tag).unwrap(),
+                serde_json::to_value(&overlong).unwrap(),
+                missing_field,
+                serde_json::to_value(&good).unwrap()
+            ]
+        }));
+        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        let ids: Vec<&str> = verified.iter().map(|app| app.id.as_str()).collect();
         assert_eq!(
-            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
-            Err(CatalogError::InvalidJson)
+            ids,
+            ["org.yappers.many", "org.yappers.badtag", "org.yappers.good"]
         );
+        assert_eq!(verified[0].name.0.len(), MAX_LANGUAGES);
+        assert!(!verified[1].name.0.contains_key("bad tag!"));
     }
 
     #[test]
@@ -585,7 +700,7 @@ mod tests {
         let older = CatalogAppView::from(&sample_app("a"));
         assert!(older.supported);
         let mut newer = sample_app("b");
-        newer.min_api = HOST_API + 1;
+        newer.min_api = MINIAPP_HOST_API + 1;
         assert!(!CatalogAppView::from(&newer).supported);
     }
 

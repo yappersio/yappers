@@ -270,6 +270,7 @@ fn hold_instance(account: &TestAccount, room_id: RoomId, channel_id: RoomChannel
         salt: [6; 32],
         manifest_name: "Board".to_owned(),
         icon_hash: None,
+        bundle_hash: [3; 32],
         bundle: hub_store::WebxdcBundleRef {
             content_id: hub_core::ids::ContentId::from_bytes([7; 32]),
             ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([8; 32]),

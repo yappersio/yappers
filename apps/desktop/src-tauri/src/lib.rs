@@ -43,6 +43,7 @@ mod dm_attachment_commands;
 mod dm_call_commands;
 mod dm_history_share_commands;
 mod friend_request_settings_commands;
+mod friend_safety_commands;
 mod group_commands;
 mod heap_trim;
 #[cfg(windows)]
@@ -1104,6 +1105,8 @@ pub fn run() {
             short_code_commands::resolve_short_code,
             friend_request_settings_commands::friend_request_sources,
             friend_request_settings_commands::set_friend_request_sources,
+            friend_safety_commands::friend_safety_words,
+            friend_safety_commands::set_friend_safety_verified,
             short_code_commands::request_friend_by_code,
             short_code_commands::request_friend_from_space,
             short_code_commands::join_space_by_code,

@@ -159,6 +159,18 @@ pub fn display_safe(text: &str) -> String {
     crate::display_text::display_safe(text)
 }
 
+/// The one app identity: BLAKE3-256 of the exact plaintext `.xdc` bytes. The
+/// trust gate, an app room pin and the wire metadata all use this function.
+#[must_use]
+pub fn app_bundle_hash(bundle: &[u8]) -> [u8; 32] {
+    *blake3::hash(bundle).as_bytes()
+}
+
+/// The one host API number: the catalog's `minApi`, the manifest's
+/// `[yappers] min_api`, and `window.webxdc.yappers.api` all read this. It only
+/// increases; a new capability or request method that apps may require bumps it.
+pub const MINIAPP_HOST_API: u16 = 1;
+
 /// An app instance id: random bytes, never all zero.
 pub type WebxdcInstanceId = [u8; WEBXDC_INSTANCE_ID_BYTES];
 
@@ -169,6 +181,13 @@ pub type WebxdcSalt = [u8; WEBXDC_SALT_BYTES];
 /// extension region in even field 4 (field 14 of a channel message), so an
 /// older build ignores it and shows the bundle as a plain attachment.
 /// `content_id` names which of the DM's files is the bundle.
+///
+/// Reservations (B4, 2026-11-23): `webxdc.yappers.request` and
+/// `YappersRequestError` are reserved names; `[yappers]` table schema v1 is the
+/// only manifest table; DM extension fields 6+ and channel extension fields 16+
+/// are reserved for future app metadata; `DirectMessageAppUpdate.ext` field 2
+/// is reserved for host attestations; the HKDF salt `hub.miniapp-wallet.v1` is
+/// reserved for the future wallet seed. None of these exists in the 0.0.2 host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebxdcAppMeta {
     pub instance: WebxdcInstanceId,
@@ -178,6 +197,9 @@ pub struct WebxdcAppMeta {
     /// The BLAKE3 hash of the bundle's `icon.png` or `icon.jpg`, absent when
     /// the bundle has no icon.
     pub icon_hash: Option<[u8; 32]>,
+    /// BLAKE3 of the plaintext `.xdc` bytes: the same app content hash an app
+    /// room pin names, so one app trusted here is trusted in every chat.
+    pub bundle_hash: [u8; 32],
 }
 
 impl WebxdcAppMeta {
@@ -187,6 +209,7 @@ impl WebxdcAppMeta {
             || all_zero(self.content_id.as_bytes())
             || self.manifest_name.as_str().chars().any(char::is_control)
             || self.icon_hash.is_some_and(|hash| all_zero(&hash))
+            || all_zero(&self.bundle_hash)
         {
             return Err(WebxdcShapeError::InvalidInstance);
         }
@@ -217,7 +240,8 @@ impl WebxdcSeen {
 /// One state update: the instance, the author's per-device sequence, the JSON
 /// payload, the summary and the causal set the author had seen. The author
 /// itself is never in the body; every receiver takes it from the signed
-/// packet or lane.
+/// packet or lane. `ext` field 2 is reserved for future host attestations
+/// (`update.yappers.host`); the 0.0.2 host writes no field there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessageAppUpdate {
     pub version: WireVersion,

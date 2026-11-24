@@ -348,6 +348,14 @@ export interface AccountBackupStatus {
   oldBackupsKept: boolean;
 }
 
+/** What one trust change did; `alreadyKnown` is an honest no-op for the UI. */
+export type BackupTrustChange = "recorded" | "alreadyKnown" | "stale";
+
+export interface SetBackupBuddiesResult {
+  status: AccountBackupStatus;
+  outcome: BackupTrustChange;
+}
+
 function backupCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -389,9 +397,20 @@ export async function loadAccountBackupStatus(): Promise<AccountBackupStatus> {
   return readStatus(await invoke<unknown>("account_backup_status"));
 }
 
+function readTrustChange(value: unknown): BackupTrustChange {
+  if (value === "recorded" || value === "alreadyKnown" || value === "stale") return value;
+  throw { code: "backup_status_unavailable" };
+}
+
+function readSetResult(value: unknown): SetBackupBuddiesResult {
+  if (typeof value !== "object" || value === null) throw { code: "backup_status_unavailable" };
+  const result = value as Record<string, unknown>;
+  return { status: readStatus(result.status), outcome: readTrustChange(result.outcome) };
+}
+
 /** Trusts or stops trusting friends with this account's backup; the root signs each change. */
-export async function setBackupBuddies(accountId: string, peerAccountIds: string[], trusted: boolean, rootPassword: string): Promise<AccountBackupStatus> {
-  return readStatus(await invoke<unknown>("set_backup_buddies", {
+export async function setBackupBuddies(accountId: string, peerAccountIds: string[], trusted: boolean, rootPassword: string): Promise<SetBackupBuddiesResult> {
+  return readSetResult(await invoke<unknown>("set_backup_buddies", {
     accountId, peerAccountIds, trusted, rootPassword: rootPasswordArgument(rootPassword),
   }));
 }

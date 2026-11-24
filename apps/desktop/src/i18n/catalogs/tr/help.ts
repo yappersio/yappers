@@ -182,6 +182,10 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Bir arkadaş kodu çalışmıyorsa",
           a: "Kısa arkadaş kodu 24 saat geçerlidir ve her gün değişir. Kalıcı kodun ya da QR'ın, sen değiştirene kadar çalışır.",
         },
+        safetyWords: {
+          q: "Bir arkadaşın gerçekten o olduğundan emin olmak istersen",
+          a: "Profilini aç ve Güvenlik kelimelerini doğrula'yı seç. İki satır altı kelimeyi yüz yüze ya da aramada karşılaştır. Eşleşiyorsa kimse hesap anahtarını değiştirmedi; eşleşmiyorsa o sohbete güvenme ve kodunu nasıl aldığını kontrol et.",
+        },
       },
     },
     spaces: {
@@ -283,6 +287,10 @@ export const helpMessages: MessageCatalog["help"] = {
         appSize: {
           q: "Bir mini uygulama çok büyükse",
           a: "Bir mini uygulama dosyası en fazla 10 MiB olabilir. Daha büyükleri eklenmeden önce reddedilir.",
+        },
+        asksForWords: {
+          q: "Bir mini uygulama kurtarma kelimelerini isterse",
+          a: "Bu bir dolandırıcılıktır. Bir mini uygulama kurtarma kelimelerini, parolanı veya kart bilgilerini asla istemez. Kapat ve gönderene bildir.",
         },
       },
     },

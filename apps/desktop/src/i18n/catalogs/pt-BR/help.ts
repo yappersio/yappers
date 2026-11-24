@@ -186,6 +186,10 @@ export const helpMessages = {
           q: "Se um código de amigo parar de funcionar",
           a: "Um código de amigo curto dura 24 horas e muda todos os dias. Seu código permanente ou QR funciona até você mudá-lo.",
         },
+        safetyWords: {
+          q: "Se você quiser ter certeza de que um amigo é mesmo ele",
+          a: "Abra o perfil dele e escolha Verificar palavras de segurança. Compare as duas linhas de seis palavras pessoalmente ou em uma chamada. Se coincidirem, ninguém trocou a chave da conta; se não, não confie nessa conversa e verifique como você conseguiu o código.",
+        },
       },
     },
     spaces: {
@@ -287,6 +291,10 @@ export const helpMessages = {
         appSize: {
           q: "Se um miniapp for grande demais",
           a: "Um arquivo de miniapp pode ter até 10 MiB. Os maiores são recusados antes de serem adicionados.",
+        },
+        asksForWords: {
+          q: "Se um miniapp pedir suas palavras de recuperação",
+          a: "É um golpe. Um miniapp nunca precisa das suas palavras de recuperação, da sua senha ou dos dados do seu cartão. Feche-o e avise a pessoa que o enviou.",
         },
       },
     },

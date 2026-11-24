@@ -71,6 +71,15 @@ it("explains the retryable unsynced friend request in every locale", () => {
   expect(presentCommandError("pt-BR", "friend_request_not_synced").message).toBe("Este pedido ainda não chegou a este dispositivo. Tente de novo em instantes.");
 });
 
+it("explains a mini app that needs a newer host or has a mismatched file", () => {
+  expect(presentCommandError("en", "webxdc_needs_newer_app").message).toContain("newer Yappers");
+  expect(presentCommandError("tr", "webxdc_needs_newer_app").message).toContain("daha yeni bir Yappers");
+  expect(presentCommandError("en", "webxdc_bundle_mismatch").message).toContain("does not match");
+  expect(presentCommandError("tr", "webxdc_bundle_mismatch").message).toContain("eşleşmiyor");
+  expect(presentCommandError("en", "webxdc_bundle_changed").message).toContain("changed");
+  expect(presentCommandError("tr", "webxdc_bundle_changed").message).toContain("değişti");
+});
+
 it("covers every mini app catalog refusal in every locale", () => {
   const codes = [
     "webxdc_catalog_not_configured", "webxdc_catalog_privacy_required", "webxdc_catalog_not_fetched",

@@ -390,13 +390,59 @@ fn locator(
 }
 
 fn routes() -> (DirectAddresses, RelayUrls) {
+    routes_at("127.0.0.1:4000")
+}
+
+fn routes_at(address: &str) -> (DirectAddresses, RelayUrls) {
     (
         DirectAddresses::new(vec![
-            hub_core::bounded::BoundedString::new("127.0.0.1:4000".to_owned()).unwrap(),
+            hub_core::bounded::BoundedString::new(address.to_owned()).unwrap(),
         ])
         .unwrap(),
         RelayUrls::new(vec![]).unwrap(),
     )
+}
+
+/// HUNT-sync-backup-8: a restore/backup hint is filtered exactly like a stranger-named address:
+/// in privacy mode no public direct address is dialed and an untrusted relay is dropped.
+#[test]
+fn a_privacy_restore_hint_never_dials_a_public_direct_address() {
+    let local = iroh::EndpointId::from_bytes(endpoint_id(1).as_bytes()).unwrap();
+    let remote = hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[9; 32]).public())
+        .with_ip_addr("9.9.9.9:4433".parse().unwrap())
+        .with_ip_addr("192.168.1.20:4433".parse().unwrap())
+        .with_relay_url("https://evil.example/".parse().unwrap());
+    let open = dialable_remote(remote.clone(), local, false).unwrap();
+    assert_eq!(
+        open.ip_addrs().copied().collect::<Vec<_>>(),
+        vec![
+            "9.9.9.9:4433".parse().unwrap(),
+            "192.168.1.20:4433".parse().unwrap()
+        ],
+        "normal mode keeps the friend's hint as given"
+    );
+    let private = dialable_remote(remote, local, true).unwrap();
+    assert_eq!(
+        private.ip_addrs().copied().collect::<Vec<_>>(),
+        vec!["192.168.1.20:4433".parse().unwrap()],
+        "privacy mode never dials the public direct address"
+    );
+    assert_eq!(
+        private.relay_urls().count(),
+        0,
+        "an untrusted relay is dropped"
+    );
+    let id_only = hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[8; 32]).public());
+    assert_eq!(
+        dialable_remote(id_only.clone(), local, false),
+        Some(id_only.clone()),
+        "normal mode keeps an id-only dial for pkarr"
+    );
+    assert_eq!(
+        dialable_remote(id_only.clone(), local, true),
+        Some(id_only),
+        "privacy mode also allows an id-only dial"
+    );
 }
 
 /// Candidates from non-friends are refused before they take a read slot, and each friend
@@ -450,15 +496,42 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
         "no refused hint queued a candidate"
     );
 
-    // The friend takes one slot, from whichever of its devices answers first.
+    // The friend takes one slot; a newer device of the same friend replaces the stored address
+    // without adding a second candidate.
     let admitted = handler.admit(&hint, endpoint_id(10), now).unwrap();
     assert_eq!(admitted.id.as_bytes(), endpoint_id(10).as_bytes());
     assert_eq!(candidates.try_recv().unwrap().0, admitted);
     let sibling = holder_hint(&friend, &restore, endpoint_id(12), routes());
+    let sibling = handler.admit(&sibling, endpoint_id(12), now).unwrap();
+    assert_eq!(sibling.id.as_bytes(), endpoint_id(12).as_bytes());
+    assert!(candidates.try_recv().is_err(), "still one candidate");
     assert_eq!(
-        handler.admit(&sibling, endpoint_id(12), now),
+        handler
+            .current(peer(9))
+            .map(|address| *address.id.as_bytes()),
+        Some(*endpoint_id(12).as_bytes())
+    );
+    let same = holder_hint(&friend, &restore, endpoint_id(12), routes());
+    assert_eq!(
+        handler.admit(&same, endpoint_id(12), now),
         Err("restore hint holder already queued")
     );
+    // The same device at a new address replaces its stored one; only the identical address is
+    // refused.
+    let moved = holder_hint(
+        &friend,
+        &restore,
+        endpoint_id(12),
+        routes_at("127.0.0.1:4001"),
+    );
+    handler.admit(&moved, endpoint_id(12), now).unwrap();
+    assert_eq!(
+        handler
+            .current(peer(9))
+            .and_then(|address| address.ip_addrs().next().map(|socket| socket.to_string())),
+        Some("127.0.0.1:4001".to_owned())
+    );
+    assert!(candidates.try_recv().is_err(), "still one candidate");
 
     // Friends past the limit are refused, and every admitted friend was queued.
     for index in 1..MAX_RENDEZVOUS_HOLDERS {
@@ -496,6 +569,46 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
         queued += 1;
     }
     assert_eq!(queued, MAX_RENDEZVOUS_HOLDERS - 1);
+}
+
+/// LOW-2: a hint newer than the address a failing dial took is queued again once, so a
+/// sibling's fresh route is not lost when `release` clears the holder.
+#[test]
+fn a_newer_hint_survives_a_failed_dial_release() {
+    let owner = Arc::new(secrets(ALICE_WORDS));
+    let (claimant, nonce) = (endpoint_id(1), [0x44; 32]);
+    let (handler, mut candidates) = RendezvousHandler::new(nonce, claimant, Arc::clone(&owner));
+    let now = unix_now_ms_saturating();
+    let restore = locator(owner.account_id(), nonce, claimant, now);
+    let friend = owner.grant_for(peer(9)).unwrap();
+    let hint = holder_hint(&friend, &restore, endpoint_id(10), routes());
+    handler.admit(&hint, endpoint_id(10), now).unwrap();
+    let (first, holder) = candidates.try_recv().unwrap();
+    assert_eq!(handler.current(holder).unwrap(), first);
+    // The same device answers from a new address while the first dial is in flight.
+    let moved = holder_hint(
+        &friend,
+        &restore,
+        endpoint_id(10),
+        routes_at("127.0.0.1:4001"),
+    );
+    handler.admit(&moved, endpoint_id(10), now).unwrap();
+    assert!(
+        candidates.try_recv().is_err(),
+        "a hint updates, it does not add"
+    );
+    handler.release(holder);
+    let (requeued, requeued_holder) = candidates.try_recv().unwrap();
+    assert_eq!(requeued_holder, holder);
+    assert_eq!(
+        requeued.ip_addrs().next().map(|socket| socket.to_string()),
+        Some("127.0.0.1:4001".to_owned()),
+        "the newer address is dialed instead of the failed one"
+    );
+    // After the retry is taken, a second failure with no newer hint is not queued again.
+    assert_eq!(handler.current(holder).unwrap(), requeued);
+    handler.release(holder);
+    assert!(candidates.try_recv().is_err(), "requeued only once");
 }
 
 /// #2: a friend whose retrieve kept nothing is released, so its next hint is admitted again

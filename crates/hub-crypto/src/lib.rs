@@ -31,6 +31,7 @@ pub mod envelope;
 pub mod error;
 /// Root authorization for friend-assisted history on its independent carrier.
 pub mod friend_recovery;
+pub mod friend_safety;
 pub mod governance;
 pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
