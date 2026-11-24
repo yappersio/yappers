@@ -138,15 +138,11 @@ impl Faults {
             Ok(threads) => record.check(
                 "frozen",
                 true,
-                format!(
-                    "{threads} {} of process {pid} suspended on {}",
-                    if slot.is_remote() {
-                        "process"
-                    } else {
-                        "threads"
-                    },
-                    slot.host.name
-                ),
+                if slot.is_remote() {
+                    format!("process {pid} suspended on {}", slot.host.name)
+                } else {
+                    format!("{threads} threads of process {pid} suspended")
+                },
             ),
             Err(error) => {
                 record.check("frozen", false, error);
