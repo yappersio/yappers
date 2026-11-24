@@ -52,6 +52,17 @@ pub(crate) struct AppRoomView {
     pub(crate) instance: Option<WebxdcInstance>,
 }
 
+/// The conversation an app's `sendToChat` draft lands in, as encoded ids the
+/// bridge can hand to the composer's staging path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WebxdcDraftTarget {
+    Dm(String),
+    Space {
+        space_id: String,
+        channel_id: String,
+    },
+}
+
 /// Webxdc S6: one "Set app / Change app" of an app room.
 pub(crate) struct ChannelAppChange<'a> {
     pub(crate) room_id: &'a str,
@@ -87,6 +98,9 @@ pub(crate) enum WebxdcHostError {
     /// The mini app bundle changed since the UI trusted it; it never runs.
     #[error("the mini app bundle changed since it was trusted")]
     BundleChanged,
+    /// `sendToChat` in an app room whose channel names no linked chat.
+    #[error("the app's channel has no linked chat")]
+    NoChat,
     #[error("the mini app state is unavailable")]
     StateUnavailable,
 }
@@ -272,6 +286,57 @@ impl DesktopState {
             .send_app_realtime(instance, frame)
             .await
             .map_err(|_| DesktopStateError::Webxdc("webxdc_unavailable"))
+    }
+
+    /// The conversation `sendToChat` drafts into: the DM's friend, or the text
+    /// channel a channel app shares. An app room uses its linked chat when it
+    /// has one; otherwise the app gets a clear refusal.
+    pub(crate) fn webxdc_draft_target(
+        &self,
+        account: AccountId,
+        instance_hex: &str,
+    ) -> Result<WebxdcDraftTarget, WebxdcHostError> {
+        let instance =
+            decode_instance_hex(instance_hex).ok_or(WebxdcHostError::InstanceUnavailable)?;
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(|_| WebxdcHostError::StateUnavailable)?
+            .ok_or(WebxdcHostError::InstanceUnavailable)?;
+        match record.place {
+            hub_store::WebxdcPlace::Dm { peer, .. } => {
+                Ok(WebxdcDraftTarget::Dm(super::encode_id(peer.as_bytes())))
+            }
+            hub_store::WebxdcPlace::Channel {
+                room_id,
+                channel_id,
+                ..
+            } => Ok(WebxdcDraftTarget::Space {
+                space_id: super::encode_id(room_id.as_bytes()),
+                channel_id: super::encode_id(channel_id.as_bytes()),
+            }),
+            hub_store::WebxdcPlace::AppRoom {
+                room_id,
+                channel_id,
+                ..
+            } => {
+                let channels = self
+                    .app
+                    .scoped_rooms()
+                    .channels(room_id)
+                    .map_err(|_| WebxdcHostError::StateUnavailable)?;
+                let chat = channels
+                    .into_iter()
+                    .find(|channel| channel.channel_id == channel_id)
+                    .and_then(|channel| channel.chat_channel_id)
+                    .ok_or(WebxdcHostError::NoChat)?;
+                Ok(WebxdcDraftTarget::Space {
+                    space_id: super::encode_id(room_id.as_bytes()),
+                    channel_id: super::encode_id(chat.as_bytes()),
+                })
+            }
+        }
     }
 
     /// Open the persisted storage for `instance`, its record and bundle, and

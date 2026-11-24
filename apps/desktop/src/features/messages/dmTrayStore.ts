@@ -97,6 +97,8 @@ export interface DmTrayController {
   ): Promise<AdoptOutcome>;
   remove(target: DmTrayTarget, index: number): Promise<void>;
   clear(target: DmTrayTarget): Promise<void>;
+  /** Takes a selection the host already staged for this conversation (a Yapp's `sendToChat`). */
+  adoptExternal(target: DmTrayTarget, selection: SpaceAttachmentSelection): void;
   /**
    * Takes the files for a send: the tray empties, and the backend's selection is left for the
    * send to consume (a failed send keeps it for a retry).
@@ -200,6 +202,16 @@ export function createDmTray(dependencies: DmTrayDependencies): DmTrayController
           };
         },
       );
+    },
+    adoptExternal(target, selection) {
+      const key = dmTrayKey(target);
+      const held = trayOf(key);
+      if (held.selection !== null && held.selection.selectionToken !== selection.selectionToken) {
+        void dependencies
+          .discard(target.peerAccountId, held.selection.selectionToken)
+          .catch(() => undefined);
+      }
+      put(key, { ...held, selection, errorCode: null });
     },
     clear(target) {
       const held = trayOf(dmTrayKey(target)).selection;

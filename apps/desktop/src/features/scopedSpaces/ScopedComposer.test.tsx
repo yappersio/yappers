@@ -5,6 +5,7 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 import type { ComposerReply } from "../composer/replyModel";
+import { drainWebxdcDraft, receiveWebxdcDraft } from "../webxdc/webxdcDraft";
 
 import {
   createScopedComposerLifetime,
@@ -135,6 +136,20 @@ function render({ readOnly = false, editing = null }: { readOnly?: boolean; edit
 
 // Design-system 6.50 and 10.2, over P1E's HubComposer.
 describe("ScopedComposer", () => {
+  it("shows a Yapp's sendToChat text as this channel's draft", () => {
+    const target = { kind: "space" as const, spaceId: SPACE_ID, channelId: CHANNEL_ID };
+    receiveWebxdcDraft({
+      instance: "e".repeat(32),
+      target,
+      text: "The poll result is ready",
+      selection: null,
+    });
+    const input = byRole(render(), "textbox", "Message #news");
+    expect(input).not.toBeNull();
+    expect(textContent(input!)).toContain("The poll result is ready");
+    drainWebxdcDraft(target);
+  });
+
   it("is a named multi-line input with attach and send", () => {
     const html = render();
     expect(byRole(html, "textbox", "Message #news")).not.toBeNull();

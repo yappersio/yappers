@@ -3,14 +3,27 @@ import source from "../src-tauri/src/webxdc/webxdc.js?raw";
 
 type Delivered = { serial: number };
 
+type ChatMessage = {
+  text?: string;
+  file?: { name?: string; blob?: Blob; base64?: string; plainText?: string };
+};
+
 type Page = {
   webxdc: {
     setUpdateListener: (
       callback: (update: Delivered) => void,
       serial?: number,
     ) => Promise<void>;
+    sendToChat: (message: ChatMessage) => Promise<void>;
+    importFiles: (filter?: {
+      mimeTypes?: string[];
+      extensions?: string[];
+      multiple?: boolean;
+    }) => Promise<unknown[]>;
   };
   __webxdcReceiveUpdate: (update: Delivered) => void;
+  __webxdcSendToChatResult: (id: string, error: string | null) => void;
+  __webxdcImportFilesResult: (id: string, files: unknown) => void;
 };
 
 /** The page, and every bridge message it posted (parsed). */
@@ -39,6 +52,71 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 function deliver(page: Page, serials: number[]): void {
   for (const serial of serials) page.__webxdcReceiveUpdate({ serial });
 }
+
+describe("webxdc.sendToChat and webxdc.importFiles", () => {
+  it("posts one text draft and resolves when the host placed it", async () => {
+    const { page, posted } = load();
+    const promise = page.webxdc.sendToChat({ text: "hello" });
+    const message = posted[0] as { id: string; type: string; text: string };
+    expect(message.type).toBe("send-to-chat");
+    expect(message.text).toBe("hello");
+    page.__webxdcSendToChatResult(message.id, null);
+    await expect(promise).resolves.toBeUndefined();
+  });
+
+  it("sends a plain-text file as base64 pieces", async () => {
+    const { page, posted } = load();
+    const promise = page.webxdc.sendToChat({
+      text: "a file",
+      file: { name: "hello.txt", plainText: "hello" },
+    });
+    const message = posted[0] as { id: string; name: string; size: number; data: string };
+    expect(message.name).toBe("hello.txt");
+    expect(message.size).toBe(5);
+    expect(message.data).toBe(btoa("hello"));
+    page.__webxdcSendToChatResult(message.id, null);
+    await expect(promise).resolves.toBeUndefined();
+  });
+
+  it("rejects an invalid file instead of posting it", async () => {
+    const { page, posted } = load();
+    await expect(
+      page.webxdc.sendToChat({ file: { name: "empty.txt" } }),
+    ).rejects.toThrow("exactly one");
+    await expect(page.webxdc.sendToChat({ text: "" })).rejects.toThrow("needs text");
+    expect(posted).toEqual([]);
+  });
+
+  it("asks for filtered files and resolves an empty array when the pick is refused", async () => {
+    const { page, posted } = load();
+    const promise = page.webxdc.importFiles({
+      extensions: [".ics"],
+      mimeTypes: ["text/calendar"],
+      multiple: true,
+    });
+    const message = posted[0] as {
+      id: string;
+      type: string;
+      extensions: string[];
+      mimeTypes: string[];
+      multiple: boolean;
+    };
+    expect(message.type).toBe("import-files");
+    expect(message.extensions).toEqual([".ics"]);
+    expect(message.mimeTypes).toEqual(["text/calendar"]);
+    expect(message.multiple).toBe(true);
+    page.__webxdcImportFilesResult(message.id, null);
+    await expect(promise).resolves.toEqual([]);
+  });
+
+  it("rejects an invalid filter before asking the host", async () => {
+    const { page, posted } = load();
+    await expect(page.webxdc.importFiles({ extensions: ["ics"] })).rejects.toThrow(
+      "extension",
+    );
+    expect(posted).toEqual([]);
+  });
+});
 
 describe("webxdc update delivery (snapshot plus tail)", () => {
   it("asks the host for every stored update when the listener passes no serial", async () => {
