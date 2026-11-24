@@ -231,10 +231,13 @@ pub(super) fn decode_global_usage(encoded: &[u8]) -> Result<GlobalUsage, Message
 }
 
 pub(super) fn encode_conversation_usage(usage: ConversationUsage) -> Vec<u8> {
-    let mut encoded = Vec::with_capacity(2 + (2 * 8) + CHECKSUM_BYTES);
+    let mut encoded = Vec::with_capacity(2 + (5 * 8) + CHECKSUM_BYTES);
     encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
     encoded.extend_from_slice(&usage.records.to_be_bytes());
     encoded.extend_from_slice(&usage.bytes.to_be_bytes());
+    encoded.extend_from_slice(&usage.incoming_records.to_be_bytes());
+    encoded.extend_from_slice(&usage.incoming_bytes.to_be_bytes());
+    encoded.extend_from_slice(&usage.incoming_attachment_bytes.to_be_bytes());
     let checksum = checksum(CONVERSATION_USAGE_CHECKSUM_CONTEXT, &encoded);
     encoded.extend_from_slice(checksum.as_bytes());
     encoded
@@ -243,7 +246,7 @@ pub(super) fn encode_conversation_usage(usage: ConversationUsage) -> Vec<u8> {
 pub(super) fn decode_conversation_usage(
     encoded: &[u8],
 ) -> Result<ConversationUsage, MessageArchiveStoreError> {
-    if encoded.len() != 2 + (2 * 8) + CHECKSUM_BYTES {
+    if encoded.len() != 2 + (5 * 8) + CHECKSUM_BYTES {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let body_len = encoded.len() - CHECKSUM_BYTES;
@@ -259,8 +262,16 @@ pub(super) fn decode_conversation_usage(
     let usage = ConversationUsage {
         records: reader.u64()?,
         bytes: reader.u64()?,
+        incoming_records: reader.u64()?,
+        incoming_bytes: reader.u64()?,
+        incoming_attachment_bytes: reader.u64()?,
     };
-    if usage.records == 0 || usage.bytes == 0 || reader.remaining() != 0 {
+    if usage.records == 0
+        || usage.bytes == 0
+        || usage.incoming_records > usage.records
+        || usage.incoming_bytes > usage.bytes
+        || reader.remaining() != 0
+    {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     Ok(usage)

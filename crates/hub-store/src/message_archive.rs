@@ -1,5 +1,7 @@
-//! Device-local encrypted message history. The archive keeps every DM it admits (R-STORE-1):
-//! it has no age, count or byte limit, and only the user removes messages.
+//! Device-local encrypted message history. The archive keeps what it admits until the user
+//! removes it, with one bound against a peer: its incoming records and declared file bytes are
+//! capped per conversation, so an accepted sender cannot fill the disk alone. Local and outgoing
+//! messages are never bounded.
 
 mod admission;
 mod attachments;
@@ -55,9 +57,10 @@ pub use reactions::{ArchivedReaction, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROW
 pub use model::{
     ArchivedAppUpdate, ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit,
     ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, AttachmentIndexBackfill,
-    CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
-    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
-    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    CopiedArchiveMessage, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES, MAX_INCOMING_DM_ARCHIVE_BYTES,
+    MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchiveHistoryEntry,
+    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
+    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 
 #[cfg(test)]

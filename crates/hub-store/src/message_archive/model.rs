@@ -6,9 +6,19 @@ use hub_crypto::{DeviceKeyBundle, LocalMessageBinding, LocalMessageDirection, Se
 
 use crate::{Store, StoreError};
 
-/// The most messages one archive page or account scan returns. The archive itself keeps every
-/// DM (R-STORE-1): it has no age, count or byte limit and never evicts.
+/// The most messages one archive page or account scan returns. The archive keeps every message
+/// until the reader removes it; the peer's incoming bytes are its only bound.
 pub const MAX_MESSAGE_ARCHIVE_PAGE: usize = 100;
+
+/// What one peer may send into this account's archive: the sealed incoming records plus the
+/// ciphertext size their files declare. A sender past it is refused; the account's own messages
+/// and outgoing ones are never counted, so a stranger's flood cannot push local history out.
+pub const MAX_INCOMING_DM_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// What automatic DM attachment downloads may retain for one sender: the ciphertext their
+/// archived files declare. Past it every new file waits for the reader's Download; explicit
+/// downloads are never capped.
+pub const MAX_AUTOMATIC_DM_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 /// What an archived DM's sealed body holds (test round 1, T29h): the whole
 /// canonical plaintext of its content type, extension region included, opened
 /// with `hub_crypto::open_local_message_body`.
@@ -536,6 +546,8 @@ pub struct MessageArchiveUsage {
     pub total_encoded_bytes: u64,
     pub conversation_messages: u64,
     pub conversation_encoded_bytes: u64,
+    /// Ciphertext the peer's archived files declare; the automatic-download budget reads it.
+    pub conversation_incoming_attachment_bytes: u64,
 }
 
 pub struct MessageArchiveRepository<'store> {
@@ -563,6 +575,11 @@ pub(super) struct RecordMetadata {
 pub(super) struct ConversationUsage {
     pub records: u64,
     pub bytes: u64,
+    /// Sealed records the peer sent, and the ciphertext their files declare. Only these count
+    /// against [`MAX_INCOMING_DM_ARCHIVE_BYTES`]; the account's own writes are never bounded.
+    pub incoming_records: u64,
+    pub incoming_bytes: u64,
+    pub incoming_attachment_bytes: u64,
 }
 
 impl ConversationUsage {
@@ -594,6 +611,66 @@ impl ConversationUsage {
             .checked_add(bytes)
             .ok_or(MessageArchiveStoreError::Corrupt(
                 "conversation usage overflow",
+            ))?;
+        Ok(())
+    }
+
+    /// Adds one incoming record and the ciphertext its files declare, refusing a sender past the
+    /// per-peer archive bound.
+    pub fn add_incoming(
+        &mut self,
+        bytes: u64,
+        attachment_bytes: u64,
+    ) -> Result<(), MessageArchiveStoreError> {
+        let next_bytes =
+            self.incoming_bytes
+                .checked_add(bytes)
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "conversation usage overflow",
+                ))?;
+        let next_attachments = self
+            .incoming_attachment_bytes
+            .checked_add(attachment_bytes)
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage overflow",
+            ))?;
+        if next_bytes.saturating_add(next_attachments) > MAX_INCOMING_DM_ARCHIVE_BYTES {
+            return Err(MessageArchiveStoreError::ConversationFull);
+        }
+        self.incoming_records =
+            self.incoming_records
+                .checked_add(1)
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "conversation usage overflow",
+                ))?;
+        self.incoming_bytes = next_bytes;
+        self.incoming_attachment_bytes = next_attachments;
+        Ok(())
+    }
+
+    /// Removes one incoming record and its declared attachment bytes.
+    pub fn remove_incoming(
+        &mut self,
+        bytes: u64,
+        attachment_bytes: u64,
+    ) -> Result<(), MessageArchiveStoreError> {
+        self.incoming_records =
+            self.incoming_records
+                .checked_sub(1)
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "conversation usage underflow",
+                ))?;
+        self.incoming_bytes =
+            self.incoming_bytes
+                .checked_sub(bytes)
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "conversation usage underflow",
+                ))?;
+        self.incoming_attachment_bytes = self
+            .incoming_attachment_bytes
+            .checked_sub(attachment_bytes)
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage underflow",
             ))?;
         Ok(())
     }
@@ -1019,6 +1096,10 @@ pub enum MessageArchiveStoreError {
     WrongDevice,
     #[error("message archive conversation selectors are invalid")]
     InvalidConversation,
+    /// The peer's retained incoming records and declared file bytes reached the per-sender
+    /// bound. The sender may resume after the reader removes older messages.
+    #[error("this sender's archived messages reached the per-conversation byte bound")]
+    ConversationFull,
     #[error("message archive page request is invalid")]
     InvalidPage,
     #[error("message archive read cursor is invalid")]

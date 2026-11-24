@@ -488,9 +488,8 @@ fn dm_fetch_error_kind(error: &DesktopDmAttachmentFetchNetworkError) -> DmAttach
             // A step that outlived its deadline ended the fetch: retry it.
             F::Transfer(_) | F::Stalled(_) => DmAttachmentErrorKind::TransferFailed,
             F::HubCard(_) => DmAttachmentErrorKind::Internal,
-            F::Intent(hub_app::AttachmentFetchIntentError::AutomaticSizeLimit) => {
-                DmAttachmentErrorKind::AutomaticDownloadLimit
-            }
+            F::Intent(hub_app::AttachmentFetchIntentError::AutomaticSizeLimit)
+            | F::AutomaticDownloadBudget => DmAttachmentErrorKind::AutomaticDownloadLimit,
             F::Intent(_) => DmAttachmentErrorKind::FetchIntentChanged,
         },
     }

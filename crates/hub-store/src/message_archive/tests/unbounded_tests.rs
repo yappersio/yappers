@@ -6,7 +6,7 @@ use super::super::{
     CopiedArchiveMessage,
     codec::{encode_conversation_usage, encode_global_usage},
     keys::conversation_key,
-    model::{ConversationUsage, GlobalUsage},
+    model::{ConversationUsage, GlobalUsage, MAX_INCOMING_DM_ARCHIVE_BYTES},
     usage::GLOBAL_USAGE_KEY,
 };
 use super::*;
@@ -51,7 +51,7 @@ fn insert_files(
 }
 
 #[test]
-fn archive_keeps_every_message_with_no_count_cap() {
+fn archive_keeps_local_messages_under_the_incoming_bound() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(170);
@@ -69,8 +69,8 @@ fn archive_keeps_every_message_with_no_count_cap() {
         1_000,
     )
     .unwrap();
-    // The counters claim the old total and per-conversation caps are reached; nothing reads
-    // them as limits any more.
+    // The counters claim the old total and per-conversation caps are reached; outgoing
+    // messages are local history and are not read as bounded.
     {
         let write = store.database().begin_write().unwrap();
         let mut global = GlobalUsage::zero();
@@ -86,6 +86,7 @@ fn archive_keeps_every_message_with_no_count_cap() {
         let conversation = ConversationUsage {
             records: 10_000,
             bytes: 128 * 1024 * 1024,
+            ..ConversationUsage::default()
         };
         write
             .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
@@ -128,6 +129,89 @@ fn archive_keeps_every_message_with_no_count_cap() {
     let usage = archive.usage(account, peer).unwrap();
     assert_eq!(usage.total_messages, 50_001);
     assert_eq!(usage.conversation_messages, 10_001);
+}
+
+/// A peer cannot grow this account's archive past its own incoming bound, and its large
+/// declared files count toward that bound. Local outgoing messages are never refused.
+#[test]
+fn an_incoming_sender_past_the_archive_bound_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(172);
+    let account = test_account(172);
+    let peer = test_account(173);
+    let first = envelope(&device, account, peer, LocalMessageDirection::Incoming, 1);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Incoming,
+        &first,
+        &text_body("first"),
+        1_000,
+    )
+    .unwrap();
+    // Put the peer a byte under the archive bound, as a long history of its messages would.
+    {
+        let write = store.database().begin_write().unwrap();
+        let mut global = GlobalUsage::zero();
+        global.next_seq = 2;
+        global.last_admitted_at_ms = 1_000;
+        global.records = 1;
+        global.bytes = MAX_INCOMING_DM_ARCHIVE_BYTES - 1;
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_USAGE)
+            .unwrap()
+            .insert(GLOBAL_USAGE_KEY, encode_global_usage(global).as_slice())
+            .unwrap();
+        let conversation = ConversationUsage {
+            records: 1,
+            bytes: MAX_INCOMING_DM_ARCHIVE_BYTES - 1,
+            incoming_records: 1,
+            incoming_bytes: MAX_INCOMING_DM_ARCHIVE_BYTES - 1,
+            incoming_attachment_bytes: 0,
+        };
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
+            .unwrap()
+            .insert(
+                conversation_key(account, peer).as_slice(),
+                encode_conversation_usage(conversation).as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+    }
+
+    let next = envelope(&device, account, peer, LocalMessageDirection::Incoming, 2);
+    let outcome = insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Incoming,
+        &next,
+        &text_body("over"),
+        2_000,
+    );
+    assert!(
+        matches!(outcome, Err(MessageArchiveStoreError::ConversationFull)),
+        "{outcome:?}"
+    );
+
+    // The account's own outgoing message to that peer is still local history, not the peer's.
+    let own = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 3);
+    assert!(matches!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &own,
+            &text_body("mine"),
+            3_000,
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
 }
 
 #[test]
@@ -341,7 +425,9 @@ fn repaired_file_index_backfill_pages_and_resumes_after_a_restart() {
     store.run_deferred_audits();
     assert_eq!(
         store.table_state("message_archive"),
-        Some(StoreTableState::Repaired)
+        Some(StoreTableState::Repaired),
+        "{:?}",
+        store.table_findings()
     );
     let page_after = store
         .message_archive()

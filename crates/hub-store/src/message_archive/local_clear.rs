@@ -237,7 +237,6 @@ impl MessageArchiveRepository<'_> {
         let Some((_, peer)) = job else {
             return Ok((0, false));
         };
-        let key = conversation_key(account, peer);
         let state = boundary(
             &write.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
             account,
@@ -247,15 +246,9 @@ impl MessageArchiveRepository<'_> {
         if records.is_empty() {
             return Err(MessageArchiveStoreError::Corrupt("empty local clear job"));
         }
-        let mut global = load_global_usage_in_write(&write)?;
-        let mut usage = load_conversation_usage_in_write(&write, key)?;
         for record in &records {
             remove_record_in_write(&write, record)?;
-            global.remove(record.encoded_bytes)?;
-            usage.remove(record.encoded_bytes)?;
         }
-        persist_global_usage(&write, global)?;
-        persist_conversation_usage(&write, key, usage)?;
         let more = write
             .open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEAR_JOBS)?
             .range(start.as_slice()..=end.as_slice())?
