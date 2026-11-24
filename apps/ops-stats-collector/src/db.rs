@@ -524,12 +524,38 @@ mod tests {
         )
         .unwrap();
         db.rollup(now).unwrap();
+        let old_hour = now - 401 * 86_400_000;
+        db.replace_range(
+            HOUR,
+            old_hour,
+            3_600_000,
+            vec![(
+                "old.hour".into(),
+                StoredPoint::scalar("test", "items", CounterKind::Counter, 1.0),
+            )],
+        )
+        .unwrap();
+        let old_day = now - 4_000 * 86_400_000;
+        db.replace_range(
+            DAY,
+            old_day,
+            86_400_000,
+            vec![(
+                "old.day".into(),
+                StoredPoint::scalar("test", "items", CounterKind::Counter, 1.0),
+            )],
+        )
+        .unwrap();
         db.prune(now).unwrap();
         drop(db);
         let read = ReadDb::open(&_directory.path().join("stats.redb")).unwrap();
         let minutes = read_range(&read, MINUTE, 0, now + 1).unwrap();
         assert!(minutes.iter().all(|(_, metric, _)| metric != "old.minute"));
         assert!(minutes.iter().any(|(_, metric, _)| metric == "kept.minute"));
+        let hours = read_range(&read, HOUR, 0, now + 1).unwrap();
+        assert!(hours.iter().all(|(_, metric, _)| metric != "old.hour"));
+        let days = read_range(&read, DAY, 0, now + 1).unwrap();
+        assert!(days.iter().any(|(_, metric, _)| metric == "old.day"));
     }
 
     #[test]
