@@ -8,6 +8,8 @@ use redb::{ReadableDatabase, ReadableTableMetadata};
 pub struct Statistics {
     /// Stored encrypted bodies, excluding terminal replay fences.
     pub resident_items: u64,
+    /// Committed resident copy charge for those bodies.
+    pub resident_bytes: u64,
     /// Accepted identities with reserved live/terminal replay protection.
     pub retained_identities: u64,
     /// Reserved terminal/index bytes, not resident ciphertext bytes.
@@ -27,6 +29,7 @@ impl Store {
         let resident_items = read.open_table(schema::COPY_BODIES)?.len()?;
         Ok(Statistics {
             resident_items,
+            resident_bytes: usage.resident_body_bytes,
             retained_identities: usage.terminal_entries,
             terminal_bytes: usage.terminal_bytes,
             record_bytes: usage.record_bytes,

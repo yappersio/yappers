@@ -11,6 +11,7 @@ mod jwt;
 mod limits;
 mod providers;
 mod server;
+mod stats;
 
 use std::{
     io::Write,
@@ -18,6 +19,15 @@ use std::{
     process::ExitCode,
     sync::Arc,
 };
+
+use axum::{
+    Router,
+    extract::State,
+    http::header,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use tokio::sync::watch;
 
 use clap::{Parser, Subcommand};
 use data_encoding::HEXLOWER;
@@ -173,15 +183,63 @@ async fn serve(config_path: &Path) -> Result<(), String> {
         Arc::new(providers::Providers { apns, fcm }),
         config.limits,
         &mailboxes,
+        config.stats_listen.is_some(),
     ));
+    gateway.stats().start_worker();
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .map_err(|error| format!("{}: {error}", config.listen))?;
     println!("push_gateway_listen={}", config.listen);
+    let (stats_stop, stats_stopped) = watch::channel(false);
+    let stats = gateway.stats();
+    let stats_task = if let Some(address) = config.stats_listen {
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .map_err(|error| format!("{address}: {error}"))?;
+        println!("push_gateway_stats_listen={address}");
+        Some(tokio::spawn(serve_stats(listener, stats, stats_stopped)))
+    } else {
+        None
+    };
     axum::serve(listener, server::router(gateway))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = stats_stop.send(true);
+        })
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if let Some(task) = stats_task {
+        task.await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+async fn serve_stats(
+    listener: tokio::net::TcpListener,
+    stats: Arc<stats::PushStats>,
+    mut stop: watch::Receiver<bool>,
+) -> std::io::Result<()> {
+    let router = Router::new()
+        .route("/stats", get(stats_body))
+        .with_state(stats);
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            let _ = stop.changed().await;
+        })
+        .await
+}
+
+async fn stats_body(State(stats): State<Arc<stats::PushStats>>) -> Response {
+    match serde_json::to_vec(&stats.snapshot()) {
+        Ok(body) => (
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            body,
+        )
+            .into_response(),
+        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// SIGTERM or SIGINT; Ctrl+C elsewhere.

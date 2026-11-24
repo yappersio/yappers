@@ -7,7 +7,10 @@ use crate::{
 };
 use hub_core::{
     codec::{CanonicalBytes, CanonicalWireError, encode_canonical_body},
-    mailbox::{copy::Wake, ops::FrameKind, provisioning::Plan, requests::ControlMutation},
+    mailbox::{
+        copy::Wake, inbox::AckDisposition, ops::FrameKind, provisioning::Plan,
+        requests::ControlMutation, storage_types::counters::GlobalUsage,
+    },
     wire::Ed25519Signature,
 };
 use redb::ReadableDatabase;
@@ -196,6 +199,7 @@ fn fresh_absent_zero_length_and_empty_redb_images_can_initialize() {
                 .unwrap(),
             0
         );
+        assert_eq!(store.statistics().unwrap().resident_bytes, 0);
         drop(store);
         let reopened = Store::open(&message, &ledger, config, clock, [90; 16]).unwrap();
         assert_eq!(reopened.incarnation().as_bytes(), &[89; 16]);
@@ -211,6 +215,61 @@ fn set_format(path: &std::path::Path, format: u32) {
         meta.insert(b"format".as_slice(), bytes.as_slice()).unwrap();
     }
     tx.commit().unwrap();
+}
+
+#[derive(serde::Serialize)]
+struct LegacyUsageV1 {
+    terminal_entries: u64,
+    terminal_bytes: u64,
+    record_bytes: u64,
+    record_steady_bytes: u64,
+    control_bytes: u64,
+    allocations: u32,
+}
+
+fn set_legacy_usage(path: &std::path::Path, usage: &GlobalUsage) {
+    let bytes = postcard::to_allocvec(&LegacyUsageV1 {
+        terminal_entries: usage.terminal_entries,
+        terminal_bytes: usage.terminal_bytes,
+        record_bytes: usage.record_bytes,
+        record_steady_bytes: usage.record_steady_bytes,
+        control_bytes: usage.control_bytes,
+        allocations: usage.allocations,
+    })
+    .unwrap();
+    let db = redb::Database::create(path).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut meta = tx.open_table(schema::META).unwrap();
+        meta.insert(b"usage".as_slice(), bytes.as_slice()).unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+#[test]
+fn format_one_usage_row_backfills_resident_body_bytes() {
+    let mut fixture = Fixture::new(2);
+    let request = crate::put::tests::copy_request(&fixture, 51, Wake::NONE);
+    crate::put::tests::submit(&fixture, &request);
+    let usage = fixture.store.read(counters::global).unwrap();
+    let expected = fixture.store.statistics().unwrap().resident_bytes;
+    assert!(expected > 0);
+    let message = fixture.message_path();
+    let ledger = fixture.ledger_path();
+    let config = fixture.store.config().clone();
+    let clock = fixture.clock;
+    drop(fixture.store);
+
+    set_legacy_usage(&message, &usage);
+    set_format(&message, 1);
+    set_format(&ledger, 1);
+
+    fixture.store = Store::open(message, ledger, config, clock, [94; 16]).unwrap();
+    assert_eq!(stored_format(&fixture.store, false), CURRENT_FORMAT);
+    assert_eq!(fixture.store.statistics().unwrap().resident_bytes, expected);
+    crate::put::tests::ack(&fixture, 0, 51, AckDisposition::STORED);
+    crate::put::tests::ack(&fixture, 1, 51, AckDisposition::STORED);
+    assert_eq!(fixture.store.statistics().unwrap().resident_bytes, 0);
 }
 
 fn stored_format(store: &Store, ledger: bool) -> u32 {
@@ -236,6 +295,7 @@ fn previous_format_store_creates_missing_table_and_preserves_queued_mail_and_slo
     let clock = fixture.clock;
     let allocation = fixture.allocation;
     let slots = fixture.slots.clone();
+    let usage = fixture.store.read(counters::global).unwrap();
     let queued = fixture
         .store
         .read(|tx| tables::raw_get(tx, schema::COPY_BODIES, &[41; 32]))
@@ -253,6 +313,7 @@ fn previous_format_store_creates_missing_table_and_preserves_queued_mail_and_slo
         .collect::<Vec<_>>();
     drop(fixture.store);
 
+    set_legacy_usage(&message, &usage);
     set_format(&message, 0);
     set_format(&ledger, 0);
     let db = redb::Database::create(&message).unwrap();

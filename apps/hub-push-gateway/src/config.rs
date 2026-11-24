@@ -37,6 +37,8 @@ pub struct GatewayConfig {
     pub fcm: Option<FcmSection>,
     pub limits: LimitsSection,
     pub mailboxes: BTreeMap<String, MailboxRate>,
+    /// Loopback stats listener; absent keeps the endpoint off.
+    pub stats_listen: Option<SocketAddr>,
     /// What the gateway ignored in `[limits]`, to log at startup.
     pub warnings: Vec<String>,
 }
@@ -54,6 +56,8 @@ struct RawConfig {
     limits: toml::Table,
     #[serde(default)]
     mailboxes: BTreeMap<String, MailboxRate>,
+    #[serde(default)]
+    stats_listen: Option<SocketAddr>,
 }
 
 /// `[limits]` keys of the old static allowlist, now ignored.
@@ -158,6 +162,12 @@ impl GatewayConfig {
         if raw.hpke_keys.is_empty() || raw.hpke_keys.len() > 2 {
             return Err("hpke_keys names the current key, and at most one before it".to_owned());
         }
+        if raw
+            .stats_listen
+            .is_some_and(|address| !address.ip().is_loopback())
+        {
+            return Err("stats_listen must be a loopback socket address".to_owned());
+        }
         let mut warnings = Vec::new();
         let config = Self {
             limits: LimitsSection::read(&raw.limits, &mut warnings),
@@ -166,6 +176,7 @@ impl GatewayConfig {
             apns: raw.apns,
             fcm: raw.fcm,
             mailboxes: raw.mailboxes,
+            stats_listen: raw.stats_listen,
             warnings,
         };
         for (id, rate) in &config.mailboxes {
@@ -230,6 +241,18 @@ mod tests {
                 .any(|warning| warning.contains("mesages_per_hour"))
         );
         assert!(config.warnings.is_empty());
+        assert!(config.stats_listen.is_none());
+        let stats = GatewayConfig::parse(
+            "listen = \"127.0.0.1:8450\"\nhpke_keys = [\"/k\"]\nstats_listen = \"127.0.0.1:9466\"\n",
+        )
+        .unwrap();
+        assert_eq!(stats.stats_listen.unwrap().port(), 9466);
+        assert!(
+            GatewayConfig::parse(
+                "listen = \"127.0.0.1:8450\"\nhpke_keys = [\"/k\"]\nstats_listen = \"10.0.0.1:9466\"\n"
+            )
+            .is_err()
+        );
         assert!(GatewayConfig::parse("listen = \"127.0.0.1:1\"\nhpke_keys = []\n").is_err());
         assert!(
             GatewayConfig::parse("listen = \"127.0.0.1:1\"\nhpke_keys = [\"/k\"]\nother = 1\n")

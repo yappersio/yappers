@@ -31,6 +31,7 @@ impl Store {
         )?;
         let mut cursor = None;
         let mut removed = 0;
+        let mut expired_items = 0;
         let mut advanced = false;
         for (key, _) in rows {
             let deadline = tables::u64_value(key.get(..8).ok_or(StoreError::Integrity)?)?;
@@ -57,6 +58,7 @@ impl Store {
                         }
                         data::terminalize_copy_tx(tx, &row, true)?;
                         removed += 1;
+                        expired_items += 1;
                         advanced = true;
                     }
                     Ok(None) => {
@@ -105,6 +107,7 @@ impl Store {
         }
         Ok(MaintenanceOutcome {
             processed: removed,
+            expired_items,
             more_due_work: advanced && more_due_work,
         })
     }

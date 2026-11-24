@@ -7,6 +7,9 @@
 # Loopback only: nginx terminates TLS in front of it.
 listen = "127.0.0.1:8450"
 
+# Optional local aggregate stats, off unless set. It must be loopback only.
+# stats_listen = "127.0.0.1:9466"
+
 # The gateway's registration keys, from `hub-push-gateway keygen --out <path>`:
 # the current key first, then at most the one before it while devices move over.
 hpke_keys = ["/run/credentials/hub-push-gateway.service/hpke.key"]
