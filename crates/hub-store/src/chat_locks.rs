@@ -26,6 +26,11 @@ const SETTINGS_RECORD_BYTES: usize = SETTINGS_BODY_BYTES + SETTINGS_CHECKSUM_BYT
 const SETTINGS_CHECKSUM_CONTEXT: &str = "hub.chat-lock-settings.v1";
 const SETTINGS_FLAG_ENTRY_HIDDEN: u8 = 1;
 
+const ATTEMPTS_VERSION: u16 = 1;
+const ATTEMPTS_BODY_BYTES: usize = 2 + 4 + 8 + 8;
+const ATTEMPTS_RECORD_BYTES: usize = ATTEMPTS_BODY_BYTES + 32;
+const ATTEMPTS_CHECKSUM_CONTEXT: &str = "hub.chat-lock-attempts.v1";
+
 /// Whether a locked target is a DM or a room (a group's id is its room id).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChatLockKind {
@@ -115,6 +120,22 @@ pub struct ChatLockCode {
 pub struct ChatLockSettings {
     pub entry_hidden: bool,
     pub code: Option<ChatLockCode>,
+}
+
+/// The durable secret-code attempt throttle of one account. It survives a restart so killing the
+/// app cannot clear a lockout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChatLockAttempts {
+    pub wrong: u32,
+    pub last_wrong_ms: u64,
+    pub blocked_until_ms: u64,
+}
+
+impl ChatLockAttempts {
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.wrong == 0 && self.last_wrong_ms == 0 && self.blocked_until_ms == 0
+    }
 }
 
 /// The chat-lock rows of one account.
@@ -256,6 +277,38 @@ impl ChatLockRepository<'_> {
         Ok(())
     }
 
+    /// The account's durable code-attempt throttle; an absent or damaged row is no attempts.
+    pub fn attempts(&self, account_id: AccountId) -> Result<ChatLockAttempts, StoreError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::CHAT_LOCK_ATTEMPTS)?;
+        Ok(table
+            .get(account_id.as_bytes().as_slice())?
+            .and_then(|value| decode_attempts(value.value()))
+            .unwrap_or_default())
+    }
+
+    /// Replaces the account's durable code-attempt throttle; an empty one removes the row.
+    pub fn set_attempts(
+        &self,
+        account_id: AccountId,
+        attempts: ChatLockAttempts,
+    ) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        {
+            let mut table = write.open_table(schema::CHAT_LOCK_ATTEMPTS)?;
+            if attempts.is_empty() {
+                table.remove(account_id.as_bytes().as_slice())?;
+            } else {
+                table.insert(
+                    account_id.as_bytes().as_slice(),
+                    encode_attempts(attempts).as_slice(),
+                )?;
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
+
     fn try_list(&self, account_id: AccountId) -> Result<Vec<(ChatLockTarget, u64)>, StoreError> {
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::CHAT_LOCKS)?;
@@ -272,6 +325,35 @@ impl ChatLockRepository<'_> {
         rows.sort_by_key(|(target, _)| *target);
         Ok(rows)
     }
+}
+
+fn encode_attempts(attempts: ChatLockAttempts) -> [u8; ATTEMPTS_RECORD_BYTES] {
+    let mut encoded = [0_u8; ATTEMPTS_RECORD_BYTES];
+    encoded[0..2].copy_from_slice(&ATTEMPTS_VERSION.to_be_bytes());
+    encoded[2..6].copy_from_slice(&attempts.wrong.to_be_bytes());
+    encoded[6..14].copy_from_slice(&attempts.last_wrong_ms.to_be_bytes());
+    encoded[14..22].copy_from_slice(&attempts.blocked_until_ms.to_be_bytes());
+    let checksum = blake3::derive_key(ATTEMPTS_CHECKSUM_CONTEXT, &encoded[..ATTEMPTS_BODY_BYTES]);
+    encoded[ATTEMPTS_BODY_BYTES..].copy_from_slice(&checksum);
+    encoded
+}
+
+fn decode_attempts(bytes: &[u8]) -> Option<ChatLockAttempts> {
+    if bytes.len() != ATTEMPTS_RECORD_BYTES {
+        return None;
+    }
+    if blake3::derive_key(ATTEMPTS_CHECKSUM_CONTEXT, &bytes[..ATTEMPTS_BODY_BYTES]).as_slice()
+        != &bytes[ATTEMPTS_BODY_BYTES..]
+    {
+        return None;
+    }
+    (u16::from_be_bytes(bytes[0..2].try_into().ok()?) == ATTEMPTS_VERSION).then(|| {
+        ChatLockAttempts {
+            wrong: u32::from_be_bytes(bytes[2..6].try_into().unwrap()),
+            last_wrong_ms: u64::from_be_bytes(bytes[6..14].try_into().unwrap()),
+            blocked_until_ms: u64::from_be_bytes(bytes[14..22].try_into().unwrap()),
+        }
+    })
 }
 
 fn encode_settings(settings: ChatLockSettings) -> [u8; SETTINGS_RECORD_BYTES] {
@@ -558,5 +640,35 @@ mod tests {
         }
         write.commit().unwrap();
         assert_eq!(store.chat_locks().settings(me), ChatLockSettings::default());
+    }
+
+    /// The code-attempt throttle is durable and belongs to the account.
+    #[test]
+    fn attempts_round_trip_and_survive_a_reopen() {
+        let (directory, store) = store();
+        let me = account(1);
+        let other = account(2);
+        let attempts = ChatLockAttempts {
+            wrong: 7,
+            last_wrong_ms: 10,
+            blocked_until_ms: 70,
+        };
+        store.chat_locks().set_attempts(me, attempts).unwrap();
+        assert_eq!(store.chat_locks().attempts(me).unwrap(), attempts);
+        assert_eq!(
+            store.chat_locks().attempts(other).unwrap(),
+            ChatLockAttempts::default()
+        );
+        drop(store);
+        let reopened = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(reopened.chat_locks().attempts(me).unwrap(), attempts);
+        reopened
+            .chat_locks()
+            .set_attempts(me, ChatLockAttempts::default())
+            .unwrap();
+        assert_eq!(
+            reopened.chat_locks().attempts(me).unwrap(),
+            ChatLockAttempts::default()
+        );
     }
 }

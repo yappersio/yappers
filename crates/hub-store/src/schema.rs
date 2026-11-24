@@ -718,3 +718,7 @@ pub(crate) const FRIEND_SAFETY_VERIFICATIONS: TableDefinition<&[u8], u64> =
 pub(crate) const CHAT_LOCKS: TableDefinition<&[u8], u64> = TableDefinition::new("chat_locks");
 pub(crate) const CHAT_LOCK_SETTINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("chat_lock_settings");
+/// The durable secret-code attempt throttle: account -> wrong count, last miss and blocked-until
+/// times. Device-local; it goes with the rest of the data directory.
+pub(crate) const CHAT_LOCK_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("chat_lock_attempts");

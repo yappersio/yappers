@@ -295,6 +295,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::FRIEND_SAFETY_VERIFICATIONS)?;
     write.open_table(schema::CHAT_LOCKS)?;
     write.open_table(schema::CHAT_LOCK_SETTINGS)?;
+    write.open_table(schema::CHAT_LOCK_ATTEMPTS)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;
     write.open_table(schema::LOCAL_HUB_CARDS)?;
