@@ -113,18 +113,6 @@ impl Store {
                     verified,
                 )?;
             }
-            if admission.pool == PoolKind::PUBLIC
-                && crate::pools::sender_resident(
-                    tx,
-                    admission.allocation,
-                    &context.remote_endpoint,
-                )?
-                .is_some()
-            {
-                // One outstanding request per sender and target. Exact committed
-                // retries returned above; this is a genuinely different request.
-                return Err(StoreError::RetryLater);
-            }
             crate::work_floor::take_request(tx, admission.stranger(context), now)?;
             let reply = self.admit_copy_tx(
                 tx,
@@ -136,7 +124,7 @@ impl Store {
                     author_slot: None,
                     grant: None,
                     pool: admission.pool,
-                    sender: (admission.pool == PoolKind::PUBLIC).then_some(context.remote_endpoint),
+                    sender: Some(context.remote_endpoint),
                 },
                 now,
             )?;
@@ -220,7 +208,7 @@ impl Store {
         };
         if let Some(proof) = &proof {
             // A spent or expired offer keeps its exact refusal even when the
-            // sender already holds a resident request.
+            // sender is already at its pool share.
             crate::request_work::check_proof_nonce(tx, &self.config, proof, now)?;
         }
         let admission = RequestAdmission {

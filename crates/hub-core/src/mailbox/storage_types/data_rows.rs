@@ -22,8 +22,8 @@ impl super::super::limits::WireMaximum for PoolKind {
 crate::codec::extensions! {
     /// Optional resident-metadata fields; every one is ignorable.
     pub struct CopyMetaExtensions {
-        /// A public request's transport sender, so one sender holds one resident
-        /// request per target and displacement never silently drops a newer one.
+        /// A pool request's transport sender, so each sender's resident share
+        /// stays fair and displacement never drops a sender's only request.
         2 => sender: [u8; 32],
     }
 }

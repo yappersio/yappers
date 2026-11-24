@@ -265,28 +265,24 @@ impl Store {
                 &mut budget,
             )?;
         } else {
-            crate::pools::check_reserve(tx, &self.config, charge)?;
-            let (scope, maximum) = match placement.pool {
-                PoolKind::PUBLIC => (
-                    Scope::Public(placement.allocation),
-                    crate::policy::PUBLIC_POOL_ITEMS,
-                ),
-                PoolKind::INVITATION => (
-                    Scope::Invitation(placement.allocation),
-                    crate::policy::INVITATION_POOL_ITEMS,
-                ),
+            let maximum = match placement.pool {
+                PoolKind::PUBLIC => crate::policy::PUBLIC_POOL_ITEMS,
+                PoolKind::INVITATION => crate::policy::INVITATION_POOL_ITEMS,
                 _ => return Err(StoreError::Unsupported),
             };
-            // A full pool refuses explicitly; it never deletes a resident
-            // stranger request that its sender was told was committed.
-            eviction::ensure(
+            let sender = placement.sender.ok_or(StoreError::Integrity)?;
+            // The pool's own fair share decides first, so evicting here can
+            // also release store-wide bytes before the shared reserve check.
+            crate::pools::ensure_room(
                 tx,
-                scope,
-                maximum,
-                crate::policy::pool_bytes(maximum),
+                placement.allocation,
+                placement.pool,
+                &sender,
                 charge,
-                &mut budget,
+                maximum,
+                now,
             )?;
+            crate::pools::check_reserve(tx, &self.config, charge)?;
             let requests = crate::policy::PUBLIC_POOL_ITEMS + crate::policy::INVITATION_POOL_ITEMS;
             eviction::ensure(
                 tx,
@@ -315,9 +311,7 @@ impl Store {
             author_slot: placement.author_slot,
             pool: placement.pool,
             ext: hub_core::mailbox::storage_types::data_rows::CopyMetaExtensions {
-                sender: placement
-                    .sender
-                    .filter(|_| placement.pool == PoolKind::PUBLIC),
+                sender: placement.sender,
                 ..Default::default()
             },
         };
