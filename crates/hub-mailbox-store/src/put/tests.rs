@@ -133,7 +133,7 @@ fn a_last_not_addressed_ack_keeps_the_only_copy_for_a_dormant_slot() {
     submit(&f, &copy_request(&f, 14, Wake::NONE));
     ack(&f, 0, 14, AckDisposition::NOT_ADDRESSED);
     ack(&f, 1, 14, AckDisposition::NOT_ADDRESSED);
-    let row = meta(&f, 14).expect("the un-ACKed body was terminalized");
+    let row = meta(&f, 14).unwrap();
     assert_eq!(row.pending_bitmap, 0);
     assert!(row.retained_for_backfill);
     assert!(!row.holder_evidence);
