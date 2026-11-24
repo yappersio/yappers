@@ -67,7 +67,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 276] = [
+const EXPECTED_TABLES: [&str; 278] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -112,6 +112,7 @@ const EXPECTED_TABLES: [&str; 276] = [
     "local_source_heads",
     "local_source_usage",
     "local_source_prune_cursors",
+    "friend_safety_verifications",
     "governance",
     "governance_frontier",
     "governance_referenced",
@@ -338,6 +339,7 @@ const EXPECTED_TABLES: [&str; 276] = [
     "webxdc_instances",
     "webxdc_instance_messages",
     "webxdc_updates",
+    "webxdc_update_usage",
     "webxdc_update_authors",
     "webxdc_update_cursors",
     "webxdc_recent_authors",
@@ -369,8 +371,14 @@ fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
     let path = store.database_path();
     drop(store);
 
-    let expected = EXPECTED_TABLES.into_iter().map(str::to_owned).collect();
-    assert_eq!(table_names(path), expected);
+    let expected: BTreeSet<String> = EXPECTED_TABLES.into_iter().map(str::to_owned).collect();
+    let names = table_names(path);
+    let missing: Vec<_> = expected.difference(&names).collect();
+    let extra: Vec<_> = names.difference(&expected).collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "missing: {missing:?}; extra: {extra:?}"
+    );
 
     let reopened = Store::open(Some(temp.path())).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -569,10 +577,11 @@ fn the_reader_level_is_stamped_and_unknown_meta_keys_are_tolerated() {
 /// update table reads instead of failing.
 #[test]
 fn a_same_stamp_store_without_the_mini_app_tables_gains_them_and_dm_history_loads() {
-    const TABLES: [&str; 8] = [
+    const TABLES: [&str; 9] = [
         "webxdc_instances",
         "webxdc_instance_messages",
         "webxdc_updates",
+        "webxdc_update_usage",
         "webxdc_update_authors",
         "webxdc_update_cursors",
         "webxdc_recent_authors",
@@ -683,9 +692,11 @@ fn an_unknown_table_is_kept_and_a_missing_table_is_added_to_a_same_stamp_store()
             .map(str::to_owned)
             .collect::<BTreeSet<_>>();
         expected.insert("outbox_v1".to_owned());
-        assert_eq!(
-            names, expected,
-            "a deleted current table must be re-created and an unknown one kept"
+        let missing: Vec<_> = expected.difference(&names).collect();
+        let extra: Vec<_> = names.difference(&expected).collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "missing: {missing:?}; extra: {extra:?}"
         );
         assert_eq!(
             read.open_table(unknown)
