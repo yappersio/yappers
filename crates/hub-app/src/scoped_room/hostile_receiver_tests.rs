@@ -221,9 +221,17 @@ impl World {
         super::test_support::finish_deferred_index(&self.accounts[to].app, self.room);
         let report = self.admit(from, to, self.operations(from));
         assert!(report.rejected.is_empty(), "copy rejected: {report:?}");
+        super::automatic_cuts::copy_for_tests(
+            &self.accounts[from].app,
+            &self.accounts[to].app,
+            self.room,
+            true,
+        );
+        // Referenced openings may have woken content from this same snapshot.
+        let report = self.admit(from, to, self.operations(from));
         assert!(
-            report.pending.is_empty(),
-            "copy left missing prerequisites: {report:?}"
+            report.rejected.is_empty() && report.pending.is_empty(),
+            "copy incomplete: {report:?}"
         );
         super::test_support::finish_deferred_index(&self.accounts[to].app, self.room);
     }

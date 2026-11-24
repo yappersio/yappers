@@ -527,6 +527,13 @@ impl ScopedRoomUseCases {
         purge: Option<ScopedPurgeWindow>,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
+        // ADR 0066: capture the causal boundary outside the Space mutex;
+        // signing rechecks authority. A self-leave keeps its existing policy.
+        let cut_root = if kind == RoomScopedDenialKind::MEMBER_LEFT {
+            None
+        } else {
+            Some(self.prepare_automatic_cut(room_id)?)
+        };
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::All)?;
@@ -555,9 +562,12 @@ impl ScopedRoomUseCases {
         };
         let mut control = RoomScopedControlAction::denial(&action)?;
         // P-SPACE-AUTHZ decision D3: a leave states nothing in channels; the
-        // leaver's later operations anchor past it and lose everything.
+        // leaver's later operations anchor past it and lose everything. Every
+        // other denial signs the frontier it cuts (ADR 0066).
         if kind == RoomScopedDenialKind::MEMBER_LEFT {
             control = control.statement_free();
+        } else if let Some(root) = cut_root {
+            control = control.automatically_cut(root);
         }
         let denial = governance::sign(
             &self.app,
@@ -807,6 +817,7 @@ impl ScopedRoomUseCases {
                 self.commit_operations(room_id, context, Vec::new(), &authorities, invalidations)?
             }
         }
+        super::automatic_cuts::spawn_local_repairs(&self.app, room_id);
         for (epoch_id, epoch_key) in rotated_keys {
             self.app
                 .scoped_room_runtime

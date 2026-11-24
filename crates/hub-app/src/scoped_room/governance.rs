@@ -73,6 +73,7 @@ use hub_core::{
         AccountId, ChainRef, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     room_operation::{RoomOperationCausalParents, RoomOperationKind},
+    room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomGovernanceCheckpointAction,
@@ -91,8 +92,8 @@ use hub_crypto::DeviceKeyBundle;
 use hub_room::{
     AcceptedRoomAccountAuthority, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDraft,
     GovernanceEvaluator, GovernanceInput, GovernanceReference, GovernanceRefusal,
-    GovernanceRejectReason, GovernanceState, GovernanceStub, GovernanceVerdict, GovernanceWait,
-    ScopedRejectReason, governance_chain_ref, has_frontier,
+    GovernanceRejectReason, GovernanceState, GovernanceStub, GovernanceVerdict, GovernanceView,
+    GovernanceWait, ScopedRejectReason, governance_chain_ref, has_frontier,
 };
 use hub_store::{
     RoomScopedIndexDelta, RoomScopedIndexTable as Table, gov_checkpoints_key, gov_frontiers_key,
@@ -127,6 +128,8 @@ pub(super) struct RoomGovernance {
     /// yet, and every stored record whose standing their insertion changed.
     authored: BTreeMap<RoomOperationId, GovernanceInput>,
     authored_changed: BTreeSet<RoomOperationId>,
+    /// ADR 0066: stored records whose standing an accepted opening changed.
+    cut_changed: BTreeSet<RoomOperationId>,
     /// Derived from ORIGINAL governance; invalidated on every verdict flip.
     line_cache: BTreeMap<(RoomChannelId, RoomChannelId, Vec<RoomOperationId>), RoomChannelId>,
     bundle_cache: BTreeMap<hub_core::ids::ChannelKeyEpochId, Option<hub_room::BundleEpochStanding>>,
@@ -157,6 +160,22 @@ impl RoomGovernance {
             self.bundle_device_exposure.clear();
         }
         report
+    }
+
+    /// ADR 0066: accepts one verified opening and re-judges only the records
+    /// that read it.
+    fn accept_cut(&mut self, proof: &hub_core::room_cut::CutProof) -> Result<(), ScopedRoomError> {
+        let report = self
+            .evaluator
+            .accept_cut_proof(proof)
+            .map_err(|_| ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload))?;
+        if !report.changed.is_empty() {
+            self.line_cache.clear();
+            self.bundle_cache.clear();
+            self.bundle_device_exposure.clear();
+            self.cut_changed.extend(report.changed);
+        }
+        Ok(())
     }
 
     fn remove(&mut self, ids: &[RoomOperationId]) -> hub_room::RemoveReport {
@@ -232,6 +251,7 @@ impl RoomGovernance {
         });
         self.authored.clear();
         self.authored_changed.clear();
+        self.cut_changed.clear();
         (relay_changed, before)
     }
 
@@ -1000,6 +1020,7 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
         reports_seen: false,
         authored: BTreeMap::new(),
         authored_changed: BTreeSet::new(),
+        cut_changed: BTreeSet::new(),
         line_cache: BTreeMap::new(),
         bundle_cache: BTreeMap::new(),
         bundle_device_exposure: BTreeMap::new(),
@@ -1043,6 +1064,54 @@ fn current<'slot>(
     }
     slot.as_mut()
         .ok_or(ScopedRoomError::SpaceNotFound { room_id })
+}
+
+/// ADR 0066: settles the missing openings this device already holds, and
+/// registers the rest with the session repair book. Admission and signing,
+/// which hold the Space owner, settle their verdicts.
+fn resolve_local_cuts(
+    app: &HubApp,
+    room: RoomId,
+    actor: &mut RoomGovernance,
+) -> Result<usize, ScopedRoomError> {
+    if actor.foreign() {
+        return Ok(0);
+    }
+    let mut resolved = 0;
+    for (loss, root, chain) in actor.evaluator.cut_requests(8) {
+        if let Some(proof) = app.store().room_cut_proof(root, chain)? {
+            resolved += 1;
+            actor.accept_cut(&proof)?;
+        } else {
+            app.scoped_room_runtime
+                .automatic_cuts
+                .need(room, loss, root, chain);
+            actor.evaluator.defer_cut_request(root, &chain);
+        }
+    }
+    Ok(resolved)
+}
+
+/// Registers missing openings without changing governance under a reader.
+/// Only admission/signing, which hold the Space owner, settle their verdicts.
+pub(super) fn repair_local_cuts(app: &HubApp, room: RoomId) -> Result<bool, ScopedRoomError> {
+    with(app, room, |actor| {
+        if actor.foreign() {
+            return Ok(false);
+        }
+        let mut local = !actor.cut_changed.is_empty();
+        for (loss, root, chain) in actor.evaluator.cut_requests(8) {
+            if app.store().room_cut_proof(root, chain)?.is_some() {
+                local = true;
+            } else {
+                app.scoped_room_runtime
+                    .automatic_cuts
+                    .need(room, loss, root, chain);
+                actor.evaluator.defer_cut_request(root, &chain);
+            }
+        }
+        Ok(local || !actor.evaluator.cut_requests(1).is_empty())
+    })
 }
 
 /// The 32 bytes of `bytes` at `at`, if it holds them.
@@ -1498,6 +1567,53 @@ fn sign_with_pending(
     if governance.evaluator.update_required() && !own_membership(&action, account_id) {
         return Err(ScopedRoomError::UpdateRequired { room_id });
     }
+    // ADR 0066: a manager reduction must sign the frontier that replaces its
+    // per-member channel records. An admitted critical unknown above already
+    // refused the demotion, and with it this cut.
+    let state = governance.evaluator.current_state();
+    let reduces_override = |held: Option<(RoomPermissions, RoomPermissions)>,
+                            allow: RoomPermissions,
+                            deny: RoomPermissions| {
+        held.map_or(deny != RoomPermissions::NONE, |(held_allow, held_deny)| {
+            !allow.contains(held_allow) || !held_deny.contains(deny)
+        })
+    };
+    let requires_cut = matches!(
+        &action,
+        DecodedRoomScopedControlAction::RoleDeleted(_)
+            | DecodedRoomScopedControlAction::RoleUnassigned(_)
+            | DecodedRoomScopedControlAction::AdminRemoved(_)
+            | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+    ) || matches!(&action, DecodedRoomScopedControlAction::Denial(denial)
+        if denial.kind != hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT)
+        || matches!(&action, DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(update)
+            if !update.permissions.contains(state.everyone_permissions().standing))
+        || matches!(&action, DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(update)
+        if scope.channel_id.is_some_and(|channel| {
+            let held = state
+                .permission_overrides(channel)
+                .find(|(target, _, _)| *target == update.target)
+                .map(|(_, allow, deny)| (allow, deny));
+            reduces_override(held, update.allow, update.deny)
+        }))
+        || matches!(&action, DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(update)
+        if {
+            let held = state
+                .category_permission_overrides(update.category_id)
+                .find(|(target, _, _)| *target == update.target)
+                .map(|(_, allow, deny)| (allow, deny));
+            reduces_override(held, update.allow, update.deny)
+        });
+    let requires_cut = requires_cut
+        || matches!(&action, DecodedRoomScopedControlAction::RoleUpdated(update)
+            if state
+                .role(update.role_id)
+                .is_some_and(|role| !update.permissions.contains(role.permissions)));
+    if requires_cut && control.ext.automatic_cut.is_none() {
+        return Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::InvalidPayload,
+        ));
+    }
     let opened = governance.uncommitted.is_none();
     governance.begin();
     // The author's own record is not future-dated to itself, but its clock
@@ -1597,7 +1713,11 @@ fn sign_with_pending(
     })?;
     let input = GovernanceInput::from_operation(Arc::new(signed.clone()))
         .map_err(|_| ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload))?;
-    let report = governance.insert(vec![input.clone()]);
+    let mut report = governance.insert(vec![input.clone()]);
+    resolve_local_cuts(app, room_id, governance)?;
+    report
+        .changed
+        .extend(governance.cut_changed.iter().copied());
     let verdict = governance.evaluator.verdict(operation_id);
     let pending_allowed = allow_pending
         && matches!(
@@ -1755,7 +1875,8 @@ pub(super) fn authored(
         if unsigned {
             return Err(ScopedRoomError::Pending { missing: 0 });
         }
-        let changed = governance.authored_changed.clone();
+        let mut changed = governance.authored_changed.clone();
+        changed.extend(governance.cut_changed.iter().copied());
         let changed_epochs = epochs_of(&governance.evaluator, stored.iter().chain(&changed));
         let rows = table_rows(governance, room_id, &stored, &changed, revision)?;
         Ok(Some(AuthoredGovernance {
@@ -1868,6 +1989,12 @@ pub(super) struct AdmittedGovernance {
     /// budget, which admission spends ([`charge`]) only once nothing of it
     /// can fail any more.
     pub(super) charges: GovernanceCharges,
+    /// ADR 0066: the openings this admission stored evidence for, whose
+    /// pending index obligations its commit settles.
+    pub(super) cut_profiles: Vec<(
+        hub_core::room_cut::CutChain,
+        hub_core::wire::SparseMerkleRoot,
+    )>,
 }
 
 /// PB-A (review m4): the rejections one batch charged each peer, judged at
@@ -2014,7 +2141,17 @@ pub(super) fn admit(
     }
     let governance = current(app, room_id, &mut guard)?;
     governance.begin();
+    // ADR 0066: openings cached and received since the last admission enter
+    // the evaluator first, so this batch judges against their tips.
+    let pending_cuts = app.store().pending_room_cut_openings(room_id, 8)?;
+    let mut cut_profiles = Vec::with_capacity(pending_cuts.len());
+    for (chain, proof) in pending_cuts {
+        governance.accept_cut(&proof)?;
+        cut_profiles.push((chain, proof.root));
+    }
+    resolve_local_cuts(app, room_id, governance)?;
     let mut changed = governance.advance(admission_now_ms(app)?);
+    changed.extend(governance.cut_changed.iter().copied());
     let mut outcomes: Vec<(SignedRoomScopedOperation, Option<GovernanceOutcome>)> = Vec::new();
     let mut inputs: BTreeMap<RoomOperationId, GovernanceInput> = BTreeMap::new();
     for operation in candidates {
@@ -2136,6 +2273,8 @@ pub(super) fn admit(
     let Some(governance) = guard.as_mut() else {
         return Err(ScopedRoomError::SpaceNotFound { room_id });
     };
+    resolve_local_cuts(app, room_id, governance)?;
+    changed.extend(governance.cut_changed.iter().copied());
     changed.retain(|operation_id| governance.evaluator.verdict(*operation_id).is_some());
     let candidate_ids: BTreeSet<RoomOperationId> = outcomes
         .iter()
@@ -2202,6 +2341,7 @@ pub(super) fn admit(
         .collect();
     let changed_epochs = epochs_of(&governance.evaluator, changed.iter());
     Ok(AdmittedGovernance {
+        cut_profiles,
         outcomes: resolved,
         released,
         changed_content: content_changes(&governance.evaluator, &changed),

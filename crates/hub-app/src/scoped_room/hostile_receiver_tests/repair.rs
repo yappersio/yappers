@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn an_owner_repair_of_moderator_misuse_converges_in_every_delivery_order() {
+fn an_automatic_demotion_repairs_misuse_in_every_delivery_order() {
     let w = World::new();
     let bits = RoomPermissions::MANAGE_SPACE
         .union(RoomPermissions::MANAGE_CHANNELS)
@@ -68,13 +68,26 @@ fn an_owner_repair_of_moderator_misuse_converges_in_every_delivery_order() {
         .unassign_role(owner.device(), w.room, role, actor.id(), 2700)
         .unwrap();
     assert!(!losses.is_empty());
-    // P-SPACE-AUTHZ section 4: the unassignment states nothing in channels,
-    // so the Owner's repair cuts the actor's use of it there, which takes
-    // the channel actions the Owner never observed.
-    let cuts = owner_rooms
-        .cut_member_use(owner.device(), w.room, actor.id(), 2705)
+    let seen_body = w.operation(ACTOR, seen_channel).unsigned.id_body;
+    let cut_chain = hub_core::room_cut::CutChain {
+        scope: seen_body.scope,
+        account: seen_body.author_account_id,
+        device: seen_body.author_device_id,
+        generation: seen_body.author_device_generation,
+    };
+    let root = w.state(OWNER).automatic_cut_root(losses[0]).unwrap();
+    let proof = owner
+        .app
+        .store()
+        .room_cut_proof(root, cut_chain)
+        .unwrap()
         .unwrap();
-    assert!(!cuts.is_empty());
+    assert!(
+        proof.tip.is_some_and(|tip| tip.seq >= seen_body.author_seq),
+        "observed governance absent from source cut: {proof:?}"
+    );
+    // The unassignment itself carries its observed frontier. No second
+    // manager action is needed to cut the unobserved stale operations.
     owner_rooms
         .rename_space(owner.device(), w.room, "G1 repaired", 2710)
         .unwrap();

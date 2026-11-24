@@ -234,6 +234,20 @@ fn import_governance(
         room_id,
         authoring::channel_scope(room_id, channel_id),
     );
+    let has_cuts = [
+        authoring::space_scope(room_id),
+        authoring::channel_scope(room_id, channel_id),
+    ]
+    .into_iter()
+    .flat_map(|scope| authoring::fetch_scope_operations(from.app.store(), scope).unwrap())
+    .any(|operation| {
+        hub_core::room_scoped_governance::decode_governance_record(&operation)
+            .is_ok_and(|record| record.action.ext.automatic_cut.is_some())
+    });
+    if has_cuts {
+        super::test_support::finish_deferred_index(&from.app, room_id);
+        super::automatic_cuts::copy_for_tests(&from.app, &to.app, room_id, true);
+    }
 }
 
 /// Every operation `holder` holds in the writer lanes of `channel_id` that
@@ -675,6 +689,7 @@ fn shown_state_converges() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
         .expect("kick the member");
+    super::test_support::finish_deferred_index(&owner.app, room_id);
 
     // Store A: governance fully caught up first -- the kick's Space and
     // channel records arrive together -- then each writer lane whole. The
@@ -703,6 +718,22 @@ fn shown_state_converges() {
     move_states(&owner, &store_b, room_id, channel_id);
     move_states(&owner, &store_a, room_id, channel_id);
     for store in [&store_a, &store_b] {
+        super::automatic_cuts::copy_for_tests(&owner.app, &store.app, room_id, true);
+        // Offers made while permission work stands are intentionally dropped.
+        // A real session's reaction digest reoffers these same signed states
+        // once the target's history can be checked; copy that retry here.
+        move_states(&owner, store, room_id, channel_id);
+        for _ in 0..128 {
+            if store
+                .app
+                .scoped_rooms()
+                .run_decrypt_chunk(store.device(), room_id)
+                .unwrap()
+                .emptied
+            {
+                break;
+            }
+        }
         assert_index_rebuilds(store, room_id, "a converged store");
     }
 
@@ -729,6 +760,15 @@ fn shown_state_converges() {
     let page_a = page(&store_a);
     let page_b = page(&store_b);
     assert_eq!(page_a.messages, page_b.messages);
+    let reactions = &page_a
+        .messages
+        .iter()
+        .find(|message| message.create_operation_id == edited.create_operation_id)
+        .unwrap()
+        .reactions;
+    assert_eq!(reactions.len(), 1, "the unrevoked reactor still counts");
+    assert_eq!(reactions[0].emoji, THUMBS_UP);
+    assert_eq!(reactions[0].count, 1);
     assert_eq!(
         page_a
             .messages
@@ -836,6 +876,7 @@ fn kicked_member(
         .scoped_rooms()
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
         .expect("the owner kicks the member");
+    super::test_support::finish_deferred_index(&owner.app, room_id);
     KickedMember {
         room_id,
         channel_id,
@@ -862,8 +903,7 @@ fn a_kick_re_judges_the_cut_suffix_in_bounded_transactions() {
     let _ = knobs.take_drains();
 
     import_governance(&owner, &third, kicked.room_id, kicked.channel_id);
-    let (largest, drains) = knobs.take_drains();
-    assert!(drains > 1, "the fallout took several drains: {drains}");
+    let (largest, _drains) = knobs.take_drains();
     assert!(
         largest <= drain_budget + 1,
         "a drain wrote {largest} rows over its budget of {drain_budget}"
@@ -893,7 +933,19 @@ fn a_drain_a_crash_interrupted_is_finished_by_the_next_admission() {
     knobs.lower_budgets(6, 12);
     knobs.stop_drains_after(Some(0));
 
-    import_governance(&owner, &third, kicked.room_id, kicked.channel_id);
+    import_scope(
+        &owner,
+        &third,
+        kicked.room_id,
+        authoring::space_scope(kicked.room_id),
+    );
+    import_scope(
+        &owner,
+        &third,
+        kicked.room_id,
+        authoring::channel_scope(kicked.room_id, kicked.channel_id),
+    );
+    super::automatic_cuts::copy_for_tests(&owner.app, &third.app, kicked.room_id, false);
     let store = third.app.store();
     assert!(!index::fallout_empty(store, kicked.room_id).expect("read the queue"));
     let rows = index::index_rows(store).expect("read the index");
@@ -906,15 +958,13 @@ fn a_drain_a_crash_interrupted_is_finished_by_the_next_admission() {
         }
         let operation_id =
             RoomOperationId::from_bytes(key.as_slice().try_into().expect("a content key"));
-        let current = index::current_standing(&third.app, kicked.room_id, operation_id)
-            .expect("overlay the row");
+        let current = index::current_standing(&third.app, kicked.room_id, operation_id);
         let expected = index::content_standing(value).expect("decode the rebuilt row");
-        assert_eq!(
-            current,
-            Some(expected),
-            "an overlaid row stands as its rebuild does"
+        assert!(
+            matches!(current, Err(super::ScopedRoomError::Pending { .. })),
+            "unfinished permission work must not expose an old verdict: {current:?}"
         );
-        if index::stored_standing(store, operation_id).expect("read the row") != current {
+        if index::stored_standing(store, operation_id).expect("read the row") != Some(expected) {
             rejudged += 1;
         }
     }
@@ -926,6 +976,7 @@ fn a_drain_a_crash_interrupted_is_finished_by_the_next_admission() {
         .scoped_rooms()
         .admit_batch(kicked.room_id, Vec::new(), Vec::new())
         .expect("the next admission");
+    super::test_support::finish_deferred_index(&third.app, kicked.room_id);
     assert_index_rebuilds(&third, kicked.room_id, "after the next admission");
 }
 
@@ -969,31 +1020,45 @@ fn a_hold_writes_no_rows_and_a_snapshot_ignores_what_arrived_during_it() {
         .collect();
     assert_eq!(content_during, content_before, "a hold rewrites no row");
     assert_index_rebuilds(&third, room_id, "during the hold");
-    let tips = |account: &TestAccount| {
-        index::loss_lane_tips(
-            account.app.store(),
-            room_id,
-            kicked.kick,
-            channel_id,
-            member.account_id(),
-            &BTreeSet::from([incarnation]),
-        )
-        .expect("read the snapshot")
+    let root = governance::state(&owner.app, room_id)
+        .unwrap()
+        .automatic_cut_root(kicked.kick)
+        .unwrap();
+    let chain = hub_core::room_cut::CutChain {
+        scope: authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation),
+        account: member.account_id(),
+        device: member.device().device_id(),
+        generation: member.device().generation(),
     };
-    let snapshot = tips(&third);
-    assert_eq!(snapshot.len(), 1, "{snapshot:?}");
+    let snapshot = owner
+        .app
+        .store()
+        .room_cut_proof(root, chain)
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.tip.unwrap().seq, 3);
 
     // B2: a message stored during the hold is held too, and the snapshot
     // does not move.
     let during = send(&member, room_id, channel_id, "during the hold", 2_100);
-    import_lanes_of(&member, &third, room_id, channel_id, member.account_id());
-    assert_eq!(
-        standing(&third, during.create_operation_id),
-        ContentStanding::Effective
+    let pending = import_lanes_of(&member, &third, room_id, channel_id, member.account_id());
+    assert!(
+        pending
+            .pending
+            .iter()
+            .any(|item| item.operation_id == during.create_operation_id)
     );
-    assert_eq!(tips(&third), snapshot);
+    assert_eq!(
+        index::stored_standing(third.app.store(), during.create_operation_id).unwrap(),
+        None,
+        "an unknown cutoff never earns new ciphertext custody"
+    );
+    assert_eq!(
+        owner.app.store().room_cut_proof(root, chain).unwrap(),
+        Some(snapshot)
+    );
 
-    // B1: the record releases the hold; only the suffix above its cutoff
+    // B1: the opening releases the hold; only the suffix above its tip
     // loses effect.
     import_scope(
         &owner,
@@ -1001,6 +1066,7 @@ fn a_hold_writes_no_rows_and_a_snapshot_ignores_what_arrived_during_it() {
         room_id,
         authoring::channel_scope(room_id, channel_id),
     );
+    super::automatic_cuts::copy_for_tests(&owner.app, &third.app, room_id, true);
     assert_eq!(held_rows(&third), 0, "the hold cleared");
     for operation_id in kicked.unseen.iter().chain([&during.create_operation_id]) {
         assert_eq!(
@@ -2152,6 +2218,7 @@ fn a_cutoff_keeps_a_forked_chain_only_on_its_tips_path() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
         .expect("the owner kicks the member");
+    super::test_support::finish_deferred_index(&owner.app, room_id);
     let mut genuine = lane_operations_of(&member, room_id, channel_id, member.account_id());
     genuine.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
     assert_eq!(genuine.len(), 8, "the lane's opening and seven messages");
@@ -2162,6 +2229,9 @@ fn a_cutoff_keeps_a_forked_chain_only_on_its_tips_path() {
         .lower_store_bound(2);
     import_governance(&owner, &third, room_id, channel_id);
     import(&member, &third, room_id, genuine[..3].to_vec());
+    // The lane is now known, so its referenced opening is requested through
+    // the same bounded repair the session runs after that admission.
+    super::automatic_cuts::copy_for_tests(&owner.app, &third.app, room_id, true);
 
     let incarnation = membership(&member, room_id, member.account_id());
     let mut forged = Vec::new();
@@ -2373,6 +2443,7 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
         room_id,
         authoring::channel_scope(room_id, kicked.channel_id),
     );
+    super::automatic_cuts::copy_for_tests(&owner.app, &third.app, room_id, true);
     assert_eq!(forwarded(), vec![true; 3], "without effect once it arrived");
 }
 
@@ -4495,9 +4566,9 @@ fn the_winning_edit_is_the_latest_whatever_order_edits_arrive_in() {
 /// after the device opens its store again.
 #[test]
 fn a_cut_winning_edit_falls_back_to_the_last_kept_edit() {
-    for (cut_edits, recounts, context) in [
-        (3, 0, "walk"),
-        (index::EDIT_WINNER_WALK_ROWS as u64 + 8, 1, "recount"),
+    for (cut_edits, context) in [
+        (3, "short"),
+        (index::EDIT_WINNER_WALK_ROWS as u64 + 8, "long"),
     ] {
         let owner = TestAccount::create("be09-cut-owner");
         let member = TestAccount::create("be09-cut-member");
@@ -4560,16 +4631,21 @@ fn a_cut_winning_edit_falls_back_to_the_last_kept_edit() {
             .scoped_rooms()
             .kick_member(owner.device(), room_id, member.account_id(), 2_000)
             .expect("the owner kicks the member");
+        super::test_support::finish_deferred_index(&owner.app, room_id);
         let knobs = third.app.scoped_room_runtime.index_knobs();
         knobs.take_recounts();
         knobs.take_touch_rows();
         import_governance(&owner, &third, room_id, channel_id);
         assert_eq!(
             knobs.take_recounts(),
-            recounts,
-            "{context}: recounts queued"
+            0,
+            "{context}: the permission worker queues bounded aggregates directly"
         );
         let touch_rows = knobs.take_touch_rows();
+        assert!(
+            touch_rows <= 6 * (cut_edits as usize + 3),
+            "bounded aggregate work stays linear: {touch_rows} reads for {cut_edits} edits"
+        );
         eprintln!("BE-09 {context}: {cut_edits} cut edits, {touch_rows} touch rows read");
         assert_eq!(
             aggregate(&third, edited.create_operation_id),
@@ -4746,6 +4822,10 @@ fn statement_free_role_loss_does_not_snapshot_5000_subjects_in_ten_channels() {
     rooms
         .assign_role(owner.device(), room, role, member.account_id(), 1_210)
         .unwrap();
+    let records_before =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room))
+            .unwrap()
+            .len();
     let loss = rooms
         .update_role(
             owner.device(),
@@ -4757,7 +4837,15 @@ fn statement_free_role_loss_does_not_snapshot_5000_subjects_in_ten_channels() {
             1_220,
         )
         .unwrap();
+    assert_eq!(
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room))
+            .unwrap()
+            .len(),
+        records_before + 1,
+        "a role removal from 500 holders authors one governance record"
+    );
     let state = governance::state(&owner.app, room).unwrap();
+    assert!(state.automatic_cut_root(loss).is_some());
     let accounts = (1..5_000_u32).map(|n| {
         let mut id = [0x9d; 32];
         id[..4].copy_from_slice(&n.to_be_bytes());

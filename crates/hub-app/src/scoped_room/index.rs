@@ -507,6 +507,21 @@ impl IndexChain {
         )
     }
 
+    /// ADR 0066: the chain a demotion's signed frontier names.
+    fn cut_chain(&self, room: RoomId) -> hub_core::room_cut::CutChain {
+        hub_core::room_cut::CutChain {
+            scope: authoring::writer_scope(
+                room,
+                self.lane.channel_id,
+                self.lane.account_id,
+                self.lane.membership,
+            ),
+            account: self.lane.account_id,
+            device: self.lane.device_id,
+            generation: self.lane.device_generation,
+        }
+    }
+
     fn position_key(&self, seq: u64, operation_id: RoomOperationId) -> [u8; 108] {
         chain_positions_key(
             self.lane_scope,
@@ -2537,6 +2552,20 @@ impl<'a> IndexBatch<'a> {
         chain: &IndexChain,
         state: &GovernanceState,
     ) -> Result<ChainAnchors, ScopedRoomError> {
+        // ADR 0066: the signed cut survives removal of the chain's last
+        // effective anchor. Otherwise a denied opening would alternately
+        // remove and resurrect itself.
+        let mut anchors = ChainAnchors::default();
+        for loss in lane_losses(state, &chain.lane) {
+            if let Some(root) = state.automatic_cut_root(loss) {
+                let selector = chain.cut_chain(self.room_id);
+                if let Some(tip) =
+                    super::automatic_cuts::tip(self.app, self.room_id, loss, root, selector)?
+                {
+                    anchors.automatic_cuts.insert(loss, tip);
+                }
+            }
+        }
         let (start, end) = chain.positions(0, u64::MAX);
         let Some((first_key, _)) = self
             .rows
@@ -2544,18 +2573,15 @@ impl<'a> IndexBatch<'a> {
             .into_iter()
             .next()
         else {
-            return Ok(ChainAnchors::default());
+            return Ok(anchors);
         };
         let first = position_of(&first_key)?.0;
         let Some((last_key, last_value)) = self.rows.last(Table::LaneAnchors, &start, &end)? else {
-            return Ok(ChainAnchors::default());
+            return Ok(anchors);
         };
         let last = position_of(&last_key)?.0;
         let last_anchor = decode_canonical_body::<RoomScopedAnchor>(&last_value)?;
-        let mut anchors = ChainAnchors {
-            anchored_from: Some(first),
-            holds_from: BTreeMap::new(),
-        };
+        anchors.anchored_from = Some(first);
         for loss in lane_losses(state, &chain.lane) {
             if !governance::anchor_holds(self.app, self.room_id, &anchor_heads(&last_anchor), loss)?
             {
@@ -2627,6 +2653,17 @@ impl<'a> IndexBatch<'a> {
             .incarnation_denials(lane.account_id, lane.membership)
             .collect();
         for loss_id in losses {
+            // ADR 0066: a signed frontier lowers the floor to its tip; an
+            // unknown opening leaves the floor alone (the judge waits first).
+            if let Some(root) = state.automatic_cut_root(loss_id) {
+                let selector = chain.cut_chain(self.room_id);
+                if let Some(tip) =
+                    super::automatic_cuts::tip(self.app, self.room_id, loss_id, root, selector)?
+                {
+                    floor = lowered(floor, tip.map_or(0, |tip| tip.seq));
+                }
+                continue;
+            }
             let cutoff = match state.statement(loss_id, lane.channel_id, lane.account_id) {
                 Some(statement) => statement.cutoff(
                     Some(lane.membership),
@@ -3315,6 +3352,26 @@ impl<'a> IndexBatch<'a> {
         let chain = IndexChain::of(self.room_id, lane)?;
         let chain_state = self.chain_state(chain, &state)?;
         let seq = body.author_seq;
+        if self.judging == Judging::Admission {
+            for loss in state.incarnation_denials(lane.account_id, lane.membership) {
+                if let Some(root) = state.automatic_cut_root(loss)
+                    && super::automatic_cuts::tip(
+                        self.app,
+                        self.room_id,
+                        loss,
+                        root,
+                        chain.cut_chain(self.room_id),
+                    )?
+                    .is_none()
+                {
+                    // ADR 0066: unknown cutoffs cannot grant unbounded
+                    // ciphertext custody. Keep this in the bounded pending
+                    // buffer, never at a guessed floor that could permanently
+                    // refuse legitimate retained history.
+                    return Ok(ContentJudgment::Pending(Vec::new()));
+                }
+            }
+        }
         let (at_capacity, first_oversized_fork, fork, lowers_floor) = if self.judging
             == Judging::Admission
         {
@@ -5290,11 +5347,11 @@ impl<'a> IndexBatch<'a> {
         Ok(())
     }
 
-    fn defer_permission_scope(
+    fn mark_permission_scope(
         &mut self,
         channel: Option<RoomChannelId>,
         repair: bool,
-    ) -> Result<(), ScopedRoomError> {
+    ) -> Result<u64, ScopedRoomError> {
         let meta_key = index_meta_key(self.room_id);
         let meta = match self.rows.get(Table::IndexMeta, &meta_key)? {
             Some(raw) => IndexMeta::decode(&raw).unwrap_or(IndexMeta::stale(0)),
@@ -5343,8 +5400,39 @@ impl<'a> IndexBatch<'a> {
             }
             .encode(),
         );
+        Ok(revision)
+    }
+
+    fn defer_permission_scope(
+        &mut self,
+        channel: Option<RoomChannelId>,
+        repair: bool,
+    ) -> Result<(), ScopedRoomError> {
+        self.mark_permission_scope(channel, repair)?;
         Ok(())
     }
+
+    /// ADR 0066: one received opening invalidates only its own account/channel,
+    /// under the owner.
+    pub(super) fn plan_cut_opening(
+        &mut self,
+        chain: &hub_core::room_cut::CutChain,
+    ) -> Result<(), ScopedRoomError> {
+        let channel = chain.scope.channel_id.ok_or_else(corrupt)?;
+        if chain.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY {
+            self.defer_permission_scope(Some(channel), false)?;
+        } else {
+            let topic = channel_topic(self.room_id, channel)?;
+            self.rows.delete(
+                Table::Fingerprints,
+                &fingerprints_key(self.room_id, topic, chain.account),
+            );
+            self.plan_channel(channel, &BTreeSet::from([chain.account]), &BTreeSet::new())?;
+            self.mark_permission_scope(Some(channel), false)?;
+        }
+        Ok(())
+    }
+
     fn snapshot_loss_subject(
         &mut self,
         loss_id: RoomOperationId,

@@ -289,16 +289,64 @@ fn a_backdated_message_cannot_cross_an_observed_kick_cutoff() {
     let w = World::new();
     let kept = w.send(ACTOR, "g1 observed before kick", 2000);
     w.copy_to_all(ACTOR);
+    for receiver in READERS {
+        assert!(
+            w.has_text(receiver, "g1 observed before kick"),
+            "not readable before demotion for {receiver}"
+        );
+    }
     let owner = &w.accounts[OWNER];
-    owner
+    let kick = owner
         .app
         .scoped_rooms()
         .kick_member(owner.device(), w.room, w.accounts[ACTOR].id(), 4000)
         .unwrap();
+    let kept_body = w.operation(ACTOR, kept).unsigned.id_body;
+    let chain = hub_core::room_cut::CutChain {
+        scope: kept_body.scope,
+        account: kept_body.author_account_id,
+        device: kept_body.author_device_id,
+        generation: kept_body.author_device_generation,
+    };
+    let root = w.state(OWNER).automatic_cut_root(kick).unwrap();
+    let opening = owner
+        .app
+        .store()
+        .room_cut_proof(root, chain)
+        .unwrap()
+        .unwrap();
+    assert!(
+        opening
+            .tip
+            .is_some_and(|tip| tip.seq >= kept_body.author_seq),
+        "source did not commit observed prefix: {opening:?}"
+    );
     for receiver in READERS {
         w.copy(OWNER, receiver);
         assert!(!w.state(receiver).is_member(w.accounts[ACTOR].id()));
-        assert!(w.has_text(receiver, "g1 observed before kick"));
+        assert_eq!(
+            w.accounts[receiver]
+                .app
+                .store()
+                .room_cut_proof(root, chain)
+                .unwrap(),
+            Some(opening.clone()),
+            "receiver {receiver} lacks opening"
+        );
+        assert!(
+            w.has_text(receiver, "g1 observed before kick"),
+            "receiver {receiver}: standing {:?}, page {:?}",
+            super::super::index::current_standing(&w.accounts[receiver].app, w.room, kept),
+            w.accounts[receiver].app.scoped_rooms().messages(
+                w.accounts[receiver].device(),
+                w.room,
+                w.channel,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit: 50
+                }
+            )
+        );
     }
     assert!(
         w.state(ACTOR).is_member(w.accounts[ACTOR].id()),
@@ -337,7 +385,29 @@ fn a_backdated_message_cannot_cross_an_observed_kick_cutoff() {
             ))
         );
         assert!(!w.has_text(receiver, "g1 backdated hostile continuation"));
-        assert!(w.has_text(receiver, "g1 observed before kick"));
+        assert_eq!(
+            w.accounts[receiver]
+                .app
+                .store()
+                .room_cut_proof(root, chain)
+                .unwrap(),
+            Some(opening.clone()),
+            "receiver {receiver} lacks opening"
+        );
+        assert!(
+            w.has_text(receiver, "g1 observed before kick"),
+            "receiver {receiver}: standing {:?}, page {:?}",
+            super::super::index::current_standing(&w.accounts[receiver].app, w.room, kept),
+            w.accounts[receiver].app.scoped_rooms().messages(
+                w.accounts[receiver].device(),
+                w.room,
+                w.channel,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit: 50
+                }
+            )
+        );
         assert_eq!(w.unread(receiver), unread);
         let account = &w.accounts[receiver];
         assert!(

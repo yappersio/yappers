@@ -2913,3 +2913,61 @@ fn measure_the_permission_reconciliation_window() {
         times.iter().max().unwrap()
     );
 }
+
+/// ADR 0066: a checkpoint commits every admitted cut root and never stubs the
+/// record that carries it, so a frontier survives the checkpoint and prune.
+#[test]
+fn a_checkpoint_carries_an_automatic_cut_across_its_prune() {
+    let owner = TestAccount::create("66-checkpoint-owner");
+    let member = TestAccount::create("66-checkpoint-member");
+    let room = space_with_member(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let cut_role = rooms
+        .define_role(
+            owner.device(),
+            room,
+            "Moderators",
+            RoomPermissions::KICK,
+            Default::default(),
+            1_100,
+        )
+        .unwrap();
+    rooms
+        .assign_role(owner.device(), room, cut_role, member.account_id(), 1_110)
+        .unwrap();
+    let loss = rooms
+        .update_role(
+            owner.device(),
+            room,
+            cut_role,
+            "Moderators",
+            RoomPermissions::NONE,
+            Default::default(),
+            1_120,
+        )
+        .unwrap();
+    let root = space_state(&owner, room)
+        .automatic_cut_root(loss)
+        .expect("the reduction signs its frontier");
+    let controls: Vec<RoomScopedControlAction> = (0..256).map(role).collect();
+    author(&owner, room, &controls, 1_200);
+    let written = rooms
+        .author_checkpoints(owner.device(), room, 2_000)
+        .expect("write the checkpoint");
+    assert!(!written.is_empty(), "a checkpoint is due");
+    for checkpoint in written {
+        assert!(space_state(&owner, room).is_effective(checkpoint));
+    }
+    let state = space_state(&owner, room);
+    assert!(state.is_effective(loss));
+    assert_eq!(state.automatic_cut_root(loss), Some(root));
+    assert!(
+        state
+            .revocation_record(
+                loss,
+                RoomChannelId::from_bytes([9; 32]),
+                member.account_id()
+            )
+            .is_none()
+    );
+}

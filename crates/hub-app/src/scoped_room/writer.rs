@@ -1266,7 +1266,13 @@ impl WriterQueue {
     /// cards, goes on the repair class instead (module doc "Classes").
     /// `true` once queued.
     pub(super) fn enqueue_live(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
-        let class = match frame.kind {
+        let class = match &frame.kind {
+            // ADR 0066: cut evidence is repair work, never a live message.
+            RoomScopedFrameKind::OpsPush { ext, .. }
+                if ext.cut_want.is_some() || ext.cut_answer.is_some() =>
+            {
+                FrameClass::Repair
+            }
             RoomScopedFrameKind::MemberProfiles { .. }
             | RoomScopedFrameKind::MemberCardsRequest { .. }
             | RoomScopedFrameKind::ReactionStates { .. }

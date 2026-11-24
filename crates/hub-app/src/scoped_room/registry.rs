@@ -587,6 +587,7 @@ const KEYS_WANTED: usize = 1_024;
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    pub(super) automatic_cuts: super::automatic_cuts::Repairs,
     pub(super) dashboard: Mutex<super::dashboard::DashboardCache>,
     pub(super) pin_projection: Mutex<super::pins::projection::PinBook>,
     pub(super) report_maintenance: OnceLock<super::reporting::Maintenance>,

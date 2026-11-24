@@ -34,7 +34,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
-use hub_room::{GovernanceState, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceState};
+use hub_room::{GovernanceState, ScopedChainCutoffs, ScopedRejectReason};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector};
@@ -270,15 +270,6 @@ fn room_with_members_in(
 
 fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
     governance::state(&account.app, room_id).expect("read the Space's governance")
-}
-
-fn content_state(
-    account: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Arc<ScopedSpaceState> {
-    authoring::fetch_channel_content_state(&account.app, room_id, channel_id)
-        .expect("fold the channel's content")
 }
 
 /// The membership incarnation `subject` writes under in `channel_id` -- its
@@ -561,6 +552,7 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
         .scoped_rooms()
         .kick_member(&owner.device, room_id, bob_account, 3_000)
         .expect("owner kicks bob");
+    super::test_support::finish_deferred_index(&owner.app, room_id);
 
     let owner_space = space_state(&owner, room_id);
     assert!(!owner_space.is_member(bob_account));
@@ -572,14 +564,32 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
         1,
         "the kick keeps bob's acceptance, the one Space operation of his the owner admitted"
     );
-    let record = space_state(&owner, room_id)
-        .revocation_record(kick_id, channel_id, bob_account)
-        .cloned()
-        .expect("the kick's batch carries the channel's cutoff record");
+    let root = owner_space
+        .automatic_cut_root(kick_id)
+        .expect("the kick signs its frontier");
+    let opening = owner
+        .app
+        .store()
+        .room_cut_proof(
+            root,
+            hub_core::room_cut::CutChain {
+                scope: bob_lane,
+                account: bob_account,
+                device: bob.device.device_id(),
+                generation: bob.device.generation(),
+            },
+        )
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        chain_cutoff(&record.cutoffs, Some(bob_membership), &bob.device),
+        opening.tip.unwrap().seq,
         2,
-        "bob's lane is cut after his writer lane's OPENED and the kept message"
+        "the committed OPENED and kept message"
+    );
+    assert!(
+        owner_space
+            .revocation_record(kick_id, channel_id, bob_account)
+            .is_none()
     );
     assert!(
         space_state(&owner, room_id)
@@ -595,10 +605,22 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
     // without effect, never shown, counted or found.
     let report = import_scope(&bob, &owner, room_id, bob_lane);
     assert!(report.admitted.contains(&concurrent.operation_id));
-    let owner_content = content_state(&owner, room_id, channel_id);
-    assert!(owner_content.is_effective(kept.operation_id));
-    assert!(owner_content.is_admitted(concurrent.operation_id));
-    assert!(!owner_content.is_effective(concurrent.operation_id));
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    assert_eq!(
+        super::index::current_standing(&owner.app, room_id, kept.operation_id).unwrap(),
+        Some(super::index::ContentStanding::Effective)
+    );
+    assert!(
+        authoring::find_scope_operation(owner.app.store(), bob_lane, concurrent.operation_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        super::index::current_standing(&owner.app, room_id, concurrent.operation_id).unwrap(),
+        Some(super::index::ContentStanding::NoEffect(
+            ScopedRejectReason::AfterDenialCutoff
+        ))
+    );
     let shown = channel_messages(&owner, room_id, channel_id);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(shown[0].create_operation_id, kept.operation_id);
@@ -617,8 +639,8 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
     assert_eq!(search("kept"), 1);
     assert_eq!(search("concurrent"), 0);
 
-    // Carol learns the kick before its channel record: both of bob's
-    // messages wait, shown as not yet available and not counted unread.
+    // Carol learns the kick before its opening: both of bob's messages wait,
+    // shown as not yet available and not counted unread.
     import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
     assert!(!space_state(&carol, room_id).is_member(bob_account));
     let waiting = channel_messages(&carol, room_id, channel_id);
@@ -631,20 +653,43 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
     );
     assert_eq!(unread_count(&carol, room_id, channel_id), 0);
 
-    // The record decides it: the kept message shows again, with its
-    // author, and the concurrent one above the cutoff disappears.
-    import_scope(
-        &owner,
-        &carol,
-        room_id,
-        authoring::channel_scope(room_id, channel_id),
+    // Cache the verified opening, then lose the reconstructed actor before
+    // it is indexed: startup must recover this durable obligation without a peer.
+    carol
+        .app
+        .store()
+        .accept_room_cut_proof(
+            hub_core::room_cut::CutChain {
+                scope: bob_lane,
+                account: bob_account,
+                device: bob.device.device_id(),
+                generation: bob.device.generation(),
+            },
+            &opening,
+        )
+        .unwrap();
+    governance::reload(&carol.app, room_id);
+    assert!(super::automatic_cuts::reconcile_local_chunk(&carol.app, room_id).unwrap());
+    super::test_support::finish_deferred_index(&carol.app, room_id);
+    assert!(
+        carol
+            .app
+            .store()
+            .pending_room_cut_openings(room_id, 1)
+            .unwrap()
+            .is_empty()
     );
     let settled = channel_messages(&carol, room_id, channel_id);
     assert_eq!(settled.len(), 1, "{settled:?}");
     assert_eq!(settled[0].create_operation_id, kept.operation_id);
     assert_eq!(text_of(&settled[0]), Some("kept message"));
     assert_eq!(settled[0].author_account_id, bob_account);
-    assert!(!content_state(&carol, room_id, channel_id).is_effective(concurrent.operation_id));
+    assert_eq!(
+        super::index::current_standing(&carol.app, room_id, concurrent.operation_id).unwrap(),
+        Some(super::index::ContentStanding::NoEffect(
+            ScopedRejectReason::AfterDenialCutoff
+        ))
+    );
     assert_eq!(unread_count(&carol, room_id, channel_id), 1);
 }
 
@@ -892,10 +937,22 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
         room_id,
         authoring::writer_scope(room_id, channel_id, bob_account, new_membership),
     );
-    let owner_content = content_state(&owner, room_id, channel_id);
-    assert!(owner_content.is_effective(fresh.operation_id));
-    assert!(owner_content.is_admitted(lost.operation_id));
-    assert!(!owner_content.is_effective(lost.operation_id));
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    assert_eq!(
+        super::index::current_standing(&owner.app, room_id, fresh.operation_id).unwrap(),
+        Some(super::index::ContentStanding::Effective)
+    );
+    assert!(
+        authoring::find_scope_operation(owner.app.store(), old_lane, lost.operation_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        super::index::current_standing(&owner.app, room_id, lost.operation_id).unwrap(),
+        Some(super::index::ContentStanding::NoEffect(
+            ScopedRejectReason::AfterDenialCutoff
+        ))
+    );
     let shown = channel_messages(&owner, room_id, channel_id);
     let texts: Vec<Option<&str>> = shown.iter().map(text_of).collect();
     assert_eq!(
@@ -1513,5 +1570,113 @@ fn lane_list_over_sixty_four_cuts_the_oldest_at_zero() {
             .as_slice()
             .windows(2)
             .all(|pair| pair[0].chain() < pair[1].chain())
+    );
+}
+
+/// ADR 0066 privacy: an opening names only a blinded chain key. A non-reader
+/// learns neither that the private channel exists nor which chain it names,
+/// while the owner may fetch an opaque opening.
+#[tokio::test]
+async fn an_opening_never_reveals_a_private_channel_to_a_non_reader() {
+    use hub_core::codec::encode_canonical_body;
+    let owner = TestAccount::create("66-privacy-owner").await;
+    let bob = TestAccount::create("66-privacy-bob").await;
+    let outsider = TestAccount::create("66-privacy-outsider").await;
+    let bob_account = bob.account_id();
+    let (room, _) = room_with_members(&owner, &[&bob, &outsider], 1_000);
+    let private = owner
+        .app
+        .scoped_rooms()
+        .create_channel_of_type(
+            &owner.device,
+            room,
+            "staff",
+            RoomChannelType::TEXT,
+            None,
+            &[],
+            1_100,
+        )
+        .unwrap();
+    let membership = space_state(&owner, room).membership(bob_account).unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room,
+            private,
+            RoomChannelAccessGrantee::Member {
+                account_id: bob_account,
+                membership_operation_id: membership,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            1_150,
+        )
+        .unwrap();
+    import_scope(&owner, &bob, room, authoring::channel_scope(room, private));
+    let owner_membership = current_lane(&owner, room, private, owner.account_id());
+    import_scope(
+        &owner,
+        &bob,
+        room,
+        authoring::writer_scope(room, private, owner.account_id(), owner_membership),
+    );
+    let message = bob
+        .app
+        .scoped_rooms()
+        .send_text(&bob.device, room, private, "staff note", 1_200)
+        .unwrap();
+    let lane = authoring::writer_scope(room, private, bob_account, membership);
+    import_scope(&bob, &owner, room, lane);
+    let loss = owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room, bob_account, 2_000)
+        .unwrap();
+    assert!(space_state(&owner, room).automatic_cut_root(loss).is_some());
+    let chain = hub_core::room_cut::CutChain {
+        scope: lane,
+        account: bob_account,
+        device: bob.device.device_id(),
+        generation: bob.device.generation(),
+    };
+    let selector: [u8; 32] = chain.key().unwrap().into();
+    let with_chain = hub_core::room_cut::CutRequest {
+        loss,
+        key: selector,
+        chain: Some(chain),
+    };
+    assert!(
+        super::automatic_cuts::answer(&owner.app, room, outsider.account_id(), with_chain)
+            .unwrap()
+            .is_none(),
+        "a non-reader cannot name a private scope"
+    );
+    let opaque = hub_core::room_cut::CutRequest {
+        loss,
+        key: selector,
+        chain: None,
+    };
+    assert!(
+        super::automatic_cuts::answer(&owner.app, room, outsider.account_id(), opaque.clone())
+            .unwrap()
+            .is_none(),
+        "only the owner may ask opaquely"
+    );
+    let frame = super::automatic_cuts::answer(&owner.app, room, owner.account_id(), opaque)
+        .unwrap()
+        .expect("the owner fetches its own opaque opening");
+    let hub_core::room_scoped_session::RoomScopedFrameKind::OpsPush { ext, .. } = frame.kind else {
+        panic!("cut opening carrier");
+    };
+    let proof = ext.cut_answer.unwrap().proof;
+    proof.verify().unwrap();
+    assert_eq!(proof.tip.unwrap().operation, message.operation_id);
+    let bytes = encode_canonical_body(&proof).unwrap();
+    assert!(
+        !bytes
+            .windows(32)
+            .any(|window| window == private.as_bytes().as_slice()),
+        "an opening carries no channel identifier"
     );
 }

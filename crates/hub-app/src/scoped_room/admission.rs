@@ -1979,7 +1979,13 @@ impl ScopedRoomUseCases {
             });
             dropped.insert(operation_id);
         }
-        if !governance_candidates.is_empty() {
+        // ADR 0066: a cached opening or a local repair alone also runs the
+        // evaluator, so its pending index obligations settle without content.
+        let mut cut_profiles = Vec::new();
+        if !governance_candidates.is_empty()
+            || !store.pending_room_cut_openings(room_id, 1)?.is_empty()
+            || governance::repair_local_cuts(&self.app, room_id)?
+        {
             let admitted = governance::admit(&self.app, room_id, governance_candidates, &origins)?;
             for (operation, outcome) in admitted.outcomes {
                 let operation_id = operation.unsigned.operation_id;
@@ -2037,6 +2043,7 @@ impl ScopedRoomUseCases {
                 admitted_ops.insert(operation_id, operation.clone());
                 stored_governance.push(operation);
             }
+            cut_profiles = admitted.cut_profiles;
             governance_admitted = true;
             governance_changed = admitted.changed;
             changed_content = admitted.changed_content;
@@ -2087,6 +2094,9 @@ impl ScopedRoomUseCases {
         index_batch
             .seed_history_floors(history_floors, history_positions.keys().copied().collect());
         index_batch.plan_governance(&changed_epochs, &stored_governance, &changed_content)?;
+        for (chain, _) in &cut_profiles {
+            index_batch.plan_cut_opening(chain)?;
+        }
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);
         waiting.sort_by_cached_key(content_order);
@@ -2638,6 +2648,11 @@ impl ScopedRoomUseCases {
             );
             Some(committed)
         };
+        if committed.is_some() {
+            for (chain, root) in cut_profiles {
+                store.complete_room_cut_opening(chain, root)?;
+            }
+        }
         if governance_admitted {
             governance::landed(&self.app, room_id);
             super::viewing::mirror_standing_changed(&self.app, room_id);
