@@ -18,8 +18,9 @@
 //!   heard against expected beyond a few frames of edge skew;
 //! - **longest gap**: between two loud played frames (the signal pauses
 //!   400 ms every 2 s by design; the excess over that is the loss you hear);
-//! - **latency**: a played burst onset minus the speaker's burst start
-//!   (one machine, one clock), mouth to ear including the jitter buffer;
+//! - **latency**: a played burst onset minus the speaker's burst start on
+//!   the bot's own clock (remote hosts keep their skew; the report records
+//!   each host's offset), mouth to ear including the jitter buffer;
 //! - **path**: the listener's voice link to the speaker's device, as the
 //!   census saw it (`connected:direct`, `connected:relayed`, ...).
 
@@ -83,10 +84,28 @@ pub struct StatLine {
 
 /// Every device's stats lines, in time order.
 #[must_use]
-pub fn load_stats(bots_dir: &Path, devices: &[String]) -> BTreeMap<String, Vec<StatLine>> {
+pub fn load_stats(
+    bots_dir: &Path,
+    hosts_dir: &Path,
+    devices: &[String],
+) -> BTreeMap<String, Vec<StatLine>> {
     let mut stats = BTreeMap::new();
     for device in devices {
-        let path = bots_dir.join(device).join("work").join("voice.jsonl");
+        let local = bots_dir.join(device).join("work").join("voice.jsonl");
+        let path = if local.is_file() {
+            local
+        } else {
+            let Some(collected) = std::fs::read_dir(hosts_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|host| host.path().join(device).join("work").join("voice.jsonl"))
+                .find(|path| path.is_file())
+            else {
+                continue;
+            };
+            collected
+        };
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };

@@ -3,6 +3,8 @@
 //! so it names only what it changes. `--smoke` starts from [`Config::smoke`].
 //! The effective configuration is written to the run directory.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -29,6 +31,10 @@ pub struct Config {
     /// The seed of the action plan: the same seed and configuration give the
     /// same plan (`plan.json`).
     pub seed: u64,
+    /// Devices pinned to a host name from the `--hosts` file; the rest are
+    /// placed by the hosts' weights from the seed.
+    #[serde(default)]
+    pub host_pins: BTreeMap<String, String>,
     pub people: PeopleConfig,
     pub friends: FriendsConfig,
     pub dms: DmConfig,
@@ -343,6 +349,7 @@ impl Default for Config {
         Self {
             pairing_approval_retry: true,
             seed: 1,
+            host_pins: BTreeMap::new(),
             people: PeopleConfig::default(),
             friends: FriendsConfig::default(),
             dms: DmConfig::default(),

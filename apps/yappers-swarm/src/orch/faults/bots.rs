@@ -1172,6 +1172,16 @@ impl Faults {
             vec![device.to_owned()],
             vec!["fs".to_owned()],
         );
+        if let Some(slot) = self.fleet.slot(device)
+            && slot.is_remote()
+        {
+            record.skipped = true;
+            record.notes.push(format!(
+                "half_written plants files in the store directory directly and cannot run on remote host `{}`; skipped there",
+                slot.host.name
+            ));
+            return record;
+        }
         let Some(data) = self.data_dir(device) else {
             record.not_exercised(format!("no data directory for {device}"));
             return record;

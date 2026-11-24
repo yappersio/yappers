@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+use super::hosts::{self, DevicePaths, HostConfig, Hosts};
+
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -130,10 +132,15 @@ struct Running {
 
 pub struct BotSlot {
     pub id: String,
+    /// The local data directory (a remote device's is its mirror under the
+    /// run's `bots/` directory; the bot's own path is in `remote`).
     pub data_dir: PathBuf,
     pub work_dir: PathBuf,
     pub log: PathBuf,
     pub stderr: PathBuf,
+    pub host: HostConfig,
+    /// The paths the bot receives when it runs through ssh.
+    remote: Option<DevicePaths>,
     running: tokio::sync::Mutex<Option<Running>>,
     status: watch::Sender<Status>,
     generation: AtomicU64,
@@ -144,6 +151,8 @@ pub struct BotSlot {
     pid: AtomicU32,
     /// The command API its last `ready` event named (0: no handshake).
     api_version: AtomicU64,
+    /// The build commit its last `ready` event named.
+    build_commit: Mutex<Option<String>>,
     /// A ready event named a command API this runner must not drive.
     api_refused: AtomicBool,
 }
@@ -176,6 +185,21 @@ impl BotSlot {
     pub fn api_refused(&self) -> bool {
         self.api_refused.load(Ordering::Acquire)
     }
+
+    /// Whether the bot runs on another machine.
+    #[must_use]
+    pub fn is_remote(&self) -> bool {
+        self.host.is_remote()
+    }
+
+    /// The build commit its last ready event named.
+    #[must_use]
+    pub fn build_commit(&self) -> Option<String> {
+        self.build_commit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// How bots are started.
@@ -191,6 +215,8 @@ pub struct LaunchConfig {
     pub poll_ms: u64,
     /// Devices whose app runs the relay-only transport (`--relay-only`).
     pub relay_only: std::collections::BTreeSet<String>,
+    /// Where each device runs (`--hosts`, or the implicit local host).
+    pub hosts: Hosts,
 }
 
 impl LaunchConfig {
@@ -244,12 +270,28 @@ impl Fleet {
         let bots = devices
             .into_iter()
             .map(|(id, root)| {
+                let host = launch.hosts.host_for(&id).clone();
+                let paths = DevicePaths::for_host(&host, &id, &root);
+                let remote = host.is_ssh().then(|| paths.clone());
+                let (data_dir, work_dir, log) = if remote.is_some() {
+                    // The run keeps a local mirror for the report; the bot's
+                    // real files are gathered from the host at the end.
+                    (root.join("data"), root.join("work"), root.join("bot.log"))
+                } else {
+                    (
+                        PathBuf::from(&paths.data_dir),
+                        PathBuf::from(&paths.work_dir),
+                        PathBuf::from(&paths.log),
+                    )
+                };
                 let slot = BotSlot {
                     id: id.clone(),
-                    data_dir: root.join("data"),
-                    work_dir: root.join("work"),
-                    log: root.join("bot.log"),
+                    data_dir,
+                    work_dir,
+                    log,
                     stderr: root.join("stderr.log"),
+                    host,
+                    remote,
                     running: tokio::sync::Mutex::new(None),
                     status: watch::channel(Status::Offline).0,
                     generation: AtomicU64::new(0),
@@ -259,6 +301,7 @@ impl Fleet {
                     next_request: AtomicU64::new(1),
                     pid: AtomicU32::new(0),
                     api_version: AtomicU64::new(0),
+                    build_commit: Mutex::new(None),
                     api_refused: AtomicBool::new(false),
                 };
                 (id, Arc::new(slot))
@@ -314,42 +357,76 @@ impl Fleet {
         }
         std::fs::create_dir_all(&slot.data_dir).map_err(|error| error.to_string())?;
         std::fs::create_dir_all(&slot.work_dir).map_err(|error| error.to_string())?;
-        let stderr = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&slot.stderr)
-            .map_err(|error| error.to_string())?;
+        if let Some(parent) = slot.stderr.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let local_stderr = (!slot.host.is_ssh()).then(|| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&slot.stderr)
+                .map_err(|error| error.to_string())
+        });
+        let local_stderr = local_stderr.transpose()?;
         let generation = slot.generation.fetch_add(1, Ordering::AcqRel) + 1;
         if generation > 1 {
             slot.restarts.fetch_add(1, Ordering::AcqRel);
         }
-        let mut command = tokio::process::Command::new(self.launch.exe_for(&slot.id));
+        let paths = slot.remote.clone().unwrap_or_else(|| DevicePaths {
+            data_dir: slot.data_dir.clone().display().to_string(),
+            work_dir: slot.work_dir.clone().display().to_string(),
+            log: slot.log.clone().display().to_string(),
+        });
+        let mut args = vec![
+            "--name".to_owned(),
+            slot.id.clone(),
+            "--data-dir".to_owned(),
+            paths.data_dir,
+            "--work-dir".to_owned(),
+            paths.work_dir,
+            "--log".to_owned(),
+            paths.log,
+            "--worker-threads".to_owned(),
+            self.launch.worker_threads.to_string(),
+            "--log-filter".to_owned(),
+            self.launch.log_filter.clone(),
+            "--poll-ms".to_owned(),
+            self.launch.poll_ms.to_string(),
+        ];
+        if self.launch.relay_only.contains(&slot.id) {
+            args.push("--relay-only".to_owned());
+        }
+        let mut env: BTreeMap<String, String> = self.launch.env.iter().cloned().collect();
+        env.extend(slot.host.env.clone());
+        let mut command = if slot.host.is_ssh() {
+            let exe = slot
+                .host
+                .exe
+                .as_deref()
+                .ok_or_else(|| format!("host `{}` names no bot binary", slot.host.name))?;
+            let env: Vec<(String, String)> = env.into_iter().collect();
+            let line = hosts::ssh_bot_command(&slot.host, exe, &args, &env)?;
+            let mut command = tokio::process::Command::new(&line.program);
+            command.args(&line.args);
+            command
+        } else {
+            let exe = slot.host.exe.as_ref().map_or_else(
+                || self.launch.exe_for(&slot.id).to_path_buf(),
+                PathBuf::from,
+            );
+            let mut command = tokio::process::Command::new(exe);
+            command.args(&args).envs(env);
+            command
+        };
         command
-            .arg("--name")
-            .arg(&slot.id)
-            .arg("--data-dir")
-            .arg(&slot.data_dir)
-            .arg("--work-dir")
-            .arg(&slot.work_dir)
-            .arg("--log")
-            .arg(&slot.log)
-            .arg("--worker-threads")
-            .arg(self.launch.worker_threads.to_string())
-            .arg("--log-filter")
-            .arg(&self.launch.log_filter)
-            .arg("--poll-ms")
-            .arg(self.launch.poll_ms.to_string())
-            .args(
-                self.launch
-                    .relay_only
-                    .contains(&slot.id)
-                    .then_some("--relay-only"),
-            )
-            .envs(self.launch.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::from(stderr))
             .kill_on_drop(true);
+        if let Some(stderr) = local_stderr {
+            command.stderr(Stdio::from(stderr));
+        } else {
+            command.stderr(Stdio::piped());
+        }
         #[cfg(windows)]
         {
             // No console window, and no Ctrl+C from the orchestrator's console:
@@ -363,9 +440,37 @@ impl Fleet {
         command.process_group(0);
         let mut child = command.spawn().map_err(|error| format!("spawn: {error}"))?;
         self.job.assign(&child);
-        let pid = child.id().unwrap_or(0);
-        slot.pid.store(pid, Ordering::Release);
+        let child_pid = child.id().unwrap_or(0);
+        // A remote slot learns the bot's pid from its ready event; the local
+        // child pid is the bot itself only off ssh.
+        slot.pid.store(
+            if slot.host.is_ssh() { 0 } else { child_pid },
+            Ordering::Release,
+        );
         slot.expected_exit.store(false, Ordering::Release);
+        if let Some(stderr) = child.stderr.take() {
+            let path = slot.stderr.clone();
+            let host = slot.host.name.clone();
+            tokio::spawn(async move {
+                let Ok(file) = tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .await
+                else {
+                    return;
+                };
+                let mut file = file;
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let line = format!("[{host}] {line}\n");
+                    if file.write_all(line.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = file.flush().await;
+            });
+        }
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Response>>>> = Arc::default();
@@ -563,9 +668,16 @@ impl Fleet {
         }
     }
 
-    /// Ends `slot`'s bot at once (TerminateProcess / kill -9).
+    /// Ends `slot`'s bot at once (TerminateProcess / kill -9). A remote bot
+    /// gets `SIGKILL` over a second ssh command before its ssh process ends.
     pub async fn kill(&self, slot: &BotSlot) {
         slot.expected_exit.store(true, Ordering::Release);
+        if slot.host.is_remote() {
+            let pid = slot.pid();
+            if pid != 0 {
+                let _ = self.remote_signal(slot, "-9", pid).await;
+            }
+        }
         let kill = slot
             .running
             .lock()
@@ -575,6 +687,54 @@ impl Fleet {
         if let Some(kill) = kill {
             let _ = kill.send(());
             self.wait_offline(slot, Duration::from_secs(20)).await;
+        }
+    }
+
+    /// Suspends every thread (`SIGSTOP` remotely).
+    pub async fn suspend(&self, slot: &BotSlot) -> Result<usize, String> {
+        if slot.host.is_remote() {
+            let pid = slot.pid();
+            if pid == 0 {
+                return Err("no remote process id".to_owned());
+            }
+            self.remote_signal(slot, "-STOP", pid).await.map(|()| 1)
+        } else {
+            super::faults::os::suspend(slot.pid())
+        }
+    }
+
+    /// Resumes after [`Self::suspend`].
+    pub async fn resume(&self, slot: &BotSlot) -> Result<usize, String> {
+        if slot.host.is_remote() {
+            let pid = slot.pid();
+            if pid == 0 {
+                return Err("no remote process id".to_owned());
+            }
+            self.remote_signal(slot, "-CONT", pid).await.map(|()| 1)
+        } else {
+            super::faults::os::resume(slot.pid())
+        }
+    }
+
+    async fn remote_signal(&self, slot: &BotSlot, signal: &str, pid: u32) -> Result<(), String> {
+        let tokens = vec!["kill".to_owned(), signal.to_owned(), pid.to_string()];
+        let line = hosts::ssh_command(&slot.host, &tokens)?;
+        let status = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::process::Command::new(&line.program)
+                .args(&line.args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status(),
+        )
+        .await
+        .map_err(|_| format!("ssh kill {signal} {pid} timed out"))?
+        .map_err(|error| format!("ssh kill {signal} {pid}: {error}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("ssh kill {signal} {pid} exited {status}"))
         }
     }
 
@@ -604,6 +764,77 @@ impl Fleet {
                 return false;
             }
         }
+    }
+
+    /// Every host's build commit matches `expected` (each host's first online
+    /// bot is asked; a missing commit is a mismatch).
+    pub async fn preflight_commit(&self, expected: &str) -> Result<(), String> {
+        for (host, slots) in self.slots_by_host() {
+            let mut online = None;
+            for slot in &slots {
+                if self.wait_online(slot, Duration::from_secs(5)).await {
+                    online = Some(slot);
+                    break;
+                }
+            }
+            let Some(slot) = online else {
+                return Err(format!(
+                    "host `{host}`: no bot came online, so its build commit could not be checked"
+                ));
+            };
+            let commit = slot.build_commit();
+            hosts::commit_verdict(&host, expected, commit.as_deref())?;
+        }
+        Ok(())
+    }
+
+    /// Host name -> build commit the first online bot reported.
+    #[must_use]
+    pub fn build_commits(&self) -> BTreeMap<String, Option<String>> {
+        self.slots_by_host()
+            .into_iter()
+            .map(|(host, slots)| {
+                let commit = slots
+                    .iter()
+                    .find(|slot| slot.is_online())
+                    .and_then(|slot| slot.build_commit());
+                (host, commit)
+            })
+            .collect()
+    }
+
+    /// Each host's clock offset and round trip, from a `ping` on its first
+    /// online bot (a timestamp exchange over the protocol, not a correction).
+    pub async fn clock_offsets(&self) -> BTreeMap<String, (i64, u64)> {
+        let mut offsets = BTreeMap::new();
+        for (host, slots) in self.slots_by_host() {
+            let Some(slot) = slots.iter().find(|slot| slot.is_online()) else {
+                continue;
+            };
+            let sent = crate::now_ms();
+            let answer = self
+                .call(slot, "ping", json!({}), Duration::from_secs(10))
+                .await;
+            let received = crate::now_ms();
+            if let Ok(answer) = answer {
+                offsets.insert(
+                    host,
+                    hosts::clock_offset(sent, answer.started_ms, answer.finished_ms, received),
+                );
+            }
+        }
+        offsets
+    }
+
+    fn slots_by_host(&self) -> BTreeMap<String, Vec<Arc<BotSlot>>> {
+        let mut by_host: BTreeMap<String, Vec<Arc<BotSlot>>> = BTreeMap::new();
+        for slot in self.bots.values() {
+            by_host
+                .entry(slot.host.name.clone())
+                .or_default()
+                .push(Arc::clone(slot));
+        }
+        by_host
     }
 
     /// Ends every bot (at the end of the run, or on Ctrl+C).
@@ -690,6 +921,21 @@ fn handle_event(
                 Ok(version) => {
                     slot.api_version.store(version, Ordering::Release);
                     if slot.generation.load(Ordering::Acquire) == generation {
+                        if let Some(pid) = value
+                            .get("pid")
+                            .and_then(Value::as_u64)
+                            .and_then(|pid| u32::try_from(pid).ok())
+                            .filter(|pid| *pid != 0)
+                        {
+                            slot.pid.store(pid, Ordering::Release);
+                        }
+                        *slot
+                            .build_commit
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = info
+                            .get("buildCommit")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
                         slot.fatal_starts.store(0, Ordering::Release);
                         slot.status.send_replace(Status::Online);
                     }
@@ -904,7 +1150,7 @@ mod job {
 
 #[cfg(test)]
 mod tests {
-    use super::LaunchConfig;
+    use super::{Hosts, LaunchConfig};
     use std::collections::BTreeMap;
 
     #[test]
@@ -917,6 +1163,7 @@ mod tests {
             log_filter: "info".to_owned(),
             poll_ms: 1_000,
             relay_only: std::collections::BTreeSet::new(),
+            hosts: Hosts::local(),
         };
         assert_eq!(launch.exe_for("old"), std::path::Path::new("old.exe"));
         assert_eq!(launch.exe_for("new"), std::path::Path::new("new.exe"));

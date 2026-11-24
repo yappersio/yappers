@@ -342,6 +342,7 @@ async fn run_inner(run_dir: &Path, bot_exe: PathBuf, seed: u64) -> Result<bool, 
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            hosts: super::hosts::Hosts::local(),
         },
         devices,
         events,

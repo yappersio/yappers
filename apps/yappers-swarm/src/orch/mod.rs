@@ -9,6 +9,7 @@ mod cross_version;
 mod exec;
 mod faults;
 mod history;
+mod hosts;
 mod infra_off;
 mod ledger;
 mod mirror;
@@ -147,6 +148,15 @@ pub struct SwarmArgs {
     /// A JSON file merged over the preset (see docs/operations/bot-swarm.md).
     #[arg(long)]
     pub config: Option<PathBuf>,
+    /// The hosts file: a JSON array of local and ssh hosts
+    /// (`{ name, kind, ssh, exe, data_root, env, weight }`). Without it every
+    /// bot runs on this machine.
+    #[arg(long)]
+    pub hosts: Option<PathBuf>,
+    /// The bot build commit every host must report; defaults to
+    /// HUB_SWARM_BUILD_COMMIT compiled into this orchestrator.
+    #[arg(long)]
+    pub build_commit: Option<String>,
     /// Overrides the configuration's seed.
     #[arg(long)]
     pub seed: Option<u64>,
@@ -327,6 +337,9 @@ struct Run {
     resources: SharedResources,
     fleet: Arc<Fleet>,
     log: EventLog,
+    hosts: hosts::Hosts,
+    hosts_report: Mutex<hosts::HostsReport>,
+    expected_commit: Option<String>,
     outcome: Mutex<Outcome>,
     /// The spammer bots, when `spam.enabled`.
     spam: Option<Arc<spam::Spam>>,
@@ -529,8 +542,58 @@ async fn run(args: SwarmArgs) -> ExitCode {
         eprintln!("yappers-swarm: {error}");
         return ExitCode::from(2);
     }
+    let hosts = match &args.hosts {
+        Some(path) => match hosts::Hosts::load(path) {
+            Ok(hosts) => hosts,
+            Err(error) => {
+                eprintln!("yappers-swarm: {error}");
+                return ExitCode::from(2);
+            }
+        },
+        None => hosts::Hosts::local(),
+    };
+    if !config.host_pins.is_empty() && !hosts.configured() {
+        eprintln!("yappers-swarm: host_pins need --hosts <file.json>");
+        return ExitCode::from(2);
+    }
+    if let Err(error) = hosts.check_network(&config) {
+        eprintln!("yappers-swarm: {error}");
+        return ExitCode::from(2);
+    }
+    if hosts.remote() && !args.plan_only {
+        let unsupported = if args.cross_version.is_some() {
+            Some("the cross-version suite")
+        } else if args.infra_off {
+            Some("the infra-off gate")
+        } else if config.bloat.enabled {
+            Some("the bloat scenario")
+        } else if !config.coverage.is_empty() {
+            Some("the coverage probes")
+        } else if config.mirror.enabled {
+            Some("the mirror step (set \"mirror\": {\"enabled\": false})")
+        } else {
+            None
+        };
+        if let Some(what) = unsupported {
+            eprintln!(
+                "yappers-swarm: {what} cannot run across real remote hosts; run it without --hosts"
+            );
+            return ExitCode::from(2);
+        }
+    }
+    let expected_commit = args
+        .build_commit
+        .clone()
+        .or_else(|| option_env!("HUB_SWARM_BUILD_COMMIT").map(str::to_owned));
+    if hosts.remote() && !args.plan_only && expected_commit.is_none() {
+        eprintln!(
+            "yappers-swarm: multi-host runs need the expected bot build commit: build with \
+             HUB_SWARM_BUILD_COMMIT=<git rev-parse HEAD> or pass --build-commit"
+        );
+        return ExitCode::from(2);
+    }
     let local_pkarr = match config.local_pkarr() {
-        Ok(local) => local && !config.local_only(),
+        Ok(local) => local && !config.local_only() && !hosts.remote(),
         Err(error) => {
             eprintln!("yappers-swarm: {error}");
             return ExitCode::from(2);
@@ -560,6 +623,29 @@ async fn run(args: SwarmArgs) -> ExitCode {
         .mirror
         .enabled
         .then(|| mirror::plan::generate(&config));
+    let mut all_devices: Vec<String> = plan
+        .devices
+        .iter()
+        .map(|device| device.id.clone())
+        .chain(spam_plan.iter().flat_map(spam::SpamPlan::devices))
+        .chain(
+            fault_plan
+                .iter()
+                .flat_map(|(fault_plan, _)| fault_plan.devices()),
+        )
+        .chain(
+            mirror_plan
+                .iter()
+                .flat_map(mirror::plan::MirrorPlan::devices),
+        )
+        .collect();
+    all_devices.sort();
+    all_devices.dedup();
+    let mut hosts = hosts;
+    if let Err(error) = hosts.place(&all_devices, &config.host_pins, config.seed) {
+        eprintln!("yappers-swarm: {error}");
+        return ExitCode::from(2);
+    }
     let started = now_ms();
     let run_id = format!(
         "{}-{}-s{}",
@@ -607,6 +693,9 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     write_json(&run_dir.join("config.json"), &config);
     write_json(&run_dir.join("plan.json"), &plan);
+    if hosts.configured() {
+        write_json(&run_dir.join("hosts.json"), &hosts);
+    }
     if let Some((fault_plan, adjusted)) = &fault_plan {
         write_json(
             &run_dir.join("faults-plan.json"),
@@ -906,7 +995,9 @@ async fn run(args: SwarmArgs) -> ExitCode {
         ));
     }
     // Wave R1: the bots' DHT is the run's own, so no run reaches the public one.
-    let _local_dht = if config.local_only() {
+    // Across machines the run's DHT is on loopback, so every bot uses the
+    // public DHT as the app does.
+    let _local_dht = if config.local_only() || hosts.remote() {
         None
     } else {
         match infra_off::start_local_dht(12) {
@@ -935,6 +1026,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
             log_filter: config.network.bot_log_filter.clone(),
             poll_ms: 15_000,
             relay_only: std::collections::BTreeSet::new(),
+            hosts: hosts::Hosts::local(),
         };
         let code = cross_version::run(&run_dir, &config, launch, which).await;
         if let Some(service) = local_mailbox {
@@ -983,6 +1075,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 .filter(|device| device.endpoint_mode.as_deref() == Some("relay_only"))
                 .map(|device| device.id.clone())
                 .collect(),
+            hosts: hosts.clone(),
         },
         devices,
         events_sender,
@@ -1052,6 +1145,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 .map(|service| crate::hex(service.endpoint_addr().id.as_bytes())),
         )
     });
+    let mut hosts_report = hosts.report();
+    hosts_report.expected_commit.clone_from(&expected_commit);
     let run = Arc::new(Run {
         push: local_push,
         config: config.clone(),
@@ -1062,6 +1157,9 @@ async fn run(args: SwarmArgs) -> ExitCode {
         resources,
         fleet: Arc::clone(&fleet),
         log: log.clone(),
+        hosts,
+        hosts_report: Mutex::new(hosts_report),
+        expected_commit,
         outcome: Mutex::new(Outcome::default()),
         spam,
         faults,
@@ -1133,6 +1231,39 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
             });
         run.fleet.stop_all(false).await;
         return;
+    }
+    if run.hosts.has_ssh() {
+        if let Some(expected) = &run.expected_commit
+            && let Err(error) = run.fleet.preflight_commit(expected).await
+        {
+            eprintln!("yappers-swarm: build-commit preflight: {error}");
+            run.outcome
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extra
+                .push(Finding {
+                    category: "host_build_mismatch".to_owned(),
+                    hard: true,
+                    device: None,
+                    account: None,
+                    item: None,
+                    detail: error,
+                });
+            run.fleet.stop_all(false).await;
+            return;
+        }
+        let offsets = run.fleet.clock_offsets().await;
+        let commits = run.fleet.build_commits();
+        let mut report = run
+            .hosts_report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for host in &mut report.hosts {
+            if let Some((offset, round_trip)) = offsets.get(&host.name) {
+                host.set_clock(*offset, *round_trip);
+            }
+            host.set_commit(commits.get(&host.name).cloned().flatten());
+        }
     }
     phase("accounts");
     exec.accounts().await;
@@ -1594,6 +1725,19 @@ async fn fetch_on_device(
     results
 }
 
+/// A collected remote bot log (`hosts/<host>/<device>/bot.log`), when the
+/// device's own local log is not where it runs.
+fn collected_bot_log(run: &Run, device: &str) -> Option<String> {
+    let hosts = std::fs::read_dir(run.run_dir.join("hosts")).ok()?;
+    for host in hosts.flatten() {
+        let path = host.path().join(device).join("bot.log");
+        if let Ok(text) = std::fs::read_to_string(path) {
+            return Some(text);
+        }
+    }
+    None
+}
+
 /// Scans the bots' logs for panics the events missed (a panic outside a
 /// command task, or one that killed the process).
 fn log_panics(run: &Run) -> Vec<Finding> {
@@ -1605,10 +1749,12 @@ fn log_panics(run: &Run) -> Vec<Finding> {
         .map(|incident| incident.device.clone())
         .collect();
     for slot in run.fleet.slots() {
-        let Ok(stderr) = std::fs::read_to_string(&slot.stderr) else {
-            continue;
-        };
-        let panics: Vec<&str> = stderr
+        let mut text = std::fs::read_to_string(&slot.stderr).unwrap_or_default();
+        if slot.host.is_ssh() {
+            text.push('\n');
+            text.push_str(&collected_bot_log(run, &slot.id).unwrap_or_default());
+        }
+        let panics: Vec<&str> = text
             .lines()
             .filter(|line| line.contains("PANIC") || line.contains("panicked at"))
             .collect();
@@ -1636,7 +1782,10 @@ fn log_panics(run: &Run) -> Vec<Finding> {
 fn log_warnings(run: &Run) -> Vec<report::WarningPattern> {
     let mut patterns: BTreeMap<String, report::WarningPattern> = BTreeMap::new();
     for slot in run.fleet.slots() {
-        let Ok(log) = std::fs::read_to_string(&slot.log) else {
+        let log = std::fs::read_to_string(&slot.log)
+            .ok()
+            .or_else(|| collected_bot_log(run, &slot.id));
+        let Some(log) = log else {
             continue;
         };
         for line in log.lines() {
@@ -1770,9 +1919,17 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     for slot in run.fleet.slots() {
-        resources.entry(slot.id.clone()).or_default().data_dir_bytes =
-            resources::dir_size(&slot.data_dir);
+        if !slot.is_remote() {
+            resources.entry(slot.id.clone()).or_default().data_dir_bytes =
+                resources::dir_size(&slot.data_dir);
+        }
     }
+    let mut hosts_report = run
+        .hosts_report
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    run.hosts.collect(&run.run_dir, &mut hosts_report);
     let mut outcome = run
         .outcome
         .lock()
@@ -1801,7 +1958,11 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         .iter()
         .map(|device| device.id.clone())
         .collect();
-    let voice_stats = voice::load_stats(&run.run_dir.join("bots"), &devices);
+    let voice_stats = voice::load_stats(
+        &run.run_dir.join("bots"),
+        &run.run_dir.join("hosts"),
+        &devices,
+    );
     let (voice_report, voice_findings) = {
         let ledger = ledger::lock(&run.ledger);
         voice::analyze(&run.config, &ledger, &voice_stats, now_ms())
@@ -1866,6 +2027,7 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         extra_findings: &extra,
         warnings: &log_warnings(run),
         voice: &voice_report,
+        hosts: run.hosts.configured().then_some(&hosts_report),
     });
     if let Some(spam) = &run.spam {
         let record = spam.ledger_snapshot();

@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{FaultRecord, Faults, os, plan::MainFault};
+use super::{FaultRecord, Faults, plan::MainFault};
 use crate::{
     now_ms,
     orch::{
@@ -134,11 +134,19 @@ impl Faults {
             return record;
         };
         let pid = slot.pid();
-        match os::suspend(pid) {
+        match self.fleet.suspend(&slot).await {
             Ok(threads) => record.check(
                 "frozen",
                 true,
-                format!("{threads} threads of process {pid} suspended"),
+                format!(
+                    "{threads} {} of process {pid} suspended on {}",
+                    if slot.is_remote() {
+                        "process"
+                    } else {
+                        "threads"
+                    },
+                    slot.host.name
+                ),
             ),
             Err(error) => {
                 record.check("frozen", false, error);
@@ -194,7 +202,7 @@ impl Faults {
         }
         let resume_at = frozen_at + fault.duration_ms;
         tokio::time::sleep(Duration::from_millis(resume_at.saturating_sub(now_ms()))).await;
-        let resumed = os::resume(pid);
+        let resumed = self.fleet.resume(&slot).await;
         let resumed_at = now_ms();
         record.check(
             "resumed",
