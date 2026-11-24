@@ -146,7 +146,7 @@ export const callsMessages = {
   askDescriptionDecline: (caller: string) =>
     `Un appel à la fois. L'appel de ${caller} est refusé d'abord.`,
   askDescriptionLeaveDecline: (channel: string, caller: string) =>
-    `Un appel à la fois. Tu quittes ${channel} et refuses ${caller} d'abord.`,
+    `Un appel à la fois. Tu quittes ${channel} et refuses l'appel de ${caller} d'abord.`,
   confirmLeaveAndCall: "Quitter et appeler",
   confirmHangUpAndCall: "Raccrocher et appeler",
   confirmCancelAndCall: "Annuler et appeler",

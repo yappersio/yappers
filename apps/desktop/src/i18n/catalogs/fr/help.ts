@@ -13,7 +13,7 @@ export const helpMessages = {
       entries: {
         friendOffline: {
           q: "Si ton ami est hors ligne",
-          a: "Ton message attend dans sa boîte aux lettres jusqu'à 30 jours et arrive quand il ouvre Yappers. Ta copie reste sur ton appareil, et Yappers continue d'essayer tant qu'il est ouvert.",
+          a: "Ton message attend dans sa boîte aux lettres jusqu'à 30 jours et arrive quand il ouvre Yappers. Ta copie reste sur ton appareil, et Yappers continue d'essayer tant que l'appli est ouverte.",
         },
         youAway: {
           q: "Si tu as été absent un moment",
@@ -21,7 +21,7 @@ export const helpMessages = {
         },
         spaceQuiet: {
           q: "Si personne d'autre dans un Space n'est en ligne",
-          a: "Les messages de Space voyagent entre les appareils des membres, sans serveur entre eux. Les nouveaux t'arrivent quand un membre qui les a se connecte. Un appareil défini comme miroir du Space les garde disponibles.",
+          a: "Les messages de Space voyagent entre les appareils des membres, sans serveur entre eux. Les nouveaux t'arrivent quand un membre qui les détient se connecte. Un appareil défini comme miroir du Space les garde disponibles.",
         },
         mailboxFull: {
           q: "Si une boîte aux lettres dit qu'elle est pleine",
@@ -37,7 +37,7 @@ export const helpMessages = {
         },
         delivery: {
           q: "Si un message affiche Envoyé mais pas Livré",
-          a: "Envoyé signifie que ta boîte aux lettres a pris la copie ou qu'une connexion directe l'a acceptée. Livré signifie qu'un des appareils de ton correspondant a confirmé son arrivée. Lu vient d'un reçu de la boîte aux lettres ; un reçu direct d'ami n'a pas de Lu.",
+          a: "Envoyé signifie que ta boîte aux lettres a pris la copie ou qu'une connexion directe l'a acceptée. Livré signifie qu'un des appareils de ton ami a confirmé son arrivée. Lu vient d'un reçu de la boîte aux lettres ; un reçu direct d'ami n'a pas de Lu.",
         },
         editDelete: {
           q: "Si tu modifies ou supprimes un message",
@@ -78,7 +78,7 @@ export const helpMessages = {
         },
         historyMissing: {
           q: "Si un nouvel appareil n'affiche pas les anciens messages",
-          a: "L'historique des messages vit sur les appareils, pas sur un serveur : un nouvel appareil sans autre appareil en ligne démarre donc vide. Dans une conversation, Demander l'historique demande à cet ami de partager sa copie ; il approuve une fois, et l'accès dure 7 jours.",
+          a: "L'historique des messages vit sur les appareils, pas sur un serveur : un nouvel appareil sans autre appareil en ligne démarre donc vide. Dans une conversation, Demander l'historique invite cet ami à partager sa copie ; il approuve une fois, et l'accès dure 7 jours.",
         },
       },
     },
@@ -91,7 +91,7 @@ export const helpMessages = {
         },
         buddies: {
           q: "Ce que fait un ami de sauvegarde",
-          a: "Un ami de confiance garde une copie chiffrée de tes amis, de tes Spaces et de tes réglages, et tu gardes la sienne. Aucun de vous ne peut lire la copie de l'autre, et les messages n'y sont pas. Si personne ne vérifie ta copie pendant 14 jours, Yappers te prévient.",
+          a: "Un ami de confiance garde une copie chiffrée de tes amis, de tes Spaces et de tes réglages, et tu gardes la sienne. Ni toi ni ton ami ne pouvez lire la copie de l'autre, et les messages n'y sont pas. Si personne ne vérifie ta copie pendant 14 jours, Yappers te prévient.",
         },
         restoreWords: {
           q: "Si tu restaures avec tes mots de récupération",
@@ -103,7 +103,7 @@ export const helpMessages = {
         },
         replaceEarlier: {
           q: "Si Yappers demande de remplacer ta sauvegarde précédente",
-          a: "Tes amis détiennent encore la sauvegarde d'avant la restauration. La remplacer la supprime, et ce qui n'existait qu'en elle est perdu pour de bon : c'est pourquoi Yappers demande d'abord.",
+          a: "Tes amis détiennent encore la sauvegarde d'avant la restauration. La remplacer la supprime, et ce qui n'existait que dans celle-ci est perdu pour de bon : c'est pourquoi Yappers demande d'abord.",
         },
         noBackup: {
           q: "Si tu restaures sans aucune sauvegarde",
@@ -127,11 +127,11 @@ export const helpMessages = {
         },
         backupSize: {
           q: "Si tu te demandes la taille d'une sauvegarde",
-          a: "Un fichier de sauvegarde fait au maximum 16 Mio. Il contient les amis, les Spaces, les blocages, le profil et les réglages, jamais les messages ni les pièces jointes, et il est complété pour que sa taille ne révèle pas combien tu en as.",
+          a: "Un fichier de sauvegarde fait au maximum 16 Mio. Il contient les amis, les Spaces, les blocages, le profil et les réglages, jamais les messages ni les pièces jointes, et il contient du remplissage pour que sa taille ne révèle pas combien tu en as.",
         },
         buddyMutual: {
           q: "Si un ami veut garder ta sauvegarde",
-          a: "Vous devez vous faire confiance mutuellement : une confiance à sens unique n'échange que des déclarations, aucun fichier ne circule. Une fois vérifié, ton ami de sauvegarde prouve qu'il détient la copie exacte.",
+          a: "Il faut se faire confiance mutuellement : une confiance à sens unique n'échange que des déclarations, aucun fichier ne circule. Une fois vérifié, ton ami de sauvegarde prouve qu'il détient la copie exacte.",
         },
         revealWords: {
           q: "Si tu affiches tes mots de récupération",
@@ -144,15 +144,15 @@ export const helpMessages = {
       entries: {
         block: {
           q: "Si tu bloques quelqu'un",
-          a: "Votre amitié se termine, et ses demandes et messages sont refusés. La personne n'est pas prévenue, et ton historique de conversation reste.",
+          a: "L'amitié se termine, et ses demandes et messages sont refusés. La personne n'est pas prévenue, et ton historique de conversation reste.",
         },
         unblock: {
           q: "Si tu débloques quelqu'un",
-          a: "Vous n'êtes pas amis à nouveau. Envoie une nouvelle demande si tu le souhaites.",
+          a: "Ton amitié ne reprend pas. Envoie une nouvelle demande si tu le souhaites.",
         },
         friendLimit: {
           q: "Combien d'amis tu peux avoir",
-          a: "Il n'y a pas de petite limite : Yappers gère jusqu'à 16 384 amis. Restaurer une très longue liste prend simplement un peu plus de temps.",
+          a: "La limite est haute : Yappers gère jusqu'à 16 384 amis. Restaurer une très longue liste prend simplement un peu plus de temps.",
         },
         requestBudget: {
           q: "Si tu envoies beaucoup de demandes d'ami",
@@ -180,7 +180,7 @@ export const helpMessages = {
         },
         strikes: {
           q: "Si tu envoies des demandes trop vite",
-          a: "Dépasser la limite ou fausser la vérification anti-spam ajoute un avertissement. Chaque avertissement divise par deux ta limite horaire de demandes pour le reste de la journée UTC, jusqu'à un minimum de une ; une demande honnête sous le seuil de travail est seulement ignorée.",
+          a: "Dépasser la limite ou fausser la vérification anti-spam ajoute un avertissement. Chaque avertissement divise par deux ta limite horaire de demandes pour le reste de la journée UTC, jusqu'à une seule ; une demande honnête sous le seuil de travail est seulement ignorée.",
         },
         friendCode: {
           q: "Si un code d'ami cesse de fonctionner",
@@ -193,15 +193,15 @@ export const helpMessages = {
       entries: {
         removed: {
           q: "Si quelqu'un est retiré d'un Space",
-          a: "Il perd l'accès à ses salons, et les invitations ou liens d'adhésion qu'il a créés cessent de fonctionner. Une nouvelle invitation lui permet de revenir.",
+          a: "La personne perd l'accès à ses salons, et les invitations ou liens d'adhésion qu'elle a créés cessent de fonctionner. Une nouvelle invitation lui permet de revenir.",
         },
         banned: {
           q: "Si quelqu'un est banni",
-          a: "Il ne peut pas revenir tant qu'il n'est pas débanni, et les invitations qu'il a créées auparavant cessent de fonctionner.",
+          a: "La personne ne peut pas revenir tant que son bannissement n'est pas levé, et les invitations qu'elle a créées auparavant cessent de fonctionner.",
         },
         afterRemoval: {
           q: "Juste après un retrait",
-          a: "Les nouveaux messages lui sont fermés dès qu'un admin est en ligne, généralement en 10 minutes. D'ici là, le salon affiche un avis.",
+          a: "Les nouveaux messages lui deviennent inaccessibles dès qu'un admin est en ligne, généralement en 10 minutes. D'ici là, le salon affiche un avis.",
         },
         joinHistory: {
           q: "Quand tu rejoins un Space",
@@ -278,7 +278,7 @@ export const helpMessages = {
         },
         lostAccess: {
           q: "Si quelqu'un est retiré ou perd une permission",
-          a: "Il ne peut plus envoyer de nouvelles mises à jour, mais les anciennes restent, comme les messages. Une mise à jour qui a croisé le changement peut rester sur les appareils qui l'ont déjà appliquée. Pour vider une salle, remplace son appli.",
+          a: "La personne ne peut plus envoyer de nouvelles mises à jour, mais les anciennes restent, comme les messages. Une mise à jour qui a croisé le changement peut rester sur les appareils qui l'ont déjà appliquée. Pour vider une salle, remplace son appli.",
         },
         polls: {
           q: "Si tu crées un sondage",
@@ -315,7 +315,7 @@ export const helpMessages = {
         },
         callRing: {
           q: "Si un appel reste sans réponse",
-          a: "Un appel direct sonne 30 secondes ; l'appel d'un appareil abandonne après 15 secondes. Un appel peut durer jusqu'à 24 heures, et Yappers n'enregistre pas les appels.",
+          a: "Un appel direct sonne 30 secondes ; un appareil abandonne après 15 secondes. Un appel peut durer jusqu'à 24 heures, et Yappers n'enregistre pas les appels.",
         },
       },
     },
@@ -374,7 +374,7 @@ export const helpMessages = {
         },
         ownRelay: {
           q: "Si tu fais tourner ton propre relais",
-          a: "Tu peux ajouter jusqu'à trois relais à toi et les utiliser à la place de ceux par défaut. Un relais suggéré par un Space n'est utilisé qu'après que tu as fait confiance à ce Space.",
+          a: "Tu peux ajouter jusqu'à trois relais personnels et les utiliser à la place de ceux par défaut. Un relais suggéré par un Space n'est utilisé qu'après que tu as fait confiance à ce Space.",
         },
       },
     },

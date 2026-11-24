@@ -5,7 +5,7 @@ import type { PairingFailure } from "../../../bridge/backend";
 export const onboardingMessages = {
   refreshPairing: "Actualiser",
   pairingRefreshed: "Nouveau code d'association lancé.",
-  pairingOldCodeEnded: "L'ancien ne fonctionne plus.",
+  pairingOldCodeEnded: "L'ancien code ne fonctionne plus.",
   // The pre-product frame and the stepper (design-system 10.13).
   progressLabel: "Progression de la configuration",
   stepChatMode: "Mode de conversation",
@@ -25,8 +25,8 @@ export const onboardingMessages = {
   continue: "Continuer",
   // Permissions (phone only, owner 2026-10-25): asked once here, before the first call or message.
   permissionsTitle: "Autorise le micro et les notifications",
-  permissionsLead: "Les appels et les salons vocaux ont besoin du micro, et les notifications apportent les nouveaux messages. Tu pourras changer les deux plus tard dans les réglages.",
-  permissionMicrophone: "Micro",
+  permissionsLead: "Les appels et les salons vocaux ont besoin du micro, et les notifications t'avertissent des nouveaux messages. Tu pourras changer les deux plus tard dans les réglages.",
+  permissionMicrophone: "Microphone",
   permissionMicrophoneHint: "Pour les appels et les salons vocaux",
   permissionNotifications: "Notifications",
   permissionNotificationsHint: "Pour les messages quand Yappers est fermé",
@@ -66,7 +66,7 @@ export const onboardingMessages = {
   showWord: "Afficher le mot",
   verifying: "Vérification",
   backupOpening: "Ouverture de tes mots de récupération\u2026",
-  backupResumeFailed: "Impossible de rouvrir tes mots",
+  backupResumeFailed: "Impossible de rouvrir tes mots de récupération",
   // Import (10.13.4).
   importTitle: "Importer avec les mots de récupération",
   importSecurityNote:
@@ -88,7 +88,10 @@ export const onboardingMessages = {
   seedPasteHint: "Colle une phrase complète, ou tape chaque mot.",
   seedLengthLabel: "Nombre de mots",
   seedLengthOption: (count: number) => `${count} mots`,
-  seedWordCount: (count: number) => `${count} mots sur 12 ou 24`,
+  seedWordCount: (count: number) => {
+    const plural = new Intl.PluralRules("fr-FR").select(count);
+    return `${count} ${plural === "one" ? "mot" : "mots"} sur 12 ou 24`;
+  },
   seedWordCountRequirement: "Saisis exactement 12 ou 24 mots de récupération.",
   seedWordStructureRequirement: "Utilise des mots anglais sans chiffres ni ponctuation.",
   showSeedWords: "Afficher les mots",
@@ -112,7 +115,7 @@ export const onboardingMessages = {
   displayNameCount: (count: number, limit: number) => `${count}/${limit}`,
   about: "À propos",
   aboutPlaceholder: "Une ligne sur toi",
-  aboutHelp: "Facultatif. Tes contacts acceptés le voient.",
+  aboutHelp: "Facultatif. Tes amis le voient.",
   profileStatus: "Statut du profil",
   profileStatusPlaceholder: "Disponible, occupé ou le tien",
   profileStatusHelp: "Choisis-en un ou écris le tien, jusqu'à 15 caractères.",
@@ -129,7 +132,7 @@ export const onboardingMessages = {
   profileStatusChooseCustom: "Choisis le statut personnalisé dans la liste avant d'enregistrer.",
   profileStatusCount: (count: number, limit: number) => `${count} / ${limit} caractères`,
   profilePrivacy:
-    "Ton nom peut être vu par n'importe qui. À propos et le statut sont réservés à tes amis.",
+    "Ton nom peut être vu par n'importe qui. La section À propos et le statut sont réservés à tes amis.",
   saveProfile: "Enregistrer le profil",
   // Finalization and the handoff (10.13.7).
   finalizationTitle: "Ton Yappers est prêt",
@@ -219,7 +222,7 @@ export const onboardingMessages = {
   failureTitle: (reason: PairingFailure): string => {
     switch (reason) {
       case "timed_out":
-        return "L'association a expiré";
+        return "Délai d'association dépassé";
       case "source_unavailable":
         return "Autre appareil introuvable";
       case "device_limit":

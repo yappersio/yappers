@@ -66,7 +66,7 @@ export const commonMessages = {
       text: "Si tu perds l'accès à tes appareils, tu peux récupérer les sauvegardes que ton ami conserve, après t'être connecté avec tes mots de récupération. Les sauvegardes sont mises à jour régulièrement.",
     },
     trustedPending: {
-      label: "Qu'attend-il ?",
+      label: "En attente de quoi ?",
       text: (name: string) =>
         `Une fois que ${name} t'a aussi ajouté comme ami de confiance, tu peux télécharger tes données depuis tes amis si tu perds l'accès à tes appareils.`,
     },
@@ -76,7 +76,7 @@ export const commonMessages = {
     },
     spaceWaker: {
       label: "Que fait le réveil des membres endormis ?",
-      text: "Cet appareil surveille les nouvelles activités du Space et demande à la boîte aux lettres de chaque membre endormi un réveil sans contenu. Leur téléphone récupère et affiche l'avis lui-même. Seul le propriétaire, un admin ou un miroir d'un Space peut faire ça.",
+      text: "Cet appareil surveille les nouvelles activités du Space et demande à la boîte aux lettres de chaque membre endormi un réveil sans contenu. Leur téléphone récupère l'avis et l'affiche lui-même. Seul le propriétaire, un admin ou un miroir d'un Space peut faire ça.",
     },
     cache: {
       label: "Qu'est-ce que le cache ?",

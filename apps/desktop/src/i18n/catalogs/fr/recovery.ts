@@ -8,7 +8,7 @@ export const recoveryMessages = {
   showWordsWait: "Attends un instant avant de retenter ton mot de passe.",
   showWordsUnavailable: "Les mots de récupération vivent sur tes appareils admin.",
   showWordsFailed: "Impossible d'afficher les mots de récupération. Réessaie.",
-  startupSchemaTitle: "Version de données non prise en charge",
+  startupSchemaTitle: "Version des données non prise en charge",
   startupStoreTitle: "Impossible de lire les données locales",
   startupBackendTitle: "Yappers ne répond pas",
   // A start whose local data did not open (R-DESK-3): a title and a line per failure code.

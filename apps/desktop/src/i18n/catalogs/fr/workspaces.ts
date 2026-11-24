@@ -39,7 +39,7 @@ export const workspacesMessages = {
   master: "1 grande + 2 petites",
   columns: "Colonnes",
   balanced: "Équilibré",
-  gaps: "Espaces",
+  gaps: "Espacement",
   savedLayouts: "Dispositions enregistrées",
   arrange: "Organiser",
   done: "Terminé",

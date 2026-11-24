@@ -20,7 +20,7 @@ export const messagesMessages = {
   appearanceIncomingBubble: "Ses messages",
   appearanceOutgoingBubble: "Tes messages",
   appearanceBubbleRadius: "Rayon des bulles",
-  appearanceNeutral: "Simple",
+  appearanceNeutral: "Bulle simple",
   appearanceSoft: "Bulle douce",
   appearanceAccent: "Bulle accent",
   appearanceUndo: "Annuler",
@@ -60,7 +60,7 @@ export const messagesMessages = {
   appearanceImageContain: "Ajuster",
   appearanceImagePositionX: "Position horizontale",
   appearanceImagePositionY: "Position verticale",
-  appearanceImageDim: "Assombrir",
+  appearanceImageDim: "Assombrissement",
   appearanceImageBlur: "Flou",
   appearanceImageTint: "Teinte",
   appearanceImageTintNone: "Aucune",
@@ -135,7 +135,7 @@ export const messagesMessages = {
   pinnedClose: "Fermer les messages épinglés",
   pinnedEmpty: "Aucun message épinglé dans cette conversation pour l'instant.",
   pinnedLoading: "Chargement des messages épinglés…",
-  pinnedErrorTitle: "Impossible de charger les épingles",
+  pinnedErrorTitle: "Impossible de charger les messages épinglés",
   pinnedMore: "Afficher plus",
   pinTimeline: (name: string) => `${name} a épinglé un message`,
   pinFailed: "Impossible d'épingler le message",
@@ -218,7 +218,7 @@ export const messagesMessages = {
     }
   },
   // #33: the read of the conversation's message history failed, not delivery.
-  deliveryRefreshFailed: (time: string) => `Impossible de charger les détails des messages · essayé ${time}`,
+  deliveryRefreshFailed: (time: string) => `Impossible de charger les détails des messages · dernière tentative ${time}`,
   deliveryRefreshRetrying: "Chargement des détails des messages…",
   retryDeliveryFacts: "Réessayer",
   retryDelivery: "Relancer la livraison",
@@ -241,7 +241,7 @@ export const messagesMessages = {
   profileAdvanced: "Avancé",
   profileUnavailable: "Profil indisponible",
   profileUnavailableDetail:
-    "Vous n'êtes plus amis, son profil est donc masqué.",
+    "Ce n'est plus ton ami, son profil est donc masqué.",
   profileAbout: "À propos",
   localControls: "Sur cet appareil",
   localControlsDetail:
@@ -292,12 +292,18 @@ export const messagesMessages = {
     range30: "30 derniers jours",
     range90: "90 derniers jours",
     rangeAll: "Tout",
-    rangeDays: (days: number) => `${days} derniers jours`,
+    rangeDays: (days: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(days);
+      return plural === "one" ? `${days} dernier jour` : `${days} derniers jours`;
+    },
     chooseLine: (name: string) => `${name} approuve une fois de son côté.`,
     ask: (name: string) => `Demander à ${name}`,
     waiting: (name: string) => `En attente de ${name}`,
-    getting: (done: number, total: number | null) =>
-      total === null ? `${done} messages jusqu'ici` : `${done} sur environ ${total} messages`,
+    getting: (done: number, total: number | null) => {
+      if (total !== null) return `${done} sur environ ${total} messages`;
+      const plural = new Intl.PluralRules("fr-FR").select(done);
+      return plural === "one" ? `${done} message jusqu'ici` : `${done} messages jusqu'ici`;
+    },
     done: "Historique ajouté",
     doneButton: "Terminé",
     ended: "Certains messages ne sont pas arrivés",

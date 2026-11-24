@@ -133,7 +133,7 @@ export const notificationsMessages = {
     summaryBody: (count: string, text: string): string => {
       const plural = new Intl.PluralRules("fr-FR").select(Number(count.replace(/\s/g, "")));
       return plural === "one"
-        ? `1 nouveau message \u{00b7} ${text}`
+        ? `${count} nouveau message \u{00b7} ${text}`
         : `${count} nouveaux messages \u{00b7} ${text}`;
     },
     channelTitle: (spaceName: string, channelName: string): string =>
@@ -148,7 +148,7 @@ export const notificationsMessages = {
     friendRequestsBody: (count: string): string => {
       const plural = new Intl.PluralRules("fr-FR").select(Number(count.replace(/\s/g, "")));
       return plural === "one"
-        ? "1 personne veut être ton amie."
+        ? `${count} personne veut être ton amie.`
         : `${count} personnes veulent être tes amies.`;
     },
     friendAcceptedTitle: "Demande d'ami acceptée",

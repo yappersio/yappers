@@ -139,14 +139,14 @@ export const lockMessages = {
       "Yappers cesse de demander un mot de passe.",
     removeAction: "Retirer le mot de passe",
     removeDone: "Mot de passe retiré.",
-    removeConfirmTitle: "Retirer le mot de passe de l'appli ?",
+    removeConfirmTitle: "Retirer le mot de passe d'appli ?",
     removeConfirmDescription:
       "Toute personne utilisant cet ordinateur peut ouvrir Yappers.",
     removeConfirmAction: "Retirer le mot de passe",
     removeConfirmDeadhand: (triggers: readonly ("panic" | "duress" | "inactivity")[]): string =>
       `Cela désactive aussi ${nameList(triggers.map((trigger) => TRIGGER_NAMES[trigger]))}, qui ont besoin du mot de passe.`,
-    removeChanged: "Le mot de passe de l'appli a changé pendant ta décision. Rien n'a été retiré.",
-    staleForm: "Le mot de passe de l'appli a changé entre-temps. Rien n'a été modifié.",
+    removeChanged: "Le mot de passe d'appli a changé pendant ta décision. Rien n'a été retiré.",
+    staleForm: "Le mot de passe d'appli a changé entre-temps. Rien n'a été modifié.",
     lockNowAction: "Verrouiller maintenant",
     idleLabel: "Verrouillage automatique",
     idleDescription:

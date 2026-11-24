@@ -154,5 +154,5 @@ export const appearanceMessages = {
     },
   },
   densityComfortable: "Confortable",
-  densityCompact: "Compact",
+  densityCompact: "Compacte",
 } as const;

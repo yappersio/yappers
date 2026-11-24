@@ -117,7 +117,7 @@ export const diagnosticsMessages = {
   syncFailures: "Échecs",
   syncFailuresNone: "Aucun",
   syncLastFailure: "Dernier échec de synchro d'appareil",
-  syncSkippedContacts: "Contacts ignorés",
+  syncSkippedContacts: "Amis ignorés",
   syncLastGovernanceFailure: "Dernier échec de synchro des réglages de Space",
   // The app's health (R-STORE-8): the diagnostics group and the shell's notice.
   healthTitle: "Santé",

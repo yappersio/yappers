@@ -60,7 +60,7 @@ export const accountsMessages = {
     lightHint: "Les messages et les appels arrivent et te préviennent.",
     seeder: "Notifications et partage",
     seederHint:
-      "Garde aussi ses Spaces et ses fichiers disponibles pour les autres. Utilise un peu de bande passante et se met en pause sur batterie ou réseau limité. S'affiche en ligne si tu partages ton statut.",
+      "Garde aussi ses Spaces et ses fichiers disponibles pour les autres. Il utilise un peu de bande passante et se met en pause sur batterie ou réseau limité. Il s'affiche en ligne si tu partages ton statut.",
     lockedHint: "Les comptes protégés par un mot de passe d'appli ne reçoivent que les notifications push.",
     unavailableHint: "Seules les notifications push l'atteignent pour l'instant.",
     linkHint: "Les personnes de tes Spaces peuvent voir que ces comptes sont sur le même appareil.",
