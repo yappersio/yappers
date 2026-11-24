@@ -53,17 +53,6 @@ use super::{
 /// without `invite` -- as of `now_ms`: what ends a Space code standing for it
 /// (`crate::short_codes`). A link the state does not know (yet), or a Space
 /// whose state cannot be read, is not closed.
-/// The extension region a new link record carries. A product link carries
-/// none; a swarm probe may set the mirror role through the test-only switch.
-fn join_link_created_ext() -> RoomJoinLinkCreatedExt {
-    let mut ext = RoomJoinLinkCreatedExt::default();
-    #[cfg(feature = "swarm-hooks")]
-    {
-        ext.mirror_role = crate::swarm_hooks::join_link_mirror_role();
-    }
-    ext
-}
-
 pub(crate) fn join_link_closed(
     app: &crate::HubApp,
     room_id: RoomId,
@@ -74,6 +63,16 @@ pub(crate) fn join_link_closed(
         state.join_link(link_operation_id).is_some()
             && !state.join_link_admits(link_operation_id, now_ms)
     })
+}
+
+/// The extension region a new link record carries. A product link carries
+/// none; a swarm probe may set the mirror role through the test-only switch.
+#[cfg(feature = "swarm-hooks")]
+fn join_link_created_ext() -> RoomJoinLinkCreatedExt {
+    RoomJoinLinkCreatedExt {
+        mirror_role: crate::swarm_hooks::join_link_mirror_role(),
+        ..Default::default()
+    }
 }
 
 /// The use cases' own typed refusal.
@@ -190,7 +189,16 @@ impl ScopedRoomUseCases {
                 .map(|expires_in_ms| now_ms.saturating_add(expires_in_ms)),
             max_uses: options.max_uses,
             requires_approval: options.requires_approval,
-            ext: join_link_created_ext(),
+            ext: {
+                #[cfg(feature = "swarm-hooks")]
+                {
+                    join_link_created_ext()
+                }
+                #[cfg(not(feature = "swarm-hooks"))]
+                {
+                    RoomJoinLinkCreatedExt::default()
+                }
+            },
         };
         let control = RoomScopedControlAction::join_link_created(&action)?;
         let space = authoring::space_scope(room_id);
@@ -361,9 +369,6 @@ impl ScopedRoomUseCases {
         Ok(links)
     }
 
-    /// Revokes `room_id`'s join link `link_operation_id`
-    /// (`JOIN_LINK_REVOKED`): no invite minted through it after this has
-    /// effect, on any device. This device's key of it goes too.
     /// Harness only: what the evaluator holds for one join link -- whether its
     /// record names a mirror role and whether it still admits.
     #[cfg(feature = "swarm-hooks")]
@@ -384,6 +389,9 @@ impl ScopedRoomUseCases {
         }))
     }
 
+    /// Revokes `room_id`'s join link `link_operation_id`
+    /// (`JOIN_LINK_REVOKED`): no invite minted through it after this has
+    /// effect, on any device. This device's key of it goes too.
     pub fn revoke_join_link(
         &self,
         device: &DeviceKeyBundle,

@@ -3,10 +3,10 @@
 //! `docs/operations/bot-swarm.md` for the list.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -24,6 +24,21 @@ use super::{
     watcher,
 };
 use crate::{files, now_ms};
+
+/// The outcome of the last fetch started for a `(nonce, file)` pair. The
+/// start commands answer at once, so this is how a probe sees the actual
+/// product result instead of a generic progress timeout.
+static FETCH_STATUS: Mutex<BTreeMap<String, Value>> = Mutex::new(BTreeMap::new());
+
+fn fetch_key(nonce: &str, file_name: &str) -> String {
+    format!("{nonce}:{file_name}")
+}
+
+fn note_fetch(key: &str, status: Value) {
+    if let Ok(mut statuses) = FETCH_STATUS.lock() {
+        statuses.insert(key.to_owned(), status);
+    }
+}
 
 struct Args<'a>(&'a Value);
 
@@ -913,6 +928,15 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         .await
         .map_err(|code| CmdError::new(&code, "webxdc_tamper_room_bundle")),
         "attachment_progress" => Ok(to_json(&bot.state.attachment_download_progress().await)?),
+        "fetch_status" => {
+            let key = fetch_key(&a.str("nonce")?, &a.str("fileName")?);
+            let status = FETCH_STATUS
+                .lock()
+                .ok()
+                .and_then(|statuses| statuses.get(&key).cloned())
+                .unwrap_or_else(|| json!({"state":"unknown"}));
+            Ok(status)
+        }
         "space_fetch_start" => space_fetch_start(bot, &a).await,
         "space_fetch_cancel" => Ok(to_json(
             &bot.state
@@ -1601,12 +1625,18 @@ async fn join_link_mirror(bot: &Bot, a: &Args<'_>) -> CmdResult {
     to_json(&created?)
 }
 
+fn read_mailbox_sources(path: &std::path::Path) -> Result<Value, String> {
+    let sources = hub_app::mailbox::configuration::catalog::read(path)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or_else(|| "missing catalog".to_owned())?;
+    serde_json::to_value(&sources).map_err(|error| error.to_string())
+}
+
 fn mailbox_sources() -> CmdResult {
     let path =
         std::env::var_os("HUB_MAILBOX_CATALOG").ok_or_else(|| CmdError::bad_args("no catalog"))?;
-    let bytes = std::fs::read(path).map_err(|error| CmdError::new("catalog", error.to_string()))?;
-    let sources: Value =
-        serde_json::from_slice(&bytes).map_err(|error| CmdError::bad_args(error.to_string()))?;
+    let sources = read_mailbox_sources(std::path::Path::new(&path))
+        .map_err(|error| CmdError::new("catalog", error))?;
     Ok(json!({"sources": sources}))
 }
 
@@ -1617,7 +1647,7 @@ async fn space_fetch_start(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
     let file_name = a.str("fileName")?;
     let message = view::find_space_message(bot, &space, &channel, &nonce).await?;
     let operation = str_field(&message, "createOperationId")
-        .unwrap_or_default()
+        .ok_or_else(|| CmdError::new("attachment_descriptor_missing", "createOperationId"))?
         .to_owned();
     let attachment = message["content"]["attachments"]
         .as_array()
@@ -1627,10 +1657,13 @@ async fn space_fetch_start(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
         .cloned()
         .ok_or_else(|| CmdError::new("attachment_not_listed", file_name.clone()))?;
     let origin = str_field(&attachment, "originOperationId")
-        .unwrap_or_default()
+        .ok_or_else(|| CmdError::new("attachment_descriptor_missing", "originOperationId"))?
         .to_owned();
     let metadata = expected_metadata(&attachment)?;
+    let key = fetch_key(&nonce, &file_name);
+    note_fetch(&key, json!({"state":"running"}));
     let state = Arc::clone(&bot.state);
+    let task_key = key.clone();
     tokio::spawn(async move {
         let result = state
             .scoped_fetch_attachment(
@@ -1642,9 +1675,13 @@ async fn space_fetch_start(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
                 metadata,
             )
             .await;
-        tracing::info!(target: "swarm", ok = result.is_ok(), "coverage Space fetch ended");
+        let status = match result {
+            Ok(_) => json!({"state":"ok"}),
+            Err(error) => json!({"state":"error","code":CmdError::from(error).code}),
+        };
+        note_fetch(&task_key, status);
     });
-    Ok(json!({"started":true}))
+    Ok(json!({"started":true,"key":key}))
 }
 
 async fn dm_fetch_start(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
@@ -1653,7 +1690,7 @@ async fn dm_fetch_start(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
     let file_name = a.str("fileName")?;
     let message = view::find_dm(bot, &peer, &nonce).await?;
     let delivery = str_field(&message, "deliveryId")
-        .unwrap_or_default()
+        .ok_or_else(|| CmdError::new("attachment_descriptor_missing", "deliveryId"))?
         .to_owned();
     let attachment = message["attachments"]
         .as_array()
@@ -1663,10 +1700,13 @@ async fn dm_fetch_start(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
         .cloned()
         .ok_or_else(|| CmdError::new("attachment_not_listed", file_name.clone()))?;
     let content = str_field(&attachment, "contentId")
-        .unwrap_or_default()
+        .ok_or_else(|| CmdError::new("attachment_descriptor_missing", "contentId"))?
         .to_owned();
     let metadata = expected_metadata(&attachment)?;
+    let key = fetch_key(&nonce, &file_name);
+    note_fetch(&key, json!({"state":"running"}));
     let state = Arc::clone(&bot.state);
+    let task_key = key.clone();
     tokio::spawn(async move {
         let result = state
             .dm_fetch_attachment(
@@ -1677,9 +1717,13 @@ async fn dm_fetch_start(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
                 metadata,
             )
             .await;
-        tracing::info!(target: "swarm", ok = result.is_ok(), "coverage DM fetch ended");
+        let status = match result {
+            Ok(_) => json!({"state":"ok"}),
+            Err(error) => json!({"state":"error","code":CmdError::from(error).code}),
+        };
+        note_fetch(&task_key, status);
     });
-    Ok(json!({"started":true}))
+    Ok(json!({"started":true,"key":key}))
 }
 
 async fn redeem_join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
@@ -2589,5 +2633,27 @@ mod unknown_content_tests {
     fn the_field_must_be_a_one_byte_nonzero_varint() {
         assert!(dm_with_unknown_field("x", 0).is_err());
         assert!(dm_with_unknown_field("x", 128).is_err());
+    }
+}
+
+#[cfg(test)]
+mod catalog_reader_tests {
+    use super::read_mailbox_sources;
+
+    #[test]
+    fn the_probe_uses_the_versioned_catalog_reader() {
+        let directory = tempfile::tempdir().unwrap();
+        let raw = directory.path().join("raw.json");
+        std::fs::write(&raw, "[]").unwrap();
+        assert_eq!(read_mailbox_sources(&raw).unwrap(), serde_json::json!([]));
+        let versioned = directory.path().join("versioned.json");
+        std::fs::write(&versioned, r#"{"version":1,"value":[]}"#).unwrap();
+        assert_eq!(
+            read_mailbox_sources(&versioned).unwrap(),
+            serde_json::json!([])
+        );
+        let newer = directory.path().join("newer.json");
+        std::fs::write(&newer, r#"{"version":2,"value":[]}"#).unwrap();
+        assert!(read_mailbox_sources(&newer).is_err());
     }
 }

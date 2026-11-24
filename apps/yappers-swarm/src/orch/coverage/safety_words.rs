@@ -7,7 +7,7 @@ use crate::orch::exec::Exec;
 use serde_json::{Value, json};
 
 fn words(value: &Value, key: &str) -> Result<Vec<String>, String> {
-    value[key]
+    let words: Vec<String> = value[key]
         .as_array()
         .ok_or_else(|| format!("{key} missing"))?
         .iter()
@@ -16,7 +16,11 @@ fn words(value: &Value, key: &str) -> Result<Vec<String>, String> {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("{key} is not text"))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    if words.len() != 6 {
+        return Err(format!("{key} has {} words, not 6", words.len()));
+    }
+    Ok(words)
 }
 
 pub(super) async fn run(exec: &Exec) -> Result<(), String> {
@@ -75,16 +79,24 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     if verified["verified"] != true {
         return Err("A did not keep its local verified mark".into());
     }
-    let b_after = call(
-        exec,
-        &b.devices[0],
-        "friend_safety_words",
-        json!({"peer":aid}),
-    )
-    .await?;
-    if b_after["verified"] != false {
-        return Err("the verified mark synced to the friend".into());
-    }
+    // A delayed cross-device sync must still never show the mark on B.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    let b_after = loop {
+        let view = call(
+            exec,
+            &b.devices[0],
+            "friend_safety_words",
+            json!({"peer":aid}),
+        )
+        .await?;
+        if view["verified"] != false {
+            return Err("the verified mark synced to the friend".into());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break view;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    };
 
     exec.log.write(&json!({
         "event": "coverage_51_safety_words",
@@ -98,4 +110,18 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "bSeesVerified": b_after["verified"],
     }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::words;
+    use serde_json::json;
+
+    #[test]
+    fn a_row_must_hold_exactly_six_words() {
+        let six = json!({"ownWords":["a","b","c","d","e","f"]});
+        assert_eq!(words(&six, "ownWords").unwrap().len(), 6);
+        let five = json!({"ownWords":["a","b","c","d","e"]});
+        assert!(words(&five, "ownWords").is_err());
+    }
 }

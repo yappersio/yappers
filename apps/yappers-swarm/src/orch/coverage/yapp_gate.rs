@@ -10,6 +10,10 @@ use crate::orch::exec::Exec;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+fn opened_with(opened: &Value, bundle_hash: &str) -> bool {
+    opened["ok"] == true && opened["bundleHash"] == bundle_hash
+}
+
 async fn wait_instance(
     exec: &Exec,
     device: &str,
@@ -91,7 +95,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let a_open = call(exec, &a.devices[0], "webxdc_open_probe", room.clone()).await?;
     let b_open = call(exec, &b.devices[0], "webxdc_open_probe", room.clone()).await?;
     for (who, opened) in [("owner", &a_open), ("member", &b_open)] {
-        if opened["ok"] != true || opened["bundleHash"] != v1 {
+        if !opened_with(opened, &v1) {
             return Err(format!("{who} did not open the shared Yapp: {opened}"));
         }
     }
@@ -118,12 +122,38 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         return Err(format!("a tampered room bundle opened as {mismatch}"));
     }
 
-    // A pin upgrade changes the hash; an open naming the old one is refused.
+    // A pin upgrade changes the hash; the stale-hash check runs on its own,
+    // fresh room so it never inherits the tampered record above.
+    let upgrade_made = call(
+        exec,
+        &a.devices[0],
+        "webxdc_create_app_room",
+        json!({"spaceId":space,"name":"coverage upgrade yapp"}),
+    )
+    .await?;
+    let upgrade = json!({"spaceId":space,"channelId":upgrade_made["channelId"]});
+    let upgrade_set = call(
+        exec,
+        &a.devices[0],
+        "webxdc_set_room_app_bundle",
+        json!({"spaceId":upgrade["spaceId"],"channelId":upgrade["channelId"],"kind":"plain"}),
+    )
+    .await?;
+    let upgrade_v1 = upgrade_set["bundleHash"]
+        .as_str()
+        .ok_or("upgrade v1 bundle hash")?
+        .to_owned();
+    let upgrade_open = call(exec, &a.devices[0], "webxdc_open_probe", upgrade.clone()).await?;
+    if !opened_with(&upgrade_open, &upgrade_v1) {
+        return Err(format!(
+            "the fresh upgrade room did not open: {upgrade_open}"
+        ));
+    }
     let set_v2 = call(
         exec,
         &a.devices[0],
         "webxdc_set_room_app_bundle",
-        json!({"spaceId":room["spaceId"],"channelId":room["channelId"],"kind":"plain_v2"}),
+        json!({"spaceId":upgrade["spaceId"],"channelId":upgrade["channelId"],"kind":"plain_v2"}),
     )
     .await?;
     let v2 = set_v2["bundleHash"]
@@ -136,8 +166,9 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
             &a.devices[0],
             "webxdc_open_probe",
             json!({
-                "instance":instance,
-                "expectedBundleHash":v1.clone(),
+                "spaceId":upgrade["spaceId"],
+                "channelId":upgrade["channelId"],
+                "expectedBundleHash":upgrade_v1,
             }),
         )
         .await,
@@ -145,8 +176,8 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     if changed != "webxdc_bundle_changed" {
         return Err(format!("a stale expected hash opened as {changed}"));
     }
-    let upgraded = call(exec, &a.devices[0], "webxdc_open_probe", room.clone()).await?;
-    if upgraded["ok"] != true || upgraded["bundleHash"] != v2 {
+    let upgraded = call(exec, &a.devices[0], "webxdc_open_probe", upgrade.clone()).await?;
+    if !opened_with(&upgraded, &v2) {
         return Err(format!("the upgraded room bundle did not open: {upgraded}"));
     }
 
@@ -203,6 +234,18 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .to_owned();
     let peer = exec.real_account(&a.id).ok_or("sender missing")?;
     let found = wait_instance(exec, &b.devices[0], &peer, &dm_hash).await?;
+    let info = call(
+        exec,
+        &b.devices[0],
+        "webxdc_instance_info",
+        json!({"instance":found["instance"]}),
+    )
+    .await?;
+    if info["context"] != "dm" || info["bundleHash"] != dm_hash {
+        return Err(format!(
+            "the DM instance info differs from its meta: {info}"
+        ));
+    }
     call(
         exec,
         &b.devices[0],
@@ -217,7 +260,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         json!({"instance":found["instance"]}),
     )
     .await?;
-    if dm_open["ok"] != true || dm_open["bundleHash"] != dm_hash {
+    if !opened_with(&dm_open, &dm_hash) {
         return Err(format!("the receiver did not open the DM Yapp: {dm_open}"));
     }
 
@@ -226,6 +269,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "room": room,
         "plainHash": v1,
         "upgradedHash": v2,
+        "upgradeRoom": upgrade,
         "tamperedOpen": mismatch,
         "staleHashOpen": changed,
         "minApiOpen": needs_newer,
@@ -233,4 +277,18 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "dmOpen": dm_open,
     }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opened_with;
+    use serde_json::json;
+
+    #[test]
+    fn an_open_needs_the_expected_hash() {
+        let ok = json!({"ok":true,"bundleHash":"aa"});
+        assert!(opened_with(&ok, "aa"));
+        assert!(!opened_with(&ok, "bb"));
+        assert!(!opened_with(&json!({"ok":false}), "aa"));
+    }
 }

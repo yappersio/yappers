@@ -192,3 +192,18 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     }));
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::as_version;
+
+    #[test]
+    fn a_downgraded_link_names_the_old_version() {
+        use data_encoding::BASE64URL_NOPAD;
+        let link = format!("{}AAEC", hub_app::SCOPED_JOIN_LINK_PREFIX);
+        let old = as_version(&link, 4).unwrap();
+        let body = old.strip_prefix(hub_app::SCOPED_JOIN_LINK_PREFIX).unwrap();
+        let bytes = BASE64URL_NOPAD.decode(body.as_bytes()).unwrap();
+        assert_eq!(bytes.first(), Some(&4));
+    }
+}

@@ -16,12 +16,38 @@ use hub_core::{
 };
 use hub_crypto::RootVaultSession;
 use hub_store::{BackupBuddyStoreError, BackupHolderCheck, HeldBackupMeta, HoldOutcome};
-use std::sync::PoisonError;
+use std::sync::{
+    PoisonError,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::HubApp;
 
 pub(crate) mod protocol;
 mod runtime;
+
+/// Harness only: far-future grants the backup exchange refused as stale.
+#[cfg(feature = "swarm-hooks")]
+static BACKUP_TRUST_REFUSALS: AtomicU64 = AtomicU64::new(0);
+
+/// Harness only: one more refused far-future grant was observed.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn note_backup_trust_refusal() {
+    BACKUP_TRUST_REFUSALS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Harness only: how many far-future grants this process refused.
+#[cfg(feature = "swarm-hooks")]
+#[must_use]
+pub fn backup_trust_refusals() -> u64 {
+    BACKUP_TRUST_REFUSALS.load(Ordering::Acquire)
+}
+
+/// Harness only: clear the refusal count for one probe step.
+#[cfg(feature = "swarm-hooks")]
+pub fn reset_backup_trust_refusals() {
+    BACKUP_TRUST_REFUSALS.store(0, Ordering::Release);
+}
 
 pub(crate) use protocol::{
     BackupBuddyHandler, FetchedBackup, RetrieveOutcome, fetch_backup_copy, fetch_relink_invite,
@@ -201,14 +227,14 @@ impl HubApp {
         Ok(outcome)
     }
 
-    /// #53: a possession check or a held copy changed; the UI refreshes the backup status at
-    /// once. A scope of its own, so backup production does not run again on it.
     /// Harness only: wake the backup runtime now, as a trust change would.
     #[cfg(feature = "swarm-hooks")]
     pub fn wake_backup_buddies(&self) {
         self.backup_buddy_wake.notify_one();
     }
 
+    /// #53: a possession check or a held copy changed; the UI refreshes the backup status at
+    /// once. A scope of its own, so backup production does not run again on it.
     pub(crate) fn notify_backup_buddies_changed(&self, local: AccountId) {
         let _ =
             self.publish_state_invalidation(local, [crate::StateInvalidationScope::BackupBuddies]);

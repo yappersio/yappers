@@ -97,6 +97,13 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             swarm_hooks::coverage::backup_wake(&bot.state);
             Ok(json!({"woken": true}))
         }
+        "backup_trust_refusals" => Ok(json!({
+            "refusals": swarm_hooks::coverage::backup_trust_refusals(),
+        })),
+        "backup_trust_refusals_reset" => {
+            swarm_hooks::coverage::reset_backup_trust_refusals();
+            Ok(json!({"refusals": 0}))
+        }
         "backup_untrust" => {
             async {
                 let peers = args

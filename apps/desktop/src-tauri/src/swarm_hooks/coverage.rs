@@ -436,6 +436,16 @@ pub fn backup_wake(state: &DesktopState) {
     state.app().wake_backup_buddies();
 }
 
+/// Harness only: how many far-future backup grants this process refused.
+pub fn backup_trust_refusals() -> u64 {
+    hub_app::backup_trust_refusals()
+}
+
+/// Harness only: clear the far-future grant refusal count.
+pub fn reset_backup_trust_refusals() {
+    hub_app::reset_backup_trust_refusals();
+}
+
 /// Removes one downloaded file's local custody as the Downloads window does.
 pub async fn remove_download(
     state: &DesktopState,

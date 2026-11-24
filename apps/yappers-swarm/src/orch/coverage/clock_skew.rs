@@ -10,6 +10,12 @@ use std::time::Duration;
 
 const TEN_MINUTES_MS: i64 = 10 * 60 * 1_000;
 
+/// Whether the refusal counter moved: the only positive proof this device
+/// received and refused the far-future offer.
+fn refusal_observed(before: u64, after: u64) -> bool {
+    after > before
+}
+
 async fn buddy(exec: &Exec, device: &str, peer: &str) -> Result<Option<Value>, String> {
     let status = call(exec, device, "backup_status", json!({})).await?;
     Ok(status["buddies"]
@@ -116,9 +122,14 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         json!({"accountId":bid,"peers":[aid]}),
     )
     .await?;
-    // Wake the backup runtime into a meeting; an offer refused for its
-    // ahead clock does not change the trust statement this checks.
-    let _ = call(exec, &b.devices[0], "backup_now", json!({"accountId":bid})).await;
+    let before_refusals =
+        call(exec, &a.devices[0], "backup_trust_refusals", json!({})).await?["refusals"]
+            .as_u64()
+            .unwrap_or(0);
+    // Wake the backup runtime into a meeting. The refusal counter is the
+    // positive signal that the offer reached A and the store rejected it;
+    // an unchanged standing statement alone could also mean no meeting.
+    call(exec, &b.devices[0], "backup_wake", json!({})).await?;
     let own_after_fast_grant = call(
         exec,
         &b.devices[0],
@@ -131,7 +142,22 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
             "the +10 minute bot did not sign a grant: {own_after_fast_grant}"
         ));
     }
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    let refused_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let after_refusals = loop {
+        let refusals =
+            call(exec, &a.devices[0], "backup_trust_refusals", json!({})).await?["refusals"]
+                .as_u64()
+                .unwrap_or(0);
+        if refusal_observed(before_refusals, refusals) {
+            break refusals;
+        }
+        if tokio::time::Instant::now() >= refused_deadline {
+            return Err(format!(
+                "no far-future grant refusal was observed: before {before_refusals}, after {refusals}"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
     let after_fast_grant = call(
         exec,
         &a.devices[0],
@@ -293,6 +319,8 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "event": "coverage_53_clock_skew",
         "revocationAccepted": revoked,
         "revokedSequence": revoked_sequence,
+        "grantRefusalsBefore": before_refusals,
+        "grantRefusalsAfter": after_refusals,
         "fastGrantHeld": after_fast_grant,
         "replay": replay,
         "afterReplay": after_replay,
@@ -301,4 +329,16 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "firstADeliveryDelayMs": first_a_delay_ms,
     }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refusal_observed;
+
+    #[test]
+    fn a_refusal_needs_a_moved_counter() {
+        assert!(!refusal_observed(7, 7));
+        assert!(!refusal_observed(7, 6));
+        assert!(refusal_observed(7, 8));
+    }
 }

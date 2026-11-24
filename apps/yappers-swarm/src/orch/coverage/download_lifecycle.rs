@@ -95,36 +95,22 @@ async fn send_dm(
 ) -> Result<Item, String> {
     let nonce = crate::nonce::item_nonce(exec.config.seed, &format!("coverage-download-{label}"));
     let name = file_name(label);
-    let mut sent = None;
-    for attempt in 0..20 {
-        match call(
-            exec,
-            sender,
-            "send_dm_files",
-            json!({
-                "peer":peer,
-                "text":crate::nonce::item_marker(&nonce),
-                "files":[{
-                    "name":name,
-                    "kind":"bin",
-                    "seed":exec.config.seed,
-                    "size":FILE_BYTES,
-                }],
-            }),
-        )
-        .await
-        {
-            Ok(answer) => {
-                sent = Some(answer);
-                break;
-            }
-            Err(_) if attempt < 19 => {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    let sent = sent.ok_or("DM attachment send did not answer")?;
+    let sent = call(
+        exec,
+        sender,
+        "send_dm_files",
+        json!({
+            "peer":peer,
+            "text":crate::nonce::item_marker(&nonce),
+            "files":[{
+                "name":name,
+                "kind":"bin",
+                "seed":exec.config.seed,
+                "size":FILE_BYTES,
+            }],
+        }),
+    )
+    .await?;
     super::wait_dm(exec, receiver, peer_name, &nonce).await?;
     Ok(Item {
         kind: Kind::Dm,
@@ -211,6 +197,38 @@ async fn progress_entry(exec: &Exec, device: &str, id: &str) -> Result<Option<Va
         .cloned())
 }
 
+async fn fetch_status(exec: &Exec, device: &str, item: &Item) -> Result<Value, String> {
+    call(
+        exec,
+        device,
+        "fetch_status",
+        json!({"nonce":item.nonce,"fileName":item.file_name}),
+    )
+    .await
+}
+
+async fn fetch_error(exec: &Exec, device: &str, item: &Item) -> Result<Option<String>, String> {
+    let status = fetch_status(exec, device, item).await?;
+    if status["state"] == "error" {
+        return Ok(status["code"].as_str().map(str::to_owned));
+    }
+    Ok(None)
+}
+
+fn state_is_active(kind: Kind, state: &str) -> bool {
+    match kind {
+        Kind::Space => matches!(state, "waiting" | "pending" | "downloading"),
+        Kind::Dm => state == "downloading",
+    }
+}
+
+fn state_is_settled(kind: Kind, state: &str) -> bool {
+    match kind {
+        Kind::Space => matches!(state, "not_downloaded" | "invalid"),
+        Kind::Dm => matches!(state, "not_downloaded" | "failed"),
+    }
+}
+
 async fn wait_progress(
     exec: &Exec,
     device: &str,
@@ -220,6 +238,11 @@ async fn wait_progress(
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
+        if let Some(code) = fetch_error(exec, device, item).await?
+            && code != "attachment_fetch_cancelled"
+        {
+            return Err(code);
+        }
         let row = attachment(exec, device, item).await?;
         let id = progress_id(item, &row);
         if let Some(entry) = progress_entry(exec, device, &id).await? {
@@ -250,6 +273,11 @@ async fn wait_progress_or_done(
         if state_of(exec, device, item).await? == "available" {
             return Ok(None);
         }
+        if let Some(code) = fetch_error(exec, device, item).await?
+            && code != "attachment_fetch_cancelled"
+        {
+            return Err(code);
+        }
         let row = attachment(exec, device, item).await?;
         let id = progress_id(item, &row);
         if let Some(entry) = progress_entry(exec, device, &id).await? {
@@ -274,6 +302,12 @@ async fn wait_state(exec: &Exec, device: &str, item: &Item, wanted: &str) -> Res
         if state_of(exec, device, item).await? == wanted {
             return Ok(());
         }
+        if wanted == "available"
+            && let Some(code) = fetch_error(exec, device, item).await?
+            && code != "attachment_fetch_cancelled"
+        {
+            return Err(code);
+        }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
                 "{} never read {wanted}: {}",
@@ -285,17 +319,43 @@ async fn wait_state(exec: &Exec, device: &str, item: &Item, wanted: &str) -> Res
     }
 }
 
-async fn wait_not_available(exec: &Exec, device: &str, item: &Item) -> Result<(), String> {
+async fn wait_cancelled(exec: &Exec, device: &str, item: &Item) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
         let state = state_of(exec, device, item).await?;
-        if state != "available" && state != "downloading" {
+        let row = attachment(exec, device, item).await?;
+        let id = progress_id(item, &row);
+        let progress = progress_entry(exec, device, &id).await?.is_some();
+        if !progress && state_is_settled(item.kind, &state) {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(format!("{} stayed {state}", item.file_name));
+            return Err(format!(
+                "{} did not settle after cancel: state {state}, progress {progress}",
+                item.file_name
+            ));
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn wait_transfer_stopped(exec: &Exec, device: &str, item: &Item) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        let state = state_of(exec, device, item).await?;
+        let row = attachment(exec, device, item).await?;
+        let id = progress_id(item, &row);
+        let progress = progress_entry(exec, device, &id).await?.is_some();
+        if !progress && state != "downloading" {
+            return Ok(state);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "{} stayed in flight with no holder: state {state}, progress {progress}",
+                item.file_name
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
@@ -342,39 +402,24 @@ async fn verify(exec: &Exec, device: &str, item: &Item) -> Result<(), String> {
 }
 
 async fn start(exec: &Exec, device: &str, item: &Item) -> Result<(), String> {
-    for attempt in 0..10 {
-        let args = match item.kind {
-            Kind::Space => json!({
-                "spaceId":item.space,
-                "channelId":item.channel,
-                "nonce":item.nonce,
-                "fileName":item.file_name,
-            }),
-            Kind::Dm => json!({
-                "peer":item.peer_name,
-                "nonce":item.nonce,
-                "fileName":item.file_name,
-            }),
-        };
-        let command = match item.kind {
-            Kind::Space => "space_fetch_start",
-            Kind::Dm => "dm_fetch_start",
-        };
-        match call(exec, device, command, args).await {
-            Ok(_) => return Ok(()),
-            Err(code)
-                if attempt < 9
-                    && matches!(
-                        code.as_str(),
-                        "message_history_failed" | "state_unavailable" | "timeout"
-                    ) =>
-            {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            Err(code) => return Err(code),
-        }
-    }
-    Err("download start did not answer".into())
+    let args = match item.kind {
+        Kind::Space => json!({
+            "spaceId":item.space,
+            "channelId":item.channel,
+            "nonce":item.nonce,
+            "fileName":item.file_name,
+        }),
+        Kind::Dm => json!({
+            "peer":item.peer_name,
+            "nonce":item.nonce,
+            "fileName":item.file_name,
+        }),
+    };
+    let command = match item.kind {
+        Kind::Space => "space_fetch_start",
+        Kind::Dm => "dm_fetch_start",
+    };
+    call(exec, device, command, args).await.map(|_| ())
 }
 
 async fn cancel(exec: &Exec, device: &str, item: &Item) -> Result<bool, String> {
@@ -494,11 +539,14 @@ async fn remove(exec: &Exec, device: &str, item: &Item) -> Result<(), String> {
 
 async fn reset_downloader(exec: &Exec, device: &str, item: &Item) -> Result<(), String> {
     let state = state_of(exec, device, item).await?;
+    let row = attachment(exec, device, item).await?;
+    let id = progress_id(item, &row);
+    let progress = progress_entry(exec, device, &id).await?.is_some();
     if state == "available" {
         remove(exec, device, item).await?;
-    } else if state == "downloading" {
+    } else if progress || state_is_active(item.kind, &state) {
         let _ = cancel(exec, device, item).await?;
-        wait_not_available(exec, device, item).await?;
+        wait_cancelled(exec, device, item).await?;
     }
     no_ghost(exec, device).await?;
     Ok(())
@@ -535,7 +583,7 @@ async fn cancel_then_again(exec: &Exec, device: &str, item: &Item) -> Result<(),
     if !cancelled {
         return Err("the mid-download cancel answered false".into());
     }
-    wait_not_available(exec, device, item).await?;
+    wait_cancelled(exec, device, item).await?;
     no_ghost(exec, device).await?;
     start(exec, device, item).await?;
     let first = wait_progress_or_done(exec, device, item, 0, FILE_BYTES).await?;
@@ -600,21 +648,22 @@ async fn holder_offline(
     wait_progress(exec, device, item, 1, FILE_BYTES).await?;
     let slot = exec.fleet.slot(holder_device).ok_or("holder slot")?;
     exec.fleet.quit(&slot, Duration::from_secs(3)).await;
-    // The fetch must stop claiming it is downloading while no holder exists.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
-    loop {
-        let state = state_of(exec, device, item).await?;
-        if state != "downloading" {
-            break;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err("the download stayed 'downloading' with its only holder gone".into());
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    // The transfer must stop while no holder exists; `waiting`/`pending` is
+    // only accepted once the progress entry is gone. Then the app must bring
+    // the fetch back itself when the holder returns (Space), so a fetch left
+    // stuck in its retry wait fails here.
+    let stopped = wait_transfer_stopped(exec, device, item).await?;
+    if stopped == "available" {
+        return Err("the file completed after its only holder was killed".into());
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    if state_of(exec, device, item).await? == "available" {
+        return Err("the file completed while its only holder was still offline".into());
     }
     online(exec, holder, true).await?;
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    if state_of(exec, device, item).await? != "available" {
+    if item.kind == Kind::Dm {
+        // A DM fetch has no retry book of its own; a person asks again once
+        // the holder is back. Space fetches are retried by the channel.
         start(exec, device, item).await?;
     }
     wait_state(exec, device, item, "available").await?;
@@ -831,4 +880,20 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "fileBytes": FILE_BYTES,
     }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind, state_is_active, state_is_settled};
+
+    #[test]
+    fn a_space_wait_is_active_and_only_a_terminal_state_is_settled() {
+        assert!(state_is_active(Kind::Space, "waiting"));
+        assert!(state_is_active(Kind::Space, "pending"));
+        assert!(!state_is_active(Kind::Space, "not_downloaded"));
+        assert!(!state_is_active(Kind::Space, "available"));
+        assert!(state_is_settled(Kind::Space, "not_downloaded"));
+        assert!(!state_is_settled(Kind::Space, "waiting"));
+        assert!(!state_is_settled(Kind::Space, "available"));
+    }
 }

@@ -9,29 +9,43 @@ use crate::orch::exec::Exec;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-fn sources(exec: &Exec, stores: Option<&mut Stores>) -> Result<Vec<Value>, String> {
+async fn sources(exec: &Exec, stores: Option<&mut Stores>) -> Result<Vec<Value>, String> {
     if let Some(stores) = stores {
         return Ok(stores.sources.iter().take(2).cloned().collect());
     }
-    let path = exec
-        .config
-        .network
-        .mailbox
-        .strip_prefix("file:")
-        .ok_or("mailbox_cross needs --mailbox file:<catalog> or --mailbox local")?;
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    let rows: Vec<Value> = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    Ok(rows)
+    // The external file:<catalog> path goes through the product reader the
+    // bot's mailbox setup uses, including its versioned envelope.
+    let answer = call(
+        exec,
+        &exec.plan.accounts[0].devices[0],
+        "mailbox_sources",
+        json!({}),
+    )
+    .await?;
+    answer["sources"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| "mailbox_sources answered no store list".to_owned())
+}
+
+fn two_distinct_stores(a: &str, b: &str) -> bool {
+    !a.is_empty() && !b.is_empty() && a != b
 }
 
 async fn home(exec: &Exec, device: &str, source: &Value, store_id: &str) -> Result<(), String> {
-    call(
+    let checked = call(
         exec,
         device,
         "mailbox_check",
         json!({"choice":"custom","sources":[source]}),
     )
     .await?;
+    if checked
+        .as_array()
+        .is_none_or(|rows| rows.is_empty() || rows.iter().any(|row| row["reason"].is_string()))
+    {
+        return Err(format!("mailbox check refused the store: {checked}"));
+    }
     call(
         exec,
         device,
@@ -60,7 +74,7 @@ fn store_id(source: &Value) -> Result<String, String> {
 
 pub(super) async fn run(exec: &Exec, stores: Option<&mut Stores>) -> Result<(), String> {
     let (a, b, aid, bid) = pair(exec)?;
-    let sources = sources(exec, stores)?;
+    let sources = sources(exec, stores).await?;
     if sources.len() < 2 {
         return Err(format!(
             "mailbox_cross needs a two-store catalog, got {}",
@@ -69,8 +83,8 @@ pub(super) async fn run(exec: &Exec, stores: Option<&mut Stores>) -> Result<(), 
     }
     let a_store = store_id(&sources[0])?;
     let b_store = store_id(&sources[1])?;
-    if a_store == b_store {
-        return Err("the two catalog entries name one store".into());
+    if !two_distinct_stores(&a_store, &b_store) {
+        return Err("the two catalog entries do not name two stores".into());
     }
     home(exec, &a.devices[0], &sources[0], &a_store).await?;
     home(exec, &b.devices[0], &sources[1], &b_store).await?;
@@ -120,4 +134,16 @@ pub(super) async fn run(exec: &Exec, stores: Option<&mut Stores>) -> Result<(), 
         "offlineDelivery": nonce,
     }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::two_distinct_stores;
+
+    #[test]
+    fn two_store_ids_must_be_present_and_different() {
+        assert!(two_distinct_stores("61", "62"));
+        assert!(!two_distinct_stores("61", "61"));
+        assert!(!two_distinct_stores("", "62"));
+    }
 }
