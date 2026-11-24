@@ -593,6 +593,7 @@ impl DesktopState {
         bundle: Vec<u8>,
         manifest_name: String,
         icon_hash: Option<[u8; 32]>,
+        bundle_hash: [u8; 32],
     ) -> Result<(String, PacketDeliveryResponse), DesktopStateError> {
         use hub_core::{
             content::ContentFileName,
@@ -670,6 +671,7 @@ impl DesktopState {
             manifest_name: hub_core::bounded::BoundedString::new(manifest_name)
                 .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?,
             icon_hash,
+            bundle_hash,
         };
         let draft = {
             let _operation = self.operations.write().await;

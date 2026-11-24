@@ -1322,8 +1322,8 @@ fn prepare_all_friend_grants(
                 revision: 0,
                 max_items,
                 max_bytes,
-                message_wakes_per_hour: 20,
-                call_wakes_per_hour: 4,
+                message_wakes_per_hour: super::tickets::CONTACT_MESSAGE_WAKES_PER_HOUR,
+                call_wakes_per_hour: super::tickets::CONTACT_CALL_WAKES_PER_HOUR,
                 state: GrantState::REVOKED,
                 ext: Default::default(),
             });

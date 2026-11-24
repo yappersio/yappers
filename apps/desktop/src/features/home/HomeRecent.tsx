@@ -19,6 +19,7 @@ import { notificationPreferencesStore } from "../../app/notifications/notificati
 import { useInboxActions } from "../../app/notifications/useInboxActions";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import type { Locale } from "../../i18n/locale";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
@@ -135,7 +136,7 @@ function RecentRow({ item, actor, context, now, locale, localeTag, newLabel, dow
   actor: string;
   context: string;
   now: number;
-  locale: string;
+  locale: Locale;
   localeTag: string;
   newLabel: string;
   /** #222: the finished download this row names, when the session still holds it. */

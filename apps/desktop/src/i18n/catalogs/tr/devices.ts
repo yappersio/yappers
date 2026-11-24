@@ -7,7 +7,7 @@ import type { MessageCatalog } from "../../types";
 export const deviceMessages: MessageCatalog["devices"] = {
   thisDeviceRevokedShort: "Cihaz kaldırıldı",
   thisDeviceRevoked: "Bu cihaz kaldırıldı",
-  thisDeviceRevokedDetail: "Artık bağlanamaz. Geri girmek için kurtarma kelimelerini ya da başka cihazını kullan.",
+  thisDeviceRevokedDetail: "Artık bağlanamaz. Geri girmek için kurtarma kelimelerini ya da başka bir cihazını kullan.",
   setUpAgain: "Bu cihazı yeniden kur",
   setUpAgainTitle: "Bu cihaz yeniden kurulsun mu?",
   setUpAgainDetail:
@@ -90,10 +90,10 @@ export const deviceMessages: MessageCatalog["devices"] = {
   deviceId: "Cihaz kimliği",
   keyVersion: "Anahtar sürümü",
   endpoint: "Ağ kimliği",
-  endpointNotProjected: "Yok",
+  endpointNotProjected: "Mevcut değil",
   copyDeviceId: "Cihaz kimliğini kopyala",
   copyEndpointId: "Ağ kimliğini kopyala",
-  copyManifestId: "Liste kimliğini kopyala",
+  copyManifestId: "Cihaz listesi kimliğini kopyala",
   deviceIdCopied: "Cihaz kimliği kopyalandı.",
   deviceIdCopyFailed: "Cihaz kimliği kopyalanamadı.",
   endpointIdCopied: "Ağ kimliği kopyalandı.",
@@ -122,7 +122,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   comparisonApproverConfirmed: "Yeni cihaz bekleniyor…",
   comparisonWhy: "Kelimeler neden var?",
   comparisonWhyBody:
-    "Kelimeler aynıysa iki cihazın birbiriyle konuşuyor; kodunu kopyalayan biri araya giremez. Diğer cihazda kelime yoksa \"Farklı\"yı seç.",
+    "Kelimeler aynıysa iki cihaz birbiriyle konuşuyordur; kodunu kopyalayan biri araya giremez. Diğer cihazda kelime yoksa \"Farklı\"yı seç.",
   pairingAuthorityExplanation:
     "Yeni cihaz hesabına tam erişim kazanır.",
   pairingEnterCode: "Bunun yerine kod gir",
@@ -148,7 +148,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   revokeConfirmTitle: (name: string) => `${name} kaldırılsın mı?`,
   revokeConfirmDescription:
     "Yeni mesajları okuyamaz, senin adına bir şey yapamaz. Üzerindekiler kalır.",
-  cleanupLabel: "Cihazın son gönderdiklerini her yerden sil",
+  cleanupLabel: "Ayrıca son mesajlarını her yerden sil",
   cleanupOff: "Kapalı",
   cleanupWindow: (windowMs: number) =>
     windowMs === 3_600_000 ? "1 saat" : windowMs === 86_400_000 ? "24 saat" : "7 gün",
@@ -217,10 +217,10 @@ export const deviceMessages: MessageCatalog["devices"] = {
     restore: "Geri yükle",
     installed: "Arkadaşlar ve Space'ler döndü",
     installedDetail: (contacts: number, spaces: number, waiting: number, failed: number) =>
-      `${contacts} arkadaş geri yüklendi, ${waiting} arkadaş bekleniyor, ${failed} doğrulanamadı; ${spaces} Alan geri yüklendi.`,
+      `${contacts} arkadaş geri yüklendi, ${waiting} arkadaş bekleniyor, ${failed} doğrulanamadı; ${spaces} Space geri yüklendi.`,
     continueWithoutBackup: "Yedeksiz devam et",
     skipTitle: "Yedeğin olmadan başlansın mı?",
-    skipDescription: "Arkadaşların eski yedeğini şimdilik saklar. Yeniden yedek aldığında onunkinin yerine geçer.",
+    skipDescription: "Arkadaşların eski yedeğini şimdilik saklar. Yeniden yedek aldığında senin yedeğin onlarınkinin yerine geçer.",
     continue: "Devam et",
     reviewTitle: "Eski cihazları kaldır",
     reviewLead: "Sen kaldırana kadar bu cihazlar yeni mesajlarını okuyabilir.",
@@ -240,7 +240,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
         : `${holder}, yedeğinin bir kopyasını saklıyor. Geri yüklensin mi?`,
     confirmMade: "Oluşturulma",
     confirmFound: "Bulunma",
-    confirmHolds: "İçerik",
+    confirmHolds: "İçindekiler",
     holds: (contacts: number, spaces: number) => `${contacts} arkadaş, ${spaces} Space`,
     notNow: "Şimdi değil",
     unused: (count: number) => `${count} cihaz bir süredir görülmedi; hâlâ yeni mesajları okuyabilir.`,
@@ -260,9 +260,9 @@ export const deviceMessages: MessageCatalog["devices"] = {
       restoring: "Arkadaşların ve Space'lerin geri yükleniyor…",
       back: (contacts: number, spaces: number) => `${contacts} arkadaş, ${spaces} Space geri geldi.`,
       reason: {
-        no_copy: "Bu arkadaşında yedeğin yok. Başka bir arkadaşını dene.",
-        unreachable: "Bu arkadaşına ulaşılamadı. Yappers'ı açmasını iste, sonra tekrar dene.",
-        invalid_code: "Bu kod çalışmadı. Kontrol et ya da başka bir arkadaşını dene.",
+        no_copy: "Bu arkadaşta yedeğin yok. Başka bir arkadaşını dene.",
+        unreachable: "Bu arkadaşa ulaşılamadı. Yappers'ı açmasını iste, sonra tekrar dene.",
+        invalid_code: "Bu kod çalışmadı. Kontrol et ya da başka bir arkadaşla dene.",
         needs_unlock: "Yedeğin bulundu. Geri yüklemek için kilidi aç.",
       } as Record<string, string>,
       settingsEntry: "Yedeğimi ara",

@@ -107,11 +107,9 @@ pub struct ChannelAppPinRequest {
     pub ledger: bool,
 }
 
-/// The hash a pin names for a bundle: BLAKE3 of the `.xdc` bytes.
-#[must_use]
-pub fn app_bundle_hash(bundle: &[u8]) -> [u8; 32] {
-    *blake3::hash(bundle).as_bytes()
-}
+/// The hash a pin names for a bundle: BLAKE3 of the `.xdc` bytes, the same
+/// function that names an app in a DM or channel message.
+pub use hub_core::webxdc::app_bundle_hash;
 
 fn derive(context: &str, room_id: RoomId, channel_id: RoomChannelId, epoch: u32) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_derive_key(context);
@@ -366,6 +364,7 @@ impl ScopedRoomUseCases {
             salt: app_room_salt(room_id, channel_id, pin.state_epoch),
             manifest_name: pin.name.clone(),
             icon_hash: pin.icon_hash,
+            bundle_hash: pin.bundle_hash,
             bundle: WebxdcBundleRef {
                 content_id: bundle.content_id,
                 ciphertext_blob_hash: bundle.ciphertext_blob_hash,

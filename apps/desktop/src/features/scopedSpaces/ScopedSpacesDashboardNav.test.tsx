@@ -144,7 +144,7 @@ describe("ScopedSpacesDashboardNav: truth and localization", () => {
     { locale: "en" as const, listTitle: "Unread and mentions", spaceListTitle: "Spaces by latest activity", atLeast: "At least 2 mentions",
       accessibleName: "announcements in Alpha, 3 unread, At least 2 mentions, Some mentions may be missing." },
     { locale: "tr" as const, listTitle: "Okunmayanlar ve bahsetmeler", spaceListTitle: "Son etkinliğe göre Space'ler", atLeast: "En az 2 bahsetme",
-      accessibleName: "Alpha içindeki announcements, 3 okunmadı, En az 2 bahsetme, Bazı bahsetmeler görünmeyebilir." },
+      accessibleName: "Alpha içindeki announcements, 3 okunmamış, En az 2 bahsetme, Bazı bahsetmeler görünmeyebilir." },
   ])("$locale marks known hits from a partial scan as a lower bound on Space and channel badges", ({ locale, listTitle, spaceListTitle, atLeast, accessibleName }) => {
     const partial = space(OLD_SPACE, "Alpha", { unreadCount: 3, mentionCount: 2, mentionsPartial: true,
       channels: [channel(ANNOUNCEMENTS, "announcements", { unreadCount: 3, mentionCount: 2, mentionsPartial: true })] });
@@ -160,7 +160,7 @@ describe("ScopedSpacesDashboardNav: truth and localization", () => {
     { locale: "en" as const, spacesTitle: "Spaces by latest activity", unreadTitle: "Unread and mentions", voiceTitle: "Live voice",
       loading: "Loading Space activity…", noUnread: "You're up to date.", noVoice: "No live voice channels." },
     { locale: "tr" as const, spacesTitle: "Son etkinliğe göre Space'ler", unreadTitle: "Okunmayanlar ve bahsetmeler", voiceTitle: "Canlı ses",
-      loading: "Space'ler yükleniyor…", noUnread: "Tüm mesajları okudun.", noVoice: "Canlı ses kanalı yok." },
+      loading: "Space etkinliği yükleniyor…", noUnread: "Her şey güncel.", noVoice: "Canlı ses kanalı yok." },
   ])("$locale loading waits for all missing facts before making empty-state claims", ({ locale, spacesTitle, unreadTitle, voiceTitle, loading, noUnread, noVoice }) => {
     const missing = space(UNKNOWN_SPACE, "Waiting", { memberCount: null, unreadCount: null, mentionCount: null, mentionsPartial: null, channels: null });
     const words = textContent(parseMarkup(render([space(OLD_SPACE, "Known empty"), missing], locale)));
@@ -190,7 +190,7 @@ describe("ScopedSpacesDashboardNav: truth and localization", () => {
     expect(byRole(html, "list", "Son etkinliğe göre Space'ler")).not.toBeNull();
     expect(byRole(html, "list", "Okunmayanlar ve bahsetmeler")).not.toBeNull();
     expect(byRole(html, "list", "Canlı ses")).not.toBeNull();
-    expect(byRole(html, "link", "Alpha içindeki announcements, 100+ okunmadı, 2 bahsetme")?.attrs.href)
+    expect(byRole(html, "link", "Alpha içindeki announcements, 100+ okunmamış, 2 bahsetme")?.attrs.href)
       .toBe(`/spaces/${OLD_SPACE}/channels/${ANNOUNCEMENTS}`);
     expect(byRole(html, "button", "Alpha içindeki Lobby ses kanalına katıl")).not.toBeNull();
     const words = textContent(parseMarkup(html));

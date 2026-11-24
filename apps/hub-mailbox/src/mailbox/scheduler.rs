@@ -38,6 +38,7 @@ use tokio::{
 
 pub(super) struct Input {
     pub(super) operation: Operation,
+    pub(super) observation: super::stats::Observation,
     pub(super) context: RequestContext,
     pub(super) actor: Option<Actor>,
     pub(super) kind: FrameKind,
@@ -98,26 +99,38 @@ impl Scheduler {
     }
     pub(super) async fn submit(
         &self,
-        input: Input,
+        mut input: Input,
         source: Source,
     ) -> Result<ReadyOutcome, SubmitError> {
         if self.stopping.load(Ordering::Acquire) {
             return Err(StoreError::RetryLater.into());
         }
-        let lease = self.admission.acquire_from(
+        let lease = match self.admission.acquire_from(
             source,
             input.context.remote_endpoint,
             input.operation.class(),
             input.actor.is_some(),
-        )?;
+        ) {
+            Ok(lease) => lease,
+            Err(error) => {
+                self.shared.stats.refused(&error);
+                return Err(error.into());
+            }
+        };
         let guard = self.shared.pools.enter(&input.operation).await?;
         let shared = Arc::clone(&self.shared);
         let (mut input, lease, guard) = tokio::task::spawn_blocking(move || {
             let scope = input
                 .operation
                 .scope(shared.store()?.as_ref(), input.actor.as_ref())?;
-            let grant = input.operation.grant_scope()?;
-            Ok::<_, StoreError>((input, lease.bind(scope)?.bind_grant(grant)?, guard))
+            if let Some(copy_id) = scope.copy_id {
+                input.observation = input.observation.with_copy(copy_id);
+            }
+            Ok::<_, StoreError>((
+                input,
+                lease.bind(scope.allocation)?.bind_grant(scope.grant)?,
+                guard,
+            ))
         })
         .await
         .map_err(|_| StoreError::RetryLater)??;
@@ -134,17 +147,26 @@ impl Scheduler {
         input = prepared_input;
         input.prepared = match prepared_result {
             Ok(prepared) => prepared,
-            Err(error) => return discard(input, lease, error).map_err(SubmitError::Response),
+            Err(error) => {
+                return discard(self.shared.as_ref(), input, lease, error)
+                    .map_err(SubmitError::Response);
+            }
         };
         if self.stopping.load(Ordering::Acquire) {
-            return discard(input, lease, StoreError::RetryLater).map_err(SubmitError::Response);
+            return discard(self.shared.as_ref(), input, lease, StoreError::RetryLater)
+                .map_err(SubmitError::Response);
         }
+        if let Some(allocation) = lease.allocation {
+            self.shared.stats.observe_inbox(allocation.as_bytes());
+        }
+        self.shared.stats.observe_source(source);
         if is_read(&input.operation) {
             let shared = Arc::clone(&self.shared);
             return tokio::task::spawn_blocking(move || {
                 let _work = guard;
                 let kind = input.kind;
                 let id = input.context.request_id;
+                let observation = input.observation;
                 let result = shared.sample().and_then(|sample| {
                     shared.execute(
                         input.operation,
@@ -155,6 +177,7 @@ impl Scheduler {
                         input.prepared,
                     )
                 });
+                shared.stats.record_outcome(&observation, &result);
                 shared.hint_result(kind, lease.allocation, &result);
                 complete(
                     kind,
@@ -178,8 +201,13 @@ impl Scheduler {
             _work: guard,
         }) {
             let job = error.into_inner();
-            return discard(job.input, job.lease, StoreError::RetryLater)
-                .map_err(SubmitError::Response);
+            return discard(
+                self.shared.as_ref(),
+                job.input,
+                job.lease,
+                StoreError::RetryLater,
+            )
+            .map_err(SubmitError::Response);
         }
         answer
             .await

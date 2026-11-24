@@ -20,6 +20,9 @@ import {
   type WebxdcChannelInstance,
   type WebxdcInstance,
 } from "../../bridge/webxdcBridge";
+import { catalogSourceOf } from "./catalogSources";
+import { decideWebxdcGate } from "./webxdcGate";
+import { webxdcTrust } from "./webxdcTrust";
 
 /**
  * The conversation an instance lives in, as the chrome names it: a DM, a group or Space text channel
@@ -63,6 +66,24 @@ export const WEBVIEW_OUTDATED = "webview_outdated";
 /** Android System WebView on Google Play, where the user updates it. */
 export const WEBVIEW_PLAY_URL = "https://play.google.com/store/apps/details?id=com.google.android.webview";
 
+/** The request that opens one app, before the pane exists. */
+export type WebxdcOpenRequest = Omit<WebxdcRunner, "phase" | "errorCode" | "attempt">;
+
+/** An open the safety gate stopped: the introduction, then the trust card for one bundle. */
+export interface WebxdcGate {
+  request: WebxdcOpenRequest;
+  step: "intro" | "trust";
+  /** The bundle's hash differs from the one trusted under the same app name. */
+  changed: boolean;
+  /** The app's instance is one this device added from the signed catalog. */
+  official: boolean;
+}
+
+/** The name the gate shows for an app: the manifest's, else the file's. */
+function gateAppName(request: WebxdcOpenRequest): string {
+  return request.instance.manifestName.trim() || request.instance.bundleFileName;
+}
+
 export interface WebxdcState {
   accountId: string | null;
   /** Whether this platform runs mini apps; null until the host answered. */
@@ -76,6 +97,8 @@ export interface WebxdcState {
   /** S6: app rooms by `appRoomKey`, as the host last answered. */
   appRooms: ReadonlyMap<string, WebxdcAppRoom>;
   runner: WebxdcRunner | null;
+  /** The safety question an open is waiting on, if any (nothing loads meanwhile). */
+  gate: WebxdcGate | null;
   info: { instance: string; chat: WebxdcChat; addedBy: string } | null;
   addTo: WebxdcChat | null;
   /** S6: how Add app pins when `addTo` is an app room. */
@@ -89,6 +112,7 @@ const EMPTY: Omit<WebxdcState, "accountId"> = {
   channelApps: new Map(),
   appRooms: new Map(),
   runner: null,
+  gate: null,
   info: null,
   addTo: null,
   addPin: { resetState: false, ledger: false },
@@ -133,10 +157,8 @@ export async function refreshWebxdcInstances(peerAccountId: string): Promise<voi
     instances.set(peerAccountId, list);
     const runner = webxdcStore.getState().runner;
     const fresh = runner === null ? undefined : list.find((item) => item.instance === runner.instance.instance);
-    webxdcStore.setState({
-      instances,
-      runner: runner !== null && fresh !== undefined ? { ...runner, instance: fresh } : runner,
-    });
+    webxdcStore.setState({ instances });
+    if (fresh !== undefined) replaceRunnerInstance(fresh);
   } catch {
     // A locked chat or a busy store answers later; the cards keep their last state.
   }
@@ -146,21 +168,24 @@ export async function refreshWebxdcInstances(peerAccountId: string): Promise<voi
  * Read one channel message's app again (S5): the host writes the instance the first time a card
  * asks. A failed read keeps what was shown.
  */
-export async function refreshChannelApp(roomId: string, channelId: string, operationId: string): Promise<void> {
+export async function refreshChannelApp(
+  roomId: string,
+  channelId: string,
+  operationId: string,
+): Promise<WebxdcChannelInstance | null | undefined> {
   const accountId = webxdcStore.getState().accountId;
-  if (accountId === null) return;
+  if (accountId === null) return undefined;
   try {
     const app = await webxdcChannelInstance(roomId, channelId, operationId);
-    if (webxdcStore.getState().accountId !== accountId) return;
+    if (webxdcStore.getState().accountId !== accountId) return undefined;
     const channelApps = new Map(webxdcStore.getState().channelApps);
     channelApps.set(operationId, app);
-    const runner = webxdcStore.getState().runner;
-    webxdcStore.setState({
-      channelApps,
-      runner: runner !== null && app !== null && runner.instance.instance === app.instance ? { ...runner, instance: app } : runner,
-    });
+    webxdcStore.setState({ channelApps });
+    if (app !== null && app !== undefined) replaceRunnerInstance(app);
+    return app;
   } catch {
     // A locked Space or a busy store answers later; the card keeps its last state.
+    return undefined;
   }
 }
 
@@ -178,7 +203,9 @@ export function useChannelApp(roomId: string, channelId: string, operationId: st
 export async function refreshWebxdcChat(chat: WebxdcChat, instance: WebxdcAnyInstance): Promise<void> {
   if (chat.kind === "dm") return refreshWebxdcInstances(chat.peerAccountId);
   if (chat.kind === "room") return refreshAppRoom(chat.roomId, chat.channelId);
-  if ("operationId" in instance) return refreshChannelApp(chat.roomId, chat.channelId, instance.operationId);
+  if ("operationId" in instance) {
+    await refreshChannelApp(chat.roomId, chat.channelId, instance.operationId);
+  }
 }
 
 /** The instance App info shows: the chat's listed one, else the running one. */
@@ -227,6 +254,19 @@ export async function refreshAppRoom(roomId: string, channelId: string): Promise
     const appRooms = new Map(webxdcStore.getState().appRooms);
     appRooms.set(appRoomKey(roomId, channelId), room);
     webxdcStore.setState({ appRooms });
+    const runner = webxdcStore.getState().runner;
+    if (runner !== null && runner.chat.kind === "room"
+      && runner.chat.roomId === roomId && runner.chat.channelId === channelId) {
+      const fresh = appRoomInstance(roomId, channelId, room);
+      if (fresh === null) {
+        webxdcStore.setState({ runner: null });
+      } else if (fresh.instance === runner.instance.instance) {
+        replaceRunnerInstance(fresh);
+      } else {
+        webxdcStore.setState({ runner: null });
+        requestWebxdcOpen({ ...runner, instance: fresh, bundle: bundleForFreshInstance(runner, fresh) });
+      }
+    }
   } catch {
     // A locked Space or a busy store answers later; the room keeps its last state.
   }
@@ -258,6 +298,7 @@ export function appRoomInstance(roomId: string, channelId: string, room: WebxdcA
     context: "room",
     manifestName: pin.name,
     iconHash: null,
+    bundleHash: pin.bundleHash,
     bundleOriginId: pin.bundleOriginId,
     bundleFileName: pin.bundleFileName ?? "",
     bundleBytes: pin.bundleBytes,
@@ -276,9 +317,94 @@ export function instanceForMessage(
   return state.instances.get(peerAccountId)?.find((instance) => instance.deliveryId === deliveryId);
 }
 
-/** Start an app in the pane (the pane measures its box, then the open runs). */
-export function requestWebxdcOpen(request: Omit<WebxdcRunner, "phase" | "errorCode" | "attempt">): void {
+/** Load the app's pane; only the gate's answered opens reach here. */
+function startWebxdcRunner(request: WebxdcOpenRequest): void {
   webxdcStore.setState({ runner: { ...request, phase: "opening", errorCode: null, attempt: 0 } });
+}
+
+/**
+ * A fresh row for the running app: the same hash keeps the pane and takes the fresh names/summary;
+ * a changed hash closes the old pane and runs the gate again from the new bytes.
+ */
+function replaceRunnerInstance(fresh: WebxdcAnyInstance): void {
+  const runner = webxdcStore.getState().runner;
+  if (runner === null || runner.instance.instance !== fresh.instance) return;
+  if (runner.instance.bundleHash === fresh.bundleHash) {
+    webxdcStore.setState({ runner: { ...runner, instance: fresh } });
+    return;
+  }
+  webxdcStore.setState({ runner: null });
+  requestWebxdcOpen({ ...runner, instance: fresh, bundle: bundleForFreshInstance(runner, fresh) });
+}
+
+/** The bundle snapshot the runner needs, with the fresh row's file identity. */
+function bundleForFreshInstance(runner: WebxdcRunner, fresh: WebxdcAnyInstance) {
+  if ("deliveryId" in fresh) {
+    return { ...(runner.bundle as DmAttachmentSnapshot), contentId: fresh.bundleContentId, fileName: fresh.bundleFileName, plaintextBytes: fresh.bundleBytes };
+  }
+  return { ...(runner.bundle as ScopedMessageAttachment), originOperationId: fresh.bundleOriginId, fileName: fresh.bundleFileName, plaintextBytes: fresh.bundleBytes };
+}
+
+/**
+ * The one path every mini app open takes (a DM, group or Space card, an app room's Start): ask the
+ * one-time introduction if this account has not read it, then the trust card for a new bundle hash,
+ * and load the app only once both are answered. Cancel leaves the app unopened.
+ */
+export function requestWebxdcOpen(request: WebxdcOpenRequest): void {
+  const name = gateAppName(request);
+  const decision = decideWebxdcGate({
+    introAccepted: webxdcTrust.introAccepted(),
+    trusted: webxdcTrust.isTrusted(request.instance.bundleHash),
+    changed: webxdcTrust.changed(request.instance.bundleHash, name),
+    official: catalogSourceOf(request.instance.instance) !== null,
+  });
+  if (decision.kind === "open") {
+    startWebxdcRunner(request);
+    return;
+  }
+  webxdcStore.setState({
+    gate: {
+      request,
+      step: decision.kind,
+      changed: decision.kind === "trust" ? decision.changed : false,
+      official: decision.kind === "trust" ? decision.official : false,
+    },
+  });
+}
+
+/** The introduction's Continue, once its word matches: remember it, then ask trust or open. */
+export function confirmWebxdcIntro(): void {
+  const gate = webxdcStore.getState().gate;
+  if (gate === null || gate.step !== "intro") return;
+  webxdcTrust.acceptIntro();
+  const name = gateAppName(gate.request);
+  if (webxdcTrust.isTrusted(gate.request.instance.bundleHash)) {
+    webxdcStore.setState({ gate: null });
+    startWebxdcRunner(gate.request);
+    return;
+  }
+  webxdcStore.setState({
+    gate: {
+      ...gate,
+      step: "trust",
+      changed: webxdcTrust.changed(gate.request.instance.bundleHash, name),
+      official: catalogSourceOf(gate.request.instance.instance) !== null,
+    },
+  });
+}
+
+/** The trust card's "I trust this app": remember this bundle's hash, then open it. */
+export function trustWebxdcApp(): void {
+  const gate = webxdcStore.getState().gate;
+  if (gate === null || gate.step !== "trust") return;
+  webxdcTrust.trust(gate.request.instance.bundleHash, gateAppName(gate.request));
+  webxdcStore.setState({ gate: null });
+  startWebxdcRunner(gate.request);
+}
+
+/** Cancel on either gate: nothing loads and no trust is remembered. */
+export function cancelWebxdcGate(): void {
+  webxdcStore.setState({ gate: null });
 }
 
 export function setWebxdcRunnerPhase(instance: string, phase: WebxdcRunnerPhase, errorCode: string | null = null): void {
@@ -295,7 +421,30 @@ export function markWebxdcWebviewOutdated(): void {
 export function retryWebxdcOpen(): void {
   const runner = webxdcStore.getState().runner;
   if (runner === null) return;
-  webxdcStore.setState({ runner: { ...runner, phase: "opening", errorCode: null, attempt: runner.attempt + 1 } });
+  // Read the row again first: a pin upgrade in the same epoch may have replaced its hash.
+  void refreshWebxdcChat(runner.chat, runner.instance).then(() => {
+    const current = webxdcStore.getState().runner;
+    if (current === null || current.instance.instance !== runner.instance.instance) return;
+    webxdcStore.setState({
+      runner: { ...current, phase: "opening", errorCode: null, attempt: current.attempt + 1 },
+    });
+  });
+}
+
+/**
+ * The host refused because the row's hash no longer matches the one the gate trusted: read the row
+ * again. A new hash puts the changed card in front of the pane; if the row still reads the old hash
+ * the pane stays failed with the typed refusal.
+ */
+export async function handleWebxdcBundleChanged(): Promise<void> {
+  const runner = webxdcStore.getState().runner;
+  if (runner === null) return;
+  await refreshWebxdcChat(runner.chat, runner.instance);
+  const current = webxdcStore.getState().runner;
+  if (current === null || current.instance.instance !== runner.instance.instance) return;
+  if (current.instance.bundleHash === runner.instance.bundleHash) {
+    setWebxdcRunnerPhase(runner.instance.instance, "failed", "webxdc_bundle_changed");
+  }
 }
 
 /** The pane is gone: the host view is closed by the caller. */

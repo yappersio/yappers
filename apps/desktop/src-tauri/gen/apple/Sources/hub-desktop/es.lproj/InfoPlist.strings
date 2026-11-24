@@ -1,0 +1,5 @@
+"NSFaceIDUsageDescription" = "Usa Face ID para desbloquear Yappers con tu contraseña de la app como respaldo.";
+"NSCameraUsageDescription" = "Yappers usa tu cámara para videollamadas y códigos QR.";
+"NSMicrophoneUsageDescription" = "Yappers usa tu micrófono para llamadas de voz.";
+"NSPhotoLibraryAddUsageDescription" = "Yappers guarda las fotos que elijas compartir.";
+"NSLocalNetworkUsageDescription" = "Yappers se conecta con tus dispositivos cercanos y tus amigos.";

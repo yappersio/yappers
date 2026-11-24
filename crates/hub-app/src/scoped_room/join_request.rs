@@ -816,5 +816,6 @@ pub(super) fn test_link() -> GovernanceJoinLink {
         expires_at_ms: None,
         max_uses: None,
         requires_approval: false,
+        mirror_role: None,
     }
 }

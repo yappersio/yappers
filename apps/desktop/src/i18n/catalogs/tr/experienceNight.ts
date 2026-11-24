@@ -4,7 +4,7 @@ import type { MessageCatalog } from "../../types";
 
 export const experienceNightMessages: MessageCatalog["experienceNight"] = {
   peek: {
-    travel: "Git",
+    travel: "Gitmek için tıkla",
   },
   service: {
     title: {

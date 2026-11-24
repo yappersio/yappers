@@ -146,6 +146,6 @@ describe("ScopedChannelSidebar: the unread circle (T40)", () => {
   });
 
   it("reads the count aloud in Turkish too", () => {
-    expect(render(null, null, "tr")).toContain("12 okunmadı");
+    expect(render(null, null, "tr")).toContain("12 okunmamış");
   });
 });

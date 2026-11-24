@@ -1,0 +1,15 @@
+[package]
+name = "hub-ops-stats"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+blake3.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

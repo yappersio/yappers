@@ -8,7 +8,6 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-pub const SPACE_SOFT_CAP: usize = 200;
 pub(crate) struct ActionCancellation(pub(crate) tokio_util::sync::CancellationToken);
 impl Drop for ActionCancellation {
     fn drop(&mut self) {
@@ -25,6 +24,19 @@ struct State {
     accounts: BTreeMap<AccountId, AccountSlots>,
     serial: u64,
     evictions: BTreeMap<AccountId, EvictionState>,
+    /// Test-only: a small limit for the admission tests, so they do not build the real 1,024
+    /// Spaces. Never compiled into a shipped build.
+    #[cfg(test)]
+    space_limit_override: Option<usize>,
+}
+impl State {
+    fn space_limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.space_limit_override {
+            return limit;
+        }
+        hub_core::limits::SPACE_DIRECTORY_ROOMS
+    }
 }
 struct EvictionState {
     tokens: u32,
@@ -94,6 +106,16 @@ impl Drop for ActionReservation {
     }
 }
 impl ActionSlots {
+    /// Test-only: the admission tests exercise the same refusal at a small limit instead of
+    /// building 1,024 Spaces.
+    #[cfg(test)]
+    pub(crate) fn set_space_limit_for_test(&self, limit: Option<usize>) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .space_limit_override = limit;
+    }
+
     pub(crate) fn reserve_eviction(
         self: &Arc<Self>,
         account: AccountId,
@@ -274,6 +296,7 @@ impl ActionSlots {
         room: RoomId,
     ) -> Result<ActionReservation, ScopedRoomError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let limit = state.space_limit();
         let account_state = state.accounts.entry(account).or_default();
         if account_state.rooms.contains(&room) {
             return Ok(ActionReservation {
@@ -288,11 +311,9 @@ impl ActionSlots {
             .filter(|room| !account_state.rooms.contains(room))
             .count();
         if !account_state.pending_rooms.contains_key(&room)
-            && account_state.rooms.len() + reserved >= SPACE_SOFT_CAP
+            && account_state.rooms.len() + reserved >= limit
         {
-            return Err(ScopedRoomError::SpaceLimitReached {
-                limit: SPACE_SOFT_CAP,
-            });
+            return Err(ScopedRoomError::SpaceLimitReached { limit });
         }
         let count = account_state.pending_rooms.entry(room).or_default();
         *count = count
@@ -310,6 +331,7 @@ impl ActionSlots {
         room: RoomId,
     ) -> Result<(), ScopedRoomError> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let limit = state.space_limit();
         let account = state
             .accounts
             .get(&account)
@@ -323,11 +345,9 @@ impl ActionSlots {
                 .keys()
                 .filter(|room| !account.rooms.contains(room))
                 .count()
-            >= SPACE_SOFT_CAP
+            >= limit
         {
-            return Err(ScopedRoomError::SpaceLimitReached {
-                limit: SPACE_SOFT_CAP,
-            });
+            return Err(ScopedRoomError::SpaceLimitReached { limit });
         }
         Ok(())
     }
@@ -398,5 +418,18 @@ impl HubApp {
         Err(RebuildAccountViewError::Store(
             hub_store::AccountViewCheckpointStoreError::CandidateChanged,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::State;
+
+    #[test]
+    fn production_space_limit_is_the_directory_bound() {
+        assert_eq!(
+            State::default().space_limit(),
+            hub_core::limits::SPACE_DIRECTORY_ROOMS
+        );
     }
 }

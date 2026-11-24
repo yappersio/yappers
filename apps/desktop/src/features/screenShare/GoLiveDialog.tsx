@@ -40,7 +40,13 @@ import { NativeSourceList } from "./NativeSourceList";
 import { QualityFields } from "./QualityFields";
 import { shareFailureText } from "./screenShareNotices";
 import { screenPublisher } from "./publishers";
-import type { BestFor, ShareSurface } from "./shareController";
+import type {
+  BestFor,
+  ShareController,
+  ShareResult,
+  ShareSurface,
+  StartRequest,
+} from "./shareController";
 import { accountStorage } from "../../shared/storage/scopedStorage";
 
 /** A picture of what is shared, drawn in the look's own tokens (`currentColor` and its fills). */
@@ -166,8 +172,9 @@ export interface GoLiveDialogViewProps {
   /** The device list opened: names may need the camera allowed first. */
   onDevicesOpen?(): void;
   /**
-   * The app's own picker (Windows native capture): the screens or windows show as cards under
-   * Screen and Window, and Go live needs one chosen.
+   * The app's own picker (Windows native capture): it lists the sources, so the Screen or Window
+   * cards stay and Go live needs one listed source chosen. Without it the system picker chooses
+   * the source, and the dialog asks for no kind: the picker offers screen and window itself.
    */
   ownPicker?: { value: string | null; onChange(id: string | null): void };
   /** What this device can share is still being read. */
@@ -184,11 +191,12 @@ export interface GoLiveDialogViewProps {
 
 /**
  * The Go Live modal (T13, SS6; `docs/design/screen-share.md`, "What the user gets"),
- * presentational: what to share as two large cards, Screen or Window; the resolution and the
- * frame rate; how many viewers this device's upload feeds directly at that choice (and, in
- * privacy mode, that fewer are fed and why only 720p and 1080p are there); "Include sound" where
- * the host captures the system's sound (Windows, SS7), everything but Hub's own; who can watch;
- * and Go live, which opens the platform's picker with the chosen kind preselected.
+ * presentational: the resolution and the frame rate; how many viewers this device's upload feeds
+ * directly at that choice (and, in privacy mode, that fewer are fed and why only 720p and 1080p
+ * are there); "Include sound" where the host captures the system's sound (Windows, SS7),
+ * everything but Hub's own; who can watch; and Go live. The source is asked for once: the
+ * Screen/Window cards and the source list appear only where the app's own picker lists the
+ * sources, while the system picker's path says it will ask which screen or window next.
  */
 export function GoLiveDialogView({
   open,
@@ -214,15 +222,21 @@ export function GoLiveDialogView({
   const { messages } = useI18n();
   const text = messages.screenShare;
   const preset = choice.quality === null ? undefined : presetFor(offered, choice.quality);
-  const device = choice.surface === "device";
-  const listing = ownPicker !== undefined && !device;
+  // The system picker asks for the source itself: a display starts at the screen (its default
+  // tab), and the Screen and Window cards would only ask the same question twice. The app's own
+  // picker is the one place the cards stay, because it lists one kind of source at a time.
+  const systemPicker = ownPicker === undefined;
+  const surface: ShareSurface =
+    systemPicker && choice.surface !== "device" ? "monitor" : choice.surface;
+  const device = surface === "device";
+  const listing = !systemPicker && offersScreen && !device;
   const ready =
     !loading &&
     choice.quality !== null &&
     (!device || choice.deviceId !== null) &&
-    (!listing || ownPicker.value !== null);
+    (!listing || (ownPicker !== undefined && ownPicker.value !== null));
   const surfaces = [
-    ...(offersScreen
+    ...(!systemPicker && offersScreen
       ? [
         {
           value: "monitor",
@@ -285,24 +299,35 @@ export function GoLiveDialogView({
       <div data-scope="go-live" data-part="body"
         className="hub-has-scope hub-scope-go-live hub-has-part hub-part-body"
       >
-        <HubChoiceCards
-          legend={text.whatToShare}
-          debounceMs={0}
-          disabled={working}
-          value={choice.surface}
-          onValueChange={(value) => onChange({ ...choice, surface: value as ShareSurface })}
-          options={surfaces}
-        />
+        {surfaces.length > 0 && (
+          <HubChoiceCards
+            legend={text.whatToShare}
+            debounceMs={0}
+            disabled={working}
+            value={surface}
+            onValueChange={(value) => onChange({ ...choice, surface: value as ShareSurface })}
+            // With the system picker there is no Screen/Window card to go back to: choosing the
+            // selected Video device card again returns to sharing the screen.
+            onActivate={
+              systemPicker && offersScreen && offersDevice
+                ? (value) => {
+                  if (value === "device") onChange({ ...choice, surface: "monitor" });
+                }
+                : undefined
+            }
+            options={surfaces}
+          />
+        )}
         {listing && (
           <NativeSourceList
-            surface={choice.surface === "window" ? "window" : "monitor"}
+            surface={surface === "window" ? "window" : "monitor"}
             active={open && !loading}
             value={ownPicker.value}
             disabled={working}
             onChange={ownPicker.onChange}
           />
         )}
-        {choice.surface === "window" && (
+        {!systemPicker && surface === "window" && (
           <div data-scope="go-live" data-part="window-tip"
             className="hub-has-scope hub-scope-go-live hub-has-part hub-part-window-tip"
           >
@@ -426,7 +451,12 @@ export function GoLiveDialogView({
           className="hub-has-scope hub-scope-go-live hub-has-part hub-part-note"
         >
           <Lock size={13} aria-hidden="true" />
-          {text.onlyThisCall}{listing ? null : <> {text.pickerNext(choice.surface)}</>}
+          {text.onlyThisCall}
+          {listing ? null : device ? (
+            <> {text.pickerNextDevice}</>
+          ) : systemPicker ? (
+            <> {text.pickerNextSystem}</>
+          ) : null}
         </p>
       </div>
     </HubFormDialog>
@@ -440,6 +470,45 @@ interface HostView {
   streamAudio: boolean;
   /** The native capture picks its source in the app's own picker (Windows). */
   ownPicker: boolean;
+}
+
+type GoLiveHost = Pick<HostView, "capabilities" | "ownPicker" | "streamAudio">;
+
+/**
+ * The one start Go live asks for. A display on the system picker's path starts at the screen (the
+ * picker then offers screen and window itself), and only the app's own picker carries a source id.
+ * `null` when this device offers no quality at all.
+ */
+export function goLiveStartRequest(
+  choice: GoLiveChoiceState,
+  host: GoLiveHost,
+  deviceId: string | null,
+  sourceId: string | null,
+): StartRequest | null {
+  if (choice.quality === null) return null;
+  const device = choice.surface === "device";
+  return {
+    surface: !device && !host.ownPicker ? "monitor" : choice.surface,
+    ...(device && deviceId !== null ? { deviceId } : {}),
+    ...(!device && host.ownPicker && sourceId !== null ? { sourceId } : {}),
+    quality: choice.quality,
+    bestFor: choice.bestFor,
+    capabilities: host.capabilities,
+    soundAvailable: host.streamAudio,
+    sound: host.streamAudio && choice.sound,
+  };
+}
+
+/** The single start a Go live submit makes; `null` when this device offers no quality. */
+export function submitGoLive(
+  choice: GoLiveChoiceState,
+  host: GoLiveHost,
+  deviceId: string | null,
+  sourceId: string | null,
+  start: ShareController["start"],
+): Promise<ShareResult> | null {
+  const request = goLiveStartRequest(choice, host, deviceId, sourceId);
+  return request === null ? null : start(request);
 }
 
 /**
@@ -486,11 +555,15 @@ export function GoLiveDialog({
       // A source this device no longer offers gives way to one it does: a video device where the
       // screen is not captured (Linux), else the screen.
       const wanted = saved?.surface ?? "monitor";
-      const surface: ShareSurface = !view.capabilities.canCapture
+      const supported: ShareSurface = !view.capabilities.canCapture
         ? "device"
         : wanted === "device" && !offersVideoDevice(view.capabilities)
           ? "monitor"
           : wanted;
+      // Without the app's own picker the system asks for the kind: start at the screen, not at
+      // a window an earlier own-picker choice happened to leave behind.
+      const surface: ShareSurface =
+        view.ownPicker || supported === "device" ? supported : "monitor";
       const offered = offeredPresets(view.capabilities, view.privacyMode, surface);
       setHost(view);
       setChoice(
@@ -543,11 +616,16 @@ export function GoLiveDialog({
     if (host === null || choice.quality === null) {
       return { ok: false, message: text.noQualityOffered };
     }
-    const device = choice.surface === "device";
+    // The system picker chooses the kind: a display share goes in as the screen (its default
+    // tab); only the app's own picker keeps a window choice.
+    const surface: ShareSurface =
+      host.ownPicker || choice.surface === "device" ? choice.surface : "monitor";
+    const started: GoLiveChoiceState = { ...choice, surface };
+    const device = surface === "device";
     if (device && deviceId === null) return { ok: false, message: text.noVideoDevice };
     const quality = choice.quality;
     writeGoLiveChoice(accountStorage, {
-      surface: choice.surface,
+      surface,
       deviceId: device ? deviceId : choice.deviceId,
       quality,
       bestFor: choice.bestFor,
@@ -556,16 +634,11 @@ export function GoLiveDialog({
     setWorking(true);
     setDenied(false);
     try {
-      const result = await screenPublisher.start({
-        surface: choice.surface,
-        ...(device && deviceId !== null ? { deviceId } : {}),
-        ...(!device && host.ownPicker && sourceId !== null ? { sourceId } : {}),
-        quality,
-        bestFor: choice.bestFor,
-        capabilities: host.capabilities,
-        soundAvailable: host.streamAudio,
-        sound: host.streamAudio && choice.sound,
-      });
+      const pending = submitGoLive(started, host, deviceId, sourceId, (request) =>
+        screenPublisher.start(request),
+      );
+      if (pending === null) return { ok: false, message: text.noQualityOffered };
+      const result = await pending;
       if (result.ok || result.reason === "busy") {
         onClose();
         return { ok: true };

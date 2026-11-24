@@ -37,7 +37,7 @@ describe("SettingsThemeGroup", () => {
       expect(html).toContain("Open Sky");
       expect(html).toContain(locale === "en" ? "Export theme" : "Temayı dışa aktar");
       expect(html).toContain(locale === "en" ? "Remove theme" : "Temayı kaldır");
-      expect(html).toContain(locale === "en" ? "Threshold presets" : "Eşik hazır temaları");
+      expect(html).toContain(locale === "en" ? "Threshold presets" : "Threshold hazır temaları");
       expect(html).toContain(locale === "en" ? "Amber" : "Kehribar");
     });
   }

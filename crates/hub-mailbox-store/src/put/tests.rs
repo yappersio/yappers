@@ -107,6 +107,25 @@ pub(crate) fn meta(f: &Fixture, id: u8) -> Option<CopyMetaRow> {
 }
 
 #[test]
+fn statistics_bytes_come_from_the_committed_counter() {
+    let f = Fixture::new(2);
+    let request = copy_request(&f, 13, Wake::NONE);
+    submit(&f, &request);
+    let stats = f.store.statistics().unwrap();
+    let usage = f.store.read(counters::global).unwrap();
+    assert!(stats.resident_bytes > 0);
+    assert_eq!(stats.resident_bytes, usage.resident_body_bytes);
+    ack(&f, 0, 13, AckDisposition::STORED);
+    ack(&f, 1, 13, AckDisposition::STORED);
+    let stats = f.store.statistics().unwrap();
+    assert_eq!(stats.resident_bytes, 0);
+    assert_eq!(
+        f.store.read(counters::global).unwrap().resident_body_bytes,
+        0
+    );
+}
+
+#[test]
 fn ack_is_slot_isolated_and_retained_identity_is_uniform() {
     let f = Fixture::new(2);
     let original = copy_request(&f, 11, Wake::NONE);

@@ -106,7 +106,14 @@ function measurePanes(root: HTMLElement, layout: Element): Record<GlassPane, Pan
     if (pane === "pills") continue;
     const surface = layout.querySelector(PANE_SURFACES[pane]);
     const rect = surface === null ? null : rectOf(surface);
-    const shown = surface !== null && rect !== null && rect.w >= 1 && rect.h >= 1;
+    /* A visibility-hidden surface (the closed nav drawer) keeps its box but paints nothing;
+       its baked glass must not stay behind at the edge of the window. */
+    const shown =
+      surface !== null &&
+      rect !== null &&
+      rect.w >= 1 &&
+      rect.h >= 1 &&
+      getComputedStyle(surface).visibility !== "hidden";
     panes[pane] = { box: shown ? { ...rect, radius: radiusOf(surface) } : null, clip: null };
   }
   const pills = [...layout.querySelectorAll(PANE_SURFACES.pills)]

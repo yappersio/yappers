@@ -11,7 +11,7 @@ import { SettingsRow } from "./SettingsPage";
 import { recoveryRevealError } from "./recoveryRevealError";
 
 export function RecoveryWordsRow({ accountId }: { accountId: string }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const text = messages.recovery;
   const confirm = useConfirm();
   const [available, setAvailable] = useState(false);
@@ -43,7 +43,7 @@ export function RecoveryWordsRow({ accountId }: { accountId: string }) {
         target: { key: accountId, isCurrent },
         action: async (signal, password) => {
           try {
-            const revealed = await revealRecoveryWords(password);
+            const revealed = await revealRecoveryWords(password, locale);
             if (!signal.aborted && isCurrent()) setWords(revealed);
             return { ok: true };
           } catch (error) {

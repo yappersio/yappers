@@ -3,7 +3,6 @@ package io.yappers.app
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -16,7 +15,6 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import java.lang.ref.WeakReference
-import java.util.Locale
 
 /**
  * The only screen shown over the keyguard: generic/caller text and call controls, never chats.
@@ -287,7 +285,7 @@ class LockedCallActivity : ComponentActivity() {
 
   private fun localized(): Context {
     val locale = getSharedPreferences("voice_ui", MODE_PRIVATE).getString("locale", null)
-    return if (locale == "en" || locale == "tr") createConfigurationContext(Configuration(resources.configuration).apply { setLocale(Locale.forLanguageTag(locale)) }) else this
+    return NativeLocale.context(this, locale)
   }
   private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 }

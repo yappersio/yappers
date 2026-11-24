@@ -651,6 +651,7 @@ fn channel_instance_record(
         salt: app.salt,
         manifest_name: app.manifest_name.as_str().to_owned(),
         icon_hash: app.icon_hash,
+        bundle_hash: app.bundle_hash,
         bundle: WebxdcBundleRef {
             content_id: bundle.content_id,
             ciphertext_blob_hash: bundle.ciphertext_blob_hash,

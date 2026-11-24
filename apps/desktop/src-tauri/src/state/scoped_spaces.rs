@@ -154,6 +154,9 @@ pub(crate) enum ScopedErrorKind {
     /// The Space holds governance this build cannot apply, so it refuses
     /// every management write until an update (P-FORWARD-COMPAT slice 4).
     UpdateRequired,
+    /// A shared invite or join link carries a critical extension field this
+    /// build does not know: update to open it.
+    LinkNeedsNewerApp,
     /// The message would break the rate limit, slow mode or the new-member
     /// wait (P-MODERATION-SCALE): `scoped_send_pacing` says until when.
     SendPaced,
@@ -252,6 +255,7 @@ impl ScopedErrorKind {
             Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
             Self::VoiceCallNeedsUpdate => "scoped_voice_call_needs_update",
             Self::UpdateRequired => "scoped_update_required",
+            Self::LinkNeedsNewerApp => "scoped_link_needs_newer_app",
             Self::SendPaced => "scoped_send_paced",
             Self::NewcomerProbation => "scoped_newcomer_probation",
             Self::MirrorNotPermitted => "scoped_mirror_not_permitted",
@@ -288,6 +292,10 @@ pub struct ScopedSpaceListResponse {
     /// ADR 0055 plan slice S37f: every Space the account's directory lists
     /// that this device is still fetching.
     syncing: Vec<ScopedSyncingSpaceDto>,
+    /// Live Spaces past the account's 1,024-entry directory bound that the
+    /// list cannot show. Local admission refuses at the bound; this only
+    /// appears when another device of the account pushed past it.
+    directory_overflow: usize,
 }
 
 /// 0.0.1 test #185: what leaving a Space this device is still fetching did
@@ -1685,13 +1693,14 @@ fn map_scoped_read_marker_error(error: ScopedReadMarkerError) -> DesktopStateErr
 
 /// Every [`ScopedInviteLinkError`] reached by parsing caller-supplied text
 /// is a malformed-text shape (wrong prefix, bad encoding, checksum mismatch,
-/// an unusable issuer endpoint hint, ...) and folds to `InvalidInput`.
-/// `MissingEndpointHint` and `OutputTooLong` only occur building a link
-/// from a ticket this device just issued and attached its own hint to (ADR
-/// 0055 plan slice S17b), never from caller input, so they are `Internal`
-/// -- the same split `scoped_space_settings.rs` gives the join link's own
-/// `OutputTooLong`. `RoomIdMismatch` is reachable both ways but only a
-/// tampered link can produce it, so it stays with the parse shapes.
+/// an unusable issuer endpoint hint, ...) and folds to `InvalidInput`; a
+/// critical extension field this build does not know instead says the link
+/// needs a newer app. `MissingEndpointHint` and `OutputTooLong` only occur
+/// building a link from a ticket this device just issued and attached its own
+/// hint to (ADR 0055 plan slice S17b), never from caller input, so they are
+/// `Internal` -- the same split `scoped_space_settings.rs` gives the join
+/// link's own `OutputTooLong`. `RoomIdMismatch` is reachable both ways but
+/// only a tampered link can produce it, so it stays with the parse shapes.
 pub(super) fn map_scoped_invite_link_error(error: ScopedInviteLinkError) -> DesktopStateError {
     use ScopedInviteLinkError as E;
     let kind = match error {
@@ -1703,8 +1712,10 @@ pub(super) fn map_scoped_invite_link_error(error: ScopedInviteLinkError) -> Desk
         | E::ChecksumMismatch
         | E::InvalidEndpointHint
         | E::InvalidDisplayHint
+        | E::ExtensionTooLarge
         | E::InvalidDescriptor
         | E::RoomIdMismatch => ScopedErrorKind::InvalidInput,
+        E::UnknownCriticalExtension { .. } => ScopedErrorKind::LinkNeedsNewerApp,
         E::MissingEndpointHint | E::OutputTooLong => ScopedErrorKind::Internal,
     };
     DesktopStateError::Scoped(kind)
@@ -1789,6 +1800,7 @@ impl DesktopState {
             )
         });
         let spaces = spaces?;
+        let directory_overflow = rooms.space_directory_overflow().unwrap_or(0);
         let now = now_ms()?;
         let fetching: Vec<RoomId> = syncing.iter().map(|space| space.room_id).collect();
         let facts = self.syncing_spaces.observe(
@@ -1806,6 +1818,7 @@ impl DesktopState {
                 .zip(facts)
                 .map(|(space, facts)| scoped_syncing_space_dto(space, facts, now))
                 .collect(),
+            directory_overflow,
         })
     }
 
@@ -3093,6 +3106,22 @@ mod tests {
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
         (directory, state)
+    }
+
+    /// A critical link extension this build does not know has its own
+    /// "update to open this link" code, not a generic malformed-input one.
+    #[test]
+    fn an_unknown_critical_invite_link_field_needs_a_newer_app() {
+        assert!(matches!(
+            super::map_scoped_invite_link_error(
+                hub_app::ScopedInviteLinkError::UnknownCriticalExtension { field: 5 }
+            ),
+            DesktopStateError::Scoped(ScopedErrorKind::LinkNeedsNewerApp)
+        ));
+        assert_eq!(
+            ScopedErrorKind::LinkNeedsNewerApp.code(),
+            "scoped_link_needs_newer_app"
+        );
     }
 
     /// P-VOICE-FORWARDERS: a full voice call says why, each reason with its

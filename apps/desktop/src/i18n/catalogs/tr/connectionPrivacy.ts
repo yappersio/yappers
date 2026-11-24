@@ -12,7 +12,7 @@ export const connectionPrivacyMessages = {
   "privateRelay": "Bağımsız ya da Yappers aktarma sunucularıyla",
   "privateLan": "Aynı yerel ağdaki cihazlar yine doğrudan bağlanır; genel IP adresin gizli kalır.",
   "privateSpeed": "Arama ve ekran paylaşımında kalite ve FPS düşebilir",
-  "privateFiles": "Dosya aktarımları relay'in uzaklığına ve hızına göre yavaşlayabilir.",
+  "privateFiles": "Dosya aktarımları aktarma sunucusunun uzaklığına ve hızına göre yavaşlayabilir.",
   "privateDefaults": "Önizleme ve uyandırma bildirimi kapalı başlar",
   "footer": "Bunu sonra Ayarlar → Gizlilik'ten değiştirebilirsin.",
   "device": "Bu cihazın bağlantısı",

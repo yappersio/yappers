@@ -205,7 +205,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     },
     copy: "Kodu kopyala",
     copyLabel: (name: string) => `${name} için kodu kopyala`,
-    copyLabelSomeone: "Tek kişilik kodu kopyala",
+    copyLabelSomeone: "Bir kişi için kodu kopyala",
     codeInvitation: (spaceName: string, code: string, joinLabel: string): string =>
       [
         `Yappers'ta ${spaceName} Space'ine katıl! Bu kod yalnızca senin için.`,
@@ -217,7 +217,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     revokeTitle: (name: string) => `${name} için davet iptal edilsin mi?`,
     revokeTitleSomeone: "Bu davet iptal edilsin mi?",
     revokeDetail:
-      "Davet ve kodları çalışmaz olur.",
+      "Davet ve kodları artık çalışmaz.",
     revokeConfirm: "Daveti iptal et",
   },
 };

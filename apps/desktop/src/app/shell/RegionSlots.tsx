@@ -294,6 +294,40 @@ export function useContextColumnSuspended(): boolean {
   );
 }
 
+let ownContextToggles = 0;
+const ownContextToggleListeners = new Set<() => void>();
+
+function setOwnContextToggles(next: number) {
+  ownContextToggles = next;
+  for (const listener of ownContextToggleListeners) listener();
+}
+
+/**
+ * Declares that the route on the stage draws its own control for the context column -- the Space
+ * room header's people icon. The shell's title-bar toggle is then hidden, its slot kept (no header
+ * icon moves), so exactly one control is visible at a time. Hidden scenes' effects pause, so only
+ * the scene on screen declares this.
+ */
+export function useOwnContextToggle(active = true): void {
+  useLayoutEffect(() => {
+    if (!active) return undefined;
+    setOwnContextToggles(ownContextToggles + 1);
+    return () => setOwnContextToggles(ownContextToggles - 1);
+  }, [active]);
+}
+
+/** Whether the route on the stage draws its own control for the context column. */
+export function useContextToggleOwned(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      ownContextToggleListeners.add(listener);
+      return () => ownContextToggleListeners.delete(listener);
+    },
+    () => ownContextToggles > 0,
+    () => false,
+  );
+}
+
 let navCollapses = 0;
 const navCollapseListeners = new Set<() => void>();
 

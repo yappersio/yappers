@@ -685,6 +685,26 @@
   color: var(--hub-warning-ink);
 }
 
+/* A warning is never cut short: a lookalike's "Different account — not your friend …" ends with
+   the friend's name, and an ellipsis there would read as the opposite. The warning stands alone
+   on its row (the code is on the card it opens) and wraps, whatever row truncates its line. */
+.hub-scope-account-identity.hub-part-line:has(> .hub-part-line-hint[data-tone="warning"]),
+:has(> .hub-scope-account-identity.hub-part-line > .hub-part-line-hint[data-tone="warning"]) {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.hub-scope-account-identity.hub-part-line-hint[data-tone="warning"] {
+  overflow-wrap: break-word;
+  white-space: normal;
+}
+
+.hub-scope-account-identity.hub-part-line-hint[data-tone="warning"]
+  ~ :is(.hub-part-line-dot, .hub-part-line-code) {
+  display: none;
+}
+
 .hub-scope-account-identity.hub-part-line-code {
   font: var(--hub-type-meta);
   font-variant-numeric: tabular-nums;

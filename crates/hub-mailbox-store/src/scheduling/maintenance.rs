@@ -84,6 +84,7 @@ impl Store {
     ) -> Result<MaintenanceOutcome> {
         let phase = cursor.phase;
         cursor.phase = (phase + 1) % 4;
+        let mut expired_items = 0;
         let processed = match phase {
             0 => {
                 let work = self.sweep_expired_work(sample)?.into_outcome();
@@ -91,6 +92,7 @@ impl Store {
                 // the expiry phase; nothing is written while nothing is due.
                 let limits = self.limits_turn(sample)?;
                 cursor.expiry_due = work.more_due_work || limits.more_due_work;
+                expired_items = work.expired_items;
                 work.processed + limits.processed
             }
             1 => {
@@ -148,6 +150,7 @@ impl Store {
         };
         Ok(MaintenanceOutcome {
             processed,
+            expired_items,
             more_due_work: cursor.has_pending(),
         })
     }
@@ -158,6 +161,8 @@ impl Store {
 pub struct MaintenanceOutcome {
     /// Entries/pages reclaimed, slot rows visited, or one digest step performed.
     pub processed: usize,
+    /// Resident copies removed by expired validity intervals in this turn.
+    pub expired_items: usize,
     /// Another bounded turn can advance pending work without an idle wait.
     pub more_due_work: bool,
 }

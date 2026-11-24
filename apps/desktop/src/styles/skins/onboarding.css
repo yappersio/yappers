@@ -304,9 +304,21 @@
 /* The picker (10.13.1): the cards scroll inside the frame when the stage is short, so the
    title, the scheme row and Continue never leave the view. */
 .hub-scope-onboarding-card[data-step="experience"] .hub-part-content {
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   align-content: stretch;
   overflow: hidden;
+}
+
+/* The language control rides above the picker, aligned to the content's end: compact at every
+   stage width, never part of the scrolling cards. */
+.hub-scope-onboarding.hub-part-language {
+  display: flex;
+  justify-content: flex-end;
+  min-inline-size: 0;
+}
+
+.hub-scope-onboarding.hub-part-language > .hub-scope-select.hub-part-root {
+  inline-size: min(16rem, 100%);
 }
 
 .hub-scope-onboarding-card[data-step="experience"] .hub-scope-experience-picker.hub-part-root {

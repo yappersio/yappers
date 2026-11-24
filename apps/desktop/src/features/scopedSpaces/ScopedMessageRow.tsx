@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router";
 import { LayoutGrid , Square } from "lucide-react";
 import { groupDataSnapshot } from "../groups/groupData";
-import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
+import { openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
 import { Copy, Flag, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
 import { PinnedMarker } from "../../shared/ui/composite/PinnedMarker";
@@ -132,7 +132,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   pendingId = null,
   keyPendingTip = false,
 }: ScopedMessageRowProps) {
-  const { messages, localeTag } = useI18n();
+  const { locale, messages, localeTag } = useI18n();
   const navigate = useNavigate();
   const text = messages.scopedSpaces;
   const composerText = messages.composer;
@@ -450,11 +450,11 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     menuItems.push({ id: "info", label: messages.messages.messageInfo, icon: <Info aria-hidden="true" />, onSelect: () => setInfoOpen(true) });
   }
   if (!isMobileRuntime() && pendingId === null && live) menuItems.push({
-    id: "open-workspace", label: openWorkspaceLabel(localeTag.startsWith("tr") ? "tr" : "en"), icon: <LayoutGrid aria-hidden="true" />,
+    id: "open-workspace", label: messages.workspaces.openInCanvas, icon: <LayoutGrid aria-hidden="true" />,
     onSelect: () => {
       const group = groupDataSnapshot().accountId === localAccountId ? groupDataSnapshot().groups.find(row => row.groupId === spaceId) : undefined;
       const source = group ? { kind: "group" as const, groupId: spaceId, channelId } : { kind: "channel" as const, spaceId, channelId };
-      const opened = openWorkspaceSource({ accountId: localAccountId, source, title: group?.name || channelName, locale: localeTag.startsWith("tr") ? "tr" : "en", navigate });
+      const opened = openWorkspaceSource({ accountId: localAccountId, source, title: group?.name || channelName, locale, navigate });
       if (opened.status === "opened") publishWorkspaceJump(localAccountId, spaceId, channelId, message.messageId);
     },
   });

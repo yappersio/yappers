@@ -13,7 +13,7 @@ import type { SwitcherItemBindings, SwitcherProps } from "../../app/shell/useSwi
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
-import type { Locale } from "../../i18n/types";
+type TestLocale = "en" | "tr";
 import { defaultSpacePlace } from "../../state/appearance/spaceArtStore";
 import { parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 import { SpaceSwitcher as HorizonSwitcher } from "./horizon/decor/SpaceSwitcher";
@@ -33,7 +33,7 @@ vi.mock("../ui/portal/worldBakeQueue", async (importOriginal) => ({
 const CATALOGS = { en: enCatalog, tr: trCatalog } as const;
 
 /** The words a look writes on the two buttons, per language; none where it draws glyphs only. */
-type Words = Record<Locale, { create: string; join: string }>;
+type Words = Record<TestLocale, { create: string; join: string }>;
 
 const NO_WORDS: Words = { en: { create: "", join: "" }, tr: { create: "", join: "" } };
 
@@ -84,7 +84,7 @@ const TOKYO: SwitcherSpaceItem = {
 const ITEMS: SwitcherItem[] = [TOKYO, { kind: "create", id: "create" }, { kind: "join", id: "join" }];
 
 /** The host's bindings for `ITEMS`, named as `SwitcherHost` names them. */
-function switcherProps(locale: Locale): SwitcherProps {
+function switcherProps(locale: TestLocale): SwitcherProps {
   const noop = () => undefined;
   const text = CATALOGS[locale].shell.switcher;
   const names = { space: TOKYO.name, create: text.create, join: text.join } as const;
@@ -125,7 +125,7 @@ function switcherProps(locale: Locale): SwitcherProps {
   };
 }
 
-function render(Switcher: ComponentType<SwitcherProps>, locale: Locale): MarkupNode {
+function render(Switcher: ComponentType<SwitcherProps>, locale: TestLocale): MarkupNode {
   return parseMarkup(
     renderToStaticMarkup(
       <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -164,7 +164,7 @@ function actionButtons(root: MarkupNode): { create: MarkupNode; join: MarkupNode
 }
 
 describe.each(LOOKS)("$look: the create and join buttons", ({ Switcher, words }) => {
-  it.each<Locale>(["en", "tr"])("are two buttons of their own, named in full (%s)", (locale) => {
+  it.each<TestLocale>(["en", "tr"])("are two buttons of their own, named in full (%s)", (locale) => {
     const { create, join } = actionButtons(render(Switcher, locale));
     const text = CATALOGS[locale].shell.switcher;
     expect(create.tag).toBe("button");
@@ -181,7 +181,7 @@ describe.each(LOOKS)("$look: the create and join buttons", ({ Switcher, words })
     expect(join.attrs.tabindex).toBe("-1");
   });
 
-  it.each<Locale>(["en", "tr"])("write a word on both or on neither (%s)", (locale) => {
+  it.each<TestLocale>(["en", "tr"])("write a word on both or on neither (%s)", (locale) => {
     const { create, join } = actionButtons(render(Switcher, locale));
     expect(textContent(create)).toBe(words[locale].create);
     expect(textContent(join)).toBe(words[locale].join);

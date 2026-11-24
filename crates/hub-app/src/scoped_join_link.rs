@@ -16,20 +16,23 @@
 //! unexpired, a use left. The seed never enters a record or a log: buffers
 //! holding it are zeroizing, and `Debug` shows the key's public half only.
 //!
-//! Layout, before `BASE64URL_NOPAD` (version 4): a version byte, `room_id`,
+//! Layout, before `BASE64URL_NOPAD` (version 5): a version byte, `room_id`,
 //! the link's creation operation id and the link key's seed (fixed width),
 //! the link device's [`ScopedEndpointHint`] in that type's own encoding --
 //! its endpoint id plus the relay URLs it can be dialed at (ADR 0055 plan
 //! slice S17b; a stranger-facing hint carries no IP address, PRIV-2) -- then
 //! the optional Space-name display hint
 //! that device signed ([`ScopedLinkDisplayHint`], verified against the
-//! endpoint id as the link parses), and a trailing checksum over everything
-//! before it. Version 3, which carried no link and admitted by address alone,
-//! and every earlier version are refused as unsupported. The hints' lists and
-//! name make the encoded length variable, bounded by
-//! [`SCOPED_JOIN_LINK_VISIBLE_CHARS`]; `parse` still bounds its input first,
-//! the same defensive posture every other link parser in this codebase takes
-//! against attacker-supplied text.
+//! endpoint id as the link parses), a length-prefixed link extension region,
+//! and a trailing checksum over everything before it. Version 5 carries the
+//! extension region; version 4, which ended after the display hint, and every
+//! earlier version are refused as unsupported. The hints' lists and name make the encoded
+//! length variable, bounded by [`SCOPED_JOIN_LINK_VISIBLE_CHARS`]; `parse`
+//! still bounds its input first, the same defensive posture every other link
+//! parser in this codebase takes against attacker-supplied text. The
+//! extension region carries no field this build knows; an unknown even field
+//! is ignored, and an unknown critical one refuses the link with a clear
+//! "update to open this link" error.
 //!
 //! What this module deliberately does **not** do: resolve a live address,
 //! decide whether a Space currently lets a link admit, or dial anything.
@@ -38,14 +41,25 @@
 //! only ever the text codec in between.
 
 use data_encoding::BASE64URL_NOPAD;
-use hub_core::ids::{RoomId, RoomOperationId};
+use hub_core::{
+    codec::{CanonicalWireError, UnknownPart},
+    ids::{RoomId, RoomOperationId},
+    scoped_link_extension::{
+        SCOPED_LINK_EXTENSION_BYTES, ScopedLinkExtension, decode_prefixed, encode_prefixed,
+    },
+};
 use hub_crypto::RoomJoinLinkKey;
 use zeroize::Zeroizing;
 
-use crate::{scoped_link_display_hint::ScopedLinkDisplayHint, scoped_room::ScopedEndpointHint};
+use crate::{
+    scoped_link_display_hint::{ScopedLinkDisplayHint, ScopedLinkDisplayHintError},
+    scoped_room::ScopedEndpointHint,
+};
 
 pub const SCOPED_JOIN_LINK_PREFIX: &str = "yapjoin1:";
-const SCOPED_JOIN_LINK_VERSION: u8 = 4;
+/// Version 5 added the length-prefixed extension region after the display
+/// hint. A version 4 link is refused as unsupported.
+const SCOPED_JOIN_LINK_VERSION: u8 = 5;
 const CHECKSUM_BYTES: usize = 4;
 const CHECKSUM_CONTEXT: &str = "hub.scoped-join-link-checksum.v1";
 const SEED_BYTES: usize = 32;
@@ -53,13 +67,17 @@ const SEED_BYTES: usize = 32;
 /// `room_id`, the link's id, the key's seed and the checksum.
 const FIXED_BYTES: usize =
     1 + RoomId::BYTE_LEN + RoomOperationId::BYTE_LEN + SEED_BYTES + CHECKSUM_BYTES;
-const MAX_BINARY_BYTES: usize =
-    FIXED_BYTES + ScopedEndpointHint::MAX_ENCODED_BYTES + ScopedLinkDisplayHint::MAX_ENCODED_BYTES;
+const MAX_BINARY_BYTES: usize = FIXED_BYTES
+    + ScopedEndpointHint::MAX_ENCODED_BYTES
+    + ScopedLinkDisplayHint::MAX_ENCODED_BYTES
+    + 2
+    + SCOPED_LINK_EXTENSION_BYTES;
 /// The longest text [`ScopedJoinLink::into_text`] can produce: the prefix
 /// plus the base64url (no pad) expansion of an endpoint hint at every bound
-/// of its encoding and the longest display hint -- 5,941 characters, inside
-/// the desktop's 9,000-character `yappers://spaces/join?link=` deep link,
-/// and mirrored as the desktop frontend's `SCOPED_JOIN_LINK_MAX_CHARS`.
+/// of its encoding, the longest display hint and the link extension at its
+/// bound -- 6,971 characters, inside the desktop's 9,000-character
+/// `yappers://spaces/join?link=` deep link, and mirrored as the desktop
+/// frontend's `SCOPED_JOIN_LINK_MAX_CHARS`.
 /// `parse`'s early length guard and the `OutputTooLong` preflight share this
 /// one definition. A real link -- a few addresses, at most one relay URL, a
 /// short name -- is a few hundred characters.
@@ -77,6 +95,7 @@ pub struct ScopedJoinLink {
     link_key: RoomJoinLinkKey,
     issuer_endpoint_hint: ScopedEndpointHint,
     display_hint: Option<ScopedLinkDisplayHint>,
+    extensions: ScopedLinkExtension,
 }
 
 impl ScopedJoinLink {
@@ -94,6 +113,7 @@ impl ScopedJoinLink {
             link_key,
             issuer_endpoint_hint,
             display_hint: None,
+            extensions: ScopedLinkExtension::default(),
         }
     }
 
@@ -162,14 +182,18 @@ impl ScopedJoinLink {
         let (issuer_endpoint_hint, rest) =
             ScopedEndpointHint::decode(&binary[seed_end..checksum_start])
                 .map_err(|_| ScopedJoinLinkError::InvalidEndpointHint)?;
-        let (display_hint, rest) = ScopedLinkDisplayHint::decode_optional(rest)
-            .map_err(|()| ScopedJoinLinkError::InvalidDisplayHint)?;
+        let (display_hint, rest) =
+            ScopedLinkDisplayHint::decode_optional(rest).map_err(map_display_hint_error)?;
+        let (extensions, rest) =
+            decode_prefixed::<ScopedLinkExtension>(rest).map_err(map_extension_error)?;
         if !rest.is_empty() {
             return Err(ScopedJoinLinkError::InvalidEncoding);
         }
 
-        Self::new(room_id, link_operation_id, link_key, issuer_endpoint_hint)
-            .with_display_hint(display_hint)
+        let mut link = Self::new(room_id, link_operation_id, link_key, issuer_endpoint_hint)
+            .with_display_hint(display_hint)?;
+        link.extensions = extensions;
+        Ok(link)
     }
 
     pub fn into_text(self) -> Result<String, ScopedJoinLinkError> {
@@ -219,14 +243,20 @@ impl ScopedJoinLink {
             .issuer_endpoint_hint
             .encode()
             .map_err(|_| ScopedJoinLinkError::InvalidEndpointHint)?;
-        let capacity = FIXED_BYTES + hint.len() + ScopedLinkDisplayHint::MAX_ENCODED_BYTES;
+        let capacity = FIXED_BYTES
+            + hint.len()
+            + ScopedLinkDisplayHint::MAX_ENCODED_BYTES
+            + 2
+            + SCOPED_LINK_EXTENSION_BYTES;
         let mut binary = Zeroizing::new(Vec::with_capacity(capacity));
         binary.push(SCOPED_JOIN_LINK_VERSION);
         binary.extend_from_slice(self.room_id.as_bytes());
         binary.extend_from_slice(self.link_operation_id.as_bytes());
         binary.extend_from_slice(&self.link_key.seed()[..]);
         binary.extend_from_slice(&hint);
-        ScopedLinkDisplayHint::encode_optional(self.display_hint.as_ref(), &mut binary);
+        ScopedLinkDisplayHint::encode_optional(self.display_hint.as_ref(), &mut binary)
+            .map_err(map_display_hint_error)?;
+        binary.extend_from_slice(&encode_prefixed(&self.extensions).map_err(map_extension_error)?);
         let checksum = checksum(&binary);
         binary.extend_from_slice(&checksum);
 
@@ -246,6 +276,27 @@ fn fixed<const N: usize>(bytes: &[u8]) -> Result<[u8; N], ScopedJoinLinkError> {
     bytes
         .try_into()
         .map_err(|_| ScopedJoinLinkError::InvalidEncoding)
+}
+
+fn map_display_hint_error(error: ScopedLinkDisplayHintError) -> ScopedJoinLinkError {
+    match error {
+        ScopedLinkDisplayHintError::Malformed => ScopedJoinLinkError::InvalidDisplayHint,
+        ScopedLinkDisplayHintError::UnknownCritical(field) => {
+            ScopedJoinLinkError::UnknownCriticalExtension { field }
+        }
+    }
+}
+
+fn map_extension_error(error: CanonicalWireError) -> ScopedJoinLinkError {
+    match error {
+        CanonicalWireError::Unknown(UnknownPart::CriticalField(field)) => {
+            ScopedJoinLinkError::UnknownCriticalExtension { field }
+        }
+        CanonicalWireError::ExtensionTooLarge { .. } | CanonicalWireError::BodyTooLarge { .. } => {
+            ScopedJoinLinkError::ExtensionTooLarge
+        }
+        _ => ScopedJoinLinkError::InvalidEncoding,
+    }
 }
 
 fn checksum(input: &[u8]) -> [u8; CHECKSUM_BYTES] {
@@ -289,6 +340,13 @@ pub enum ScopedJoinLinkError {
     /// key of the link's endpoint did not sign it for this room.
     #[error("Scoped join link display hint is invalid")]
     InvalidDisplayHint,
+    /// The link's extension region is longer than its format bound.
+    #[error("Scoped join link extension is too large")]
+    ExtensionTooLarge,
+    /// A critical (odd) extension field this build does not know: the link
+    /// needs a newer app to open it.
+    #[error("Scoped join link needs a newer app for critical extension field {field}")]
+    UnknownCriticalExtension { field: u16 },
     #[error("Scoped join link exceeds the visible character limit")]
     OutputTooLong,
 }
@@ -330,16 +388,17 @@ mod tests {
     }
 
     /// `sample_link`'s fixed part with `hint` written in place of an encoded
-    /// [`ScopedEndpointHint`], `trailing` after it -- where the display
-    /// hint's presence byte goes -- and a checksum recomputed over both, so
+    /// [`ScopedEndpointHint`], `display` after it -- where the display hint
+    /// goes -- `extension` after that, and a checksum recomputed over all, so
     /// a test can put bytes the encoder never would behind a valid checksum.
-    fn text_with_hint_bytes(hint: &[u8], trailing: &[u8]) -> String {
+    fn text_with_hint_bytes(hint: &[u8], display: &[u8], extension: &[u8]) -> String {
         let mut binary = vec![SCOPED_JOIN_LINK_VERSION];
         binary.extend_from_slice(sample_link().room_id().as_bytes());
         binary.extend_from_slice(sample_link().link_operation_id().as_bytes());
         binary.extend_from_slice(&link_key().seed()[..]);
         binary.extend_from_slice(hint);
-        binary.extend_from_slice(trailing);
+        binary.extend_from_slice(display);
+        binary.extend_from_slice(extension);
         let checksum = checksum(&binary);
         binary.extend_from_slice(&checksum);
         format!(
@@ -428,16 +487,73 @@ mod tests {
             .encode()
             .expect("encode hint");
         let mut display = Vec::new();
-        ScopedLinkDisplayHint::encode_optional(Some(&hint), &mut display);
+        ScopedLinkDisplayHint::encode_optional(Some(&hint), &mut display).unwrap();
         display[2] = b'C';
         assert_eq!(
-            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &display)),
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &display, &[0])),
             Err(ScopedJoinLinkError::InvalidDisplayHint)
         );
         assert_eq!(
-            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[2])),
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[1], &[0])),
             Err(ScopedJoinLinkError::InvalidDisplayHint),
-            "an unknown presence byte"
+            "the old presence byte is no longer a hint"
+        );
+    }
+
+    #[test]
+    fn link_extension_round_trips_and_refuses_critical_over_length_and_truncation() {
+        let valid_hint = sample_link()
+            .issuer_endpoint_hint()
+            .encode()
+            .expect("encode hint");
+        // Field 2, three bytes: an unknown even field is ignored and kept.
+        let with_even = text_with_hint_bytes(&valid_hint, &[0], &[5, 2, 3, 1, 2, 3]);
+        let parsed = ScopedJoinLink::parse(&with_even).expect("parse text");
+        assert_eq!(parsed.into_text().expect("encode text"), with_even);
+
+        assert_eq!(
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0], &[3, 5, 1, 0])),
+            Err(ScopedJoinLinkError::UnknownCriticalExtension { field: 5 })
+        );
+
+        let mut over_length = vec![0x83, 0x04];
+        over_length.extend(std::iter::repeat_n(0, 515));
+        assert_eq!(
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0], &over_length)),
+            Err(ScopedJoinLinkError::ExtensionTooLarge)
+        );
+        assert_eq!(
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0], &[5, 2, 3, 1])),
+            Err(ScopedJoinLinkError::InvalidEncoding)
+        );
+    }
+
+    #[test]
+    fn the_display_hint_signature_covers_its_extension_region() {
+        let extension: hub_core::scoped_link_extension::ScopedLinkHintExtension =
+            postcard::from_bytes(&[4, 2, 2, 0xAA, 0xBB]).unwrap();
+        let name = hub_core::room::RoomName::new("Book club".to_owned()).unwrap();
+        let hint = ScopedLinkDisplayHint::sign_with_extension(
+            &link_endpoint_secret(),
+            sample_link().room_id(),
+            name,
+            extension,
+        )
+        .expect("a named hint");
+        let mut display = Vec::new();
+        ScopedLinkDisplayHint::encode_optional(Some(&hint), &mut display).unwrap();
+        let value_at = display
+            .windows(2)
+            .position(|window| window == [0xAA, 0xBB])
+            .expect("the extension value");
+        display[value_at] ^= 1;
+        let valid_hint = sample_link()
+            .issuer_endpoint_hint()
+            .encode()
+            .expect("encode hint");
+        assert_eq!(
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &display, &[0])),
+            Err(ScopedJoinLinkError::InvalidDisplayHint)
         );
     }
 
@@ -445,7 +561,7 @@ mod tests {
     fn visible_chars_bound_matches_its_frontend_mirror() {
         // Mirrored by hand as the desktop frontend's
         // `SCOPED_JOIN_LINK_MAX_CHARS`: a change here must change it too.
-        assert_eq!(SCOPED_JOIN_LINK_VISIBLE_CHARS, 5_941);
+        assert_eq!(SCOPED_JOIN_LINK_VISIBLE_CHARS, 6_971);
         let longest_name = "n".repeat(hub_core::limits::ROOM_NAME_BYTES);
         let encoded = sample_link()
             .with_display_hint(Some(signed_name(&link_endpoint_secret(), &longest_name)))
@@ -546,12 +662,12 @@ mod tests {
             .encode()
             .expect("encode hint");
         assert_eq!(
-            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0])),
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0], &[0])),
             Ok(sample_link()),
             "the documented layout is exactly what the encoder writes"
         );
         assert_eq!(
-            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0, 0])),
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0, 0], &[0])),
             Err(ScopedJoinLinkError::InvalidEncoding),
             "a byte after the hints"
         );
@@ -570,7 +686,7 @@ mod tests {
             raw_hint(&[], &["not a url"]),
         ] {
             assert_eq!(
-                ScopedJoinLink::parse(&text_with_hint_bytes(&hint, &[])),
+                ScopedJoinLink::parse(&text_with_hint_bytes(&hint, &[], &[])),
                 Err(ScopedJoinLinkError::InvalidEndpointHint),
                 "{hint:?}"
             );

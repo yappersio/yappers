@@ -17,6 +17,7 @@ import {
   webxdcSetChannelApp,
   type WebxdcCatalog,
   type WebxdcCatalogApp,
+  type WebxdcCatalogText,
 } from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { formatBytes } from "../../i18n/format";
@@ -28,11 +29,13 @@ import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { rememberCatalogSource } from "./catalogSources";
 import { WebxdcAppIcon } from "./WebxdcCard";
 import {
+  appRoomKey,
   closeWebxdcAdd,
   refreshAppRoom,
   refreshChannelApp,
   refreshWebxdcInstances,
   useWebxdcStore,
+  webxdcStore,
   type WebxdcChat,
   type WebxdcPinOptions,
 } from "./webxdcStore";
@@ -40,7 +43,7 @@ import {
 /**
  * Send `bundle` into `chat` as a new app: a DM instance, a channel message that starts one (S5),
  * or an app room's pinned app (S6; `pin` says whether it keeps the room's data). Answers the
- * instance's catalog key: the DM instance id, or null where the instance is resolved later.
+ * instance's catalog key, the id App info and the trust card's catalog badge read.
  */
 async function sendApp(chat: WebxdcChat, fileName: string, bundle: Uint8Array, pin: WebxdcPinOptions): Promise<string | null> {
   if (chat.kind === "dm") {
@@ -51,11 +54,11 @@ async function sendApp(chat: WebxdcChat, fileName: string, bundle: Uint8Array, p
   if (chat.kind === "room") {
     await webxdcSetChannelApp(chat.roomId, chat.channelId, fileName, bundle, pin);
     await refreshAppRoom(chat.roomId, chat.channelId);
-    return null;
+    return webxdcStore.getState().appRooms.get(appRoomKey(chat.roomId, chat.channelId))?.pin?.instance ?? null;
   }
   const operationId = await webxdcSendChannelInstance(chat.roomId, chat.channelId, fileName, bundle);
-  await refreshChannelApp(chat.roomId, chat.channelId, operationId);
-  return null;
+  const app = await refreshChannelApp(chat.roomId, chat.channelId, operationId);
+  return app?.instance ?? null;
 }
 
 type Step =
@@ -86,7 +89,7 @@ export function WebxdcAddDialog() {
   const file = useRef<HTMLInputElement | null>(null);
   if (chat === null) return null;
   const target = chat;
-  const lang = locale === "tr" ? "tr" : "en";
+  const catalogText = (value: WebxdcCatalogText) => value[locale] ?? value.en;
   const bytes = (value: number) => formatBytes(value, localeTag, messages.common.units);
 
   function close() {
@@ -148,7 +151,7 @@ export function WebxdcAddDialog() {
         sha256: bundle.sha256,
         keyFingerprint: catalog.keyFingerprint,
       });
-      await sent(app.name[lang]);
+      await sent(catalogText(app.name));
     } catch (failure) {
       setError(commandErrorMessage(locale, commandErrorCode(failure)));
     } finally {
@@ -224,9 +227,9 @@ export function WebxdcAddDialog() {
               >
                 <WebxdcAppIcon />
                 <span {...scope("app-text")}>
-                  <span data-type="label" {...scope("app-name")}>{app.name[lang]}</span>
+                  <span data-type="label" {...scope("app-name")}>{catalogText(app.name)}</span>
                   <span data-type="caption" {...scope("app-line")}>
-                    {app.supported ? app.description[lang] : text.catalogNeedsNewer}
+                    {app.supported ? catalogText(app.description) : text.catalogNeedsNewer}
                   </span>
                 </span>
                 <span data-type="caption" data-numeric="" {...scope("app-size")}>{bytes(app.size)}</span>
@@ -239,12 +242,12 @@ export function WebxdcAddDialog() {
       break;
     case "details": {
       const { app, catalog } = step;
-      title = app.name[lang];
+      title = catalogText(app.name);
       body = (
         <div {...scope("details")}>
           <div {...scope("details-head")}>
             <WebxdcAppIcon />
-            <p data-type="body">{app.description[lang]}</p>
+            <p data-type="body">{catalogText(app.description)}</p>
           </div>
           <dl data-scope="message-info" data-part="list" data-webxdc="" className="hub-has-scope hub-scope-message-info hub-has-part hub-part-list">
             {([

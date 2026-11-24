@@ -8,6 +8,7 @@ import {
   type StreamPeer,
 } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { formatNumber } from "../../i18n/format";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
@@ -146,10 +147,11 @@ function QualityPopoverBody({
  * publisher measured it. Pure text, refreshed by the publisher's timer.
  */
 function StatsPopover({ stats }: { stats: readonly PublishStats[] }) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
   const text = messages.screenShare;
+  const number = (value: number, digits = 0) => formatNumber(value, localeTag, digits);
   const size = (value: { width: number; height: number } | null) =>
-    value === null ? text.statsUnknown : `${value.width}×${value.height}`;
+    value === null ? text.statsUnknown : `${number(value.width)}×${number(value.height)}`;
   return (
     <HubPopover
       label={text.stats}
@@ -203,14 +205,14 @@ function StatsPopover({ stats }: { stats: readonly PublishStats[] }) {
                   {text.statsEncode(
                     Math.round(entry.encodeFps),
                     Math.round(entry.repeatedFps),
-                    entry.encodeMs.toFixed(1),
+                    number(entry.encodeMs, 1),
                   )}
                 </p>
                 <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
                   {text.statsSent(Math.round(entry.sentFps))}
                 </p>
                 <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
-                  {text.statsBitrate((entry.bitrateBps / 1_000_000).toFixed(1), entry.bitsPerPixel.toFixed(3))}
+                  {text.statsBitrate(number(entry.bitrateBps / 1_000_000, 1), number(entry.bitsPerPixel, 3))}
                 </p>
                 <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
                   {text.statsKeyframes(entry.keyframes)}

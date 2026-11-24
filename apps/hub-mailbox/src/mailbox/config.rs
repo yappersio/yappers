@@ -7,6 +7,7 @@ use hub_core::{
 };
 use hub_crypto::mailbox::MailboxSigningKey;
 use hub_mailbox_store::{ClockSample, StoreConfig};
+use hub_ops_stats::GeoIp;
 use std::{
     io,
     path::Path,
@@ -27,6 +28,8 @@ pub struct ServiceConfig {
     pub(super) relays: BoundedVec<BoundedBytes<512>, 4>,
     pub(super) relay_hint: BoundedBytes<256>,
     pub(super) push_enabled: bool,
+    pub(super) stats_enabled: bool,
+    pub(super) stats_geoip: Option<Arc<GeoIp>>,
     pub(super) allowed_accounts: std::collections::BTreeSet<hub_core::ids::AccountId>,
 }
 
@@ -51,6 +54,8 @@ impl ServiceConfig {
             relays: BoundedVec::new(Vec::new()).map_err(|_| ServiceConfigError::RelayCount)?,
             relay_hint: BoundedBytes::new(Vec::new()).map_err(|_| ServiceConfigError::RelayHint)?,
             push_enabled: false,
+            stats_enabled: false,
+            stats_geoip: None,
             allowed_accounts: Default::default(),
         })
     }
@@ -80,6 +85,18 @@ impl ServiceConfig {
     /// Sets the optional R5 hint only when the hosting service has configured its gateway worker.
     pub const fn push_enabled(mut self, enabled: bool) -> Self {
         self.push_enabled = enabled;
+        self
+    }
+
+    /// Enables the aggregate hot-path observations only when `/stats` is served.
+    pub const fn stats_enabled(mut self, enabled: bool) -> Self {
+        self.stats_enabled = enabled;
+        self
+    }
+
+    /// Enables coarse country counts from an already parsed local GeoIP table.
+    pub fn stats_geoip(mut self, geoip: Option<Arc<GeoIp>>) -> Self {
+        self.stats_geoip = geoip;
         self
     }
 

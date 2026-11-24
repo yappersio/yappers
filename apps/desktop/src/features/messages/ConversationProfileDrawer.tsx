@@ -20,6 +20,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { ProfileSummary } from "../profile/ProfileSummary";
 import { PersonProfileBadges } from "../people/PersonProfileBadges";
+import { FriendSafetyEntry } from "../friendSafety/FriendSafetyWords";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
 import { HistoryRequestRow } from "./historyRequest/HistoryRequestRow";
 import { useUtilityStore } from "../../state/utility/utilityStore";
@@ -183,7 +184,8 @@ export function ConversationProfileDrawer({
           <div data-scope="messages-profile" data-part="field" data-field="account"
             className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field">
             <dt className="hub-visually-hidden">{messages.people.identity.hintsLabel}</dt>
-            <dd><PersonProfileBadges key={profile.accountId} accountId={profile.accountId} name={name} /></dd>
+            <dd><PersonProfileBadges key={profile.accountId} ownerAccountId={accountId}
+              accountId={profile.accountId} name={name} /></dd>
           </div>
         }
       />
@@ -191,6 +193,12 @@ export function ConversationProfileDrawer({
         accountId={accountId}
         peerAccountId={profile.accountId}
         name={name}
+      />
+      <FriendSafetyEntry
+        accountId={accountId}
+        peerAccountId={profile.accountId}
+        name={name}
+        friend
       />
       <ProfileAdvanced key={profile.accountId}>
       <section

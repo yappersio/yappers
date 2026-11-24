@@ -49,6 +49,7 @@ pub(super) struct Shared {
     pub(super) pools: Arc<WorkPools>,
     pub(super) limits: super::policy::Limits,
     pub(super) signals: super::signals::SenderSignals,
+    pub(super) stats: Arc<super::stats::MailboxStats>,
     frozen: AtomicBool,
     maintenance: Mutex<MaintenanceCursor>,
     #[cfg(test)]
@@ -103,6 +104,11 @@ impl Service {
         let now = store.time_for_reply(sample)?.unwrap_or(sample.wall_ms);
         let description = describe::describe_pair(&store, &config, now)?;
         let limits = super::policy::Limits::host();
+        let stats = Arc::new(super::stats::MailboxStats::new(
+            config.stats_geoip.clone(),
+            config.stats_enabled,
+        ));
+        stats.start_worker();
         let shared = Arc::new(Shared {
             store_id: store.config().store_id,
             store: Mutex::new(Some(store)),
@@ -113,6 +119,7 @@ impl Service {
             pools: Arc::new(WorkPools::new(limits)),
             limits,
             signals: Default::default(),
+            stats,
             frozen: AtomicBool::new(false),
             maintenance: Mutex::new(MaintenanceCursor::default()),
             #[cfg(test)]
@@ -142,6 +149,11 @@ impl Service {
             clock: store.clock_health(sample)?,
             store: store.statistics()?,
         })
+    }
+    /// Builds the loopback stats body; identifiers never enter the result.
+    pub fn stats_snapshot(&self) -> hub_ops_stats::StatsSnapshot {
+        let store = self.statistics().ok().map(|statistics| statistics.store);
+        super::stats::snapshot(self, store)
     }
     /// Stops queue admission and waits for admitted blocking work to finish.
     pub async fn shutdown(&self) -> Result<(), ServiceError> {
@@ -184,6 +196,7 @@ impl MailboxService for Service {
         if session.binding.store_endpoint()
             != self.shared.config.endpoint_key.public_key().as_bytes()
         {
+            self.shared.stats.request_error("binding");
             drop(frame);
             drop(receive);
             return fail(ErrorCode::AUTH_FAILED);
@@ -192,7 +205,10 @@ impl MailboxService for Service {
         drop(frame);
         let operation = match decoded {
             Ok(value) => value,
-            Err(error) => return fail(error.code()),
+            Err(error) => {
+                self.shared.stats.request_error("decode");
+                return fail(error.code());
+            }
         };
         if !self.shared.config.push_enabled
             && matches!(
@@ -247,11 +263,13 @@ impl MailboxService for Service {
             remote_endpoint: *session.binding.remote_endpoint(),
         };
         let source = Source::of(session.binding.source_ip());
+        let observation = self.shared.stats.observe_request(&operation);
         match self
             .scheduler
             .submit(
                 Input {
                     operation,
+                    observation,
                     context,
                     actor,
                     kind,

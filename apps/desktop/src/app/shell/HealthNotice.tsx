@@ -56,7 +56,7 @@ export function HealthNotice() {
     let reading = false;
 
     const saveLogs = async () => {
-      const result = await runSaveLogs(async () => diagnosticsReport(await readDiagnostics([])));
+      const result = await runSaveLogs(async () => diagnosticsReport(await readDiagnostics([])), messages.common.fileFilters.text);
       const notice = saveLogsNotice(result, text);
       if (notice !== null) toast.show(notice);
     };

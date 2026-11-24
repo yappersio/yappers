@@ -47,7 +47,7 @@ async fn send_app(
         .await
         .expect("stage the bundle");
     staged
-        .start_app("Checklist", None)
+        .start_app("Checklist", None, [0x31; 32])
         .expect("the message starts an app");
     author
         .app

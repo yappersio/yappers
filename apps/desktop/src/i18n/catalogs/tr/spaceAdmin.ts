@@ -77,7 +77,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   onlineAndTotal: (online: number, total: number) => `${online} çevrimiçi · toplam ${total}`,
   ofTotalOnline: (total: number) => `/ ${total} çevrimiçi`,
   onlineCaps: "Çevrimiçi",
-  membersCaps: "Üye",
+  membersCaps: "Üyeler",
   sections: {
     all: "Üyeler",
     online: "Çevrimiçi",
@@ -148,7 +148,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   offerNobody: "Bu Space'te teklif edebileceğin başka kimse yok.",
   backdropLabel: "Arka plan",
   backdropHint: "Yalnızca bu cihazda.",
-  removeAvatarTitle: "Görsel kaldırılsın mı?",
+  removeAvatarTitle: "Space görseli kaldırılsın mı?",
   removeAvatarDetail: "Herkes onun yerine Space'in hazır simgesini görür.",
   categoriesCount: (count: number) => `${count} kategori`,
   renameCategoryTitle: "Kategori adı",

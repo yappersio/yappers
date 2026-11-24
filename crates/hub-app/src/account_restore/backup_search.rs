@@ -794,6 +794,9 @@ async fn retrieve(
     identity: LocalIdentity,
     candidate: IrohEndpointAddr,
 ) -> Option<RetrieveOutcome> {
+    let Some(candidate) = friends::dialable_candidate(&app, &endpoint, candidate) else {
+        return Some(RetrieveOutcome::Failed);
+    };
     let root = SearchRoot::open(&app, identity).await?;
     let claimant: IrohEndpointId = identity.iroh_endpoint_id();
     let kept = tokio::time::timeout(
@@ -822,6 +825,9 @@ async fn relink(
     candidate: IrohEndpointAddr,
     holder: AccountId,
 ) -> Option<super::relink::RelinkOutcome> {
+    let Some(candidate) = friends::dialable_candidate(&app, &endpoint, candidate) else {
+        return Some(super::relink::RelinkOutcome::Failed);
+    };
     // Rank 35: a friend that is a contact already is still asked for the Spaces it shares,
     // once; a blocked one, or one that needs nothing more, opens no root.
     if !super::relink::holder_needs_anything(&app, identity.account_id(), holder) {
@@ -853,7 +859,7 @@ async fn relink(
 }
 
 /// Installs the copy the adoption journal holds; whether one was installed.
-async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()> {
+async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<Option<u64>, ()> {
     let Some(root) = SearchRoot::open(app, identity).await else {
         return Err(());
     };
@@ -868,23 +874,39 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
     };
     let adopted = crate::run_store_work(move || {
         let result = (|| {
-            let Some(pending) = worker.pending_account_backup_adoption().ok().flatten() else {
-                return Ok(None);
-            };
-            worker
-                .adopt_account_backup(Some(&session), pending.blob())
-                .map(Some)
-                .map_err(|error| (error, pending.ciphertext_hash))
+            let mut last_hash = None;
+            for _ in 0..4 {
+                let Some(pending) = worker.pending_account_backup_adoption().ok().flatten() else {
+                    return Ok(None);
+                };
+                last_hash = Some(pending.ciphertext_hash);
+                match worker.adopt_account_backup_if_current(
+                    &session,
+                    pending.blob(),
+                    pending.ciphertext_hash,
+                ) {
+                    Ok(adoption) => return Ok(Some(adoption)),
+                    Err(crate::AccountBackupImportError::Changed) => continue,
+                    Err(error) => return Err((error, pending.ciphertext_hash)),
+                }
+            }
+            Err((
+                crate::AccountBackupImportError::Changed,
+                last_hash.unwrap_or_default(),
+            ))
         })();
         session.lock();
         result
     });
     match adopted {
         Ok(Some(adoption)) => {
+            // Take the version from the adoption itself: a fast finish may already have
+            // removed the journal row, so re-reading it here would race to `None`.
+            let version = adoption.version.counter;
             app.installed_restore_backup(adoption);
-            Ok(true)
+            Ok(Some(version))
         }
-        Ok(None) => Ok(false),
+        Ok(None) => Ok(None),
         Err((error, ciphertext_hash)) => {
             tracing::warn!(?error, "restore: a friend's backup copy was not installed");
             if never_adoptable(&error) {
@@ -900,7 +922,7 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
                     tracing::warn!(?error, "restore: an unusable copy stayed in the journal");
                 }
             }
-            Ok(false)
+            Ok(None)
         }
     }
 }
@@ -962,16 +984,29 @@ fn holder_addresses(app: &HubApp, holder: AccountId) -> Vec<IrohEndpointAddr> {
         .unwrap_or_default()
 }
 
+/// Whether the search may ask accepted friends directly: never while a copy waits in the
+/// journal and never after one was installed. Offers still reach the open window through the
+/// rendezvous/locator path.
+fn direct_friend_asks_allowed(
+    pending_version: Option<u64>,
+    installed_version: Option<u64>,
+) -> bool {
+    pending_version.is_none() && installed_version.is_none()
+}
+
 /// #59: queues every accepted friend not asked within [`FRIEND_ASK_EVERY`] for a direct ask.
 fn queue_friend_asks(
     app: &HubApp,
     identity: LocalIdentity,
     asked: &mut std::collections::BTreeMap<AccountId, Instant>,
     direct: &mut std::collections::VecDeque<(IrohEndpointAddr, AccountId)>,
+    installed_version: Option<u64>,
 ) {
     // #59 review item 6: once a copy waits in the journal, no friend is asked again; the
-    // install (or the person) decides, and no full copy is downloaded every minute.
-    if pending_version(app).is_some() {
+    // install (or the person) decides, and no full copy is downloaded every minute. After an
+    // install only the rendezvous path looks for a higher copy, so the open search window does
+    // not re-download every friend's copy for days.
+    if !direct_friend_asks_allowed(pending_version(app), installed_version) {
         return;
     }
     let now = Instant::now();
@@ -1101,8 +1136,8 @@ impl HubApp {
             self.set_search_status(Some(asking(RestoreAskPhase::Found)));
             self.set_search_status(Some(asking(RestoreAskPhase::Restoring)));
             outcome = match install(self, identity).await {
-                Ok(true) => RestoreBackupAskOutcome::Installed,
-                Ok(false) => RestoreBackupAskOutcome::NoCopy,
+                Ok(Some(_)) => RestoreBackupAskOutcome::Installed,
+                Ok(None) => RestoreBackupAskOutcome::NoCopy,
                 Err(()) => RestoreBackupAskOutcome::NeedsUnlock,
             };
         }
@@ -1163,16 +1198,16 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
         if !window.skipped {
             match or_cancel(&cancel, install(&app, search.identity)).await {
                 None => return,
-                Some(Ok(true)) => {
+                Some(Ok(Some(version))) => {
                     // RS-2: the search stays open for its window; a higher version found later
                     // installs too, so this is not an end of the task.
                     installed = true;
-                    installed_version = pending_version(&app);
+                    installed_version = Some(version);
                 }
                 Some(Err(())) => {
                     app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                 }
-                Some(Ok(false)) => {}
+                Some(Ok(None)) => {}
             }
         }
     }
@@ -1190,7 +1225,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             Some(registry) => {
                 let keys = search.prepared.secrets.space_directory_dht_keys();
                 tokio::spawn(async move {
-                    super::space_dht::restore(&app, registry.as_ref(), &keys).await;
+                    super::space_dht::restore(&app, &registry, &keys).await;
                 });
             }
             None => tracing::info!("restore: no registry to read the DHT Space directory from"),
@@ -1203,16 +1238,18 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
         for (candidate, holder) in app
             .account_restore
             .proven_holders
-            .take(app.store().data_dir())
+            .all(app.store().data_dir())
         {
-            relinks.spawn(relink(
-                Arc::clone(&app),
-                search.endpoint.clone(),
-                search.identity,
-                Arc::clone(&search.device),
-                candidate,
-                holder,
-            ));
+            let relink_app = Arc::clone(&app);
+            let endpoint = search.endpoint.clone();
+            let identity = search.identity;
+            let device = Arc::clone(&search.device);
+            relinks.spawn(async move {
+                (
+                    holder,
+                    relink(relink_app, endpoint, identity, device, candidate, holder).await,
+                )
+            });
         }
     }
     let mut grace = None;
@@ -1231,7 +1268,13 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             () = sleep_until(ask_friends_at) => {
                 ask_friends_at = None;
                 let Some(app) = app.upgrade() else { break };
-                queue_friend_asks(&app, search.identity, &mut asked, &mut direct);
+                queue_friend_asks(
+                    &app,
+                    search.identity,
+                    &mut asked,
+                    &mut direct,
+                    installed_version,
+                );
             }
             changed = async {
                 match invalidations.as_mut() {
@@ -1284,22 +1327,46 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 let (Some((candidate, holder)), Some(app)) = (candidate, app.upgrade()) else {
                     break;
                 };
+                let candidate = search
+                    .prepared
+                    .handler
+                    .current(holder)
+                    .unwrap_or(candidate);
                 tracing::info!(?holder, "restore: a friend offered the held backup; asking its device");
                 let endpoint = search.endpoint.clone();
                 let identity = search.identity;
-                relinks.spawn(relink(
-                    Arc::clone(&app),
-                    endpoint.clone(),
-                    identity,
-                    Arc::clone(&search.device),
-                    candidate.clone(),
-                    holder,
-                ));
+                let relink_app = Arc::clone(&app);
+                let relink_endpoint = endpoint.clone();
+                let device = Arc::clone(&search.device);
+                let relink_candidate = candidate.clone();
+                relinks.spawn(async move {
+                    (
+                        holder,
+                        relink(
+                            relink_app,
+                            relink_endpoint,
+                            identity,
+                            device,
+                            relink_candidate,
+                            holder,
+                        )
+                        .await,
+                    )
+                });
                 retrieves.spawn(async move {
                     (retrieve(app, endpoint, identity, candidate).await, holder)
                 });
             }
-            _ = relinks.join_next(), if !relinks.is_empty() => {}
+            result = relinks.join_next(), if !relinks.is_empty() => {
+                if let Some(Ok((holder, Some(outcome)))) = result
+                    && outcome != super::relink::RelinkOutcome::Failed
+                    && let Some(app) = app.upgrade()
+                {
+                    app.account_restore
+                        .proven_holders
+                        .remove(app.store().data_dir(), holder);
+                }
+            }
             Some(result) = retrieves.join_next(), if !retrieves.is_empty() => {
                 let Some(app) = app.upgrade() else { break };
                 match result.ok() {
@@ -1346,12 +1413,12 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 match or_cancel(&cancel, install(&app, search.identity)).await {
                     None => break,
                     // RS-2: keep looking for a higher version until the window ends.
-                    Some(Ok(true)) => {
+                    Some(Ok(Some(version))) => {
                         installed = true;
-                        installed_version = pending;
+                        installed_version = Some(version);
                         found_from = None;
                     }
-                    Some(Ok(false)) => {}
+                    Some(Ok(None)) => {}
                     Some(Err(())) => {
                         app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                     }
@@ -1472,7 +1539,7 @@ mod tests {
             device: unlocked.duplicate_vault_session().unwrap(),
             nonce: [7; 32],
         }));
-        assert_eq!(install(&app, identity).await, Ok(false));
+        assert_eq!(install(&app, identity).await, Ok(None));
         assert!(
             app.pending_account_backup_adoption().unwrap().is_none(),
             "the copy that can never be adopted leaves the journal"
@@ -1480,6 +1547,107 @@ mod tests {
         assert!(
             !app.offer_retrieved_backup_for_restore(&unreadable).unwrap(),
             "the unusable copy is not journaled again"
+        );
+    }
+
+    /// LOW (review 2026-11-24): the install reports the version from the returned adoption, so
+    /// a fast finish that clears the journal before the caller reads it cannot race the report
+    /// to `None`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_install_reports_the_adopted_version() {
+        let (_directory, app, _secrets, _password) = journaled_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let version = app
+            .pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .backup_version
+            .counter;
+        assert_eq!(install(&app, identity).await, Ok(Some(version)));
+    }
+
+    /// HUNT-sync-backup-9: after an install the open search window does not re-download every
+    /// friend's copy on the direct-ask timer; only the rendezvous path remains.
+    #[test]
+    fn an_installed_copy_stops_direct_friend_redownloads() {
+        assert!(direct_friend_asks_allowed(None, None));
+        assert!(!direct_friend_asks_allowed(Some(1), None));
+        assert!(!direct_friend_asks_allowed(None, Some(2)));
+        assert!(!direct_friend_asks_allowed(Some(1), Some(2)));
+    }
+
+    /// HUNT-sync-backup-4: an adoption that has already chosen copy A must not overwrite a
+    /// newer copy B offered before its journal write and install A; the journal is the
+    /// newest-copy rule's source of truth.
+    #[test]
+    fn an_older_adoption_never_overwrites_a_newer_offer() {
+        use hub_core::account_state_export::ExportPreferences;
+        use hub_core::bounded::{BoundedString, BoundedVec};
+        use hub_crypto::OsEntropy;
+
+        let (_directory, app, _secrets, password) = journaled_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1,
+            )
+            .unwrap();
+        let older = app.pending_account_backup_adoption().unwrap().unwrap();
+        let newer = app
+            .export_account_state(
+                Some(&root),
+                ExportPreferences {
+                    language: BoundedString::new("en".to_owned()).unwrap(),
+                    theme: BoundedString::new("light".to_owned()).unwrap(),
+                    requests_with_code: None,
+                    requests_from_spaces: None,
+                    protect_trusted_friends: None,
+                    nicknames: BoundedVec::new(Vec::new()).unwrap(),
+                    spaces: BoundedVec::new(Vec::new()).unwrap(),
+                    desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+                    ext: Default::default(),
+                },
+                &mut OsEntropy,
+            )
+            .unwrap();
+        let newer_version =
+            hub_crypto::account_backup::verify_account_backup(newer.bytes(), identity.account_id())
+                .unwrap()
+                .envelope()
+                .unsigned
+                .metadata
+                .backup_version;
+        let (entered, release) =
+            crate::account_state_import::pause_next_restore_adoption_at_begin();
+        let blob = older.blob().to_vec();
+        let expected = older.ciphertext_hash;
+        let worker = Arc::clone(&app);
+        let adoption = std::thread::spawn(move || {
+            worker
+                .adopt_account_backup_if_current(&root, &blob, expected)
+                .map(|adoption| adoption.version)
+        });
+        entered
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the adoption reached its journal write");
+        assert!(
+            app.offer_retrieved_backup_for_restore(newer.bytes())
+                .unwrap(),
+            "the newer copy is journaled"
+        );
+        release.send(()).unwrap();
+        assert!(matches!(
+            adoption.join().unwrap(),
+            Err(crate::AccountBackupImportError::Changed)
+        ));
+        let held = app.pending_account_backup_adoption().unwrap().unwrap();
+        assert_eq!(
+            held.backup_version, newer_version,
+            "the older adoption overwrote the newer offer in the journal"
         );
     }
 

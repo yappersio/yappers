@@ -221,6 +221,7 @@ fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
         salt: [0x43; 32],
         manifest_name: "Shared list".to_owned(),
         icon_hash: None,
+        bundle_hash: [0x12; 32],
         bundle: WebxdcBundleRef {
             content_id: ContentId::from_bytes([0x44; 32]),
             ciphertext_blob_hash: CiphertextBlobHash::from_bytes([0x45; 32]),

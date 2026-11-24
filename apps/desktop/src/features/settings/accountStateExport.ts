@@ -83,10 +83,10 @@ function isStaged(value: unknown): value is { destination: string; durable: bool
   return typeof value === "object" && value !== null && "destination" in value && typeof value.destination === "string";
 }
 
-export async function exportAccountBackup(accountId: string, language: LocalePreference, rootPassword: string): Promise<AccountExportResult> {
+export async function exportAccountBackup(accountId: string, language: LocalePreference, rootPassword: string, filterName: string): Promise<AccountExportResult> {
   try {
     const input = captureAccountPreferences(accountId, language);
-    const save = () => invoke<unknown>("export_account_backup", { input, rootPassword: rootPassword.length === 0 ? null : rootPassword });
+    const save = () => invoke<unknown>("export_account_backup", { input, rootPassword: rootPassword.length === 0 ? null : rootPassword, filterName });
     // Android: the system picker chooses the document first; the result names it (#pickers).
     const result = !isMobileRuntime() ? await save() : await saveViaAndroidPicker("yappers-account-backup.yabk",
       "application/octet-stream", async () => { const staged = await save(); return isStaged(staged) ? staged : null; })
@@ -264,11 +264,11 @@ function rootPasswordArgument(rootPassword: string): string | null {
 }
 
 /** Picks a backup file and adopts it into this account; settings come back from the newest one. */
-export async function importAccountBackup(accountId: string, rootPassword: string): Promise<AccountBackupImportResult> {
+export async function importAccountBackup(accountId: string, rootPassword: string, filterName: string): Promise<AccountBackupImportResult> {
   try {
     const path = isMobileRuntime() ? await openViaAndroidPicker() : undefined;
     if (path === null) return { kind: "cancelled" };
-    const result = await invoke<unknown>("import_account_backup", { accountId, rootPassword: rootPasswordArgument(rootPassword), ...(path ? { path } : {}) });
+    const result = await invoke<unknown>("import_account_backup", { accountId, rootPassword: rootPasswordArgument(rootPassword), filterName, ...(path ? { path } : {}) });
     if (result === null) return { kind: "cancelled" };
     return await completeImport(accountId, result);
   } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
@@ -290,11 +290,11 @@ export type RestoreBackupStageResult =
   | { kind: "failed"; code: string };
 
 /** During a restore: picks the backup file to import once the restore finishes. */
-export async function stageRestoreAccountBackup(accountId: string): Promise<RestoreBackupStageResult> {
+export async function stageRestoreAccountBackup(accountId: string, filterName: string): Promise<RestoreBackupStageResult> {
   try {
     const path = isMobileRuntime() ? await openViaAndroidPicker() : undefined;
     if (path === null) return { kind: "cancelled" };
-    const result = await invoke<unknown>("stage_restore_account_backup", { accountId, ...(path ? { path } : {}) });
+    const result = await invoke<unknown>("stage_restore_account_backup", { accountId, filterName, ...(path ? { path } : {}) });
     if (result === null) return { kind: "cancelled" };
     if (typeof result !== "object") throw { code: "account_import_invalid" };
     const response = result as Record<string, unknown>;
@@ -348,6 +348,14 @@ export interface AccountBackupStatus {
   oldBackupsKept: boolean;
 }
 
+/** What one trust change did; `alreadyKnown` is an honest no-op for the UI. */
+export type BackupTrustChange = "recorded" | "alreadyKnown" | "stale";
+
+export interface SetBackupBuddiesResult {
+  status: AccountBackupStatus;
+  outcome: BackupTrustChange;
+}
+
 function backupCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -389,9 +397,20 @@ export async function loadAccountBackupStatus(): Promise<AccountBackupStatus> {
   return readStatus(await invoke<unknown>("account_backup_status"));
 }
 
+function readTrustChange(value: unknown): BackupTrustChange {
+  if (value === "recorded" || value === "alreadyKnown" || value === "stale") return value;
+  throw { code: "backup_status_unavailable" };
+}
+
+function readSetResult(value: unknown): SetBackupBuddiesResult {
+  if (typeof value !== "object" || value === null) throw { code: "backup_status_unavailable" };
+  const result = value as Record<string, unknown>;
+  return { status: readStatus(result.status), outcome: readTrustChange(result.outcome) };
+}
+
 /** Trusts or stops trusting friends with this account's backup; the root signs each change. */
-export async function setBackupBuddies(accountId: string, peerAccountIds: string[], trusted: boolean, rootPassword: string): Promise<AccountBackupStatus> {
-  return readStatus(await invoke<unknown>("set_backup_buddies", {
+export async function setBackupBuddies(accountId: string, peerAccountIds: string[], trusted: boolean, rootPassword: string): Promise<SetBackupBuddiesResult> {
+  return readSetResult(await invoke<unknown>("set_backup_buddies", {
     accountId, peerAccountIds, trusted, rootPassword: rootPasswordArgument(rootPassword),
   }));
 }

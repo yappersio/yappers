@@ -49,7 +49,7 @@ async fn post_bundle(
         .expect("stage the bundle");
     if start_app {
         staged
-            .start_app("Game", None)
+            .start_app("Game", None, app_bundle_hash(bytes))
             .expect("the message starts an app");
     }
     author
@@ -243,6 +243,7 @@ async fn a_dm_app_reusing_the_rooms_instance_id_cannot_brick_the_room() {
         salt: [0x68; 32],
         manifest_name: "Totally a game".to_owned(),
         icon_hash: None,
+        bundle_hash: [0x6b; 32],
         bundle: hub_store::WebxdcBundleRef {
             content_id: hub_core::ids::ContentId::from_bytes([0x69; 32]),
             ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x6a; 32]),

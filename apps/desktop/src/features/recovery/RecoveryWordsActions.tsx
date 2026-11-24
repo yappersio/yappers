@@ -38,7 +38,8 @@ export interface RecoveryWordsActions {
 
 /** The state of Copy and Save for `words` (a phrase, separated by blanks). */
 export function useRecoveryWordsActions(words: string): RecoveryWordsActions {
-  const text = useI18n().messages.recovery;
+  const { messages } = useI18n();
+  const text = messages.recovery;
   const [copyState, setCopyState] = useState<HubButtonState>("idle");
   const [saveState, setSaveState] = useState<HubButtonState>("idle");
   const [status, setStatus] = useState<WordsStatus | null>(null);
@@ -75,7 +76,7 @@ export function useRecoveryWordsActions(words: string): RecoveryWordsActions {
       setStatus(null);
       setSaveState("busy");
       try {
-        const next = saveWordsStatus(await runSaveWords(phraseOf(words), text.wordsFileHeader), text);
+        const next = saveWordsStatus(await runSaveWords(phraseOf(words), text.wordsFileHeader, messages.common.fileFilters.text), text);
         if (next?.tone === "success") toast.show({ tone: "positive", title: next.text, dedupeKey: "recovery-words", owner: "recovery" });
         else setStatus(next);
       } finally {

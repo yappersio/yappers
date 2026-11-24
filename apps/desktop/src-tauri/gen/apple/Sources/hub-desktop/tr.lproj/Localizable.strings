@@ -2,3 +2,8 @@
 "WAKE_ACTIVITY" = "Yeni hareket · %@";
 "WAKE_CALL" = "%@ hesabında arama";
 "WAKE_GENERIC_CALL" = "Gelen arama";
+"SCREEN_STOPPED_MESSAGE" = "Ekran kapandı. Yeniden yüklemeyi dene.";
+"RELOAD" = "Yeniden yükle";
+"OPENING_PHOTO" = "Fotoğraf açılıyor…";
+"CANCEL_ACTION" = "İptal";
+"CALL_UNLOCK_REASON" = "Aramayı yanıtlamak için telefonunun kilidini aç.";

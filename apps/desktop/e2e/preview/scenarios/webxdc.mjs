@@ -24,6 +24,11 @@ const OPEN_APP_ONLY = [
   { kind: "wait", ms: 500 },
 ];
 const OPEN_APP = [...SHOW_CARDS, ...OPEN_APP_ONLY];
+// 2026-11-23: the safety gate stops the click before the pane; the first app shows it.
+const OPEN_FIRST_APP = [
+  { kind: "wait-for", selector: "[data-scope=webxdc-card][data-state=idle] button" },
+  { kind: "click-target", selector: "[data-scope=webxdc-card][data-state=idle] [data-part=action] button" },
+];
 const OPEN_ADD = [
   ...SHOW_CARDS,
   { kind: "click-target", selector: "[data-scope=composer][data-part=leading] button" },
@@ -37,6 +42,21 @@ const BROWSE = [
 
 export const WEBXDC_SCENARIOS = [
   { id: "webxdc-card", world: "default", route: KENJI_ROUTE, steps: SHOW_CARDS },
+  { id: "webxdc-intro", world: "default", route: KENJI_ROUTE, params: { webxdc: "gate" }, steps: [
+    ...OPEN_FIRST_APP,
+    { kind: "wait-for", selector: "[data-scope=webxdc-gate][data-part=intro]" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-trust", world: "default", route: KENJI_ROUTE, params: { webxdc: "intro-accepted" }, steps: [
+    ...OPEN_FIRST_APP,
+    { kind: "wait-for", selector: "[data-scope=webxdc-gate][data-part=trust]" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-trust-official", world: "default", route: KENJI_ROUTE, params: { webxdc: "catalog-trust" }, steps: [
+    ...OPEN_FIRST_APP,
+    { kind: "wait-for", selector: "[data-scope=webxdc-gate][data-part=trust]" },
+    { kind: "wait", ms: 400 },
+  ] },
   { id: "webxdc-card-unavailable", world: "default", route: KENJI_ROUTE, params: { webxdc: "unavailable" }, steps: [
     { kind: "wait-for", selector: "[data-scope=webxdc-card][data-state=unavailable]" },
     { kind: "scroll-target", selector: "[data-scope=webxdc-card]" },

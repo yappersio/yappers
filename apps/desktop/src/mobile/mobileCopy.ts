@@ -1,21 +1,6 @@
 import { useI18n } from "../i18n/I18nProvider";
 
-const mobileCopy = {
-  en: {
-    back: "Back", close: "Close", menu: "Channels", members: "Members", home: "Home",
-    tabs: { people: "People", chats: "Chats", home: "Home", spaces: "Spaces", settings: "Settings" },
-    spaceActions: "New Space", searchSpaces: "Search Spaces", noMatchingSpaces: "No matching Spaces",
-    attachments: "Add to message", photos: "Photos", files: "Files", camera: "Camera", busy: "Working",
-  },
-  tr: {
-    back: "Geri", close: "Kapat", menu: "Kanallar", members: "Üyeler", home: "Ana sayfa",
-    tabs: { people: "Kişiler", chats: "Sohbetler", home: "Ana sayfa", spaces: "Spaces", settings: "Ayarlar" },
-    spaceActions: "Yeni Space", searchSpaces: "Space ara", noMatchingSpaces: "Eşleşen Space yok",
-    attachments: "Mesaja ekle", photos: "Fotoğraflar", files: "Dosyalar", camera: "Kamera", busy: "İşlem sürüyor",
-  },
-} as const;
-
+/** The mobile shell's words, from the shared catalog. */
 export function useMobileCopy() {
-  const { locale } = useI18n();
-  return mobileCopy[locale];
+  return useI18n().messages.mobile.shell;
 }

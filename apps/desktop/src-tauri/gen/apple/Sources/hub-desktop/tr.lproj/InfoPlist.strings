@@ -1,2 +1,5 @@
 "NSFaceIDUsageDescription" = "Yappers'ı Face ID ile aç. İstersen uygulama parolanı kullan.";
 "NSCameraUsageDescription" = "Yappers kameranı görüntülü aramalar ve QR kodları için kullanır.";
+"NSMicrophoneUsageDescription" = "Yappers mikrofonunu sesli aramalar için kullanır.";
+"NSPhotoLibraryAddUsageDescription" = "Yappers paylaşmak için seçtiğin fotoğrafları kaydeder.";
+"NSLocalNetworkUsageDescription" = "Yappers yakınındaki cihazlara ve arkadaşlarına bağlanır.";

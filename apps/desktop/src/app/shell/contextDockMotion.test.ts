@@ -142,6 +142,19 @@ describe("Context dock cohort",()=>{
     expect(f.header.animations).toHaveLength(0); // Header is inside the stage, not a second moving surface.
     f.controller.dispose();
   });
+  it("reads the minifier's seconds token as milliseconds, so the panel still animates", () => {
+    const f=fixture();
+    const base=getComputedStyle;
+    vi.stubGlobal("getComputedStyle",(node:unknown)=>{
+      const style=base(node as Element);
+      return {...style,getPropertyValue:(name:string)=>
+        name==="--hub-motion-utility"?".26s":name==="--hub-motion-control"?".16s":style.getPropertyValue(name)};
+    });
+    f.open();
+    expect(f.context.animations.at(-1)?.options.duration).toBe(260);
+    expect(f.stage.animations.at(-1)?.options.duration).toBe(260);
+    f.controller.dispose();
+  });
   it("retains owned exit handles when removing the ContextSlot changes docked→none", () => {
     const f=fixture("none");f.open();tick();tick();
     f.stage.box.width=1000;f.header.box.width=1000;
@@ -260,8 +273,28 @@ describe("Context dock cohort",()=>{
     expect(f.context.animations.at(-1)?.playState).toBe("running");
     f.controller.dispose();
   });
-  it("reduced motion takes the target immediately and never marks bounds busy",()=>{
+  it("holds a closing panel at its exit frame until the retained sheet unmounts, so it never flashes back",async()=>{
+    const f=fixture();f.open();tick();tick();
+    f.stage.box.width=1000;f.header.box.width=1000;
+    f.controller.onDockLayout(f.context as unknown as HTMLElement,false);
+    tick();tick();
+    const exit=f.context.animations.at(-1)!;
+    [...f.stage.animations,...f.header.animations,...f.context.animations].forEach((handle)=>handle.finish());
+    await drain();tick();
+    expect(exit.cancel).not.toHaveBeenCalled();
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    f.controller.attachDock(null);tick();
+    expect(exit.cancel).toHaveBeenCalledTimes(1);
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    f.controller.dispose();
+  });
+  it("reduced motion takes the target immediately on the panel's open and close and never marks bounds busy",()=>{
     const f=fixture();f.controller.update(f.root as unknown as HTMLElement,"docked",false,true);f.open();
+    expect(f.stage.animations).toHaveLength(0);expect(f.context.animations).toHaveLength(0);
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    f.stage.box.width=1000;f.header.box.width=1000;f.controller.mode="docked";
+    f.controller.onDockLayout(f.context as unknown as HTMLElement,false);
+    f.controller.update(f.root as unknown as HTMLElement,"docked",false,true);
     expect(f.stage.animations).toHaveLength(0);expect(f.context.animations).toHaveLength(0);
     expect(f.root.dataset.contextMotion).toBeUndefined();f.controller.dispose();
   });

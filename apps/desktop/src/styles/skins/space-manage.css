@@ -71,7 +71,7 @@
      column's end as the label is from its start (#87). */
   .hub-scope-channel-list.hub-part-category {
     --space-category-head-h: 30px;
-    --space-category-tool-end: 17px;
+    --space-category-tool-end: var(--hub-space-3);
   }
 
   .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)

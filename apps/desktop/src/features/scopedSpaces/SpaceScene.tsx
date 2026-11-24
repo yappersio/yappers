@@ -41,6 +41,7 @@ import {
   StageHeaderSlot,
   StageNoticeSlot,
   useContextColumn,
+  useOwnContextToggle,
 } from "../../app/shell/RegionSlots";
 import { useStageNotices } from "../../app/shell/StageFrame";
 import { registerShortcut } from "../../app/shell/shortcuts";
@@ -135,6 +136,7 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
+import { channelHeaderOwnsContextToggle } from "./membersPanelControl";
 import { writeLastTextChannel } from "./lastTextChannel";
 import { callChatChannel, landingChannel, rememberChannel,
   rememberedChannel } from "./spaceLanding";
@@ -864,6 +866,11 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   );
 
   const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
+  // The room header's people icon is the one control for the context column on a channel page,
+  // as in Discord; the shell's title-bar toggle leaves its slot empty there. A voice or app
+  // channel has no room header, so the title-bar toggle keeps working as on every other page.
+  useOwnContextToggle(!unsynced && channelHeaderOwnsContextToggle(channel?.channelType ?? null));
+  const membersControlsId = contextColumn.mode === "overlay" ? "hub-shell-context-overlay" : "hub-shell-context";
   let stageHeader: ReactNode = null;
   if (textChannel !== null) {
     stageHeader = (
@@ -874,6 +881,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         categoryName={categories.find((category) => category.categoryId === textChannel.categoryId)?.name ?? null}
         membersOpen={membersShown}
         onToggleMembers={toggleMembers}
+        membersControlsId={membersControlsId}
         pinsOpen={pinsShown}
         onTogglePins={togglePins}
         sharedOpen={sharedShown}

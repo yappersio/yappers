@@ -122,12 +122,8 @@ export const screenShareMessages = {
   privacyModeHint:
     "Relays only, so up to 1080p at 30 fps.",
   onlyThisCall: "Only people in this call can watch.",
-  pickerNext: (surface: "monitor" | "window" | "device") =>
-    surface === "device"
-      ? "The stream starts with the device you chose."
-      : surface === "window"
-        ? "Next, your system asks which window to share."
-        : "Next, your system asks which screen to share.",
+  pickerNextDevice: "The stream starts with the device you chose.",
+  pickerNextSystem: "Next, your system asks which screen or window to share.",
   includeSound: "Include sound",
   includeSoundHint: "All computer audio except Yappers",
   goLive: "Go live",

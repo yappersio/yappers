@@ -143,6 +143,10 @@ pub struct GovernanceJoinLink {
     pub expires_at_ms: Option<u64>,
     pub max_uses: Option<u16>,
     pub requires_approval: bool,
+    /// The server-mirror role the link names, when it carries one. This build
+    /// refuses every join through such a link until the mirror feature defines
+    /// the role, so the record's meaning cannot differ between builds.
+    pub mirror_role: Option<RoomOperationId>,
 }
 
 /// An open offer of the Space's ownership (ADR 0063): its id, the account
@@ -3454,7 +3458,8 @@ impl GovernanceState {
         let used_up = link
             .max_uses
             .is_some_and(|max_uses| self.join_link_uses(link_operation_id) >= u32::from(max_uses));
-        !self.join_link_revoked(link_operation_id)
+        link.mirror_role.is_none()
+            && !self.join_link_revoked(link_operation_id)
             && link
                 .expires_at_ms
                 .is_none_or(|expires_at_ms| now_ms < expires_at_ms)

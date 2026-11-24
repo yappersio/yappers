@@ -435,10 +435,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       if result["requiresUnlock"] as? Bool != true { prepare(false); return }
       let context = LAContext()
       self.authentication[uuid] = context
-      let tr = Locale.preferredLanguages.first?.hasPrefix("tr") == true
       // This proves the phone owner for a call, and never unlocks the app or vault.
       context.evaluatePolicy(.deviceOwnerAuthentication,
-        localizedReason: tr ? "Aramayı yanıtlamak için telefonunun kilidini aç." : "Unlock your phone to answer the call.") { [weak self] success, _ in
+        localizedReason: NSLocalizedString("CALL_UNLOCK_REASON", comment: "")) { [weak self] success, _ in
         DispatchQueue.main.async {
           self?.authentication.removeValue(forKey: uuid)?.invalidate()
           if success { prepare(true) } else { action.fail() }

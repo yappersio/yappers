@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 // A made-up phrase: assertions compare it and answer true or false, so a failing test never prints it.
 const WORDS = "one two three four five six seven eight nine ten eleven twelve";
 const HEADER = "Keep this file safe.";
-type Save = (words: string, header: string) => Promise<SavedFile | null>;
+type Save = (words: string, header: string, filterName: string) => Promise<SavedFile | null>;
 const CODES = [
   "save_file_busy",
   "save_file_write_failed",
@@ -23,17 +23,18 @@ const CODES = [
 describe("runSaveWords (test round 1, J)", () => {
   it("hands the words and the warning to the save dialog and answers where the file went", async () => {
     const save = vi.fn<Save>(async () => ({ destination: "/home/deniz/hub-recovery-words.txt" }));
-    await expect(runSaveWords(WORDS, HEADER, save)).resolves.toEqual({
+    await expect(runSaveWords(WORDS, HEADER, "Text", save)).resolves.toEqual({
       kind: "saved",
       destination: "/home/deniz/hub-recovery-words.txt",
     });
-    const [words, header] = save.mock.calls[0] ?? [];
+    const [words, header, filterName] = save.mock.calls[0] ?? [];
     expect(words === WORDS).toBe(true);
     expect(header).toBe(HEADER);
+    expect(filterName).toBe("Text");
   });
 
   it("says nothing was saved when the user cancelled the dialog", async () => {
-    await expect(runSaveWords(WORDS, HEADER, async () => null)).resolves.toEqual({ kind: "cancelled" });
+    await expect(runSaveWords(WORDS, HEADER, "Text", async () => null)).resolves.toEqual({ kind: "cancelled" });
   });
 
   it("turns a refusal into its code, and never throws", async () => {
@@ -41,12 +42,12 @@ describe("runSaveWords (test round 1, J)", () => {
       const refuse: Save = async () => {
         throw { code };
       };
-      await expect(runSaveWords(WORDS, HEADER, refuse)).resolves.toEqual({ kind: "failed", code });
+      await expect(runSaveWords(WORDS, HEADER, "Text", refuse)).resolves.toEqual({ kind: "failed", code });
     }
     const broken: Save = async () => {
       throw new Error("boom");
     };
-    await expect(runSaveWords(WORDS, HEADER, broken)).resolves.toEqual({
+    await expect(runSaveWords(WORDS, HEADER, "Text", broken)).resolves.toEqual({
       kind: "failed",
       code: "backend_unavailable",
     });
@@ -57,9 +58,9 @@ describe("runSaveWords (test round 1, J)", () => {
       throw { code: "save_file_write_failed", detail: WORDS };
     };
     const results = [
-      await runSaveWords(WORDS, HEADER, failing),
-      await runSaveWords(WORDS, HEADER, async () => ({ destination: "out.txt" })),
-      await runSaveWords(WORDS, HEADER, async () => null),
+      await runSaveWords(WORDS, HEADER, "Text", failing),
+      await runSaveWords(WORDS, HEADER, "Text", async () => ({ destination: "out.txt" })),
+      await runSaveWords(WORDS, HEADER, "Text", async () => null),
     ];
     expect(JSON.stringify(results).includes("seven")).toBe(false);
   });

@@ -5,7 +5,8 @@ import { parseMailboxChecks, type MailboxSettings } from "../../bridge/mailboxSe
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { typedTextMatches } from "../../shared/ui/overlay/confirmQueue";
 import { MailboxSettingsView, mailboxChangeInput, mailboxChecksPassed } from "./SettingsMailboxSection";
-import { mailboxSwitchCopy } from "./mailboxSwitchCopy";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const settings: MailboxSettings = { accountId: "a".repeat(64), canChange: true, pendingDevices: 0, status: "configured", deliveryHealth: "healthy",
@@ -15,10 +16,11 @@ function markup(locale: "en" | "tr", current = settings) {
     <MailboxSettingsView settings={current} loading={false} loadError={null} onRetry={() => {}} />
   </I18nProvider>);
 }
+const switchText = (locale: "en" | "tr") => (locale === "tr" ? trCatalog : enCatalog).mailbox.switch;
 describe.each(["en", "tr"] as const)("mailbox change in %s", locale => {
   it("puts administration in collapsed Advanced with all three choices", () => {
     const html = markup(locale);
-    const text = mailboxSwitchCopy[locale];
+    const text = switchText(locale);
     expect(html).toContain(text.advanced);
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('hidden=""');
@@ -27,12 +29,12 @@ describe.each(["en", "tr"] as const)("mailbox change in %s", locale => {
   });
   it("shows the account ID but requires the main device for a change", () => {
     const html = markup(locale, { ...settings, canChange: false });
-    expect(html).toContain(mailboxSwitchCopy[locale].main);
+    expect(html).toContain(switchText(locale).main);
     expect(html).toContain(settings.accountId);
     expect(html).not.toContain('value="custom"');
   });
   it("uses the precise case-sensitive typed phrase and all six check labels", () => {
-    const text = mailboxSwitchCopy[locale];
+    const text = switchText(locale);
     expect(typedTextMatches(text.phrase, text.phrase)).toBe(true);
     expect(typedTextMatches(text.phrase.toLowerCase(), text.phrase)).toBe(false);
     expect(text.summary.length).toBeGreaterThan(200);

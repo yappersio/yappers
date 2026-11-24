@@ -901,6 +901,7 @@ fn a_message_names_its_mini_app_only_through_its_own_bundle_attachment() {
         content_id,
         manifest_name: hub_core::bounded::BoundedString::new("Checklist".to_owned()).unwrap(),
         icon_hash: None,
+        bundle_hash: [6; 32],
     };
     let mut value = payload(None, vec![reference_value()]);
     assert!(value.app().is_none());
