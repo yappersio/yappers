@@ -32,10 +32,11 @@
 //! request through another link is kept beside it without lifting it. A denial
 //! is no pending request: no listing shows it. Denials and pending requests share
 //! the quotas. A new row in a full book takes the place of a stale pending
-//! request (expired, dated in the future, or unreadable). US-08: a current
-//! pending request never gives way, so no requester is dropped unseen: a full
-//! book refuses the new request instead (the requester is told to retry later)
-//! and counts the refusal for whoever decides ([`RoomScopedJoinRefusals`]). A
+//! request (expired, dated in the future, or unreadable), else of the current
+//! pending request with the earliest signed time (tie-broken by key), so a
+//! stranger fleet cannot refuse every later requester for a month. Only a book
+//! with nothing to give up refuses and counts the refusal for whoever decides
+//! ([`RoomScopedJoinRefusals`]). A
 //! new denial may take the place of the room's oldest denial, and a new request
 //! only in a book that holds no current pending request of the room: the one
 //! this book wrote first. The book keeps that order -- the room's denials
@@ -459,6 +460,9 @@ struct RoomUsage {
     stale: Option<Vec<u8>>,
     /// Whether the room holds a current (not stale) pending request.
     holds_pending: bool,
+    /// The current pending request with the earliest signed time, tie-broken by key: the
+    /// row a full book gives up for a new request.
+    first_pending: Option<(u64, Vec<u8>)>,
     /// The room's denial this book wrote first: never one the requester's signed time picks
     /// (LOW-6).
     first_denial: Option<(u64, Vec<u8>)>,
@@ -474,6 +478,7 @@ fn room_usage(
         rows: 0,
         stale: None,
         holds_pending: false,
+        first_pending: None,
         first_denial: None,
         last_denial_order: 0,
     };
@@ -493,6 +498,14 @@ fn room_usage(
                     usage.stale.get_or_insert_with(|| key.value().to_vec());
                 } else {
                     usage.holds_pending = true;
+                    let candidate = (at, key.value().to_vec());
+                    if usage
+                        .first_pending
+                        .as_ref()
+                        .is_none_or(|first| candidate < *first)
+                    {
+                        usage.first_pending = Some(candidate);
+                    }
                 }
             }
             Err(_) => {
@@ -526,9 +539,11 @@ enum Freed {
 }
 
 /// Frees one row for a new one when the room's book or the store is full: a stale pending
-/// request, else the room's first denial -- for a new request only in a book with no current
-/// pending request (LOW-6). A current pending request never gives way (US-08). `false` when the
-/// book is full and holds nothing to give up: the caller refuses the new row.
+/// request, else for a new request the current pending request with the earliest signed time
+/// (so a stranger fleet cannot refuse every later peer for the request's whole lifetime), else
+/// the room's first denial -- for a new request only in a book with no current pending request
+/// (LOW-6). `false` when the book is full and holds nothing to give up: the caller refuses the
+/// new row.
 fn make_room(
     write: &redb::WriteTransaction,
     room: &RoomUsage,
@@ -542,6 +557,14 @@ fn make_room(
         return Ok(true);
     }
     if let Some(key) = room.stale.as_ref() {
+        write
+            .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+            .remove(key.as_slice())?;
+        return Ok(true);
+    }
+    if freed == Freed::Request
+        && let Some((_, key)) = room.first_pending.as_ref()
+    {
         write
             .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
             .remove(key.as_slice())?;
@@ -902,10 +925,11 @@ mod tests {
         );
     }
 
-    /// US-08: a full room refuses a new request instead of dropping a current pending one, and
-    /// counts the refusal; a refresh of a stored request never trips the bound.
+    /// A full room takes a new request by retiring the current pending request with the
+    /// earliest signed time, so strangers cannot lock the book for the request lifetime. A
+    /// refresh of a stored request never trips the bound.
     #[test]
-    fn a_full_room_refuses_a_new_request_and_counts_it_without_evicting() {
+    fn a_full_room_replaces_the_oldest_request_instead_of_refusing_a_new_one() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let room_id = RoomId::from_bytes([4; 32]);
@@ -935,19 +959,38 @@ mod tests {
             RoomScopedJoinRequestPut::Refreshed
         );
 
-        // A new row past the bound is refused; every pending request stays.
-        let before = store.room_scoped_join_requests(room_id).unwrap();
-        for _ in 0..2 {
-            let overflow = signed(room_id, AccountId::from_bytes([0xAA; 32]), base, "Ada");
-            assert!(matches!(
-                store.put_signed_room_scoped_join_request(room_id, &overflow),
-                Err(RoomScopedJoinRequestError::RoomQuotaExceeded { room_id: full }) if full == room_id
-            ));
+        // New rows past the bound replace the earliest signed requests, not a refusal.
+        let newest = [
+            AccountId::from_bytes([0xAA; 32]),
+            AccountId::from_bytes([0xAB; 32]),
+        ];
+        for (offset, account) in newest.into_iter().enumerate() {
+            let overflow = signed(room_id, account, base + 20_000 + offset as u64, "Ada");
+            assert_eq!(
+                store
+                    .put_signed_room_scoped_join_request(room_id, &overflow)
+                    .unwrap(),
+                RoomScopedJoinRequestPut::Inserted
+            );
         }
-        assert_eq!(store.room_scoped_join_requests(room_id).unwrap(), before);
-        let refusals = store.room_scoped_join_refusals(room_id).unwrap();
-        assert_eq!(refusals.count, 2);
-        assert!(refusals.last_refused_at_ms >= base);
+        let held = store.room_scoped_join_requests(room_id).unwrap();
+        assert_eq!(held.len(), MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM);
+        for account in newest {
+            assert!(
+                held.iter()
+                    .any(|request| request.requester_account_id == account)
+            );
+        }
+        assert!(
+            !held
+                .iter()
+                .any(|request| request.requester_account_id == nth_account(1)),
+            "the two oldest current requests gave way"
+        );
+        assert_eq!(
+            store.room_scoped_join_refusals(room_id).unwrap(),
+            RoomScopedJoinRefusals::default()
+        );
         assert_eq!(
             store
                 .room_scoped_join_refusals(RoomId::from_bytes([5; 32]))
@@ -956,15 +999,18 @@ mod tests {
             0
         );
 
-        // A relayed request to a full book is refused too, and not counted here: the device it
-        // was first made to counts it.
-        let relayed = signed(room_id, AccountId::from_bytes([0xAB; 32]), base, "Ada");
+        // A relayed request to a full book replaces the next oldest request too, and is not
+        // counted as a refusal.
+        let relayed = signed(room_id, AccountId::from_bytes([0xAC; 32]), base, "Ada");
         assert!(
             store
                 .merge_room_scoped_join_request(room_id, &relayed)
-                .is_err()
+                .unwrap()
         );
-        assert_eq!(store.room_scoped_join_refusals(room_id).unwrap().count, 2);
+        assert_eq!(
+            store.room_scoped_join_refusals(room_id).unwrap(),
+            RoomScopedJoinRefusals::default()
+        );
 
         // Once a request is resolved, the next one fits.
         store
@@ -974,7 +1020,7 @@ mod tests {
             store
                 .put_signed_room_scoped_join_request(
                     room_id,
-                    &signed(room_id, AccountId::from_bytes([0xAA; 32]), base, "Ada"),
+                    &signed(room_id, AccountId::from_bytes([0xAD; 32]), base, "Ada"),
                 )
                 .unwrap(),
             RoomScopedJoinRequestPut::Inserted
@@ -1060,10 +1106,10 @@ mod tests {
         );
     }
 
-    /// A full room holding current pending requests gives up neither them nor its denials for a
-    /// new request (US-08, LOW-6).
+    /// A full room keeps its denials while replacing the earliest current pending request for
+    /// a new one (LOW-6).
     #[test]
-    fn a_full_room_keeps_its_denials_and_pending_requests() {
+    fn a_full_room_keeps_its_denials_while_replacing_a_pending_request() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let room_id = RoomId::from_bytes([6; 32]);
@@ -1087,23 +1133,29 @@ mod tests {
                 .deny_room_scoped_join_request(room_id, nth_account(0), link, now)
                 .unwrap()
         );
-        assert!(matches!(
-            store.put_signed_room_scoped_join_request(
-                room_id,
-                &signed(room_id, AccountId::from_bytes([0xAC; 32]), now - 100, "Ada"),
-            ),
-            Err(RoomScopedJoinRequestError::RoomQuotaExceeded { .. })
-        ));
+        let newest = AccountId::from_bytes([0xAC; 32]);
+        assert_eq!(
+            store
+                .put_signed_room_scoped_join_request(
+                    room_id,
+                    &signed(room_id, newest, now - 100, "Ada"),
+                )
+                .unwrap(),
+            RoomScopedJoinRequestPut::Inserted
+        );
         assert!(
             store
                 .room_scoped_join_denial(room_id, nth_account(0))
                 .unwrap()
                 .is_some()
         );
+        let held = store.room_scoped_join_requests(room_id).unwrap();
         assert!(
-            store
-                .room_scoped_join_requests(room_id)
-                .unwrap()
+            held.iter()
+                .any(|request| request.requester_account_id == newest)
+        );
+        assert!(
+            !held
                 .iter()
                 .any(|request| request.requester_account_id == nth_account(1))
         );
