@@ -35,8 +35,11 @@ const ICON_HOSTS: &[&str] = &[
     "raw.githubusercontent.com",
     "github.com",
     "objects.githubusercontent.com",
+    "yappers.io",
 ];
-const APP_HOSTS: &[&str] = &["github.com", "objects.githubusercontent.com"];
+const APP_HOSTS: &[&str] = &["github.com", "objects.githubusercontent.com", "yappers.io"];
+/// The only path prefix `yappers.io` may serve an icon or a bundle from.
+const YAPPERS_APP_PREFIX: &str = "/yapps/";
 
 /// The catalog's localized text: a map of BCP-47-ish language key to text.
 /// `en` is required; any other language is kept, and the renderer picks the
@@ -145,20 +148,23 @@ impl CatalogError {
     }
 }
 
-/// Verify the exact catalog bytes against the pinned key, then keep every valid
-/// app. The signature is checked before any JSON is parsed; a broken or invalid
-/// entry is skipped alone, never the whole catalog.
+/// Verify the exact catalog bytes against any pinned key (main or backup),
+/// then keep every valid app. The signature is checked before any JSON is
+/// parsed; a broken or invalid entry is skipped alone, never the whole catalog.
+/// The matching key is returned so the caller shows its fingerprint.
 pub(crate) fn verify_catalog(
     bytes: &[u8],
     signature: &[u8],
-    key: &VerifyingKey,
-) -> Result<Vec<CatalogApp>, CatalogError> {
+    keys: &[VerifyingKey],
+) -> Result<(Vec<CatalogApp>, VerifyingKey), CatalogError> {
     if bytes.len() > MAX_CATALOG_BYTES {
         return Err(CatalogError::OversizeCatalog);
     }
     let signature = decode_signature(signature)?;
-    key.verify_strict(bytes, &signature)
-        .map_err(|_| CatalogError::BadSignature)?;
+    let key = keys
+        .iter()
+        .find(|key| key.verify_strict(bytes, &signature).is_ok())
+        .ok_or(CatalogError::BadSignature)?;
 
     #[derive(Deserialize)]
     struct CatalogFile {
@@ -181,7 +187,7 @@ pub(crate) fn verify_catalog(
         }
         kept.push(app);
     }
-    Ok(kept)
+    Ok((kept, *key))
 }
 
 /// `catalog.sig` is 128 lowercase hex characters and may end with whitespace.
@@ -341,7 +347,7 @@ fn valid_licence(value: &str) -> bool {
 
 fn valid_icon_url(value: &str) -> bool {
     parse_https(value).is_some_and(|url| {
-        url.fragment().is_none() && https_host(&url, ICON_HOSTS) && url.path().len() > 1
+        url.fragment().is_none() && https_host(&url, ICON_HOSTS) && allowed_asset_path(&url)
     })
 }
 
@@ -349,8 +355,9 @@ fn valid_source_url(value: &str) -> bool {
     parse_https(value).is_some()
 }
 
-/// Only a GitHub release asset or GitHub's resolved asset host may serve a
-/// `.xdc`; the check is applied again to the final URL after redirects.
+/// Only a GitHub release asset, GitHub's resolved asset host, or a file under
+/// `yappers.io/yapps/` may serve a `.xdc`; the check is applied again to the
+/// final URL after redirects.
 pub(crate) fn valid_release_url(value: &str) -> bool {
     parse_https(value).is_some_and(|url| is_release_asset(&url))
 }
@@ -362,8 +369,19 @@ pub(crate) fn is_release_asset(url: &Url) -> bool {
     match url.host_str() {
         Some("objects.githubusercontent.com") => url.path().len() > 1,
         Some("github.com") => release_path(url),
+        Some("yappers.io") => yappers_path(url),
         _ => false,
     }
+}
+
+/// `yappers.io` serves a Yapp or its icon only below `/yapps/`.
+fn yappers_path(url: &Url) -> bool {
+    url.path().starts_with(YAPPERS_APP_PREFIX) && url.path().len() > YAPPERS_APP_PREFIX.len()
+}
+
+/// GitHub serves any file from its hosts; `yappers.io` only below `/yapps/`.
+fn allowed_asset_path(url: &Url) -> bool {
+    url.path().len() > 1 && (url.host_str() != Some("yappers.io") || yappers_path(url))
 }
 
 fn release_path(url: &Url) -> bool {
@@ -436,15 +454,13 @@ mod tests {
             id: id.to_owned(),
             name: localized("Checklist", "Yapılacaklar"),
             description: localized("A shared list.", "Ortak bir liste."),
-            icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icons/checklist.png"
-                .to_owned(),
+            icon: "https://yappers.io/yapps/icons/checklist.png".to_owned(),
             version: "1.0.0".to_owned(),
-            url: "https://github.com/yappers/yappers-apps/releases/download/apps-v1/checklist.xdc"
-                .to_owned(),
+            url: "https://yappers.io/yapps/checklist.xdc".to_owned(),
             sha256: "a".repeat(64),
             size: 62_743,
             licence: "MIT".to_owned(),
-            source: "https://github.com/yappers/yappers-apps".to_owned(),
+            source: "https://github.com/yappersio/yappers-official-yapps".to_owned(),
             min_api: 1,
         }
     }
@@ -464,7 +480,9 @@ mod tests {
     fn a_catalog_signed_by_the_test_key_verifies() {
         let apps = vec![sample_app("org.yappers.checklist")];
         let (bytes, signature) = signed(&apps);
-        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        let verified = verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()])
+            .unwrap()
+            .0;
         assert_eq!(verified.len(), 1);
         assert_eq!(verified[0].id, "org.yappers.checklist");
     }
@@ -476,7 +494,7 @@ mod tests {
         let last = bytes.len() - 1;
         bytes[last] ^= 1;
         assert_eq!(
-            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()]),
             Err(CatalogError::BadSignature)
         );
     }
@@ -486,7 +504,54 @@ mod tests {
         let apps = vec![sample_app("org.yappers.checklist")];
         let (bytes, signature) = signed(&apps);
         assert_eq!(
-            verify_catalog(&bytes, &signature, &signing_key(8).verifying_key()),
+            verify_catalog(&bytes, &signature, &[signing_key(8).verifying_key()]),
+            Err(CatalogError::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_catalog_verifies_under_the_main_or_the_backup_key() {
+        let apps = vec![sample_app("org.yappers.checklist")];
+        let main = signing_key(7);
+        let backup = signing_key(8);
+        let (bytes, signature) = signed(&apps);
+        let keys = [main.verifying_key(), backup.verifying_key()];
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &keys).unwrap().1,
+            main.verifying_key()
+        );
+        let backup_signature = data_encoding::HEXLOWER
+            .encode(backup.sign(&bytes).to_bytes().as_ref())
+            .into_bytes();
+        assert_eq!(
+            verify_catalog(&bytes, &backup_signature, &keys).unwrap().1,
+            backup.verifying_key()
+        );
+    }
+
+    #[test]
+    fn a_signature_under_neither_pinned_key_is_refused() {
+        let apps = vec![sample_app("org.yappers.checklist")];
+        let (bytes, _signature) = signed(&apps);
+        let keys = [
+            signing_key(7).verifying_key(),
+            signing_key(8).verifying_key(),
+        ];
+        let stranger = data_encoding::HEXLOWER
+            .encode(signing_key(9).sign(&bytes).to_bytes().as_ref())
+            .into_bytes();
+        assert_eq!(
+            verify_catalog(&bytes, &stranger, &keys),
+            Err(CatalogError::BadSignature)
+        );
+    }
+
+    #[test]
+    fn no_configured_key_refuses_the_catalog() {
+        let apps = vec![sample_app("org.yappers.checklist")];
+        let (bytes, signature) = signed(&apps);
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &[]),
             Err(CatalogError::BadSignature)
         );
     }
@@ -497,7 +562,7 @@ mod tests {
         let (bytes, mut signature) = signed(&apps);
         signature[0] ^= 1;
         assert_eq!(
-            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()]),
             Err(CatalogError::BadSignature)
         );
     }
@@ -507,14 +572,14 @@ mod tests {
         let apps = vec![sample_app("org.yappers.checklist")];
         let (bytes, mut signature) = signed(&apps);
         signature.push(b'\n');
-        assert!(verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).is_ok());
+        assert!(verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()]).is_ok());
     }
 
     #[test]
     fn an_oversized_catalog_is_refused_before_parsing() {
         let bytes = vec![b' '; MAX_CATALOG_BYTES + 1];
         assert_eq!(
-            verify_catalog(&bytes, &[0; 128], &signing_key(7).verifying_key()),
+            verify_catalog(&bytes, &[0; 128], &[signing_key(7).verifying_key()]),
             Err(CatalogError::OversizeCatalog)
         );
     }
@@ -526,7 +591,7 @@ mod tests {
             .collect();
         let (bytes, signature) = signed(&apps);
         assert_eq!(
-            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()]),
             Err(CatalogError::TooManyApps)
         );
     }
@@ -537,8 +602,9 @@ mod tests {
         app.url = "https://example.com/checklist.xdc".to_owned();
         let (bytes, signature) = signed(&[app]);
         assert!(
-            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key())
+            verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()])
                 .unwrap()
+                .0
                 .is_empty()
         );
     }
@@ -549,8 +615,9 @@ mod tests {
         app.icon = "https://example.com/icon.png".to_owned();
         let (bytes, signature) = signed(&[app]);
         assert!(
-            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key())
+            verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()])
                 .unwrap()
+                .0
                 .is_empty()
         );
     }
@@ -583,8 +650,9 @@ mod tests {
             mutate(&mut app);
             let (bytes, signature) = signed(&[app]);
             assert!(
-                verify_catalog(&bytes, &signature, &signing_key(7).verifying_key())
+                verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()])
                     .unwrap()
+                    .0
                     .is_empty()
             );
         }
@@ -596,7 +664,9 @@ mod tests {
             sample_app("org.yappers.checklist"),
             sample_app("org.yappers.checklist"),
         ]);
-        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        let verified = verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()])
+            .unwrap()
+            .0;
         assert_eq!(verified.len(), 1);
         assert_eq!(verified[0].id, "org.yappers.checklist");
     }
@@ -611,7 +681,9 @@ mod tests {
             "apps": [value],
             "later": { "permissions": ["net"] }
         }));
-        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        let verified = verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()])
+            .unwrap()
+            .0;
         assert_eq!(verified.len(), 1);
         assert_eq!(
             verified[0].name.0.get("de").map(String::as_str),
@@ -625,7 +697,9 @@ mod tests {
         app.name.0.remove("en");
         let good = sample_app("org.yappers.good");
         let (bytes, signature) = signed(&[app, good]);
-        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        let verified = verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()])
+            .unwrap()
+            .0;
         assert_eq!(verified.len(), 1);
         assert_eq!(verified[0].id, "org.yappers.good");
     }
@@ -660,7 +734,9 @@ mod tests {
                 serde_json::to_value(&good).unwrap()
             ]
         }));
-        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        let verified = verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()])
+            .unwrap()
+            .0;
         let ids: Vec<&str> = verified.iter().map(|app| app.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -671,11 +747,13 @@ mod tests {
     }
 
     #[test]
-    fn only_github_release_assets_pass_the_url_allowlist() {
+    fn only_github_release_assets_and_yappers_yapps_paths_pass_the_url_allowlist() {
         for valid in [
-            "https://github.com/yappers/yappers-apps/releases/download/apps-v1/checklist.xdc",
+            "https://github.com/yappersio/yappers-official-yapps/releases/download/apps-v1/checklist.xdc",
             "https://github.com/o/r/releases/download/v1/app.xdc",
             "https://objects.githubusercontent.com/github-production-release-asset/app.xdc?X-Amz-Signature=x",
+            "https://yappers.io/yapps/checklist.xdc",
+            "https://yappers.io/yapps/apps/v1/checklist.xdc",
         ] {
             assert!(valid_release_url(valid), "{valid} must be allowed");
         }
@@ -690,8 +768,31 @@ mod tests {
             "https://objects.githubusercontent.com/",
             "file:///C:/app.xdc",
             "https://github.com/o/r/releases/download/v1/app.xdc#fragment",
+            "https://yappers.io/other/checklist.xdc",
+            "https://yappers.io/yapps",
+            "https://yappers.io/yapps/",
+            "https://yappers.io/yapps/checklist.xdc#fragment",
         ] {
             assert!(!valid_release_url(refused), "{refused} must be refused");
+        }
+    }
+
+    #[test]
+    fn an_icon_follows_the_same_yappers_path_rule() {
+        for valid in [
+            "https://yappers.io/yapps/icons/checklist.png",
+            "https://raw.githubusercontent.com/yappersio/yappers-official-yapps/main/icon.png",
+            "https://github.com/o/r/raw/main/icon.png",
+        ] {
+            assert!(valid_icon_url(valid), "{valid} must be allowed");
+        }
+        for refused in [
+            "https://yappers.io/icons/checklist.png",
+            "https://yappers.io/yapps/",
+            "https://yappers.io/yapps",
+            "https://example.com/yapps/icons/checklist.png",
+        ] {
+            assert!(!valid_icon_url(refused), "{refused} must be refused");
         }
     }
 

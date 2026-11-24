@@ -10,18 +10,12 @@ use crate::webxdc_catalog::format::{
 };
 use crate::webxdc_catalog::key;
 
-/// The catalog release location. The owner's `yappers-apps` repository must
-/// publish both files here; no renderer input can change either URL.
-pub(crate) const CATALOG_JSON_URL: &str =
-    "https://raw.githubusercontent.com/yappers/yappers-apps/main/catalog.json";
-pub(crate) const CATALOG_SIG_URL: &str =
-    "https://raw.githubusercontent.com/yappers/yappers-apps/main/catalog.sig";
+/// The catalog release location on our own domain; no renderer input can
+/// change either URL.
+pub(crate) const CATALOG_JSON_URL: &str = "https://yappers.io/yapps/catalog.json";
+pub(crate) const CATALOG_SIG_URL: &str = "https://yappers.io/yapps/catalog.sig";
 
-const CATALOG_HOSTS: &[&str] = &[
-    "raw.githubusercontent.com",
-    "github.com",
-    "objects.githubusercontent.com",
-];
+const CATALOG_HOSTS: &[&str] = &["yappers.io"];
 /// The connect and idle-read bound. The catalog adds a total deadline on top;
 /// the download does not, so a slow but progressing 10 MiB body can finish.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,10 +24,13 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// an arbitrary host.
 const MAX_REDIRECTS: usize = 5;
 
-/// Fetch and verify the catalog. The pinned key is checked before any socket is
-/// opened, so an unconfigured build leaks nothing.
+/// Fetch and verify the catalog. The pinned keys are checked before any socket
+/// is opened, so an unconfigured build leaks nothing.
 pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String), CatalogError> {
-    let key = key::pinned_key().ok_or(CatalogError::NotConfigured)?;
+    let keys = key::pinned_keys();
+    if keys.is_empty() {
+        return Err(CatalogError::NotConfigured);
+    }
     let client = catalog_client()?;
     let bytes = get_bytes(
         &client,
@@ -51,7 +48,7 @@ pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String),
         CatalogError::OversizeSignature,
     )
     .await?;
-    let apps = format::verify_catalog(&bytes, &signature, &key)?;
+    let (apps, key) = format::verify_catalog(&bytes, &signature, &keys)?;
     Ok((apps, format::sha256_hex(&bytes), key::fingerprint(&key)))
 }
 
@@ -250,15 +247,27 @@ mod tests {
                 ("en".to_owned(), "A shared list.".to_owned()),
                 ("tr".to_owned(), "Ortak bir liste.".to_owned()),
             ])),
-            icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icon.png".to_owned(),
+            icon: "https://yappers.io/yapps/icons/checklist.png".to_owned(),
             version: "1.0.0".to_owned(),
-            url: "https://github.com/yappers/yappers-apps/releases/download/v1/a.xdc".to_owned(),
+            url: "https://yappers.io/yapps/a.xdc".to_owned(),
             sha256,
             size,
             licence: "MIT".to_owned(),
-            source: "https://github.com/yappers/yappers-apps".to_owned(),
+            source: "https://github.com/yappersio/yappers-official-yapps".to_owned(),
             min_api: 1,
         }
+    }
+
+    #[test]
+    fn the_catalog_lives_on_our_own_domain() {
+        assert_eq!(CATALOG_JSON_URL, "https://yappers.io/yapps/catalog.json");
+        assert_eq!(CATALOG_SIG_URL, "https://yappers.io/yapps/catalog.sig");
+        assert!(catalog_host(&Url::parse(CATALOG_JSON_URL).unwrap()));
+        assert!(catalog_host(&Url::parse(CATALOG_SIG_URL).unwrap()));
+        assert!(!catalog_host(
+            &Url::parse("https://raw.githubusercontent.com/yappers/yappers-apps/main/catalog.json")
+                .unwrap()
+        ));
     }
 
     #[test]
