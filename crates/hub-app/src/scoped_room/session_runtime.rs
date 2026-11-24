@@ -581,6 +581,9 @@ const REDIAL_YIELD: Duration = Duration::from_secs(5);
 /// blocked it -- one anti-entropy interval, so a rotation is not undone at
 /// once.
 const PEER_DONE_RETRY: Duration = Duration::from_secs(30);
+/// A peer that closed `DORMANT` asked not to be dialed again without a wake. A dormant Space
+/// still gets its coarse catch-up; six hours matches that cadence.
+const DORMANT_RETRY: Duration = Duration::from_secs(6 * 60 * 60);
 /// SYNC-ROBUST: the least a pair waits to redial after a protocol violation,
 /// found by either side: the backoff's cap.
 const PROTOCOL_RETRY: Duration = REDIAL_BACKOFF_CAP;
@@ -989,7 +992,7 @@ pub(crate) enum ScopedRoomSessionRuntimeError {
 /// the ADR 0055 plan's slice table) will need to name.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedInviteRedemptionError {
-    #[error("Space limit reached ({limit}); leave a Space to join another")]
+    #[error("The Space directory is full ({limit} Spaces). Leave a Space to join another.")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]
     ActionAdmissionUnavailable,
@@ -1081,7 +1084,7 @@ pub enum ScopedJoinLinkRedemption {
 /// error verbatim. Connection startup failures have a bounded retry below.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedJoinLinkRedemptionError {
-    #[error("Space limit reached ({limit}); leave a Space to join another")]
+    #[error("The Space directory is full ({limit} Spaces). Leave a Space to join another.")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]
     ActionAdmissionUnavailable,
@@ -2252,6 +2255,8 @@ pub(super) enum SessionEnd {
     PeerDone,
     /// The peer refused it `BUSY`, asking for this long before a redial.
     Busy(Duration),
+    /// The peer is dormant in this Space and asked not to be dialed until a wake.
+    Dormant,
     /// The peer closed it `UNAUTHORIZED`.
     Unauthorized,
     /// A protocol violation, found by either side.
@@ -2272,6 +2277,9 @@ impl SessionEnd {
         if error.closed_unauthorized() {
             return Self::Unauthorized;
         }
+        if error.closed_dormant() {
+            return Self::Dormant;
+        }
         match error {
             sync::ScopedSyncError::ClosedByPeer { .. }
             | sync::ScopedSyncError::Protocol(_)
@@ -2287,6 +2295,7 @@ impl SessionEnd {
         match self {
             Self::PeerDone => Some(PEER_DONE_RETRY),
             Self::Busy(retry_after) => Some(retry_after),
+            Self::Dormant => Some(DORMANT_RETRY),
             Self::Unauthorized if sibling => None,
             Self::Unauthorized => Some(UNAUTHORIZED_RETRY),
             Self::Protocol => Some(PROTOCOL_RETRY),
@@ -2298,7 +2307,7 @@ impl SessionEnd {
     #[cfg(any(test, feature = "scale-lab"))]
     fn event(self) -> super::metrics::SessionEvent {
         match self {
-            Self::PeerDone => super::metrics::SessionEvent::EndedByPeer,
+            Self::PeerDone | Self::Dormant => super::metrics::SessionEvent::EndedByPeer,
             Self::Busy(_) => super::metrics::SessionEvent::EndedBusy,
             Self::Unauthorized => super::metrics::SessionEvent::EndedUnauthorized,
             Self::Protocol => super::metrics::SessionEvent::EndedProtocol,
@@ -5604,6 +5613,7 @@ async fn reap_finished_sessions(
                 match end {
                     SessionEnd::PeerDone => crate::lab_support::LabRotationReason::EndedByPeer,
                     SessionEnd::Busy(_)
+                    | SessionEnd::Dormant
                     | SessionEnd::Unauthorized
                     | SessionEnd::Protocol
                     | SessionEnd::Transport => crate::lab_support::LabRotationReason::Other,

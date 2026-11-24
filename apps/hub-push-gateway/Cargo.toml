@@ -16,6 +16,7 @@ clap.workspace = true
 data-encoding.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
+hub-ops-stats.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider", "http2", "json"] }
 ring = "=0.17.14"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }

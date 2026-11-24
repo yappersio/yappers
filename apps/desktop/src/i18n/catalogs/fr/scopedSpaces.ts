@@ -81,6 +81,9 @@ export const scopedSpacesMessages = {
   dashboardNoVoice: "Aucun salon vocal en direct.",
   dashboardLoading: "Chargement de l'activité des Spaces\u2026",
   dashboardRefreshFailed: "L'activité des Spaces n'a pas pu être actualisée.",
+  directoryOverflowTitle: "Répertoire des Spaces plein",
+  directoryOverflow: (count: number) =>
+    `${count === 1 ? "1 Space n'apparaît pas" : `${count} Spaces n'apparaissent pas`} car le répertoire des Spaces du compte est plein. Quitte un Space pour faire de la place.`,
   dashboardUnknown: "Pas encore disponible",
   dashboardOnlineUnknown: "Nombre en ligne indisponible",
   dashboardNoActivity: "Activité récente indisponible",

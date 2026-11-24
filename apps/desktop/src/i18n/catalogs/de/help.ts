@@ -244,8 +244,8 @@ export const helpMessages = {
           a: "Ein gespiegelter Space behält standardmäßig Dateien bis 25 GB; du kannst 1 GB oder mehr oder unbegrenzt einstellen. Ein Gerät kann bis zu 256 Spaces spiegeln, und nur solange Yappers läuft.",
         },
         spaceCap: {
-          q: "Wenn du das Space-Limit erreichst",
-          a: "Ein Konto kann gleichzeitig in 200 Spaces sein. Verlasse einen, bevor du einem anderen beitrittst oder einen erstellst.",
+          q: "Wenn du das Limit des Space-Verzeichnisses erreichst",
+          a: "Das Space-Verzeichnis eines Kontos fasst bis zu 1.024 Spaces. Ist es voll, werden Erstellen und Beitreten abgelehnt; verlasse zuerst einen Space. Spaces, die du längere Zeit nicht geöffnet hast, schlafen im Hintergrund und kosten fast nichts.",
         },
       },
     },

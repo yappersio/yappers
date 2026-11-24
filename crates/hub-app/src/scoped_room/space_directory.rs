@@ -385,6 +385,10 @@ pub(super) fn read_directory_with_reclaimer(
             "scoped rooms: the Space directory lists more live Spaces than it keeps; the oldest \
              are left out"
         );
+        // Never hide the overflow: the Space list shows it until the account leaves enough
+        // Spaces. This runs only when the fold changed, not on every cached read.
+        let _ =
+            app.publish_state_invalidation(account_id, [crate::StateInvalidationScope::SpaceList]);
     }
     let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
     // The evidence revision moves with every write the fold reads (a
@@ -534,6 +538,14 @@ impl ScopedRoomUseCases {
     /// the Space list when a synced record changed the directory.
     pub(crate) fn space_directory(&self) -> Result<Arc<SpaceDirectoryReduction>, ScopedRoomError> {
         local_space_directory(&self.app)
+    }
+
+    /// How many live Spaces the account's directory holds past
+    /// [`hub_core::limits::SPACE_DIRECTORY_ROOMS`], so the Space list can show the overflow
+    /// instead of hiding it. Local admission refuses at the bound; only a record another
+    /// device of the account pushed past it reaches here.
+    pub fn space_directory_overflow(&self) -> Result<usize, ScopedRoomError> {
+        Ok(self.space_directory()?.dropped())
     }
 
     /// Brings the local account's Space directory in line with this device's

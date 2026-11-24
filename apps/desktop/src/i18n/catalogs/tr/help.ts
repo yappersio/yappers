@@ -240,8 +240,8 @@ export const helpMessages: MessageCatalog["help"] = {
           a: "Aynalanan bir Space varsayılan olarak 25 GB'a kadar dosya tutar; 1 GB ya da üstünü, dilersen sınırsız seçebilirsin. Bir cihaz en fazla 256 Space'i aynalar ve yalnızca Yappers açıkken.",
         },
         spaceCap: {
-          q: "Space sınırına ulaşırsan",
-          a: "Bir hesap aynı anda 200 Space'te olabilir. Başka bir Space'e katılmadan ya da yenisini açmadan önce birinden ayrıl.",
+          q: "Space dizini sınırına ulaşırsan",
+          a: "Bir hesabın Space dizini aynı anda en fazla 1.024 Space tutar. Dolu olduğunda yeni bir Space açmak ya da katılmak reddedilir; önce birinden ayrıl. Bir süredir açmadığın Space'ler arka planda uyur ve neredeyse hiç kaynak harcamaz.",
         },
       },
     },

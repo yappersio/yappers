@@ -1225,7 +1225,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             Some(registry) => {
                 let keys = search.prepared.secrets.space_directory_dht_keys();
                 tokio::spawn(async move {
-                    super::space_dht::restore(&app, registry.as_ref(), &keys).await;
+                    super::space_dht::restore(&app, &registry, &keys).await;
                 });
             }
             None => tracing::info!("restore: no registry to read the DHT Space directory from"),

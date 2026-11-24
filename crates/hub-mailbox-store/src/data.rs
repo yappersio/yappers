@@ -123,6 +123,19 @@ pub(crate) fn charge(tx: &WriteTransaction, row: &CopyMetaRow, adding: bool) -> 
     } else {
         quota::release(&mut value, row.charged_bytes)?;
     }
+    let mut global = counters::global(tx)?;
+    global.resident_body_bytes = if adding {
+        global
+            .resident_body_bytes
+            .checked_add(row.charged_bytes)
+            .ok_or(StoreError::Integrity)?
+    } else {
+        global
+            .resident_body_bytes
+            .checked_sub(row.charged_bytes)
+            .ok_or(StoreError::Integrity)?
+    };
+    counters::put_global(tx, &global)?;
     if row.pool == PoolKind::ORDINARY {
         allocation.resident_items = value.items;
         allocation.resident_bytes = value.bytes;

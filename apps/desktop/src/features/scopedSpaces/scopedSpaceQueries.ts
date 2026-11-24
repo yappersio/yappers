@@ -52,11 +52,13 @@ export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promis
   const current = store.getState().entries[key];
   const spaces = current?.kind === "spaceList" ? current.spaces : [];
   const syncing = current?.kind === "spaceList" ? current.syncing : [];
+  const directoryOverflow = current?.kind === "spaceList" ? (current.directoryOverflow ?? 0) : 0;
   store.getState().replace(key, {
     kind: "spaceList",
     status: spaces.length > 0 ? "refreshing" : "loading",
     spaces,
     syncing,
+    directoryOverflow,
     requestGeneration: generation,
     errorCode: null,
   });
@@ -69,6 +71,7 @@ export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promis
       // A Space its owner deleted is not listed; `scopedDeletedSpaces.ts` holds it for its notice.
       spaces: liveScopedSpaces(store.getState().accountId, response.spaces),
       syncing: response.syncing,
+      directoryOverflow: response.directoryOverflow ?? 0,
       requestGeneration: generation,
       errorCode: null,
     });
@@ -79,6 +82,7 @@ export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promis
       status: "error",
       spaces,
       syncing,
+      directoryOverflow,
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });

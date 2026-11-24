@@ -126,6 +126,7 @@ impl Store {
             processed: removed
                 .checked_add(abandoned)
                 .ok_or(StoreError::Integrity)?,
+            expired_items: 0,
             // Newly abandoned/retired records may sort before the GC cursor;
             // one follow-up also reaches those after the scan wraps.
             more_due_work: moved > 0 || more_gc,
