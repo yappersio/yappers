@@ -8,8 +8,10 @@
 //! store keeps it; a clear keeps tombstones.
 //!
 //! An edit or delete whose DM has not arrived waits as a pending row naming its author, at most
-//! [`MAX_PENDING_CHANGES_PER_CONVERSATION`] per conversation (the oldest goes first; a delete that
-//! goes leaves its tombstone, so its DM never shows), and when the DM is admitted it applies or
+//! [`MAX_PENDING_CHANGES_PER_CONVERSATION`] per conversation (the oldest goes first; this
+//! account's own delete that goes leaves its tombstone, so its DM never shows, while a peer's
+//! goes without leaving this account's native tombstone or own-history delete), and when the DM
+//! is admitted it applies or
 //! is dropped. An edit's text is sealed with this device's key as
 //! it arrives, bound to the edit's own delivery, packet and time
 //! ([`super::model::EDIT_BINDING_SEQ`]), so the same sealed text moves from a pending row to the
