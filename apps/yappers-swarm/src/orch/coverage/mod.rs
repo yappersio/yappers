@@ -290,10 +290,20 @@ pub async fn run(
             Ok::<(), String>(())
         }
         .await;
+        let external_env = if external_mailbox {
+            std::env::var("HUB_SWARM_HINTS")
+                .ok()
+                .map(|hints| vec![("HUB_SWARM_HINTS".to_owned(), hints)])
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let isolated = fixture(
             exec,
             *rank,
-            stores.as_ref().map_or(&[], |s| s.env.as_slice()),
+            stores
+                .as_ref()
+                .map_or(external_env.as_slice(), |s| s.env.as_slice()),
         )
         .await;
         let result = match &isolated {
