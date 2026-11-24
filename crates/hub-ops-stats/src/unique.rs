@@ -62,6 +62,19 @@ impl UniqueSeries {
         }
     }
 
+    /// Finalizes and zeroes any period that has ended, even without new ids.
+    pub fn rotate(&self, now_ms: i64) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let State { periods, finalized } = &mut *state;
+        for (index, period) in PERIODS.iter().enumerate() {
+            if let Some(period_state) = periods.get_mut(index) {
+                rotate(period_state, *period, now_ms, self.name, finalized);
+            }
+        }
+    }
+
     /// Returns the live and finalized estimates, rotating any ended period.
     #[must_use]
     pub fn snapshot(&self, now_ms: i64) -> UniqueSnapshot {
@@ -166,6 +179,28 @@ mod tests {
         );
         assert_eq!(snapshot.current.len(), 3);
         assert!(snapshot.current.iter().all(|entry| entry.estimate == 0));
+    }
+
+    #[test]
+    fn periodic_rotation_drops_the_old_salt_without_a_new_observation() {
+        let series = UniqueSeries::new("test.unique");
+        let day = 20_000 * DAY_MS;
+        series.observe(day, b"inbox-a");
+        let old = series.salts();
+        series.rotate(day + DAY_MS);
+        let new = series.salts();
+        assert_ne!(new.first(), old.first());
+        assert!(
+            old.first().is_some_and(|salt| !new.contains(salt)),
+            "the old day salt must be gone"
+        );
+        assert!(
+            series
+                .snapshot(day + DAY_MS)
+                .finalized
+                .iter()
+                .any(|estimate| estimate.period == Period::Day)
+        );
     }
 
     #[test]

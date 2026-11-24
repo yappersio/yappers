@@ -50,16 +50,25 @@ struct Prefix {
     country: String,
 }
 
-/// A longest-prefix local GeoIP table.
+/// A longest-prefix local GeoIP table, bucketed by the first address octet(s).
 #[derive(Debug)]
 pub struct GeoIp {
-    prefixes: Vec<Prefix>,
+    v4_short: [Vec<Prefix>; 256],
+    v4_long: std::collections::HashMap<u16, Vec<Prefix>>,
+    v6_short: std::collections::HashMap<u16, Vec<Prefix>>,
+    v6_long: std::collections::HashMap<u32, Vec<Prefix>>,
 }
 
 impl GeoIp {
     /// Parses `CIDR,CC` rows. Blank lines and `#` comments are ignored.
     pub fn parse(text: &str) -> Result<Self, CountryError> {
-        let mut prefixes = Vec::new();
+        let mut v4_short: [Vec<Prefix>; 256] = std::array::from_fn(|_| Vec::new());
+        let mut v4_long: std::collections::HashMap<u16, Vec<Prefix>> =
+            std::collections::HashMap::new();
+        let mut v6_short: std::collections::HashMap<u16, Vec<Prefix>> =
+            std::collections::HashMap::new();
+        let mut v6_long: std::collections::HashMap<u32, Vec<Prefix>> =
+            std::collections::HashMap::new();
         for (index, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -99,38 +108,140 @@ impl GeoIp {
                     reason: "prefix length is too large",
                 });
             }
-            prefixes.push(Prefix {
+            let prefix = Prefix {
                 network,
                 bits,
                 country,
-            });
+            };
+            match network {
+                IpAddr::V4(address) => {
+                    let octets = address.octets();
+                    if prefix.bits < 16 {
+                        let bucket = usize::from(octets.first().copied().unwrap_or(0));
+                        if let Some(bucket) = v4_short.get_mut(bucket) {
+                            bucket.push(prefix);
+                        }
+                    } else {
+                        let key = u16::from_be_bytes([
+                            octets.first().copied().unwrap_or(0),
+                            octets.get(1).copied().unwrap_or(0),
+                        ]);
+                        v4_long.entry(key).or_default().push(prefix);
+                    }
+                }
+                IpAddr::V6(address) => {
+                    let octets = address.octets();
+                    if prefix.bits < 32 {
+                        let key = u16::from_be_bytes([
+                            octets.first().copied().unwrap_or(0),
+                            octets.get(1).copied().unwrap_or(0),
+                        ]);
+                        v6_short.entry(key).or_default().push(prefix);
+                    } else {
+                        let key = u32::from_be_bytes([
+                            octets.first().copied().unwrap_or(0),
+                            octets.get(1).copied().unwrap_or(0),
+                            octets.get(2).copied().unwrap_or(0),
+                            octets.get(3).copied().unwrap_or(0),
+                        ]);
+                        v6_long.entry(key).or_default().push(prefix);
+                    }
+                }
+            }
         }
-        prefixes.sort_by_key(|prefix| std::cmp::Reverse(prefix.bits));
-        Ok(Self { prefixes })
+        for bucket in &mut v4_short {
+            bucket.sort_by_key(|prefix| std::cmp::Reverse(prefix.bits));
+        }
+        for bucket in v4_long.values_mut() {
+            bucket.sort_by_key(|prefix| std::cmp::Reverse(prefix.bits));
+        }
+        for bucket in v6_short.values_mut() {
+            bucket.sort_by_key(|prefix| std::cmp::Reverse(prefix.bits));
+        }
+        for bucket in v6_long.values_mut() {
+            bucket.sort_by_key(|prefix| std::cmp::Reverse(prefix.bits));
+        }
+        Ok(Self {
+            v4_short,
+            v4_long,
+            v6_short,
+            v6_long,
+        })
     }
 
     /// Returns the longest matching country code for a coarsened source.
     #[must_use]
     pub fn lookup(&self, address: CoarseAddress) -> Option<&str> {
-        let ip = match address {
-            CoarseAddress::V4(octets) => IpAddr::V4(Ipv4Addr::new(
-                octets.first().copied().unwrap_or(0),
-                octets.get(1).copied().unwrap_or(0),
-                octets.get(2).copied().unwrap_or(0),
-                0,
-            )),
+        match address {
+            CoarseAddress::V4(octets) => {
+                let first = octets.first().copied().unwrap_or(0);
+                let second = octets.get(1).copied().unwrap_or(0);
+                let ip = IpAddr::V4(Ipv4Addr::new(
+                    first,
+                    second,
+                    octets.get(2).copied().unwrap_or(0),
+                    0,
+                ));
+                let key = u16::from_be_bytes([first, second]);
+                self.v4_long
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .chain(self.v4_short.get(usize::from(first)).into_iter().flatten())
+                    .find(|prefix| contains(prefix, ip))
+                    .map(|prefix| prefix.country.as_str())
+            }
             CoarseAddress::V6(octets) => {
                 let mut bytes = [0_u8; 16];
                 if let Some(destination) = bytes.get_mut(..octets.len()) {
                     destination.copy_from_slice(&octets);
                 }
-                IpAddr::V6(Ipv6Addr::from(bytes))
+                let key = u32::from_be_bytes([
+                    octets.first().copied().unwrap_or(0),
+                    octets.get(1).copied().unwrap_or(0),
+                    octets.get(2).copied().unwrap_or(0),
+                    octets.get(3).copied().unwrap_or(0),
+                ]);
+                let short_key = u16::from_be_bytes([
+                    octets.first().copied().unwrap_or(0),
+                    octets.get(1).copied().unwrap_or(0),
+                ]);
+                self.v6_long
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .chain(self.v6_short.get(&short_key).into_iter().flatten())
+                    .find(|prefix| contains(prefix, IpAddr::V6(Ipv6Addr::from(bytes))))
+                    .map(|prefix| prefix.country.as_str())
             }
-        };
-        self.prefixes
-            .iter()
-            .find(|prefix| contains(prefix, ip))
-            .map(|prefix| prefix.country.as_str())
+        }
+    }
+
+    #[cfg(test)]
+    fn candidate_count(&self, address: CoarseAddress) -> usize {
+        match address {
+            CoarseAddress::V4(octets) => {
+                let first = octets.first().copied().unwrap_or(0);
+                let second = octets.get(1).copied().unwrap_or(0);
+                let key = u16::from_be_bytes([first, second]);
+                self.v4_long.get(&key).map_or(0, Vec::len)
+                    + self.v4_short.get(usize::from(first)).map_or(0, Vec::len)
+            }
+            CoarseAddress::V6(octets) => {
+                let key = u32::from_be_bytes([
+                    octets.first().copied().unwrap_or(0),
+                    octets.get(1).copied().unwrap_or(0),
+                    octets.get(2).copied().unwrap_or(0),
+                    octets.get(3).copied().unwrap_or(0),
+                ]);
+                let short_key = u16::from_be_bytes([
+                    octets.first().copied().unwrap_or(0),
+                    octets.get(1).copied().unwrap_or(0),
+                ]);
+                self.v6_long.get(&key).map_or(0, Vec::len)
+                    + self.v6_short.get(&short_key).map_or(0, Vec::len)
+            }
+        }
     }
 }
 
@@ -195,7 +306,7 @@ impl CountryCounts {
                 other = other.saturating_add(*count);
             }
         }
-        if other > 0 {
+        if other >= COUNTRY_MINIMUM {
             visible.push(CountrySample {
                 country: OTHER.to_owned(),
                 count: other,
@@ -224,6 +335,23 @@ mod tests {
         assert_eq!(geoip.lookup(CoarseAddress::V4([10, 1, 2])), Some("US"));
         assert_eq!(geoip.lookup(CoarseAddress::V4([10, 2, 2])), Some("FR"));
         assert_eq!(geoip.lookup(CoarseAddress::V4([198, 51, 100])), None);
+    }
+
+    #[test]
+    fn first_octet_buckets_keep_lookups_small() {
+        let mut text = String::new();
+        for second in 0_u16..200 {
+            text.push_str(&format!("10.{second}.0.0/16,TR\n"));
+        }
+        let geoip = GeoIp::parse(&text).unwrap();
+        assert_eq!(geoip.candidate_count(CoarseAddress::V4([10, 7, 1])), 1);
+    }
+
+    #[test]
+    fn a_sub_threshold_other_bucket_is_suppressed() {
+        let counts = CountryCounts::default();
+        counts.add("TR");
+        assert!(counts.snapshot().is_empty());
     }
 
     #[test]
