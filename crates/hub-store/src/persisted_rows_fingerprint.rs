@@ -155,6 +155,9 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "restore_rendezvous_grants_held",
     "restore_rendezvous_grants_sent",
     "restored_ignores",
+    "room_cut_openings",
+    "room_cut_pending",
+    "room_cut_trees",
     "room_scoped_admission_objects",
     "room_scoped_admission_scopes",
     "room_scoped_anchor_times",
@@ -501,6 +504,9 @@ const USER_DATA_TABLES: &[&str] = &[
     "restore_rendezvous_grants_held",
     "restore_rendezvous_grants_sent",
     "restored_ignores",
+    "room_cut_openings",
+    "room_cut_pending",
+    "room_cut_trees",
     "room_scoped_admission_objects",
     "room_scoped_admission_scopes",
     "room_scoped_anchor_times",
@@ -817,7 +823,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            244 + crate::mailbox::schema::TABLES.len()
+            247 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

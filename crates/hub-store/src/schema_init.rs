@@ -202,6 +202,9 @@ fn run_migrations(
 }
 
 fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
+    write.open_table(crate::room_cut::TREES)?;
+    write.open_table(crate::room_cut::PROOFS)?;
+    write.open_table(crate::room_cut::PENDING)?;
     crate::reporting::initialize(write)?;
     crate::mailbox::schema::open_tables(write)?;
     write.open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?;

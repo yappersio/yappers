@@ -524,8 +524,13 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
+    // ADR 0066: immutable automatic-cut frontiers, their verified openings and
+    // the durable obligations to index an accepted opening.
+    crate::room_cut::TREES,
+    crate::room_cut::PROOFS,
+    crate::room_cut::PENDING,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_ADMISSION_SCOPES,
     ROOM_SCOPED_ADMISSION_OBJECTS,
