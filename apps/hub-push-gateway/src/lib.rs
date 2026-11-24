@@ -8,6 +8,8 @@ mod jwt;
 mod limits;
 mod providers;
 mod server;
+mod stats;
 pub use config::{LimitsSection, MailboxRate};
 pub use providers::{PushFuture, Pusher};
 pub use server::{Gateway, router};
+pub use stats::PushStats;
