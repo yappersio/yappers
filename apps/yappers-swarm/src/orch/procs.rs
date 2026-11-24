@@ -834,8 +834,7 @@ impl Fleet {
             "pkill".to_owned(),
             signal.to_owned(),
             "-f".to_owned(),
-            "--".to_owned(),
-            format!("--name {}", slot.id),
+            format!("name {}", slot.id),
         ];
         self.run_remote_signal(slot, &tokens).await
     }

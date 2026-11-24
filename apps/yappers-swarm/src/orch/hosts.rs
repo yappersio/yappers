@@ -753,8 +753,7 @@ pub fn blocking_remote_pkill(host: &HostConfig, device: &str) {
             "pkill".to_owned(),
             "-9".to_owned(),
             "-f".to_owned(),
-            "--".to_owned(),
-            format!("--name {device}"),
+            format!("name {device}"),
         ],
     );
 }
