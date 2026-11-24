@@ -29,7 +29,7 @@ use std::{
 };
 
 /// First release format. Pre-release development images are not part of the ladder.
-pub(crate) const CURRENT_FORMAT: u32 = 3;
+pub(crate) const CURRENT_FORMAT: u32 = 2;
 const MARKER: &[u8] = b"format";
 const STORE_ID: &[u8] = b"store_id";
 const SERVICE_KEY: &[u8] = b"service_key";
@@ -63,74 +63,7 @@ const FORMAT_STEPS: &[FormatStep] = &[
         to: 2,
         rows: Some(add_resident_body_bytes),
     },
-    FormatStep {
-        from: 2,
-        to: 3,
-        rows: Some(add_record_allocations),
-    },
 ];
-
-/// Counts allocations with charged record bytes for the record fair share.
-fn add_record_allocations(tx: &WriteTransaction, image: FormatImage) -> Result<()> {
-    if !matches!(image, FormatImage::Message) {
-        return Ok(());
-    }
-    let bytes = tables::raw_get(tx, schema::META, b"usage")?.ok_or(StoreError::Integrity)?;
-    // A format-1 image is upgraded by the previous ladder step into the current
-    // row, while a native format-2 row predates the holder counter. Accept both
-    // once; no second named shadow type is kept.
-    let mut usage: GlobalUsage = match decode_canonical_body(&bytes) {
-        Ok(usage) => usage,
-        Err(_) => {
-            let legacy: (
-                u64,
-                u64,
-                u64,
-                u64,
-                u64,
-                u64,
-                u32,
-                hub_core::codec::OpaqueExtensions,
-            ) = postcard::from_bytes(&bytes).map_err(|_| StoreError::Integrity)?;
-            GlobalUsage {
-                terminal_entries: legacy.0,
-                terminal_bytes: legacy.1,
-                record_bytes: legacy.2,
-                record_steady_bytes: legacy.3,
-                control_bytes: legacy.4,
-                resident_body_bytes: legacy.5,
-                allocations: legacy.6,
-                record_allocations: 0,
-                ext: legacy.7,
-            }
-        }
-    };
-    let mut holders = 0_u32;
-    let mut after = None;
-    loop {
-        let rows = tables::scan_prefix(
-            tx,
-            schema::ALLOCATION_USAGE,
-            &[],
-            after.as_deref(),
-            512,
-            1024 * 1024,
-        )?;
-        if rows.is_empty() {
-            break;
-        }
-        for (_, bytes) in &rows {
-            let allocation: hub_core::mailbox::storage_types::counters::AllocationUsage =
-                decode_canonical_body(bytes)?;
-            if allocation.record_bytes > 0 {
-                holders = holders.checked_add(1).ok_or(StoreError::Integrity)?;
-            }
-        }
-        after = rows.last().map(|(key, _)| key.clone());
-    }
-    usage.record_allocations = holders;
-    tables::put(tx, schema::META, b"usage", &usage)
-}
 
 /// Rebuilds the format-1 global resident charge from the copy-meta rows.
 fn add_resident_body_bytes(tx: &WriteTransaction, image: FormatImage) -> Result<()> {
