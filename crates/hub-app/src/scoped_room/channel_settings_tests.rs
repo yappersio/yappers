@@ -1056,15 +1056,15 @@ fn space_relay_selection_uses_join_order_skips_bad_rooms_and_removes_cleared_or_
             .unwrap();
         ids.push(room);
     }
+    rooms.set_relay_trusted_spaces(
+        ids.iter()
+            .map(|room| (*room, rooms.space_relays(*room).unwrap()))
+            .collect(),
+    );
     let custom = hub_net::RelayChoice::Custom(
         hub_net::CustomRelays::parse(&["https://own.example/"]).unwrap(),
     );
-    let choice = super::infrastructure::space_relay_choice(
-        &owner.app,
-        &custom,
-        hub_net::EndpointMode::Public,
-    )
-    .unwrap();
+    let choice = super::infrastructure::space_relay_choice(&owner.app, &custom).unwrap();
     let urls = |choice: &hub_net::RelayChoice| {
         choice
             .space_urls()
@@ -1080,30 +1080,20 @@ fn space_relay_selection_uses_join_order_skips_bad_rooms_and_removes_cleared_or_
     };
     assert_eq!(urls(&choice), expected(&["same", "a", "b", "c", "d", "e"]));
     assert_eq!(choice.configured(), custom);
-    let skipped = super::infrastructure::space_relay_choice_with(
-        &owner.app,
-        &custom,
-        hub_net::EndpointMode::Public,
-        |room| {
-            if room == ids[0] {
-                Err(ScopedRoomError::SpaceNotFound { room_id: room })
-            } else {
-                governance::committed_state(&owner.app, room)
-            }
-        },
-    )
+    let skipped = super::infrastructure::space_relay_choice_with(&owner.app, &custom, |room| {
+        if room == ids[0] {
+            Err(ScopedRoomError::SpaceNotFound { room_id: room })
+        } else {
+            governance::committed_state(&owner.app, room)
+        }
+    })
     .unwrap();
     assert_eq!(urls(&skipped), expected(&["same", "b", "c", "d", "e", "f"]));
     rooms
         .set_space_relays(owner.device(), ids[0], &[], 3_000)
         .unwrap();
     assert_eq!(
-        super::infrastructure::space_relay_choice(
-            &owner.app,
-            &custom,
-            hub_net::EndpointMode::Public
-        )
-        .unwrap(),
+        super::infrastructure::space_relay_choice(&owner.app, &custom).unwrap(),
         skipped
     );
     let mut wakes = owner
@@ -1114,26 +1104,18 @@ fn space_relay_selection_uses_join_order_skips_bad_rooms_and_removes_cleared_or_
     rooms.archive_space(owner.device(), ids[1], 3_001).unwrap();
     assert!(wakes.has_changed().unwrap());
     assert_eq!(
-        urls(
-            &super::infrastructure::space_relay_choice(
-                &owner.app,
-                &custom,
-                hub_net::EndpointMode::Public
-            )
-            .unwrap()
-        ),
+        urls(&super::infrastructure::space_relay_choice(&owner.app, &custom).unwrap()),
         expected(&["d", "e", "f"])
     );
     wakes.borrow_and_update();
 }
 
-/// R7-4 (owner decision 2026-10-25): in privacy mode a Space's pin, which its admin chose,
-/// joins the relay choice only once the user trusts that relay for that Space; every other
-/// mode takes every joined Space's pins. Trusting or no longer trusting wakes the relay
-/// plan, and the same set again does not. Trust names the relay the user saw: once the
+/// A Space's pin, which its admin chose, joins the relay choice in every endpoint mode only
+/// once the user trusts that relay for that Space. Trusting or no longer trusting wakes the
+/// relay plan, and the same set again does not. Trust names the relay the user saw: once the
 /// admin pins another one, the new relay is not used until the user trusts it again.
 #[test]
-fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
+fn every_mode_takes_only_the_pins_of_trusted_spaces() {
     let owner = TestAccount::create("relay-trust");
     let rooms = owner.app.scoped_rooms();
     let mut ids = Vec::new();
@@ -1164,26 +1146,17 @@ fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
     let custom = hub_net::RelayChoice::Custom(
         hub_net::CustomRelays::parse(&["https://own.example/"]).unwrap(),
     );
-    let pins = |mode| {
-        super::infrastructure::space_relay_choice(&owner.app, &custom, mode)
+    let pins = || {
+        super::infrastructure::space_relay_choice(&owner.app, &custom)
             .unwrap()
             .space_urls()
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
     };
-    let (private, public) = (
-        hub_net::EndpointMode::RelayOnly,
-        hub_net::EndpointMode::Public,
-    );
-    let both = vec![
-        "https://first.example/".to_owned(),
-        "https://second.example/".to_owned(),
-    ];
-    assert_eq!(pins(public), both);
-    assert!(pins(private).is_empty(), "no Space is trusted by default");
+    assert!(pins().is_empty(), "no Space is trusted by default");
     assert_eq!(
-        super::infrastructure::space_relay_choice(&owner.app, &custom, private).unwrap(),
+        super::infrastructure::space_relay_choice(&owner.app, &custom).unwrap(),
         custom,
         "the user's own relays stay"
     );
@@ -1215,8 +1188,7 @@ fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
         rooms.space_relay_trust(ids[0]).unwrap(),
         super::SpaceRelayTrust::Off
     );
-    assert_eq!(pins(private), vec!["https://second.example/".to_owned()]);
-    assert_eq!(pins(public), both);
+    assert_eq!(pins(), vec!["https://second.example/".to_owned()]);
     rooms.set_relay_trusted_spaces(trust(&["https://second.example/"]));
     assert!(
         !wakes.has_changed().unwrap(),
@@ -1236,14 +1208,7 @@ fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
         rooms.space_relay_trust(ids[1]).unwrap(),
         super::SpaceRelayTrust::Changed
     );
-    assert!(pins(private).is_empty(), "the new relay is not used");
-    assert_eq!(
-        pins(public),
-        vec![
-            "https://first.example/".to_owned(),
-            "https://third.example/".to_owned()
-        ]
-    );
+    assert!(pins().is_empty(), "the new relay is not used");
     // Beside the one the user saw, only that one is used.
     rooms
         .set_space_relays(
@@ -1260,7 +1225,7 @@ fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
         rooms.space_relay_trust(ids[1]).unwrap(),
         super::SpaceRelayTrust::Changed
     );
-    assert_eq!(pins(private), vec!["https://second.example/".to_owned()]);
+    assert_eq!(pins(), vec!["https://second.example/".to_owned()]);
     rooms.set_relay_trusted_spaces(trust(&[
         "https://second.example/",
         "https://third.example/",
@@ -1270,7 +1235,7 @@ fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
         super::SpaceRelayTrust::Trusted
     );
     assert_eq!(
-        pins(private),
+        pins(),
         vec![
             "https://second.example/".to_owned(),
             "https://third.example/".to_owned()
@@ -1280,11 +1245,60 @@ fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
     wakes.borrow_and_update();
     rooms.set_relay_trusted_spaces(Default::default());
     assert!(wakes.has_changed().unwrap());
-    assert!(pins(private).is_empty());
+    assert!(pins().is_empty());
     assert_eq!(
         rooms.space_relay_trust(ids[1]).unwrap(),
         super::SpaceRelayTrust::Off
     );
+}
+
+/// A Standard-mode member is routed through an admin-chosen relay only after the same
+/// per-Space trust the Privacy-mode path already requires. The pin also never replaces the
+/// bundled relays as the endpoint's only tier.
+#[test]
+fn standard_mode_uses_a_space_relay_only_after_the_user_trusts_it() {
+    use std::collections::BTreeMap;
+
+    let owner = TestAccount::create("relay-trust-standard");
+    let rooms = owner.app.scoped_rooms();
+    let room = rooms
+        .create_space(owner.device(), "Standard trust", 1_000)
+        .unwrap()
+        .room_id;
+    rooms
+        .set_space_relays(
+            owner.device(),
+            room,
+            &["https://admin.example/".to_owned()],
+            1_001,
+        )
+        .unwrap();
+    rooms
+        .reconcile_space_directory(
+            owner.device(),
+            1_010,
+            |_| Vec::new(),
+            &mut Default::default(),
+        )
+        .unwrap();
+    let custom = hub_net::RelayChoice::Custom(
+        hub_net::CustomRelays::parse(&["https://own.example/"]).unwrap(),
+    );
+    let pins = || {
+        super::infrastructure::space_relay_choice(&owner.app, &custom)
+            .unwrap()
+            .space_urls()
+            .to_vec()
+    };
+    assert!(
+        pins().is_empty(),
+        "a Standard-mode member is not routed through an admin's relay without consent"
+    );
+    rooms.set_relay_trusted_spaces(BTreeMap::from([(
+        room,
+        vec!["https://admin.example/".to_owned()],
+    )]));
+    assert_eq!(pins(), vec!["https://admin.example/".parse().unwrap()]);
 }
 
 #[test]

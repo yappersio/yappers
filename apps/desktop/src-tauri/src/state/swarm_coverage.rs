@@ -200,11 +200,7 @@ pub async fn directory_left_fixture(
 
 /// Read-only view of the actual relay plan, not a reimplementation of trust policy.
 pub fn effective_space_relays(state: &DesktopState) -> Result<Vec<String>, String> {
-    hub_app::swarm_hooks::effective_space_relays(
-        &state.app,
-        &state.relay_settings.choice(),
-        state.connection_privacy.mode(),
-    )
+    hub_app::swarm_hooks::effective_space_relays(&state.app, &state.relay_settings.choice())
 }
 
 /// Validate the orchestrator's local capability before constructing any synthetic token.
