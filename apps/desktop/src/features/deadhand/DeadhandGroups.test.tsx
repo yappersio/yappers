@@ -164,7 +164,7 @@ describe("in Turkish", () => {
     expect(html).not.toContain("A wipe cannot be undone");
     expect(html).not.toContain("Change shortcut");
     const off = render({ status: { ...OFF, available: false } }, "tr");
-    expect(off).toContain("Önce parola belirle");
+    expect(off).toContain("Önce uygulama parolası belirle");
     expect(off).not.toContain("Set an app password first");
   });
 });

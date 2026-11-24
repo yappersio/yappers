@@ -64,7 +64,7 @@ describe("SettingsLanguageSection", () => {
   it("checks the German option when German is explicitly chosen", () => {
     const html = render("de", ["tr-TR"]);
     const [, systemChunk, english, turkish, german] = optionChunks(html);
-    expect(systemChunk).toContain("System default (Turkish)");
+    expect(systemChunk).toContain("Systemstandard (Türkisch)");
     expect(checked(systemChunk)).toBe(false);
     expect(checked(english)).toBe(false);
     expect(checked(turkish)).toBe(false);
