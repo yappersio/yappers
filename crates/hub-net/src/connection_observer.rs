@@ -26,6 +26,25 @@ pub struct ConnectedEndpointObservation {
     pub rtt_ms: Option<u32>,
 }
 
+/// The selected route of the live connections to one peer: direct, relayed,
+/// or both, with the relay URLs that served a relay path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointConnectionRoute {
+    pub direct: bool,
+    pub relay: bool,
+    pub relay_urls: Vec<iroh::RelayUrl>,
+    pub rtt_ms: Option<u32>,
+    pub connection_count: u16,
+}
+
+/// One relay the endpoint names as a home relay, with its current state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointHomeRelay {
+    pub url: iroh::RelayUrl,
+    pub connected: bool,
+    pub last_error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointConnectionSnapshot {
     pub peers: Vec<ConnectedEndpointObservation>,
@@ -179,6 +198,58 @@ impl ConnectionObserver {
             partial,
         }
     }
+
+    fn route(&self, remote: EndpointId) -> Option<EndpointConnectionRoute> {
+        let handles = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state
+                .entries
+                .iter()
+                .map(|entry| entry.connection.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut route = EndpointConnectionRoute {
+            direct: false,
+            relay: false,
+            relay_urls: Vec::new(),
+            rtt_ms: None,
+            connection_count: 0,
+        };
+        for handle in handles {
+            let Some(connection) = handle
+                .upgrade()
+                .filter(|connection| connection.close_reason().is_none())
+            else {
+                continue;
+            };
+            if connection.remote_id() != remote {
+                continue;
+            }
+            route.connection_count = route.connection_count.saturating_add(1);
+            let paths = connection.paths();
+            let Some(selected) = paths.iter().find(|path| path.is_selected()) else {
+                continue;
+            };
+            if selected.is_ip() {
+                route.direct = true;
+            } else if selected.is_relay() {
+                route.relay = true;
+                if let iroh::TransportAddr::Relay(url) = selected.remote_addr()
+                    && !route.relay_urls.contains(url)
+                {
+                    route.relay_urls.push(url.clone());
+                }
+            }
+            let rtt_ms = connection
+                .rtt(selected.id())
+                .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX));
+            route.rtt_ms = match (route.rtt_ms, rtt_ms) {
+                (Some(left), Some(right)) => Some(left.min(right)),
+                (left, right) => left.or(right),
+            };
+        }
+        (route.connection_count > 0).then_some(route)
+    }
 }
 
 /// Current connections of the newly bound endpoint with this local identity.
@@ -187,15 +258,54 @@ impl ConnectionObserver {
 pub fn endpoint_connection_snapshot(
     local_endpoint: EndpointId,
 ) -> Option<EndpointConnectionSnapshot> {
-    let observer = {
-        let mut registries = REGISTRIES
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        registries.retain(|_, observer| observer.strong_count() > 0);
-        registries.get(&local_endpoint)?.upgrade()?
-    };
-    Some(observer.snapshot())
+    Some(observer_for(local_endpoint)?.snapshot())
+}
+
+/// The selected route of this endpoint's live connections to `remote`:
+/// direct, relayed (with the relay URLs), or both. `None` when no connection
+/// is observed.
+#[must_use]
+pub fn endpoint_connection_route(
+    local_endpoint: EndpointId,
+    remote: EndpointId,
+) -> Option<EndpointConnectionRoute> {
+    observer_for(local_endpoint)?.route(remote)
+}
+
+/// [`endpoint_connection_route`] for a protocol-side endpoint id.
+#[must_use]
+pub fn endpoint_connection_route_to(
+    local_endpoint: EndpointId,
+    remote: hub_core::ids::IrohEndpointId,
+) -> Option<EndpointConnectionRoute> {
+    let remote = EndpointId::from_bytes(remote.as_bytes()).ok()?;
+    endpoint_connection_route(local_endpoint, remote)
+}
+
+/// The home relays the endpoint currently names, connected or not.
+#[must_use]
+pub fn endpoint_home_relays(endpoint: &iroh::Endpoint) -> Vec<EndpointHomeRelay> {
+    use iroh::Watcher;
+
+    endpoint
+        .home_relay_status()
+        .get()
+        .into_iter()
+        .map(|status| EndpointHomeRelay {
+            url: status.url().clone(),
+            connected: status.is_connected(),
+            last_error: status.last_error().map(ToString::to_string),
+        })
+        .collect()
+}
+
+fn observer_for(local_endpoint: EndpointId) -> Option<Arc<ConnectionObserver>> {
+    let mut registries = REGISTRIES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    registries.retain(|_, observer| observer.strong_count() > 0);
+    registries.get(&local_endpoint)?.upgrade()
 }
 
 /// The protocols whose open connections a relay change must not break while they run on

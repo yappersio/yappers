@@ -102,6 +102,22 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "relay_plan" => Ok(
             json!({"relays": swarm_hooks::effective_space_relays(&bot.state).map_err(|e| CmdError::new("relay_plan", e))?}),
         ),
+        "relay_settings" => {
+            if let Some(setting) = args.get("settings") {
+                let setting = serde_json::from_value(setting.clone())
+                    .map_err(|e| CmdError::bad_args(e.to_string()))?;
+                Ok(to_json(&bot.state.set_relay_settings(setting).await?)?)
+            } else {
+                Ok(to_json(&bot.state.relay_settings().await?)?)
+            }
+        }
+        "relay_route" => Ok(to_json(&bot.state.relay_route(a.opt_str("peer")).await?)?),
+        "space_relay_status" => Ok(to_json(
+            &bot.state
+                .scoped_space_relay_status(a.str("spaceId")?)
+                .await?,
+        )?),
+        "connected_peers" => Ok(to_json(&bot.state.connected_peers().await?)?),
         "space_relays" => Ok(to_json(
             &bot.state.scoped_space_relays(a.str("spaceId")?).await?,
         )?),

@@ -15,6 +15,7 @@ mod mirror;
 mod moderation;
 mod plan;
 pub(crate) mod procs;
+pub mod relay_route_role;
 mod report;
 mod resources;
 mod spam;
@@ -62,7 +63,7 @@ pub struct SwarmArgs {
     #[arg(long, requires = "write_store_stamp")]
     pub min_reader: Option<u64>,
     /// Directed coverage ranks or probe names (`join-usable`, `polls`, `seeder`, `device-remove`,
-    /// `multi-device`, `expressions`, `account-switch`, `ban-invites`, `soundboard`), after normal
+    /// `multi-device`, `expressions`, `account-switch`, `ban-invites`, `soundboard`, `relay-route`), after normal
     /// convergence (comma separated).
     #[arg(long, value_delimiter = ',', value_parser = coverage_rank)]
     pub coverage: Vec<u8>,
@@ -157,6 +158,9 @@ pub struct SwarmArgs {
     /// Overrides `network.mode`: `public` or `local_only`.
     #[arg(long)]
     pub network: Option<String>,
+    /// Overrides `space_relay`: the public relay the `relay_route` probe pins.
+    #[arg(long)]
+    pub space_relay: Option<String>,
     /// Overrides `network.pkarr`: `local` (the run's own pkarr relay, the
     /// default) or `public` (the operator's).
     #[arg(long, value_parser = ["local", "public"])]
@@ -221,6 +225,8 @@ pub struct SwarmArgs {
 pub enum SwarmCommand {
     /// Measure one file's download from one to four seeders over a real network.
     Speed(speed::SpeedArgs),
+    /// Prove one Space's real relay route across two machines.
+    RelayRoute(relay_route_role::RoleArgs),
 }
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -407,7 +413,7 @@ struct Outcome {
 }
 
 /// The coverage probes that also answer to a name; every probe stays reachable by number.
-const NAMED_COVERAGE_RANKS: [(&str, u8); 11] = [
+const NAMED_COVERAGE_RANKS: [(&str, u8); 12] = [
     ("join-usable", 39),
     ("polls", 40),
     ("seeder", 41),
@@ -419,6 +425,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 11] = [
     ("account-switch", 47),
     ("ban-invites", 48),
     ("soundboard", 49),
+    ("relay-route", 50),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
@@ -464,10 +471,19 @@ fn validate_coverage(config: &Config, infra_off: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The relay-route probe needs a public network: loopback has no relays.
+fn relay_route_network_ok(config: &Config) -> Result<(), String> {
+    if config.coverage.contains(&50) && config.local_only() {
+        return Err("coverage rank 50 (relay-route) requires --network public".to_owned());
+    }
+    Ok(())
+}
+
 async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(command) = args.command.clone() {
         return match command {
             SwarmCommand::Speed(speed) => speed::run(speed).await,
+            SwarmCommand::RelayRoute(role) => relay_route_role::run(role).await,
         };
     }
     if let [before, after] = args.compare_scaling.as_slice() {
@@ -537,6 +553,13 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     if let Some(network) = &args.network {
         config.network.mode.clone_from(network);
+    }
+    if let Some(space_relay) = &args.space_relay {
+        config.space_relay.clone_from(space_relay);
+    }
+    if let Err(message) = relay_route_network_ok(&config) {
+        eprintln!("{message}");
+        return ExitCode::from(2);
     }
     if let Some(pkarr) = &args.pkarr {
         config.network.pkarr.clone_from(pkarr);

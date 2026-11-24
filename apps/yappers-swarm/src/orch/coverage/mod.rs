@@ -37,6 +37,7 @@ mod push;
 mod recover;
 mod relationships;
 mod relay;
+mod relay_route;
 mod restore;
 mod seeder;
 mod soundboard;
@@ -165,7 +166,7 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48]
+                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48 | 50]
             ) {
                 180
             } else {
@@ -444,6 +445,7 @@ coverage_ranks! {
     47 => account_switch::account_switch(exec).await,
     48 => ban_invites::ban_invites(exec).await,
     49 => soundboard::run(exec).await,
+    50 => relay_route::run(exec).await,
 }
 
 #[cfg(test)]

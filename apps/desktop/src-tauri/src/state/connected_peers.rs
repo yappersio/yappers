@@ -45,6 +45,28 @@ struct ConnectedPeerDto {
     rtt_ms: Option<u32>,
 }
 
+impl ConnectedPeersResponse {
+    /// The observed endpoint id of `account_id`, when a live connection
+    /// carries that account's label.
+    pub(crate) fn endpoint_of_account(&self, account_id: &str) -> Option<IrohEndpointId> {
+        let endpoint_id = self
+            .peers
+            .iter()
+            .find(|peer| peer.account_id.as_deref() == Some(account_id))?
+            .endpoint_id
+            .as_str();
+        let bytes = endpoint_id.as_bytes();
+        if bytes.len() != 64 {
+            return None;
+        }
+        let mut id = [0_u8; 32];
+        for (index, slot) in id.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&endpoint_id[index * 2..index * 2 + 2], 16).ok()?;
+        }
+        Some(IrohEndpointId::from_bytes(id))
+    }
+}
+
 fn peer_dto(
     peer: ConnectedEndpointObservation,
     identity: Option<&ScopedConnectedPeerIdentity>,
