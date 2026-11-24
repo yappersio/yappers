@@ -17,11 +17,11 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   copyFailed: "Tanılama kopyalanamadı.",
   logsLabel: "Günlükler",
   logsHint:
-    "Son günlükler seçtiğin dosyaya. Gizli bilgiler ve mesajlar eklenmez.",
+    "Son günlükler seçtiğin dosyaya yazılır. Gizli bilgiler ve mesajlar eklenmez.",
   saveLogs: "Günlükleri kaydet",
   shareLogs: "Günlükleri paylaş",
   shareLogsHint:
-    "Son günlükler paylaşım menüsüyle. Gizli bilgiler ve mesajlar eklenmez.",
+    "Son günlükleri paylaşım menüsüyle gönder. Gizli bilgiler ve mesajlar eklenmez.",
   logsSaved: (destination: string) => `Günlükler ${destination} konumuna kaydedildi`,
   saveLogsFailed: (code: string): string => commandErrorMessage("tr", code, "diagnostics.saveLogsFailed"),
   unavailableLabel: "Okunamadı",
@@ -57,7 +57,7 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
     `${direct} doğrudan, ${relayed} sunucu üzerinden` +
     `${unknown > 0 ? `, ${unknown} bilinmeyen` : ""}`,
   pathsNote: (spaces: number, unread: number) =>
-    `Space ve kişi başına sayılır, ${spaces} Space üzerinden` +
+    `Space ve kişi başına sayılır, toplam ${spaces} Space için` +
     `${unread > 0 ? `; ${unread} tanesi okunamadı` : ""}.`,
   unresolvedRoutes: "Adresi olmayan yollar",
   networkProblem: "Ağ sorunu",
@@ -134,9 +134,9 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
     scoped_room_sessions: "Space bağlantıları",
     profile_publication: "Profil güncellemeleri",
     profile_photos: "Profil fotoğrafları",
-    backup_buddies: "Yedek arkadaşları",
+    backup_buddies: "Güvenilir arkadaşlar",
     dm_history: "Mesaj geçmişi",
-    cached_mirrors: "Kaydedilen Space’ler",
+    cached_mirrors: "Kaydedilen Space'ler",
     attachment_retries: "Dosya indirmeleri",
     account_sync: "Cihaz eşitleme",
     route_publication: "Cihaz bulma",

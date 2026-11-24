@@ -81,7 +81,7 @@ describe("the accounts copy", () => {
     expect(text.row.setup).toBe("Henüz kurulmadı");
     expect(text.remove.title("Work")).toBe("Work bu cihazdan kaldırılsın mı?");
     expect(text.remove.body).toBe(
-      "Bu cihazdaki mesajları ve anahtarları silinir. Geri dönmek için kurtarma sözcüklerin ya da başka bir cihazın gerekir.",
+      "Bu cihazdaki mesajlar ve anahtarlar silinir. Geri dönmek için kurtarma kelimelerin ya da başka bir cihazın gerekir.",
     );
     expect(text.remove.ok).toBe("Kaldır");
     expect(text.remove.inactive).toBe("Kaldırmak için önce bu hesaba geç.");
@@ -96,7 +96,7 @@ describe("the accounts copy", () => {
       seeder: "Bildirimler ve paylaşım",
       seederHint:
         "Ayrıca Space'lerini ve dosyalarını başkalarına açık tutar. Biraz internet kullanır, pilde veya kotalı ağda durur. Durumunu paylaşıyorsan çevrimiçi görünür.",
-      lockedHint: "Uygulama şifresi olan hesaplara yalnızca anlık bildirim gelir.",
+      lockedHint: "Uygulama parolası olan hesaplara yalnızca anlık bildirim gelir.",
       unavailableHint: "Şimdilik yalnızca anlık bildirimler gelir.",
       linkHint: "Space'lerindeki kişiler bu hesapların aynı cihazda olduğunu görebilir.",
     });

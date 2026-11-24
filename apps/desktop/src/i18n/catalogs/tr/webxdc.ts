@@ -20,7 +20,7 @@ export const webxdcMessages = {
   paneLive: "Canlı",
   paneLiveFull: "Canlı oturum dolu",
   paneLiveBusy: "Aramadasın",
-  paneWarning: "Mini uygulama: kurtarma ifadeni asla buraya yazma",
+  paneWarning: "Mini uygulama: kurtarma kelimelerini asla buraya yazma",
   paneOpening: "Uygulama başlatılıyor",
   paneFailed: "Uygulama başlamadı",
   paneRetry: "Tekrar dene",
@@ -66,7 +66,7 @@ export const webxdcMessages = {
     "Uygulama ve kaydettiği her şey bu cihazdan silinir. Mesaj kalır; bu sohbetteki diğer kişiler kendi kopyalarını tutar.",
   removeConfirm: "Kaldır",
   toastRemoved: "Uygulama kaldırıldı",
-  // S6: uygulama odaları (içindeki herkes için tek bir uygulama çalıştıran Alan kanalı).
+  // S6: uygulama odaları (içindeki herkes için tek bir uygulama çalıştıran Space kanalı).
   roomSetTitle: (room: string) => `${room} için uygulama seç`,
   roomEmptyTitle: "Bu odada henüz uygulama yok",
   roomEmptyLine: "Uygulama kurabilen biri, buradaki herkesin çalıştıracağı uygulamayı seçer.",

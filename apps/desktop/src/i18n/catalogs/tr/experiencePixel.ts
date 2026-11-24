@@ -32,7 +32,7 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
   building: {
     choose: "Bina se\u00e7",
     title: (space: string) => `Bina: ${space}`,
-    description: "Bu Space şehirde hangi bina olsun, seç.",
+    description: "Bu Space'in şehrinde hangi bina olsun, seç.",
     automatic: "Otomatik",
     use: "Binay\u0131 kullan",
     failed: "Bina bu cihazda kaydedilemedi.",

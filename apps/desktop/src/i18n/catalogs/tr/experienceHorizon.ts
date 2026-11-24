@@ -13,7 +13,7 @@ export const experienceHorizonMessages: MessageCatalog["experienceHorizon"] = {
     voiceHere: "Burada sestesin",
     owner: "Bu Space'in sahibisin",
     here: "Buradasın",
-    travel: "Git",
+    travel: "Gitmek için tıkla",
   },
   network: {
     voice: (count: number) => `${count} kişiyle seste`,

@@ -13,7 +13,7 @@ export const downloadsMessages: MessageCatalog["downloads"] = {
   cancel: "İndirmeyi iptal et",
   failed: "Başarısız",
   cancelled: "İptal edildi",
-  fromDm: (peer: string) => `DM · ${peer}`,
+  fromDm: (peer: string) => `Özel mesaj · ${peer}`,
   fromSpace: (space: string, channel: string) => `${space} · #${channel}`,
   speed: (size: string) => `${size}/sn`,
   percent: (value: string) => `%${value}`,
