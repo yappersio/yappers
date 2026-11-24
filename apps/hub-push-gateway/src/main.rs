@@ -183,7 +183,9 @@ async fn serve(config_path: &Path) -> Result<(), String> {
         Arc::new(providers::Providers { apns, fcm }),
         config.limits,
         &mailboxes,
+        config.stats_listen.is_some(),
     ));
+    gateway.stats().start_worker();
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .map_err(|error| format!("{}: {error}", config.listen))?;

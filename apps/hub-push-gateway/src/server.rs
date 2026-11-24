@@ -122,6 +122,7 @@ impl Gateway {
         pusher: Arc<dyn Pusher>,
         limits: LimitsSection,
         mailboxes: &[(IrohEndpointId, MailboxRate)],
+        stats_enabled: bool,
     ) -> Self {
         let pins: HashMap<_, _> = mailboxes
             .iter()
@@ -141,7 +142,7 @@ impl Gateway {
             keys,
             pusher,
             admission: Arc::new(Admission::default()),
-            stats: Arc::new(crate::stats::PushStats::default()),
+            stats: Arc::new(crate::stats::PushStats::new(stats_enabled)),
             #[cfg(test)]
             opened: std::sync::atomic::AtomicUsize::new(0),
             message_rates: [
@@ -588,6 +589,7 @@ mod tests {
             Arc::clone(&pushed) as Arc<dyn Pusher>,
             limits,
             &mailboxes,
+            false,
         ));
         Fixture {
             gateway,
