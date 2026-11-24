@@ -14682,6 +14682,115 @@ fn automatic_cut_keeps_the_signed_prefix_and_cuts_a_later_stale_governance_use()
     assert!(!verdict(&evaluator, fork_id).is_effective());
 }
 
+/// The review's HIGH 4: a checkpoint never replaces the operation a verified
+/// cut tip names with a stub, or its frontier is permanently unjudgeable.
+#[test]
+fn a_committed_cut_tip_is_never_offered_as_a_checkpoint_stub() {
+    use hub_core::governance_checkpoint::CheckpointStubCommitment;
+    use hub_core::room_cut::{CutChain, CutHasher, CutProof, CutTip};
+    use sparse_merkle_tree::{H256, SparseMerkleTree, default_store::DefaultStore};
+    let cast = cast();
+    let mut story = Story::new(&cast, 137, plain_member_bits());
+    let (_, channel, grant, assignment) = channel_crew(&mut story);
+    let before = rename_under(
+        &mut story,
+        2,
+        channel,
+        Some(space_anchor(vec![assignment])),
+        vec![grant],
+    );
+    let body = &story.history().last().unwrap().unsigned.id_body;
+    let chain = CutChain {
+        scope: body.scope,
+        account: body.author_account_id,
+        device: body.author_device_id,
+        generation: body.author_device_generation,
+    };
+    let tip = CutTip {
+        seq: body.author_seq,
+        operation: before,
+    };
+    let mut tree: SparseMerkleTree<CutHasher, H256, DefaultStore<H256>> =
+        SparseMerkleTree::default();
+    tree.update(
+        hub_core::room_cut::tree_key([11; 32], chain.key().unwrap().into()),
+        CutTip::hash([11; 32], Some(tip)).unwrap(),
+    )
+    .unwrap();
+    let proof =
+        CutProof::from_tree(&tree, chain.key().unwrap().into(), Some(tip), [11; 32]).unwrap();
+    proof.verify().unwrap();
+    story.tick();
+    let action = RoomRoleUnassignedAction {
+        version: WireVersion::new(),
+        assignment_operation_id: assignment,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::role_unassigned(&action)
+        .unwrap()
+        .automatically_cut(proof.root);
+    story.space_record(0, &control, vec![assignment]);
+    // A later rename of the same channel writes the subject `before` writes,
+    // so `before` is exactly the replaceable record a checkpoint covers.
+    let after = rename_under(
+        &mut story,
+        2,
+        channel,
+        Some(space_anchor(vec![assignment])),
+        vec![],
+    );
+    let scope = super::channel_scope(story.room(), channel);
+    let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+    evaluator.insert(story.inputs());
+    let offered = |evaluator: &GovernanceEvaluator| {
+        evaluator
+            .stub_entries_covering_for_test(scope, &[after])
+            .iter()
+            .filter_map(|entry| CheckpointStubCommitment::from_entry(entry))
+            .map(|commitment| commitment.operation)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        offered(&evaluator).contains(&before),
+        "the fixture offers the covered rename as a stub"
+    );
+    evaluator.accept_cut_proof(&proof).unwrap();
+    assert!(
+        !offered(&evaluator).contains(&before),
+        "a committed tip stays whole through a checkpoint"
+    );
+}
+
+/// The review's MEDIUM 5: a cut opening that arrives between checkpoints
+/// drops the kept nested evaluator built before it, so the next digest cannot
+/// extend a state computed without the cut.
+#[test]
+fn a_cut_opening_drops_the_kept_checkpoint_digest() {
+    use hub_core::room_cut::{CutChain, CutHasher, CutProof};
+    use sparse_merkle_tree::{H256, SparseMerkleTree, default_store::DefaultStore};
+    let (inputs, _) = checkpoint_life_fixture(1);
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = evaluate(&inputs);
+    assert!(
+        evaluator.has_kept_digest(),
+        "the checkpoint kept a nested evaluator to extend"
+    );
+    let chain = CutChain {
+        scope: super::channel_scope(room, RoomChannelId::from_bytes([9; 32])),
+        account: AccountId::from_bytes([10; 32]),
+        device: hub_core::ids::DeviceId::from_bytes([11; 32]),
+        generation: 1,
+    };
+    let tree: SparseMerkleTree<CutHasher, H256, DefaultStore<H256>> = SparseMerkleTree::default();
+    let proof = CutProof::from_tree(&tree, chain.key().unwrap().into(), None, [12; 32]).unwrap();
+    proof.verify().unwrap();
+    evaluator.accept_cut_proof(&proof).unwrap();
+    assert!(
+        !evaluator.has_kept_digest(),
+        "a new opening must not leave a digest that predates it"
+    );
+}
+
 /// The review's M7: a manager client cannot bypass the cut by setting
 /// neither marker; an always-loss action is refused at encoding, and a role
 /// mask reduction is refused by the evaluator.

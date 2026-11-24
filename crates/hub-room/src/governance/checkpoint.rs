@@ -2570,6 +2570,31 @@ impl GovernanceEvaluator {
         ))
     }
 
+    /// The cumulative stub list a checkpoint covering `roots` would commit in
+    /// `scope`, without needing a checkpoint record (ADR 0066 regression).
+    #[cfg(test)]
+    pub(crate) fn stub_entries_covering_for_test(
+        &self,
+        scope: RoomScopeIdBody,
+        roots: &[RoomOperationId],
+    ) -> Vec<Vec<u8>> {
+        let mut tops: BTreeMap<ChainRef, u64> = BTreeMap::new();
+        for root in roots {
+            let Some(node) = self.graph.get(*root) else {
+                continue;
+            };
+            let record = &self.graph.nodes[node];
+            let chain = self.graph.chains[record.chain].chain_ref;
+            let seq = record.seq();
+            tops.entry(chain)
+                .and_modify(|top| *top = (*top).max(seq))
+                .or_insert(seq);
+        }
+        let group =
+            self.state().space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
+        stubs_oracle(&self.graph, scope, group, &tops)
+    }
+
     /// The old cumulative stub list at `operation_id`'s checkpoint: the test
     /// oracle for the delta the record commits.
     pub(crate) fn checkpoint_stub_entries(
