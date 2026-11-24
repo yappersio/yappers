@@ -86,6 +86,8 @@ impl Operation {
 pub(super) struct Outcome {
     pub(super) frames: Vec<MailboxFrame>,
     pub(super) actor: Option<Actor>,
+    /// Copy identities whose `Get` reply carried a body, for stats accounting.
+    pub(super) delivered: Vec<[u8; 32]>,
 }
 
 impl Shared {
@@ -102,6 +104,7 @@ impl Shared {
         self.test_execution(kind)?;
         let id = context.request_id;
         let mut authenticated = None;
+        let mut delivered = Vec::new();
         macro_rules! one {
             ($value:expr) => {
                 vec![reply(kind, id, &$value)?]
@@ -150,15 +153,25 @@ impl Shared {
                 context,
                 &request
             )?),
-            Operation::Get(request) => self
-                .store()?
-                .get(sample, actor.ok_or(StoreError::Auth)?, context, &request)?
-                .into_iter()
-                .map(|result| match result {
-                    Ok(body) => reply(kind, id, &body),
-                    Err(error) => error_reply(kind, id, error.code()),
-                })
-                .collect::<Result<Vec<_>, _>>()?,
+            Operation::Get(request) => {
+                let replies =
+                    self.store()?
+                        .get(sample, actor.ok_or(StoreError::Auth)?, context, &request)?;
+                for result in &replies {
+                    if let Ok(body) = result
+                        && body.state == hub_core::mailbox::replies::GetState::BODY
+                    {
+                        delivered.push(*body.id.as_bytes());
+                    }
+                }
+                replies
+                    .into_iter()
+                    .map(|result| match result {
+                        Ok(body) => reply(kind, id, &body),
+                        Err(error) => error_reply(kind, id, error.code()),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
             Operation::Request(request) => {
                 let result =
                     self.store()?
@@ -210,6 +223,7 @@ impl Shared {
         Ok(Outcome {
             frames,
             actor: authenticated,
+            delivered,
         })
     }
 }

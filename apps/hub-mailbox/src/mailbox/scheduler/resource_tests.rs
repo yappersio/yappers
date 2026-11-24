@@ -124,6 +124,7 @@ fn outcome(id: u8) -> Outcome {
     Outcome {
         frames,
         actor: None,
+        delivered: Vec::new(),
     }
 }
 

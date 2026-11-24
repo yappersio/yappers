@@ -99,7 +99,7 @@ impl Scheduler {
     }
     pub(super) async fn submit(
         &self,
-        input: Input,
+        mut input: Input,
         source: Source,
     ) -> Result<ReadyOutcome, SubmitError> {
         if self.stopping.load(Ordering::Acquire) {
@@ -123,8 +123,14 @@ impl Scheduler {
             let scope = input
                 .operation
                 .scope(shared.store()?.as_ref(), input.actor.as_ref())?;
-            let grant = input.operation.grant_scope()?;
-            Ok::<_, StoreError>((input, lease.bind(scope)?.bind_grant(grant)?, guard))
+            if let Some(copy_id) = scope.copy_id {
+                input.observation = input.observation.with_copy(copy_id);
+            }
+            Ok::<_, StoreError>((
+                input,
+                lease.bind(scope.allocation)?.bind_grant(scope.grant)?,
+                guard,
+            ))
         })
         .await
         .map_err(|_| StoreError::RetryLater)??;

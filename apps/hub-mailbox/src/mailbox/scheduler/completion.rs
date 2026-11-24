@@ -53,6 +53,7 @@ pub(super) fn complete(
             protocol::error_reply(kind, id, error.code()).map(|frame| Outcome {
                 frames: vec![frame],
                 actor: None,
+                delivered: Vec::new(),
             })
         })
         .map_err(|_| ServiceError::InvalidResponse)?;

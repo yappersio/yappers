@@ -11,20 +11,17 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use hub_core::mailbox::{
-    inbox::AckEntry,
-    ops::FrameKind,
-    replies::{GetReply, GetState},
-};
+use hub_core::mailbox::inbox::AckEntry;
 use hub_mailbox_store::StoreError;
 use hub_net::SourceAddress;
 use hub_ops_stats::{
     CoarseAddress, CounterKind, CounterSample, CountryCounts, CountrySample, GeoIp, StatsSnapshot,
     UniqueSeries, UniqueSnapshot,
 };
+use tokio::sync::mpsc;
 
 use super::protocol::{Operation, Outcome};
 
@@ -43,8 +40,9 @@ const DELAY_BUCKETS: [(u64, &str); 6] = [
 pub(super) enum Observation {
     /// A sealed copy submission; the copy identity never leaves memory.
     Put {
-        /// Copy identity for in-memory queue-time accounting only.
-        copy: [u8; 32],
+        /// Copy identity, filled from the blocking scope pass instead of a
+        /// second body decode on the async handler.
+        copy: Option<[u8; 32]>,
         /// Request arrival time in Unix milliseconds.
         seen_ms: i64,
     },
@@ -63,15 +61,10 @@ pub(super) enum Observation {
 impl Observation {
     pub(super) fn of(operation: &Operation) -> Self {
         match operation {
-            Operation::Put(body) => body
-                .copy
-                .decode()
-                .ok()
-                .and_then(|copy| copy.header.decode().ok())
-                .map_or(Self::Other, |header| Self::Put {
-                    copy: *header.copy_id.as_bytes(),
-                    seen_ms: now_ms(),
-                }),
+            Operation::Put(_) => Self::Put {
+                copy: None,
+                seen_ms: now_ms(),
+            },
             Operation::Get(_) => Self::Get,
             Operation::Pending(_) => Self::Pending,
             Operation::Ack(body) => Self::Ack(
@@ -86,6 +79,13 @@ impl Observation {
             _ => Self::Other,
         }
     }
+
+    pub(super) fn with_copy(mut self, copy: [u8; 32]) -> Self {
+        if let Self::Put { copy: current, .. } = &mut self {
+            *current = Some(copy);
+        }
+        self
+    }
 }
 
 struct CountryState {
@@ -95,6 +95,8 @@ struct CountryState {
 
 /// Mailbox aggregate state shared by every request.
 pub struct MailboxStats {
+    enabled: bool,
+    started_at_ms: i64,
     accepted: AtomicU64,
     delivered: AtomicU64,
     expired: AtomicU64,
@@ -117,16 +119,28 @@ pub struct MailboxStats {
     error_binding: AtomicU64,
     delay: [AtomicU64; 6],
     delay_unknown: AtomicU64,
-    unique_inboxes: UniqueSeries,
+    unique_inboxes: Arc<UniqueSeries>,
+    inbox_tx: Option<mpsc::Sender<[u8; 32]>>,
+    inbox_rx: Mutex<Option<mpsc::Receiver<[u8; 32]>>>,
     countries: Option<CountryState>,
     accepted_at: Mutex<BTreeMap<[u8; 32], i64>>,
+    #[cfg(test)]
+    unique_enqueued: AtomicU64,
 }
 
 impl MailboxStats {
-    /// Creates empty counters; `geoip` enables coarse country counts.
+    /// Creates counters only when the loopback listener is enabled.
     #[must_use]
-    pub fn new(geoip: Option<Arc<GeoIp>>) -> Self {
+    pub fn new(geoip: Option<Arc<GeoIp>>, enabled: bool) -> Self {
+        let (inbox_tx, inbox_rx) = if enabled {
+            let (tx, rx) = mpsc::channel(4_096);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         Self {
+            enabled,
+            started_at_ms: now_ms(),
             accepted: AtomicU64::new(0),
             delivered: AtomicU64::new(0),
             expired: AtomicU64::new(0),
@@ -149,17 +163,50 @@ impl MailboxStats {
             error_binding: AtomicU64::new(0),
             delay: std::array::from_fn(|_| AtomicU64::new(0)),
             delay_unknown: AtomicU64::new(0),
-            unique_inboxes: UniqueSeries::new("mailbox.unique.inboxes"),
+            unique_inboxes: Arc::new(UniqueSeries::new("mailbox.unique.inboxes")),
+            inbox_tx,
+            inbox_rx: Mutex::new(inbox_rx),
             countries: geoip.map(|geoip| CountryState {
                 geoip,
                 counts: CountryCounts::default(),
             }),
             accepted_at: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            unique_enqueued: AtomicU64::new(0),
         }
+    }
+
+    /// Starts the off-request-path unique worker and period timer.
+    pub fn start_worker(self: &Arc<Self>) {
+        let receiver = self
+            .inbox_rx
+            .lock()
+            .ok()
+            .and_then(|mut receiver| receiver.take());
+        let Some(mut receiver) = receiver else {
+            return;
+        };
+        let unique = Arc::clone(&self.unique_inboxes);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    Some(allocation) = receiver.recv() => {
+                        unique.observe(now_ms(), &allocation);
+                    }
+                    _ = tick.tick() => {
+                        unique.rotate(now_ms());
+                    }
+                }
+            }
+        });
     }
 
     /// Counts one admitted request's source prefix; the address is dropped here.
     pub fn observe_source(&self, source: SourceAddress) {
+        if !self.enabled {
+            return;
+        }
         let Some(countries) = &self.countries else {
             return;
         };
@@ -175,13 +222,25 @@ impl MailboxStats {
         countries.counts.add(&country);
     }
 
-    /// Adds one allocation to the salted day/week/month sketches.
+    /// Queues one allocation for the salted day/week/month sketches.
+    ///
+    /// The request path only performs a non-blocking channel send; the hashes
+    /// and the sketch lock stay on the stats worker.
     pub fn observe_inbox(&self, allocation: &[u8; 32]) {
-        self.unique_inboxes.observe(now_ms(), allocation);
+        let Some(sender) = &self.inbox_tx else {
+            return;
+        };
+        if sender.try_send(*allocation).is_ok() {
+            #[cfg(test)]
+            self.unique_enqueued.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Counts a request before work starts.
     pub(super) fn observe_request(&self, operation: &Operation) -> Observation {
+        if !self.enabled {
+            return Observation::Other;
+        }
         let observation = Observation::of(operation);
         if matches!(observation, Observation::Pending) {
             self.polls.fetch_add(1, Ordering::Relaxed);
@@ -195,10 +254,16 @@ impl MailboxStats {
         observation: &Observation,
         result: &Result<Outcome, StoreError>,
     ) {
+        if !self.enabled {
+            return;
+        }
         match result {
             Err(error) => self.store_error(error),
             Ok(outcome) => match observation {
-                Observation::Put { copy, seen_ms } => {
+                Observation::Put {
+                    copy: Some(copy),
+                    seen_ms,
+                } => {
                     self.accepted.fetch_add(1, Ordering::Relaxed);
                     if let Ok(mut accepted) = self.accepted_at.lock() {
                         if accepted.len() >= MAX_TRACKED_DELIVERIES {
@@ -208,19 +273,9 @@ impl MailboxStats {
                     }
                 }
                 Observation::Get => {
-                    for frame in &outcome.frames {
-                        if frame.kind != FrameKind::GET_REPLY {
-                            continue;
-                        }
-                        let Ok(reply) = hub_core::codec::decode_canonical_body::<GetReply>(
-                            frame.payload.as_slice(),
-                        ) else {
-                            continue;
-                        };
-                        if reply.state == GetState::BODY {
-                            self.delivered.fetch_add(1, Ordering::Relaxed);
-                            self.record_delay(*reply.id.as_bytes());
-                        }
+                    for copy in &outcome.delivered {
+                        self.delivered.fetch_add(1, Ordering::Relaxed);
+                        self.record_delay(*copy);
                     }
                 }
                 Observation::Ack(copies) => {
@@ -233,19 +288,25 @@ impl MailboxStats {
                 Observation::Request => {
                     self.requests_accepted.fetch_add(1, Ordering::Relaxed);
                 }
-                Observation::Pending | Observation::Other => {}
+                Observation::Put { copy: None, .. } | Observation::Pending | Observation::Other => {
+                }
             },
         }
     }
 
     /// Counts resident copies removed by the store's expiry sweep.
     pub fn add_expired(&self, count: usize) {
-        self.expired
-            .fetch_add(u64::try_from(count).unwrap_or(u64::MAX), Ordering::Relaxed);
+        if self.enabled {
+            self.expired
+                .fetch_add(u64::try_from(count).unwrap_or(u64::MAX), Ordering::Relaxed);
+        }
     }
 
     /// Counts an admission refusal by reason.
     pub fn refused(&self, error: &StoreError) {
+        if !self.enabled {
+            return;
+        }
         let counter = match error {
             StoreError::RetryLater => &self.refused_busy,
             StoreError::Clock => &self.refused_clock,
@@ -265,6 +326,9 @@ impl MailboxStats {
 
     /// Counts a store or transport error by kind.
     pub fn store_error(&self, error: &StoreError) {
+        if !self.enabled {
+            return;
+        }
         let counter = match error {
             StoreError::RetryLater => &self.error_busy,
             StoreError::Clock => &self.error_clock,
@@ -291,6 +355,9 @@ impl MailboxStats {
 
     /// Counts a protocol decode or binding failure.
     pub fn request_error(&self, kind: &'static str) {
+        if !self.enabled {
+            return;
+        }
         match kind {
             "decode" => self.error_decode.fetch_add(1, Ordering::Relaxed),
             _ => self.error_binding.fetch_add(1, Ordering::Relaxed),
@@ -427,6 +494,7 @@ pub(super) fn snapshot(
     let now = now_ms();
     let stats = &service.shared.stats;
     let mut snapshot = StatsSnapshot::new("mailbox", now);
+    snapshot.process_start_ms = stats.started_at_ms;
     snapshot.counters = stats.counters();
     if let Some(store) = store {
         snapshot.counters.push(CounterSample::new(
@@ -454,18 +522,19 @@ mod tests {
 
     #[test]
     fn the_snapshot_never_contains_an_allocation_or_copy_identity() {
-        let stats = MailboxStats::new(None);
+        let stats = MailboxStats::new(None, true);
         let allocation = [0xab; 32];
         let copy = [0xcd; 32];
         stats.observe_inbox(&allocation);
         stats.record_outcome(
             &Observation::Put {
-                copy,
+                copy: Some(copy),
                 seen_ms: now_ms(),
             },
             &Ok(Outcome {
                 frames: Vec::new(),
                 actor: None,
+                delivered: Vec::new(),
             }),
         );
         let mut snapshot = StatsSnapshot::new("mailbox", 1);
@@ -480,7 +549,7 @@ mod tests {
 
     #[test]
     fn refusals_are_counted_by_reason() {
-        let stats = MailboxStats::new(None);
+        let stats = MailboxStats::new(None, true);
         stats.refused(&StoreError::RetryLater);
         stats.refused(&StoreError::Clock);
         stats.refused(&StoreError::Full);
@@ -505,7 +574,7 @@ mod tests {
 
     #[test]
     fn a_delivered_copy_lands_in_one_delay_bucket() {
-        let stats = MailboxStats::new(None);
+        let stats = MailboxStats::new(None, true);
         let copy = [7; 32];
         stats
             .accepted_at
@@ -522,5 +591,91 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(value("mailbox.delivery.delay_ms.le_10000"), 1);
+    }
+
+    #[test]
+    fn disabled_stats_do_not_touch_the_map_or_unique_queue() {
+        let stats = MailboxStats::new(None, false);
+        stats.observe_inbox(&[1; 32]);
+        stats.record_outcome(
+            &Observation::Put {
+                copy: Some([2; 32]),
+                seen_ms: now_ms(),
+            },
+            &Ok(Outcome {
+                frames: Vec::new(),
+                actor: None,
+                delivered: Vec::new(),
+            }),
+        );
+        assert!(stats.inbox_tx.is_none());
+        assert_eq!(stats.accepted_at.lock().unwrap().len(), 0);
+        assert_eq!(stats.unique_enqueued.load(Ordering::Relaxed), 0);
+        let accepted = stats
+            .counters()
+            .into_iter()
+            .find(|counter| counter.name == "mailbox.items.accepted")
+            .map(|counter| counter.value)
+            .unwrap();
+        assert_eq!(accepted, 0);
+    }
+
+    #[test]
+    fn put_observation_defers_the_copy_decode_to_the_blocking_scope_pass() {
+        let copy = hub_core::mailbox::copy::Copy {
+            header: hub_core::codec::CanonicalBytes::from_value(
+                &hub_core::mailbox::copy::CopyHeader {
+                    copy_id: hub_core::mailbox::ids::CopyId::from_bytes([9; 32]),
+                    grant_id: hub_core::mailbox::ids::GrantId::from_bytes([1; 16]),
+                    epoch: 1,
+                    not_after: 100_000,
+                    wake: hub_core::mailbox::copy::Wake::NONE,
+                    size_class: hub_core::mailbox::copy::SizeClass::KIB_1,
+                    ext: Default::default(),
+                },
+            )
+            .unwrap(),
+            enc: [0; 32],
+            ciphertext: hub_core::bounded::BoundedBytes::new(vec![0; 1024]).unwrap(),
+            ext: Default::default(),
+        };
+        let operation = Operation::Put(hub_core::mailbox::requests::Put {
+            copy: hub_core::codec::CanonicalBytes::from_value(&copy).unwrap(),
+            signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+            ext: Default::default(),
+        });
+        assert!(matches!(
+            Observation::of(&operation),
+            Observation::Put { copy: None, .. }
+        ));
+    }
+
+    #[test]
+    fn get_outcome_delivers_ids_without_decoding_frames() {
+        let stats = MailboxStats::new(None, true);
+        let copy = [3; 32];
+        stats
+            .accepted_at
+            .lock()
+            .unwrap()
+            .insert(copy, now_ms() - 500);
+        stats.record_outcome(
+            &Observation::Get,
+            &Ok(Outcome {
+                frames: Vec::new(),
+                actor: None,
+                delivered: vec![copy],
+            }),
+        );
+        let value = |name: &str| {
+            stats
+                .counters()
+                .into_iter()
+                .find(|counter| counter.name == name)
+                .map(|counter| counter.value)
+                .unwrap()
+        };
+        assert_eq!(value("mailbox.items.delivered"), 1);
+        assert_eq!(value("mailbox.delivery.delay_ms.le_1000"), 1);
     }
 }

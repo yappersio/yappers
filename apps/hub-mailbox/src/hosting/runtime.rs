@@ -177,6 +177,7 @@ impl HostedService {
             .routing(&options.region, relays, hint)?
             .allowed_accounts(options.allowed_accounts)
             .push_enabled(options.push_gateway.is_some())
+            .stats_enabled(options.stats_listen.is_some())
             .stats_geoip(geoip);
         let mut store_config = config.store_config(identity.store_id());
         store_config.cache_bytes = options.cache_bytes;

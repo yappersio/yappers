@@ -145,6 +145,7 @@ fn mutations(shared: &Shared, jobs: Vec<Job>) {
                     .map(|frame| Outcome {
                         frames: vec![frame],
                         actor: None,
+                        delivered: Vec::new(),
                     });
                 shared.stats.record_outcome(&observation, &result);
                 shared.hint_result(kind, lease.allocation, &result);
@@ -157,6 +158,7 @@ fn mutations(shared: &Shared, jobs: Vec<Job>) {
                 let result = protocol::error_reply(kind, id, error.code()).map(|frame| Outcome {
                     frames: vec![frame],
                     actor: None,
+                    delivered: Vec::new(),
                 });
                 send(kind, id, receive, response_context, lease, response, result);
             }

@@ -104,7 +104,11 @@ impl Service {
         let now = store.time_for_reply(sample)?.unwrap_or(sample.wall_ms);
         let description = describe::describe_pair(&store, &config, now)?;
         let limits = super::policy::Limits::host();
-        let stats = Arc::new(super::stats::MailboxStats::new(config.stats_geoip.clone()));
+        let stats = Arc::new(super::stats::MailboxStats::new(
+            config.stats_geoip.clone(),
+            config.stats_enabled,
+        ));
+        stats.start_worker();
         let shared = Arc::new(Shared {
             store_id: store.config().store_id,
             store: Mutex::new(Some(store)),
