@@ -167,6 +167,10 @@ extensions! {
         4 => opening_catalog: RoomScopedOpeningCatalogPage,
         /// Confirms the peer's entire catalog round was matched or pulled locally.
         6 => opening_complete: RoomScopedAuthorityRequestNonce,
+        /// ADR 0066: one chain's opening this reader needs for a signed cut.
+        8 => cut_want: crate::room_cut::CutRequest,
+        /// ADR 0066: the opening answering such a request.
+        10 => cut_answer: crate::room_cut::CutAnswer,
     }
 }
 

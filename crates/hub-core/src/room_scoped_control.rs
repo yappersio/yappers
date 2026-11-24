@@ -679,7 +679,42 @@ impl CanonicalBody for RoomScopedControlAction {
         {
             return Err(CanonicalShapeError::new("invalid scoped control anchor"));
         }
-        if self.is_statement_free()
+        // ADR 0066: only a loss takes an automatic frontier. Self-leave and
+        // ownership handover keep their existing policies; every other
+        // action carrying one is refused.
+        if self.ext.automatic_cut.is_some()
+            && decoded.as_ref().is_some_and(|action| match action {
+                DecodedRoomScopedControlAction::Denial(denial) => {
+                    denial.kind == RoomScopedDenialKind::MEMBER_LEFT
+                }
+                DecodedRoomScopedControlAction::OwnershipAccepted(_) => true,
+                _ => !takes_statement_free(action),
+            })
+        {
+            return Err(CanonicalShapeError::new("automatic cut requires a loss"));
+        }
+        // A manager-authored reduction states no channel records only when it
+        // carries the signed frontier that replaces them.
+        if self.ext.statement_free.is_some()
+            && self.ext.automatic_cut.is_none()
+            && decoded.as_ref().is_some_and(|action| {
+                matches!(
+                    action,
+                    DecodedRoomScopedControlAction::RoleDeleted(_)
+                        | DecodedRoomScopedControlAction::RoleUnassigned(_)
+                        | DecodedRoomScopedControlAction::AdminRemoved(_)
+                        | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+                        | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
+                        | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
+                        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
+                )
+            })
+        {
+            return Err(CanonicalShapeError::new(
+                "statement-free manager loss requires its cut",
+            ));
+        }
+        if self.ext.statement_free.is_some()
             && decoded
                 .as_ref()
                 .is_some_and(|action| !takes_statement_free(action))

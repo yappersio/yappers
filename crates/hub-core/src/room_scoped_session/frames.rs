@@ -681,6 +681,44 @@ impl RoomScopedFrameKind {
                 Ok(())
             }
             Self::OpsPush { ops, objects, ext } => {
+                if ext.cut_want.is_some() || ext.cut_answer.is_some() {
+                    if !ops.is_empty()
+                        || !objects.is_empty()
+                        || ext.not_held_below.is_some()
+                        || ext.opening_complete.is_some()
+                        || ext.opening_catalog.is_some()
+                        || (ext.cut_want.is_some() && ext.cut_answer.is_some())
+                    {
+                        return Err(RoomScopedSessionShapeError::InvalidOperation);
+                    }
+                    if let Some(want) = &ext.cut_want {
+                        if want.loss.as_bytes() == &[0; 32] || want.key == [0; 32] {
+                            return Err(RoomScopedSessionShapeError::InvalidOperation);
+                        }
+                        if let Some(chain) = &want.chain {
+                            chain
+                                .validate_shape()
+                                .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
+                            if chain
+                                .key()
+                                .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?
+                                .as_slice()
+                                != want.key
+                            {
+                                return Err(RoomScopedSessionShapeError::InvalidOperation);
+                            }
+                        }
+                    }
+                    if let Some(answer) = &ext.cut_answer {
+                        answer
+                            .proof
+                            .validate_shape()
+                            .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
+                        if answer.loss.as_bytes() == &[0; 32] {
+                            return Err(RoomScopedSessionShapeError::InvalidOperation);
+                        }
+                    }
+                }
                 if let Some(round) = &ext.opening_complete
                     && (all_zero(round.as_bytes())
                         || !ops.is_empty()

@@ -13,6 +13,9 @@ extensions! {
         /// Ignorable: the Space-scope heads a channel-scope record was
         /// written under.
         2 => anchor: RoomScopedAnchor,
+        /// Critical: the immutable, signed content frontier cut by this loss
+        /// (ADR 0066).
+        3 => automatic_cut: crate::wire::SparseMerkleRoot,
     }
 }
 
@@ -416,6 +419,14 @@ impl RoomScopedControlAction {
         })
     }
 
+    /// This loss signs the immutable frontier it cuts (ADR 0066); refused at
+    /// encoding for an action that takes no such loss.
+    #[must_use]
+    pub fn automatically_cut(mut self, root: crate::wire::SparseMerkleRoot) -> Self {
+        self.ext.automatic_cut = Some(root);
+        self
+    }
+
     /// This loss as one that states no records in channels (P-SPACE-AUTHZ
     /// section 6); refused at encoding for an action that is no such loss.
     #[must_use]
@@ -434,7 +445,7 @@ impl RoomScopedControlAction {
     /// Whether the action is a loss that states no records in channels.
     #[must_use]
     pub fn is_statement_free(&self) -> bool {
-        self.ext.statement_free.is_some()
+        self.ext.statement_free.is_some() || self.ext.automatic_cut.is_some()
     }
 
     /// The anchor the record was written under, if it names one.
