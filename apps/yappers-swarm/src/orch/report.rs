@@ -984,6 +984,45 @@ mod tests {
     }
 
     #[test]
+    fn cross_host_latency_subtracts_the_clock_offset() {
+        use super::super::ledger::{DeviceRecord, ItemRecord};
+        let mut ledger = Ledger::default();
+        ledger.devices.insert(
+            "linux-d1".to_owned(),
+            DeviceRecord {
+                account: "b".to_owned(),
+                online: vec![(0, None)],
+                ..DeviceRecord::default()
+            },
+        );
+        let sent = crate::orch::hosts::to_local_ms(190_000, 90_000);
+        let seen = crate::orch::hosts::to_local_ms(103_000, 0);
+        ledger.items.insert(
+            "n1".to_owned(),
+            ItemRecord {
+                kind: "dm".to_owned(),
+                nonce: "n1".to_owned(),
+                from: "a".to_owned(),
+                to: Some("b".to_owned()),
+                sent_at: Some(sent),
+                outcome: "ok".to_owned(),
+                ..ItemRecord::default()
+            },
+        );
+        ledger
+            .seen
+            .insert(("linux-d1".to_owned(), "n1".to_owned()), seen);
+        let verification = Verification {
+            visible: vec![("n1".to_owned(), "linux-d1".to_owned())],
+            ..Verification::default()
+        };
+        let rows = latencies(&ledger, &verification);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].count, 1);
+        assert_eq!(rows[0].p50_ms, Some(3_000));
+    }
+
+    #[test]
     fn a_late_joiner_and_a_device_that_went_down_leave_the_online_path() {
         use super::super::ledger::{DeviceRecord, MemberRecord, SpaceRecord};
 

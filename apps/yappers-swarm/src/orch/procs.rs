@@ -1415,6 +1415,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn call_normalizes_a_remote_bot_timestamp() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let fake_ssh = compile_fake_ssh(temp.path());
+        let hosts = serde_json::json!([{
+            "name": "linux",
+            "kind": "ssh",
+            "ssh": "cs@fake",
+            "exe": "fake-bot",
+            "data_root": temp.path().join("remote").display().to_string().replace('\\', "/"),
+            "loopback": true,
+            "ssh_program": fake_ssh.display().to_string().replace('\\', "/"),
+        }]);
+        let mut hosts = Hosts::from_json(&hosts.to_string()).unwrap();
+        let devices = vec!["a00-d1".to_owned()];
+        hosts.place(&devices, &BTreeMap::new(), 1).unwrap();
+        hosts.set_run_id("run-1");
+        let launch = LaunchConfig {
+            bot_exe: "unused".into(),
+            bot_exes: BTreeMap::new(),
+            env: Vec::new(),
+            worker_threads: 2,
+            log_filter: "info".to_owned(),
+            poll_ms: 1_000,
+            relay_only: std::collections::BTreeSet::new(),
+            hosts,
+        };
+        let (events, mut drain) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move { while drain.recv().await.is_some() {} });
+        let fleet = Fleet::new(
+            launch,
+            vec![(devices[0].clone(), temp.path().join("bots").join("a00-d1"))],
+            events,
+        )
+        .unwrap();
+        let slot = fleet.slot("a00-d1").unwrap();
+        fleet.start(&slot).await.unwrap();
+        assert!(fleet.wait_online(&slot, Duration::from_secs(10)).await);
+        // The fake bot's clock is 90 s ahead; the measured offset removes it.
+        slot.set_clock_offset(90_000);
+        let before = crate::now_ms();
+        let answer = fleet
+            .call(&slot, "ping", serde_json::json!({}), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let after = crate::now_ms();
+        assert!(
+            answer.started_ms >= before.saturating_sub(1_000) && answer.started_ms <= after + 1_000,
+            "{} not in {before}..={after}",
+            answer.started_ms
+        );
+        assert_eq!(answer.finished_ms - answer.started_ms, 5);
+        fleet.stop_all(false).await;
+    }
+
+    #[tokio::test]
     async fn preflight_skips_a_host_with_no_started_bot() {
         let hosts = serde_json::json!([{
             "name": "linux",

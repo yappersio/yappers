@@ -3,7 +3,7 @@
 //! collection cross a process boundary without a network.
 
 use std::{
-    io::Write as _,
+    io::{BufRead as _, Write as _},
     process::Command,
 };
 
@@ -104,7 +104,32 @@ fn main() {
         );
         print!("{ready}");
         let _ = std::io::stdout().flush();
-        std::thread::sleep(std::time::Duration::from_secs(120));
+        // A bot clock 90 s ahead of this machine, for the offset test.
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_millis() as u64)
+        };
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines().map_while(Result::ok) {
+            if line.contains("\"cmd\":\"quit\"") {
+                break;
+            }
+            if line.contains("\"cmd\":\"ping\"") {
+                let id = line
+                    .split("\"id\":")
+                    .nth(1)
+                    .and_then(|rest| rest.split([',', '}']).next())
+                    .unwrap_or("0");
+                let started = now() + 90_000;
+                let response = format!(
+                    "{{\"id\":{id},\"ok\":true,\"result\":{{}},\"started_ms\":{started},\"finished_ms\":{}}}\n",
+                    started + 5
+                );
+                print!("{response}");
+                let _ = std::io::stdout().flush();
+            }
+        }
         std::process::exit(0);
     }
     let mut child = Command::new(&program);
