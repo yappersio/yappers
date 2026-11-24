@@ -1,4 +1,4 @@
-//! Rank 50: a demotion cuts a moderator's concurrent stale moderation.
+//! Rank 57: a demotion cuts a moderator's concurrent stale moderation.
 //!
 //! A moderator deletes one message (kept), is demoted by the owner, and races
 //! that demotion with a stale delete and ban from its own device. Every member
@@ -73,7 +73,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .plan
         .accounts
         .get(2)
-        .ok_or("rank 50 needs a third account")?;
+        .ok_or("rank 57 needs a third account")?;
     let cid = ledger::lock(&exec.ledger)
         .account_id(&c.id)
         .ok_or("third account missing")?;

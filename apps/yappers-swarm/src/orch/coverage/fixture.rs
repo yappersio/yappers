@@ -53,7 +53,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         // A, B and C, and eight listeners that tip the call past the mesh
         // (`VOICE_MESH_MAX` = 10) for the forwarder repeat.
         11
-    } else if matches!(rank, 32 | 34 | 50) {
+    } else if matches!(rank, 32 | 34 | 57) {
         3
     } else if rank == 19 && base.activity_ms > 150_000 {
         4
@@ -71,7 +71,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         let count = if (rank == 19 && index == 2)
             || (rank == 4 && index == 10)
             || rank == 18
-            || (index == 1 && rank == 50)
+            || (index == 1 && rank == 57)
             || (index == 0 && rank == 31)
             || (index == 0 && rank == 32)
             || (index == 0 && matches!(rank, 33 | 36 | 37 | 44 | 45))

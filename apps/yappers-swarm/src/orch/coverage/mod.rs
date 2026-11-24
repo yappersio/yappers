@@ -166,7 +166,7 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48 | 50]
+                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48 | 57]
             ) {
                 180
             } else {
@@ -445,7 +445,7 @@ coverage_ranks! {
     47 => account_switch::account_switch(exec).await,
     48 => ban_invites::ban_invites(exec).await,
     49 => soundboard::run(exec).await,
-    50 => demotion::run(exec).await,
+    57 => demotion::run(exec).await,
 }
 
 #[cfg(test)]
