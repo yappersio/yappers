@@ -41,13 +41,13 @@ export const peopleMessages = {
   moreActions: (name: string) => `Plus d'actions pour ${name}`,
   blockContactTitle: "Bloquer la personne",
   blockContactDetail: (name: string) =>
-    `Bloquer ${name} ? Ses demandes et messages seront refusés.`,
+    `Bloquer ${name} ? Ses demandes et messages seront refusés. Dans un Space partagé, cette personne peut encore voir tes messages et t'entendre via d'autres membres.`,
   blockContactBoundary:
     "Ton historique de messages ici reste.",
   unblock: "Débloquer",
   blockMemberTitle: (name: string) => `Bloquer ${name} ?`,
   blockMemberDetail:
-    "Ses messages sont repliés, tu ne l'entendras plus, et toute amitié se termine. La personne n'est pas prévenue.",
+    "Ses messages sont repliés, tu ne l'entendras plus, et toute amitié se termine. La personne n'est pas prévenue. Dans un Space partagé, elle peut encore voir tes messages et t'entendre via d'autres membres.",
   blockMemberAlready: "Cette personne est déjà bloquée.",
   unblockPerson: (name: string) => `Débloquer ${name}`,
   unblockTitle: (name: string) => `Débloquer ${name} ?`,
@@ -124,7 +124,7 @@ export const peopleMessages = {
     bannedBefore: "Déjà banni ici",
     removedBefore: "Déjà retiré d'ici",
     noteLabel: "Sa note",
-    notFriendLabel: (name: string) => `Autre compte — ce n'est pas ton ami ${name}`,
+    notFriendLabel: (name: string) => `Autre compte — même nom que ton ami ${name}`,
     sameNameMember: "Même nom qu'un membre ici",
   },
   contextEmpty: "Choisis une personne pour voir son profil ici.",

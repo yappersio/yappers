@@ -140,6 +140,22 @@ export function NotFriendMark({ friendName }: { friendName: string }) {
 }
 
 /**
+ * The mark beside a name in a Space timeline or member list when another member shows the
+ * same name (`memberNameIndex`): a warning without claiming the account is a stranger.
+ */
+export function SameNameMemberMark() {
+  const { messages } = useI18n();
+  const label = messages.people.identity.sameNameMember;
+  return (
+    <HubTooltip kind="label" label={label}>
+      <span {...part("not-friend-mark")} role="img" aria-label={label}>
+        <TriangleAlert aria-hidden="true" size={13} />
+      </span>
+    </HubTooltip>
+  );
+}
+
+/**
  * `NotFriendMark` for `accountId` shown as `name` in a list, or nothing: one memo lookup per
  * render, and only for a friend's distinctive name (`impersonatedFriendInLists`).
  */

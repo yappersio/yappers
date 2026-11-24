@@ -105,25 +105,32 @@ export interface NamedAccount {
   name: string;
 }
 
-/** Accounts by every form of their name; the first one listed under a form keeps it. */
-export function nameIndex(accounts: Iterable<NamedAccount>): ReadonlyMap<string, NamedAccount> {
-  const index = new Map<string, NamedAccount>();
+/** Accounts by every form of their name; every account under a form is kept. */
+export function nameIndex(accounts: Iterable<NamedAccount>): ReadonlyMap<string, readonly NamedAccount[]> {
+  const index = new Map<string, NamedAccount[]>();
   for (const account of accounts) {
-    for (const form of nameSkeletons(account.name)) if (!index.has(form)) index.set(form, account);
+    for (const form of nameSkeletons(account.name)) {
+      const held = index.get(form);
+      if (held === undefined) index.set(form, [account]);
+      else held.push(account);
+    }
   }
   return index;
 }
 
-/** The account of `index` whose name reads as `name` and is not `accountId`, if any. */
+/**
+ * The account of `index` whose name reads as `name` and is not `accountId`, if any. An account
+ * that is itself in the index does not hide another account under the same name.
+ */
 export function sameNameElsewhere(
-  index: ReadonlyMap<string, NamedAccount>,
+  index: ReadonlyMap<string, readonly NamedAccount[]>,
   accountId: string,
   name: string | null,
 ): NamedAccount | null {
   if (name === null) return null;
   for (const form of nameSkeletons(name)) {
-    const match = index.get(form);
-    if (match !== undefined && match.accountId !== accountId) return match;
+    const match = index.get(form)?.find((account) => account.accountId !== accountId);
+    if (match !== undefined) return match;
   }
   return null;
 }
@@ -131,8 +138,7 @@ export function sameNameElsewhere(
 const friendIndexes = new WeakMap<readonly ContactSnapshot[], FriendNames>();
 
 interface FriendNames {
-  friends: ReadonlySet<string>;
-  index: ReadonlyMap<string, NamedAccount>;
+  index: ReadonlyMap<string, readonly NamedAccount[]>;
   /** Answers already given for this friends list, by account and name. */
   answers: Map<string, NamedAccount | null>;
 }
@@ -145,7 +151,6 @@ function friendNames(contacts: readonly ContactSnapshot[]): FriendNames {
   if (names === undefined) {
     const friends = contacts.filter((contact) => contact.state === "accepted");
     names = {
-      friends: new Set(friends.map((contact) => contact.accountId)),
       index: nameIndex(
         friends.flatMap((contact) => {
           const name = contact.profile?.displayName.trim() ?? "";
@@ -160,9 +165,10 @@ function friendNames(contacts: readonly ContactSnapshot[]): FriendNames {
 }
 
 /**
- * The friend whose name `accountId` shows as `name` without being them: someone who is not the
- * reader's friend under a name that reads as a friend's. A friend's own account is never one.
- * Answered once per account and name for each friends list.
+ * The friend whose name `accountId` shows as `name` without being them: another accepted
+ * friend under a name that reads as this one. The account itself is never returned, but a
+ * friend who renames to another friend's name is. Answered once per account and name for each
+ * friends list.
  */
 export function impersonatedFriend(
   contacts: readonly ContactSnapshot[],
@@ -171,7 +177,6 @@ export function impersonatedFriend(
 ): NamedAccount | null {
   if (name === null) return null;
   const names = friendNames(contacts);
-  if (names.friends.has(accountId)) return null;
   const key = `${accountId}\n${name}`;
   const known = names.answers.get(key);
   if (known !== undefined) return known;
@@ -203,10 +208,10 @@ export function impersonatedFriendInLists(
   return distinctive ? friend : null;
 }
 
-const memberIndexes = new WeakMap<readonly ScopedSpaceMember[], ReadonlyMap<string, NamedAccount>>();
+const memberIndexes = new WeakMap<readonly ScopedSpaceMember[], ReadonlyMap<string, readonly NamedAccount[]>>();
 
 /** A Space's loaded members by the skeleton of the name they signed, built once per list. */
-export function memberNameIndex(members: readonly ScopedSpaceMember[]): ReadonlyMap<string, NamedAccount> {
+export function memberNameIndex(members: readonly ScopedSpaceMember[]): ReadonlyMap<string, readonly NamedAccount[]> {
   let index = memberIndexes.get(members);
   if (index === undefined) {
     index = nameIndex(
