@@ -1,18 +1,18 @@
-// Mini uygulamalar (not 33, S4): sohbetteki kart, çalıştırma panelinin sabit çerçevesi, imzalı
-// katalog ve GitHub bildirimiyle "Uygulama ekle", Uygulama bilgisi.
+// Yapp'ler (not 33, S4): sohbetteki kart, çalıştırma panelinin sabit çerçevesi, imzalı
+// katalog ve yappers.io bildirimiyle "Uygulama ekle", Uygulama bilgisi.
 
 export const webxdcMessages = {
-  term: "Mini uygulama",
+  term: "Yapp",
   cardOpen: "Aç",
   cardClose: "Kapat",
   cardMeta: (sender: string, size: string) => `${sender} · ${size}`,
   unavailableLine: "Bu cihazda henüz açılamıyor",
   unavailableTipLabel: "Bu neden burada açılmıyor?",
   unavailableTip:
-    "Mini uygulamalar internete erişemeyen kapalı bir görünümde çalışır. Bu cihaz o görünümü henüz kuramıyor; uygulamayı başka bir cihazda aç ya da Yappers'ı güncelle.",
-  webviewOutdated: "Mini uygulamalar daha yeni bir Android System WebView gerektiriyor. Google Play'den güncelle.",
+    "Yapp'ler internete erişemeyen kapalı bir görünümde çalışır. Bu cihaz o görünümü henüz kuramıyor; uygulamayı başka bir cihazda aç ya da Yappers'ı güncelle.",
+  webviewOutdated: "Yapp'ler daha yeni bir Android System WebView gerektiriyor. Google Play'den güncelle.",
   webviewUpdate: "Güncelle",
-  paneLabel: (name: string) => `${name}, mini uygulama`,
+  paneLabel: (name: string) => `${name}, Yapp`,
   paneChat: (chat: string) => `${chat} sohbetine git`,
   paneFrom: (name: string) => `Gönderen: ${name}`,
   paneInfo: "Uygulama bilgisi",
@@ -20,20 +20,21 @@ export const webxdcMessages = {
   paneLive: "Canlı",
   paneLiveFull: "Canlı oturum dolu",
   paneLiveBusy: "Aramadasın",
-  paneWarning: "Mini uygulama: kurtarma kelimelerini asla buraya yazma",
-  // Mini uygulama açılmadan önceki güvenlik kapısı (2026-11-23): tek seferlik tanıtım, sonra her
+  paneWarning: "Yapp: kurtarma kelimelerini asla buraya yazma",
+  // Yapp açılmadan önceki güvenlik kapısı (2026-11-23): tek seferlik tanıtım, sonra her
   // yeni paket karma değeri için bir güven kartı.
-  introTitle: "Uygulama güvenliği",
-  introMadeBy: "Mini uygulamalar Yappers tarafından değil, başka insanlar tarafından yapılır.",
+  introTitle: "Yapp güvenliği",
+  introMadeBy: "Yapp'ler Yappers tarafından değil, başka insanlar tarafından yapılır.",
   introNeverTitle: "Bunları asla paylaşma",
   introNever:
-    "Bir mini uygulama kurtarma kelimelerini, parolanı veya kart bilgilerini asla istemez. İsteyen biri dolandırıcıdır: kapat ve bildir.",
-  introSealed: "Mini uygulamalar internete ulaşamaz ve yalnızca bu sohbetin içinde çalışır.",
+    "Bir Yapp kurtarma kelimelerini, parolanı veya kart bilgilerini asla istemez. İsteyen biri dolandırıcıdır: kapat ve bildir.",
+  introSealed: "Yapp'ler internete ulaşamaz ve yalnızca bu sohbetin içinde çalışır.",
   introWord: "anladım",
   introTypeLabel: "Devam etmek için “anladım” yaz",
   introConfirm: "Devam et",
-  trustTitle: "Açılsın mı?",
+  trustTitle: "Bu Yapp açılsın mı?",
   trustFromLabel: "Gönderen",
+  trustAuthorLabel: "Yapp'ten",
   trustSizeLabel: "Boyut",
   trustCanLabel: "Neler yapar",
   trustCan: "İnternet yok · Verisini bu sohbette tutar · Güncellemeleri bu sohbetin üyeleriyle paylaşır",
@@ -55,7 +56,7 @@ export const webxdcMessages = {
   addReadFailed: "Bu dosya okunamadı",
   privacyTitle: "Uygulama kataloğu açılsın mı?",
   privacyText:
-    "Katalog GitHub'da duruyor. GitHub IP adresini ve hangi katalog ile uygulama dosyalarını indirdiğini görecek. Hesabın veya sohbetlerin hakkında hiçbir şey gönderilmez.",
+    "Katalog yappers.io'da duruyor. yappers.io IP adresini ve hangi katalog ile Yapp dosyalarını indirdiğini görecek. Hesabın veya sohbetlerin hakkında hiçbir şey gönderilmez.",
   privacyConfirm: "Kataloğu aç",
   catalogTitle: "Uygulama kataloğu",
   catalogLoading: "Katalog denetleniyor",
@@ -110,4 +111,11 @@ export const webxdcMessages = {
     "Yeni uygulama boş veriyle başlar. Herkesin şimdiki uygulamada yaptıkları artık gösterilmez.",
   roomReplaceConfirm: "Sıfırdan başlat",
   toastRoomSet: (name: string) => `${name} artık bu odanın uygulaması`,
+  categories: {
+    games: "Oyunlar",
+    productivity: "Üretkenlik",
+    social: "Sosyal",
+    tools: "Araçlar",
+    fun: "Eğlence",
+  },
 } as const;

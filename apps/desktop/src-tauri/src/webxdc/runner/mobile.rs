@@ -62,7 +62,7 @@ static WEBVIEW_OUTDATED: AtomicBool = AtomicBool::new(false);
 /// How the native side starts a refusal for a missing engine feature.
 const OUTDATED_PREFIX: &str = "webview-outdated:";
 
-const WEBVIEW_OUTDATED_REASON: &str = "Mini apps need a newer Android System WebView: this one cannot give the app \
+const WEBVIEW_OUTDATED_REASON: &str = "Yapps need a newer Android System WebView: this one cannot give the app \
      view its own profile or reach every frame before app code runs.";
 
 /// Open unless the system WebView lacks a required feature; otherwise the

@@ -250,15 +250,15 @@ export const helpMessages = {
       },
     },
     apps: {
-      title: "Miniapps",
+      title: "Yapps",
       entries: {
         sealed: {
-          q: "A qué puede acceder una miniapp",
-          a: "Las miniapps se ejecutan en una vista sellada sin acceso a internet. Nunca escribas tus palabras de recuperación en una.",
+          q: "A qué puede acceder una Yapp",
+          a: "Las Yapps se ejecutan en una vista sellada sin acceso a internet. Nunca escribas tus palabras de recuperación en una.",
         },
         appRoom: {
           q: "Qué es una sala de apps",
-          a: "Un canal de Space que ejecuta una miniapp para todos los que están en él. La elige alguien que puede instalar apps.",
+          a: "Un canal de Space que ejecuta una Yapp para todos los que están en él. La elige alguien que puede instalar apps.",
         },
         appChange: {
           q: "Si la app de la sala cambia",
@@ -289,12 +289,12 @@ export const helpMessages = {
           a: "Una encuesta tiene de 2 a 10 opciones, una pregunta de 300 caracteres y opciones de 80 caracteres. Los votos se pueden cambiar o retirar, y cada persona tiene un voto actual.",
         },
         appSize: {
-          q: "Si una miniapp es demasiado grande",
-          a: "Un archivo de miniapp puede ocupar hasta 10 MiB. Los más grandes se rechazan antes de añadirse.",
+          q: "Si una Yapp es demasiado grande",
+          a: "Un archivo de Yapp puede ocupar hasta 10 MiB. Los más grandes se rechazan antes de añadirse.",
         },
         asksForWords: {
-          q: "Si una miniapp te pide tus palabras de recuperación",
-          a: "Es una estafa. Una miniapp nunca necesita tus palabras de recuperación, tu contraseña ni los datos de tu tarjeta. Ciérrala e infórmalo a la persona que la envió.",
+          q: "Si una Yapp te pide tus palabras de recuperación",
+          a: "Es una estafa. Una Yapp nunca necesita tus palabras de recuperación, tu contraseña ni los datos de tu tarjeta. Ciérrala e infórmalo a la persona que la envió.",
         },
       },
     },
