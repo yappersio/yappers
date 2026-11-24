@@ -221,6 +221,13 @@ export const settingsMessages = {
   resetAppearanceConfirmAction: "Zurücksetzen",
   appearanceSaveError: "Die Darstellung konnte auf diesem Gerät nicht gespeichert werden.",
   privacyTitle: "Identität und Privatsphäre",
+  receiptsTitle: "Empfangsbestätigungen",
+  receiptsDescription: "Wie deine Kontakte erfahren, was du empfangen und gelesen hast.",
+  readReceipts: "Lesebestätigungen",
+  readReceiptsDescription:
+    "Zeige an, wenn du Nachrichten gelesen hast. Wenn aus, sendest und siehst du keine Lesebestätigungen.",
+  receiptsLoadFailed: "Diese Einstellung konnte nicht geladen werden.",
+  receiptsSaveFailed: "Die Änderung wurde nicht gespeichert. Versuch es erneut.",
 
   contributionTitle: "Dateifreigabe",
   contributionDescription: "Wie viel von den Dateien anderer dieses Gerät behält und teilt.",

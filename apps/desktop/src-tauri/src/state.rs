@@ -292,6 +292,7 @@ use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 pub(crate) mod mirror_spaces;
 mod presence_settings;
+mod receipt_settings;
 mod space_relay_status;
 mod space_relay_trust;
 pub(crate) mod space_wake;
@@ -306,6 +307,7 @@ use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
 };
+pub use receipt_settings::ReceiptSettings;
 use space_relay_trust::DesktopSpaceRelayTrust;
 use space_wake::DesktopSpaceWakers;
 use sync_uploads::SyncUploads;
@@ -1283,6 +1285,8 @@ pub enum DesktopStateError {
     },
     /// The presence settings could not be saved (plan slice S44f).
     PresenceSettingsUnavailable,
+    /// This account's receipt choice could not be read or saved.
+    ReceiptSettingsUnavailable,
     Scoped(ScopedErrorKind),
     /// Soundboard: this device's plays are spent; the next comes back in `retry_after_ms`.
     SoundboardRateLimited {

@@ -879,6 +879,8 @@ pub fn run() {
             scoped_commands::scoped_channel_typers,
             scoped_commands::get_presence_settings,
             scoped_commands::set_presence_settings,
+            scoped_commands::get_receipt_settings,
+            scoped_commands::set_receipt_settings,
             scoped_settings_commands::scoped_create_category,
             scoped_settings_commands::scoped_rename_category,
             scoped_settings_commands::scoped_archive_category,
