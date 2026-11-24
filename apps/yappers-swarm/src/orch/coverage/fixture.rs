@@ -262,6 +262,7 @@ mod isolation_tests {
             .chain(16..=27)
             .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43])
             .chain(44..=48)
+            .chain([56])
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {

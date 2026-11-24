@@ -1,4 +1,4 @@
-//! Rank 50, `relay_route`: prove a real connection goes through a Space's
+//! Rank 56, `relay_route`: prove a real connection goes through a Space's
 //! pinned relay.
 //!
 //! Two fixture bots join one Space. The owner pins one real public n0 relay
@@ -153,6 +153,24 @@ fn route_of(value: &Value) -> (String, Vec<String>) {
     (path.to_owned(), relay_urls)
 }
 
+fn any_direct_candidate(value: &Value) -> bool {
+    value["route"]["directCandidate"].as_bool() == Some(true)
+}
+
+/// A positive route: the selected path is the pin, and no candidate IP path
+/// exists at all (not only the selected one).
+fn positive_route_ok(value: &Value, relay: &str) -> bool {
+    let (path, urls) = route_of(value);
+    path == "relay" && !any_direct_candidate(value) && relay_in(&urls, relay)
+}
+
+/// A negative route: a live non-`none` route is observed, and none of its
+/// selected relay URLs is the pin.
+fn negative_route_ok(value: &Value, relay: &str) -> bool {
+    let (path, urls) = route_of(value);
+    path != "none" && !relay_in(&urls, relay)
+}
+
 fn same_relay(left: &str, right: &str) -> bool {
     match (left.parse::<IrohRelayUrl>(), right.parse::<IrohRelayUrl>()) {
         (Ok(left), Ok(right)) => left == right,
@@ -184,12 +202,12 @@ fn write_evidence(run_dir: &Path, evidence: &[Evidence], relay: &str) -> Result<
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?
         .join("\n");
-    std::fs::write(run_dir.join("coverage-50-relay-route.jsonl"), jsonl + "\n")
+    std::fs::write(run_dir.join("coverage-56-relay-route.jsonl"), jsonl + "\n")
         .map_err(|error| error.to_string())?;
     let passed = evidence.iter().filter(|line| line.ok).count();
     let failed = evidence.len() - passed;
     let mut report = format!(
-        "# Relay route probe (rank 50)\n\n- Space relay: `{relay}`\n- checks: {passed} passed, {failed} failed\n\n"
+        "# Relay route probe (rank 56)\n\n- Space relay: `{relay}`\n- checks: {passed} passed, {failed} failed\n\n"
     );
     for line in evidence {
         report.push_str("- ");
@@ -201,7 +219,7 @@ fn write_evidence(run_dir: &Path, evidence: &[Evidence], relay: &str) -> Result<
     } else {
         "\nResult: FAIL\n"
     });
-    std::fs::write(run_dir.join("coverage-50-relay-route.md"), report)
+    std::fs::write(run_dir.join("coverage-56-relay-route.md"), report)
         .map_err(|error| error.to_string())
 }
 
@@ -299,10 +317,21 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         }
 
         for device in [&device_a, &device_b] {
-            let route = poll(exec, device, "relay_route", json!({}), |value| {
+            let route = match poll(exec, device, "relay_route", json!({}), |value| {
                 connected_home(value).is_some_and(|home| same_relay(&home, &relay))
             })
-            .await?;
+            .await
+            {
+                Ok(route) => route,
+                Err(error) => {
+                    let mut line = Evidence::new("home", device);
+                    line.ok = false;
+                    line.relay_url = Some(relay.clone());
+                    line.detail = Some(error.clone());
+                    evidence.push(line);
+                    return Err(error);
+                }
+            };
             let mut line = Evidence::new("home", device);
             line.home_relay = connected_home(&route);
             line.relay_url = Some(relay.clone());
@@ -311,6 +340,9 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
                 .as_deref()
                 .is_none_or(|home| !same_relay(home, &relay))
             {
+                line.ok = false;
+                line.detail = Some("did not home on the Space relay".to_owned());
+                evidence.push(line);
                 return Err(format!("{device} did not home on the Space relay: {route}"));
             }
             evidence.push(line);
@@ -328,26 +360,40 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         }
 
         for (device, peer, peer_id) in [(&device_a, "B", &bid), (&device_b, "A", &aid)] {
-            let route = poll(
+            let route = match poll(
                 exec,
                 device,
                 "relay_route",
                 json!({"peer":peer_id}),
-                |value| {
-                    let (path, urls) = route_of(value);
-                    path == "relay" && relay_in(&urls, &relay)
-                },
+                |value| positive_route_ok(value, &relay),
             )
-            .await?;
+            .await
+            {
+                Ok(route) => route,
+                Err(error) => {
+                    let mut line = Evidence::new("route", device);
+                    line.ok = false;
+                    line.peer_account_id = Some((*peer_id).clone());
+                    line.relay_url = Some(relay.clone());
+                    line.detail = Some(format!("peer {peer}: {error}"));
+                    evidence.push(line);
+                    return Err(error);
+                }
+            };
             let (path, urls) = route_of(&route);
             let mut line = Evidence::new("route", device);
             line.peer_account_id = Some((*peer_id).clone());
             line.selected_path = Some(path.clone());
             line.relay_url = (!urls.is_empty()).then(|| urls.join(","));
             line.detail = Some(format!("peer {peer}"));
-            if path != "relay" || !relay_in(&urls, &relay) {
+            if !positive_route_ok(&route, &relay) {
+                line.ok = false;
+                if any_direct_candidate(&route) {
+                    line.detail = Some(format!("peer {peer}; a direct candidate path exists"));
+                }
+                evidence.push(line);
                 return Err(format!(
-                    "{device} to {peer} did not route through the Space relay: {route}"
+                    "{device} to {peer} did not route through the Space relay cleanly: {route}"
                 ));
             }
             evidence.push(line);
@@ -465,22 +511,24 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
                 device,
                 "relay_route",
                 json!({"peer":peer_id}),
-                |value| {
-                    let (_, urls) = route_of(value);
-                    !relay_in(&urls, &relay)
-                },
+                |value| negative_route_ok(value, &relay),
             )
             .await?;
             let (path, urls) = route_of(&route);
             let mut line = Evidence::new("negative-route", device);
             line.peer_account_id = Some((*peer_id).clone());
-            line.selected_path = Some(path);
+            line.selected_path = Some(path.clone());
             line.relay_url = (!urls.is_empty()).then(|| urls.join(","));
-            line.ok = !relay_in(&urls, &relay);
+            line.ok = negative_route_ok(&route, &relay);
             if !line.ok {
+                line.detail = Some(if path == "none" {
+                    "no live peer route was observed".to_owned()
+                } else {
+                    "still routes through the Space relay".to_owned()
+                });
                 evidence.push(line);
                 return Err(format!(
-                    "{device} still routes through the Space relay: {route}"
+                    "{device} did not show a live non-pinned route: {route}"
                 ));
             }
             evidence.push(line);
@@ -539,7 +587,7 @@ mod tests {
     use super::*;
 
     fn sample() -> Evidence {
-        let mut line = Evidence::new("route", "cov50-a0-d1");
+        let mut line = Evidence::new("route", "cov56-a0-d1");
         line.account_id = Some("aa".repeat(32));
         line.home_relay = Some("https://euc1-1.relay.n0.iroh.link/".to_owned());
         line.selected_path = Some("relay".to_owned());
@@ -558,7 +606,7 @@ mod tests {
         assert!(!text.contains('\n'));
         let value: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["check"], "route");
-        assert_eq!(value["bot"], "cov50-a0-d1");
+        assert_eq!(value["bot"], "cov56-a0-d1");
         assert_eq!(value["homeRelay"], "https://euc1-1.relay.n0.iroh.link/");
         assert_eq!(value["selectedPath"], "relay");
         assert_eq!(value["relayUrl"], "https://euc1-1.relay.n0.iroh.link/");
@@ -572,7 +620,7 @@ mod tests {
 
     #[test]
     fn a_failed_check_says_why() {
-        let line = Evidence::failed("home", "cov50-b0-d1", "did not home");
+        let line = Evidence::failed("home", "cov56-b0-d1", "did not home");
         assert!(!line.ok);
         assert_eq!(line.detail.as_deref(), Some("did not home"));
         assert!(summary_line(&line).starts_with("FAIL home"));
@@ -608,23 +656,50 @@ mod tests {
     }
 
     #[test]
-    fn the_rank_fifty_name_and_number_pass_the_validator() {
+    fn negative_and_positive_routes_are_judged_separately() {
+        let pin = "https://euc1-1.relay.n0.iroh.link/";
+        assert!(!negative_route_ok(&json!({"route": null}), pin));
+        assert!(negative_route_ok(
+            &json!({"route": {"direct": true, "relay": false, "relayUrls": []}}),
+            pin
+        ));
+        assert!(!negative_route_ok(
+            &json!({"route": {"direct": false, "relay": true,
+                "relayUrls": [pin]}}),
+            pin
+        ));
+        assert!(positive_route_ok(
+            &json!({"route": {"direct": false, "relay": true,
+                "directCandidate": false,
+                "relayUrls": [pin]}}),
+            pin
+        ));
+        assert!(!positive_route_ok(
+            &json!({"route": {"direct": false, "relay": true,
+                "directCandidate": true,
+                "relayUrls": [pin]}}),
+            pin
+        ));
+    }
+
+    #[test]
+    fn the_rank_fifty_six_name_and_number_pass_the_validator() {
         use clap::Parser;
         let args =
             crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", "relay-route"]).unwrap();
-        assert_eq!(args.coverage, [50]);
-        assert!(crate::orch::coverage::implements(50));
+        assert_eq!(args.coverage, [56]);
+        assert!(crate::orch::coverage::implements(56));
         // The tracker's old rank 33 hole: the one rank list now makes it selectable.
         let rank33 = crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", "33"]).unwrap();
         assert_eq!(rank33.coverage, [33]);
         assert!(crate::orch::coverage::implements(33));
         let config = crate::config::Config {
-            coverage: vec![50],
+            coverage: vec![56],
             ..crate::config::Config::default()
         };
         assert_eq!(crate::orch::validate_coverage(&config, false), Ok(()));
         let local = crate::config::Config {
-            coverage: vec![50],
+            coverage: vec![56],
             network: crate::config::NetworkConfig {
                 mode: "local_only".to_owned(),
                 ..crate::config::Config::default().network

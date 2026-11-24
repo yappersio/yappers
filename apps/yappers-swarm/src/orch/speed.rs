@@ -173,6 +173,9 @@ impl RunMeasurement {
         let (peak_gets, peak_window, mean_window) = trace_window(&trace);
         let verified = answer["verified"].as_bool().unwrap_or(false);
         let complete = transfer["complete"].as_bool().unwrap_or(false);
+        let expected = answer["expectedSha256"]
+            .as_str()
+            .is_some_and(|sha| !sha.is_empty() && Some(sha) == answer["sha256"].as_str());
         Self {
             run,
             file_bytes: bytes,
@@ -204,7 +207,7 @@ impl RunMeasurement {
             in_flight_samples: trace.len(),
             in_flight: trace,
             progress_samples: answer["progress"]["samples"].as_array().map_or(0, Vec::len),
-            okay: verified && complete,
+            okay: verified && complete && expected,
         }
     }
 
@@ -225,6 +228,11 @@ impl RunMeasurement {
             (false, false) => "unknown",
         };
         let verified = answer["verified"].as_bool().unwrap_or(false);
+        let has_path =
+            path["direct"].as_bool() == Some(true) || path["relayed"].as_bool() == Some(true);
+        let expected = answer["expectedSha256"]
+            .as_str()
+            .is_some_and(|sha| !sha.is_empty() && Some(sha) == answer["sha256"].as_str());
         Self {
             run,
             file_bytes: bytes,
@@ -252,7 +260,7 @@ impl RunMeasurement {
             in_flight_samples: 0,
             in_flight: Vec::new(),
             progress_samples: answer["progress"]["samples"].as_array().map_or(0, Vec::len),
-            okay: verified,
+            okay: verified && has_path && expected,
         }
     }
 
@@ -749,6 +757,32 @@ fn done_path(catalog: &Path) -> PathBuf {
     catalog.with_extension("done")
 }
 
+/// A re-run with a fixed catalog path must not inherit last run's markers.
+fn clear_seed_markers(catalog: &Path, kind: &str) {
+    let _ = std::fs::remove_file(done_path(catalog));
+    if kind == "dm" {
+        let _ = std::fs::remove_file(fetch_handshake_path(catalog));
+    }
+}
+
+/// The report may not print the seed's network values as if the fetch used
+/// them: both roles must have run the same network and relay-only choice.
+fn fetch_settings_match(catalog: &Catalog, network: &str, force_relay: bool) -> Result<(), String> {
+    if catalog.network != network {
+        return Err(format!(
+            "catalog was seeded with network `{}`, fetch uses `{network}`",
+            catalog.network
+        ));
+    }
+    if catalog.relay_only != force_relay {
+        return Err(format!(
+            "catalog was seeded with relay_only={}, fetch uses {force_relay}",
+            catalog.relay_only
+        ));
+    }
+    Ok(())
+}
+
 async fn seed(args: &SpeedArgs) -> Result<(), String> {
     validate_args(args)?;
     let seed = args.seed.unwrap_or(1);
@@ -757,6 +791,7 @@ async fn seed(args: &SpeedArgs) -> Result<(), String> {
     let catalog_path = catalog_path(args, &run_dir);
     println!("speed seed: {}", run_dir.display());
     println!("catalog: {}", catalog_path.display());
+    clear_seed_markers(&catalog_path, &args.kind);
     if !bot_binary(args).is_file() {
         return Err(format!(
             "bot binary not found: {} (cargo build -p yappers-swarm)",
@@ -1150,6 +1185,7 @@ async fn fetch(args: &SpeedArgs) -> Result<ExitCode, String> {
             catalog.runs, args.runs
         ));
     }
+    fetch_settings_match(&catalog, &network_mode(args), args.force_relay)?;
     let seed = args.seed.unwrap_or(catalog.seed);
     let run_dir = out_dir(args).join(run_id("fetch", seed));
     std::fs::create_dir_all(run_dir.join("bots")).map_err(|error| error.to_string())?;
@@ -1499,6 +1535,7 @@ mod tests {
             "ttfbMs": 25,
             "bytes": 16 * MIB,
             "sha256": "abc",
+            "expectedSha256": "abc",
             "verified": true,
             "progress": { "samples": [{ "ms": 50, "bytes": 1024 }] },
             "transfer": {
@@ -1547,6 +1584,8 @@ mod tests {
                 "endToEndMs": 4_050,
                 "ttfbMs": 30,
                 "bytes": 8 * MIB,
+                "sha256": "def",
+                "expectedSha256": "def",
                 "verified": true,
                 "progress": { "samples": [] },
                 "dmPath": { "direct": false, "relayed": true, "rttMs": 60 }
@@ -1555,8 +1594,37 @@ mod tests {
         assert_eq!(run.transport, "relay");
         assert_eq!(run.rtt_ms, Some(60));
         assert_eq!(run.holders, 1);
+        assert!(run.okay);
         assert!((run.mb_per_second - megabytes_per_second(8 * MIB, 4_000)).abs() < 0.001);
         assert!(run.line().contains("relay"));
+    }
+
+    #[test]
+    fn a_run_without_an_expected_sha_is_not_okay() {
+        let mut answer = answer();
+        answer["expectedSha256"] = Value::Null;
+        let run = RunMeasurement::from_space(1, &answer);
+        assert!(!run.okay, "an unverified hash fails closed");
+    }
+
+    #[test]
+    fn a_dm_run_without_a_network_path_is_not_okay() {
+        let run = RunMeasurement::from_dm(
+            1,
+            &json!({
+                "fetchMs": 1,
+                "endToEndMs": 1,
+                "ttfbMs": null,
+                "bytes": 8 * MIB,
+                "sha256": "def",
+                "expectedSha256": "def",
+                "verified": true,
+                "progress": { "samples": [] },
+                "dmPath": null
+            }),
+        );
+        assert_eq!(run.transport, "unknown");
+        assert!(!run.okay, "a cached DM file has no network path");
     }
 
     #[test]
@@ -1567,6 +1635,45 @@ mod tests {
         assert_eq!(median(&mut [1.0, 2.0, 3.0, 4.0]), Some(2.5));
         assert_eq!(median_u64(&mut [3, 1, 2]), Some(2));
         assert_eq!(median_u64(&mut [1, 2, 3, 4]), Some(2));
+    }
+
+    #[test]
+    fn the_fetch_settings_must_match_the_seed_catalog() {
+        let catalog = Catalog {
+            version: CATALOG_VERSION,
+            kind: "space".to_owned(),
+            seed: 7,
+            file_bytes: 1024,
+            runs: 1,
+            seeders: 1,
+            network: "public".to_owned(),
+            relay_only: true,
+            created_at_ms: 1,
+            space_id: Some("space".to_owned()),
+            channel_id: Some("channel".to_owned()),
+            invite_link: Some("link".to_owned()),
+            seeder_account_id: Some("account".to_owned()),
+            seeder_account_ids: vec!["account".to_owned()],
+            messages: Vec::new(),
+        };
+        assert_eq!(fetch_settings_match(&catalog, "public", true), Ok(()));
+        assert!(fetch_settings_match(&catalog, "local_only", true).is_err());
+        assert!(fetch_settings_match(&catalog, "public", false).is_err());
+    }
+
+    #[test]
+    fn a_seed_start_clears_last_runs_done_and_dm_handshake() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = directory.path().join("speed-catalog.json");
+        std::fs::write(&catalog, b"catalog").unwrap();
+        std::fs::write(done_path(&catalog), b"old done").unwrap();
+        std::fs::write(fetch_handshake_path(&catalog), b"old fetch").unwrap();
+        clear_seed_markers(&catalog, "dm");
+        assert!(!done_path(&catalog).exists());
+        assert!(!fetch_handshake_path(&catalog).exists());
+        std::fs::write(done_path(&catalog), b"old done").unwrap();
+        clear_seed_markers(&catalog, "space");
+        assert!(!done_path(&catalog).exists());
     }
 
     #[test]

@@ -218,7 +218,9 @@ pub(crate) fn note_swarm_state(elapsed: Duration, gets: usize, window_bytes: u64
         return;
     };
     let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-    if elapsed_ms < trace.last_ms.saturating_add(25) || trace.samples.len() >= 2_000 {
+    if !trace.samples.is_empty() && elapsed_ms < trace.last_ms.saturating_add(25)
+        || trace.samples.len() >= 2_000
+    {
         return;
     }
     trace.last_ms = elapsed_ms;
@@ -613,3 +615,18 @@ pub fn effective_space_relays(
 mod network_restart;
 pub(crate) use network_restart::fail_network_start;
 pub use network_restart::{arm_network_start_failure, network_start_attempts};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_trace_sample_is_kept() {
+        start_swarm_trace();
+        note_swarm_state(Duration::from_millis(5), 1, 64 * 1024);
+        let samples = swarm_trace();
+        assert_eq!(samples.len(), 1, "a fast first sample is not skipped");
+        assert_eq!(samples[0].gets, 1);
+        assert_eq!(samples[0].window_bytes, 64 * 1024);
+    }
+}

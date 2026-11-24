@@ -89,9 +89,13 @@ pub use blobs::{
     StoredCiphertextBlob, VerifiedSpaceBlobDownload,
 };
 pub use connection_observer::{
-    ConnectedEndpointObservation, EndpointConnectionRoute, EndpointConnectionSnapshot,
-    EndpointHomeRelay, direct_live_connections, endpoint_connection_route,
-    endpoint_connection_route_to, endpoint_connection_snapshot, endpoint_home_relays,
+    ConnectedEndpointObservation, EndpointConnectionSnapshot, direct_live_connections,
+    endpoint_connection_snapshot,
+};
+#[cfg(feature = "swarm-hooks")]
+pub use connection_observer::{
+    EndpointConnectionRoute, EndpointHomeRelay, endpoint_connection_route,
+    endpoint_connection_route_to, endpoint_home_relays,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,

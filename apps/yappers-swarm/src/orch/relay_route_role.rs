@@ -1,6 +1,6 @@
 //! Two-machine relay-route evidence (`yappers-swarm relay-route`).
 //!
-//! The coverage rank 50 probe above runs both bots in one swarm on one
+//! The coverage rank 56 probe above runs both bots in one swarm on one
 //! machine. This subcommand is the same check split across two machines:
 //! `--role host` creates the Space, pins the public n0 relay and writes a
 //! portable catalog; `--role join` reads it, joins and writes its account id
@@ -431,6 +431,11 @@ fn done_path(catalog: &Path) -> PathBuf {
     catalog.with_file_name(name)
 }
 
+fn clear_host_markers(catalog: &Path) {
+    let _ = std::fs::remove_file(join_state_path(catalog));
+    let _ = std::fs::remove_file(done_path(catalog));
+}
+
 fn connected_home(value: &Value) -> Option<String> {
     value["homeRelays"]
         .as_array()?
@@ -461,6 +466,20 @@ fn route_of(value: &Value) -> (String, Vec<String>) {
         .map(str::to_owned)
         .collect();
     (path.to_owned(), urls)
+}
+
+fn any_direct_candidate(value: &Value) -> bool {
+    value["route"]["directCandidate"].as_bool() == Some(true)
+}
+
+fn positive_route_ok(value: &Value, relay: &str) -> bool {
+    let (path, urls) = route_of(value);
+    path == "relay" && !any_direct_candidate(value) && relay_in(&urls, relay)
+}
+
+fn negative_route_ok(value: &Value, relay: &str) -> bool {
+    let (path, urls) = route_of(value);
+    path != "none" && !relay_in(&urls, relay)
 }
 
 fn same_relay(left: &str, right: &str) -> bool {
@@ -495,8 +514,7 @@ async fn wait_route(
 ) -> Result<Value, String> {
     poll(Duration::from_secs(180), || async {
         let value = call(fleet, slot, "relay_route", json!({"peer":peer}), 60).await?;
-        let (path, urls) = route_of(&value);
-        Ok((path == "relay" && relay_in(&urls, relay)).then_some(value))
+        Ok(positive_route_ok(&value, relay).then_some(value))
     })
     .await
 }
@@ -548,8 +566,7 @@ async fn wait_negative_route(
 ) -> Result<Value, String> {
     poll(Duration::from_secs(120), || async {
         let value = call(fleet, slot, "relay_route", json!({"peer":peer}), 60).await?;
-        let (_, urls) = route_of(&value);
-        Ok((!relay_in(&urls, relay)).then_some(value))
+        Ok(negative_route_ok(&value, relay).then_some(value))
     })
     .await
 }
@@ -663,7 +680,17 @@ async fn trust_privacy_home(
     let mut line = Evidence::new("privacy", bot);
     line.detail = Some("relay-only".to_owned());
     evidence.push(line);
-    let route = wait_home(fleet, slot, relay).await?;
+    let route = match wait_home(fleet, slot, relay).await {
+        Ok(route) => route,
+        Err(error) => {
+            let mut line = Evidence::new("home", bot);
+            line.ok = false;
+            line.relay_url = Some(relay.to_owned());
+            line.detail = Some(error.clone());
+            evidence.push(line);
+            return Err(error);
+        }
+    };
     let mut line = Evidence::new("home", bot);
     line.home_relay = connected_home(&route);
     line.relay_url = Some(relay.to_owned());
@@ -735,10 +762,13 @@ async fn run_inner(args: &RoleArgs) -> Result<(), String> {
             bot_binary(args).display()
         ));
     }
+    if args.role == "host" {
+        clear_host_markers(&args.catalog);
+    }
     let (infra, env) = start_infra(args, &run_dir).await?;
     let result = match args.role.as_str() {
         "host" => host(args, seed, &relay, &run_dir, env).await,
-        "join" => join(args, seed, &relay, &run_dir, env).await,
+        "join" => join(args, &relay, &run_dir, env).await,
         other => Err(format!("unknown role `{other}`")),
     };
     infra.shutdown().await;
@@ -831,15 +861,33 @@ async fn host(
     let result: Result<(), String> = async {
         trust_privacy_home(&fleet, &slot, name, &space, relay, &mut evidence).await?;
         wait_session(&fleet, &slot, &space, &peer).await?;
-        let route = wait_route(&fleet, &slot, &peer, relay).await?;
+        let route = match wait_route(&fleet, &slot, &peer, relay).await {
+            Ok(route) => route,
+            Err(error) => {
+                let mut line = Evidence::new("route", name);
+                line.ok = false;
+                line.peer_account_id = Some(peer.clone());
+                line.relay_url = Some(relay.to_owned());
+                line.detail = Some(error.clone());
+                evidence.push(line);
+                return Err(error);
+            }
+        };
         let (path, urls) = route_of(&route);
         let mut line = Evidence::new("route", name);
         line.peer_account_id = Some(peer.clone());
         line.selected_path = Some(path);
         line.relay_url = Some(urls.join(","));
-        if !relay_in(&urls, relay) {
+        if !positive_route_ok(&route, relay) {
+            line.ok = false;
+            line.detail = Some(if any_direct_candidate(&route) {
+                "a direct candidate path exists".to_owned()
+            } else {
+                "not the pinned Space relay".to_owned()
+            });
+            evidence.push(line);
             return Err(format!(
-                "host did not route through the Space relay: {route}"
+                "host did not route through the Space relay cleanly: {route}"
             ));
         }
         evidence.push(line);
@@ -872,12 +920,30 @@ async fn host(
             60,
         )
         .await?;
-        let home = wait_negative_home(&fleet, &slot, relay).await?;
+        let home = match wait_negative_home(&fleet, &slot, relay).await {
+            Ok(home) => home,
+            Err(error) => {
+                let mut line = Evidence::new("negative-home", name);
+                line.ok = false;
+                line.detail = Some(error.clone());
+                evidence.push(line);
+                return Err(error);
+            }
+        };
         let mut line = Evidence::new("negative-home", name);
         line.home_relay = connected_home(&home);
         line.relay_url = Some(relay.to_owned());
         evidence.push(line);
-        let route = wait_negative_route(&fleet, &slot, &peer, relay).await?;
+        let route = match wait_negative_route(&fleet, &slot, &peer, relay).await {
+            Ok(route) => route,
+            Err(error) => {
+                let mut line = Evidence::new("negative-route", name);
+                line.ok = false;
+                line.detail = Some(error.clone());
+                evidence.push(line);
+                return Err(error);
+            }
+        };
         let (path, urls) = route_of(&route);
         let mut line = Evidence::new("negative-route", name);
         line.peer_account_id = Some(peer.clone());
@@ -900,9 +966,17 @@ async fn host(
     outcome
 }
 
+fn join_seed(explicit: Option<u64>, catalog_seed: u64) -> Result<u64, String> {
+    match explicit {
+        Some(seed) if seed != catalog_seed => Err(format!(
+            "--seed {seed} conflicts with the catalog seed {catalog_seed}"
+        )),
+        _ => Ok(catalog_seed),
+    }
+}
+
 async fn join(
     args: &RoleArgs,
-    seed: u64,
     relay: &str,
     run_dir: &Path,
     env: Vec<(String, String)>,
@@ -923,6 +997,7 @@ async fn join(
             catalog.relay
         ));
     }
+    let seed = join_seed(args.seed, catalog.seed)?;
     let name = "relay-join";
     let fleet = start_bot(args, run_dir, name, env).await?;
     let slot = fleet.slot(name).ok_or("no join slot")?;
@@ -961,15 +1036,33 @@ async fn join(
     let result: Result<(), String> = async {
         trust_privacy_home(&fleet, &slot, name, &catalog.space_id, relay, &mut evidence).await?;
         wait_session(&fleet, &slot, &catalog.space_id, &catalog.host_account_id).await?;
-        let route = wait_route(&fleet, &slot, &catalog.host_account_id, relay).await?;
+        let route = match wait_route(&fleet, &slot, &catalog.host_account_id, relay).await {
+            Ok(route) => route,
+            Err(error) => {
+                let mut line = Evidence::new("route", name);
+                line.ok = false;
+                line.peer_account_id = Some(catalog.host_account_id.clone());
+                line.relay_url = Some(relay.to_owned());
+                line.detail = Some(error.clone());
+                evidence.push(line);
+                return Err(error);
+            }
+        };
         let (path, urls) = route_of(&route);
         let mut line = Evidence::new("route", name);
         line.peer_account_id = Some(catalog.host_account_id.clone());
         line.selected_path = Some(path);
         line.relay_url = Some(urls.join(","));
-        if !relay_in(&urls, relay) {
+        if !positive_route_ok(&route, relay) {
+            line.ok = false;
+            line.detail = Some(if any_direct_candidate(&route) {
+                "a direct candidate path exists".to_owned()
+            } else {
+                "not the pinned Space relay".to_owned()
+            });
+            evidence.push(line);
             return Err(format!(
-                "join did not route through the Space relay: {route}"
+                "join did not route through the Space relay cleanly: {route}"
             ));
         }
         evidence.push(line);
@@ -1018,12 +1111,31 @@ async fn join(
             60,
         )
         .await?;
-        let home = wait_negative_home(&fleet, &slot, relay).await?;
+        let home = match wait_negative_home(&fleet, &slot, relay).await {
+            Ok(home) => home,
+            Err(error) => {
+                let mut line = Evidence::new("negative-home", name);
+                line.ok = false;
+                line.detail = Some(error.clone());
+                evidence.push(line);
+                return Err(error);
+            }
+        };
         let mut line = Evidence::new("negative-home", name);
         line.home_relay = connected_home(&home);
         line.relay_url = Some(relay.to_owned());
         evidence.push(line);
-        let route = wait_negative_route(&fleet, &slot, &catalog.host_account_id, relay).await?;
+        let route = match wait_negative_route(&fleet, &slot, &catalog.host_account_id, relay).await
+        {
+            Ok(route) => route,
+            Err(error) => {
+                let mut line = Evidence::new("negative-route", name);
+                line.ok = false;
+                line.detail = Some(error.clone());
+                evidence.push(line);
+                return Err(error);
+            }
+        };
         let (path, urls) = route_of(&route);
         let mut line = Evidence::new("negative-route", name);
         line.peer_account_id = Some(catalog.host_account_id.clone());
@@ -1201,5 +1313,62 @@ mod tests {
         assert_ne!(seed_a, seed_b);
         assert_ne!(file_a, file_b);
         assert_eq!(nonce_b.len(), 12);
+    }
+
+    #[test]
+    fn the_join_uses_the_catalog_seed_and_refuses_a_conflict() {
+        assert_eq!(join_seed(None, 42), Ok(42));
+        assert_eq!(join_seed(Some(42), 42), Ok(42));
+        let error = join_seed(Some(1), 42).expect_err("a conflict is refused");
+        assert!(error.contains("42"), "{error}");
+    }
+
+    #[test]
+    fn a_host_start_clears_last_runs_join_state_and_done() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = directory.path().join("relay-route-catalog.json");
+        std::fs::write(&catalog, b"catalog").unwrap();
+        std::fs::write(join_state_path(&catalog), b"old join").unwrap();
+        std::fs::write(done_path(&catalog), b"old done").unwrap();
+        clear_host_markers(&catalog);
+        assert!(!join_state_path(&catalog).exists());
+        assert!(!done_path(&catalog).exists());
+    }
+
+    #[test]
+    fn a_negative_route_needs_a_live_non_pinned_route() {
+        let pin = "https://euc1-1.relay.n0.iroh.link/";
+        assert!(!negative_route_ok(&json!({"route": null}), pin));
+        assert!(negative_route_ok(
+            &json!({"route": {"direct": true, "relay": false, "relayUrls": []}}),
+            pin
+        ));
+        assert!(!negative_route_ok(
+            &json!({"route": {"direct": false, "relay": true,
+                "relayUrls": ["https://euc1-1.relay.n0.iroh.link/"]}}),
+            pin
+        ));
+        assert!(negative_route_ok(
+            &json!({"route": {"direct": false, "relay": true,
+                "relayUrls": ["https://use1-1.relay.n0.iroh.link/"]}}),
+            pin
+        ));
+    }
+
+    #[test]
+    fn a_positive_route_rejects_a_direct_candidate() {
+        let pin = "https://euc1-1.relay.n0.iroh.link/";
+        assert!(positive_route_ok(
+            &json!({"route": {"direct": false, "relay": true,
+                "directCandidate": false,
+                "relayUrls": [pin]}}),
+            pin
+        ));
+        assert!(!positive_route_ok(
+            &json!({"route": {"direct": false, "relay": true,
+                "directCandidate": true,
+                "relayUrls": [pin]}}),
+            pin
+        ));
     }
 }

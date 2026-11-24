@@ -384,6 +384,18 @@ struct AttemptOutcome<H, F> {
     result: AttemptResult<F>,
 }
 
+/// Bytes still outstanding in the running GETs: each attempt's planned bytes
+/// minus the verified bytes its progress has already stored. The `in_flight`
+/// ranges keep the whole planned span until the GET ends, so they overstate
+/// what has not arrived yet.
+#[cfg(feature = "swarm-hooks")]
+fn outstanding_bytes<H>(attempts: &BTreeMap<u64, Attempt<H>>) -> u64 {
+    attempts
+        .values()
+        .map(|attempt| attempt.bytes.saturating_sub(attempt.progress.bytes()))
+        .sum()
+}
+
 /// Fetches from `holders`, best first (see the module doc).
 pub(crate) async fn fetch_from_holders<S: SwarmSource>(
     source: Arc<S>,
@@ -481,10 +493,7 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
         crate::swarm_hooks::note_swarm_state(
             traced_from.elapsed(),
             running.len(),
-            in_flight
-                .iter()
-                .map(|range| range.end.saturating_sub(range.start))
-                .sum(),
+            outstanding_bytes(&attempts),
         );
         if running.is_empty() {
             if states.iter().all(|state| state.dropped) {
@@ -1014,6 +1023,28 @@ mod tests {
             at = range.end;
         }
         assert_eq!(at, file_bytes);
+    }
+
+    #[cfg(feature = "swarm-hooks")]
+    #[test]
+    fn outstanding_bytes_excludes_bytes_the_get_already_stored() {
+        let progress = Arc::new(SpanProgress::new());
+        progress.delivered(3 * MIB);
+        let attempt = Attempt {
+            holder_index: 0,
+            holder: 1_u8,
+            bytes: 8 * MIB,
+            ranges: std::iter::once(0..8 * MIB).collect(),
+            progress,
+            cancel: CancellationToken::new(),
+            cancelled: false,
+        };
+        let attempts = BTreeMap::from([(1, attempt)]);
+        assert_eq!(
+            outstanding_bytes(&attempts),
+            5 * MIB,
+            "only the bytes still missing count, not the whole planned span"
+        );
     }
 
     /// The plan's own model: one holder, 100 MiB, 150 ms, 8 MiB/s, within

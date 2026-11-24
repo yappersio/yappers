@@ -89,6 +89,24 @@ enum Prepared {
     },
 }
 
+impl Prepared {
+    /// The id `attachment_download_progress` reports for this download.
+    fn download_id(&self) -> &str {
+        match self {
+            Self::Space { origin, .. } => origin,
+            Self::Dm { content, .. } => content,
+        }
+    }
+}
+
+fn is_our_progress(
+    entry: &hub_desktop_lib::swarm_hooks::DownloadProgress,
+    kind: &str,
+    prepared: &Prepared,
+) -> bool {
+    entry.kind == kind && entry.id == prepared.download_id()
+}
+
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -110,10 +128,7 @@ async fn fetch(bot: &std::sync::Arc<Bot>, args: &Value) -> CmdResult {
             .and_then(Value::as_u64)
             .unwrap_or(600_000),
     );
-    let expected_sha = args
-        .get("expectedSha256")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let expected_sha = string(args, "expectedSha256")?;
     let prepared = prepare(bot, args, &kind, &nonce, &file_name).await?;
 
     swarm_hooks::start_swarm_trace();
@@ -181,7 +196,10 @@ async fn fetch(bot: &std::sync::Arc<Bot>, args: &Value) -> CmdResult {
             result = &mut invoke => break result,
             _ = tick.tick() => {
                 let running = swarm_hooks::attachment_download_progress(&bot.state).await;
-                if let Some(entry) = running.iter().find(|entry| entry.kind == kind) {
+                if let Some(entry) = running
+                    .iter()
+                    .find(|entry| is_our_progress(entry, &kind, &prepared))
+                {
                     progress.observe(entry.received_bytes);
                 }
             }
@@ -195,6 +213,12 @@ async fn fetch(bot: &std::sync::Arc<Bot>, args: &Value) -> CmdResult {
     };
     let fetch_ms = millis(progress.started.elapsed());
     outcome?;
+    if kind == "dm" && swarm_hooks::dm_transfer_path().is_none() {
+        return Err(CmdError::new(
+            "no_transfer_path",
+            "the DM file was already held; no network transfer ran",
+        ));
+    }
 
     let transfers = bot.state.attachment_transfer_stats();
     let transfer = (transfers.len() > transfer_count)
@@ -206,9 +230,7 @@ async fn fetch(bot: &std::sync::Arc<Bot>, args: &Value) -> CmdResult {
     let export_started = Instant::now();
     let (sha256, size) = export_and_hash(bot, &prepared, args).await?;
     let export_ms = millis(export_started.elapsed());
-    let verified = expected_sha
-        .as_deref()
-        .is_none_or(|expected| expected == sha256);
+    let verified = expected_sha == sha256;
 
     Ok(json!({
         "ok": true,
@@ -397,4 +419,61 @@ fn string(args: &Value, key: &str) -> Result<String, CmdError> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| CmdError::bad_args(format!("missing string `{key}`")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metadata() -> ReceivedAttachmentExpectedMetadata {
+        serde_json::from_value(serde_json::json!({
+            "fileName": "file.bin",
+            "mediaType": "application/octet-stream",
+            "plaintextBytes": 4096,
+        }))
+        .unwrap()
+    }
+
+    fn progress(kind: &'static str, id: &str) -> hub_desktop_lib::swarm_hooks::DownloadProgress {
+        hub_desktop_lib::swarm_hooks::DownloadProgress {
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            received_bytes: 1,
+            total_bytes: 2,
+        }
+    }
+
+    #[test]
+    fn progress_must_match_the_prepared_download_id() {
+        let prepared = Prepared::Space {
+            space: "space".to_owned(),
+            channel: "channel".to_owned(),
+            operation: "operation".to_owned(),
+            origin: "aa".to_owned(),
+            metadata: metadata(),
+        };
+        assert!(is_our_progress(
+            &progress("space", "aa"),
+            "space",
+            &prepared
+        ));
+        assert!(!is_our_progress(
+            &progress("space", "bb"),
+            "space",
+            &prepared
+        ));
+        assert!(!is_our_progress(&progress("dm", "aa"), "space", &prepared));
+    }
+
+    #[test]
+    fn a_dm_prepared_download_uses_its_content_id() {
+        let prepared = Prepared::Dm {
+            peer: "peer".to_owned(),
+            delivery: "delivery".to_owned(),
+            content: "cc".to_owned(),
+            metadata: metadata(),
+        };
+        assert!(is_our_progress(&progress("dm", "cc"), "dm", &prepared));
+        assert!(!is_our_progress(&progress("dm", "dd"), "dm", &prepared));
+    }
 }

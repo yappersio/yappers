@@ -45,6 +45,7 @@ impl DesktopState {
                         .unwrap_or_default(),
                     "direct": route.direct,
                     "relay": route.relay,
+                    "directCandidate": route.any_direct,
                     "relayUrls": route
                         .relay_urls
                         .iter()
