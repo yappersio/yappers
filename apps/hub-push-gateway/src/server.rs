@@ -466,7 +466,13 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
                         tokio::time::timeout_at(deadline, gateway.wake(registration, class))
                             .await
                             .unwrap_or(PushWakeResult::RETRY);
-                    (index, result, result != PushWakeResult::RETRY)
+                    // NONE is answered without a provider send and proves nothing
+                    // about this store's tokens or standing.
+                    (
+                        index,
+                        result,
+                        result != PushWakeResult::RETRY && class != PushWakeClass::NONE,
+                    )
                 }
                 Err(result) => (index, result, result == PushWakeResult::REJECTED),
             }
