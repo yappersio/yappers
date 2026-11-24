@@ -4383,9 +4383,6 @@ impl<'a> Ctx<'a> {
             }
         }
         if let Some(root) = self.record(loss).automatic_cut {
-            if self.anchor_holds(node, loss) {
-                return Kept::Cuts;
-            }
             let body = judged.body();
             let chain = hub_core::room_cut::CutChain {
                 scope: body.scope,
@@ -4402,9 +4399,6 @@ impl<'a> Ctx<'a> {
                 self.graph.cut_proofs.get(&key).copied()
             };
             match tip {
-                Some(tip) if body.author_seq > tip.map_or(0, |tip| tip.seq) => {
-                    return Kept::Cuts;
-                }
                 None => {
                     let mut needs = self
                         .graph
@@ -4426,6 +4420,14 @@ impl<'a> Ctx<'a> {
                     need.users.insert(self.record(node).id());
                     return Kept::Missing;
                 }
+                // An empty frontier captured no chain here: a later use that
+                // saw the loss is kept, an unobserved one is cut.
+                Some(None) if !self.anchor_holds(node, loss) => return Kept::Cuts,
+                Some(None) => {
+                    if records.is_empty() {
+                        return Kept::Keeps;
+                    }
+                }
                 Some(Some(tip)) => {
                     let Some(end) = self.lookup(tip.operation) else {
                         // A checkpoint may have pruned the tip operation. Its
@@ -4446,14 +4448,20 @@ impl<'a> Ctx<'a> {
                             Kept::Cuts
                         };
                     };
-                    if end != node && !self.graph.reaches(end, node) {
+                    // The committed frontier keeps the prefix at or below the
+                    // tip. A later use continuing from it keeps only if it saw
+                    // the loss; a continuation written without seeing it is an
+                    // unobserved concurrent use and is cut. A fork off the
+                    // path is cut as well.
+                    let prefix = end == node || self.graph.reaches(end, node);
+                    let later = self.graph.reaches(node, end);
+                    if !(prefix || later && self.anchor_holds(node, loss)) {
                         return Kept::Cuts;
                     }
                     if records.is_empty() {
                         return Kept::Keeps;
                     }
                 }
-                _ => {}
             }
         }
         if records.is_empty() {

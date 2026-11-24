@@ -2905,10 +2905,6 @@ impl<'a> IndexBatch<'a> {
         Ok(bound)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Index judgment binds one chain and epoch to its exact sequence, operation, original anchor and creation time."
-    )]
     /// Whether `tip`'s predecessor path reaches `candidate` (ADR 0066).
     fn cut_tip_precedes(
         &self,
@@ -2932,6 +2928,10 @@ impl<'a> IndexBatch<'a> {
         Ok(false)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Index judgment binds one chain and epoch to its exact sequence, operation, original anchor and creation time."
+    )]
     fn standing(
         &mut self,
         state: &GovernanceState,
@@ -2987,26 +2987,27 @@ impl<'a> IndexBatch<'a> {
         // The latest frontier a loss observed subsumes every earlier one for
         // the same chain: everything it did not observe is cut. A sync after
         // a category reduction is exactly this case.
-        let latest_cut = self
-            .chain_anchors(&chain, state)?
+        let anchors = self.chain_anchors(&chain, state)?;
+        let latest_cut = anchors
             .automatic_cuts
-            .into_iter()
-            .filter(|(loss, _)| state.automatic_cut_root(*loss).is_some())
+            .iter()
+            .filter(|(loss, _)| state.automatic_cut_root(**loss).is_some())
             .max_by_key(|(_, tip)| tip.map_or(0, |tip| tip.seq));
-        if let Some((_, tip)) = latest_cut {
-            let Some(tip) = tip else {
-                return Ok(ContentStanding::NoEffect(
-                    ScopedRejectReason::AfterDenialCutoff,
-                ));
+        if let Some((loss, tip)) = latest_cut {
+            let keeps = match tip {
+                // An empty frontier captured no chain here. Only a later use
+                // that saw the loss survives it.
+                None => anchors.holds(seq, *loss),
+                // A position on the tip's path keeps what it had: the prefix
+                // below it and the later uses continuing from it. A chain with
+                // no fork has one path, so every stored position is on it.
+                Some(tip) => {
+                    operation_id == tip.operation
+                        || chain_state.fork_floor.is_none()
+                        || self.cut_tip_precedes(chain.lane_scope, tip.operation, operation_id)?
+                        || self.cut_tip_precedes(chain.lane_scope, operation_id, tip.operation)?
+                }
             };
-            let keeps = operation_id == tip.operation
-                || (seq < tip.seq
-                    && (chain_state.fork_floor.is_none()
-                        || self.cut_tip_precedes(
-                            chain.lane_scope,
-                            tip.operation,
-                            operation_id,
-                        )?));
             if !keeps {
                 return Ok(ContentStanding::NoEffect(
                     ScopedRejectReason::AfterDenialCutoff,

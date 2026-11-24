@@ -193,7 +193,9 @@ impl ChainAnchors {
     }
 
     /// Whether the anchor in force at `author_seq` holds the loss `loss_id`.
-    pub(super) fn holds(&self, author_seq: u64, loss_id: RoomOperationId) -> bool {
+    /// Whether the anchor in force at `author_seq` holds the loss `loss_id`.
+    #[must_use]
+    pub fn holds(&self, author_seq: u64, loss_id: RoomOperationId) -> bool {
         self.holds_from
             .get(&loss_id)
             .is_some_and(|from| author_seq >= *from)
@@ -541,27 +543,32 @@ fn record_verdict<G: GovernanceView>(
 ) -> RecordVerdict {
     let chain = &position.chain;
     if view.automatic_cut(loss_id).is_some() {
-        if anchors.holds(position.author_seq, loss_id) {
-            return RecordVerdict::Cuts;
-        }
+        // ADR 0066: the signed frontier replaces the anchor rule. A position
+        // at or below the committed tip keeps the permission it had; a later
+        // position (a descendant of the tip) loses only what the loss takes,
+        // which `Cuts` subtracts for a grant or Everyone layer. A position off
+        // the tip's path is an unobserved concurrent use and loses that too.
         match anchors.automatic_cuts.get(&loss_id) {
-            Some(Some(tip)) => {
-                let on_path = position.operation.is_some_and(|operation| {
-                    operation == tip.operation
+            Some(Some(tip)) => match position.operation {
+                Some(operation) => {
+                    let prefix = operation == tip.operation
                         || view
-                            .operation_precedes(tip.operation, operation)
-                            .unwrap_or(false)
-                });
-                if position.operation.is_some() {
-                    if !on_path {
+                            .operation_precedes(operation, tip.operation)
+                            .unwrap_or(false);
+                    if !prefix {
                         return RecordVerdict::Cuts;
                     }
-                } else if position.author_seq > tip.seq {
+                }
+                None if position.author_seq > tip.seq => return RecordVerdict::Cuts,
+                None => {}
+            },
+            Some(None) => {
+                // An empty frontier captured no chain here: an operation that
+                // saw the loss is a later use, one that did not is unobserved
+                // and cut.
+                if !anchors.holds(position.author_seq, loss_id) {
                     return RecordVerdict::Cuts;
                 }
-            }
-            Some(None) if position.operation.is_some() => {
-                return RecordVerdict::Cuts;
             }
             None => {
                 return match reading {
@@ -569,7 +576,6 @@ fn record_verdict<G: GovernanceView>(
                     StatementReading::Kept => RecordVerdict::Missing,
                 };
             }
-            _ => {}
         }
     }
     let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {
