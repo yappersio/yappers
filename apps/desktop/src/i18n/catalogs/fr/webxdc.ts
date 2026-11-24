@@ -21,7 +21,7 @@ export const webxdcMessages = {
   paneLive: "Live",
   paneLiveFull: "Session en direct pleine",
   paneLiveBusy: "En appel",
-  paneWarning: "Mini-appli : ne saisis jamais ta phrase de récupération ici",
+  paneWarning: "Mini-appli : ne saisis jamais tes mots de récupération ici",
   paneOpening: "Démarrage de l'appli",
   paneFailed: "L'appli n'a pas démarré",
   paneRetry: "Réessayer",

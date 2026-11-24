@@ -30,7 +30,7 @@ export const wordFilterMessages = {
     actionLabel: "Quand un message en contient un",
     actions: {
       mask: "Masquer",
-      hold: "Retenir pour vérification",
+      hold: "Retenir",
       block: "Bloquer",
     },
     actionHints: {
@@ -187,8 +187,8 @@ export const wordFilterMessages = {
   // The note under a held message in the timeline.
   note: {
     waiting: "En attente de vérification",
-    forAuthor: "Seuls toi et les modérateurs pouvez le voir jusqu'à approbation.",
-    forModerator: "Seuls son auteur et les modérateurs peuvent le voir jusqu'à approbation.",
+    forAuthor: "Toi et les modérateurs êtes les seuls à pouvoir le voir jusqu'à approbation.",
+    forModerator: "Son auteur et les modérateurs sont les seuls à pouvoir le voir jusqu'à approbation.",
     matched: (entries: string): string => `Correspondances : ${entries}`,
     approve: "Approuver",
     deleteHeld: "Supprimer",

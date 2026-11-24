@@ -184,7 +184,7 @@ export const shellMessages = {
     retryFriendCode: "Réessayer le code d'ami",
     copyFriendCode: (code: string) => `Copier le code d'ami ${code}`,
     copyingFriendCode: "Copie du code d'ami\u2026",
-    friendCodeHidden: "Code d'ami masqué pendant le partage",
+    friendCodeHidden: "Code d'ami masqué pendant un partage d'écran",
     friendCodeCopied: "Code d'ami copié",
     friendCodeCopyFailed: "Impossible de copier le code d'ami.",
     friendCodeGetFailed: "Impossible de créer le code d'ami. Réessaie.",

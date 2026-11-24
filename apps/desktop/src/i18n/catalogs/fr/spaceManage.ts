@@ -62,7 +62,7 @@ export const spaceManageMessages = {
   expandCategory: "Déplier",
   categoryPermissions: "Permissions…",
   deleteCategoryTitle: (name: string) => `Supprimer la catégorie ${name} ?`,
-  deleteCategoryDetail: "Ses salons restent et passent dans aucune catégorie.",
+  deleteCategoryDetail: "Ses salons restent et se retrouvent sans catégorie.",
   deleteCategoryConfirm: "Supprimer la catégorie",
 
   // The channel header's topic.
@@ -70,7 +70,10 @@ export const spaceManageMessages = {
   channelTopicPanelTitle: (channelName: string) => `Sujet de #${channelName}`,
 
   // The unread circle of a folded category.
-  unreadInCategory: (display: string) => `${display} non lus dans cette catégorie`,
+  unreadInCategory: (display: string) => {
+    const plural = new Intl.PluralRules("fr-FR").select(Number(display.replace(/\s/g, "")));
+    return `${display} ${plural === "one" ? "non lu" : "non lus"} dans cette catégorie`;
+  },
 
   errorMessage: (code: string | null): string => commandErrorMessage("fr", code, "spaceManage.errorMessage"),
 } as const;

@@ -4,7 +4,7 @@ import type { ContactSnapshot } from "../../../bridge/backend";
 
 
 export const peopleMessages = {
-  restoreWaiting: "En attente de la vérification du contact restauré.",
+  restoreWaiting: "En attente de la vérification de l'ami restauré.",
   unnamedFriend: (tag: string) => `Ami ${tag}`,
   unnamedPerson: (tag: string) => `Personne ${tag}`,
   title: "Personnes",
@@ -51,7 +51,7 @@ export const peopleMessages = {
   blockMemberAlready: "Cette personne est déjà bloquée.",
   unblockPerson: (name: string) => `Débloquer ${name}`,
   unblockTitle: (name: string) => `Débloquer ${name} ?`,
-  unblockDetail: "Vous ne serez pas amis à nouveau ; tu peux envoyer une nouvelle demande.",
+  unblockDetail: "Ton amitié ne reprendra pas ; tu peux envoyer une nouvelle demande.",
   unblockNotBlocked: "Cette personne n'est plus bloquée.",
   removeIgnored: "Retirer",
   removeIgnoredPerson: (name: string) => `Retirer la demande de ${name}`,
@@ -61,7 +61,7 @@ export const peopleMessages = {
   removeFriend: "Retirer l'ami",
   removeFriendTitle: (name: string) => `Retirer ${name} ?`,
   removeFriendDetail:
-    "Vous ne serez plus amis. L'un de vous peut envoyer une nouvelle demande.",
+    "Ton amitié prend fin. L'un ou l'autre peut envoyer une nouvelle demande.",
   removeFriendNotFriend: "Cette personne n'est plus ton ami.",
   relationshipError: (code: string) =>
     commandErrorMessage("fr", code, "people.relationshipError"),
@@ -124,7 +124,7 @@ export const peopleMessages = {
     bannedBefore: "Déjà banni ici",
     removedBefore: "Déjà retiré d'ici",
     noteLabel: "Sa note",
-    notFriendLabel: (name: string) => `Autre compte — pas ton ami ${name}`,
+    notFriendLabel: (name: string) => `Autre compte — ce n'est pas ton ami ${name}`,
     sameNameMember: "Même nom qu'un membre ici",
   },
   contextEmpty: "Choisis une personne pour voir son profil ici.",

@@ -26,7 +26,7 @@ export const activityMessages = {
   filterIncoming: "Entrant",
   filterOutgoing: "Sortant",
   filterDelivery: "Livraison",
-  filterFriendControl: "Contrôle d'ami",
+  filterFriendControl: "Gestion des amis",
   needsAttention: "Nécessite ton attention",
   clearFilters: "Effacer",
   noFilterMatches: "Aucun élément ne correspond à ces filtres.",
@@ -56,7 +56,7 @@ export const activityMessages = {
       case "confirmation_pending": return "En attente de confirmation de son appareil.";
       case "confirmation_unverified": return "La réponse n'a pas confirmé la livraison.";
       case "peer_unreachable": return "Impossible d'atteindre son appareil.";
-      case "peer_needs_update": return "Le contact doit mettre à jour Yappers pour cela.";
+      case "peer_needs_update": return "Ton ami doit mettre à jour Yappers pour cela.";
       case "local_failure": return "Cette tentative n'a pas pu terminer la livraison.";
       case "delivery_stopped": return "Les nouvelles tentatives automatiques sont arrêtées. Ouvre la conversation pour renvoyer.";
       case "local_receipt_missing": return "Livraison enregistrée, mais aucun détail de reçu ici.";
@@ -87,7 +87,7 @@ export const activityMessages = {
   /** A retry's failure stage in words; a stage this build does not know is named as it came. */
   failureStageLabel: (stage: string): string => {
     switch (stage) {
-      case "route_authority": return "Vérification de la route de l'appareil du contact";
+      case "route_authority": return "Vérification de la route de l'appareil de ton ami";
       case "connect": return "Connexion";
       case "stream": return "Ouverture du flux";
       case "frame": return "Envoi des données";
@@ -100,9 +100,9 @@ export const activityMessages = {
   failureCode: "Code de diagnostic de la tentative",
   retryOutcome: (outcome: DeliveryRetryOutcome["outcome"] | null): string => {
     switch (outcome) {
-      case "delivered": return "Essayé : l'appareil du contact a confirmé la livraison.";
-      case "still_waiting": return "Essayé : toujours en attente de confirmation.";
-      case "mailbox_queued": return "Essayé : une copie a été mise en file dans la boîte aux lettres ; la livraison n'est pas encore confirmée.";
+      case "delivered": return "Tentative : l'appareil de ton ami a confirmé la livraison.";
+      case "still_waiting": return "Tentative : toujours en attente de confirmation.";
+      case "mailbox_queued": return "Tentative : une copie a été mise en file dans la boîte aux lettres ; la livraison n'est pas encore confirmée.";
       case "not_attempted": return "Aucune tentative de livraison n'a été lancée pour cette demande.";
       case "unavailable": return "Le résultat exact de cette demande est indisponible.";
       case null: return "Aucun résultat vérifié pour cette livraison.";
@@ -152,7 +152,7 @@ export const activityMessages = {
       case "generic":
         return "Message privé";
       case "friend_decision":
-        return "Décision d'ami";
+        return "Décision d'amitié";
     }
   },
   state: (state: ActivityItemSnapshot["state"] | "waiting" | "cancelled"): string => {

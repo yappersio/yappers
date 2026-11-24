@@ -30,7 +30,10 @@ export const reportingMessages = {
     "Partage l'ID du signalement, la raison, la note, les IDs du compte, du Space et des messages, ainsi que l'heure du signalement, plus les textes, auteurs et heures des messages prévisualisés.",
   destination: (name: string) => `Pour les modérateurs de ${name}`,
   recipients: (names: string) => `Lu par ${names}`,
-  others: (count: number) => `${count} autres`,
+  others: (count: number) => {
+    const plural = new Intl.PluralRules("fr-FR").select(count);
+    return `${count} ${plural === "one" ? "autre" : "autres"}`;
+  },
   thisSpace: "Ce Space",
   sent: "Signalement reçu par les modérateurs",
   pending: "Enregistré ; en attente d'un modérateur",

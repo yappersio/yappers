@@ -239,7 +239,7 @@ export const scopedSpacesMessages = {
   banMember: "Bannir",
   banMemberTitle: (name: string) => `Bannir ${name} ?`,
   banMemberDetail:
-    "Cette personne perd l'accès et ne peut pas revenir tant qu'elle n'est pas débannie.",
+    "Cette personne perd l'accès et ne peut pas revenir tant que son bannissement n'est pas levé.",
   leaveSpace: "Quitter le Space",
   leaveSpaceTitle: "Quitter ce Space ?",
   leaveSpaceDetail: "Tu perds l'accès à ses salons. Seule une nouvelle invitation te permet de revenir.",
@@ -260,7 +260,7 @@ export const scopedSpacesMessages = {
     date !== null && by !== null ? `Banni ${date} par ${by}` : date !== null ? `Banni ${date}` : by !== null ? `Banni par ${by}` : "Banni",
   unbanTitle: (name: string) => `Débannir ${name} ?`,
   unbanDetail: "Cette personne peut revenir dans le Space avec une nouvelle invitation.",
-  unbanned: (name: string) => `${name} a été débannie.`,
+  unbanned: (name: string) => `Le bannissement de ${name} a été levé.`,
   spaceDepartedNotice: (name: string) => `Tu n'es plus membre de ${name}.`,
 
   // P-MODERATION-SCALE: purges, prunes, slow mode and the new-member wait.
@@ -293,8 +293,14 @@ export const scopedSpacesMessages = {
   pruneAgeLabel: "Plus anciens que",
   pruneAges: { month: "30 jours", quarter: "90 jours", half: "6 mois", year: "1 an" },
   pruneKeepPinned: "Garder les messages épinglés",
-  pruneCount: (messages: string, attachments: string, oldest: string) =>
-    `Au moins ${messages} messages et ${attachments} pièces jointes sur cet appareil, le plus ancien datant de ${oldest}.`,
+  pruneCount: (messages: string, attachments: string, oldest: string) => {
+    const plural = new Intl.PluralRules("fr-FR");
+    const messagesText = plural.select(Number(messages.replace(/\s/g, ""))) === "one"
+      ? `${messages} message` : `${messages} messages`;
+    const attachmentsText = plural.select(Number(attachments.replace(/\s/g, ""))) === "one"
+      ? `${attachments} pièce jointe` : `${attachments} pièces jointes`;
+    return `Au moins ${messagesText} et ${attachmentsText} sur cet appareil, le plus ancien datant de ${oldest}.`;
+  },
   pruneNothing: "Rien d'aussi ancien sur cet appareil.",
   pruneTypePrompt: (space: string) => `Tape ${space} pour confirmer`,
   slowModeLabel: "Mode lent",
@@ -316,7 +322,7 @@ export const scopedSpacesMessages = {
     minutes > 0 ? `${minutes} min ${String(seconds).padStart(2, "0")} s` : `${seconds} s`,
   composerTooFast: (wait: string) => `Tu envoies des messages trop vite. Attends ${wait}.`,
   composerSlowModeWait: (wait: string) => `Mode lent. Tu pourras renvoyer dans ${wait}.`,
-  composerNewMemberWait: (wait: string) => `Les nouveaux membres attendent avant de publier : ${wait} restantes.`,
+  composerNewMemberWait: (wait: string) => `Les nouveaux membres attendent avant de publier : encore ${wait}.`,
   composerSlowModeOn: (interval: string) => `Mode lent : ${interval}`,
   // #56: a newcomer's first day in a Space with a new-member wait, said before a send.
   newcomerLeft: (left: { unit: "hour" | "minute"; value: number }) => (left.unit === "hour" ? `${left.value} h` : `${left.value} min`),
@@ -358,7 +364,7 @@ export const scopedSpacesMessages = {
   cutUseConfirm: "Appliquer",
   // A member's person actions, for every reader.
   memberMessage: "Message",
-  memberAddFriend: "Ajouter en ami",
+  memberAddFriend: "Ajouter comme ami",
   memberAddFriendSending: "Envoi de la demande…",
   memberBlock: "Bloquer…",
   memberUnblock: "Débloquer…",
@@ -381,7 +387,7 @@ export const scopedSpacesMessages = {
   offerDone: (name: string, space: string) => `${space} a été proposé à ${name}.`,
   offerRejected: "Seul le propriétaire peut proposer ce Space, et seulement à un autre membre.",
   memberNoLongerMember: (name: string) => `${name} n'est plus membre de ce Space.`,
-  offerSelf: "Tu ne peux pas te proposer le Space à toi-même.",
+  offerSelf: "Tu ne peux pas te proposer ce Space.",
   offerStale: "La propriété de ce Space a changé entre-temps.",
   offeredToWaiting: (name: string) => `Proposé à ${name} : en attente de son acceptation`,
   offerWithdraw: "Retirer",
@@ -556,7 +562,7 @@ export const scopedSpacesMessages = {
   syncWithCategoryConfirm: "Synchroniser",
   syncedWithCategoryToast: "Synchronisé avec la catégorie",
   permissionsSyncedWith: (category: string) => `Synchronisé avec ${category}`,
-  permissionsFollowTip: "Un salon ne suit une catégorie qu'après que tu l'as appliquée. Le déplacer ne change rien.",
+  permissionsFollowTip: "Un salon ne suit une catégorie qu'une fois que tu l'as appliquée. Le déplacer ne change rien.",
   permissionsFollows: (name: string, archived: boolean): string => (archived ? `Suit ${name} (supprimée)` : `Suit ${name}`),
   keepOwn: "Garder les siennes",
   keepOwnTitle: (channel: string) => `Garder les permissions de #${channel} comme propres au salon ?`,
@@ -613,8 +619,8 @@ export const scopedSpacesMessages = {
   mirrorOffTitle: "Désactiver le miroir ?",
   mirrorOffHelp: "Cet appareil cesse de garder et de partager l'historique et les fichiers de ce Space.",
   mirrorTurnOff: "Désactiver le miroir",
-  mirrorFreeKept: (size: string): string => `Supprimer aussi les ${size} gardés pour ce Space`,
-  mirrorFreed: (size: string): string => `Les ${size} gardés pour ce Space ont été supprimés.`,
+  mirrorFreeKept: (size: string): string => `Supprimer aussi les données gardées pour ce Space (${size})`,
+  mirrorFreed: (size: string): string => `Les données gardées pour ce Space ont été supprimées (${size}).`,
   mirrorPausedDiskFull: "Miroir en pause : ce disque est presque plein.",
   wakerOnDevice: "Réveiller les membres endormis",
   wakerHelp: "Envoie un réveil sans contenu via la boîte aux lettres de chaque membre endormi pendant que cet appareil est ouvert.",
@@ -642,7 +648,11 @@ export const scopedSpacesMessages = {
   joinLinkExpiry: (lifetimeMs: number | null): string => {
     if (lifetimeMs === null) return "Jamais";
     const hours = lifetimeMs / 3_600_000;
-    if (hours < 1) return `${Math.round(hours * 60)} minutes`;
+    if (hours < 1) {
+      const minutes = Math.round(hours * 60);
+      const plural = new Intl.PluralRules("fr-FR").select(minutes);
+      return plural === "one" ? `${minutes} minute` : `${minutes} minutes`;
+    }
     if (hours < 24) {
       const plural = new Intl.PluralRules("fr-FR").select(hours);
       return plural === "one" ? `${hours} heure` : `${hours} heures`;
@@ -695,8 +705,11 @@ export const scopedSpacesMessages = {
   joinLinkRevokeTitle: "Révoquer ce lien ?",
   joinLinkRevokeDetail: "Plus personne ne pourra rejoindre avec.",
   joinLinkRevokeConfirm: "Révoquer le lien",
-  joinSurge: (joins: number, until: string): string =>
-    `Raid possible : ${joins} adhésions dans la dernière heure. Les adhésions par lien nécessitent une approbation jusqu'à ${until}.`,
+  joinSurge: (joins: number, until: string): string => {
+    const plural = new Intl.PluralRules("fr-FR").select(joins);
+    const joinsText = plural === "one" ? `${joins} adhésion` : `${joins} adhésions`;
+    return `Raid possible : ${joinsText} dans la dernière heure. Les adhésions par lien nécessitent une approbation jusqu'à ${until}.`;
+  },
 
   // New member history policy (S35d, owner decision 55).
   historyPolicyHeading: "Historique des messages",
@@ -712,7 +725,7 @@ export const scopedSpacesMessages = {
     const base = plural === "one"
       ? "1 demande a été refusée parce que la liste était pleine."
       : `${count} demandes ont été refusées parce que la liste était pleine.`;
-    return when === null ? base : `${base} La dernière ${when}.`;
+    return when === null ? base : `${base} Dernière en date : ${when}.`;
   },
   joinRequestUnnamed: "Quelqu'un",
   approveRequest: "Approuver",
@@ -726,11 +739,11 @@ export const scopedSpacesMessages = {
   pendingJoinCancel: "Annuler la demande",
   pendingJoinDismiss: "Ignorer",
   pendingJoinCancelTitle: (name: string) => `Annuler ta demande pour rejoindre ${name} ?`,
-  pendingJoinCancelDescription: "Tu peux redemander avec le même code ou lien.",
+  pendingJoinCancelDescription: "Tu peux refaire une demande avec le même code ou lien.",
   joinRequestSent: "Demande envoyée",
   joinRequestSentDetail: "Le Space apparaît dans ta liste en attendant l'approbation.",
   joinQueued: "Adhésion en file",
-  joinQueuedDetail: "Nous redemanderons quand un membre sera en ligne.",
+  joinQueuedDetail: "La demande sera renvoyée quand un membre sera en ligne.",
   joinDeclined: (name: string) => `${name} a refusé ta demande`,
   openSpace: "Ouvrir",
   joinRequestsReview: "Examiner",
@@ -877,8 +890,12 @@ export const scopedSpacesMessages = {
   },
   reactorsLoading: "Chargement des personnes qui ont réagi…",
   reactorsFailed: "Impossible de charger qui a réagi.",
-  reactors: (names: readonly string[], more: number, emoji: string) =>
-    `${names.join(", ")}${more > 0 ? ` et ${more} autres` : ""} ont réagi avec ${emoji}`,
+  reactors: (names: readonly string[], more: number, emoji: string) => {
+    const others = more > 0
+      ? ` et ${more} ${new Intl.PluralRules("fr-FR").select(more) === "one" ? "autre" : "autres"}`
+      : "";
+    return `${names.join(", ")}${others} ont réagi avec ${emoji}`;
+  },
   reactionFailed: "Impossible de mettre à jour ta réaction",
   pinMessage: "Épingler le message",
   unpinMessage: "Désépingler le message",
@@ -930,7 +947,7 @@ export const scopedSpacesMessages = {
   blockedMessages: (count: number) => {
     const plural = new Intl.PluralRules("fr-FR").select(count);
     return plural === "one"
-      ? "1 message d'une personne que tu as bloquée"
+      ? `${count} message d'une personne que tu as bloquée`
       : `${count} messages d'une personne que tu as bloquée`;
   },
   blockedShow: "Afficher",

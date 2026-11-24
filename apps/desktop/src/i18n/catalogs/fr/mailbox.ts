@@ -74,7 +74,7 @@ export const mailboxMessages = {
     pending: "Pas vérifié",
     checked: "Vérifié",
     invalid: "Colle le lien ou la configuration d'un seul serveur.",
-    summary: "Tes amis seront invités à laisser les nouveaux messages dans ta nouvelle boîte aux lettres. Tes notifications de téléphone passeront par elle. Une boîte aux lettres erronée ou peu fiable peut empêcher les messages de t'atteindre. Si ta seule boîte aux lettres est en panne, les messages de tes amis attendent son retour ou que vous soyez tous les deux en ligne.",
+    summary: "Tes amis seront invités à laisser les nouveaux messages dans ta nouvelle boîte aux lettres. Tes notifications de téléphone passeront par elle. Une boîte aux lettres erronée ou peu fiable peut empêcher les messages de t'atteindre. Si ta seule boîte aux lettres est en panne, les messages de tes amis attendent son retour ou que toi et ton ami soyez en ligne en même temps.",
     phrase: "Je sais ce que je fais",
     prompt: "Tape la phrase pour confirmer ce changement.",
     confirm: "Confirmer le changement de boîte aux lettres",

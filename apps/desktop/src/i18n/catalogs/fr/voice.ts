@@ -52,11 +52,14 @@ export const voiceMessages = {
   blockedHint: "Tu as bloqué cette personne, tu ne l'entends donc pas.",
 
   // Voice stage.
-  stageMeta: (count: number) => `Vocal \u00b7 ${count} connectés`,
+  stageMeta: (count: number) => {
+    const plural = new Intl.PluralRules("fr-FR").select(count);
+    return `Vocal \u00b7 ${count} ${plural === "one" ? "connecté" : "connectés"}`;
+  },
   // Before this device joins, the count is who is there, never a connection of its own.
   stageMetaHere: (count: number) => {
     const plural = new Intl.PluralRules("fr-FR").select(count);
-    return plural === "one" ? "Vocal \u00b7 1 personne ici" : `Vocal \u00b7 ${count} personnes ici`;
+    return plural === "one" ? `Vocal \u00b7 ${count} personne ici` : `Vocal \u00b7 ${count} personnes ici`;
   },
   // The call stage's tiles and cards (M6).
   screenOf: (name: string) => `L'écran de ${name}`,
@@ -143,7 +146,7 @@ export const voiceMessages = {
   // Large calls (P-VOICE-FORWARDERS).
   relayingFor: (count: number) => {
     const plural = new Intl.PluralRules("fr-FR").select(count);
-    return plural === "one" ? "Relais audio pour 1 personne" : `Relais audio pour ${count} personnes`;
+    return plural === "one" ? `Relais audio pour ${count} personne` : `Relais audio pour ${count} personnes`;
   },
   tryAnotherRoute: "Essayer un autre chemin",
   callNotice: (notice: ScopedVoiceCallNotice): string => {
@@ -194,7 +197,7 @@ export const voiceMessages = {
   globalShortcutHint: "Les autres applis ne reçoivent pas cette touche pendant qu'elle est utilisée.",
   globalShortcutActive: "Fonctionne dans toutes les applis pendant que tu es dans un salon vocal.",
   globalShortcutFailed: (key: string) =>
-    `${key} n'a pas pu être défini pour toutes les applis ; il ne fonctionne que dans Yappers. Choisis une autre touche.`,
+    `${key} n'a pas pu être défini pour toutes les applis ; elle ne fonctionne que dans Yappers. Choisis une autre touche.`,
   modifierCtrl: "Ctrl",
   modifierAlt: "Alt",
   modifierShift: "Maj",
@@ -252,19 +255,19 @@ export const voiceMessages = {
   // AI noise suppression and the microphone test (test round 1, T17 and T27), in the voice settings.
   aiNoiseSuppression: "Suppression du bruit par IA",
   aiNoiseSuppressionHint:
-    "Retire le clavier, le ventilateur et les autres bruits, sur cet appareil.",
+    "Supprime les bruits du clavier, du ventilateur et les autres, sur cet appareil.",
   micTestTitle: "Test du micro",
   micTestDescription:
     "Parle pour vérifier ton micro. Rien n'est envoyé.",
   micLevel: "Niveau d'entrée",
   micTestStarting: "Démarrage du micro…",
   micTestListening: "Écoute de ton micro.",
-  micTestInCall: "Tu es en appel ; le niveau affiche le micro de l'appel.",
-  micTestMuted: "Tu es muet dans l'appel ; rien n'est envoyé.",
+  micTestInCall: "Tu es en appel ; le niveau mesure ton micro d'appel.",
+  micTestMuted: "Ton micro est coupé dans l'appel ; rien n'est envoyé.",
   micTestFailed: "Le test du micro n'a pas pu utiliser tes périphériques.",
   inputSensitivity: "Sensibilité d'entrée",
   inputSensitivityHint:
-    "Les sons sous la ligne ne sont pas envoyés. Désactivé envoie tout.",
+    "Les sons sous la ligne ne sont pas envoyés. Désactivée, la sensibilité laisse tout passer.",
   sensitivityValue: (percent: number) => (percent === 0 ? "Désactivé" : `${percent}%`),
   hearMyself: "M'entendre",
   hearMyselfHint:
@@ -306,7 +309,7 @@ export const voiceMessages = {
     comingSoon: "Bientôt disponible",
     notDownloaded: "Pas encore sur cet appareil. Appuie pour télécharger.",
     downloading: "Téléchargement",
-    notEveryone: "Indisponible pour tout le monde dans cet appel",
+    notEveryone: "Pas accessible à tout le monde dans cet appel",
     playing: "En lecture",
     wait: (seconds: number) => `Attends ${seconds} s`,
     otherSpaceSound: "Son d'un autre Space",

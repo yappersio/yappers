@@ -24,8 +24,9 @@ export const settingsMessages = {
   downloadsRemovedAll: (removed: number, kept: number): string => {
     const plural = new Intl.PluralRules("fr-FR");
     const removedText = plural.select(removed) === "one" ? `${removed} retiré` : `${removed} retirés`;
+    const keptText = plural.select(kept) === "one" ? "reste" : "restent";
     return kept > 0
-      ? `${removedText}, ${kept} en cours d'utilisation restent.`
+      ? `${removedText}, ${kept} en cours d'utilisation ${keptText}.`
       : `${removedText}.`;
   },
   cacheTitle: "Cache",
@@ -34,8 +35,12 @@ export const settingsMessages = {
   cacheConfirmTitle: "Vider le cache ?",
   cacheConfirm: (size: string): string =>
     `Retire ${size} de fichiers de Space des autres de cet appareil. Les fichiers des messages privés et tes propres envois restent.`,
-  cacheCleared: (size: string, kept: number): string =>
-    kept > 0 ? `${size} libérés, ${kept} en cours d'utilisation restent.` : `${size} libérés.`,
+  cacheCleared: (size: string, kept: number): string => {
+    const verb = new Intl.PluralRules("fr-FR").select(kept) === "one" ? "reste" : "restent";
+    return kept > 0
+      ? `Espace libéré : ${size}, ${kept} en cours d'utilisation ${verb}.`
+      : `Espace libéré : ${size}.`;
+  },
   downloadsError: (code: string) =>
     code === "download_held"
       ? "Ce fichier est en cours d'utilisation. Réessaie plus tard."
@@ -82,9 +87,9 @@ export const settingsMessages = {
   accountBackupWaitingUnlock: "Sauvegarde en attente de déverrouillage.",
   accountBackupFinishPrompt: "Ton fichier de sauvegarde est prêt à être importé.",
   accountBackupNoFriends: "Ajoute des amis pour choisir des amis de confiance.",
-  accountBackupBuddyVerified: (ago: string) => `La personne te protège, vérifié ${ago}`,
-  accountBackupBuddyVerifiedNow: "La personne te protège, vérifié à l'instant",
-  accountBackupBuddyMutual: (name: string) => `${name} gardera ta sauvegarde ; pas encore vérifié`,
+  accountBackupBuddyVerified: (ago: string) => `Protection vérifiée ${ago}`,
+  accountBackupBuddyVerifiedNow: "Protection vérifiée à l'instant",
+  accountBackupBuddyMutual: (name: string) => `${name} gardera ta sauvegarde ; pas encore vérifiée`,
   accountBackupBuddyWaiting: (name: string) => `En attente que ${name} te fasse confiance en retour`,
   accountBackupBuddyTrustsYou: (name: string) => `${name} t'a demandé d'être amis de confiance`,
   accountBackupBuddyHolding: (size: string) => `Tu gardes sa sauvegarde (${size})`,
@@ -207,7 +212,7 @@ export const settingsMessages = {
   density: "Densité",
   densityComfortable: "Confortable",
   densityCompact: "Compacte",
-  appIconMatch: "Aligner l'icône de l'appli sur l'apparence",
+  appIconMatch: "Icône assortie à l'apparence",
   appIconMatchDescription: "L'icône de l'écran d'accueil suit l'apparence active.",
   relayLabels: "Libellés des onglets",
 
@@ -217,7 +222,7 @@ export const settingsMessages = {
   cancelPreview: "Annuler l'aperçu",
   /** The bar that keeps a previewed look (THEME2). */
   previewBarLabel: "Aperçu",
-  previewNote: "Tu prévisualises des changements. Garde-les, sinon ils sont annulés en partant.",
+  previewNote: "Tu prévisualises des changements. Garde-les, sinon ils sont annulés quand tu quittes.",
   resetAppearance: "Réinitialiser l'apparence",
   resetAppearanceConfirmTitle: "Réinitialiser l'apparence ?",
   resetAppearanceConfirmBody:
@@ -227,7 +232,7 @@ export const settingsMessages = {
   privacyTitle: "Identité et confidentialité",
 
   contributionTitle: "Partage de fichiers",
-  contributionDescription: "Quelle part des fichiers des autres cet appareil garde et partage.",
+  contributionDescription: "La part des fichiers des autres que cet appareil garde et partage.",
   contributionSaved: "Réglages de partage enregistrés.",
   contributionRefreshPending: "Les réglages ont peut-être été enregistrés. Affichage des dernières valeurs.",
   voiceTitle: "Voix et audio",
@@ -247,7 +252,7 @@ export const settingsMessages = {
   iconsTitle: "Icônes",
   /** `authors` is the artists' names joined into a list, `site` and `license` the library's. */
   iconsCredit: (authors: string, site: string, license: string) =>
-    `Icônes par ${authors} depuis ${site} (${license})`,
+    `Icônes de ${authors}, depuis ${site} (${license})`,
   iconLicenseTrigger: "Licence des icônes (CC BY 3.0)",
   emojiCreditTitle: "Émojis",
   emojiGraphicsCredit:
@@ -257,7 +262,7 @@ export const settingsMessages = {
   emojiLicenseTrigger: "Sources et licences des émojis",
   noiseCreditTitle: "Suppression du bruit",
   noiseCredit:
-    "La suppression du bruit par IA utilise RNNoise, par Jean-Marc Valin, Mozilla et la Xiph.Org Foundation, via la bibliothèque nnnoiseless de Joe Neeman (BSD-3-Clause).",
+    "La suppression du bruit par IA utilise RNNoise, de Jean-Marc Valin, Mozilla et la Xiph.Org Foundation, via la bibliothèque nnnoiseless de Joe Neeman (BSD-3-Clause).",
   noiseLicenseTrigger: "Licence RNNoise",
   soundsCreditTitle: "Sons d'interface",
   soundsCredit:
@@ -306,12 +311,12 @@ export const settingsMessages = {
   oldDataLoadFailed: "Impossible de lire les dossiers des anciennes données.",
   reshare: "Repartage",
   pause: "Pause",
-  pauseDetail: "Cesse de servir les copies jusqu'à ta reprise, transferts en cours compris",
+  pauseDetail: "Cesse de servir les copies jusqu'à ta reprise, y compris les transferts en cours.",
   resources: "Ressources",
   cacheSize: "Taille du cache",
   /** `used` is the formatted size the copies take now. */
   cacheSizeDetail: (used: string): string =>
-    `Les fichiers de Space des autres que tu as ouverts ; les moins utilisés partent en premier. Les fichiers des conversations sont gardés à part. ${used} utilisés.`,
+    `Les fichiers de Space des autres que tu as ouverts ; les moins utilisés partent en premier. Les fichiers des conversations sont gardés à part. Utilisation actuelle : ${used}.`,
   cacheSizeNone: "Aucun",
   cacheSizeUnlimited: "Illimitée",
   contentLimit: "Limite de contenu",

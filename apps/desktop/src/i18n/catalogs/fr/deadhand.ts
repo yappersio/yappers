@@ -38,9 +38,9 @@ export const deadhandMessages = {
     // A trigger switch tapped without an app password says why, as a toast titled with the
     // trigger's group title that offers Set app password.
     needsPasswordFor: {
-      panic: "Définis d'abord un mot de passe d'appli. Le raccourci panique ne fonctionne qu'avec un mot de passe.",
-      duress: "Définis d'abord un mot de passe d'appli. Le mot de passe de contrainte ne fonctionne qu'avec un mot de passe.",
-      inactivity: "Définis d'abord un mot de passe d'appli. L'effacement après inactivité ne fonctionne qu'avec un mot de passe.",
+      panic: "Définis d'abord un mot de passe d'appli. Le raccourci panique ne fonctionne qu'avec un mot de passe d'appli.",
+      duress: "Définis d'abord un mot de passe d'appli. Le mot de passe de contrainte ne fonctionne qu'avec un mot de passe d'appli.",
+      inactivity: "Définis d'abord un mot de passe d'appli. L'effacement après inactivité ne fonctionne qu'avec un mot de passe d'appli.",
     },
     setPassword: "Définir un mot de passe d'appli",
     wipeTitle: "Un effacement est irréversible",

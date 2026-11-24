@@ -45,13 +45,13 @@ export const syncStatusMessages = {
   },
   files: {
     summary: (uploads: string, downloads: string, percent: string) =>
-      `${uploads} en envoi, ${downloads} en téléchargement · ${percent}`,
+      `Envois : ${uploads} · Téléchargements : ${downloads} · ${percent}`,
     summaryPlain: (uploads: string, downloads: string) =>
-      `${uploads} en envoi, ${downloads} en téléchargement`,
-    uploading: (formatted: string, percent: string) => `${formatted} en envoi · ${percent}`,
-    uploadingPlain: (formatted: string) => `${formatted} en envoi`,
-    downloading: (formatted: string, percent: string) => `${formatted} en téléchargement · ${percent}`,
-    downloadingPlain: (formatted: string) => `${formatted} en téléchargement`,
+      `Envois : ${uploads} · Téléchargements : ${downloads}`,
+    uploading: (formatted: string, percent: string) => `Envoi : ${formatted} · ${percent}`,
+    uploadingPlain: (formatted: string) => `Envoi : ${formatted}`,
+    downloading: (formatted: string, percent: string) => `Téléchargement : ${formatted} · ${percent}`,
+    downloadingPlain: (formatted: string) => `Téléchargement : ${formatted}`,
     percent: (formatted: string) => `${formatted}%`,
     progressLabel: "Transferts de fichiers",
     openDownloads: "Ouvrir les téléchargements",

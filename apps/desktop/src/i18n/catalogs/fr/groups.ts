@@ -17,7 +17,7 @@ export const groupsMessages = {
   spaces: "Spaces",
   question: "Choisis un mode de conversation",
   simple: "Conversations et groupes",
-  simpleHint: "Discute avec tes amis et des groupes.",
+  simpleHint: "Discute avec tes amis ou en groupe.",
   communities: "Communautés",
   communitiesHint: "Conversations et communautés avec des salons.",
   continue: "Continuer",
