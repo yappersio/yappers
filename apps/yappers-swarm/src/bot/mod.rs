@@ -92,6 +92,10 @@ pub fn main_entry() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(args.worker_threads.max(2))
         .thread_name("bot-worker")
+        // The desktop entry point and its governance/relationship proofs use
+        // deep call chains; the default 2 MiB test-worker stack overflows
+        // while creating an account.
+        .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()
     {
