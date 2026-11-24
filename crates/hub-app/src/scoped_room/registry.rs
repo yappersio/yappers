@@ -791,6 +791,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-SPACE-SCALE SS5: the channels whose keys were last found complete, with the governance
     /// and seal generation they were found complete under; see [`Self::channel_keys_complete`].
     complete_channels: Mutex<BTreeMap<(RoomId, RoomChannelId), CompleteChannelKeys>>,
+    /// ROOM-D01: the channels a non-manager last found unexposed, with the governance and seal
+    /// generation it found them under; see [`Self::channel_exposure_fresh`].
+    fresh_exposures: Mutex<BTreeMap<(RoomId, RoomChannelId), CompleteChannelKeys>>,
     /// SEC-1: per room and channel, the epoch this device first saw an exposure
     /// on and when; see [`Self::note_exposure`].
     exposure_first_seen: Mutex<BTreeMap<(RoomId, RoomChannelId), (ChannelKeyEpochId, u64)>>,
@@ -1704,6 +1707,10 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.fresh_exposures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.epoch_key_failures.forget_what_the_store_lost();
         self.authority_cache.forget_what_the_store_lost();
         self.member_profiles.forget_what_the_store_lost();
@@ -1908,6 +1915,49 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         complete.insert(
+            (room_id, channel_id),
+            CompleteChannelKeys {
+                state: Arc::downgrade(state),
+                seal_generation,
+            },
+        );
+    }
+
+    /// ROOM-D01: whether a non-manager last found `channel_id` of `room_id`
+    /// unexposed under exactly `state` and the room's present seal generation.
+    /// Chat traffic changes neither, so a reader's repeated sends then cost no
+    /// holder scan; the first check after a change scans once.
+    pub(super) fn channel_exposure_fresh(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &Arc<GovernanceState>,
+    ) -> bool {
+        let seal_generation = self.seal_generation(room_id);
+        let fresh = self
+            .fresh_exposures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        fresh.get(&(room_id, channel_id)).is_some_and(|found| {
+            found.seal_generation == seal_generation
+                && std::ptr::eq(found.state.as_ptr(), Arc::as_ptr(state))
+        })
+    }
+
+    /// ROOM-D01: notes that a non-manager found `channel_id` of `room_id`
+    /// unexposed under `state` and `seal_generation`, read before the check.
+    pub(super) fn note_channel_exposure_fresh(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &Arc<GovernanceState>,
+        seal_generation: u64,
+    ) {
+        let mut fresh = self
+            .fresh_exposures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        fresh.insert(
             (room_id, channel_id),
             CompleteChannelKeys {
                 state: Arc::downgrade(state),
