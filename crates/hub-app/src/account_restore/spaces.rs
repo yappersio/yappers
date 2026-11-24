@@ -508,6 +508,14 @@ pub(crate) fn merge(
             if Some(hint.account_id) == local {
                 continue;
             }
+            // Until a candidate's governance verifies, a friend's answer may
+            // name only the friend itself: later hints must not make the
+            // restored device dial strangers chosen by that friend.
+            if let SpacesSource::Friend(friend) = source
+                && hint.account_id != friend
+            {
+                continue;
+            }
             let address = match (source, reached) {
                 (SpacesSource::Friend(friend), Some(reached)) if friend == hint.account_id => {
                     let mut relayed = IrohEndpointAddr::new(reached.id);
