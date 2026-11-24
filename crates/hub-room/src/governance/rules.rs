@@ -6612,12 +6612,103 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// The effective announcement of `channel`'s epoch `epoch_id`, if one
+    /// stands: the node a rotation names as its previous epoch.
+    fn effective_epoch_announcement(
+        &self,
+        channel: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<NodeId> {
+        self.bucket(Watch::EpochId(epoch_id))
+            .iter()
+            .copied()
+            .find(|node| {
+                self.verdict(*node).is_effective()
+                    && matches!(
+                        &self.record(*node).action,
+                        Action::ChannelKeyEpoch(action) if action.epoch.channel_id == channel
+                    )
+            })
+    }
+
+    /// ROOM-D01: whether `node` was written under the loss `loss` -- a loss
+    /// of its own scope in its causal past, or one a Space head of its anchor
+    /// names or rests on. The anchor is named in every signed record's
+    /// governance header already, so binding a rotation to its loss adds no
+    /// field.
+    fn epoch_loss_in_reach(&self, node: NodeId, loss: NodeId) -> bool {
+        let record = self.record(node);
+        if record.body().scope == self.record(loss).body().scope && self.graph.reaches(node, loss) {
+            return true;
+        }
+        let loss_id = self.record(loss).id();
+        let Some(anchor) = &record.anchor else {
+            return false;
+        };
+        anchor.space.as_slice().iter().any(|head| {
+            if *head == loss_id {
+                return true;
+            }
+            match self.lookup(*head) {
+                Some(head) => self.graph.reaches(head, loss),
+                None => self
+                    .graph
+                    .stubs
+                    .get(head)
+                    .is_some_and(|stub| self.graph.stub_holds(stub, loss)),
+            }
+        })
+    }
+
+    /// Every loss `node`'s governance could answer (ROOM-D01): the losses of
+    /// its own scope in its causal past, and those its anchor's Space heads
+    /// name or rest on, both read from their newest-loss antichains.
+    fn epoch_loss_candidates(&self, node: NodeId) -> BTreeSet<NodeId> {
+        let record = self.record(node);
+        let mut candidates: BTreeSet<NodeId> = record.newest_losses.iter().copied().collect();
+        if let Some(anchor) = &record.anchor {
+            for head in anchor.space.as_slice() {
+                match self.lookup(*head) {
+                    Some(head) => {
+                        candidates.extend(self.record(head).newest_losses.iter().copied());
+                    }
+                    None => {
+                        if let Some(stub) = self.graph.stubs.get(head) {
+                            candidates.extend(
+                                stub.newest_losses
+                                    .iter()
+                                    .filter_map(|loss| self.lookup(*loss)),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        candidates
+    }
+
+    /// ROOM-D01: whether `node`, a non-manager's epoch announcement, answers a
+    /// loss that `previous`, the epoch it replaces, did not: the per-loss
+    /// guard behind the relaxed announcement rule. A loss already in
+    /// `previous`'s governance is answered, so a second rotation for it is
+    /// refused.
+    fn epoch_answers_loss(&self, node: NodeId, previous: NodeId) -> bool {
+        self.epoch_loss_candidates(node).into_iter().any(|loss| {
+            self.verdict(loss).is_effective()
+                && self.epoch_loss_in_reach(node, loss)
+                && !self.epoch_loss_in_reach(previous, loss)
+        })
+    }
+
     /// An epoch announcement (today's `authorize_channel_key_epoch`); a second
     /// initial one is its own subject and stands (see the parent module's
     /// differences). Since P-KEY-BUNDLE an epoch names its line: a channel's,
-    /// announced in the channel's scope by a reader holding
-    /// `manage_channels`, or the Space's, announced in the Space scope by a
-    /// member holding it (D5); a line's previous epoch is of the same line.
+    /// announced in the channel's scope, or the Space's, announced in the
+    /// Space scope. A reader holding `manage_channels` announces one for any
+    /// reason (D5); ROOM-D01 also lets any remaining current reader announce
+    /// the successor of a loss that ended another reader's access, once per
+    /// loss, as [`epoch_announced`] checks. A line's previous epoch is of the
+    /// same line.
     fn audience_policy_at(&self, node: NodeId) -> Judged<([u8; 32], [u8; 32])> {
         let record = self.record(node);
         let room = record.body().scope.room_id;
@@ -6805,12 +6896,42 @@ impl<'a> Ctx<'a> {
         if repeated {
             return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
         }
-        let needed = RoomPermissions::MANAGE_CHANNELS;
         let denied = Reason::ChannelKeyEpochPermissionDenied;
-        match channel {
-            Some(_) => self.require_channel(node, needed, denied),
-            None => self.require(node, needed, denied),
+        let manages = match channel {
+            Some(_) => self.require_channel(node, RoomPermissions::MANAGE_CHANNELS, denied)?,
+            None => self.require(node, RoomPermissions::MANAGE_CHANNELS, denied)?,
+        };
+        match manages {
+            GovernanceVerdict::Effective => return Ok(GovernanceVerdict::Effective),
+            // A permission that only a missing record could give is not a
+            // permission to fall back from: hold the announcement, as before.
+            GovernanceVerdict::Held => return Ok(GovernanceVerdict::Held),
+            _ => {}
         }
+        // ROOM-D01: a remaining current reader may announce the successor of
+        // the loss that ended another reader's access, once per loss. The
+        // loss must lie in this announcement's governance -- its own scope's
+        // causal past or its anchor's Space heads -- and not already in the
+        // epoch it replaces, so the existing conflict rule coalesces racers
+        // and a second rotation for an answered loss is refused. An initial
+        // epoch is still a manager's alone.
+        let reads = match channel {
+            Some(_) => self.require_channel(node, RoomPermissions::NONE, denied)?,
+            None => self.require(node, RoomPermissions::NONE, denied)?,
+        };
+        if !reads.is_effective() {
+            return Ok(reads);
+        }
+        let Some(previous) = previous else {
+            return Ok(reject(denied));
+        };
+        let Some(previous_node) = self.effective_epoch_announcement(line, previous) else {
+            return Ok(reject(denied));
+        };
+        if !self.epoch_answers_loss(node, previous_node) {
+            return Ok(reject(denied));
+        }
+        Ok(GovernanceVerdict::Effective)
     }
 
     fn category_created(
