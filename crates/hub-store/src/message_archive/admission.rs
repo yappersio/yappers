@@ -50,9 +50,8 @@ use super::{
     },
     model::{
         ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin,
-        GlobalUsage, MAX_INCOMING_DM_ARCHIVE_BYTES, MessageArchiveInsertOutcome,
-        MessageArchiveStoreError, PreparedMessageArchiveInsert, PreparedRecord,
-        PreparedWebxdcInstance,
+        GlobalUsage, MessageArchiveInsertOutcome, MessageArchiveStoreError,
+        PreparedMessageArchiveInsert, PreparedRecord, PreparedWebxdcInstance,
     },
     usage::{
         load_conversation_usage_in_write, load_global_usage_in_read, load_global_usage_in_write,
@@ -1025,7 +1024,7 @@ fn apply_prepared_in_write(
             .ok_or(MessageArchiveStoreError::Corrupt(
                 "archive attachment size overflow",
             ))?;
-        conversation_usage.add_incoming(encoded_bytes, attachment_bytes)?;
+        conversation_usage.add_incoming_attachments(attachment_bytes)?;
     }
     persist_conversation_usage(write, conversation, conversation_usage)?;
     persist_global_usage(write, global)?;
@@ -1111,18 +1110,6 @@ fn apply_replacement_in_write(
     conversation_usage.bytes = adjust_usage_bytes(conversation_usage.bytes, previous_len, new_len)?;
     let old_incoming = previous.direction == LocalMessageDirection::Incoming;
     let new_incoming = message.direction == LocalMessageDirection::Incoming;
-    conversation_usage.incoming_records = conversation_usage
-        .incoming_records
-        .saturating_sub(u64::from(old_incoming))
-        .checked_add(u64::from(new_incoming))
-        .ok_or(MessageArchiveStoreError::Corrupt(
-            "conversation usage overflow",
-        ))?;
-    conversation_usage.incoming_bytes = adjust_usage_bytes(
-        conversation_usage.incoming_bytes,
-        if old_incoming { previous_len } else { 0 },
-        if new_incoming { new_len } else { 0 },
-    )?;
     conversation_usage.incoming_attachment_bytes = adjust_usage_u64(
         conversation_usage.incoming_attachment_bytes,
         if old_incoming {
@@ -1136,13 +1123,6 @@ fn apply_replacement_in_write(
             0
         },
     )?;
-    if conversation_usage
-        .incoming_bytes
-        .saturating_add(conversation_usage.incoming_attachment_bytes)
-        > MAX_INCOMING_DM_ARCHIVE_BYTES
-    {
-        return Err(MessageArchiveStoreError::ConversationFull);
-    }
     persist_conversation_usage(write, conversation, conversation_usage)?;
     persist_global_usage(write, global)?;
     Ok(())

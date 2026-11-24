@@ -87,10 +87,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
         // The declared-file byte counter follows the file index, which has its own repair; the
         // archive audit judges the record counters it can rebuild alone.
         if stored.is_none_or(|stored| {
-            stored.records != done.usage.records
-                || stored.bytes != done.usage.bytes
-                || stored.incoming_records != done.usage.incoming_records
-                || stored.incoming_bytes != done.usage.incoming_bytes
+            stored.records != done.usage.records || stored.bytes != done.usage.bytes
         }) {
             return Err(corrupt("archive conversation usage mismatch"));
         }
@@ -176,18 +173,6 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             .as_mut()
             .ok_or(corrupt("archive audit lost its conversation"))?;
         walking.usage.add(encoded_bytes)?;
-        if message.direction == LocalMessageDirection::Incoming {
-            walking.usage.incoming_records = walking
-                .usage
-                .incoming_records
-                .checked_add(1)
-                .ok_or(corrupt("archive conversation usage overflow"))?;
-            walking.usage.incoming_bytes = walking
-                .usage
-                .incoming_bytes
-                .checked_add(encoded_bytes)
-                .ok_or(corrupt("archive conversation usage overflow"))?;
-        }
         if message.direction == LocalMessageDirection::Outgoing {
             walking.floor = Some(archive_seq);
         }

@@ -6,7 +6,7 @@ use super::super::{
     CopiedArchiveMessage,
     codec::{encode_conversation_usage, encode_global_usage},
     keys::conversation_key,
-    model::{ConversationUsage, GlobalUsage, MAX_INCOMING_DM_ARCHIVE_BYTES},
+    model::{ConversationUsage, GlobalUsage},
     usage::GLOBAL_USAGE_KEY,
 };
 use super::*;
@@ -131,10 +131,11 @@ fn archive_keeps_local_messages_under_the_incoming_bound() {
     assert_eq!(usage.conversation_messages, 10_001);
 }
 
-/// A peer cannot grow this account's archive past its own incoming bound, and its large
-/// declared files count toward that bound. Local outgoing messages are never refused.
+/// A friend's long history and large declared files never refuse the next message: the archive
+/// has no lifetime bound, and declared file sizes are not stored bytes. The automatic-download
+/// budget reads the second counter, not the archive.
 #[test]
-fn an_incoming_sender_past_the_archive_bound_is_refused() {
+fn a_heavy_friend_past_the_old_lifetime_size_still_arrives() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(172);
@@ -151,14 +152,15 @@ fn an_incoming_sender_past_the_archive_bound_is_refused() {
         1_000,
     )
     .unwrap();
-    // Put the peer a byte under the archive bound, as a long history of its messages would.
+    // A year of messages and 900 GiB of declared files from one friend.
+    let lifetime = 900 * 1024_u64 * 1024 * 1024;
     {
         let write = store.database().begin_write().unwrap();
         let mut global = GlobalUsage::zero();
         global.next_seq = 2;
         global.last_admitted_at_ms = 1_000;
         global.records = 1;
-        global.bytes = MAX_INCOMING_DM_ARCHIVE_BYTES - 1;
+        global.bytes = lifetime;
         write
             .open_table(schema::MESSAGE_ARCHIVE_USAGE)
             .unwrap()
@@ -166,10 +168,8 @@ fn an_incoming_sender_past_the_archive_bound_is_refused() {
             .unwrap();
         let conversation = ConversationUsage {
             records: 1,
-            bytes: MAX_INCOMING_DM_ARCHIVE_BYTES - 1,
-            incoming_records: 1,
-            incoming_bytes: MAX_INCOMING_DM_ARCHIVE_BYTES - 1,
-            incoming_attachment_bytes: 0,
+            bytes: lifetime,
+            incoming_attachment_bytes: lifetime,
         };
         write
             .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
@@ -183,21 +183,26 @@ fn an_incoming_sender_past_the_archive_bound_is_refused() {
     }
 
     let next = envelope(&device, account, peer, LocalMessageDirection::Incoming, 2);
-    let outcome = insert(
-        &store,
-        &device,
-        account,
-        LocalMessageDirection::Incoming,
-        &next,
-        &text_body("over"),
-        2_000,
-    );
-    assert!(
-        matches!(outcome, Err(MessageArchiveStoreError::ConversationFull)),
-        "{outcome:?}"
+    assert!(matches!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &next,
+            &text_body("still here"),
+            2_000,
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    let usage = store.message_archive().usage(account, peer).unwrap();
+    assert!(usage.total_encoded_bytes > lifetime);
+    assert_eq!(
+        usage.conversation_incoming_attachment_bytes, lifetime,
+        "declared files stay a download advisory, not stored archive bytes"
     );
 
-    // The account's own outgoing message to that peer is still local history, not the peer's.
     let own = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 3);
     assert!(matches!(
         insert(

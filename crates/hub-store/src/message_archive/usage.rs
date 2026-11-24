@@ -262,7 +262,7 @@ pub(super) fn remove_record_in_write(
     let mut usage = load_conversation_usage_in_write(write, conversation)?;
     usage.remove(record.encoded_bytes)?;
     if record.direction == LocalMessageDirection::Incoming {
-        usage.remove_incoming(record.encoded_bytes, attachment_bytes)?;
+        usage.remove_incoming_attachments(attachment_bytes)?;
     }
     persist_conversation_usage(write, conversation, usage)?;
     Ok(())

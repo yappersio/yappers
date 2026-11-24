@@ -57,10 +57,10 @@ pub use reactions::{ArchivedReaction, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROW
 pub use model::{
     ArchivedAppUpdate, ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit,
     ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, AttachmentIndexBackfill,
-    CopiedArchiveMessage, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES, MAX_INCOMING_DM_ARCHIVE_BYTES,
-    MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchiveHistoryEntry,
-    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
-    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    CopiedArchiveMessage, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES, MAX_MESSAGE_ARCHIVE_PAGE,
+    MessageArchiveCursor, MessageArchiveHistoryEntry, MessageArchiveHistoryPage,
+    MessageArchiveInsertOutcome, MessageArchivePage, MessageArchiveRepository,
+    MessageArchiveStoreError, MessageArchiveUsage,
 };
 
 #[cfg(test)]

@@ -836,8 +836,6 @@ fn count_conversation(
             let encoded_bytes = value.value().len() as u64;
             usage.add(encoded_bytes)?;
             if message.direction == LocalMessageDirection::Incoming {
-                usage.incoming_records = usage.incoming_records.saturating_add(1);
-                usage.incoming_bytes = usage.incoming_bytes.saturating_add(encoded_bytes);
                 usage.incoming_attachment_bytes = usage.incoming_attachment_bytes.saturating_add(
                     super::attachments::delivery_attachment_bytes_in_write(
                         write,
