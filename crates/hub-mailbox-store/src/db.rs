@@ -16,7 +16,10 @@ use crate::{
 };
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    mailbox::storage_types::counters::GlobalUsage,
+    mailbox::storage_types::{
+        counters::{GlobalUsage, decode_global_usage_v1},
+        data_rows::CopyMetaRow,
+    },
 };
 use redb::{Database, Durability, ReadableDatabase, TableHandle};
 use std::{
@@ -26,7 +29,7 @@ use std::{
 };
 
 /// First release format. Pre-release development images are not part of the ladder.
-pub(crate) const CURRENT_FORMAT: u32 = 1;
+pub(crate) const CURRENT_FORMAT: u32 = 2;
 const MARKER: &[u8] = b"format";
 const STORE_ID: &[u8] = b"store_id";
 const SERVICE_KEY: &[u8] = b"service_key";
@@ -34,7 +37,7 @@ const IMAGE: &[u8] = b"incarnation";
 const FLOOR: &[u8] = b"clock_floor";
 
 /// Which image a ladder step is running on.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum FormatImage {
     Message,
     Ledger,
@@ -49,11 +52,52 @@ struct FormatStep {
 }
 
 /// The ordered ladder from the pre-ladder baseline to [`CURRENT_FORMAT`].
-const FORMAT_STEPS: &[FormatStep] = &[FormatStep {
-    from: 0,
-    to: 1,
-    rows: None,
-}];
+const FORMAT_STEPS: &[FormatStep] = &[
+    FormatStep {
+        from: 0,
+        to: 1,
+        rows: None,
+    },
+    FormatStep {
+        from: 1,
+        to: 2,
+        rows: Some(add_resident_body_bytes),
+    },
+];
+
+/// Rebuilds the format-1 global resident charge from the copy-meta rows.
+fn add_resident_body_bytes(tx: &WriteTransaction, image: FormatImage) -> Result<()> {
+    if !matches!(image, FormatImage::Message) {
+        return Ok(());
+    }
+    let bytes = tables::raw_get(tx, schema::META, b"usage")?.ok_or(StoreError::Integrity)?;
+    let mut usage = decode_global_usage_v1(&bytes)?;
+    let mut after = None;
+    let mut total = 0_u64;
+    loop {
+        let rows = tables::scan_prefix(
+            tx,
+            schema::COPY_META,
+            &[],
+            after.as_deref(),
+            512,
+            1024 * 1024,
+        )?;
+        if rows.is_empty() {
+            break;
+        }
+        for (key, _) in &rows {
+            let row: CopyMetaRow =
+                tables::get(tx, schema::COPY_META, key)?.ok_or(StoreError::Integrity)?;
+            total = total
+                .checked_add(row.charged_bytes)
+                .ok_or(StoreError::Integrity)?;
+        }
+        after = rows.last().map(|(key, _)| key.clone());
+    }
+    usage.resident_body_bytes = total;
+    tables::put(tx, schema::META, b"usage", &usage)
+}
 
 /// Fully validated message changes, still invisible until the final Immediate commit.
 pub(crate) struct PreparedMessage<T> {
