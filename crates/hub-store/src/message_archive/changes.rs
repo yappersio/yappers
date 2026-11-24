@@ -8,8 +8,10 @@
 //! store keeps it; a clear keeps tombstones.
 //!
 //! An edit or delete whose DM has not arrived waits as a pending row naming its author, at most
-//! [`MAX_PENDING_CHANGES_PER_CONVERSATION`] per conversation (the oldest goes first; a delete that
-//! goes leaves its tombstone, so its DM never shows), and when the DM is admitted it applies or
+//! [`MAX_PENDING_CHANGES_PER_CONVERSATION`] per conversation (the oldest goes first; this
+//! account's own delete that goes leaves its tombstone, so its DM never shows, while a peer's
+//! goes without leaving this account's native tombstone or own-history delete), and when the DM
+//! is admitted it applies or
 //! is dropped. An edit's text is sealed with this device's key as
 //! it arrives, bound to the edit's own delivery, packet and time
 //! ([`super::model::EDIT_BINDING_SEQ`]), so the same sealed text moves from a pending row to the
@@ -782,7 +784,12 @@ pub(super) fn settle_pending_in_write(
     write: &redb::WriteTransaction,
     message: &ArchivedMessage,
 ) -> Result<SettledChanges, MessageArchiveStoreError> {
-    if tombstone_in_write(write, message.account_id, message.delivery_id)?.is_some() {
+    let author = author_of(message);
+    // A tombstone removes a message only from the account that wrote it. A tombstone naming
+    // another author is no delete of this message, whatever wrote it.
+    if tombstone_in_write(write, message.account_id, message.delivery_id)?
+        .is_some_and(|tombstone| tombstone.author_account_id == author)
+    {
         discard_pending_in_write(
             write,
             message.account_id,
@@ -794,7 +801,6 @@ pub(super) fn settle_pending_in_write(
             edit: None,
         });
     }
-    let author = author_of(message);
     let mut delete = None;
     let mut newest: Option<ArchivedEdit> = None;
     for pending in take_pending_in_conversation_in_write(
@@ -1064,9 +1070,14 @@ fn insert_pending_in_write(
         }
     }
     drop(table);
-    // HUNT-sync: a delete leaving the bound is never lost -- a late original would show again
-    // -- so it becomes the tombstone it would leave once applied, which refuses the original.
+    // HUNT-sync: this account's own delete leaving the bound is never lost -- a late original
+    // would show again -- so it becomes the tombstone it would leave once applied. A peer's
+    // delete is only the peer's: it may not leave this account's native tombstone or own-history
+    // `Delete` row, which every sibling would apply as the account's own delete.
     for change in deleted {
+        if change.author_account_id != change.account_id {
+            continue;
+        }
         if tombstone_in_write(write, change.account_id, change.target)?.is_none() {
             write_tombstone_in_write(
                 write,
