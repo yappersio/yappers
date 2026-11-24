@@ -31,7 +31,6 @@ pub use hub_store::salvage::dm::{SalvageDmError, SalvageDmReport};
 pub use salvage::{SalvageAccountBody, SalvageAccountError, build_account_body};
 mod account_friendship;
 mod action_limits;
-pub use action_limits::SPACE_SOFT_CAP;
 pub use chat_lock::{
     CHAT_LOCK_CODE_MAX_CHARS, CHAT_LOCK_CODE_MIN_CHARS, ChatLockError, normalise_chat_lock_code,
 };
@@ -128,6 +127,8 @@ mod friend_private_decision;
 mod friend_request_outbound;
 mod friend_request_policy;
 mod friend_resync;
+mod friend_safety;
+pub use friend_safety::FriendSafetyStatus;
 #[cfg(test)]
 mod friend_test_hooks;
 mod friends;
@@ -352,7 +353,7 @@ pub use audio_runtime::{
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,
 };
-pub use content_contact::ContentContactError;
+pub use content_contact::{ACCOUNT_VIEW_WAIT, ContentContactError};
 pub use content_gc::{
     ContentGcError, ContentGcPassReport, ContentGcRecoveryFailure, ContentGcRecoveryReport,
     ContentGcReport, collect_content_gc_pass, collect_next_content_gc, recover_content_gc_claims,
@@ -420,9 +421,7 @@ pub use friend_code_resolution::{
     resolve_friend_code,
 };
 pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
-pub use friend_packet_authoring::{
-    ACCOUNT_VIEW_WAIT, FriendPacketAuthoring, FriendPacketAuthoringError,
-};
+pub use friend_packet_authoring::{FriendPacketAuthoring, FriendPacketAuthoringError};
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
     FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_completing_send,
@@ -842,6 +841,14 @@ pub struct HubApp {
     account_backup_operations: Mutex<()>,
     /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
     backup_buddy_wake: tokio::sync::Notify,
+    /// The trust sequence a holder reported ours was below, until a local statement passes it.
+    backup_trust_floors: Mutex<
+        std::collections::BTreeMap<(hub_core::ids::AccountId, hub_core::ids::AccountId), u64>,
+    >,
+    /// The last automatic trust renewal per peer, so a remote reply cannot drive root work.
+    backup_trust_renewals: Mutex<
+        std::collections::BTreeMap<(hub_core::ids::AccountId, hub_core::ids::AccountId), u64>,
+    >,
     physical_blob_operations: tokio::sync::Mutex<()>,
     content_reconciliation_owner: tokio::sync::Mutex<()>,
     content_reconciliation_wake: tokio::sync::Notify,
@@ -1103,6 +1110,8 @@ impl HubApp {
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             backup_buddy_wake: tokio::sync::Notify::new(),
+            backup_trust_floors: Mutex::new(std::collections::BTreeMap::new()),
+            backup_trust_renewals: Mutex::new(std::collections::BTreeMap::new()),
             physical_blob_operations: tokio::sync::Mutex::new(()),
             content_reconciliation_owner: tokio::sync::Mutex::new(()),
             content_reconciliation_wake: tokio::sync::Notify::new(),

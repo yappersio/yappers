@@ -54,10 +54,13 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   dashboardVoiceTitle: "Canlı ses",
   dashboardRecentTitle: "Son kanallar",
   dashboardChannelsEmpty: "Kullanılabilir metin kanalı yok.",
-  dashboardNoUnread: "Tüm mesajları okudun.",
+  dashboardNoUnread: "Her şey güncel.",
   dashboardNoVoice: "Canlı ses kanalı yok.",
-  dashboardLoading: "Space'ler yükleniyor…",
-  dashboardRefreshFailed: "Space'ler yenilenemedi.",
+  dashboardLoading: "Space etkinliği yükleniyor…",
+  dashboardRefreshFailed: "Space etkinliği yenilenemedi.",
+  directoryOverflowTitle: "Space dizini dolu",
+  directoryOverflow: (count: number) =>
+    `Hesabın Space dizini dolu olduğu için ${count} Space listelenmiyor. Yeniden listelemek için bir Space'ten ayrıl.`,
   dashboardUnknown: "Henüz bilinmiyor",
   dashboardOnlineUnknown: "Çevrimiçi sayısı bilinmiyor",
   dashboardNoActivity: "Son etkinlik bilgisi yok",
@@ -136,7 +139,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   attachmentRetryingShort: "Yeniden deneniyor",
   attachmentRetry: "Yeniden dene",
   attachmentHeld: "Bekletiliyor",
-  attachmentNewcomerHeld: "Yeni üyelerin bu tür dosyaları bir süre gösterilmez",
+  attachmentNewcomerHeld: "Yeni üyelerin bu tür dosyaları bir süre bekletilir",
   attachmentCancelWait: "İndirmeyi iptal et",
 
   editMessage: "Mesajı düzenle",
@@ -152,7 +155,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   // Composer attachments (S7b2d, brief item 2).
   attachFiles: "Dosya ekle",
 
-  unreadCount: (display: string) => `${display} okunmadı`,
+  unreadCount: (display: string) => `${display} okunmamış`,
 
   // Per-channel message search (S7b2d, brief item 1).
   searchOpen: "Mesajlarda ara",
@@ -164,8 +167,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   searchResultsErrorTitle: "Sonuçlar yüklenemedi",
   searchResultsLabel: (channelName: string) =>
     `${channelName} kanalındaki arama sonuçları`,
-  searchMore: "Diğer sonuçlar",
-  searchLoadingMore: "Diğer sonuçlar yükleniyor…",
+  searchMore: "Daha fazla sonuç",
+  searchLoadingMore: "Daha fazla sonuç yükleniyor…",
   searchQueryRejectionMessage: (
     reason: "empty" | "too_long" | "control_characters",
   ): string => {
@@ -198,7 +201,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   banMemberDetail:
     "Kanallara erişimi biter; yasak kalkana kadar tekrar katılamaz.",
   leaveSpace: "Space'ten ayrıl",
-  leaveSpaceTitle: "Bu Space'ten ayrılınsın mı?",
+  leaveSpaceTitle: "Bu Space'ten ayrılmak istiyor musun?",
   leaveSpaceDetail:
     "Kanallara erişimin biter. Ancak yeni bir davetle tekrar katılabilirsin.",
   leaveSpaceGone: "Artık bu Space'te değilsin.",
@@ -339,7 +342,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   ownershipOfferFrom: (owner: string, space: string) =>
     `${owner}, sana ${space} sahipliğini teklif etti`,
   ownershipAccept: "Sahipliği kabul et",
-  ownershipAcceptTitle: (space: string) => `${space} sahipliğini kabul edilsin mi?`,
+  ownershipAcceptTitle: (space: string) => `${space} sahipliği kabul edilsin mi?`,
   ownershipAcceptDetail:
     "Sahiplik şimdi el değiştirir. Tek başına geri veremezsin.",
   ownershipAccepted: (space: string) => `${space} artık sana ait.`,
@@ -399,7 +402,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
       case "stream":
         return "Yayın aç";
       case "use_soundboard":
-        return "Ses tahtasını kullan";
+        return "Ses panelini kullan";
       case "delete_others_messages":
         return "Başkalarının mesajlarını sil";
       case "kick":
@@ -423,11 +426,11 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
       case "manage_space":
         return "Space'i yönet";
       case "mirror_space":
-        return "Ayna olma";
+        return "Bu Space'i aynala";
       case "edit_info":
         return "Space bilgilerini düzenle";
       case "moderate_messages":
-        return "Mesajları yönet";
+        return "Mesajları denetle";
       case "pin_messages":
         return "Mesajları sabitle";
     }
@@ -474,7 +477,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   channelPermissionsEmpty: "Kural yok. Üyeler burada Space'in izinlerini kullanır.",
   addPermissionRuleHeading: "İzin kuralı ekle",
   permissionRuleTargetLabel: "Rol ya da herkes",
-  permissionRuleTargetRequired: "Bir rol ya da herkesi seç.",
+  permissionRuleTargetRequired: "Bir rol ya da herkes seç.",
   editPermissionRuleLabel: (name: string) => `${name} için izinleri düzenle`,
   editPermissionRuleTitle: (name: string) => `${name} için izinler`,
   permissionChoiceLabel: (choice: "inherit" | "allow" | "deny"): string => {
@@ -495,13 +498,13 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   removePermissionRuleDetail: "Bu kanaldaki izinler Space'in ayarına döner.",
   removeCategoryPermissionRuleDetail: "Bu kategorideki izinler Space'in ayarına döner.",
   categoryPermissionsTitle: (name: string) => `${name} izinleri`,
-  categoryPermissionsEmpty: "Kural yok. Bu kategoriyle eşit kanallar Space'in izinlerini kullanır.",
+  categoryPermissionsEmpty: "Kural yok. Bu kategoriyle eşitlenmiş kanallar Space'in izinlerini kullanır.",
   syncWithCategory: "Kategori ayarlarını uygula",
   syncWithCategoryTitle: (channel: string, category: string) => `#${channel}, ${category} ile eşitlensin mi?`,
   syncWithCategoryDetail: "Kanalın kendi izin kuralları kategorininkilerle değişir.",
   syncWithCategoryConfirm: "Uygula",
   syncedWithCategoryToast: "Kategoriyle eşitlendi",
-  permissionsSyncedWith: (category: string) => `${category} ile eşit`,
+  permissionsSyncedWith: (category: string) => `${category} ile eşitlenmiş`,
   permissionsFollowTip: "Bir kanal, kategorinin ayarlarını uygulayınca onu izler. Taşımak hiçbir şeyi değiştirmez.",
   permissionsFollows: (name: string, archived: boolean): string => (archived ? `${name} kategorisini izliyor (silindi)` : `${name} kategorisini izliyor`),
   keepOwn: "Kendi izinlerine geç",
@@ -518,7 +521,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   copied: "Kopyalandı",
   copyFailed: "Panoya kopyalanamadı.",
 
-  joinWithLink: "Kodla katıl",
+  joinWithLink: "Kod ya da bağlantıyla katıl",
   joinWithLinkTitle: "Bir Space'e katıl",
   joinPreviewInviteOnly: "Bu Space için kişisel davet gerekir.",
   spaceFull: "Bu Space dolu",
@@ -580,12 +583,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Bağlantısı olan herkes";
     }
   },
-  joinLinkCreate: "Bağlantı oluştur",
-  joinLinkCreating: "Bağlantı oluşturuluyor…",
+  joinLinkCreate: "Katılma bağlantısı oluştur",
+  joinLinkCreating: "Katılma bağlantısı oluşturuluyor…",
   joinLinkUnavailable:
     "Önce katılım ayarında bağlantılara izin ver.",
   // Kayıt olarak katılım bağlantıları (6e E1): kendi süresi, kullanım sınırı ve onayı.
-  joinLinkExpiryLabel: "Süre",
+  joinLinkExpiryLabel: "Geçerlilik süresi",
   joinLinkExpiry: (lifetimeMs: number | null): string => {
     if (lifetimeMs === null) return "Süresiz";
     const hours = lifetimeMs / 3_600_000;
@@ -615,7 +618,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     }
   },
   joinLinkStopped: "Artık çalışmıyor",
-  joinLinkNeedsApproval: "Onaylı",
+  joinLinkNeedsApproval: "Onay gerekli",
   joinLinkOtherDevice: "Başka cihazda oluşturuldu",
   joinLinkCopyLabel: (index: number): string => `${index}. bağlantıyı kopyala`,
   joinLinkRevoke: "İptal et",
@@ -659,7 +662,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinRequestSentDetail: "Onay beklerken Space listende görünür.",
   joinQueued: "Katılma sıraya alındı",
   joinQueuedDetail: "Bir üye çevrimiçi olunca yeniden sorulacak.",
-  joinDeclined: (name: string) => `${name} Space'i isteğini reddetti`,
+  joinDeclined: (name: string) => `${name} katılma isteğini reddetti`,
   openSpace: "Aç",
   joinRequestsReview: "İncele",
   joinRequestsTitle: "Katılma istekleri",
@@ -761,7 +764,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   pollVoters: "Oy verenler",
   pollEnded: "Bitti",
   pollEnd: "Anketi bitir",
-  pollEndTitle: "Bu anketi bitir?",
+  pollEndTitle: "Bu anket bitirilsin mi?",
   pollEndDetail: "Bundan sonra kimse oy veremez. Sonuçlar görünür kalır.",
   pollFailed: "Anket güncellenemedi",
   pollCreateFailed: "Anket oluşturulamadı",
@@ -791,7 +794,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   pinFailed: "Mesaj sabitlenemedi",
   unpinFailed: "Sabitleme kaldırılamadı",
   pinnedMessages: "Sabitlenmiş mesajlar",
-  pinnedPanelTitle: (channelName: string) => `#${channelName} sabitlenenleri`,
+  pinnedPanelTitle: (channelName: string) => `#${channelName} kanalında sabitlenenler`,
   pinnedListLabel: (channelName: string) => `#${channelName} kanalında sabitlenmiş mesajlar`,
   pinnedClose: "Sabitlenmiş mesajları kapat",
   pinnedLoading: "Sabitlenmiş mesajlar yükleniyor…",
@@ -808,12 +811,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   messageQueued: "Gönderilmeyi bekliyor",
   messageSending: "Gönderiliyor",
   messageNotSent: "Gönderilmedi",
-  discardMessage: "Vazgeç",
+  discardMessage: "Mesajı at",
   editingMessage: "Mesaj düzenleniyor",
   keyEscape: "Esc",
   keyEnter: "Enter",
-  editHintCancel: "iptal,",
-  editHintSave: "kaydet",
+  editHintCancel: "iptal etmek için,",
+  editHintSave: "kaydetmek için",
   editedMessageDeleted: "Bu mesaj silindi",
   composerLabel: (channelName: string) => `#${channelName} kanalına mesaj`,
   enterToSend: "Göndermek için Enter",

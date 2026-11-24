@@ -121,6 +121,7 @@ pub mod room_scoped_session;
 pub mod room_scoped_support;
 pub mod room_scoped_writer;
 pub mod room_target_join;
+pub mod scoped_link_extension;
 pub mod sender_authority;
 pub mod sibling_wake;
 pub mod soundboard;

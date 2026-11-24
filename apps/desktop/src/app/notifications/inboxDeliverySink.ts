@@ -9,6 +9,7 @@ import { inboxCopy, inboxTitle } from "./inboxCopy";
 import { deliveredNotice } from "./notificationDeliveryPolicy";
 import type { InboxDeliverySink } from "./inboxPublisher";
 import { logShown, logSuppressed } from "./notificationGateLog";
+import { preferredLocale } from "../../i18n/locale";
 function viewingDestination(event: InboxItem, environment: NotificationEnvironment): boolean {
   if (!environment.windowFocused() || environment.appLocked()) return false;
   const source = event.source,
@@ -55,7 +56,7 @@ export function createInboxDeliverySink(options: {
     if (recent.length >= 5) return logSuppressed(event.kind, "rate_limited");
     recent.push(now);
     logShown(event.kind);
-    const locale = options.locale();
+    const locale = preferredLocale([options.locale()]);
     const source = event.source;
     const target =
       source.type === "channel"

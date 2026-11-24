@@ -299,7 +299,23 @@ impl HubApp {
         blob: &[u8],
     ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
         let root = root.ok_or(AccountBackupImportError::WaitingForUnlock)?;
-        self.adopt_backup(root, blob, AdoptionMode::Restore)
+        self.adopt_backup(root, blob, AdoptionMode::Restore, None)
+    }
+
+    /// Adoption for the restore search: records the chosen copy only while the journal still
+    /// holds the ciphertext this caller read. A newer offer or a person's choice wins.
+    pub(crate) fn adopt_account_backup_if_current(
+        &self,
+        root: &RootVaultSession,
+        blob: &[u8],
+        expected_ciphertext_hash: [u8; 32],
+    ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
+        self.adopt_backup(
+            root,
+            blob,
+            AdoptionMode::Restore,
+            Some(expected_ciphertext_hash),
+        )
     }
 
     /// A trusted friend's copy pulled on a working device: adopted as
@@ -312,7 +328,7 @@ impl HubApp {
         root: &RootVaultSession,
         blob: &[u8],
     ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
-        self.adopt_backup(root, blob, AdoptionMode::Merge)
+        self.adopt_backup(root, blob, AdoptionMode::Merge, None)
     }
 
     /// Verifies `blob` as this account's backup and decrypts it under `root`.
@@ -365,6 +381,7 @@ impl HubApp {
         root: &RootVaultSession,
         blob: &[u8],
         mode: AdoptionMode,
+        expected_ciphertext_hash: Option<[u8; 32]>,
     ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
         let _operation = self
             .account_backup_operations
@@ -402,7 +419,30 @@ impl HubApp {
         // A merge keeps no journal row: it is idempotent and its copy waits in memory, so an
         // interrupted merge never resumes as a restore (whose friends and settings are unfiltered).
         if mode == AdoptionMode::Restore {
-            self.store().account_backup_adoptions().begin(owner, blob)?;
+            #[cfg(test)]
+            if let Some(pause) = restore_adoption_pause()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                let _ = pause.entered.send(());
+                let _ = pause
+                    .release
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv();
+            }
+            match expected_ciphertext_hash {
+                Some(expected) => {
+                    self.store()
+                        .account_backup_adoptions()
+                        .begin_if_current(owner, blob, expected)?
+                        .ok_or(AccountBackupImportError::Changed)?;
+                }
+                None => {
+                    self.store().account_backup_adoptions().begin(owner, blob)?;
+                }
+            }
             if let Some(generation) = backup_anchor_generation(owner, &snapshot) {
                 self.store()
                     .account_views()
@@ -1000,6 +1040,39 @@ enum AdoptionMode {
     Restore,
     /// A trusted friend's copy on a working device ([`HubApp::merge_account_backup`]).
     Merge,
+}
+
+/// HUNT-sync-backup-4: a test can hold one restore adoption right before its journal write, so
+/// a newer friend offer can arrive in the exact window between the adoption's choice and
+/// `begin`.
+#[cfg(test)]
+pub(crate) struct RestoreAdoptionPause {
+    pub(crate) entered: std::sync::mpsc::SyncSender<()>,
+    pub(crate) release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+#[cfg(test)]
+fn restore_adoption_pause() -> &'static std::sync::Mutex<Option<RestoreAdoptionPause>> {
+    static PAUSE: std::sync::Mutex<Option<RestoreAdoptionPause>> = std::sync::Mutex::new(None);
+    &PAUSE
+}
+
+/// Arms [`restore_adoption_pause`]: returns when the adoption reached the journal write, and
+/// the sender that lets it continue.
+#[cfg(test)]
+pub(crate) fn pause_next_restore_adoption_at_begin() -> (
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::SyncSender<()>,
+) {
+    let (entered, entered_rx) = std::sync::mpsc::sync_channel(0);
+    let (release, release_rx) = std::sync::mpsc::sync_channel(0);
+    *restore_adoption_pause()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RestoreAdoptionPause {
+        entered,
+        release: std::sync::Mutex::new(release_rx),
+    });
+    (entered_rx, release)
 }
 
 /// A backup verified as this account's and decrypted under its root.

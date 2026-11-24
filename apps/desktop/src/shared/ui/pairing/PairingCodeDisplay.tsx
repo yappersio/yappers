@@ -11,6 +11,7 @@ import {
 import { HubButton } from "../primitive/HubButton";
 import { HubCopyField } from "../primitive/HubCopyField";
 import { HubQrFrame } from "../primitive/HubQrFrame";
+import "./pairingCodeDisplay.css";
 
 /**
  * The live code, its countdown, copy field and expiry state, shared by both pairing sides.
@@ -50,14 +51,18 @@ export function PairingCodeDisplay({
   }
   return (
     <>
-      <HubQrFrame value={code} label={messages.onboarding.pairingQrCode} size={224} />
-      <p data-scope="pairing" data-part="countdown" data-type="meta" data-numeric=""
-        className="hub-has-scope hub-scope-pairing hub-has-part hub-part-countdown"
+      {/* The QR, its countdown and the short code form one centred block; the long code
+          below it keeps the dialog's full width. */}
+      <div data-scope="pairing" data-part="offer"
+        className="hub-has-scope hub-scope-pairing hub-has-part hub-part-offer"
       >
-        {messages.onboarding.expiresIn(formatPairingCountdown(secondsLeft))}
-      </p>
-      {shortCode !== null ? (
-        <>
+        <HubQrFrame value={code} label={messages.onboarding.pairingQrCode} size={224} />
+        <p data-scope="pairing" data-part="countdown" data-type="meta" data-numeric=""
+          className="hub-has-scope hub-scope-pairing hub-has-part hub-part-countdown"
+        >
+          {messages.onboarding.expiresIn(formatPairingCountdown(secondsLeft))}
+        </p>
+        {shortCode !== null && (
           <HubCopyField
             value={shortCode}
             label={copy.shortCodeLabel}
@@ -65,6 +70,10 @@ export function PairingCodeDisplay({
             copiedLabel={messages.onboarding.pairingCodeCopied}
             failedLabel={messages.onboarding.pairingCodeCopyFailed}
           />
+        )}
+      </div>
+      {shortCode !== null ? (
+        <>
           <HubDisclosure open={longOpen} onOpenChange={setLongOpen} trigger={copy.longCodeToggle}>
             <HubCopyField
               value={code}

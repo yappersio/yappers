@@ -109,7 +109,7 @@ export function AccountRecoveryGate({
     setAddingBackup(true);
     setBackupFile(null);
     try {
-      let result = await stageRestoreAccountBackup(restore.binding.accountId);
+      let result = await stageRestoreAccountBackup(restore.binding.accountId, messages.common.fileFilters.backup);
       if (!isCurrent()) {
         if (result.kind === "older") void resolveRestoreAccountBackupSelection(result.selectionId, false);
         return;

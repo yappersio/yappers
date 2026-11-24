@@ -31,6 +31,7 @@ import { trackViewBox } from "./viewTracker";
 import { WebviewUpdateButton, WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
 import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect } from "./webxdcRunner";
 import {
+  handleWebxdcBundleChanged,
   markWebxdcWebviewOutdated,
   openWebxdcInfo,
   retryWebxdcOpen,
@@ -130,6 +131,10 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       (error: unknown) => {
         const code = commandErrorCode(error);
         if (code === WEBVIEW_OUTDATED_ERROR) markWebxdcWebviewOutdated();
+        if (code === "webxdc_bundle_changed") {
+          void handleWebxdcBundleChanged();
+          return;
+        }
         if (current) setWebxdcRunnerPhase(instance.instance, "failed", code);
       },
     );

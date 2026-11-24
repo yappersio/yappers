@@ -1,18 +1,60 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { I18nProvider } from "../../i18n/I18nProvider";
+import { saveAccountNoticeLanguage } from "../../bridge/accountNoticeBridge";
+import { I18nProvider, useI18n } from "../../i18n/I18nProvider";
+import { languageOptions } from "../../i18n/languageOptions";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { readLocalePreference, type LocalePreference } from "../../i18n/localePreference";
 import { ExperienceStep } from "./ExperienceStep";
 import { stepperSteps } from "./OnboardingCard";
 import { onboardingMessages } from "../../i18n/catalogs/en/onboarding";
 
-function render(back?: { label: string; onBack(): void }): string {
+vi.mock("../../bridge/accountNoticeBridge", () => ({
+  saveAccountNoticeLanguage: vi.fn().mockResolvedValue(undefined),
+}));
+
+function fakeStorage(initial: Record<string, string> = {}): Storage {
+  const values = new Map(Object.entries(initial));
+  return {
+    get length() {
+      return values.size;
+    },
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+    clear: () => values.clear(),
+    key: (index: number) => Array.from(values.keys())[index] ?? null,
+  };
+}
+
+type ContextValue = ReturnType<typeof useI18n>;
+
+function Probe({ onValue }: { onValue: (value: ContextValue) => void }) {
+  onValue(useI18n());
+  return null;
+}
+
+function render(
+  back?: { label: string; onBack(): void },
+  preference: LocalePreference = "en",
+  systemLanguages: readonly string[] = ["en"],
+): string {
   return renderToStaticMarkup(
-    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+    <I18nProvider initialPreference={preference} systemLanguages={systemLanguages}>
       <ExperienceStep onContinue={() => {}} back={back} />
     </I18nProvider>,
   );
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.mocked(saveAccountNoticeLanguage).mockClear();
+});
 
 describe("pick your experience", () => {
   it("places the onboarding picker in the lg card, named by the step's title", () => {
@@ -72,5 +114,51 @@ describe("the journey paths", () => {
       "done",
       "current",
     ]);
+  });
+});
+
+describe("the onboarding language picker", () => {
+  it("starts on the device language, through preferredLocale", () => {
+    const html = render(undefined, "system", ["de-AT"]);
+    expect(html).toContain('data-scope="onboarding" data-part="language"');
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain('data-visibility="hidden"');
+    expect(html).toContain(">Deutsch<");
+  });
+
+  it("offers every shipped language in its own name and in the current UI language", () => {
+    expect(languageOptions(enCatalog.settings).map((language) => [language.locale, language.nativeName, language.translatedName]))
+      .toEqual([
+        ["en", "English", "English"],
+        ["tr", "Türkçe", "Turkish"],
+        ["de", "Deutsch", "German"],
+        ["es", "Español", "Spanish"],
+        ["fr", "Français", "French"],
+        ["pt-BR", "Português (Brasil)", "Portuguese (Brazil)"],
+      ]);
+  });
+
+  it("stores a chosen language, and a fresh mount renders onboarding in it", () => {
+    const storage = fakeStorage();
+    vi.stubGlobal("localStorage", storage);
+    let captured: ContextValue | null = null;
+    renderToStaticMarkup(
+      <I18nProvider initialPreference="system" systemLanguages={["de-AT"]}>
+        <Probe onValue={(value) => { captured = value; }} />
+        <ExperienceStep onContinue={() => {}} />
+      </I18nProvider>,
+    );
+    expect(captured).not.toBeNull();
+    try {
+      (captured as ContextValue | null)?.setPreference("tr");
+    } catch {
+      // `renderToStaticMarkup` has no live fiber tree; persistence happens before the state update.
+    }
+    expect(storage.getItem("hub.locale.v1")).toBe("tr");
+    expect(readLocalePreference(() => storage)).toBe("tr");
+
+    const next = render(undefined, readLocalePreference(() => storage), ["de-AT"]);
+    expect(next).toContain("Devam et");
+    expect(next).toContain("Türkçe");
   });
 });

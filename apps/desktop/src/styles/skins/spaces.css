@@ -45,7 +45,7 @@
     gap: 4px;
     min-block-size: 0;
     block-size: 26px;
-    padding: 0 6px 0 4px;
+    padding: 0 6px 0 var(--hub-space-3);
     border-radius: 0;
     background: none;
     color: var(--hub-text-tertiary);
@@ -70,9 +70,16 @@
     padding-block-start: 1px;
   }
 
+  /* A channel's glyph starts on the category name's first letter. */
   .hub-scope-channel-row.hub-part-link {
     margin-block: 0;
+    padding-inline-start: var(--hub-space-3);
     border-radius: var(--hub-radius-md);
+  }
+
+  .hub-scope-channel-row.hub-part-icon svg {
+    inline-size: 15px;
+    block-size: 15px;
   }
 
   /* .chead: 60 px under a line-1 rule; the title, then the tools (members), then the channel search field */
@@ -866,20 +873,12 @@
     block-size: 17px;
   }
 
-  /* .chlist: 8 0; rows sit 10 in from the column's edges, a category's under the guide that
-     hangs from its engraving */
+  /* .chlist: a channel's glyph starts on its category's engraving, the guide just outside the
+     rows' fill; the column inset and the category rhythm are shared by the cover family
+     (spaces.css) */
   .hub-scope-channel-list.hub-part-root {
-    --hub-channel-nest: 18px;
-    --hub-channel-guide-x: 22px;
-    padding: 8px 0;
-  }
-
-  .hub-scope-channel-list.hub-part-category {
-    margin-block-start: 12px;
-  }
-
-  .hub-scope-channel-list.hub-part-category:first-of-type {
-    margin-block-start: 2px;
+    --hub-channel-nest: 4px;
+    --hub-channel-guide-x: 1px;
   }
 
   /* .cat: 30 px, the engraving, the chevron at the end in ink-4 */
@@ -887,7 +886,7 @@
     gap: 0;
     min-block-size: 0;
     block-size: 30px;
-    padding: 0 22px;
+    padding: 0 22px 0 var(--hub-space-3);
     border-radius: 0;
     background: none;
     color: var(--hub-text-tertiary);
@@ -923,13 +922,18 @@
   .hub-scope-channel-row.hub-part-link {
     gap: 10px;
     block-size: 32px;
-    margin: 0 10px;
-    padding: 0 12px;
+    margin: 0 10px 0 0;
+    padding: 0 12px 0 var(--hub-space-2);
     border-radius: var(--hub-radius-row);
     color: var(--hub-text-secondary);
     font: var(--hub-type-nav-item);
     font-stretch: var(--hub-type-nav-item-stretch);
     letter-spacing: var(--hub-type-nav-item-tracking);
+  }
+
+  .hub-scope-channel-row.hub-part-icon svg {
+    inline-size: 15px;
+    block-size: 15px;
   }
 
   .hub-scope-channel-row.hub-part-link:hover,
@@ -1261,19 +1265,11 @@
 /* Horizon (docs/design/mockups/horizon/index.html: .sb-list, .ch-head, .msgs, .composer)      */
 
 .hub-exp-horizon {
-  /* .sb-list: 8 in from the panel's edges; a category's rows under the guide from its chevron */
+  /* .sb-list: a category's rows under the guide from its chevron; the column inset and the
+     category rhythm are shared by the cover family (spaces.css). */
   .hub-scope-channel-list.hub-part-root {
     --hub-channel-nest: 22px;
     --hub-channel-guide-x: 16px;
-    padding: 0 8px;
-  }
-
-  .hub-scope-channel-list.hub-part-category {
-    margin-block-start: 8px;
-  }
-
-  .hub-scope-channel-list.hub-part-category:first-of-type {
-    margin-block-start: 0;
   }
 
   /* .cat: 30 px, the chevron first, 650 11 caps */
@@ -1281,7 +1277,7 @@
     gap: 5px;
     min-block-size: 0;
     block-size: 30px;
-    padding: 0 6px 0 10px;
+    padding: 0 6px 0 var(--hub-space-3);
     border-radius: 0;
     background: none;
     color: var(--hub-text-tertiary);
@@ -1304,7 +1300,7 @@
     gap: 10px;
     block-size: 34px;
     margin-block: 0;
-    padding: 0 7px 0 10px;
+    padding: 0 7px;
     border-radius: var(--hub-radius-row);
     color: var(--hub-text-secondary);
     font: var(--hub-type-nav-item);
@@ -1318,8 +1314,8 @@
   }
 
   .hub-scope-channel-row.hub-part-icon svg {
-    inline-size: 17px;
-    block-size: 17px;
+    inline-size: 16px;
+    block-size: 16px;
   }
 
   .hub-scope-channel-row.hub-part-link[aria-current="page"] .hub-part-icon {
@@ -2876,6 +2872,48 @@
 
 :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) .hub-scope-space-nav.hub-part-cover {
   display: none;
+}
+
+/* One inset for the rounded cover family: Horizon, Open Sky (light and dark) and Aperture (light
+ * and dark) draw the shared inset cover card. Relay, Night Transit and Pixel City keep their
+ * full-width place header, and Threshold's square cover keeps its own frame. The Space nav reads
+ * as one card: 12 px on every edge, the cover's text start as the category chevron's x, and one
+ * category rhythm. The desktop nav only; the phone keeps its own layout. */
+:root:not([data-mobile-runtime]):is(.hub-exp-horizon, .hub-exp-sky, .hub-exp-lens) {
+  .hub-scope-space-nav.hub-part-header:has(> .hub-part-cover) {
+    --space-cover-inset: var(--hub-space-3);
+  }
+
+  /* The cover's keys sit a clear 8 px inside its top-right corner; the list keeps its own end
+     alignment below the cover. */
+  .hub-scope-space-nav.hub-part-header:has(> .hub-part-cover)
+    > .hub-scope-space-nav.hub-part-actions > * {
+    translate: none;
+  }
+
+  .hub-scope-channel-list.hub-part-root {
+    padding: var(--hub-space-1) var(--hub-space-3) var(--hub-space-3);
+  }
+
+  .hub-scope-channel-list.hub-part-category {
+    margin-block-start: calc(var(--hub-space-3) + var(--hub-space-0-5));
+  }
+
+  .hub-scope-channel-list.hub-part-category:first-of-type {
+    margin-block-start: 0;
+  }
+
+  .hub-scope-shell.hub-part-nav-footer {
+    gap: var(--hub-space-2);
+    padding: 0 var(--hub-space-3) var(--hub-space-3);
+  }
+
+  .hub-scope-shell.hub-part-nav
+    :is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-root {
+    margin: 0 var(--hub-space-3) var(--hub-space-2);
+    padding-inline: var(--hub-space-3);
+    border-radius: var(--hub-radius-control);
+  }
 }
 
 /* Threshold's cover is the same full-width laid-under-the-header art as every look (#196): its

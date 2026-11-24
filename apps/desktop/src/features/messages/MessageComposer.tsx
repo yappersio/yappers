@@ -258,7 +258,7 @@ export function MessageComposer({
     if (isPerfDiagnostics(draft)) {
       if (asking.current) return;
       asking.current = true;
-      void startPerfDiagnostics(confirm, composerText.perfDiagnostics, key, () => clearSubmitted(generation))
+      void startPerfDiagnostics(confirm, composerText.perfDiagnostics, messages.common.fileFilters.text, key, () => clearSubmitted(generation))
         .finally(() => { asking.current = false; });
       return;
     }

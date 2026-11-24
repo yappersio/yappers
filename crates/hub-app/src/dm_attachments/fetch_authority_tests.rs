@@ -310,3 +310,110 @@ fn fetch_provider_uses_complete_current_peer_authority_instead_of_stale_card_dev
         Some(DirectMessageAttachmentFetchError::ProviderDeviceGone)
     ));
 }
+
+/// A sibling device or authority change writes the account's evidence and
+/// leaves no current view until it is rebuilt. A DM file send that starts in
+/// that window joins the rebuild instead of failing its contact-authority
+/// check as an internal error.
+#[tokio::test]
+async fn a_dm_send_after_an_authority_change_waits_for_the_rebuilt_view() {
+    let local = Identity::new(OWN, 71);
+    let peer = Identity::new(PEER, 81);
+    accept_peer(&local, &peer);
+    let account = local.root.account_id();
+    let source = local._directory.path().join("after-authority-change.bin");
+    std::fs::write(&source, b"after the authority change").unwrap();
+    let blobs = hub_net::FilesystemBlobStore::load(local._directory.path().join("blobs"))
+        .await
+        .unwrap();
+    local
+        .app
+        .profile_authoring()
+        .set(
+            &local.device,
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Local".to_owned())
+                    .unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            system_now_ms(),
+        )
+        .unwrap();
+    invalidate_local_account_view(&local.app, account);
+    assert!(
+        local
+            .app
+            .store()
+            .account_views()
+            .current_view(account)
+            .unwrap()
+            .is_none(),
+        "the authority change left no current view"
+    );
+
+    let staged = crate::stage_direct_message_attachments(
+        &local.app,
+        &blobs,
+        &local.device,
+        account,
+        peer.root.account_id(),
+        vec![crate::DirectMessageOutgoingAttachment {
+            source_path: source,
+            file_name: ContentFileName::new("after-authority-change.bin".to_owned()).unwrap(),
+            media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+        }],
+        system_now_ms(),
+        None,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("the DM file send failed: {error:?}"));
+    assert_eq!(staged.len(), 1);
+    assert!(
+        local
+            .app
+            .store()
+            .account_views()
+            .current_view(account)
+            .unwrap()
+            .is_some(),
+        "the send left the rebuilt view current"
+    );
+    blobs.shutdown().await.unwrap();
+}
+
+/// Leaves `account_id`'s stored view stale: its account core is written again,
+/// unchanged, as a sibling device or authority change does.
+fn invalidate_local_account_view(app: &HubApp, account_id: AccountId) {
+    let entry = app
+        .store()
+        .documents()
+        .catalog_entries(account_id)
+        .unwrap()
+        .into_iter()
+        .find(|entry| {
+            entry.descriptor.account.as_ref().is_some_and(|body| {
+                body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+            })
+        })
+        .unwrap();
+    let descriptor =
+        hub_store::DocumentDescriptor::new(account_id, entry.descriptor.account.unwrap()).unwrap();
+    let snapshot = app
+        .store()
+        .documents()
+        .get(account_id, descriptor.document_id)
+        .unwrap()
+        .unwrap();
+    app.store()
+        .documents()
+        .compare_and_replace(
+            &descriptor,
+            Some(snapshot.revision),
+            &snapshot.heads,
+            &snapshot.bytes,
+        )
+        .unwrap();
+}

@@ -224,7 +224,7 @@ export function ErrorState({ code, onRetry, accounts: given }: {
     useCallback(async () => {
       setSaveState("busy");
       try {
-        const result = await runSaveLogs(async () => diagnosticsReport(await readDiagnostics([])));
+        const result = await runSaveLogs(async () => diagnosticsReport(await readDiagnostics([])), messages.common.fileFilters.text);
         const notice = saveLogsNotice(result, messages.diagnostics);
         if (notice !== null) toast.show(notice);
       } finally {

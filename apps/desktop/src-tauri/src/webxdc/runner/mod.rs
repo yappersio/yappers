@@ -254,7 +254,11 @@ impl RunnerSlot {
         // everything), and the host delivers that tail in pages (`start_replay`).
         let archive = XdcArchive::load(&prepared.bundle, initial).map_err(|error| {
             tracing::warn!(%error, "the mini app bundle was refused");
-            CommandError::from_code("webxdc_invalid_bundle")
+            if matches!(error, crate::webxdc::archive::XdcError::NeedsNewerApp) {
+                CommandError::from_code("webxdc_needs_newer_app")
+            } else {
+                CommandError::from_code("webxdc_invalid_bundle")
+            }
         })?;
         let manifest_name = archive.manifest_name();
         let host = Arc::clone(&self.host);
@@ -1143,6 +1147,7 @@ mod tests {
                     salt: [0x5a; 32],
                     manifest_name: String::new(),
                     icon_hash: None,
+                    bundle_hash: [0x5b; 32],
                     bundle: hub_store::WebxdcBundleRef {
                         content_id: hub_core::ids::ContentId::from_bytes([0; 32]),
                         ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes(

@@ -34,40 +34,90 @@ const RELINK_TIMEOUT: Duration = Duration::from_secs(60);
 /// recovery screen) before the search ran, and a friend whose lookup succeeded does not look
 /// again for half an hour, so a list kept only in memory lost them.
 #[derive(Default)]
-pub(crate) struct ProvenHolders(Mutex<Vec<(IrohEndpointAddr, AccountId)>>);
+pub(crate) struct ProvenHolders(Mutex<Vec<ProvenHolder>>);
 
+/// One holder, its newest proven address, and when it was first kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProvenHolder {
+    address: IrohEndpointAddr,
+    holder: AccountId,
+    since_ms: u64,
+}
+
+/// A failed holder is dropped after this long without a settled re-link.
+const HOLDER_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// The proven holders file, under the app's data directory.
 const PROVEN_HOLDERS_FILE: &str = "restore-proven-holders.bin";
 const STAGED_PROVEN_HOLDERS_FILE: &str = "restore-proven-holders.bin.tmp";
 
 impl ProvenHolders {
-    /// Keeps `holder`, reached at `address`, once; at most the rendezvous admits. The list is
-    /// saved under `data_dir` so a restart before the search keeps it.
+    /// Keeps `holder`, reached at `address`; a newer hint for the same holder replaces the
+    /// stored address. At most the rendezvous admits. The list is saved under `data_dir` so a
+    /// restart before the search keeps it.
     pub(crate) fn note(&self, data_dir: &Path, address: IrohEndpointAddr, holder: AccountId) {
-        let mut holders = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if holders.len() < super::friends::MAX_RENDEZVOUS_HOLDERS
-            && !holders.iter().any(|(_, known)| *known == holder)
-        {
-            holders.push((address, holder));
-            if let Err(error) = save(data_dir, &holders) {
-                tracing::debug!(%error, "restore proven holders were not saved");
-            }
+        self.note_at(
+            data_dir,
+            address,
+            holder,
+            hub_core::time::unix_now_ms_saturating(),
+        );
+    }
+
+    /// [`Self::note`] at an explicit time; tests use it for expiry.
+    pub(crate) fn note_at(
+        &self,
+        data_dir: &Path,
+        address: IrohEndpointAddr,
+        holder: AccountId,
+        now_ms: u64,
+    ) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut holders = merge(&held, load(data_dir));
+        if let Some(known) = holders.iter_mut().find(|known| known.holder == holder) {
+            known.address = address;
+            // A fresh proof starts a fresh seven-day window; only a holder with no settled
+            // outcome and no new proof for seven days expires.
+            known.since_ms = now_ms;
+        } else if holders.len() < super::friends::MAX_RENDEZVOUS_HOLDERS {
+            holders.push(ProvenHolder {
+                address,
+                holder,
+                since_ms: now_ms,
+            });
+        }
+        *held = holders;
+        if let Err(error) = save(data_dir, &held) {
+            tracing::debug!(%error, "restore proven holders were not saved");
         }
     }
 
-    /// Every holder kept so far, in memory or saved by an earlier run; both are emptied.
-    pub(crate) fn take(&self, data_dir: &Path) -> Vec<(IrohEndpointAddr, AccountId)> {
-        let mut holders =
-            std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
-        for (address, holder) in load(data_dir) {
-            if holders.len() < super::friends::MAX_RENDEZVOUS_HOLDERS
-                && !holders.iter().any(|(_, known)| *known == holder)
-            {
-                holders.push((address, holder));
-            }
+    /// Every holder kept so far, in memory or saved by an earlier run; the stored list is not
+    /// emptied, so a crash mid re-link reads them again. A holder with no settled outcome for
+    /// seven days is dropped.
+    pub(crate) fn all(&self, data_dir: &Path) -> Vec<(IrohEndpointAddr, AccountId)> {
+        let now_ms = hub_core::time::unix_now_ms_saturating();
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut holders = merge(&held, load(data_dir));
+        holders.retain(|holder| now_ms.saturating_sub(holder.since_ms) < HOLDER_LIFETIME_MS);
+        if let Err(error) = save(data_dir, &holders) {
+            tracing::debug!(%error, "restore proven holders were not saved");
         }
-        discard(data_dir);
+        *held = holders.clone();
         holders
+            .into_iter()
+            .map(|holder| (holder.address, holder.holder))
+            .collect()
+    }
+
+    /// Removes `holder` after its re-link settled; a failed one stays for a later search.
+    pub(crate) fn remove(&self, data_dir: &Path, holder: AccountId) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut holders = merge(&held, load(data_dir));
+        holders.retain(|known| known.holder != holder);
+        *held = holders;
+        if let Err(error) = save(data_dir, &held) {
+            tracing::debug!(%error, "restore proven holders were not saved");
+        }
     }
 
     /// Forgets every kept holder: the restore they were met for was abandoned.
@@ -80,10 +130,30 @@ impl ProvenHolders {
     }
 }
 
-fn save(data_dir: &Path, holders: &[(IrohEndpointAddr, AccountId)]) -> std::io::Result<()> {
+/// Memory first (its address is the newest) then disk entries it does not already hold. The
+/// earliest `since_ms` is kept for an existing holder.
+fn merge(memory: &[ProvenHolder], disk: Vec<ProvenHolder>) -> Vec<ProvenHolder> {
+    let mut merged = memory.to_vec();
+    for holder in disk {
+        if let Some(index) = merged.iter().position(|held| held.holder == holder.holder) {
+            merged[index].since_ms = merged[index].since_ms.min(holder.since_ms);
+        } else if merged.len() < super::friends::MAX_RENDEZVOUS_HOLDERS {
+            merged.push(holder);
+        }
+    }
+    merged
+}
+
+fn save(data_dir: &Path, holders: &[ProvenHolder]) -> std::io::Result<()> {
     let rows = holders
         .iter()
-        .map(|(address, holder)| (address.clone(), holder.into_bytes()))
+        .map(|holder| {
+            (
+                holder.address.clone(),
+                holder.holder.into_bytes(),
+                holder.since_ms,
+            )
+        })
         .collect::<Vec<_>>();
     let bytes = postcard::to_allocvec(&rows).map_err(std::io::Error::other)?;
     let staged = data_dir.join(STAGED_PROVEN_HOLDERS_FILE);
@@ -92,14 +162,20 @@ fn save(data_dir: &Path, holders: &[(IrohEndpointAddr, AccountId)]) -> std::io::
 }
 
 /// The saved holders; none when the file is missing or unreadable.
-fn load(data_dir: &Path) -> Vec<(IrohEndpointAddr, AccountId)> {
+fn load(data_dir: &Path) -> Vec<ProvenHolder> {
     std::fs::read(data_dir.join(PROVEN_HOLDERS_FILE))
         .ok()
-        .and_then(|bytes| postcard::from_bytes::<Vec<(IrohEndpointAddr, [u8; 32])>>(&bytes).ok())
+        .and_then(|bytes| {
+            postcard::from_bytes::<Vec<(IrohEndpointAddr, [u8; 32], u64)>>(&bytes).ok()
+        })
         .unwrap_or_default()
         .into_iter()
         .take(super::friends::MAX_RENDEZVOUS_HOLDERS)
-        .map(|(address, holder)| (address, AccountId::from_bytes(holder)))
+        .map(|(address, holder, since_ms)| ProvenHolder {
+            address,
+            holder: AccountId::from_bytes(holder),
+            since_ms,
+        })
         .collect()
 }
 
@@ -317,10 +393,10 @@ pub(crate) async fn relink_holder(
 mod tests {
     use super::{ProvenHolders, RELINK_RETRY_DELAYS, RelinkOutcome, retry_after};
 
-    /// Real-network rank 35: holders met during the restore outlive a restart before the backup
-    /// search, are taken once, and an abandoned restore forgets them.
+    /// HUNT-sync-backup-10: holders met before a restart stay readable until each re-link
+    /// settles; reading them never empties the file, and removing one persists.
     #[test]
-    fn proven_holders_survive_a_restart_until_taken() {
+    fn proven_holders_survive_a_restart_until_each_settles() {
         let directory = tempfile::tempdir().unwrap();
         let address = |byte: u8| {
             hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[byte; 32]).public())
@@ -334,17 +410,122 @@ mod tests {
         drop(before);
 
         let restarted = ProvenHolders::default();
-        let taken = restarted.take(directory.path());
-        assert_eq!(
-            taken,
-            vec![(address(1), holder(11)), (address(2), holder(12))]
+        let first_read = restarted.all(directory.path());
+        assert_eq!(first_read.len(), 2);
+        assert!(
+            first_read.iter().any(|(stored, _)| stored == &address(3)),
+            "the newer address for a holder is the one kept"
         );
-        assert!(restarted.take(directory.path()).is_empty(), "taken once");
+        assert_eq!(
+            restarted.all(directory.path()).len(),
+            2,
+            "reading does not empty the list"
+        );
+        restarted.remove(directory.path(), holder(11));
+        assert_eq!(
+            restarted.all(directory.path()),
+            vec![(address(2), holder(12))]
+        );
+        drop(restarted);
+        let after = ProvenHolders::default();
+        assert_eq!(
+            after.all(directory.path()),
+            vec![(address(2), holder(12))],
+            "a settled holder stays gone after another restart"
+        );
 
         let abandoned = ProvenHolders::default();
         abandoned.note(directory.path(), address(4), holder(14));
         abandoned.clear(directory.path());
-        assert!(ProvenHolders::default().take(directory.path()).is_empty());
+        assert!(ProvenHolders::default().all(directory.path()).is_empty());
+    }
+
+    /// HUNT-sync-backup-7: a friend met again at a new address (its old one went away) must be
+    /// re-linked at the address it just proved, not at the first address ever kept.
+    #[test]
+    fn a_friends_new_address_replaces_its_stale_proven_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let holders = ProvenHolders::default();
+        let holder = hub_core::ids::AccountId::from_bytes([11; 32]);
+        let stale = hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[1; 32]).public())
+            .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap());
+        let fresh = hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[2; 32]).public())
+            .with_relay_url("https://eu-2.relay.yappers.io/".parse().unwrap());
+        holders.note(directory.path(), stale, holder);
+        holders.note(directory.path(), fresh.clone(), holder);
+        assert_eq!(holders.all(directory.path()), vec![(fresh, holder)]);
+    }
+
+    /// LOW-2: a second holder saved by another instance never erases the first one on disk,
+    /// and removal keeps the union that remains.
+    #[test]
+    fn a_second_holder_never_erases_the_saved_first_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let address = |byte: u8| {
+            hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[byte; 32]).public())
+                .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap())
+        };
+        let holder = |byte: u8| hub_core::ids::AccountId::from_bytes([byte; 32]);
+        ProvenHolders::default().note(directory.path(), address(1), holder(11));
+        ProvenHolders::default().note(directory.path(), address(2), holder(12));
+        let restarted = ProvenHolders::default();
+        assert_eq!(
+            restarted.all(directory.path()),
+            vec![(address(1), holder(11)), (address(2), holder(12))]
+        );
+        restarted.remove(directory.path(), holder(12));
+        assert_eq!(
+            ProvenHolders::default().all(directory.path()),
+            vec![(address(1), holder(11))]
+        );
+    }
+
+    /// LOW-5: a holder with no settled outcome for seven days is dropped.
+    #[test]
+    fn a_failed_holder_expires_after_seven_days() {
+        let directory = tempfile::tempdir().unwrap();
+        let address =
+            hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[5; 32]).public())
+                .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap());
+        let holder = hub_core::ids::AccountId::from_bytes([15; 32]);
+        let now = hub_core::time::unix_now_ms_saturating();
+        ProvenHolders::default().note_at(
+            directory.path(),
+            address,
+            holder,
+            now.saturating_sub(8 * 24 * 60 * 60 * 1_000),
+        );
+        assert!(ProvenHolders::default().all(directory.path()).is_empty());
+    }
+
+    /// LOW-5: a holder re-proven with a newer address gets a fresh seven-day window instead of
+    /// expiring on the old proof's schedule.
+    #[test]
+    fn a_fresh_proof_restarts_the_seven_day_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let address = |byte: u8| {
+            hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[byte; 32]).public())
+                .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap())
+        };
+        let holder = hub_core::ids::AccountId::from_bytes([16; 32]);
+        let now = hub_core::time::unix_now_ms_saturating();
+        ProvenHolders::default().note_at(
+            directory.path(),
+            address(5),
+            holder,
+            now.saturating_sub(8 * 24 * 60 * 60 * 1_000),
+        );
+        ProvenHolders::default().note_at(
+            directory.path(),
+            address(6),
+            holder,
+            now.saturating_sub(60 * 60 * 1_000),
+        );
+        assert_eq!(
+            ProvenHolders::default().all(directory.path()),
+            vec![(address(6), holder)],
+            "the newer proof keeps the holder past the old expiry"
+        );
     }
 
     /// A failed re-link is tried again a bounded twice; any other outcome stands at once.

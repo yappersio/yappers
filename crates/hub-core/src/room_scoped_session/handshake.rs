@@ -254,8 +254,11 @@ closed_u16_registry!(
 open_u16_registry!(
     /// Session-close registry. `6` is reserved and unassigned; `BUSY` stays
     /// numerically aligned with its former support-fetch meaning (owner
-    /// decisions items 7 and 12). Open: a later close code is read as
-    /// `PROTOCOL`, so it never makes a frame malformed.
+    /// decisions items 7 and 12). `DORMANT` is reserved now for the dormancy
+    /// work: this build understands it as a benign "this Space is sleeping,
+    /// do not dial until a wake" close, so a later build may send it without
+    /// an older build reading it as a protocol violation. Open: a later close
+    /// code is read as `PROTOCOL`, so it never makes a frame malformed.
     RoomScopedCloseCode {
         DONE = 1,
         UNAUTHORIZED = 2,
@@ -263,6 +266,7 @@ open_u16_registry!(
         PROTOCOL = 4,
         VERSION = 5,
         BUSY = 7,
+        DORMANT = 8,
     }
     reserved [6]
 );
@@ -494,6 +498,19 @@ pub fn derive_room_scoped_session_transcript_digest(
 #[cfg(test)]
 mod join_text_tests {
     use super::*;
+
+    #[test]
+    fn dormant_close_code_is_reserved_and_unknown_codes_stay_protocol() {
+        assert_eq!(RoomScopedCloseCode::DORMANT.code(), 8);
+        assert!(RoomScopedCloseCode::DORMANT.is_known());
+        assert_eq!(
+            RoomScopedCloseCode::DORMANT.reader_code(),
+            RoomScopedCloseCode::DORMANT
+        );
+        let future = RoomScopedCloseCode::from_code(99).unwrap();
+        assert!(!future.is_known());
+        assert_eq!(future.reader_code(), RoomScopedCloseCode::PROTOCOL);
+    }
 
     #[test]
     fn typed_join_text_normalizes_bounds_and_checks_shape() {

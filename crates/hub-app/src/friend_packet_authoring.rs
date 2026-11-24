@@ -15,7 +15,7 @@ use hub_core::{
     },
     friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     ids::{AccountId, DeliveryId},
-    wire::{ContactState, ContentType, PacketKind, PayloadClass},
+    wire::{ContentType, PacketKind, PayloadClass},
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, PacketMetadata, SealedOutboxPayload,
@@ -916,54 +916,28 @@ pub(crate) fn validate_local_device(
     })
 }
 
-/// SW-19: how long a send waits to join another reader's account-view
-/// rebuild before it fails as unavailable (retryable). Its own synchronous
-/// rebuild has no end-to-end deadline. The desktop's DM send bounds its whole
-/// try by it (MEDIUM-1).
-pub const ACCOUNT_VIEW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
 pub(crate) fn require_accepted_contact(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<(), FriendPacketAuthoringError> {
-    // SW-19: evidence (a peer's governance after a thaw or a network
-    // restart) drops the stored view until it is rebuilt; a send joins or
-    // runs that rebuild, for a while, instead of failing at once or reading
-    // the stale view. MEDIUM-1: work holding a lock others wait on reads the
-    // stored view only (`with_stored_account_view`). MEDIUM-4: with no
-    // current view, a contact the last published view accepted stands while
-    // neither the account's own evidence nor the pair's has changed since --
-    // a burst of other peers' evidence writes leaves no view to publish, and
-    // no rebuild can end it; anything else needs the current view, as before.
-    let views = app.store().account_views();
-    match views
-        .accepted_contact_status(local_account, peer_account)
-        .map_err(hub_store::AccountViewCheckpointStoreError::Store)?
-    {
-        Some(true) => return Ok(()),
-        Some(false) => return Err(FriendPacketAuthoringError::ContactNotAccepted),
-        None => {}
-    }
-    let view = match views.current_view(local_account)? {
-        Some(view) => Some(std::sync::Arc::new(view)),
-        None if views
-            .accepted_contact_since_published(local_account, peer_account)
-            .map_err(hub_store::AccountViewCheckpointStoreError::Store)? =>
-        {
-            return Ok(());
+    crate::content_contact::require_accepted_contact(app, local_account, peer_account)
+        .map_err(Into::into)
+}
+
+impl From<crate::content_contact::ContentContactError> for FriendPacketAuthoringError {
+    fn from(error: crate::content_contact::ContentContactError) -> Self {
+        match error {
+            crate::content_contact::ContentContactError::AccountViewUnavailable => {
+                Self::AccountViewUnavailable
+            }
+            crate::content_contact::ContentContactError::ContactNotAccepted => {
+                Self::ContactNotAccepted
+            }
+            crate::content_contact::ContentContactError::AccountView(error) => {
+                Self::AccountView(*error)
+            }
         }
-        None if crate::account_view_publication::stored_account_view_only() => None,
-        None => app.current_view_within(local_account, ACCOUNT_VIEW_WAIT)?,
-    }
-    .ok_or(FriendPacketAuthoringError::AccountViewUnavailable)?;
-    let accepted = view
-        .contact(peer_account)
-        .is_some_and(|contact| contact.state == ContactState::ACCEPTED);
-    if accepted {
-        Ok(())
-    } else {
-        Err(FriendPacketAuthoringError::ContactNotAccepted)
     }
 }
 

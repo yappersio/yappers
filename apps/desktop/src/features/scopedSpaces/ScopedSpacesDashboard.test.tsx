@@ -77,6 +77,13 @@ beforeEach(() => {
   scopedVoiceStore.setState({ accountId: ACCOUNT, voice: null, pending: null, errorCode: null });
 });
 
+describe("ScopedSpacesDashboard directory overflow", () => {
+  it("shows a banner for Spaces the full directory cannot list", () => {
+    const html = render({ directoryOverflow: 3 });
+    expect(html).toContain("3 Spaces are not listed");
+  });
+});
+
 describe("ScopedSpacesDashboard", () => {
   it("uses the existing named sort control, first column, width-filling card list and Create/Join actions", () => {
     const html = render();
@@ -183,7 +190,7 @@ describe("ScopedSpacesDashboard", () => {
     expect(byRole(html, "combobox", "Space'leri sırala")).not.toBeNull();
     expect(byRole(html, "button", "Space oluştur")).not.toBeNull();
     expect(byRole(html, "button", "Bir Space'e katıl")).not.toBeNull();
-    expect(html).toContain("Space&#x27;ler yenilenemedi");
+    expect(html).toContain("Space etkinliği yenilenemedi.");
     expect(html).toContain("8 üye");
     expect(html).toContain("Zebra Crew");
   });

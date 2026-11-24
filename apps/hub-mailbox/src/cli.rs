@@ -4,7 +4,7 @@ use clap::Parser;
 use hub_core::mailbox::ids::StoreId;
 use hub_mailbox::hosting::ServeOptions;
 use hub_net::{CustomRelays, CustomRelaysError, EndpointMode, RelayChoice};
-use std::{ffi::OsStr, num::NonZeroU16, path::PathBuf};
+use std::{ffi::OsStr, net::SocketAddr, num::NonZeroU16, path::PathBuf};
 
 /// The official push gateway on eu-1, the default for every mailbox, self-hosted ones included.
 const OFFICIAL_PUSH_GATEWAY: Option<&str> = Some("https://eu-1.relay.yappers.io:8443/");
@@ -46,6 +46,12 @@ pub(crate) struct Cli {
     /// Run without provider wakes; delivery custody remains available.
     #[arg(long)]
     no_push: bool,
+    /// Loopback stats listener, for example 127.0.0.1:9465; off unless set.
+    #[arg(long)]
+    stats_listen: Option<String>,
+    /// Local GeoIP CSV for coarse country counts; off unless set.
+    #[arg(long)]
+    stats_geoip: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +66,8 @@ pub(crate) enum CliError {
     Port,
     #[error("--cache-mib must be from 1 through 512")]
     Cache,
+    #[error("--stats-listen must be a loopback socket address")]
+    StatsAddress,
     #[error(transparent)]
     Relays(#[from] CustomRelaysError),
 }
@@ -98,6 +106,15 @@ impl Cli {
         } else {
             RelayChoice::Custom(CustomRelays::parse(&self.relay_urls)?)
         };
+        let stats_listen = resolve_stats_listen(
+            self.stats_listen,
+            std::env::var("HUB_MAILBOX_STATS_LISTEN").ok(),
+        )?;
+        let stats_geoip = self.stats_geoip.or_else(|| {
+            std::env::var_os("HUB_MAILBOX_STATS_GEOIP")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        });
         let options = ServeOptions {
             allowed_accounts: self
                 .allowed_accounts
@@ -118,9 +135,30 @@ impl Cli {
                 self.no_push,
             ),
             cache_bytes: usize::from(self.cache_mib) * 1024 * 1024,
+            stats_listen,
+            stats_geoip,
         };
         Ok((directory, store, options))
     }
+}
+
+fn resolve_stats_listen(
+    flag: Option<String>,
+    environment: Option<String>,
+) -> Result<Option<SocketAddr>, CliError> {
+    let value = flag
+        .or(environment)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .parse::<SocketAddr>()
+                .map_err(|_| CliError::StatsAddress)
+        })
+        .transpose()?;
+    if value.is_some_and(|address| !address.ip().is_loopback()) {
+        return Err(CliError::StatsAddress);
+    }
+    Ok(value)
 }
 
 fn parse_account(value: &str) -> Result<hub_core::ids::AccountId, CliError> {
@@ -250,6 +288,26 @@ mod tests {
             ));
         }
     }
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_stats_listener_is_off_by_default_and_loopback_only() {
+        assert_eq!(resolve_stats_listen(None, None).unwrap(), None);
+        assert_eq!(
+            resolve_stats_listen(Some("127.0.0.1:9465".into()), None)
+                .unwrap()
+                .map(|address| address.port()),
+            Some(9465)
+        );
+        assert!(matches!(
+            resolve_stats_listen(Some("10.0.0.1:9465".into()), None),
+            Err(CliError::StatsAddress)
+        ));
+        assert!(matches!(
+            resolve_stats_listen(Some("not-an-address".into()), None),
+            Err(CliError::StatsAddress)
+        ));
+    }
+
     #[test]
     fn current_arguments_have_no_retired_drain_or_resolver_controls() {
         let args = [

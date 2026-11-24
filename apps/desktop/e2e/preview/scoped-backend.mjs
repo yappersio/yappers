@@ -1,4 +1,5 @@
 import { connectionPrivacyHandlers } from "./connection-privacy.mjs";
+import { friendSafetyHandlers } from "./friend-safety-backend.mjs";
 import { reportingHandlers } from "./reporting-backend.mjs";
 import { groupHandlers } from "./groups-backend.mjs";
 import { accountsHandlers } from "./accounts-backend.mjs";
@@ -58,6 +59,7 @@ export function createScopedBackend(world, host) {
   const groups = groupHandlers(context, spaces, voice.commands);
   const commands = {
     ...accountsHandlers(world),
+    ...friendSafetyHandlers(),
     ...reportingHandlers(context),
     ...spaces,
     ...groups.commands,

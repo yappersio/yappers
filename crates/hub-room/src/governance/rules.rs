@@ -5841,6 +5841,9 @@ impl<'a> Ctx<'a> {
         let Action::JoinLinkCreated(created) = &self.record(link).action else {
             return Ok(reject(Reason::InvalidJoinLinkContext));
         };
+        if created.ext.mirror_role.is_some() {
+            return Ok(no_effect(Reason::MirrorRoleUnsupported));
+        }
         let signed_at = self.record(node).body().created_at_ms;
         if created
             .expires_at_ms

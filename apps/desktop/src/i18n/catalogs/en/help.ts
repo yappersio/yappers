@@ -186,6 +186,10 @@ export const helpMessages = {
           q: "If a friend code stops working",
           a: "A short friend code lasts 24 hours and changes daily. Your permanent code or QR works until you change it.",
         },
+        safetyWords: {
+          q: "If you want to be sure a friend is really them",
+          a: "Open their profile and choose Verify safety words. Compare both rows of six words in person or on a call. If they match, nobody swapped their account key; if not, don't trust that chat and check how you got their code.",
+        },
       },
     },
     spaces: {
@@ -240,8 +244,8 @@ export const helpMessages = {
           a: "A mirrored Space keeps files up to 25 GB by default; you can set 1 GB or more, or unlimited. One device can mirror up to 256 Spaces, and only while Yappers is running.",
         },
         spaceCap: {
-          q: "If you reach the Space limit",
-          a: "An account can be in 200 Spaces at once. Leave one before joining or creating another.",
+          q: "If you reach the Space directory limit",
+          a: "An account's Space directory holds up to 1,024 Spaces at once. When it is full, creating or joining another is refused; leave a Space first. Spaces you have not opened in a while sleep in the background and cost almost nothing.",
         },
       },
     },
@@ -287,6 +291,10 @@ export const helpMessages = {
         appSize: {
           q: "If a mini app is too large",
           a: "A mini app file can be up to 10 MiB. Bigger ones are refused before they are added.",
+        },
+        asksForWords: {
+          q: "If a mini app asks for your recovery words",
+          a: "It is a scam. A mini app never needs your recovery words, password or card details. Close it and report it to the person who sent it.",
         },
       },
     },

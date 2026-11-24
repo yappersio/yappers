@@ -54,6 +54,66 @@ pub struct AccountBackupStatusResponse {
     old_backups_kept: bool,
 }
 
+/// What one trust change did, so a no-op is visible instead of silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BackupTrustChange {
+    /// At least one statement was newly signed and stored.
+    Recorded,
+    /// The signed statement already stood; the change made no difference.
+    AlreadyKnown,
+    /// A newer statement stands, so this change was not applied.
+    Stale,
+}
+
+impl BackupTrustChange {
+    /// The outcome of a bulk change: an applied statement wins, then a stale refusal, then a
+    /// no-op only when every peer was already at the requested standing.
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Recorded, _) | (_, Self::Recorded) => Self::Recorded,
+            (Self::Stale, _) | (_, Self::Stale) => Self::Stale,
+            _ => Self::AlreadyKnown,
+        }
+    }
+}
+
+impl From<hub_store::BackupTrustRecordOutcome> for BackupTrustChange {
+    fn from(outcome: hub_store::BackupTrustRecordOutcome) -> Self {
+        match outcome {
+            hub_store::BackupTrustRecordOutcome::Recorded => Self::Recorded,
+            hub_store::BackupTrustRecordOutcome::AlreadyKnown => Self::AlreadyKnown,
+            hub_store::BackupTrustRecordOutcome::Stale { .. } => Self::Stale,
+        }
+    }
+}
+
+/// One outcome for a bulk change: an applied statement wins, then a stale refusal, then a
+/// no-op only when every peer was already at the requested standing.
+fn merge_all(
+    outcomes: impl IntoIterator<Item = hub_store::BackupTrustRecordOutcome>,
+) -> BackupTrustChange {
+    outcomes
+        .into_iter()
+        .map(BackupTrustChange::from)
+        .reduce(BackupTrustChange::merge)
+        .unwrap_or(BackupTrustChange::Recorded)
+}
+
+/// The status after a trust change, plus what that change did.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetBackupBuddiesResponse {
+    status: AccountBackupStatusResponse,
+    outcome: BackupTrustChange,
+}
+
+impl SetBackupBuddiesResponse {
+    pub(crate) fn new(status: AccountBackupStatusResponse, outcome: BackupTrustChange) -> Self {
+        Self { status, outcome }
+    }
+}
+
 impl DesktopState {
     pub(crate) fn account_backup_status(
         &self,
@@ -119,14 +179,15 @@ impl DesktopState {
     }
 
     /// Trusts or stops trusting each of `peers` with this account's backup, under one root
-    /// unlock. Stopping also drops the copy held for the friend.
+    /// unlock. Stopping also drops the copy held for the friend. Returns what the change did:
+    /// an already-standing statement is a no-op the UI reports honestly.
     pub(crate) async fn set_desktop_backup_buddies(
         &self,
         account_id: String,
         peers: Vec<String>,
         trusted: bool,
         password: Option<zeroize::Zeroizing<String>>,
-    ) -> Result<(), Error> {
+    ) -> Result<BackupTrustChange, Error> {
         if peers.is_empty() || peers.len() > MAX_PEERS_PER_CHANGE {
             return Err(error("backup_buddy_invalid"));
         }
@@ -142,9 +203,11 @@ impl DesktopState {
         let result = async {
             self.require_account_backup_binding(&prepared).await?;
             hub_app::run_store_work(|| {
-                peers
+                let outcomes = peers
                     .iter()
-                    .try_for_each(|peer| self.app.set_backup_buddy(Some(&root), *peer, trusted))
+                    .map(|peer| self.app.set_backup_buddy(Some(&root), *peer, trusted))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<BackupTrustChange, hub_app::BackupBuddyError>(merge_all(outcomes))
             })
             .map_err(|error_value| {
                 error(match error_value {
@@ -157,6 +220,41 @@ impl DesktopState {
         .await;
         root.lock();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_store::BackupTrustRecordOutcome;
+
+    /// LOW-3: a single already-standing statement reaches the UI as `AlreadyKnown`, and a bulk
+    /// change reports an applied statement over a stale refusal over a no-op.
+    #[test]
+    fn trust_change_outcomes_merge_for_the_ui() {
+        assert_eq!(
+            merge_all([BackupTrustRecordOutcome::AlreadyKnown]),
+            BackupTrustChange::AlreadyKnown
+        );
+        assert_eq!(
+            merge_all([
+                BackupTrustRecordOutcome::Recorded,
+                BackupTrustRecordOutcome::AlreadyKnown,
+            ]),
+            BackupTrustChange::Recorded
+        );
+        assert_eq!(
+            merge_all([
+                BackupTrustRecordOutcome::AlreadyKnown,
+                BackupTrustRecordOutcome::Stale { held_sequence: 9 },
+            ]),
+            BackupTrustChange::Stale
+        );
+        assert_eq!(
+            merge_all([]),
+            BackupTrustChange::Recorded,
+            "an empty list cannot claim a no-op"
+        );
     }
 }
 

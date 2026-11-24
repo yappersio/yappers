@@ -30,6 +30,7 @@ interface PendingReport {
   report: string;
   file: PastedSource;
   text: PerfText;
+  fileFilter: string;
 }
 
 const pendingStore = createStore<{ pending: PendingReport | null }>()(() => ({ pending: null }));
@@ -48,7 +49,7 @@ function reportFileName(now: Date): string {
 
 async function saveReport(pending: PendingReport): Promise<void> {
   try {
-    const saved = await saveLogs(pending.report);
+    const saved = await saveLogs(pending.report, pending.fileFilter);
     if (saved !== null) toast.show({ tone: "positive", title: pending.text.saved });
   } catch {
     toast.show({ tone: "danger", title: pending.text.failed });
@@ -62,9 +63,9 @@ function take(pending: PendingReport): boolean {
   return true;
 }
 
-function deliver(conversationKey: string, report: string, text: PerfText): void {
+function deliver(conversationKey: string, report: string, text: PerfText, fileFilter: string): void {
   const pending: PendingReport = {
-    conversationKey, report, text, file: textFileSource(report, reportFileName(new Date())),
+    conversationKey, report, text, fileFilter, file: textFileSource(report, reportFileName(new Date())),
   };
   pendingStore.setState({ pending });
   window.setTimeout(() => {
@@ -80,6 +81,7 @@ function deliver(conversationKey: string, report: string, text: PerfText): void 
 export async function startPerfDiagnostics(
   confirm: Confirm,
   text: PerfText,
+  fileFilter: string,
   conversationKey: string,
   clearCommand: () => void,
 ): Promise<void> {
@@ -89,7 +91,7 @@ export async function startPerfDiagnostics(
   clearCommand();
   void runPerfTour(text).then(
     (result) => {
-      if (result.kind === "done") deliver(conversationKey, result.report, text);
+      if (result.kind === "done") deliver(conversationKey, result.report, text, fileFilter);
     },
     () => toast.show({ tone: "danger", title: text.failed }),
   );

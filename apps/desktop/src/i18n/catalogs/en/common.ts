@@ -103,4 +103,9 @@ export const commonMessages = {
     mebibytesPerSecond: "MiB/s",
     day: "days",
   },
+  fileFilters: {
+    zip: "ZIP archive",
+    text: "Text",
+    backup: "Yappers account backup",
+  },
 } as const;

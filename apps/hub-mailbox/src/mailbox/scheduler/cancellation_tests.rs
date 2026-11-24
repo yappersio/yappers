@@ -27,6 +27,7 @@ async fn input(id: u8) -> Input {
             signup: None,
             ext: Default::default(),
         }),
+        observation: crate::mailbox::stats::Observation::Other,
         context: RequestContext {
             exporter: [1; 32],
             request_id: [id; 16],

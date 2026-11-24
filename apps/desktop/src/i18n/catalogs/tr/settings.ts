@@ -47,15 +47,15 @@ export const settingsMessages: MessageCatalog["settings"] = {
     "Arkadaşlar, Space'ler, engeller ve profil birleşir. Ayarlar yedekten gelir.",
   accountBackupImportConfirmLabel: "Dosya seç",
   accountBackupImported: (contacts: number, spaces: number, blocks: number, waiting: number, failed: number) =>
-    `Yedek içe aktarıldı: ${contacts} arkadaş geri yüklendi, ${waiting} arkadaş bekleniyor, ${failed} doğrulanamadı; ${spaces} Alan, ${blocks} engel.`,
+    `Yedek içe aktarıldı: ${contacts} arkadaş geri yüklendi, ${waiting} arkadaş bekleniyor, ${failed} doğrulanamadı; ${spaces} Space, ${blocks} engel.`,
   accountBackupImportLeft: "Bazı öğeler arkadaşların ya da cihazların eşitlendikçe görünür.",
   accountBackupImportOlder: "Bu kopya en yeni yedeğinden eski; ayarların korundu.",
   accountBackupSettingsSkipped: "Bazı ayarlar uygulanamadı. Ayarlar'dan yeniden ayarla.",
-  accountBackupImportRestart: "Yeniden başlat",
+  accountBackupImportRestart: "Uygula ve yeniden başlat",
   accountBackupImportFailed: (code: string) =>
     commandErrorMessage("tr", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "Bir yedeğin içe aktarılması bekleniyor.",
-  accountBackupFinishImport: "Aktarmayı bitir",
+  accountBackupFinishImport: "İçe aktarmayı bitir",
   accountBackupFriendsToggle: "Arkadaşlarla yedekleşme",
   accountBackupFriendsOffTitle: "Yedekleşme kapatılsın mı?",
   accountBackupFriendsOffDescription:
@@ -82,7 +82,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupLast: (when: string) => `Son yedek ${when}`,
   accountBackupNone: "Arkadaşlarında henüz yedeğin yok.",
   accountBackupJustNow: "az önce",
-  accountBackupUnverified: "14 gündür hiçbir arkadaşın yedeğini doğrulamadı.",
+  accountBackupUnverified: "Hiçbir güvenilir arkadaş 14 gündür yedeğini doğrulamadı.",
   accountBackupOldKept:
     "Bu cihaz önceki yedeğinin tamamı olmadan geri yüklendi. Arkadaşların o yedeği tutuyor; sen değiştirene kadar bu cihazın yedeklerini almazlar.",
   accountBackupReplaceOld: "Önceki yedeği değiştir",
@@ -117,7 +117,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   mobileDataStorage: "Veri ve depolama",
   changeSection: "Ayarlar bölümünü değiştir",
   groupAccount: "Hesap",
-  groupExperience: "Tercihler",
+  groupExperience: "Deneyim",
   groupNetwork: "Ağ",
   groupSystem: "Sistem",
   sectionProfile: "Profil",
@@ -137,8 +137,20 @@ export const settingsMessages: MessageCatalog["settings"] = {
   languagePickerLabel: "Uygulama dili",
   languageSystem: (resolved: string): string => `Sistem varsayılanı (${resolved})`,
   languageNames: {
+    en: "İngilizce",
+    tr: "Türkçe",
+    de: "Almanca",
+    es: "İspanyolca",
+    fr: "Fransızca",
+    "pt-BR": "Portekizce (Brezilya)",
+  },
+  languageNativeNames: {
     en: "English",
     tr: "Türkçe",
+    de: "Deutsch",
+    es: "Español",
+    fr: "Français",
+    "pt-BR": "Português (Brasil)",
   },
   profileTitle: "Profil",
 
@@ -205,7 +217,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   voiceTitle: "Ses",
 
   voiceKeyboardTitle: "Klavye",
-  aboutTitle: "Hakkında",
+  aboutTitle: "Hakkında ve tanılama",
   windowsStartupTitle: "Başlangıç",
   startWithWindows: "Windows ile başlat",
   windowsStartupFailed: "Başlangıç ayarı okunamadı ya da değiştirilemedi. Tekrar dene.",
@@ -238,7 +250,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   soundsCreditTitle: "Arayüz sesleri",
   soundsCredit:
     "Arayüz sesleri, Daniel Belyi'nin Web Audio ile üretilen Cuelume ses kitaplığının " +
-    "uyarlanmış bir kopyasıyla çalınır (MIT).",
+    "uyarlanmış bir kopyasıyla üretilir (MIT).",
   soundsLicenseTrigger: "Ses lisansı (MIT)",
   yes: "Evet",
   no: "Hayır",
@@ -288,7 +300,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   cacheSize: "Önbellek boyutu",
   cacheSizeDetail: (used: string): string =>
     `Space'lerde açtığın başkalarına ait dosyalar; az kullanılan önce gider. Sohbet dosyaları ayrı tutulur. ${used} dolu.`,
-  cacheSizeNone: "Hiç",
+  cacheSizeNone: "Yok",
   cacheSizeUnlimited: "Sınırsız",
   contentLimit: "Kopya sınırı",
   contentLimitDetail: "Tutulacak kopya sayısı. 0: hiç tutma.",

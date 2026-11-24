@@ -48,9 +48,6 @@ const RECOVERY_FILE_NAME: &str = "yappers-recovery-words.txt";
 const ACCOUNT_BACKUP_FILE_NAME: &str = "yappers-account-backup.yabk";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const ACCOUNT_BACKUP_EXTENSION: &str = "yabk";
-/// The file type the backup dialogs name.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const ACCOUNT_BACKUP_FILTER_NAME: &str = "Yappers account backup";
 
 /// Why a file was not saved.
 // `Busy` and `DiagnosticsTooLarge` come only from the desktop's dialog and logs paths.
@@ -340,14 +337,15 @@ pub(crate) fn write_private_file_with(
 async fn pick_destination(
     app: AppHandle,
     file_name: String,
+    filter_name: String,
 ) -> Result<Option<PathBuf>, SaveFileError> {
     use tauri_plugin_dialog::DialogExt;
 
     let picked = tokio::task::spawn_blocking(move || {
         let (filter, extension) = if file_name.ends_with(".zip") {
-            ("ZIP archive", "zip")
+            (filter_name.as_str(), "zip")
         } else {
-            ("Text", "txt")
+            (filter_name.as_str(), "txt")
         };
         app.dialog()
             .file()
@@ -373,11 +371,12 @@ async fn pick_destination(
 #[tauri::command]
 pub async fn export_logs(
     input: crate::log_archive::LogExportInput,
+    filter_name: String,
     app: AppHandle,
 ) -> Result<Option<SavedFile>, SaveFileCommandError> {
     let _dialog = DialogGuard::take()?;
     let name = format!("yappers-logs-{}.zip", Utc::of(unix_seconds()).file_stamp());
-    let Some(path) = pick_destination(app, name).await? else {
+    let Some(path) = pick_destination(app, name, filter_name).await? else {
         return Ok(None);
     };
     tokio::task::spawn_blocking(move || {
@@ -398,9 +397,10 @@ pub async fn export_logs(
 #[tauri::command]
 pub async fn save_logs(
     diagnostics: String,
+    filter_name: String,
     app: AppHandle,
 ) -> Result<Option<SavedFile>, SaveFileCommandError> {
-    save_logs_to_picked_file(diagnostics, app)
+    save_logs_to_picked_file(diagnostics, filter_name, app)
         .await
         .map_err(Into::into)
 }
@@ -408,11 +408,13 @@ pub async fn save_logs(
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn save_logs_to_picked_file(
     diagnostics: String,
+    filter_name: String,
     app: AppHandle,
 ) -> Result<Option<SavedFile>, SaveFileError> {
     check_diagnostics(&diagnostics)?;
     let _dialog = DialogGuard::take()?;
-    let Some(path) = pick_destination(app, logs_file_name(unix_seconds())).await? else {
+    let Some(path) = pick_destination(app, logs_file_name(unix_seconds()), filter_name).await?
+    else {
         return Ok(None);
     };
     // The log is read after the pick, so the file holds what happened while the dialog was open.
@@ -432,9 +434,10 @@ async fn save_logs_to_picked_file(
 pub async fn save_recovery_words(
     words: String,
     header: String,
+    filter_name: String,
     app: AppHandle,
 ) -> Result<Option<SavedFile>, SaveFileCommandError> {
-    save_words_to_picked_file(Zeroizing::new(words), header, app)
+    save_words_to_picked_file(Zeroizing::new(words), header, filter_name, app)
         .await
         .map_err(Into::into)
 }
@@ -443,12 +446,14 @@ pub async fn save_recovery_words(
 async fn save_words_to_picked_file(
     words: Zeroizing<String>,
     header: String,
+    filter_name: String,
     app: AppHandle,
 ) -> Result<Option<SavedFile>, SaveFileError> {
     let text = recovery_words_file(&header, &words)?;
     drop(words);
     let _dialog = DialogGuard::take()?;
-    let Some(path) = pick_destination(app, RECOVERY_FILE_NAME.to_owned()).await? else {
+    let Some(path) = pick_destination(app, RECOVERY_FILE_NAME.to_owned(), filter_name).await?
+    else {
         return Ok(None);
     };
     tokio::task::spawn_blocking(move || {
@@ -490,6 +495,7 @@ fn injected_backup_path() -> Option<PathBuf> {
 pub async fn export_account_backup(
     input: crate::state::account_state_export::AccountExportInput,
     root_password: Option<String>,
+    filter_name: String,
     app: AppHandle,
     state: crate::account_host::Active,
 ) -> Result<Option<SavedAccountBackup>, crate::state::account_state_export::AccountExportCommandError>
@@ -508,7 +514,7 @@ pub async fn export_account_backup(
             app.dialog()
                 .file()
                 .set_file_name(ACCOUNT_BACKUP_FILE_NAME)
-                .add_filter(ACCOUNT_BACKUP_FILTER_NAME, &[ACCOUNT_BACKUP_EXTENSION])
+                .add_filter(filter_name, &[ACCOUNT_BACKUP_EXTENSION])
                 .blocking_save_file()
         })
         .await
@@ -551,6 +557,7 @@ pub struct SavedAccountBackup {
 pub async fn import_account_backup(
     account_id: String,
     root_password: Option<String>,
+    filter_name: String,
     app: AppHandle,
     state: crate::account_host::Active,
 ) -> Result<
@@ -572,7 +579,7 @@ pub async fn import_account_backup(
             dialog_app
                 .dialog()
                 .file()
-                .add_filter(ACCOUNT_BACKUP_FILTER_NAME, &[ACCOUNT_BACKUP_EXTENSION])
+                .add_filter(filter_name, &[ACCOUNT_BACKUP_EXTENSION])
                 .blocking_pick_file()
         })
         .await
@@ -607,6 +614,7 @@ pub async fn stage_restore_account_backup(
     app: AppHandle,
     state: crate::account_host::Active,
     account_id: String,
+    filter_name: String,
 ) -> Result<
     Option<crate::state::restore_backup_selection::RestoreBackupStageResponse>,
     crate::state::account_state_export::AccountExportCommandError,
@@ -623,7 +631,7 @@ pub async fn stage_restore_account_backup(
         tokio::task::spawn_blocking(move || {
             app.dialog()
                 .file()
-                .add_filter(ACCOUNT_BACKUP_FILTER_NAME, &[ACCOUNT_BACKUP_EXTENSION])
+                .add_filter(filter_name, &[ACCOUNT_BACKUP_EXTENSION])
                 .blocking_pick_file()
         })
         .await

@@ -12,6 +12,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
 import { WebxdcAddDialog } from "./WebxdcAddDialog";
+import { WebxdcGateHost } from "./WebxdcGateHost";
 import { WebxdcInfoDialog } from "./WebxdcInfoDialog";
 import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
 import { closeWebxdcRunner } from "./webxdcRunner";
@@ -62,6 +63,7 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
       {runner !== null && (
         <WebxdcRunnerPane key={runner.instance.instance} runner={runner} accountId={accountId} senderName={senderName} />
       )}
+      <WebxdcGateHost />
       <WebxdcInfoDialog accountId={accountId} selfName={selfName} />
       <WebxdcAddDialog />
     </>

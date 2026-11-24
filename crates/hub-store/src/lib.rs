@@ -97,6 +97,8 @@ mod audio_session;
 mod authority_commit;
 mod chat_locks;
 mod content_gc;
+mod friend_safety;
+pub use friend_safety::FriendSafetyRepository;
 mod content_resource_policy;
 mod content_staging;
 mod data_dir;

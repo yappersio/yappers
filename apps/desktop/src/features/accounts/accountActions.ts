@@ -13,6 +13,7 @@ import {
 } from "../../bridge/accountsBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { commandErrorMessage } from "../../i18n/commandErrors";
+import type { Locale } from "../../i18n/locale";
 import type { MessageCatalog } from "../../i18n/types";
 import { toast } from "../../shared/ui/overlay/toast";
 import type { Confirm } from "../../shared/ui/overlay/useConfirm";
@@ -26,7 +27,6 @@ import {
 } from "./switchingStore";
 
 type AccountText = MessageCatalog["accounts"];
-type Locale = "en" | "tr";
 
 /** The row's name: the local label, else the display name as typed, else a neutral fallback. */
 export function accountLabel(entry: AccountSlotEntry, text: AccountText): string {

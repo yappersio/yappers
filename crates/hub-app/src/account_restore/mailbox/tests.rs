@@ -1,5 +1,5 @@
 //! Real recovery exceeds twelve old download turns and still completes in one progressing gather.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 use super::*;
 use crate::{
     LocalDeviceNode,
@@ -14,9 +14,100 @@ use hub_core::{
     mailbox::{
         records::{RecordKind, RecoveryMetadata, RetiredContact, RetiredContactState},
         requests::RecordPut,
+        service::CatalogEntry,
     },
+    wire::Ed25519Signature,
 };
-use hub_crypto::{EntropySource, OsEntropy, VaultPassword};
+use hub_crypto::{EntropySource, OsEntropy, VaultPassword, mailbox::PersistentDomain};
+use hub_net::mailbox_catalog::MailboxCatalog;
+use hub_net::mailbox_probe::StorePin;
+use hub_store::mailbox::test_support::owner_service;
+
+/// A user-approved catalog of four mailbox stores, each with a real service signature.
+fn four_store_catalog() -> MailboxCatalog {
+    let service = owner_service();
+    let sources = (1..=4_u8)
+        .map(|index| {
+            let store_id = StoreId::from_bytes([index; 16]);
+            let mut entry = CatalogEntry {
+                service_key: service.public_key().into_bytes(),
+                store_id,
+                endpoints: BoundedVec::new(vec![
+                    *hub_net::IrohSecretKey::from_bytes(&[92; 32])
+                        .public()
+                        .as_bytes(),
+                ])
+                .unwrap(),
+                trusted_relays: BoundedVec::new(Vec::new()).unwrap(),
+                signature: Ed25519Signature::from_bytes([0; 64]),
+                ext: Default::default(),
+            };
+            entry.signature = service
+                .sign_persistent(
+                    PersistentDomain::Catalog,
+                    &[],
+                    &entry.unsigned_bytes().unwrap(),
+                )
+                .unwrap();
+            (
+                StorePin::configured(store_id, service.public_key()),
+                CanonicalBytes::from_value(&entry).unwrap(),
+            )
+        })
+        .collect();
+    MailboxCatalog::from_configuration(sources).unwrap().catalog
+}
+
+/// Review 2026-11-24: a catalog larger than three is ambiguous, so the stores the account's
+/// records name are gathered instead of the first three in catalog order. The named store here
+/// is last in the catalog, so the old rule would have skipped it.
+#[tokio::test]
+async fn a_large_catalog_prefers_the_store_the_accounts_records_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+    let named = StoreId::from_bytes([4; 16]);
+    app.configure_mailbox_providers(four_store_catalog(), vec![named])
+        .unwrap();
+    let account = AccountId::from_bytes([0x51; 32]);
+    assert_eq!(
+        source_ids(&app, account).await.unwrap(),
+        vec![named],
+        "the named mailbox wins over catalog order"
+    );
+}
+
+/// Review 2026-11-24: when a larger catalog names no store, the previous `Unsupported` refusal
+/// stands instead of silently taking the first three.
+#[tokio::test]
+async fn a_large_catalog_with_no_named_store_is_unsupported() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+    app.configure_mailbox_providers(four_store_catalog(), vec![])
+        .unwrap();
+    let account = AccountId::from_bytes([0x51; 32]);
+    assert!(matches!(
+        source_ids(&app, account).await,
+        Err(AccountRestoreReason::Unsupported)
+    ));
+}
+
+/// MEDIUM-2: when the account owns stores, the current receive mailbox is first even with a
+/// tiny control revision, retired stores follow by control revision, and the catalog is never
+/// appended. Only an account with no owned stores uses the catalog.
+#[test]
+fn four_owned_stores_choose_the_current_then_the_newest_three() {
+    let store = |byte| StoreId::from_bytes([byte; 16]);
+    assert_eq!(
+        choose_owned_sources(vec![
+            (store(1), None, 100),
+            (store(2), Some(0), 1),
+            (store(3), None, 150),
+            (store(4), None, 50),
+        ]),
+        vec![store(2), store(3), store(1)],
+        "current first, then retired stores by control revision, never the catalog"
+    );
+}
 
 fn metadata(app: &crate::HubApp, account: AccountId) -> RecoveryMetadata {
     let authority = app.current_manifest_authority(account).unwrap();

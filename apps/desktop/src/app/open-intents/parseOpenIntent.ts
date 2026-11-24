@@ -8,7 +8,7 @@ import type {
 export const OPEN_INTENT_MAX_URL_CHARS = 4_096;
 /**
  * `spaces/join`'s own `link` query value can carry a targeted invite link up
- * to `hub_app::scoped_invite_link::SCOPED_INVITE_LINK_VISIBLE_CHARS` (8,192
+ * to `hub_app::scoped_invite_link::SCOPED_INVITE_LINK_VISIBLE_CHARS` (8,970
  * chars, mirrored as `SCOPED_INVITE_LINK_MAX_CHARS` in
  * `scopedInvitesBridge.ts`) -- well past `OPEN_INTENT_MAX_URL_CHARS` above.
  * Rather than raise that shared prefilter for every route, only a URL
@@ -49,16 +49,16 @@ const SHORT_CODE_BODY = /^[0-9A-HJKMNP-TV-Z]{10}$/u;
 export type ScopedSpaceLinkKind = "invite" | "join";
 const SCOPED_SPACE_LINK_BODY = /^[A-Za-z0-9_-]+$/u;
 const SCOPED_INVITE_LINK_PREFIX = "yapinvite1:";
-const SCOPED_INVITE_LINK_MAX_CHARS = 8_192;
+const SCOPED_INVITE_LINK_MAX_CHARS = 8_970;
 const SCOPED_JOIN_LINK_PREFIX = "yapjoin1:";
 /**
  * `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: a join link
  * carries its link's record id and key (6e E1), its device's direct addresses
- * and relay URLs (ADR 0055 plan slice S17b) and the Space name that device
- * signed (test round 1, T8), so its longest possible text is 5,941 chars,
- * prefix included.
+ * and relay URLs (ADR 0055 plan slice S17b), the Space name that device
+ * signed (test round 1, T8) and a bounded link extension region, so its
+ * longest possible text is 6,971 chars, prefix included.
  */
-const SCOPED_JOIN_LINK_MAX_CHARS = 5_941;
+const SCOPED_JOIN_LINK_MAX_CHARS = 6_971;
 
 export function classifyScopedSpaceLink(value: string): ScopedSpaceLinkKind | null {
   if (value.startsWith(SCOPED_INVITE_LINK_PREFIX)) {

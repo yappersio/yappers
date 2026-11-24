@@ -97,6 +97,10 @@ mod revoked_local_authoring_tests;
 // hand with `--ignored --exact`, one test at a time.
 #[cfg(test)]
 mod b1_measurement_tests;
+// PERF lane 2026-11-23: the idle-Space cost measurement, run by hand with
+// `--ignored --exact`, one Space count per process.
+#[cfg(test)]
+mod idle_space_cost_tests;
 // Plan slice S40: the local account's blocks, as sessions, messages, voice,
 // presence and typing read them.
 mod blocks;
@@ -786,7 +790,7 @@ pub enum ScopedRoomError {
     /// ([`crate::HubApp::serving_only`]).
     #[error("this account is not in use here and authors nothing")]
     ServingOnly,
-    #[error("Space limit reached ({limit}); leave a Space to join another")]
+    #[error("The Space directory is full ({limit} Spaces). Leave a Space to join another.")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]
     ActionAdmissionUnavailable,

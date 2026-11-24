@@ -82,7 +82,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
     "Biriyle arkadaş olunca ona buradan yazabilirsin.",
   conversationWith: (name: string) => `${name} ile sohbet`,
   conversationActions: (name: string) => `${name} ile sohbet: diğer işlemler`,
-  openProfile: (name: string) => `${name} profili`,
+  openProfile: (name: string) => `${name} kişisinin profili`,
   conversationStart: "Bu cihazdaki sohbet burada başlıyor.",
   conversationStartEmpty:
     "Merhaba de.",
@@ -216,7 +216,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
         return "Teslim durumu tam yenilenemedi.";
     }
   },
-  deliveryRefreshFailed: (time: string) => `Mesaj ayrıntıları yüklenemedi · ${time} denendi`,
+  deliveryRefreshFailed: (time: string) => `Mesaj ayrıntıları yüklenemedi · son deneme ${time}`,
   deliveryRefreshRetrying: "Mesaj ayrıntıları yükleniyor…",
   retryDeliveryFacts: "Tekrar dene",
   retryDelivery: "Tekrar dene",
@@ -263,7 +263,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   messageSentAt: "Gönderildi",
   messageReceivedAt: "Alındı",
   messageSource: "Kaynak",
-  messageInfoClockNote: "Gönderilme saati gönderenin, alınma saati bu cihazın saatine göre.",
+  messageInfoClockNote: "Gönderilme saati gönderene, alınma saati bu cihaza göre.",
   clockOff: (amount: string, behind: boolean) => (behind ? `Bu cihazın saati ~${amount} geride` : `Bu cihazın saati ~${amount} ileride`),
   clockOffDetail: "Mesajlar sunucunun saatini kullanır; sıraları doğru kalır.",
   clockOffUncorrected: (amount: string) => `Mesajlar bu cihazın ~${amount} kaymış saatini taşır. Saati düzelt.`,
@@ -292,7 +292,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
     rangeAll: "Hepsi",
     rangeDays: (days: number) => `Son ${days} gün`,
     chooseLine: (name: string) => `${name} kendi tarafında bir kez onaylar.`,
-    ask: (name: string) => `${name}: iste`,
+    ask: (name: string) => `${name} kişisinden iste`,
     waiting: (name: string) => `${name} bekleniyor`,
     getting: (done: number, total: number | null) =>
       total === null ? `Şimdiye kadar ${done} mesaj` : `Yaklaşık ${total} mesajdan ${done} tanesi`,

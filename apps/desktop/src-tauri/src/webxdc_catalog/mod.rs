@@ -115,7 +115,7 @@ fn command_error(error: CatalogError) -> CommandError {
 
 /// An entry that needs a newer host is listed but never downloaded.
 fn check_downloadable(app: &CatalogApp) -> Result<(), CatalogError> {
-    if app.min_api > format::HOST_API {
+    if app.min_api > hub_core::webxdc::MINIAPP_HOST_API {
         return Err(CatalogError::NeedsNewerApp);
     }
     Ok(())
@@ -191,14 +191,14 @@ mod tests {
     fn app(id: &str) -> CatalogApp {
         CatalogApp {
             id: id.to_owned(),
-            name: Localized {
-                en: "Checklist".to_owned(),
-                tr: "Yapılacaklar".to_owned(),
-            },
-            description: Localized {
-                en: "A shared list.".to_owned(),
-                tr: "Ortak bir liste.".to_owned(),
-            },
+            name: Localized(std::collections::BTreeMap::from([
+                ("en".to_owned(), "Checklist".to_owned()),
+                ("tr".to_owned(), "Yapılacaklar".to_owned()),
+            ])),
+            description: Localized(std::collections::BTreeMap::from([
+                ("en".to_owned(), "A shared list.".to_owned()),
+                ("tr".to_owned(), "Ortak bir liste.".to_owned()),
+            ])),
             icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icon.png".to_owned(),
             version: "1.0.0".to_owned(),
             url: "https://github.com/yappers/yappers-apps/releases/download/v1/a.xdc".to_owned(),
@@ -250,7 +250,7 @@ mod tests {
     fn an_app_that_needs_a_newer_host_is_listed_but_not_downloaded() {
         let mut older = app("app.one");
         assert_eq!(check_downloadable(&older), Ok(()));
-        older.min_api = format::HOST_API + 1;
+        older.min_api = hub_core::webxdc::MINIAPP_HOST_API + 1;
         assert_eq!(check_downloadable(&older), Err(CatalogError::NeedsNewerApp));
     }
 }

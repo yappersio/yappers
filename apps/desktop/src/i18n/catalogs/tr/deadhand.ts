@@ -9,13 +9,13 @@ type TriggerName = "panic" | "duress" | "inactivity";
 const SUBJECT = {
   panic: "Panik kısayolu",
   duress: "Baskı parolası",
-  inactivity: "Otomatik silme",
+  inactivity: "Uzun süre açılmazsa silme",
 } as const;
 
 const OBJECT = {
   panic: "panik kısayolunu",
   duress: "baskı parolasını",
-  inactivity: "otomatik silmeyi",
+  inactivity: "uzun süre açılmazsa silmeyi",
 } as const;
 
 const capitalized = (text: string): string => `${text[0]?.toLocaleUpperCase("tr-TR") ?? ""}${text.slice(1)}`;
@@ -24,12 +24,12 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
   settings: {
     groupTitle: "Acil silme",
     groupDescription:
-      "Bu cihazdaki Yappers verilerini hızla sil: kısayolla, ikinci parolayla ya da uzun süre açılmazsa.",
+      "Bu cihazdaki Yappers verilerini hızla sil: kısayolla, ikinci parolayla ya da uzun süre açılmazsa sil.",
     mobileGroupDescription:
-      "Bu cihazdaki Yappers verilerini sil: ikinci parolayla ya da uzun süre açılmazsa.",
+      "Bu cihazdaki Yappers verilerini sil: ikinci parolayla ya da uzun süre açılmazsa sil.",
     unreadableTitle: "Bu ayarlar okunamadı",
     unreadable: "Hiçbir şey değişmedi. Birazdan tekrar dene.",
-    needsPasswordTitle: "Önce parola belirle",
+    needsPasswordTitle: "Önce uygulama parolası belirle",
     needsPassword:
       "Bunlar uygulama parolası ister. Parolayı kaldırırsan hepsi kapanır.",
     needsPasswordFor: {
@@ -37,9 +37,9 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
       duress: "Önce bir uygulama parolası belirle. Baskı parolası yalnızca onunla çalışır.",
       inactivity: "Önce bir uygulama parolası belirle. Uzun süre açılmazsa silme yalnızca onunla çalışır.",
     },
-    setPassword: "Parola belirle",
+    setPassword: "Uygulama parolası belirle",
     wipeTitle: "Silme geri alınamaz",
-    wipe: "Bu cihazdaki tüm Yappers verileri silinir. Başkalarındaki kopyalar kalır, diğer cihazlarına haber verilmez. Hesabı kurtarma kelimelerin ya da başka cihazın geri getirir.",
+    wipe: "Bu cihazdaki tüm Yappers verileri silinir. Başkalarındaki kopyalar kalır, diğer cihazlarına haber verilmez. Hesabı yalnızca kurtarma kelimelerin ya da başka bir cihaz geri getirir.",
     diskNote:
       "Diskte şifreli değil; SSD'de silinen verinin izi kalabilir.",
 
@@ -108,7 +108,7 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
         case "duress":
           return "Bu cihazdaki Yappers verilerini sessizce silecek ikinci bir parola seç.";
         case "inactivity":
-          return "Kilit ne kadar süre açılmazsa bu cihazdaki Yappers verileri silinsin, seç.";
+          return "Bu cihazdaki Yappers verilerinin ne kadar süre sonra silineceğini seç.";
       }
     },
     submit: (mode: "on" | "change" | "off"): string => {

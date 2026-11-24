@@ -707,6 +707,12 @@ pub(crate) const DM_FILE_REFERENCES: TableDefinition<&[u8], &[u8]> =
 pub(crate) const CONTENT_PIN_RECONCILIATION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_pin_reconciliation");
 
+// Friend safety words: which friends this device compared and marked verified, by local account
+// then friend account, holding when it was marked. The mark is local only: never synced, backed
+// up or exported. See `crate::friend_safety`.
+pub(crate) const FRIEND_SAFETY_VERIFICATIONS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("friend_safety_verifications");
+
 // #173: the device-local chat lock (`crate::chat_locks`). A row is the account, the target's
 // kind (1 DM, 2 room) and its id, holding when it was locked; the settings row is the account's
 // hidden-entry flag and salted secret-code hash. Never synced, backed up or exported.

@@ -1,11 +1,46 @@
-const supportedLocales = ["en", "tr"] as const;
+export const supportedLocales = ["en", "tr", "de", "es", "fr", "pt-BR"] as const;
 
 export type Locale = (typeof supportedLocales)[number];
 export const DEFAULT_LOCALE: Locale = supportedLocales[0];
 
-function normalizeLanguageTag(input: string): string {
+/**
+ * The BCP 47 tag every `Intl` call uses for a locale. The UI language code
+ * stays the short catalog key; dates, numbers, casing and collation use the
+ * language's own regional tag.
+ */
+export const localeTags: Record<Locale, string> = {
+  en: "en-US",
+  tr: "tr-TR",
+  de: "de-DE",
+  es: "es-ES",
+  fr: "fr-FR",
+  "pt-BR": "pt-BR",
+};
+
+/**
+ * The supported locale a language tag names, else `null`: `pt`, `pt-BR`,
+ * `pt_BR` and `pt-br` all mean `pt-BR`; a region on a language with one
+ * catalog (`de-AT`, `es-MX`, `fr-CA`) maps to that language. `en` and `tr`
+ * keep their exact codes.
+ */
+function normalizeLanguageTag(input: string): Locale | null {
   const [language] = input.trim().replaceAll("_", "-").toLowerCase().split("-");
-  return language;
+  switch (language) {
+    case "en":
+      return "en";
+    case "tr":
+      return "tr";
+    case "de":
+      return "de";
+    case "es":
+      return "es";
+    case "fr":
+      return "fr";
+    case "pt":
+      return "pt-BR";
+    default:
+      return null;
+  }
 }
 
 /**
@@ -30,9 +65,16 @@ export function preferredLocale(languages: readonly string[] | undefined): Local
   if (languages === undefined) return DEFAULT_LOCALE;
 
   for (const language of languages) {
-    const normalized = normalizeLanguageTag(language);
-    const match = supportedLocales.find((locale) => locale === normalized);
-    if (match !== undefined) return match;
+    const match = normalizeLanguageTag(language);
+    if (match !== null) return match;
   }
   return DEFAULT_LOCALE;
+}
+
+/** A value from the first language map that has one, else its English value. */
+export function localizedValue<T>(
+  locale: Locale,
+  values: Partial<Record<Locale, T>> & { en: T },
+): T {
+  return values[locale] ?? values.en;
 }

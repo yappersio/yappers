@@ -129,6 +129,11 @@ struct TrayMenuItems {
 pub enum TrayLocale {
     En,
     Tr,
+    De,
+    Es,
+    Fr,
+    #[serde(rename = "pt-BR")]
+    PtBr,
 }
 
 impl TrayLocale {
@@ -136,6 +141,10 @@ impl TrayLocale {
         match self {
             Self::En => ("Open Yappers", "Quit"),
             Self::Tr => ("Yappers'ı aç", "Çık"),
+            Self::De => ("Yappers öffnen", "Beenden"),
+            Self::Es => ("Abrir Yappers", "Salir"),
+            Self::Fr => ("Ouvrir Yappers", "Quitter"),
+            Self::PtBr => ("Abrir o Yappers", "Sair"),
         }
     }
 }
@@ -573,6 +582,26 @@ const fn shutdown_exit_code(clean: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_labels_speak_every_shipped_language() {
+        for locale in [
+            TrayLocale::En,
+            TrayLocale::Tr,
+            TrayLocale::De,
+            TrayLocale::Es,
+            TrayLocale::Fr,
+            TrayLocale::PtBr,
+        ] {
+            let (open, quit) = locale.labels();
+            assert!(!open.trim().is_empty());
+            assert!(!quit.trim().is_empty());
+        }
+        assert!(matches!(
+            serde_json::from_str::<TrayLocale>("\"pt-BR\""),
+            Ok(TrayLocale::PtBr)
+        ));
+    }
 
     /// M6: the picker has no open account, but its light runtimes still hold stores. Quit
     /// stops them (bounded) before the process exits.

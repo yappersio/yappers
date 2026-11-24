@@ -74,6 +74,18 @@ describe("catalog loading", () => {
     expect((await first).settings.languageNames.tr).toBe("Türkçe");
     expect(fresh.loadedCatalog("tr")).toBe(await first);
   });
+
+  it("loads every non-English catalog as its own chunk, once", async () => {
+    vi.resetModules();
+    const fresh = await import("./catalogs/loadCatalog");
+    for (const locale of ["de", "es", "fr", "pt-BR"] as const) {
+      expect(fresh.loadedCatalog(locale)).toBeNull();
+      const first = fresh.loadCatalog(locale);
+      expect(fresh.loadCatalog(locale)).toBe(first);
+      expect((await first).settings.languageNames.en).toBeDefined();
+      expect(fresh.loadedCatalog(locale)).toBe(await first);
+    }
+  });
 });
 
 describe("I18nProvider locale resolution", () => {
@@ -85,6 +97,21 @@ describe("I18nProvider locale resolution", () => {
     expect(value.messages.settings.languageNames.en).toBe("English");
   });
 
+  it("uses an explicit German preference and its regional Intl tag", () => {
+    const value = renderWith("de", ["en-US"]);
+    expect(value.locale).toBe("de");
+    expect(value.localeTag).toBe("de-DE");
+    expect(value.preference).toBe("de");
+    expect(value.messages.settings.languageNames.tr).toBe("Türkisch");
+  });
+
+  it("uses an explicit Brazilian Portuguese preference and its regional Intl tag", () => {
+    const value = renderWith("pt-BR", ["en-US"]);
+    expect(value.locale).toBe("pt-BR");
+    expect(value.localeTag).toBe("pt-BR");
+    expect(value.preference).toBe("pt-BR");
+  });
+
   it("uses an explicit Turkish preference regardless of system languages", () => {
     const value = renderWith("tr", ["en-US"]);
     expect(value.locale).toBe("tr");
@@ -94,14 +121,14 @@ describe("I18nProvider locale resolution", () => {
   });
 
   it("defers to the OS language list for system", () => {
-    const value = renderWith("system", ["fr-FR", "tr-TR"]);
+    const value = renderWith("system", ["ja-JP", "tr-TR"]);
     expect(value.preference).toBe("system");
     expect(value.locale).toBe("tr");
     expect(value.systemLocale).toBe("tr");
   });
 
   it("falls back to English when no system language is supported", () => {
-    const value = renderWith("system", ["fr-FR"]);
+    const value = renderWith("system", ["ja-JP"]);
     expect(value.locale).toBe("en");
     expect(value.systemLocale).toBe("en");
   });
@@ -109,7 +136,7 @@ describe("I18nProvider locale resolution", () => {
   it("exposes systemLocale even when an explicit locale is chosen", () => {
     // The "System default" picker option must be able to show what
     // system resolves to even while a pinned choice is active.
-    const value = renderWith("tr", ["fr-FR"]);
+    const value = renderWith("tr", ["ja-JP"]);
     expect(value.locale).toBe("tr");
     expect(value.systemLocale).toBe("en");
   });

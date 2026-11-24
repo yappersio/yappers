@@ -82,6 +82,7 @@ import {
   shouldDockContext,
   STAGE_MIN_WITH_CONTEXT,
   useContextColumnSuspended,
+  useContextToggleOwned,
   useNavCollapsedMark,
   useRouteContextPresent,
   useSlotDefaultShown,
@@ -662,6 +663,9 @@ export const ShellFrame = memo(function ShellFrame({
   const contextMode: ContextMode = contextTitle === null ? "none"
     : measured.dockContext && !canvas ? "docked" : "overlay";
   const contextSuspended = useContextColumnSuspended();
+  // A route with its own context control (a Space room header's people icon) hides the title bar's
+  // toggle; its box stays, so no header icon moves between pages.
+  const contextToggleOwned = useContextToggleOwned();
   const contextShown =
     !contextSuspended && (contextMode === "docked"
       ? (dockedChoice ?? routeContextDefaultShown ?? true)
@@ -850,8 +854,8 @@ export const ShellFrame = memo(function ShellFrame({
     <HeaderSearch />
     <HeaderDownloads accountId={accountId} />
     <HeaderActivityToggle shown={contextShown} docked={contextMode === "docked"}
-      onToggle={toggleContext} />
-  </>, [accountId, contextMode, contextShown, toggleContext]);
+      hidden={contextToggleOwned} onToggle={toggleContext} />
+  </>, [accountId, contextMode, contextShown, contextToggleOwned, toggleContext]);
   const network = backend.network.state;
   const storageDegraded = backend.contentStorageDegraded;
   const statusNode = useMemo(() => (

@@ -123,6 +123,8 @@ export const backupBuddyMessages = {
   stopDescription: "This friend will no longer be a trusted friend.",
   done: "Trusted friend added",
   stopped: "Trusted friend removed",
+  alreadyKnown: "That change was already in place.",
+  stale: "A newer trust statement is already standing. Refresh and try again.",
   states: {
     none: (name: string) => `${name} is not a trusted friend yet`,
     requested: (name: string) => `${name} asked you to be trusted friends`,

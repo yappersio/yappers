@@ -1,0 +1,20 @@
+export const connectionPrivacyMessages = {
+  "readFailed": "Deine Verbindungswahl konnte nicht gelesen werden. Der private Modus ist an.",
+  "title": "Wähle deine Verbindung",
+  "loadFailed": "Deine Verbindungswahl konnte nicht geladen werden.",
+  "standard": "Standard",
+  "recommended": "Empfohlen",
+  "standardSpeed": "Schnellste Anrufe und Dateiübertragungen",
+  "standardDirect": "Verbindet sich direkt, wenn möglich",
+  "standardIp": "Personen, mit denen du sprichst, und Space-Mitglieder können deine Netzwerkadresse sehen",
+  "private": "Privat",
+  "privateIp": "Unsere Relay-Server sehen deine Adresse, aber nie deine Nachrichten",
+  "privateRelay": "Über unabhängige Relays oder Relays von Yappers",
+  "privateLan": "Geräte im selben lokalen Netzwerk verbinden sich weiterhin direkt; deine öffentliche IP bleibt verborgen.",
+  "privateSpeed": "Anrufe und Bildschirmfreigaben können an Qualität und FPS verlieren",
+  "privateFiles": "Dateiübertragungen können langsamer sein, je nach Entfernung und Geschwindigkeit des Relays.",
+  "privateDefaults": "Vorschauen und Weck-Push sind anfangs aus",
+  "footer": "Du kannst das später in den Einstellungen → Privatsphäre ändern.",
+  "device": "Verbindung dieses Geräts",
+  "saved": "Verbindungswahl gespeichert."
+};

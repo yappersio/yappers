@@ -40,6 +40,11 @@ pub(crate) enum NoticePolicy {
 pub(crate) enum NoticeLanguage {
     En,
     Tr,
+    De,
+    Es,
+    Fr,
+    #[serde(rename = "pt-BR")]
+    PtBr,
 }
 
 impl NoticeLanguage {
@@ -48,6 +53,10 @@ impl NoticeLanguage {
         match self {
             Self::En => "Incoming call",
             Self::Tr => "Gelen arama",
+            Self::De => "Eingehender Anruf",
+            Self::Es => "Llamada entrante",
+            Self::Fr => "Appel entrant",
+            Self::PtBr => "Chamada recebida",
         }
     }
 
@@ -56,6 +65,10 @@ impl NoticeLanguage {
         match self {
             Self::En => "Incoming video call",
             Self::Tr => "Görüntülü arama",
+            Self::De => "Eingehender Videoanruf",
+            Self::Es => "Videollamada entrante",
+            Self::Fr => "Appel vidéo entrant",
+            Self::PtBr => "Chamada de vídeo recebida",
         }
     }
 
@@ -65,6 +78,10 @@ impl NoticeLanguage {
         match self {
             Self::En => "New message",
             Self::Tr => "Yeni mesaj",
+            Self::De => "Neue Nachricht",
+            Self::Es => "Nuevo mensaje",
+            Self::Fr => "Nouveau message",
+            Self::PtBr => "Nova mensagem",
         }
     }
 }
@@ -170,10 +187,13 @@ fn language_from_name(name: &str) -> NoticeLanguage {
         .next()
         .unwrap_or(name)
         .to_ascii_lowercase();
-    if language == "tr" {
-        NoticeLanguage::Tr
-    } else {
-        NoticeLanguage::En
+    match language.as_str() {
+        "tr" => NoticeLanguage::Tr,
+        "de" => NoticeLanguage::De,
+        "es" => NoticeLanguage::Es,
+        "fr" => NoticeLanguage::Fr,
+        "pt" => NoticeLanguage::PtBr,
+        _ => NoticeLanguage::En,
     }
 }
 
@@ -274,19 +294,48 @@ mod tests {
         assert_eq!(language_from_name("tr-TR"), NoticeLanguage::Tr);
         assert_eq!(language_from_name("tr"), NoticeLanguage::Tr);
         assert_eq!(language_from_name("en-US"), NoticeLanguage::En);
-        assert_eq!(language_from_name("de-DE"), NoticeLanguage::En);
+        assert_eq!(language_from_name("de-AT"), NoticeLanguage::De);
+        assert_eq!(language_from_name("es-419"), NoticeLanguage::Es);
+        assert_eq!(language_from_name("fr-CA"), NoticeLanguage::Fr);
+        assert_eq!(language_from_name("pt_BR"), NoticeLanguage::PtBr);
+        assert_eq!(language_from_name("pt"), NoticeLanguage::PtBr);
+        assert_eq!(language_from_name("ja-JP"), NoticeLanguage::En);
     }
 
     #[test]
     fn the_notice_words_follow_the_language() {
         assert_eq!(NoticeLanguage::En.incoming_call(), "Incoming call");
         assert_eq!(NoticeLanguage::Tr.incoming_call(), "Gelen arama");
+        assert_eq!(NoticeLanguage::De.incoming_call(), "Eingehender Anruf");
+        assert_eq!(NoticeLanguage::Es.incoming_call(), "Llamada entrante");
+        assert_eq!(NoticeLanguage::Fr.incoming_call(), "Appel entrant");
+        assert_eq!(NoticeLanguage::PtBr.incoming_call(), "Chamada recebida");
         assert_eq!(
             NoticeLanguage::En.incoming_video_call(),
             "Incoming video call"
         );
         assert_eq!(NoticeLanguage::Tr.incoming_video_call(), "Görüntülü arama");
+        assert_eq!(
+            NoticeLanguage::De.incoming_video_call(),
+            "Eingehender Videoanruf"
+        );
+        assert_eq!(
+            NoticeLanguage::Es.incoming_video_call(),
+            "Videollamada entrante"
+        );
+        assert_eq!(
+            NoticeLanguage::Fr.incoming_video_call(),
+            "Appel vidéo entrant"
+        );
+        assert_eq!(
+            NoticeLanguage::PtBr.incoming_video_call(),
+            "Chamada de vídeo recebida"
+        );
         assert_eq!(NoticeLanguage::En.new_message(), "New message");
         assert_eq!(NoticeLanguage::Tr.new_message(), "Yeni mesaj");
+        assert_eq!(NoticeLanguage::De.new_message(), "Neue Nachricht");
+        assert_eq!(NoticeLanguage::Es.new_message(), "Nuevo mensaje");
+        assert_eq!(NoticeLanguage::Fr.new_message(), "Nouveau message");
+        assert_eq!(NoticeLanguage::PtBr.new_message(), "Nova mensagem");
     }
 }

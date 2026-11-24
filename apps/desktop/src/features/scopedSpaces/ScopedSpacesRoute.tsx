@@ -239,6 +239,7 @@ export function ScopedSpacesRoute({
     >
       {showDashboard && <ScopedSpacesDashboard accountId={accountId} spaces={dashboardSpaces}
         contacts={contacts} localName={localName}
+        directoryOverflow={listEntry?.kind === "spaceList" ? (listEntry.directoryOverflow ?? 0) : 0}
         loading={dashboardEntry === null || dashboardEntry.status === "loading" || dashboardEntry.status === "refreshing"}
         errorCode={dashboardEntry?.errorCode ?? listEntry?.errorCode ?? null}
         onRetry={() => { void fetchScopedSpaceList(scopedSpaceQueryStore); void fetchScopedSpacesDashboard(scopedSpaceQueryStore); }}

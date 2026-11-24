@@ -983,6 +983,16 @@ impl ScopedSyncError {
             Self::ClosedByPeer { code, .. } if *code == RoomScopedCloseCode::UNAUTHORIZED.code()
         )
     }
+
+    /// Dormancy format reservation: the peer closed this Space's session `DORMANT`, asking not
+    /// to be dialed until a wake. A build that does not know the code already fails naturally;
+    /// this build knows it now so the later feature is additive.
+    pub(super) fn closed_dormant(&self) -> bool {
+        matches!(
+            self,
+            Self::ClosedByPeer { code, .. } if *code == RoomScopedCloseCode::DORMANT.code()
+        )
+    }
 }
 
 /// ADR 0055 plan slice S23c2a, owner decision 21: what a successful

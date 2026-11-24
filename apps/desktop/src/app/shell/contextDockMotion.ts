@@ -17,7 +17,7 @@ import {contentLayers, paintsSurface} from "../../shared/ui/motion/contentLayers
 import {boxFlip, bottomAnchored, easingCurve, endAnchored, morphOpacity, recentPress} from "../../shared/ui/motion/morphOrigin";
 import {curveKeyframes, sampleCurve} from "../../shared/ui/motion/sampleCurve";
 import {useHubMotion} from "../../shared/ui/motion/useHubMotion";
-import {useOverlayPresence, type OverlayExitAnimation} from "../../shared/ui/overlay/useHubFloating";
+import {tokenTime, useOverlayPresence, type OverlayExitAnimation} from "../../shared/ui/overlay/useHubFloating";
 import {portalStore} from "../../shared/ui/portal/portalStore";
 import {type DockMotion} from "./dockMotionContext";
 import {useContextColumn} from "./RegionSlots";
@@ -48,7 +48,7 @@ export function dockPanePublished(style: Pick<CSSStyleDeclaration,"left"|"top"|"
     Number.isFinite(parseFloat(String(value))) && Math.abs(parseFloat(String(value))-Number(expected)) < 2);
 }
 type Target = {node:HTMLElement; box:DockBox; opacity?:number};
-type Run = {generation:number; root:HTMLElement; rootBox:DockBox; first:Map<string,Target>; last:Map<string,Target>; animations:Animation[]; panes:Map<HTMLElement,{animation:Animation; box:DockBox}>; zoom:number; duration:number; easing:string; frame:number; playing:boolean; mainFinished:boolean; contextOpacity:number; contextTarget:DockBox | null; restore:(() => void)[]; morph?:{animation:Animation; values:number[]}};
+type Run = {open:boolean; generation:number; root:HTMLElement; rootBox:DockBox; first:Map<string,Target>; last:Map<string,Target>; animations:Animation[]; panes:Map<HTMLElement,{animation:Animation; box:DockBox}>; zoom:number; duration:number; easing:string; frame:number; playing:boolean; mainFinished:boolean; contextOpacity:number; contextTarget:DockBox | null; restore:(() => void)[]; morph?:{animation:Animation; values:number[]}};
 const rect = (node:HTMLElement): DockBox => {
   const box = node.getBoundingClientRect();
   return {left:box.left, top:box.top, width:box.width, height:box.height};
@@ -284,13 +284,15 @@ export class ContextDockController {
       if (this.opener?.isConnected && this.opener.closest("[inert]") === null) this.opener.focus({preventScroll:true});
     }
     const style = getComputedStyle(root);
-    const duration = this.reduced ? 0 : parseFloat(style.getPropertyValue(open ? "--hub-motion-utility" : "--hub-motion-control"));
+    // The token helper reads both `260ms` and the minifier's `.26s`; `parseFloat` alone read the
+    // shipped seconds spelling as fractions of a millisecond, so the column appeared at once.
+    const duration = this.reduced ? 0 : tokenTime(root, open ? "--hub-motion-utility" : "--hub-motion-control");
     if (!Number.isFinite(duration) || duration <= 0 || this.mode === "overlay" || (open && this.mode !== "docked") || portalStore.getState().phase !== "idle") {
       this.record();
       return;
     }
     const last = this.targets();
-    const run:Run = {generation:++this.generation, root, rootBox:this.rootBox ?? rect(root), first, last, animations:[], panes:new Map(), zoom:this.zoom,
+    const run:Run = {open, generation:++this.generation, root, rootBox:this.rootBox ?? rect(root), first, last, animations:[], panes:new Map(), zoom:this.zoom,
       duration, easing:style.getPropertyValue("--hub-ease-standard").trim() || "linear", frame:0, playing:false, mainFinished:false,
       contextOpacity:first.get("context")?.opacity ?? (open ? 0 : 1), contextTarget:null, restore:[]};
     this.run = run;
@@ -451,12 +453,27 @@ export class ContextDockController {
   }
   private finish(run:Run): void {
     if (this.run !== run) return;
-    for (const animation of run.animations) animation.cancel();
-    for (const undo of run.restore.splice(0)) undo();
     run.mainFinished = true;
-    this.published();
-    // One delivery opportunity; later actual style/hidden publications drive the handshake.
-    if (this.run === run) run.frame = requestAnimationFrame(() => {run.frame=0;this.published();});
+    // A closing panel's last frame is its invisible box inside the button. Keep that fill until
+    // the retained sheet unmounts (its ref detaches) so the full column never flashes back for a
+    // frame between the exit and the unmount. An opening panel ends at its natural box, so it can
+    // release at once. The cap only matters if a caller never detaches the retained dock.
+    let held = 0;
+    const release = () => {
+      run.frame = 0;
+      if (this.run !== run) return;
+      if (!run.open && this.dock !== null && this.dock.isConnected && held < 12) {
+        held += 1;
+        run.frame = requestAnimationFrame(release);
+        return;
+      }
+      for (const animation of run.animations) animation.cancel();
+      for (const undo of run.restore.splice(0)) undo();
+      this.published();
+      // One delivery opportunity; later actual style/hidden publications drive the handshake.
+      if (this.run === run) run.frame = requestAnimationFrame(() => {run.frame=0;this.published();});
+    };
+    run.frame = requestAnimationFrame(release);
   }
   private published(): void {
     const run = this.run;
