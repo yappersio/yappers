@@ -568,7 +568,12 @@ impl CheckpointStubCommitment {
         for (chain, seq, id) in &self.frontier {
             entry = entry.id(chain.as_bytes()).u64(*seq).id(id.as_bytes());
         }
-        let ext = postcard::to_allocvec(&self.ext).unwrap_or_default();
+        // `CheckpointStubExtensions`'s serializer writes its region entries
+        // directly: the only fallible step is encoding a known `u32`, which
+        // cannot fail. A panic here would mean the type gained a fallible
+        // known field; that must not silently drop the region.
+        let ext = postcard::to_allocvec(&self.ext)
+            .expect("a checkpoint stub's extension region always encodes");
         entry
             .u32(self.depth)
             .u32(self.body_bytes)
@@ -651,12 +656,25 @@ impl CheckpointStubCommitment {
             bytes.get(ext_at..ext_at + 4)?.try_into().ok()?,
         ))
         .ok()?;
+        if ext_len > crate::limits::SMALL_EXTENSION_BYTES {
+            return None;
+        }
         let ext_end = ext_at.checked_add(4)?.checked_add(ext_len)?;
         if ext_end != bytes.len() {
             return None;
         }
-        let ext = postcard::from_bytes(bytes.get(ext_at + 4..ext_end)?).ok()?;
-        Some(Self {
+        // Decode like every other extension region: no trailing bytes, then
+        // the same caps every region gets, including the refusal of an
+        // unknown critical (odd) field.
+        let ext: CheckpointStubExtensions =
+            crate::codec::decode_extension_value(bytes.get(ext_at + 4..ext_end)?).ok()?;
+        crate::codec::validate_nested_region(
+            &ext,
+            crate::limits::SMALL_EXTENSION_BYTES,
+            "checkpoint-stub-extensions-v1",
+        )
+        .ok()?;
+        let value = Self {
             operation,
             chain,
             seq,
@@ -667,7 +685,14 @@ impl CheckpointStubCommitment {
             body_bytes,
             write_clocks,
             ext,
-        })
+        };
+        // One signed and checkpointed stub has one canonical encoding. This
+        // rejects overlong varints and any other byte form that decodes to
+        // the same value.
+        if value.to_entry() != bytes {
+            return None;
+        }
+        Some(value)
     }
 }
 
@@ -1242,5 +1267,58 @@ mod tests {
                 &proof
             ));
         }
+    }
+
+    /// The region's 4-byte length and its decoded bytes, at the entry's end.
+    fn stub_ext(entry: &[u8]) -> (usize, usize) {
+        let len = usize::try_from(u32::from_be_bytes(
+            entry[entry.len() - 8..entry.len() - 4].try_into().unwrap(),
+        ))
+        .unwrap();
+        (entry.len() - 4 - len, len)
+    }
+
+    #[test]
+    fn stub_entry_refuses_trailing_junk_inside_the_optional_region() {
+        let mut entry = stub_commitment_sample().to_entry();
+        let (_, len) = stub_ext(&entry);
+        let at = entry.len() - 8;
+        entry[at..at + 4].copy_from_slice(&u32::try_from(len + 1).unwrap().to_be_bytes());
+        entry.push(0);
+        assert!(CheckpointStubCommitment::from_entry(&entry).is_none());
+    }
+
+    #[test]
+    fn stub_entry_refuses_an_oversize_optional_region() {
+        let mut sample = stub_commitment_sample();
+        sample
+            .ext
+            .unknown
+            .push(4, vec![0xaa; crate::limits::SMALL_EXTENSION_BYTES]);
+        assert!(CheckpointStubCommitment::from_entry(&sample.to_entry()).is_none());
+    }
+
+    #[test]
+    fn stub_entry_refuses_an_unknown_odd_field_and_keeps_an_even_one() {
+        let mut odd = stub_commitment_sample();
+        odd.ext.unknown.push(3, vec![1]);
+        assert!(CheckpointStubCommitment::from_entry(&odd.to_entry()).is_none());
+
+        let mut even = stub_commitment_sample();
+        even.ext.unknown.push(4, vec![2, 3]);
+        let entry = even.to_entry();
+        assert_eq!(CheckpointStubCommitment::from_entry(&entry), Some(even));
+    }
+
+    #[test]
+    fn stub_entry_refuses_a_noncanonical_region_encoding() {
+        let entry = stub_commitment_sample().to_entry();
+        let (ext_at, len) = stub_ext(&entry);
+        assert_eq!(len, 4);
+        // The region's own length prefix `03` in an overlong two-byte form.
+        let mut altered = entry[..ext_at - 4].to_vec();
+        altered.extend_from_slice(&5_u32.to_be_bytes());
+        altered.extend([0x83, 0x00, 0x02, 0x01, 0x07]);
+        assert!(CheckpointStubCommitment::from_entry(&altered).is_none());
     }
 }
