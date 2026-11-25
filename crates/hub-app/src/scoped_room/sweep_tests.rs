@@ -602,6 +602,16 @@ async fn wait_for_owed_payment(mut condition: impl FnMut() -> bool) {
         }
         tokio::task::yield_now().await;
     }
+    // The pay runs on a blocking thread the paused clock does not wait for:
+    // under a loaded test binary the yields above can end before it does, so
+    // give it real time too.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if condition() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
     panic!("the watcher never paid the owed rotation");
 }
 

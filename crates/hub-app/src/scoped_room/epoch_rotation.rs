@@ -1011,8 +1011,8 @@ impl ScopedRoomUseCases {
     /// signed with the local clock at this pass, and the row is cleared in a
     /// small write once nothing it covers is left exposed. A line no longer
     /// exposed is only cleared. A device whose account holds no
-    /// `manage_channels` clears every row of the room and authors nothing:
-    /// only a manager rotates. The first exposure pass runs without the room
+    /// `manage_channels` clears the room's due rows and authors nothing: only
+    /// a manager rotates. The first exposure pass runs without the room
     /// lock; the lock is taken only when a channel is exposed, and the state
     /// is read again under it. Every
     /// clear compares the row with the value read before the pass decided to
@@ -1031,6 +1031,13 @@ impl ScopedRoomUseCases {
         if owed.is_empty() {
             return Ok(());
         }
+        let due = self
+            .app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, due_by_ms)?;
+        if due.is_empty() {
+            return Ok(());
+        }
         let local_account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         if !state
@@ -1042,10 +1049,6 @@ impl ScopedRoomUseCases {
                 .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
             return Ok(());
         }
-        let due = self
-            .app
-            .store()
-            .room_scoped_owed_rotations_due(room_id, due_by_ms)?;
         let now_ms = super::session_runtime::current_time_ms().unwrap_or(due_by_ms);
         for (line, read) in due {
             // The Space's line carries every public channel's audience root;
