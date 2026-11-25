@@ -16,10 +16,9 @@ use hub_core::{
 };
 use hub_crypto::RootVaultSession;
 use hub_store::{BackupBuddyStoreError, BackupHolderCheck, HeldBackupMeta, HoldOutcome};
-use std::sync::{
-    PoisonError,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::PoisonError;
+#[cfg(feature = "swarm-hooks")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::HubApp;
 
