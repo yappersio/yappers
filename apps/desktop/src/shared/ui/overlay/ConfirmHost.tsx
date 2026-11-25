@@ -182,7 +182,7 @@ function ConfirmDialog({
             data-confirm-action="confirm"
             type="button"
             variant={danger ? "danger" : "primary"}
-            busy={busy}
+            state={Boolean(busy) ? "busy" : "idle"}
             disabled={!typedOk || (request.password !== undefined && !password)}
             onClick={() => void confirm()}
           >

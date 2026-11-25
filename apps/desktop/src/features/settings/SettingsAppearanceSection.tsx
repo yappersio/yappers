@@ -88,7 +88,7 @@ function PortalPlayPreview({ portals, label }: { portals: AppearancePortals; lab
           }
         />
       </div>
-      <HubButton type="button" size="compact" onClick={() => setShown((phase) => (phase === "a" ? "b" : "a"))}>
+      <HubButton type="button" size="sm" onClick={() => setShown((phase) => (phase === "a" ? "b" : "a"))}>
         <Play aria-hidden="true" size={14} />
         {label}
       </HubButton>
@@ -188,7 +188,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       titleId={titleId}
       title={text.appearanceTitle}
       actions={
-        <HubButton type="button" variant="quiet" onClick={() => void resetAppearance()}>
+        <HubButton type="button" variant="ghost" onClick={() => void resetAppearance()}>
           <RotateCcw aria-hidden="true" size={15} />
           {text.resetAppearance}
         </HubButton>
@@ -320,7 +320,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
           <div data-scope="settings-page" data-part="preview-actions"
             className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-preview-actions"
           >
-            <HubButton type="button" variant="quiet" onClick={() => {
+            <HubButton type="button" variant="ghost" onClick={() => {
               rollbackAppearancePreviews();
               themeActions.rollbackPreview();
               appearanceStore.getState().rollbackPreview();

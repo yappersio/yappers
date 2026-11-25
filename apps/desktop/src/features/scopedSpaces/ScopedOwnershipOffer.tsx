@@ -310,7 +310,7 @@ function OfferDialogBody({
               <HubButton
                 type="button"
                 variant="danger"
-                busy={state.busy}
+                state={Boolean(state.busy) ? "busy" : "idle"}
                 disabled={!ready && !state.busy}
                 onClick={() => void offer()}
               >

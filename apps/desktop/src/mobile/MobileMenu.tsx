@@ -189,7 +189,7 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     <button className="mobile-menu-scrim" type="button" aria-label={copy.close} tabIndex={-1} onClick={close} />
     <div ref={surface} id={id} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} className="mobile-menu-sheet" aria-busy={busy !== null || undefined}>
       <button type="button" className="mobile-menu-handle" aria-label={copy.close} onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={event => dragEnd(false, event)} onPointerCancel={event => dragEnd(true, event)} onClick={(event) => { if (event.detail === 0 && performance.now() >= suppressHandleClick.current) close(); }}><span /></button>
-      <header>{path.length > 0 && <HubIconButton label={copy.back} onClick={back}><ArrowLeft size={22} /></HubIconButton>}<h2>{title}</h2><HubIconButton label={copy.close} onClick={close}><CloseIcon size={22} /></HubIconButton></header>
+      <header>{path.length > 0 && <HubIconButton label={copy.back} onClick={back} icon={<ArrowLeft size={22} />} />}<h2>{title}</h2><HubIconButton label={copy.close} onClick={close} icon={<CloseIcon size={22} />} /></header>
       {entries.some((entry) => (entry.kind === undefined || entry.kind === "item") && entry.quickActions?.length) &&
         <div className="mobile-menu-reactions" role="group" aria-label={title}>
           {entries.flatMap((entry) => entry.kind === undefined || entry.kind === "item" ? entry.quickActions ?? [] : []).map((action) =>
@@ -209,7 +209,7 @@ export function MobileMenu({ label, items, trigger: kind, defaultOpen = false }:
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const props: HubMenuTriggerProps = { ref: trigger, type: "button", "aria-haspopup": "menu", "aria-expanded": open, "aria-controls": open ? id : undefined, "data-state": open ? "open" : "closed", onClick: () => setOpen((value) => !value), onKeyDown: (event) => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setOpen(true); } } };
-  return <>{kind === undefined ? <HubButton variant="quiet" {...props}>{label}</HubButton> : kind.kind === "icon" ? <HubIconButton {...props} label={label} size={kind.size}>{kind.icon}</HubIconButton> : cloneElement(kind.render(props), props)}{open && <MobileMenuSheet id={id} label={label} items={items} onClose={() => setOpen(false)} opener={trigger.current} />}</>;
+  return <>{kind === undefined ? <HubButton variant="ghost" {...props}>{label}</HubButton> : kind.kind === "icon" ? <HubIconButton {...props} label={label} size={kind.size} icon={kind.icon} /> : cloneElement(kind.render(props), props)}{open && <MobileMenuSheet id={id} label={label} items={items} onClose={() => setOpen(false)} opener={trigger.current} />}</>;
 }
 
 /** A touch target also retains keyboard/context-menu access. Movement cancels a pending long press. */

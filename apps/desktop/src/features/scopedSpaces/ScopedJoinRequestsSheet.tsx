@@ -67,7 +67,7 @@ function ScopedJoinRequestsSheet({ accountId, spaceId, onClose }: { accountId: s
         {/* A phone's page closes with Back, left of the title. */}
         {!isMobileRuntime() && <HubButton variant="secondary" onClick={onClose}>{messages.common.close}</HubButton>}
         {requests.length > 1 && (
-          <HubButton variant="primary" busy={approving} disabled={approving} onClick={() => void approveAll()}>
+          <HubButton variant="primary" state={Boolean(approving) ? "busy" : "idle"} disabled={approving} onClick={() => void approveAll()}>
             {text.approveAllRequests(requests.length)}
           </HubButton>
         )}

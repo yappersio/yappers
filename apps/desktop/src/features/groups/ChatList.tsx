@@ -287,20 +287,20 @@ export function ChatList({ accountId, contacts, active = null }: {
   const lockBadge = chatLock.status?.entryVisible === true && lockBadgeCount > 0
     ? <HubBadge kind="count" tone="accent" emphasis="solid" value={lockBadgeCount > 99 ? "99+" : count.format(lockBadgeCount)} />
     : undefined;
-  const lockToggle = !lockedView && chatLock.status?.entryVisible === true && <HubIconButton size={tabBar ? "lg" : "default"}
+  const lockToggle = !lockedView && chatLock.status?.entryVisible === true && <HubIconButton size={tabBar ? "lg" : "md"}
     data-chat-lock-toggle="" label={lockCopy.viewTitle} pressed={lockedView} icon={<Lock aria-hidden="true" size={iconSize} />} badge={lockBadge}
     onClick={() => void runGate({ kind: "open" }, false)} />;
   const actions = lockedView ? <>
-    <HubIconButton size={tabBar ? "default" : "compact"} data-chat-lock-close="" label={lockCopy.viewLock} icon={<Lock aria-hidden="true" size={iconSize} />}
+    <HubIconButton size={tabBar ? "md" : "sm"} data-chat-lock-close="" label={lockCopy.viewLock} icon={<Lock aria-hidden="true" size={iconSize} />}
       onClick={() => void closeLockedChats()} />
-    <HubIconButton size={tabBar ? "default" : "compact"} data-chat-lock-settings="" label={lockCopy.settingsTitle} icon={<Settings aria-hidden="true" size={iconSize} />}
+    <HubIconButton size={tabBar ? "md" : "sm"} data-chat-lock-settings="" label={lockCopy.settingsTitle} icon={<Settings aria-hidden="true" size={iconSize} />}
       onClick={openLockSettings} />
   </> : <>
     {lockToggle}
-    {archivedRows.length > 0 && <HubIconButton size={tabBar ? "lg" : "default"} label={copy.archived} pressed={archived}
+    {archivedRows.length > 0 && <HubIconButton size={tabBar ? "lg" : "md"} label={copy.archived} pressed={archived}
       icon={<Archive aria-hidden="true" size={iconSize} />} onClick={() => setArchived(!archived)}
       badge={!archived && archivedBadge !== null ? <HubBadge kind="count" tone="neutral" value={archivedBadge} /> : undefined} />}
-    <HubMenu label={copy.newChat} trigger={{ kind: "icon", icon: <Plus aria-hidden="true" size={iconSize} />, size: tabBar ? "default" : "compact" }} items={newItems} />
+    <HubMenu label={copy.newChat} trigger={{ kind: "icon", icon: <Plus aria-hidden="true" size={iconSize} />, size: tabBar ? "md" : "sm" }} items={newItems} />
   </>;
   const title = <h2 id="chat-list-title" data-type="section-label" className="chat-list-title">{lockedView ? lockCopy.viewTitle : archived ? copy.archived : copy.chats}</h2>;
 
@@ -436,7 +436,7 @@ export function ChatList({ accountId, contacts, active = null }: {
             onKeyDown={(event) => { if (event.key === "Enter" && gate !== null) void runGate(gate, true); }} />
         </HubField>
       </>}
-      footer={<HubButton variant="primary" busy={gateBusy} onClick={() => gate !== null && void runGate(gate, true)}>{lockCopy.passwordAction}</HubButton>} />
+      footer={<HubButton variant="primary" state={Boolean(gateBusy) ? "busy" : "idle"} onClick={() => gate !== null && void runGate(gate, true)}>{lockCopy.passwordAction}</HubButton>} />
     <HubStatusDialog open={noMethod} onClose={() => setNoMethod(false)} title={lockCopy.noMethodTitle}
       closeLabel={lockCopy.close} step={<p>{lockCopy.noMethodText}</p>}
       footer={<HubButton variant="primary" onClick={() => {
@@ -451,8 +451,8 @@ export function ChatList({ accountId, contacts, active = null }: {
               <HubInfoTip label={lockCopy.settingCode}>{lockCopy.codeTip}</HubInfoTip></span>
             <span className="chat-lock-setting-control">
               {chatLock.status?.codeSet === true ? <>
-                <HubButton size="sm" variant="quiet" onClick={() => { setCode(""); setCodeRepeat(""); setCodeError(null); setCodeDialog(true); }}>{lockCopy.codeChange}</HubButton>
-                <HubButton size="sm" variant="quiet" data-tone="danger" onClick={() => void removeCode()}>{lockCopy.codeRemove}</HubButton>
+                <HubButton size="sm" variant="ghost" onClick={() => { setCode(""); setCodeRepeat(""); setCodeError(null); setCodeDialog(true); }}>{lockCopy.codeChange}</HubButton>
+                <HubButton size="sm" variant="ghost" data-tone="danger" onClick={() => void removeCode()}>{lockCopy.codeRemove}</HubButton>
               </> : <HubButton size="sm" variant="secondary" onClick={() => { setCode(""); setCodeRepeat(""); setCodeError(null); setCodeDialog(true); }}>{lockCopy.codeSet}</HubButton>}
             </span>
           </div>
@@ -475,6 +475,6 @@ export function ChatList({ accountId, contacts, active = null }: {
           <HubSecretField value={codeRepeat} revealLabel={lockCopy.passwordShow} autoComplete="new-password"
             onChange={(event) => { setCodeRepeat(event.target.value); setCodeError(null); }} />
         </HubField>
-      </>} footer={<HubButton variant="primary" busy={gateBusy} onClick={() => void saveCode()}>{lockCopy.codeSave}</HubButton>} />
+      </>} footer={<HubButton variant="primary" state={Boolean(gateBusy) ? "busy" : "idle"} onClick={() => void saveCode()}>{lockCopy.codeSave}</HubButton>} />
   </div>;
 }

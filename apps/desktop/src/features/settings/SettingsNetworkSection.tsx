@@ -509,7 +509,7 @@ export function NetworkSettingsView({
       {loadError !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
           <span data-selectable="">{text.loadError}</span>
-          <HubButton type="button" variant="secondary" size="sm" busy={loading}
+          <HubButton type="button" variant="secondary" size="sm" state={Boolean(loading) ? "busy" : "idle"}
             disabled={loading} busyLabel={messages.common.loading}
             onClick={(event) => { retryFocus(event.currentTarget); onRetry(); }}>
             {messages.common.retry}
@@ -571,7 +571,7 @@ export function NetworkSettingsView({
                   />
                 ))}
                 {draft.fields.length < MAX_CUSTOM_RELAYS && (
-                  <HubButton type="button" variant="quiet" size="compact" disabled={applying} onClick={onAdd}>
+                  <HubButton type="button" variant="ghost" size="sm" disabled={applying} onClick={onAdd}>
                     <Plus aria-hidden="true" size={16} />
                     {text.addRelay}
                   </HubButton>
@@ -685,7 +685,7 @@ function MailboxStatusGroup({
       </SettingsRow>
       {probe === "down" && (
         <SettingsRow label={text.mailboxDefaultLabel} description={text.mailboxDownNote}>
-          <HubButton type="button" size="compact" disabled={disabled} onClick={onUseYappersMailbox}>
+          <HubButton type="button" size="sm" disabled={disabled} onClick={onUseYappersMailbox}>
             {text.mailboxUseDefault}
           </HubButton>
         </SettingsRow>
@@ -754,19 +754,17 @@ function RelayUrlField({
       <div data-scope="settings-network" data-part="field-actions"
         className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-field-actions"
       >
-        <HubButton type="button" size="compact" busy={testing} disabled={disabled} onClick={() => onTest(field)}>
+        <HubButton type="button" size="sm" state={Boolean(testing) ? "busy" : "idle"} disabled={disabled} onClick={() => onTest(field)}>
           {testing ? text.testing : text.test}
         </HubButton>
         {removable && (
           <HubIconButton
             type="button"
-            size="compact"
+            size="sm"
             label={text.removeRelay(position)}
             disabled={disabled}
             onClick={() => onRemove(field.id)}
-          >
-            <Trash2 aria-hidden="true" size={16} />
-          </HubIconButton>
+           icon={<Trash2 aria-hidden="true" size={16} />} />
         )}
       </div>
       {outcome !== null && (

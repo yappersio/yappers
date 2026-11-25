@@ -347,7 +347,7 @@ export function ScopedSpaceMembersSection({
             type="button"
             variant="secondary"
             size="sm"
-            busy={withdrawing}
+            state={Boolean(withdrawing) ? "busy" : "idle"}
             disabled={withdrawing}
             onClick={() => void withdrawOffer()}
           >

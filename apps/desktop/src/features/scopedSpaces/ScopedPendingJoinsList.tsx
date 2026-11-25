@@ -91,7 +91,7 @@ export function PendingJoinStatus({
       dismissLocked={busy}
       busy={busy}
       footer={
-        <HubButton type="button" variant="secondary" size="sm" busy={busy} onClick={onCancel}>
+        <HubButton type="button" variant="secondary" size="sm" state={Boolean(busy) ? "busy" : "idle"} onClick={onCancel}>
           {declined ? text.pendingJoinDismiss : text.pendingJoinCancel}
         </HubButton>
       }
@@ -176,7 +176,7 @@ function PendingJoinRow({ join }: { join: ScopedPendingJoin }) {
           </span>
         </span>
       </button>
-      <HubButton type="button" variant="secondary" size="sm" busy={busy} disabled={busy} onClick={() => void letGo()}>
+      <HubButton type="button" variant="secondary" size="sm" state={Boolean(busy) ? "busy" : "idle"} disabled={busy} onClick={() => void letGo()}>
         {declined ? text.pendingJoinDismiss : text.pendingJoinCancel}
       </HubButton>
       <PendingJoinStatus join={join} open={statusOpen} busy={busy}

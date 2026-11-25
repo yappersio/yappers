@@ -73,7 +73,7 @@ export function WebxdcAppRoom({
     return (
       <section {...scope("root")} data-state="empty">
         <HubEmptyState
-          icon={<WebxdcAppIcon />}
+          art={<WebxdcAppIcon />}
           size="page"
           title={text.roomEmptyTitle}
           description={room.canInstall ? text.roomEmptyInstallerLine : text.roomEmptyLine}

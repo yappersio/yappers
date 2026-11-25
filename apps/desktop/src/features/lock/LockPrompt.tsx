@@ -127,7 +127,7 @@ export function LockPromptView({
               type="submit"
               variant="primary"
               size="lg"
-              busy={pending}
+              state={Boolean(pending) ? "busy" : "idle"}
               disabled={!canSubmit}
               icon={<Lock aria-hidden="true" size={18} />}
             >
@@ -320,7 +320,7 @@ export function LockPrompt({ kind }: { kind: "sealed" | "locked" }) {
       ambient={kind === "locked" ? <LockIndicators /> : undefined}
       above={<LockCalls onAnswerRequested={() => input.current?.focus()} />}
       alternative={biometric ? (
-        <HubButton type="button" variant="secondary" size="lg" busy={checking} onClick={() => void fingerprint()}>
+        <HubButton type="button" variant="secondary" size="lg" state={Boolean(checking) ? "busy" : "idle"} onClick={() => void fingerprint()}>
           {text.lockGroup.unlockWithBiometric}
         </HubButton>
       ) : null}

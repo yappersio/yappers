@@ -43,7 +43,7 @@ export function IOSNotificationSettings({ preferences, onUpdate }: {
       disabled={!preferences.desktop} onCheckedChange={(showContent) => onUpdate({ showContent })} />
     <p role="status" data-type="caption">{failed ? text.iosPermissionFailed : status === null ? text.mobilePermissionLoading :
       status.enabled ? (status.audibleChannelEnabled ? text.mobilePermissionAllowed : text.iosSoundLimited) : text.iosPermissionBlocked}</p>
-    {status?.canRequest && <HubButton busy={busy} onClick={() => void enable()}>{text.mobilePermissionRequest}</HubButton>}
+    {status?.canRequest && <HubButton state={Boolean(busy) ? "busy" : "idle"} onClick={() => void enable()}>{text.mobilePermissionRequest}</HubButton>}
     <HubButton variant="secondary" onClick={() => void openNativeNotificationSettings().catch(() => { if (alive.current) setFailed(true); })}>{text.iosOpenSystemSettings}</HubButton>
     <p data-type="caption">{text.iosDeliveryScope}</p>
     <p data-type="caption">{text.iosSoundScope}</p>

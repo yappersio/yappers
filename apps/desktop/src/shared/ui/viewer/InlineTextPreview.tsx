@@ -70,7 +70,7 @@ export function InlineTextPreview({ source, available, downloadable, download, c
     <span data-scope="inline-attachment" data-part="preview-toggle"
       className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-preview-toggle"
     >
-      <HubButton variant="quiet" size="sm" aria-expanded={open} aria-controls={open ? id : undefined}
+      <HubButton variant="ghost" size="sm" aria-expanded={open} aria-controls={open ? id : undefined}
         onClick={() => { if (open) setOpen(false); else void expand(); }}>
         {open ? text.inline.closePreview : text.inline.preview}
       </HubButton>

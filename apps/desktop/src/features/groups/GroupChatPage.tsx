@@ -151,7 +151,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     <button type="button" className="group-header-identity" disabled={!info} onClick={openDetails}
       aria-label={`${copy.info}: ${title}`}>
       {info ? <GroupPhoto info={info} size="lg" />
-        : <HubAvatar name={copy.groups} size="lg" icon={<Users />} />}
+        : <HubAvatar name={copy.groups} size="lg" glyph={<Users />} />}
       <span className="group-header-copy">
         <strong dir="auto">{title}</strong><span>{subtitle}</span>
       </span>
@@ -167,7 +167,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     {mobile && !locked && <MobileChatHeader name={title} subtitle={subtitle}
       label={`${copy.info}: ${title}`} disabled={!info}
       onOpen={openDetails} calls={callButton} avatar={info ? <GroupPhoto info={info} size="md" />
-        : <HubAvatar name={copy.groups} size="md" icon={<Users />} />} />}
+        : <HubAvatar name={copy.groups} size="md" glyph={<Users />} />} />}
     <section className="group-chat-stage" data-group-chat="" aria-label={title}>
       {locked ? <LockedChatGate chat={`group:${groupId}`} name={title} /> : <>
       {info && <GroupCallStage groupId={info.groupId} />}

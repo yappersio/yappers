@@ -135,7 +135,7 @@ export function PhotoCropDialog({
   const choosePicture = <HubFileTrigger
     label={text.chooseAnother}
     icon={<ImagePlus aria-hidden="true" size={16} />}
-    variant="quiet"
+    variant="ghost"
     accept={PHOTO_ACCEPT}
     onFiles={(files) => { const next = files[0]; if (next !== undefined) onFileChange(next); }}
   />;

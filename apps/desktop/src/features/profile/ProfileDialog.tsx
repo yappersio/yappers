@@ -126,7 +126,7 @@ export function ProfileDialog({
       </HubField>
       <HubField
         label={messages.profile.status}
-        hint={messages.profile.statusHint}
+        description={messages.profile.statusHint}
         error={statusErrorCode === null ? null : messages.people.error(statusErrorCode)}
         counter={
           statusIsCustom

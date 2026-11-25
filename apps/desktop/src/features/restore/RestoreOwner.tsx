@@ -467,7 +467,7 @@ function BackupStep({ status, onAsk, onSkip, onContinue, onUnlock }: {
         <HubButton variant="primary" onClick={onAsk}>{text.askFriend}</HubButton>
       )}
       {status.kind === "needs_unlock" && (
-        <HubButton variant="primary" busy={unlocking} disabled={unlocking}
+        <HubButton variant="primary" state={Boolean(unlocking) ? "busy" : "idle"} disabled={unlocking}
           onClick={() => { setUnlocking(true); void onUnlock().finally(() => setUnlocking(false)); }}>{text.restore}</HubButton>
       )}
     </>;
@@ -566,12 +566,12 @@ function DevicesStep({ accountId, devices, onDone }: { accountId: string; device
           {hasRemoval ? text.reviewDone : text.keepAll}
         </HubButton>
         {failed.length > 0 && (
-          <HubButton variant="danger" busy={busy} disabled={busy} onClick={() => void runRemoval(failed, false)}>
+          <HubButton variant="danger" state={Boolean(busy) ? "busy" : "idle"} disabled={busy} onClick={() => void runRemoval(failed, false)}>
             {messages.devices.retryRemoval(failed.length)}
           </HubButton>
         )}
         {chosen.size > 0 && (
-          <HubButton variant="danger" busy={busy} disabled={busy} onClick={() => void remove()}>
+          <HubButton variant="danger" state={Boolean(busy) ? "busy" : "idle"} disabled={busy} onClick={() => void remove()}>
             {text.removeSelected(chosen.size)}
           </HubButton>
         )}
@@ -628,7 +628,7 @@ function ConfirmInstall({ status, onAnswer }: {
       description={text.confirmBody(holder)} closeLabel={messages.common.close}
       footer={<>
         <HubButton variant="secondary" disabled={busy} onClick={() => void onAnswer(false)}>{text.notNow}</HubButton>
-        <HubButton variant="primary" busy={busy} disabled={busy}
+        <HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} disabled={busy}
           onClick={() => { setBusy(true); void onAnswer(true).finally(() => setBusy(false)); }}>{text.restore}</HubButton>
       </>}>
       <dl data-scope="restore-confirm" data-part="facts" className="hub-has-scope hub-scope-restore-confirm hub-has-part hub-part-facts">

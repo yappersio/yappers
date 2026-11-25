@@ -241,7 +241,7 @@ export function ConversationProfileDrawer({
         </HubButton>}
         <HubButton
           type="button"
-          variant="quiet"
+          variant="ghost"
           size="sm"
           icon={<UserMinus aria-hidden="true" />}
           data-tone="danger"
@@ -252,7 +252,7 @@ export function ConversationProfileDrawer({
         {current.canBlock && (
           <HubButton
             type="button"
-            variant="quiet"
+            variant="ghost"
             size="sm"
             icon={<Ban aria-hidden="true" />}
             data-tone="danger"

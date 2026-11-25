@@ -96,7 +96,7 @@ export function MobileFriendCode({ accountId, titled = true }: { accountId: stri
         <div className="mobile-home-code-actions">
           <HubButton type="button" variant="secondary" icon={<Copy size={18} />} onClick={() => void copyCode()}>{text.copyCode}</HubButton>
           <HubButton type="button" variant="secondary" icon={<QrCode size={18} />} onClick={() => setQrOpen(true)}>{text.showQr}</HubButton>
-          <HubButton type="button" variant="quiet" icon={<RefreshCw size={18} />} onClick={changeCode}>{text.changeCode}</HubButton>
+          <HubButton type="button" variant="ghost" icon={<RefreshCw size={18} />} onClick={changeCode}>{text.changeCode}</HubButton>
         </div>
         <HubDialog open={qrOpen && !masked} onClose={() => setQrOpen(false)} size="sm" title={text.friendCodeQrTitle} closeLabel={messages.common.close}>
           <div className="mobile-home-qr"><MobilePermanentFriendCode accountId={accountId} current={current} /></div>
@@ -144,6 +144,6 @@ function MobilePermanentFriendCode({ accountId, current }: { accountId: string; 
     <HubCopyField value={link} label={text.friendLinkLabel} copyLabel={text.copyLink}
       copiedLabel={messages.ui.copyField.copied} failedLabel={messages.ui.copyField.failed} format="code" />
     <p>{text.friendCodeQrDetail}</p>
-    <HubButton type="button" variant="quiet" icon={<RefreshCw size={18} />} onClick={changeLink}>{text.changeLink}</HubButton>
+    <HubButton type="button" variant="ghost" icon={<RefreshCw size={18} />} onClick={changeLink}>{text.changeLink}</HubButton>
   </>;
 }
