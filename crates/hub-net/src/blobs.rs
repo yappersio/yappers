@@ -2058,6 +2058,10 @@ async fn await_space_blob_get_with_progress(
     tokio::pin!(progress);
     let mut downloaded = 0_u64;
     let mut idle_deadline = tokio::time::Instant::now() + idle_timeout;
+    #[cfg(feature = "swarm-hooks")]
+    let throttle = crate::swarm_hooks::attachment_throttle();
+    #[cfg(feature = "swarm-hooks")]
+    let mut next_throttle_at = throttle.map_or(0, |(step, _)| step);
     loop {
         if tokio::time::Instant::now() >= idle_deadline {
             return Err(BlobStoreError::SpaceBlobFetchIdleTimeout);
@@ -2067,6 +2071,14 @@ async fn await_space_blob_get_with_progress(
                 downloaded = current;
                 on_progress(current);
                 idle_deadline = tokio::time::Instant::now() + idle_timeout;
+                #[cfg(feature = "swarm-hooks")]
+                if let Some((step, delay)) = throttle {
+                    while current >= next_throttle_at {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        idle_deadline = tokio::time::Instant::now() + idle_timeout;
+                        next_throttle_at = next_throttle_at.saturating_add(step);
+                    }
+                }
             }
             Ok(Some(GetProgressItem::Progress(_))) => {}
             Ok(Some(GetProgressItem::Done(_))) => return Ok(()),
