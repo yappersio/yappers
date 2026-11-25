@@ -436,7 +436,7 @@ media-src {XDC_ORIGINS} data: blob:; \
 font-src {XDC_ORIGINS} data: blob:; \
 connect-src {XDC_ORIGINS} data: blob:; \
 frame-src 'none'; child-src 'none'; object-src 'none'; \
-worker-src {XDC_ORIGINS} blob:; \
+worker-src 'none'; \
 form-action 'none'; base-uri 'none'; manifest-src 'none'"
     )
 }
@@ -690,7 +690,7 @@ mod tests {
             "object-src 'none'",
             "form-action 'none'",
             "base-uri 'none'",
-            "worker-src xdc://localhost http://xdc.localhost blob:",
+            "worker-src 'none'",
         ] {
             assert!(csp.contains(directive), "missing {directive}");
         }

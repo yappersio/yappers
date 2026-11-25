@@ -201,6 +201,44 @@ pub(super) fn insert_attachment_rows_in_write(
     Ok(())
 }
 
+/// The ciphertext bytes the archived files of one DM declare. Reads only that DM's reverse rows.
+pub(super) fn delivery_attachment_bytes_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    delivery_id: DeliveryId,
+) -> Result<u64, MessageArchiveStoreError> {
+    let delivery = *delivery_id.as_bytes();
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
+    let start = reverse_key(account_id, delivery, [0; HASH_BYTES]);
+    let end = reverse_key(account_id, delivery, [u8::MAX; HASH_BYTES]);
+    let mut total = 0_u64;
+    for row in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = row?;
+        let hash: [u8; HASH_BYTES] = key.value()[1 + ACCOUNT_BYTES + DELIVERY_BYTES..]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+        let audience = audience_key(CiphertextBlobHash::from_bytes(hash), account_id, delivery);
+        if let Some(value) = table.get(audience.as_slice())? {
+            let stored = value.value();
+            if stored.len() != AUDIENCE_VALUE_BYTES {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            let content_end = ACCOUNT_BYTES + ContentId::BYTE_LEN;
+            let bytes = u64::from_be_bytes(
+                stored[content_end..content_end + 8]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            total = total
+                .checked_add(bytes)
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "archive attachment size overflow",
+                ))?;
+        }
+    }
+    Ok(total)
+}
+
 /// Removes the audience rows of one DM's files.
 pub(super) fn remove_attachment_rows_in_write(
     write: &redb::WriteTransaction,

@@ -20,6 +20,11 @@ pub async fn scoped_preview_join(
     user_asked: Option<bool>,
     state: Active,
 ) -> Result<ScopedJoinPreviewResponse, CommandError> {
+    // Private mode refuses every preview fetch, as it does for images and metadata. This path
+    // used to dial while the host reported `allowed: false`.
+    if !state.link_previews_allowed() {
+        return Err(CommandError::from_code("link_previews_off"));
+    }
     let dial = if user_asked.unwrap_or(false) {
         hub_app::ScopedPreviewDial::UserAsked
     } else {

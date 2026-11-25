@@ -36,6 +36,7 @@ import { pendingDirectTick } from "./directDeliveryState";
 import { directSendKey, directSendQueue, useDirectPendingStatus } from "./directSendQueue";
 import { highestIncomingArchiveSequence } from "./messagesModel";
 import { MessageInfoDialog } from "./MessageInfoDialog";
+import { selectedMessageText, withSelectedTextCopy } from "./messageSelectionMenu";
 import {
   mobileMenuRowOrigin,
   MobileEmojiSheet,
@@ -652,6 +653,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const [menu, setMenu] = useState<{
     position: ContextMenuPosition;
     anchor: HTMLElement | null;
+    /** The text selected in the row when the menu opened; null for a menu opened without one. */
+    selectedText: string | null;
   } | null>(null);
   const deliveryId = message.deliveryId;
   // A mini app message (note 33, S4): the host's instance for this DM, if it holds one.
@@ -826,12 +829,16 @@ const DirectMessageRow = memo(function DirectMessageRow({
     );
   }, []);
 
-  const copyText = useCallback(() => {
-    void navigator.clipboard.writeText(message.text).then(
+  const copyToClipboard = useCallback((value: string) => {
+    void navigator.clipboard.writeText(value).then(
       () => announceMessage(text.copied),
       () => toast.show({ tone: "danger", title: text.copyFailed }),
     );
-  }, [message.text, text]);
+  }, [text]);
+
+  const copyText = useCallback(() => {
+    copyToClipboard(message.text);
+  }, [copyToClipboard, message.text]);
 
   // Edit in place and delete for everyone (P-MULTI-DEVICE-DM, D4): the reader's own sent DMs.
   const changeable = own && pendingId === null;
@@ -1200,18 +1207,21 @@ const DirectMessageRow = memo(function DirectMessageRow({
           time={time}
           data-pending={pending.state}
           actionsOpen={menu !== null}
-          onContextMenu={
-            pending.state === "failed"
-              ? (event) => {
-                  event.preventDefault();
-                  event.currentTarget.focus({ preventScroll: true });
-                  setMenu({
-                    position: { x: event.clientX, y: event.clientY },
-                    anchor: event.currentTarget,
-                  });
-                }
-              : undefined
-          }
+          onContextMenu={(event) => {
+            const selectedText = selectedMessageText(
+              event.currentTarget,
+              event.target,
+              window.getSelection(),
+            );
+            if (selectedText === null && pending.state !== "failed") return;
+            event.preventDefault();
+            if (selectedText === null) event.currentTarget.focus({ preventScroll: true });
+            setMenu({
+              position: { x: event.clientX, y: event.clientY },
+              anchor: null,
+              selectedText,
+            });
+          }}
           tick={<DeliveryIndicator tick={tick} />}
           reactions={
             pending.state === "failed" ? (
@@ -1259,34 +1269,42 @@ const DirectMessageRow = memo(function DirectMessageRow({
             ) : undefined
           }
         />
-        {pending.state === "failed" && pending.discard !== "pending" && menu !== null && (
+        {menu !== null && pending.discard !== "pending" && (
           <HubContextMenuLayer
             label={text.messageActions}
             position={menu.position}
             anchor={menu.anchor}
             onClose={() => setMenu(null)}
-            items={[
-              ...(pending.discard === undefined && (files.length === 0 || dmSendRetryable(failedCode))
+            items={withSelectedTextCopy(
+              pending.state === "failed"
                 ? [
+                    ...(pending.discard === undefined && (files.length === 0 || dmSendRetryable(failedCode))
+                      ? [
+                          {
+                            id: "retry-send",
+                            label: text.retrySend,
+                            icon: <RotateCcw aria-hidden="true" />,
+                            onSelect: () => directSendQueue.retry(pendingId),
+                          },
+                        ]
+                      : []),
                     {
-                      id: "retry-send",
-                      label: text.retrySend,
-                      icon: <RotateCcw aria-hidden="true" />,
-                      onSelect: () => directSendQueue.retry(pendingId),
+                      id: "discard-send",
+                      label: pending.discard === "failed" ? composerText.discardSendRetry : text.discardMessage,
+                      tone: "danger",
+                      icon: <Trash2 aria-hidden="true" />,
+                      onSelect: () =>
+                        askDiscardSend(confirm, directSendQueue, pendingId, composerText).then(
+                          () => undefined,
+                        ),
                     },
                   ]
-                : []),
-              {
-                id: "discard-send",
-                label: pending.discard === "failed" ? composerText.discardSendRetry : text.discardMessage,
-                tone: "danger",
-                icon: <Trash2 aria-hidden="true" />,
-                onSelect: () =>
-                  askDiscardSend(confirm, directSendQueue, pendingId, composerText).then(
-                    () => undefined,
-                  ),
-              },
-            ]}
+                : [],
+              menu.selectedText,
+              messages.common.textEditing.copy,
+              copyToClipboard,
+              <Copy aria-hidden="true" />,
+            )}
           />
         )}
       </>
@@ -1294,11 +1312,20 @@ const DirectMessageRow = memo(function DirectMessageRow({
   }
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
-    if (!hasMenu || hasTextSelection()) return;
+    const selectedText = selectedMessageText(
+      event.currentTarget,
+      event.target,
+      window.getSelection(),
+    );
+    if (!hasMenu && selectedText === null) return;
     event.preventDefault();
     rowRef.current = event.currentTarget;
-    event.currentTarget.focus({ preventScroll: true });
-    setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
+    if (selectedText === null) event.currentTarget.focus({ preventScroll: true });
+    setMenu({
+      position: { x: event.clientX, y: event.clientY },
+      anchor: null,
+      selectedText,
+    });
   }
 
   function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
@@ -1314,7 +1341,11 @@ const DirectMessageRow = memo(function DirectMessageRow({
     event.preventDefault();
     rowRef.current = event.currentTarget;
     const rect = event.currentTarget.getBoundingClientRect();
-    setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
+    setMenu({
+      position: { x: rect.left, y: rect.bottom },
+      anchor: event.currentTarget,
+      selectedText: null,
+    });
   }
 
   return (
@@ -1387,7 +1418,13 @@ const DirectMessageRow = memo(function DirectMessageRow({
       {menu !== null && (
         <HubContextMenuLayer
           label={text.messageActions}
-          items={menuItems()}
+          items={withSelectedTextCopy(
+            menuItems(),
+            menu.selectedText,
+            messages.common.textEditing.copy,
+            copyToClipboard,
+            <Copy aria-hidden="true" />,
+          )}
           position={menu.position}
           anchor={menu.anchor}
           onClose={() => setMenu(null)}
@@ -1500,9 +1537,4 @@ function DeliveryToolbar({
     ...changeItems,
   ];
   return <HubToolbar items={items} label={text.messageActions} />;
-}
-
-function hasTextSelection(): boolean {
-  const selection = window.getSelection();
-  return selection !== null && !selection.isCollapsed && selection.toString().trim().length > 0;
 }

@@ -1,10 +1,11 @@
 // The answers that Space invitation cards show (test round 1, T7), kept briefly. A card asks for
-// its preview when it scrolls into view, and a timeline mounts the row again each time it scrolls
-// back, so the same answer is kept for a few seconds and one lookup is shared by the cards that ask
-// for the same link at once. The backend keeps its own answer for 30 seconds and reads "joined" and
-// "expired" from local state on every call, so a fresh look (`fresh`, what Join and Try again ask
-// for) is cheap and always tells the state now. A nobody-answered ("unreachable") answer is kept
-// for less time than the rest, and a lookup that failed outright is never kept.
+// its preview only when the reader presses Load preview, Join or Try again; a timeline mounts the
+// row again each time it scrolls back, so the same answer is kept for a few seconds and one lookup
+// is shared by the cards that ask for the same link at once. The backend keeps its own answer for
+// 30 seconds and reads "joined" and "expired" from local state on every call, so a fresh look
+// (`fresh`, what Join and Try again ask for) is cheap and always tells the state now. A
+// nobody-answered ("unreachable") answer is kept for less time than the rest, and a lookup that
+// failed outright is never kept.
 
 import { scopedPreviewJoin, type ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
 
