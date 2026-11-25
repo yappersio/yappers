@@ -137,6 +137,57 @@ fn a_same_text_delivery_replacing_a_friend_copy_keeps_the_record_openable() {
     assert_eq!(open(&device, &message), "the same text");
 }
 
+/// A friend copy may name a different creation time for the same delivery. The authoritative
+/// copy wins it instead of being parked as a conflict and leaving the friend's entry in place.
+#[test]
+fn an_authoritative_copy_replaces_a_friend_copy_with_another_creation_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let device = test_device(65);
+    let account = test_account(65);
+    let peer = test_account(66);
+    let body = text_body("the real text");
+    let friend = CopiedArchiveMessage {
+        sibling_device_id: DeviceId::from_bytes([99; 32]),
+        sibling_device_generation: 1,
+        peer_account_id: peer,
+        direction: LocalMessageDirection::Outgoing,
+        delivery_id: DeliveryId::from_bytes([45; 16]),
+        packet_id: PacketId::from_bytes([45; 32]),
+        created_at_ms: 1000,
+        content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        body: &body,
+    };
+    store
+        .message_archive()
+        .admit_friend_copy(&device, account, friend, 3000, &mut TestEntropy(65))
+        .unwrap();
+    let real = CopiedArchiveMessage {
+        packet_id: PacketId::from_bytes([46; 32]),
+        created_at_ms: 2000,
+        ..friend
+    };
+    assert!(matches!(
+        store
+            .message_archive()
+            .admit_copied(&device, account, real, 3001, &mut TestEntropy(66))
+            .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    let message = store
+        .message_archive()
+        .message(account, friend.delivery_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        message.origin(),
+        crate::message_archive::model::ArchivedMessageOrigin::Delivered
+    );
+    assert_eq!(message.created_at_ms(), 2000);
+    assert_eq!(open(&device, &message), "the real text");
+    super::super::audit::audit(&store.database()).unwrap();
+}
+
 /// M1: a replacement that moves the newest admission forward raises the archive's
 /// `last_admitted_at_ms`, so the full archive audit stays valid.
 #[test]

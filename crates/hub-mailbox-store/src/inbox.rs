@@ -160,12 +160,23 @@ impl Store {
                 continue;
             }
             let next = row.pending_bitmap & !bit;
+            let first_holder = !row.holder_evidence && entry.disposition == AckDisposition::STORED;
             if next == 0 {
-                data::terminalize_copy_tx(tx, &row, false)?;
+                if row.holder_evidence || first_holder {
+                    // Someone stored the body: the mailbox copy may go.
+                    data::terminalize_copy_tx(tx, &row, false)?;
+                } else {
+                    // No holder evidence: the last ACK was NOT_ADDRESSED or REJECTED, often
+                    // for a slot that is dormant now. Keep the body and its ORDER row so the
+                    // returning slot can backfill it; expiry still bounds the stay.
+                    data::update_slot_counts(tx, row.allocation, bit, row.sequence, false)?;
+                    row.pending_bitmap = 0;
+                    row.retained_for_backfill = true;
+                    tables::put(tx, schema::COPY_META, entry.copy_id.as_bytes(), &row)?;
+                }
                 continue;
             }
             data::update_slot_counts(tx, row.allocation, bit, row.sequence, false)?;
-            let first_holder = !row.holder_evidence && entry.disposition == AckDisposition::STORED;
             row.holder_evidence |= first_holder;
             row.pending_bitmap = next;
             tables::put(tx, schema::COPY_META, entry.copy_id.as_bytes(), &row)?;

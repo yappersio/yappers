@@ -1,16 +1,13 @@
 import { Square } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { useStore } from "zustand";
+import { useEffect, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
 import { frameProvider, providerEmbedUrl, type FramePlan } from "./embedModel";
-import { createLinkMetadataController, type LinkPosterState } from "./linkMetadataController";
+import type { LinkPosterState } from "./linkMetadataController";
 import { LinkPlayerPoster } from "./LinkPlayerPoster";
-import { usePreviewsEnabled } from "./linkPreviewsSettingsStore";
 import { useLinkVideoBrowser } from "./linkVideoWindow";
-import { useSeen } from "./useSeen";
 
 export interface ProviderEmbedViewProps {
   plan: FramePlan;
@@ -80,19 +77,13 @@ export function ProviderEmbedView({ plan, playing, poster = { title: null, thumb
 export function ProviderEmbed({ plan, onOpenLink }: {
   plan: FramePlan; onOpenLink(href: string): void;
 }) {
-  const { ref, seen } = useSeen<HTMLDivElement>();
-  const previews = usePreviewsEnabled();
   const [playing, setPlaying] = useState(false);
-  const metadata = useMemo(() => createLinkMetadataController({ href: plan.href }), [plan.href]);
-  useEffect(() => metadata.load(previews && seen), [metadata, previews, seen]);
   useEffect(() => setPlaying(false), [plan.href]);
-  const poster = useStore(metadata.store);
   const browser = useLinkVideoBrowser() && plan.kind === "youtube";
-  return <div ref={ref} data-scope="link-embed-observer"
+  return <div data-scope="link-embed-observer"
     className="hub-has-scope hub-scope-link-embed-observer"
   >
     <ProviderEmbedView plan={plan} playing={playing} browser={browser}
-      poster={previews ? poster : { title: null, thumbnail: null }}
       onPlay={() => setPlaying(true)} onStop={() => setPlaying(false)} onOpenLink={onOpenLink} />
   </div>;
 }

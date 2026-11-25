@@ -4,10 +4,7 @@ use super::{
     history::{LogSubject, remove_log_subject_in_write},
     keys::{ACCOUNT_BYTES, decode_log_subject_key, delivery_index_key, log_subject_key},
     model::MessageArchiveStoreError,
-    usage::{
-        load_conversation_usage_in_write, load_global_usage_in_write, persist_conversation_usage,
-        persist_global_usage, remove_record_in_write,
-    },
+    usage::remove_record_in_write,
 };
 use crate::{StoreError, account_blocks::interval_covers, schema};
 use hub_core::ids::{AccountId, DeliveryId};
@@ -198,12 +195,5 @@ fn remove_message(
         message.delivery_id,
     );
     remove_record_in_write(write, &super::usage::metadata_from_record(message, bytes))?;
-    super::changes::discard_pending_in_write(write, account, peer, target)?;
-    let mut global = load_global_usage_in_write(write)?;
-    global.remove(bytes)?;
-    persist_global_usage(write, global)?;
-    let key = super::keys::conversation_key(account, peer);
-    let mut usage = load_conversation_usage_in_write(write, key)?;
-    usage.remove(bytes)?;
-    persist_conversation_usage(write, key, usage)
+    super::changes::discard_pending_in_write(write, account, peer, target)
 }

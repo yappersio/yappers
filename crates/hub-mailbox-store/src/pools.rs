@@ -6,11 +6,12 @@
 //!   `StoreConfig::request_pool_bytes` or once records plus pools would pass
 //!   the record budget, so the larger per-allocation pools cannot outgrow
 //!   the disk.
-//! - **Youngest first.** A resident public request remembers its sender's
-//!   age (`CopyMetaRow` ext). When a target's public pool is full, a request
-//!   from an older sender displaces the request of the youngest sender, never
-//!   one of equal or greater age, so a flood of fresh endpoints cannot keep
-//!   established senders out.
+//! - **Youngest delivered first.** A resident public request remembers its
+//!   sender's age (`CopyMetaRow` ext). When a target's public pool is full, a
+//!   request from an older sender displaces the youngest sender's *delivered*
+//!   request, never one of equal or greater age and never one no device has
+//!   stored, so a flood of fresh endpoints cannot keep established senders
+//!   out at the cost of an un-ACKed body.
 //!
 //! Both live in `RATES` under tags no other key uses: the total at
 //! `[POOL_TOTAL]`, the age index at `REQUEST_AGE || allocation || age (u16
@@ -143,39 +144,51 @@ pub(crate) fn unindex(tx: &WriteTransaction, row: &CopyMetaRow) -> Result<()> {
     Ok(())
 }
 
-/// Terminalizes the youngest sender's resident public request to
-/// `allocation` when that sender is younger than `age`. False when no
-/// younger request is resident.
+/// Terminalizes the youngest sender's *delivered* resident public request to
+/// `allocation` when that sender is younger than `age`. A request without holder
+/// evidence is never displaced: no device stored it, so its body is the only copy.
+/// False when no younger delivered request is resident.
 pub(crate) fn displace_younger(
     tx: &WriteTransaction,
     allocation: AllocationId,
     age: u16,
 ) -> Result<bool> {
     let prefix = age_prefix(allocation);
-    let Some((key, value)) = tables::scan_prefix(tx, schema::RATES, &prefix, None, 1, 1024)?
-        .into_iter()
-        .next()
-    else {
-        return Ok(false);
-    };
-    let youngest = key
-        .get(33..35)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(u16::from_be_bytes)
-        .ok_or(StoreError::Integrity)?;
-    if youngest >= age {
-        return Ok(false);
-    }
-    let id = CopyId::from_bytes(value.try_into().map_err(|_| StoreError::Integrity)?);
-    match data::metadata(tx, id)? {
-        Some(row) if row.pool == PoolKind::PUBLIC && row.allocation == allocation => {
-            data::terminalize_copy_tx(tx, &row, false)?;
-            Ok(true)
+    // The age index holds at most the resident pool; a stale entry is dropped as we pass it.
+    let rows = tables::scan_prefix(
+        tx,
+        schema::RATES,
+        &prefix,
+        None,
+        usize::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap_or(usize::MAX),
+        data::TURN_BYTES,
+    )?;
+    for (key, value) in rows {
+        let youngest = key
+            .get(33..35)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u16::from_be_bytes)
+            .ok_or(StoreError::Integrity)?;
+        if youngest >= age {
+            return Ok(false);
         }
-        // An entry without its copy cannot hold space; drop it.
-        _ => {
-            tables::delete(tx, schema::RATES, &key)?;
-            Ok(false)
+        let id = CopyId::from_bytes(value.try_into().map_err(|_| StoreError::Integrity)?);
+        match data::metadata(tx, id)? {
+            Some(row)
+                if row.pool == PoolKind::PUBLIC
+                    && row.allocation == allocation
+                    && row.holder_evidence =>
+            {
+                data::terminalize_copy_tx(tx, &row, false)?;
+                return Ok(true);
+            }
+            // Not delivered: it may not make room. Keep looking for a delivered copy.
+            Some(row) if row.pool == PoolKind::PUBLIC && row.allocation == allocation => {}
+            // An entry without its copy cannot hold space; drop it.
+            _ => {
+                tables::delete(tx, schema::RATES, &key)?;
+            }
         }
     }
+    Ok(false)
 }

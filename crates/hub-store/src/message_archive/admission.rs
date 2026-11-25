@@ -628,12 +628,14 @@ fn prepare_over_existing(
         return Ok(PreparedMessageArchiveInsert::existing(existing, encoded));
     }
     if existing.is_friend_copy() {
+        // A friend's copy names its own creation time and packet. The authoritative copy wins
+        // them, including a different creation time: keeping the friend's would hide the real
+        // timeline position and let a conflicting authoritative entry stay parked.
         let selectors_match = existing.device_id == device.device_id()
             && existing.device_generation == device.generation()
             && existing.peer_account_id == identity.peer_account_id
             && existing.direction == identity.direction
-            && existing.delivery_id == identity.delivery_id
-            && existing.created_at_ms == identity.created_at_ms;
+            && existing.delivery_id == identity.delivery_id;
         if !selectors_match {
             return Err(MessageArchiveStoreError::DeliveryConflict);
         }
@@ -656,6 +658,7 @@ fn prepare_over_existing(
             origin: ArchivedMessageOrigin::Delivered,
             sealed,
             packet_id: identity.packet_id,
+            created_at_ms: identity.created_at_ms,
             admitted_at_ms,
             ..existing
         };
@@ -1015,6 +1018,17 @@ fn apply_prepared_in_write(
     global.last_admitted_at_ms = message.admitted_at_ms;
     global.add(encoded_bytes)?;
     conversation_usage.add(encoded_bytes)?;
+    if message.direction == LocalMessageDirection::Incoming {
+        let attachment_bytes = attachments
+            .iter()
+            .try_fold(0_u64, |total, attachment| {
+                total.checked_add(attachment.ciphertext_bytes)
+            })
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "archive attachment size overflow",
+            ))?;
+        conversation_usage.add_incoming_attachments(attachment_bytes)?;
+    }
     persist_conversation_usage(write, conversation, conversation_usage)?;
     persist_global_usage(write, global)?;
     if let Some(edit) = settled.edit {
@@ -1059,11 +1073,47 @@ fn apply_replacement_in_write(
         return Err(MessageArchiveStoreError::PreparedStateChanged);
     }
     let new_len = replacement.encoded.len();
+    let previous_attachment_bytes = super::attachments::delivery_attachment_bytes_in_write(
+        write,
+        message.account_id,
+        message.delivery_id,
+    )?;
+    let new_attachment_bytes = replacement
+        .attachments
+        .iter()
+        .try_fold(0_u64, |total, attachment| {
+            total.checked_add(attachment.ciphertext_bytes)
+        })
+        .ok_or(MessageArchiveStoreError::Corrupt(
+            "archive attachment size overflow",
+        ))?;
     super::attachments::remove_attachment_rows_in_write(
         write,
         message.account_id,
         message.delivery_id,
     )?;
+    if previous.created_at_ms != message.created_at_ms {
+        let mut timeline = write.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
+        timeline.remove(
+            timeline_key(
+                message.account_id,
+                message.peer_account_id,
+                previous.created_at_ms,
+                previous.archive_seq,
+            )
+            .as_slice(),
+        )?;
+        timeline.insert(
+            timeline_key(
+                message.account_id,
+                message.peer_account_id,
+                message.created_at_ms,
+                message.archive_seq,
+            )
+            .as_slice(),
+            message.delivery_id.as_bytes().as_slice(),
+        )?;
+    }
     write
         .open_table(schema::MESSAGE_ARCHIVE_RECORDS)?
         .insert(key.as_slice(), replacement.encoded)?;
@@ -1083,6 +1133,21 @@ fn apply_replacement_in_write(
     let conversation = conversation_key(message.account_id, message.peer_account_id);
     let mut conversation_usage = load_conversation_usage_in_write(write, conversation)?;
     conversation_usage.bytes = adjust_usage_bytes(conversation_usage.bytes, previous_len, new_len)?;
+    let old_incoming = previous.direction == LocalMessageDirection::Incoming;
+    let new_incoming = message.direction == LocalMessageDirection::Incoming;
+    conversation_usage.incoming_attachment_bytes = adjust_usage_u64(
+        conversation_usage.incoming_attachment_bytes,
+        if old_incoming {
+            previous_attachment_bytes
+        } else {
+            0
+        },
+        if new_incoming {
+            new_attachment_bytes
+        } else {
+            0
+        },
+    )?;
     persist_conversation_usage(write, conversation, conversation_usage)?;
     persist_global_usage(write, global)?;
     Ok(())
@@ -1097,8 +1162,12 @@ fn adjust_usage_bytes(
         .map_err(|_| MessageArchiveStoreError::Corrupt("archive record size overflow"))?;
     let new_len = u64::try_from(new_len)
         .map_err(|_| MessageArchiveStoreError::Corrupt("archive record size overflow"))?;
-    held.saturating_sub(previous_len)
-        .checked_add(new_len)
+    adjust_usage_u64(held, previous_len, new_len)
+}
+
+fn adjust_usage_u64(held: u64, previous: u64, new: u64) -> Result<u64, MessageArchiveStoreError> {
+    held.saturating_sub(previous)
+        .checked_add(new)
         .ok_or(MessageArchiveStoreError::Corrupt("archive usage overflow"))
 }
 

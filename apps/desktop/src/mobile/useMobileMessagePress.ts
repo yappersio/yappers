@@ -42,7 +42,10 @@ export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = f
       pending.current = { x, y, target, timer: setTimeout(() => {
         cancel();
         if (!target.isConnected) return;
-        window.getSelection()?.removeAllRanges();
+        const selection = window.getSelection();
+        if (selection !== null && (selection.isCollapsed || selection.toString().length === 0)) {
+          selection.removeAllRanges();
+        }
         mobileHaptic("longPress");
         target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
         lastOpened.current = performance.now();

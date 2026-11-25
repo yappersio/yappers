@@ -104,6 +104,9 @@ webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 # The platform smoke's native window count (`webxdc_e2e_native_windows`): the
 # version wry and Tauri already lock; nothing new is fetched.
 gtk = "=0.18.2"
+# The delivered-notification handles the plugin drops (`system_notification.rs`):
+# notify-rust is already the plugin's Linux backend at this exact version.
+notify-rust = "=4.18.1"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
 hub-audio-platform.workspace = true

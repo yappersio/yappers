@@ -37,7 +37,14 @@ textarea,
   -webkit-touch-callout: default;
 }
 
+/* Selectable text keeps the phone's own selection and callout too. */
 [data-selectable],
+[data-user-text] {
+  -webkit-touch-callout: default;
+}
+
+[data-selectable],
+[data-user-text],
 [role="alert"],
 [role="status"],
 [data-part="error"],
