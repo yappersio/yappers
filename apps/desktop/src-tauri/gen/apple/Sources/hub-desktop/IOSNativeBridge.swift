@@ -206,7 +206,9 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     case "notifications.context":
       let prior = notificationContext["accountId"] as? String
       let account = args["accountId"] as? String
-      if prior != account || args["enabled"] as? Bool != true || args["doNotDisturb"] as? Bool == true || args["resetQueued"] as? Bool == true {
+      if prior != account || args["enabled"] as? Bool != true || args["doNotDisturb"] as? Bool == true
+        || args["resetQueued"] as? Bool == true
+        || (args["locked"] as? Bool == true && notificationContext["locked"] as? Bool != true) {
         clearNotifications()
       }
       notificationContext = args

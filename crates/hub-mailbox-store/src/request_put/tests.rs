@@ -3,7 +3,7 @@
 
 use crate::{
     StoreError, counters,
-    put::Placement,
+    put::{Placement, tests::ack},
     records::fixtures::{publication, publish},
     schema, tables,
     test_support::Fixture,
@@ -14,6 +14,7 @@ use hub_core::{
     mailbox::{
         copy::{Copy, CopyHeader, SizeClass, Wake},
         ids::{CopyId, GrantId},
+        inbox::{Ack, AckDisposition, AckEntry},
         records::{RecordKind, RecoveryEnabled, RequestPolicy},
         request::{RequestBootstrap, RequestEntry},
         requests::RequestPut,
@@ -264,6 +265,33 @@ fn resident_copy(fixture: &Fixture, id: [u8; 32]) -> bool {
         .store
         .read(|tx| Ok(tables::raw_get(tx, schema::COPY_META, &id)?.is_some()))
         .unwrap()
+}
+
+/// Marks one resident pool copy as stored on slot zero, leaving it resident
+/// for the other slot. Delivered requests are the only displacement victims.
+fn deliver(fixture: &Fixture, copy: [u8; 32], request: u8) {
+    let ack = Ack {
+        entries: BoundedVec::new(vec![
+            CanonicalBytes::from_value(&AckEntry {
+                copy_id: CopyId::from_bytes(copy),
+                disposition: AckDisposition::STORED,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    fixture
+        .store
+        .ack(
+            fixture.clock,
+            &fixture.actors[0],
+            &fixture.context(0, request),
+            &ack,
+        )
+        .unwrap()
+        .into_outcome();
 }
 
 /// Records `items` public requests from `requester` to the fixture's
@@ -751,8 +779,91 @@ fn young_senders_pay_a_targets_load_and_established_ones_do_not() {
     assert_eq!(floor(old), 0);
 }
 
-/// A full public pool refuses a newcomer explicitly and keeps every resident
-/// request; it never terminalizes one whose sender was told COMMITTED.
+/// A full pool displaces a delivered request so a newcomer can land. With
+/// every sender holding one request, the delivered one is the only eligible
+/// victim; an undelivered body is never dropped.
+#[test]
+fn a_full_public_pool_displaces_the_youngest_delivered_senders_request() {
+    let fixture = Fixture::new(2);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    let last = u32::try_from(today).unwrap();
+    let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
+    // The first request comes from a fresh endpoint, the rest from aged ones. It is
+    // delivered (STORED on one slot) so releasing it cannot lose its only body.
+    fixture
+        .store
+        .request_put(
+            fixture.clock,
+            &requester(&fixture, 1, 1),
+            &public_from(&fixture, 1, 9, 1, [1; 32], 0),
+        )
+        .unwrap()
+        .into_outcome();
+    ack(
+        &fixture,
+        0,
+        1,
+        hub_core::mailbox::inbox::AckDisposition::STORED,
+    );
+    for id in 2..=pool + 1 {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            last,
+        );
+        let reply = fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
+            )
+            .unwrap();
+        assert_eq!(
+            reply.outcome().state,
+            hub_core::mailbox::replies::PutState::COMMITTED
+        );
+    }
+    let resident = |id: u8| {
+        fixture
+            .store
+            .read(|tx| Ok(tables::raw_get(tx, schema::COPY_META, &[id; 32])?.is_some()))
+            .unwrap()
+    };
+    assert!(!resident(1), "the delivered request made room");
+    assert!(resident(2) && resident(pool + 1));
+    // Every remaining request is undelivered, so no further displacement is safe.
+    let late = pool + 2;
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        [late; 32],
+        today - 5,
+        last,
+    );
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, late, late),
+            &public_from(&fixture, late, 9, late, [late; 32], 0)
+        ),
+        Err(StoreError::Quota)
+    ));
+    let usage = fixture
+        .store
+        .read(|tx| counters::allocation_usage(tx, fixture.allocation))
+        .unwrap();
+    assert_eq!(
+        u32::from(usage.request_public_items),
+        crate::policy::PUBLIC_POOL_ITEMS
+    );
+}
+
+/// A full public pool with no delivered request refuses a newcomer instead of
+/// dropping unread mail.
 #[test]
 fn a_full_public_pool_refuses_instead_of_displacing_a_resident_request() {
     let fixture = Fixture::new(1);
@@ -812,6 +923,76 @@ fn a_full_public_pool_refuses_instead_of_displacing_a_resident_request() {
         u32::from(usage.request_public_items),
         crate::policy::PUBLIC_POOL_ITEMS
     );
+}
+
+/// A full public pool must not displace a request no device has stored: its
+/// body is the only copy, and losing it also hides the loss from the sender's
+/// retry. The older sender is refused instead.
+#[test]
+fn a_full_public_pool_never_displaces_an_un_acknowledged_request() {
+    let fixture = Fixture::new(2);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    let last = u32::try_from(today).unwrap();
+    let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
+    // The youngest request is un-ACKed; every later resident is aged.
+    fixture
+        .store
+        .request_put(
+            fixture.clock,
+            &requester(&fixture, 1, 1),
+            &public_from(&fixture, 1, 9, 1, [1; 32], 0),
+        )
+        .unwrap()
+        .into_outcome();
+    for id in 2..=pool {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            last,
+        );
+        fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
+            )
+            .unwrap()
+            .into_outcome();
+    }
+    let late = pool + 1;
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        [late; 32],
+        today - 5,
+        last,
+    );
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, late, late),
+            &public_from(&fixture, late, 9, late, [late; 32], 0),
+        ),
+        Err(StoreError::Quota)
+    ));
+    fixture
+        .store
+        .read(|tx| {
+            assert!(
+                tables::raw_get(tx, schema::COPY_META, &[1; 32])?.is_some(),
+                "the un-ACKed request body was displaced"
+            );
+            assert!(
+                tables::raw_get(tx, schema::COPY_BODIES, &[1; 32])?.is_some(),
+                "the only copy of the request body was deleted"
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 /// An aged sender cannot silently delete a fresh resident request and tell its
@@ -966,11 +1147,11 @@ fn one_thousand_sybil_requests_leave_a_real_request_resident() {
     );
 }
 
-/// A full pool makes room from the heaviest sender's oldest request, never
-/// from a sender that holds just one.
+/// A full pool makes room from the heaviest senders' oldest delivered
+/// request. Undelivered requests are never displaced.
 #[test]
-fn a_full_pool_evicts_the_heaviest_senders_oldest_request() {
-    let fixture = Fixture::new(1);
+fn a_full_pool_evicts_the_heaviest_senders_oldest_delivered_request() {
+    let fixture = Fixture::new(2);
     install(&fixture, &policy(&fixture, 9, true), 1);
     let per_sender = crate::policy::PUBLIC_POOL_ITEMS / 8;
     for sender in 1..=6_u8 {
@@ -998,6 +1179,7 @@ fn a_full_pool_evicts_the_heaviest_senders_oldest_request() {
     }
     let oldest = seeded(1_000);
     assert!(resident_copy(&fixture, oldest));
+    deliver(&fixture, oldest, 60);
     let late = [120; 32];
     set_sender_row(
         &fixture,

@@ -63,9 +63,16 @@ pub const WEBXDC_UPDATE_BURST: u64 = 60;
 /// See [`WEBXDC_UPDATE_BURST`].
 pub const WEBXDC_UPDATE_SPACING_MS: u64 = 1_000;
 
-/// The most stored updates one read of an instance returns: a page, not a
-/// bound on what an instance holds.
+/// The most stored updates one read of an instance returns.
 pub const WEBXDC_UPDATE_PAGE: usize = 2_000;
+
+/// The most updates one instance keeps. Past it the oldest rows go first, so a remote author
+/// cannot fill the disk with an endless state log.
+pub const WEBXDC_UPDATES_PER_INSTANCE: u64 = 2_000;
+
+/// The most sealed bytes one instance's stored updates keep. The count bound is the usual
+/// limit; this one stops a stream of maximum-size payloads sooner.
+pub const WEBXDC_UPDATE_BYTES_PER_INSTANCE: u64 = 32 * 1024 * 1024;
 
 /// Whether an update of per-device `sequence`, signed at `signed_at_ms`, keeps
 /// the pace of an instance created at `anchor_ms` (see

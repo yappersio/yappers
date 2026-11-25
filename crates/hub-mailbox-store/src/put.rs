@@ -35,7 +35,7 @@ pub(crate) struct Placement<'a> {
     pub(crate) author_slot: Option<SlotId>,
     pub(crate) grant: Option<&'a Grant>,
     pub(crate) pool: PoolKind,
-    /// A public request's transport sender (`pools.rs`).
+    /// A pool request's transport sender (`pools.rs`).
     pub(crate) sender: Option<[u8; 32]>,
 }
 
@@ -310,6 +310,7 @@ impl Store {
             charged_bytes: charge,
             author_slot: placement.author_slot,
             pool: placement.pool,
+            retained_for_backfill: false,
             ext: hub_core::mailbox::storage_types::data_rows::CopyMetaExtensions {
                 sender: placement.sender,
                 ..Default::default()

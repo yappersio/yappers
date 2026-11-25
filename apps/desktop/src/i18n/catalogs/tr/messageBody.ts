@@ -72,6 +72,8 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
   // Embeds under a message: images, YouTube videos and video links.
   embed: {
     openImage: (name) => `${name} görselini aç`,
+    loadImage: "Görseli yükle",
+    loadPreview: "Önizlemeyi yükle",
     loadingImage: "Görsel yükleniyor…",
     failures: {
       unavailable: "Görsel yüklenemedi.",

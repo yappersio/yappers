@@ -23,21 +23,21 @@ crate::codec::extensions! {
     /// Optional resident-metadata fields; every one is ignorable.
     pub struct CopyMetaExtensions {
         /// A pool request's transport sender, so each sender's resident share
-        /// stays fair and displacement never drops a sender's only request.
+        /// stays fair and only delivered requests are ever displaced.
         2 => sender: [u8; 32],
     }
 }
 
 mailbox_body! {
     /// Mutable physical half of a resident copy; its immutable Copy is stored separately.
-    CopyMetaRow, max=282, ext=64, ext_type=CopyMetaExtensions, {
+    CopyMetaRow, max=283, ext=64, ext_type=CopyMetaExtensions, {
         /// Allocation owning the resident charge and pending positions.
         allocation: AllocationId,
         /// Exact immutable header for bounded Pending scans without loading ciphertext.
         header: CanonicalBytes<CopyHeader, 133>,
         /// Allocation-local monotonic sequence, starting at one.
         sequence: u64,
-        /// Eligible pending slot positions; zero is terminal and not resident.
+        /// Eligible pending slot positions; zero needs `retained_for_backfill`.
         pending_bitmap: u32,
         /// Set only by an eligible slot's durable-stored ACK.
         holder_evidence: bool,
@@ -49,6 +49,9 @@ mailbox_body! {
         author_slot: Option<SlotId>,
         /// Admission pool: 0 ordinary/own-history, 1 public request, 2 invitation.
         pool: PoolKind,
+        /// No slot has a pending position now, but no STORED ACK exists: the body waits
+        /// for a dormant slot's backfill instead of being terminalized.
+        retained_for_backfill: bool,
     }; validate = validate_meta
 }
 
@@ -148,7 +151,7 @@ fn validate_meta(row: &CopyMetaRow) -> Result<(), CanonicalShapeError> {
     }
     let header = row.header.decode().map_err(child_error)?;
     if row.sequence == 0
-        || row.pending_bitmap == 0
+        || (row.pending_bitmap == 0) != row.retained_for_backfill
         || header.grant_id.is_zero() != row.author_slot.is_some()
         || (row.pool != PoolKind::ORDINARY && row.author_slot.is_some())
     {

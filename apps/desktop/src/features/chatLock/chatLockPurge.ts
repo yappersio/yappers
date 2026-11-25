@@ -14,6 +14,7 @@ import { dmDrafts } from "../messages/dmDrafts";
 import { dmSummaryStore } from "../messages/useDmSummaries";
 import { workspaceStore } from "../workspaces/state/workspaceStore";
 import { accountStorage } from "../../shared/storage/scopedStorage";
+import { clearSystemNotifications } from "../../bridge/notificationBridge";
 
 function peersOf(keys: ReadonlySet<ChatKey>): Set<string> {
   return new Set([...keys].filter((key) => key.startsWith("dm:")).map((key) => key.slice(3)));
@@ -44,6 +45,15 @@ export function purgeChatLockTraces(accountId: string, keys: ReadonlySet<ChatKey
   if (keys.size === 0) return;
   const peers = peersOf(keys);
   const rooms = roomsOf(keys);
+
+  // The OS keeps a delivered notice after the app hides the chat. Clear the desktop history of
+  // each locked DM (the host lock command clears every platform's notices as well).
+  for (const peer of peers) {
+    void clearSystemNotifications({
+      accountId,
+      target: { kind: "direct", peerAccountId: peer },
+    }).catch(() => undefined);
+  }
 
   const conversations = conversationStore.getState();
   if (conversations.accountId === accountId) {

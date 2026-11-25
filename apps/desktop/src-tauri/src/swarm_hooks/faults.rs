@@ -96,6 +96,20 @@ pub async fn backup_trust(
         .map_err(|error| code(&error))
 }
 
+/// Stops trusting `peers` with this account's backup, as the settings switch
+/// does when a person turns a friend off.
+pub async fn backup_untrust(
+    state: &DesktopState,
+    account_id: String,
+    peers: Vec<String>,
+) -> Result<(), String> {
+    state
+        .set_desktop_backup_buddies(account_id, peers, false, None)
+        .await
+        .map(|_| ())
+        .map_err(|error| code(&error))
+}
+
 /// Seals a fresh backup for the buddies, as `back_up_to_buddies` does with
 /// the webview's capture (`input`, the command's own JSON).
 pub async fn backup_now(state: &DesktopState, input: Value) -> Result<(), String> {

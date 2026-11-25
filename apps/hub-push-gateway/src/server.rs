@@ -826,11 +826,14 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(results, vec![PushWakeResult::SENT; 64]);
         assert_eq!(fixture.pushed.0.lock().unwrap().len(), 64);
+        // The documented provider bucket is 120 messages/hour with a full
+        // 120-token burst, so one 64-wake batch is never blocked; 1,200 was
+        // the old 10x default and contradicted the security doc.
         let defaults = LimitsSection::default();
         assert_eq!(defaults.message_spacing_ms, 3_000);
-        assert_eq!(defaults.messages_per_hour, 1_200);
+        assert_eq!(defaults.messages_per_hour, 120);
         assert_eq!(defaults.call_spacing_ms, 2_000);
-        assert_eq!(defaults.calls_per_hour, 120);
+        assert_eq!(defaults.calls_per_hour, 30);
     }
 
     #[tokio::test]

@@ -609,8 +609,14 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
             break;
         }
         let topic = index::channel_topic(room_id, channel_id)?;
+        // A windowed purge covers only creates at or after `since_ms`; the covered targets'
+        // own reaction and vote rows go with them below. Only an all-time purge removes every
+        // state the subject holds in the channel.
         if cursor.is_none()
-            && let index::CoveredRows::Author { account_id, .. } = rows
+            && let index::CoveredRows::Author {
+                account_id,
+                since_ms: 0,
+            } = rows
         {
             super::reaction_states::forget_reactor(reactions.rows(), topic, account_id)?;
             super::poll_states::forget_voter(reactions.rows(), room_id, topic, account_id)?;

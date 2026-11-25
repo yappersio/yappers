@@ -11,10 +11,12 @@
 //!   hold an eighth. Each pool keeps a quarter of its slots for senders that
 //!   are not new, so a burst of fresh accounts cannot take the whole pool and
 //!   lock out a real request.
-//! - **Heaviest-first displacement.** A full pool makes room by evicting the
-//!   oldest request of the sender that holds the most, never the only request
-//!   of a sender that sent just one. A sender at its own share is refused
-//!   instead.
+//! - **Delivered-only, heaviest-first displacement.** A full pool makes room
+//!   only from a request some device has stored (`holder_evidence`): an
+//!   un-ACKed body is the only copy and is never dropped. Among the senders
+//!   that hold the most requests, the oldest delivered request is displaced.
+//!   A sender at its own share, or a pool with no delivered request from the
+//!   heaviest senders, refuses the newcomer.
 //!
 //! The store-wide total lives in `RATES` at `[POOL_TOTAL]`; the sender index
 //! at `[REQUEST_SHARE] || allocation || pool || sender || day || sequence ||
@@ -220,8 +222,8 @@ fn reserved_end(items: u32) -> usize {
 }
 
 /// Admits one request of `charge` bytes into `pool`, enforcing the per-sender
-/// shares and, when the pool is full, evicting the oldest request of the
-/// heaviest sender that holds more than one. A sender younger than
+/// shares and, when the pool is full, displacing the oldest delivered request
+/// of the senders that hold the most. A sender younger than
 /// `work_floor::YOUNG_SENDER_DAYS` gets the new sender share.
 pub(crate) fn ensure_room(
     tx: &WriteTransaction,
@@ -259,38 +261,48 @@ pub(crate) fn ensure_room(
     if quota::fits(&data::scope_usage(tx, scope)?, items, bytes, charge) {
         return Ok(());
     }
-    // Group by sender from the oldest-first index. The first entry of each
-    // sender is its oldest request.
-    let mut candidates = BTreeMap::<[u8; 32], (usize, u32, u64, CopyId)>::new();
+    // Group every resident by sender, oldest first. Only senders that hold
+    // the most requests may make room; their oldest *delivered* request is
+    // the victim. A body no device stored is never dropped.
+    let mut groups = BTreeMap::<[u8; 32], Vec<&Share>>::new();
     for share in &resident {
-        if share.sender == *sender {
+        if share.sender != *sender {
+            groups.entry(share.sender).or_default().push(share);
+        }
+    }
+    let heaviest = groups
+        .values()
+        .map(Vec::len)
+        .max()
+        .ok_or(StoreError::Quota)?;
+    let mut victim: Option<(u32, u64, [u8; 32], CopyId)> = None;
+    for (candidate, group) in &groups {
+        if group.len() != heaviest {
             continue;
         }
-        let candidate =
-            candidates
-                .entry(share.sender)
-                .or_insert((0, share.day, share.sequence, share.copy));
-        candidate.0 = candidate.0.checked_add(1).ok_or(StoreError::Integrity)?;
+        for share in group {
+            let row = data::metadata(tx, share.copy)?.ok_or(StoreError::Integrity)?;
+            if row.pool != pool || row.allocation != allocation {
+                return Err(StoreError::Integrity);
+            }
+            if !row.holder_evidence {
+                continue;
+            }
+            let entry = (share.day, share.sequence, *candidate, share.copy);
+            if victim.is_none_or(|best| (entry.0, entry.1, entry.2) < (best.0, best.1, best.2)) {
+                victim = Some(entry);
+            }
+            break;
+        }
     }
-    let victim = candidates
-        .into_iter()
-        .filter(|(_, (count, _, _, _))| *count > 1)
-        .max_by(|a, b| {
-            a.1.0
-                .cmp(&b.1.0)
-                .then_with(|| b.1.1.cmp(&a.1.1))
-                .then_with(|| b.1.2.cmp(&a.1.2))
-                .then_with(|| b.0.cmp(&a.0))
-        })
-        .map(|(_, (_, _, _, copy))| copy)
-        .ok_or(StoreError::Quota)?;
-    let row = data::metadata(tx, victim)?.ok_or(StoreError::Integrity)?;
-    if row.pool != pool || row.allocation != allocation {
+    let (_, _, _, copy) = victim.ok_or(StoreError::Quota)?;
+    let row = data::metadata(tx, copy)?.ok_or(StoreError::Integrity)?;
+    if row.pool != pool || row.allocation != allocation || !row.holder_evidence {
         return Err(StoreError::Integrity);
     }
-    // A dropped pool request was never delivered: release its terminal
-    // reservation so its sender may retry instead of seeing a false COMMITTED.
-    data::terminalize_copy_tx(tx, &row, true)?;
+    // A delivered request already has a holder; its retry stays COMMITTED
+    // through the retained tombstone instead of being delivered twice.
+    data::terminalize_copy_tx(tx, &row, false)?;
     if quota::fits(&data::scope_usage(tx, scope)?, items, bytes, charge) {
         Ok(())
     } else {

@@ -317,6 +317,25 @@ pub struct BlockRecord {
 pub struct Ledger {
     pub coverage: BTreeMap<u8, bool>,
     pub started_at: u64,
+    /// A life run keeps its own friend, device, block and membership ledger;
+    /// the fixed verifier leaves those to the life oracle.
+    #[serde(default)]
+    pub life: bool,
+    /// Life-mode expected app device ids per plan account (spares omitted
+    /// unless paired), and the expected accepted friends as app ids.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub life_devices: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub life_friends: BTreeMap<String, BTreeSet<String>>,
+    /// Planned spare plan-device ids that never paired.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub life_unpaired: BTreeSet<String>,
+    /// Plan devices removed from their account during the run.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub life_removed_devices: BTreeSet<String>,
+    /// App device ids left half-registered by a failed spare pairing.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub life_ignored_device_ids: BTreeSet<String>,
     pub phases: Vec<(String, u64, Option<u64>)>,
     pub activity_start: Option<u64>,
     pub devices: BTreeMap<String, DeviceRecord>,

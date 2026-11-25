@@ -19,10 +19,10 @@ export function MobilePersonCard({ contact, name, status, presence, busy, onMess
     <h2 id="mobile-person-profile-title">{messages.messages.profileEyebrow}</h2>
     <ProfileBannerArt accountId={contact.accountId} banner={contact.profile?.banner} />
     <div className="mobile-person-identity"><ProfileAvatar accountId={contact.accountId} name={shownName} size="xl" presence={presence} />
-      <div><h3 dir="auto">{shownName}</h3>{status && <p dir="auto">{status}</p>}</div>
+      <div><h3 dir="auto" data-user-text="">{shownName}</h3>{status && <p dir="auto" data-user-text="">{status}</p>}</div>
     </div>
     <AccountIdentity accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null} />
-    {contact.profile?.about && <p className="mobile-person-about" dir="auto">{contact.profile.about}</p>}
+    {contact.profile?.about && <p className="mobile-person-about" dir="auto" data-user-text="">{contact.profile.about}</p>}
     <BackupBuddyProfile peer={contact.accountId} name={name} />
     <div className="mobile-person-actions">
       {contact.state === "accepted" && <><HubButton variant="primary" onClick={onMessage}>{text.message}</HubButton>
@@ -46,10 +46,10 @@ export function MobilePublicProfile({ accountId, name, status, about, banner, pr
   return <section className="mobile-person-card">
     <ProfileBannerArt accountId={accountId} banner={banner} />
     <div className="mobile-person-identity"><ProfileAvatar accountId={accountId} name={shownName} size="xl" presence={presence} />
-      <div><h3 dir="auto">{shownName}</h3>{status && <p dir="auto">{status}</p>}</div>
+      <div><h3 dir="auto" data-user-text="">{shownName}</h3>{status && <p dir="auto" data-user-text="">{status}</p>}</div>
     </div>
     <AccountIdentity accountId={accountId} claimedName={name} />
-    {about && <p className="mobile-person-about" dir="auto">{about}</p>}
+    {about && <p className="mobile-person-about" dir="auto" data-user-text="">{about}</p>}
     <BackupBuddyProfile peer={accountId} name={name} />
   </section>;
 }
