@@ -122,11 +122,15 @@ pub(super) fn crossed_request(
     };
     let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
     let records = document.records()?;
+    let generation_start = request_generation_start(app, local, peer, &records)?;
     // The common case is no crossed request: return before the account-wide evidence load.
     let has_outgoing = records.iter().any(|record| {
         record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST
-            && decode_canonical_body::<RequestPlain>(record.value.as_slice())
-                .is_ok_and(|request| request.sender == local && request.recipient == peer)
+            && decode_canonical_body::<RequestPlain>(record.value.as_slice()).is_ok_and(|request| {
+                request.sender == local
+                    && request.recipient == peer
+                    && request.created_at > generation_start
+            })
     });
     if !has_outgoing {
         return Ok(None);
@@ -168,16 +172,13 @@ pub(super) fn crossed_request(
     if outgoing.is_empty() {
         return Ok(None);
     }
-    let blocks = app.store().account_block_intervals(local, peer)?;
     let restored_ignores = app.store().restored_ignores(local)?;
     let live_own_request = outgoing.iter().any(|(id, created_at)| {
         !answered.contains(id)
+            && *created_at > generation_start
             && created_at
                 .checked_add(hub_crypto::mailbox::REQUEST_LIFETIME_MS)
                 .is_some_and(|deadline| now_ms < deadline)
-            && !blocks
-                .iter()
-                .any(|interval| interval.blocked_at_ms > *created_at)
             && restored_ignores
                 .get(&peer)
                 .is_none_or(|ignored_at| *ignored_at <= *created_at)
@@ -189,8 +190,38 @@ pub(super) fn crossed_request(
     Ok(incoming
         .into_iter()
         .filter(|(id, _)| !answered.contains(id))
+        .filter(|(_, request)| request.created_at > generation_start)
         .filter(|(_, request)| request.created_at >= cutoff)
         .max_by_key(|(_, request)| request.created_at))
+}
+
+/// The signed time at which the pair's current request generation began: after its latest
+/// block, unblock, or removal. The contact projection applies the same rule to requests the
+/// operations did not name (a device was offline while they were signed). A crossed request
+/// pairs only inside one generation.
+fn request_generation_start(
+    app: &HubApp,
+    local: AccountId,
+    peer: AccountId,
+    records: &[RelationshipDocumentRecord],
+) -> Result<u64, ResyncError> {
+    let mut start = 0;
+    for interval in app.store().account_block_intervals(local, peer)? {
+        start = start.max(interval.blocked_at_ms);
+        if let Some(unblocked) = interval.unblocked_at_ms {
+            start = start.max(unblocked);
+        }
+    }
+    for record in records {
+        if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+            continue;
+        }
+        let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
+        if event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_REMOVED {
+            start = start.max(event.unsigned.id_body.created_at_ms);
+        }
+    }
+    Ok(start)
 }
 
 /// The newest of `requests` that is not the contact's accepted one, not answered, and not
