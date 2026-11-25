@@ -864,7 +864,6 @@ mod tests {
     }
     #[test]
     fn the_data_fingerprint_skips_operational_tables() {
-        use crate::schema_init::UPDATER_GATE_MIGRATION_KEY;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let before = store.persisted_data_fingerprint().unwrap();
@@ -872,7 +871,7 @@ mod tests {
         write
             .open_table(schema::META)
             .unwrap()
-            .insert(UPDATER_GATE_MIGRATION_KEY, 1)
+            .insert("test-marker", 1)
             .unwrap();
         write
             .open_table(schema::INBOX)

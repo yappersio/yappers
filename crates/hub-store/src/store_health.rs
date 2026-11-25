@@ -436,11 +436,9 @@ impl Store {
     }
 
     /// Runs the checks [`Store::open`] leaves for later, repairs what it may,
-    /// then holds the content to its storage budget, finishes the owner
-    /// locator index build in bounded chunks, and returns every
-    /// finding so far, those of the open included. Runs once per open; a later
-    /// call only returns the findings, and a concurrent one waits for the
-    /// first.
+    /// holds the content to its storage budget, and returns every finding so
+    /// far, those of the open included. Runs once per open; a later call only
+    /// returns the findings, and a concurrent one waits for the first.
     pub fn run_deferred_audits(&self) -> Vec<StoreTableHealth> {
         self.run_deferred_audits_until(&AtomicBool::new(false))
     }
@@ -472,11 +470,9 @@ impl Store {
                         format!("storage budget: {error}"),
                     );
                 }
-                if self.complete_owner_locator_index(cancel) {
-                    self.store_health
-                        .deferred_done
-                        .store(true, Ordering::Release);
-                }
+                self.store_health
+                    .deferred_done
+                    .store(true, Ordering::Release);
             }
         }
         self.table_findings()

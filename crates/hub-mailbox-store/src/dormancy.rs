@@ -9,7 +9,7 @@ use hub_core::{
     mailbox::{
         ids::{AllocationId, SlotId},
         storage_types::{
-            data_rows::{BackfillRetryRow, ClearProgress},
+            data_rows::ClearProgress,
             slots::{BackfillProgress, SlotRecord, SlotState},
         },
     },
@@ -94,11 +94,6 @@ pub(crate) fn schedule_removed_tx(
     slot: SlotId,
     _now: u64,
 ) -> Result<()> {
-    tables::delete(
-        tx,
-        schema::MAINTENANCE,
-        &progress_key(b"backfill-retry", allocation, slot),
-    )?;
     let key = progress_key(b"clear", allocation, slot);
     if tables::raw_get(tx, schema::MAINTENANCE, &key)?.is_none() {
         let tail = counters::allocation_usage(tx, allocation)?

@@ -13,11 +13,6 @@ test-support = []
 # The read-only persisted-row fingerprint the release gate's tools need, without the test
 # oracles or the data-directory guard.
 store-fingerprint = []
-# Local release-gate fixture only: the N+1 updater fixture is built with this feature so its
-# store carries a synthetic next schema and migration step. `build.rs` refuses it without
-# HUB_UPDATER_GATE_FIXTURE=1 in any profile, and the release scripts scan the binary for its
-# marker bytes.
-updater-gate-fixture = []
 # Test-only: the bot swarm's full disk (`src/swarm_hooks.rs`), every database
 # write refused while the swarm says so, and its measurements (redb's own
 # cache counters among them). No shipped crate enables it.

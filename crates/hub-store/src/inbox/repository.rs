@@ -1849,8 +1849,6 @@ pub enum InboxStoreError {
     ReceiptSequenceExhausted,
     #[error("prepared receipt sequence changed before inbox commit")]
     PreparedReceiptStateChanged,
-    #[error("legacy receipt retention is being indexed; retry this delivery later")]
-    RetentionBackfillPending,
     #[error("inbox packet count quota exceeded")]
     CountQuotaExceeded,
     #[error("inbox byte quota exceeded")]

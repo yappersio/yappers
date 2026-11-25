@@ -38,18 +38,6 @@ pub(crate) fn backfill_slot_tx(
             Ok(Some(copy)) => copy,
             Ok(None) => continue,
             Err(error) if tables::unknown(&error) => {
-                let key = progress_key(b"backfill-retry", allocation, slot);
-                let mut retry: BackfillRetryRow = tables::get(tx, schema::MAINTENANCE, &key)?
-                    .unwrap_or(BackfillRetryRow {
-                        allocation,
-                        slot,
-                        first_sequence: sequence,
-                        format_level: hub_core::FORMAT_LEVEL,
-                        ext: Default::default(),
-                    });
-                retry.first_sequence = retry.first_sequence.min(sequence);
-                retry.format_level = hub_core::FORMAT_LEVEL;
-                tables::put(tx, schema::MAINTENANCE, &key, &retry)?;
                 continue;
             }
             Err(error) => return Err(error),
