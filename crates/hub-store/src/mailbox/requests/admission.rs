@@ -87,7 +87,11 @@ impl MailboxRepository<'_> {
             .store
             .relationships()
             .prepare_growth_admission_for_current(receipt, checkpoint, event.peer)?;
-        if !window::has_room(checkpoint, event.peer) {
+        if !window::has_room(
+            checkpoint,
+            event.peer,
+            hub_core::ids::FriendRequestId::from_bytes(request.request_id),
+        ) {
             return Err(MailboxError::Capacity(super::super::MailboxPool::Control));
         }
         let closure =
