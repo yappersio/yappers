@@ -689,47 +689,15 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         now_ms: u64,
         wait: SettleWait,
     ) -> Result<bool, FriendPrivateDecisionError> {
-        self.evict_oldest_pending_inner(device, exclude, now_ms, wait, true)
-    }
-
-    /// A full inbound window makes room for the request now being admitted, so a stranger
-    /// fleet cannot refuse every later peer for a month. The same signed IGNORE+RETIRE is
-    /// used, but no outgoing replacement budget is spent: this path is driven by a
-    /// rate-limited sender and must always let the next distinct peer in.
-    pub(crate) fn evict_oldest_pending_for_incoming(
-        &self,
-        device: &DeviceKeyBundle,
-        exclude: AccountId,
-        now_ms: u64,
-        wait: SettleWait,
-    ) -> Result<bool, FriendPrivateDecisionError> {
-        self.evict_oldest_pending_inner(device, exclude, now_ms, wait, false)
-    }
-
-    fn evict_oldest_pending_inner(
-        &self,
-        device: &DeviceKeyBundle,
-        exclude: AccountId,
-        now_ms: u64,
-        wait: SettleWait,
-        budgeted: bool,
-    ) -> Result<bool, FriendPrivateDecisionError> {
         let identity = self
             .app
             .store()
             .local_identity()?
             .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
         let account = identity.account_id();
-        let mut budget = None;
-        let after = if budgeted {
-            let Some((reserved, after)) = self.app.action_slots.reserve_eviction(account, now_ms)
-            else {
-                return Ok(false);
-            };
-            budget = Some(reserved);
-            after
-        } else {
-            None
+        let Some((mut budget, after)) = self.app.action_slots.reserve_eviction(account, now_ms)
+        else {
+            return Ok(false);
         };
         let (view, receipt) = self.app.friend_view(account, wait)?;
         let page = self
@@ -781,11 +749,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 .set_synced_eviction_cursor(account, legacy.next_document_id);
         }
         let Some((peer, request)) = oldest else {
-            if budgeted {
-                self.app
-                    .action_slots
-                    .eviction_cursor(account, page.next_sequence);
-            }
+            self.app
+                .action_slots
+                .eviction_cursor(account, page.next_sequence);
             return Ok(false);
         };
         // A signed IGNORE is a real mutation even if a racing metadata quota
@@ -798,15 +764,33 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             now_ms,
             wait,
         )?;
-        if let Some(mut budget) = budget {
-            budget.spend();
-            self.app.action_slots.eviction_cursor(account, None);
-            self.app
-                .action_slots
-                .set_synced_eviction_cursor(account, None);
-        }
+        budget.spend();
+        self.app.action_slots.eviction_cursor(account, None);
+        self.app
+            .action_slots
+            .set_synced_eviction_cursor(account, None);
         Ok(self
             .retire_ended_settled(device, peer, now_ms, wait)?
+            .is_some())
+    }
+
+    /// A full inbound window makes room for the current request by locally dropping the
+    /// newest request of the source holding the most pending requests. It never signs an
+    /// IGNORE or RETIRE, never drops a source's only request, and never touches `exclude`.
+    pub(crate) fn evict_newest_pending_for_incoming(
+        &self,
+        exclude: AccountId,
+    ) -> Result<bool, FriendPrivateDecisionError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
+        Ok(self
+            .app
+            .store()
+            .relationships()
+            .evict_newest_pending_from_hot_source(identity.account_id(), exclude)?
             .is_some())
     }
 
@@ -1294,6 +1278,12 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     if !applied {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
+                    // The user decided about this peer: the local drop marker from an
+                    // earlier fair-window eviction is no longer needed.
+                    self.app
+                        .store()
+                        .relationships()
+                        .clear_evicted_inbound(account_id, peer_account)?;
                     // Plan slice S40: the contact's state changed, and a
                     // block ends every Space session with its devices.
                     self.app

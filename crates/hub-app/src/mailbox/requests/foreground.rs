@@ -165,13 +165,7 @@ impl HubApp {
             for event in page.events {
                 match timeout_at(
                     opportunity.deadline(),
-                    self.complete_live_event(
-                        endpoint,
-                        catalog,
-                        opportunity,
-                        event,
-                        Arc::clone(&device),
-                    ),
+                    self.complete_live_event(endpoint, catalog, opportunity, event),
                 )
                 .await
                 {
@@ -244,7 +238,6 @@ impl HubApp {
         catalog: &MailboxCatalog,
         opportunity: &FetchOpportunity,
         event: ClientControlSemanticRow,
-        device: Arc<DeviceKeyBundle>,
     ) -> Result<bool, ControlError> {
         let now = self
             .message_clock()
@@ -307,15 +300,10 @@ impl HubApp {
             })
             .await
             .map_err(|_| ControlError::Blocking)??;
-            let admitted = admit_verified_request(
-                Arc::clone(self),
-                event,
-                now,
-                opportunity.lease(),
-                Arc::clone(&device),
-            )
-            .await
-            .map_err(Box::new)?;
+            let admitted =
+                admit_verified_request(Arc::clone(self), event, now, opportunity.lease())
+                    .await
+                    .map_err(Box::new)?;
             return Ok(matches!(admitted, RequestAdmission::Published { .. }));
         }
         let access = hub_crypto::mailbox::verify_peer_mailbox_access(
@@ -376,15 +364,9 @@ impl HubApp {
         let now = self
             .message_clock()
             .now_ms(hub_core::time::unix_now_ms_saturating());
-        let admitted = admit_verified_request(
-            Arc::clone(self),
-            event,
-            now,
-            opportunity.lease(),
-            Arc::clone(&device),
-        )
-        .await
-        .map_err(Box::new)?;
+        let admitted = admit_verified_request(Arc::clone(self), event, now, opportunity.lease())
+            .await
+            .map_err(Box::new)?;
         Ok(matches!(admitted, RequestAdmission::Published { .. }))
     }
 }

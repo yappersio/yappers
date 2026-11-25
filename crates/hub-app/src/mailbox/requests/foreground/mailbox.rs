@@ -78,13 +78,7 @@ impl HubApp {
                 .now_ms(hub_core::time::unix_now_ms_saturating());
             match timeout_at(
                 opportunity.deadline(),
-                admit_verified_request(
-                    Arc::clone(self),
-                    event,
-                    now,
-                    opportunity.lease(),
-                    Arc::clone(&device),
-                ),
+                admit_verified_request(Arc::clone(self), event, now, opportunity.lease()),
             )
             .await
             {

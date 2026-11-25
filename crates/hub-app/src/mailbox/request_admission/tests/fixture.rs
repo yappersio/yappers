@@ -116,7 +116,6 @@ impl Scene {
             self.event(),
             now,
             opportunity.lease(),
-            Arc::clone(&self.bob.device),
         )
         .await
         .unwrap()

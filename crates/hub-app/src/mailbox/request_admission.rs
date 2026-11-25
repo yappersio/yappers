@@ -2,7 +2,6 @@
 //! bounded disk lane. Raw stages never call this owner or enter DeviceSync (I15).
 use crate::{HubApp, SettleWait};
 use hub_core::mailbox::storage_types::client_ticket::ClientControlSemanticRow;
-use hub_crypto::DeviceKeyBundle;
 use hub_store::mailbox::{MailboxError, MailboxPool, requests::IncomingRequestCommit};
 use std::sync::Arc;
 mod state;
@@ -52,10 +51,9 @@ pub async fn admit_verified_request(
     event: ClientControlSemanticRow,
     now_ms: u64,
     lease: super::fetch::FetchLease,
-    device: Arc<DeviceKeyBundle>,
 ) -> Result<RequestAdmission, RequestAdmissionError> {
     let (account, peer) = (event.account, event.peer);
-    let result = admit_verified_request_once(Arc::clone(&app), event, now_ms, lease, device).await;
+    let result = admit_verified_request_once(Arc::clone(&app), event, now_ms, lease).await;
     log_admission(&app, account, peer, &result);
     result
 }
@@ -119,7 +117,6 @@ async fn admit_verified_request_once(
     event: ClientControlSemanticRow,
     now_ms: u64,
     lease: super::fetch::FetchLease,
-    device: Arc<DeviceKeyBundle>,
 ) -> Result<RequestAdmission, RequestAdmissionError> {
     let resources = app
         .mailbox_resources
@@ -170,22 +167,20 @@ async fn admit_verified_request_once(
                 result,
                 Err(MailboxError::Capacity(MailboxPool::Control))
             ) {
-                // A stranger fleet filled the unanswered window. Retire the oldest pending
-                // request through the same signed IGNORE+RETIRE, then admit this peer against
-                // the projection that now has room.
-                match app.friend_private_decisions().evict_oldest_pending_for_incoming(
-                    &device,
-                    event.peer,
-                    now,
-                    SettleWait::Wait,
-                ) {
-                    Ok(true) => {
-                        let (view, receipt) = app
-                            .friend_view(event.account, SettleWait::Skip)
-                            .map_err(Box::new)?;
-                        result = prepare(&view, &receipt);
-                    }
-                    Ok(false) | Err(_) => {}
+                // A stranger fleet filled the unanswered window. Locally drop the newest
+                // request of the source holding the most pending requests (never a source's
+                // only request and never a signed decision), then admit this peer against
+                // the rebuilt projection.
+                if let Ok(true) = app
+                    .friend_private_decisions()
+                    .evict_newest_pending_for_incoming(event.peer)
+                {
+                    app.prepare_rebuilt_account_view(event.account)
+                        .map_err(Box::new)?;
+                    let (view, receipt) = app
+                        .friend_view(event.account, SettleWait::Skip)
+                        .map_err(Box::new)?;
+                    result = prepare(&view, &receipt);
                 }
             }
             if refresh
