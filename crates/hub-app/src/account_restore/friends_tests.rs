@@ -1206,6 +1206,24 @@ async fn an_owner_who_removes_a_friend_does_not_renew_the_restore_grant() {
     );
 }
 
+/// An expired grant is renewed while the friendship lasts.
+#[tokio::test]
+async fn an_expired_grant_is_renewed_for_a_current_friend() {
+    let Friends { alice, bob } = friends().await;
+    let root = alice_root(&alice);
+    assert!(GrantIssuer::prepare(&alice.app, alice.account_id, &root).is_some());
+    alice
+        .app
+        .store()
+        .record_restore_rendezvous_grant_sent(bob.account_id, 0)
+        .unwrap();
+    let mut issuer = GrantIssuer::prepare(&alice.app, alice.account_id, &root)
+        .expect("an expired grant is due again");
+    let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 5_000);
+    assert_eq!(queued.len(), 1);
+    assert!(issuer.is_done());
+}
+
 /// A registry that counts lookups and holds nothing but what is published to it; a hanging one
 /// never answers a lookup.
 #[derive(Default)]
