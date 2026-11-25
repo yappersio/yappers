@@ -345,7 +345,7 @@ impl RendezvousHandler {
         {
             return Err("restore hint binding");
         }
-        if !self.secrets.verify_holder_hint(hint, self.claimant) {
+        if !self.secrets.verify_holder_hint(hint, self.claimant, now_ms) {
             return Err("restore hint proof");
         }
         let destination = hub_net::endpoint_addr_from_hints(
@@ -446,6 +446,7 @@ pub(crate) fn holder_hint(
         recovered_account_id: grant.owner,
         holder_account_id: grant.holder,
         restore_nonce: locator.nonce,
+        grant_expires_at_ms: grant.expires_at_ms,
         holder_endpoint_id: holder_endpoint,
         expires_at_ms: locator.expires_at_ms,
         direct_addresses,
@@ -651,8 +652,8 @@ pub(crate) fn accepted_contacts(
 fn due_holders(
     app: &crate::HubApp,
     local: AccountId,
-    locator_key: [u8; 32],
-) -> Option<Vec<AccountId>> {
+    now_ms: u64,
+) -> Option<Vec<(AccountId, u64)>> {
     let accepted = accepted_contacts(app, local)?;
     let sent = app.store().restore_rendezvous_grants_sent().ok()?;
     let stale = sent
@@ -663,14 +664,17 @@ fn due_holders(
     if !stale.is_empty() {
         let _ = app.store().forget_restore_rendezvous_grants_sent(&stale);
     }
+    let epoch = hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS;
+    let expires_at_ms = (now_ms / epoch).saturating_add(1).saturating_mul(epoch);
     Some(
         accepted
             .into_iter()
-            .filter(|peer| sent.get(peer) != Some(&locator_key))
+            .filter(|peer| sent.get(peer).is_none_or(|expiry| *expiry <= now_ms))
             .filter(|peer| {
                 app.account_block(local, *peer)
                     .is_ok_and(|block| block.is_none())
             })
+            .map(|peer| (peer, expires_at_ms))
             .collect(),
     )
 }
@@ -698,7 +702,8 @@ fn probe_grant(
         let _ = app.store().forget_restore_rendezvous_grant(peer);
         return None;
     }
-    hub_crypto::open_rendezvous_grant(device, &sealed).ok()
+    let grant = hub_crypto::open_rendezvous_grant(device, &sealed).ok()?;
+    (grant.expires_at_ms > hub_core::time::unix_now_ms_saturating()).then_some(grant)
 }
 
 /// Forgets the held grants whose owners are no longer accepted, unblocked contacts of `local`
@@ -880,6 +885,9 @@ async fn live_locator(
     registry: Arc<dyn ShortCodeRegistry>,
     grant: &RestoreRendezvousGrant,
 ) -> Result<Option<RestoreLocatorBody>, ShortCodeRegistryError> {
+    if grant.expires_at_ms <= hub_core::time::unix_now_ms_saturating() {
+        return Ok(None);
+    }
     let Some(packet) = registry.resolve_packet(&grant.locator_key).await? else {
         return Ok(None);
     };
@@ -928,7 +936,6 @@ async fn send_hint(
 /// does no work for grants; a contact accepted later in the session gets its grant at the next
 /// network start.
 pub(crate) struct GrantIssuer {
-    locator_key: [u8; 32],
     pending: Vec<SignedRestoreRendezvousGrant>,
 }
 
@@ -999,22 +1006,19 @@ impl GrantIssuer {
             return None;
         }
         let secrets = root.restore_rendezvous().ok()?;
-        let locator_key = secrets.locator_key();
-        let pending = due_holders(app, local, locator_key)?
+        let pending = due_holders(app, local, hub_core::time::unix_now_ms_saturating())?
             .into_iter()
-            .filter_map(|peer| secrets.grant_for(peer).ok())
+            .filter_map(|(peer, expires_at_ms)| secrets.grant_for_until(peer, expires_at_ms).ok())
             .filter_map(|grant| root.root().sign_restore_rendezvous_grant(grant).ok())
             .collect::<Vec<_>>();
-        (!pending.is_empty()).then_some(Self {
-            locator_key,
-            pending,
-        })
+        (!pending.is_empty()).then_some(Self { pending })
     }
 
     /// Whether an accepted, unblocked contact of `local` is still owed its grant under
     /// `locator_key`, read without the root, so a start opens the root only when one is.
-    pub(crate) fn due(app: &crate::HubApp, local: AccountId, locator_key: [u8; 32]) -> bool {
-        due_holders(app, local, locator_key).is_some_and(|holders| !holders.is_empty())
+    pub(crate) fn due(app: &crate::HubApp, local: AccountId, _locator_key: [u8; 32]) -> bool {
+        due_holders(app, local, hub_core::time::unix_now_ms_saturating())
+            .is_some_and(|holders| !holders.is_empty())
     }
 
     /// Whether every grant went.
@@ -1042,7 +1046,6 @@ impl GrantIssuer {
             return Vec::new();
         };
         let mut queued = Vec::new();
-        let locator_key = self.locator_key;
         self.pending.retain(|signed| {
             let peer = signed.grant.holder;
             if !is_accepted_friend(app, local, peer) {
@@ -1064,7 +1067,7 @@ impl GrantIssuer {
                 Ok(delivery) => {
                     let _ = app
                         .store()
-                        .record_restore_rendezvous_grant_sent(peer, locator_key);
+                        .record_restore_rendezvous_grant_sent(peer, signed.grant.expires_at_ms);
                     app.signal_delivery_retry_for_new_work(local, peer);
                     queued.push(delivery);
                     false

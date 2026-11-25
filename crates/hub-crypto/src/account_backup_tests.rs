@@ -445,8 +445,7 @@ fn trust_statements_verify_only_under_the_grantors_root_and_exact_body() {
 fn retrieve_requests_bind_the_owner_root_claimant_endpoint_and_holder() {
     use crate::account_backup::verify_backup_retrieve;
     use hub_core::{
-        account_backup_buddy::BackupRetrieveUnsigned, codec::OpaqueExtensions, ids::IrohEndpointId,
-        wire::WireVersion,
+        account_backup_buddy::BackupRetrieveUnsigned, ids::IrohEndpointId, wire::WireVersion,
     };
     let owner = session(WORDS);
     let holder = IrohEndpointId::from_bytes([2; 32]);
@@ -459,20 +458,72 @@ fn retrieve_requests_bind_the_owner_root_claimant_endpoint_and_holder() {
             holder_endpoint_id: holder,
             claimant_endpoint_id: claimant,
             nonce: [5; 32],
-            ext: OpaqueExtensions::default(),
+            ext: hub_core::account_backup_buddy::BackupRetrieveExt {
+                expires_at_ms: Some(
+                    hub_core::time::unix_now_ms_saturating()
+                        + hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS,
+                ),
+                ..Default::default()
+            },
         })
         .unwrap();
-    verify_backup_retrieve(&request, claimant, holder).unwrap();
-    assert!(verify_backup_retrieve(&request, IrohEndpointId::from_bytes([4; 32]), holder).is_err());
+    verify_backup_retrieve(
+        &request,
+        claimant,
+        holder,
+        hub_core::time::unix_now_ms_saturating(),
+    )
+    .unwrap();
     assert!(
-        verify_backup_retrieve(&request, claimant, IrohEndpointId::from_bytes([4; 32])).is_err()
+        verify_backup_retrieve(
+            &request,
+            IrohEndpointId::from_bytes([4; 32]),
+            holder,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .is_err()
+    );
+    assert!(
+        verify_backup_retrieve(
+            &request,
+            claimant,
+            IrohEndpointId::from_bytes([4; 32]),
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .is_err()
     );
     // Only the owner's own root asks for its backup.
+    assert!(
+        verify_backup_retrieve(
+            &request,
+            claimant,
+            holder,
+            request.unsigned.ext.expires_at_ms.unwrap(),
+        )
+        .is_err(),
+        "an old root-signed retrieve is not replayable later"
+    );
     let other = session(OTHER_WORDS);
     let mut stolen = request.clone();
     stolen.unsigned.owner = other.root().account_id();
-    assert!(verify_backup_retrieve(&stolen, claimant, holder).is_err());
+    assert!(
+        verify_backup_retrieve(
+            &stolen,
+            claimant,
+            holder,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .is_err()
+    );
     let mut replayed = request.clone();
     replayed.unsigned.nonce = [6; 32];
-    assert!(verify_backup_retrieve(&replayed, claimant, holder).is_err());
+    assert!(
+        verify_backup_retrieve(
+            &replayed,
+            claimant,
+            holder,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .is_err()
+    );
 }

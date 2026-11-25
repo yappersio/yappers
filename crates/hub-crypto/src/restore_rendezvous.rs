@@ -123,13 +123,51 @@ impl RestoreRendezvousSecrets {
         self.locator.public_key().into_bytes()
     }
 
-    fn holder_secret(&self, holder: AccountId) -> Zeroizing<[u8; 32]> {
-        Zeroizing::new(*blake3::keyed_hash(&self.holder_root, holder.as_bytes()).as_bytes())
+    fn holder_secret(&self, holder: AccountId, expires_at_ms: u64) -> Zeroizing<[u8; 32]> {
+        let mut input = Zeroizing::new([0_u8; 32 + 8]);
+        input[..32].copy_from_slice(holder.as_bytes());
+        input[32..].copy_from_slice(&expires_at_ms.to_be_bytes());
+        Zeroizing::new(*blake3::keyed_hash(&self.holder_root, &input[..]).as_bytes())
     }
 
-    /// The grant that lets the friend `holder` find and answer this account's locator.
+    /// The locator seal key of one grant epoch, derived from the words-derived
+    /// base key so an expired grant cannot decrypt a later restore's locator.
+    fn seal_key_for_epoch(&self, epoch: u64) -> Zeroizing<[u8; 32]> {
+        let mut input = Zeroizing::new([0_u8; 32 + 8]);
+        input[..32].copy_from_slice(&self.seal_key[..]);
+        input[32..].copy_from_slice(&epoch.to_be_bytes());
+        Zeroizing::new(blake3::derive_key(
+            "hub.restore-locator-seal.v2",
+            &input[..],
+        ))
+    }
+
+    fn grant_epoch(expires_at_ms: u64) -> u64 {
+        expires_at_ms.saturating_sub(1)
+            / hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS
+    }
+
+    /// The grant that lets the friend `holder` find and answer this account's locator
+    /// for [`hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS`]
+    /// from now.
     pub fn grant_for(&self, holder: AccountId) -> Result<RestoreRendezvousGrant, CryptoError> {
-        if holder == self.account || holder.as_bytes() == &[0; 32] {
+        let now = hub_core::time::unix_now_ms_saturating();
+        let epoch = hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS;
+        self.grant_for_until(
+            holder,
+            (now / epoch).saturating_add(1).saturating_mul(epoch),
+        )
+    }
+
+    /// The grant that lets `holder` answer until `expires_at_ms`; the holder
+    /// secret is derived from that expiry, so an old grant cannot be presented
+    /// as a renewed one.
+    pub fn grant_for_until(
+        &self,
+        holder: AccountId,
+        expires_at_ms: u64,
+    ) -> Result<RestoreRendezvousGrant, CryptoError> {
+        if holder == self.account || holder.as_bytes() == &[0; 32] || expires_at_ms == 0 {
             return Err(CryptoError::InvalidProtocolBody);
         }
         Ok(RestoreRendezvousGrant {
@@ -137,8 +175,9 @@ impl RestoreRendezvousSecrets {
             owner: self.account,
             holder,
             locator_key: self.locator_key(),
-            seal_key: *self.seal_key,
-            holder_secret: *self.holder_secret(holder),
+            seal_key: *self.seal_key_for_epoch(Self::grant_epoch(expires_at_ms)),
+            holder_secret: *self.holder_secret(holder, expires_at_ms),
+            expires_at_ms,
             ext: OpaqueExtensions::default(),
         })
     }
@@ -157,7 +196,10 @@ impl RestoreRendezvousSecrets {
             encode_canonical_body(body).map_err(|_| CryptoError::InvalidProtocolBody)?;
         let mut nonce = [0_u8; SEAL_NONCE_BYTES];
         entropy.fill(&mut nonce)?;
-        let cipher = XChaCha20Poly1305::new_from_slice(&self.seal_key[..])
+        let epoch =
+            body.issued_at_ms / hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS;
+        let seal_key = self.seal_key_for_epoch(epoch);
+        let cipher = XChaCha20Poly1305::new_from_slice(&seal_key[..])
             .map_err(|_| CryptoError::EncryptionKeyConstructionFailed)?;
         let tag = cipher
             .encrypt_inout_detached(
@@ -189,11 +231,15 @@ impl RestoreRendezvousSecrets {
         &self,
         hint: &RecoveryHolderHint,
         claimant_endpoint_id: IrohEndpointId,
+        now_ms: u64,
     ) -> bool {
-        if hint.recovered_account_id != self.account || hint.holder_account_id == self.account {
+        if hint.recovered_account_id != self.account
+            || hint.holder_account_id == self.account
+            || hint.grant_expires_at_ms <= now_ms
+        {
             return false;
         }
-        let secret = self.holder_secret(hint.holder_account_id);
+        let secret = self.holder_secret(hint.holder_account_id, hint.grant_expires_at_ms);
         // `blake3::Hash` compares in constant time.
         blake3::keyed_hash(&secret, &hint.proof_transcript(claimant_endpoint_id))
             == blake3::Hash::from(hint.holder_proof)
@@ -290,6 +336,8 @@ pub struct SealedRendezvousGrant {
     pub owner: AccountId,
     pub holder: AccountId,
     pub locator_key: [u8; 32],
+    /// When the grant stops authorizing hints.
+    pub expires_at_ms: u64,
     pub device_id: DeviceId,
     pub device_generation: u32,
     /// The seal key, sealed: encapsulated key and ciphertext.
@@ -314,15 +362,17 @@ fn held_grant_aad(
     owner: AccountId,
     holder: AccountId,
     locator_key: &[u8; 32],
+    expires_at_ms: u64,
     role: u8,
     device_id: DeviceId,
     generation: u32,
 ) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(HELD_GRANT_AAD.len() + 32 * 4 + 1 + 4);
+    let mut aad = Vec::with_capacity(HELD_GRANT_AAD.len() + 32 * 4 + 8 + 1 + 4);
     aad.extend_from_slice(HELD_GRANT_AAD);
     aad.extend_from_slice(owner.as_bytes());
     aad.extend_from_slice(holder.as_bytes());
     aad.extend_from_slice(locator_key);
+    aad.extend_from_slice(&expires_at_ms.to_be_bytes());
     aad.push(role);
     aad.extend_from_slice(device_id.as_bytes());
     aad.extend_from_slice(&generation.to_be_bytes());
@@ -344,6 +394,7 @@ pub fn seal_rendezvous_grant(
                 grant.owner,
                 grant.holder,
                 &grant.locator_key,
+                grant.expires_at_ms,
                 role,
                 device.device_id(),
                 device.generation(),
@@ -357,6 +408,7 @@ pub fn seal_rendezvous_grant(
         owner: grant.owner,
         holder: grant.holder,
         locator_key: grant.locator_key,
+        expires_at_ms: grant.expires_at_ms,
         device_id: device.device_id(),
         device_generation: device.generation(),
         seal_key,
@@ -383,6 +435,7 @@ pub fn open_rendezvous_grant(
                 sealed.owner,
                 sealed.holder,
                 &sealed.locator_key,
+                sealed.expires_at_ms,
                 role,
                 device.device_id(),
                 device.generation(),
@@ -398,6 +451,7 @@ pub fn open_rendezvous_grant(
         locator_key: sealed.locator_key,
         seal_key: *seal_key,
         holder_secret: *holder_secret,
+        expires_at_ms: sealed.expires_at_ms,
         ext: OpaqueExtensions::default(),
     };
     grant
@@ -566,7 +620,9 @@ mod tests {
         let text = BASE64URL_NOPAD.encode(account.as_bytes());
         assert!(!contains(&packet, text.as_bytes()));
 
-        let grant = owner.grant_for(AccountId::from_bytes([9; 32])).unwrap();
+        let grant = owner
+            .grant_for_until(AccountId::from_bytes([9; 32]), 1_000_000)
+            .unwrap();
         // Read the TXT strings back out of the DNS message: after the fixed header, the
         // record's name labels and its type, class and TTL come its strings, each with a
         // length byte.
@@ -589,7 +645,7 @@ mod tests {
         assert_eq!(open_restore_locator(&grant, &sealed).unwrap(), locator);
 
         let stranger = secrets(OTHER_WORDS)
-            .grant_for(AccountId::from_bytes([9; 32]))
+            .grant_for_until(AccountId::from_bytes([9; 32]), 1_000_000)
             .unwrap();
         assert!(open_restore_locator(&stranger, &sealed).is_err());
         let mut tampered = sealed.clone();
@@ -657,6 +713,47 @@ mod tests {
         assert!(open_rendezvous_grant(&device, &swapped).is_err());
     }
 
+    /// A grant is bound to its expiry: the holder secret changes when it is
+    /// renewed, an expired grant's hint is refused, and an old grant cannot be
+    /// presented as a renewed one.
+    #[test]
+    fn grants_expire_and_are_bound_to_their_expiry() {
+        let owner = secrets(WORDS);
+        let friend = AccountId::from_bytes([9; 32]);
+        let claimant = IrohEndpointId::from_bytes([4; 32]);
+        let first = owner.grant_for_until(friend, 1_000_000).unwrap();
+        let renewed = owner.grant_for_until(friend, 2_000_000).unwrap();
+        assert_ne!(first.holder_secret, renewed.holder_secret);
+        let mut hint = RecoveryHolderHint {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            recovered_account_id: owner.account_id(),
+            holder_account_id: friend,
+            restore_nonce: [0x77; 32],
+            grant_expires_at_ms: first.expires_at_ms,
+            holder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
+            expires_at_ms: 300_000,
+            direct_addresses: DirectAddresses::new(vec![]).unwrap(),
+            relay_urls: RelayUrls::new(vec![]).unwrap(),
+            holder_proof: [1; 32],
+        };
+        hint.holder_proof = restore_holder_proof(&first, &hint, claimant);
+        assert!(owner.verify_holder_hint(&hint, claimant, 999_999));
+        assert!(!owner.verify_holder_hint(&hint, claimant, 1_000_000));
+        hint.grant_expires_at_ms = 2_000_000;
+        hint.holder_proof = restore_holder_proof(&first, &hint, claimant);
+        assert!(!owner.verify_holder_hint(&hint, claimant, 999_999));
+
+        // A grant for one epoch cannot decrypt the next epoch's locator.
+        let old_epoch = owner.grant_for_until(friend, 1_000_000).unwrap();
+        assert_ne!(
+            old_epoch.seal_key,
+            *owner.seal_key_for_epoch(
+                hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS,
+            )
+        );
+    }
+
     #[test]
     fn only_the_granted_friend_proves_a_hint_for_this_restore() {
         let owner = secrets(WORDS);
@@ -669,28 +766,33 @@ mod tests {
             recovered_account_id: owner.account_id(),
             holder_account_id: friend,
             restore_nonce: [0x77; 32],
+            grant_expires_at_ms: grant.expires_at_ms,
             holder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
             expires_at_ms: 300_000,
             direct_addresses: DirectAddresses::new(vec![]).unwrap(),
             relay_urls: RelayUrls::new(vec![]).unwrap(),
             holder_proof: [1; 32],
         };
-        assert!(!owner.verify_holder_hint(&hint, claimant));
+        assert!(!owner.verify_holder_hint(&hint, claimant, hint.grant_expires_at_ms - 1));
         hint.holder_proof = restore_holder_proof(&grant, &hint, claimant);
-        assert!(owner.verify_holder_hint(&hint, claimant));
-        assert!(!owner.verify_holder_hint(&hint, IrohEndpointId::from_bytes([5; 32])));
+        assert!(owner.verify_holder_hint(&hint, claimant, hint.grant_expires_at_ms - 1));
+        assert!(!owner.verify_holder_hint(
+            &hint,
+            IrohEndpointId::from_bytes([5; 32]),
+            hint.grant_expires_at_ms - 1
+        ));
 
         // A friend cannot answer as another friend, nor a grant of another account as this one.
         let mut as_other = hint.clone();
         as_other.holder_account_id = AccountId::from_bytes([10; 32]);
         as_other.holder_proof = restore_holder_proof(&grant, &as_other, claimant);
-        assert!(!owner.verify_holder_hint(&as_other, claimant));
+        assert!(!owner.verify_holder_hint(&as_other, claimant, as_other.grant_expires_at_ms - 1));
         let stranger = secrets(OTHER_WORDS).grant_for(friend).unwrap();
         let mut forged = hint.clone();
         forged.holder_proof = restore_holder_proof(&stranger, &forged, claimant);
-        assert!(!owner.verify_holder_hint(&forged, claimant));
+        assert!(!owner.verify_holder_hint(&forged, claimant, forged.grant_expires_at_ms - 1));
         let mut moved = hint;
         moved.restore_nonce = [0x78; 32];
-        assert!(!owner.verify_holder_hint(&moved, claimant));
+        assert!(!owner.verify_holder_hint(&moved, claimant, moved.grant_expires_at_ms - 1));
     }
 }

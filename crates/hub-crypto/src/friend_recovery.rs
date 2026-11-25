@@ -14,10 +14,20 @@ pub fn verify_friend_recovery_read(
     request: &hub_core::friend_recovery::RecoveryReadRequest,
     authenticated_claimant: hub_core::ids::IrohEndpointId,
     service: hub_core::ids::IrohEndpointId,
+    now_ms: u64,
 ) -> Result<(), CryptoError> {
     request
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let expires = request
+        .unsigned
+        .ext
+        .expires_at_ms
+        .ok_or(CryptoError::InvalidProtocolBody)?;
+    if expires <= now_ms || expires - now_ms > hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS
+    {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
     if request.unsigned.claimant_endpoint_id != authenticated_claimant
         || request.unsigned.service_endpoint_id != service
     {
@@ -94,7 +104,29 @@ mod tests {
             request.root_signature.as_bytes(),
             golden("read-signature").as_slice()
         );
-        verify_friend_recovery_read(&request, claimant, service).unwrap();
+        let mut fresh = request.clone();
+        fresh.unsigned.ext.expires_at_ms = Some(
+            hub_core::time::unix_now_ms_saturating()
+                + hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS,
+        );
+        let fresh = root.sign_friend_recovery_read(fresh.unsigned).unwrap();
+        verify_friend_recovery_read(
+            &fresh,
+            claimant,
+            service,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .unwrap();
+        assert!(
+            verify_friend_recovery_read(
+                &fresh,
+                claimant,
+                service,
+                fresh.unsigned.ext.expires_at_ms.unwrap(),
+            )
+            .is_err(),
+            "an old root-signed read is not replayable later"
+        );
         let frame = FriendRecoveryFrame {
             kind: FriendRecoveryKind::READ,
             request_id: [4; 16],
@@ -119,14 +151,30 @@ mod tests {
         ] {
             let mut replay = request.clone();
             replay.root_signature = root.sign_mailbox_bytes(&preimage(label, code, &body));
-            assert!(verify_friend_recovery_read(&replay, claimant, service).is_err());
+            assert!(
+                verify_friend_recovery_read(
+                    &replay,
+                    claimant,
+                    service,
+                    hub_core::time::unix_now_ms_saturating(),
+                )
+                .is_err()
+            );
         }
         let mut foreign = request;
         foreign.root_signature =
             crate::RootSigningKey::from_seed(zeroize::Zeroizing::new([10; 32])).sign_mailbox_bytes(
                 &preimage(b"hub.friend-recovery-read-signature.v1", 0x002c, &body),
             );
-        assert!(verify_friend_recovery_read(&foreign, claimant, service).is_err());
+        assert!(
+            verify_friend_recovery_read(
+                &foreign,
+                claimant,
+                service,
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .is_err()
+        );
     }
     #[test]
     fn discovery_opt_in_is_covered_by_the_existing_root_signature() {
@@ -135,11 +183,29 @@ mod tests {
         let mut request: RecoveryReadRequest =
             decode_canonical_body(frame.payload.as_slice()).unwrap();
         request.unsigned.ext.friend_discovery = Some(true);
+        request.unsigned.ext.expires_at_ms = Some(
+            hub_core::time::unix_now_ms_saturating()
+                + hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS,
+        );
         let mut signed = root.sign_friend_recovery_read(request.unsigned).unwrap();
         let claimant = signed.unsigned.claimant_endpoint_id;
         let service = signed.unsigned.service_endpoint_id;
-        verify_friend_recovery_read(&signed, claimant, service).unwrap();
+        verify_friend_recovery_read(
+            &signed,
+            claimant,
+            service,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .unwrap();
         signed.unsigned.ext.friend_discovery = None;
-        assert!(verify_friend_recovery_read(&signed, claimant, service).is_err());
+        assert!(
+            verify_friend_recovery_read(
+                &signed,
+                claimant,
+                service,
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .is_err()
+        );
     }
 }

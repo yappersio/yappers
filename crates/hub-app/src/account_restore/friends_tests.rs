@@ -1003,7 +1003,9 @@ async fn a_root_device_hands_each_friend_one_grant_that_the_friend_keeps() {
     let kept = held_by_bob(&bob, &alice).unwrap();
     assert_eq!(
         kept,
-        secrets(ALICE_WORDS).grant_for(bob.account_id).unwrap()
+        secrets(ALICE_WORDS)
+            .grant_for_until(bob.account_id, kept.expires_at_ms)
+            .unwrap()
     );
     assert_ne!(&kept.locator_key, alice.account_id.as_bytes());
     // A repeated packet changes nothing, and nothing more is due at the next start.
@@ -1034,9 +1036,14 @@ async fn a_keystore_root_signs_the_due_grants_at_the_start_and_only_while_one_is
     let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 2_000);
     assert_eq!(queued.len(), 1);
     try_deliver(&alice, &bob, &queued[0]).unwrap();
+    let kept = held_by_bob(&bob, &alice).unwrap();
     assert_eq!(
         held_by_bob(&bob, &alice),
-        Some(secrets(ALICE_WORDS).grant_for(bob.account_id).unwrap())
+        Some(
+            secrets(ALICE_WORDS)
+                .grant_for_until(bob.account_id, kept.expires_at_ms)
+                .unwrap()
+        )
     );
 
     alice.app.store().vault().reset_vault_open_counts_for_test();
@@ -1157,7 +1164,6 @@ async fn a_blocked_friend_s_grant_is_not_kept_and_a_held_one_goes() {
             .unwrap(),
         0
     );
-
     // While the block stands, a new grant is refused like any packet of the blocked contact,
     // and nothing is kept (the receipt's commit checks the block again).
     let signed = root
@@ -1181,6 +1187,23 @@ async fn a_blocked_friend_s_grant_is_not_kept_and_a_held_one_goes() {
     assert!(try_deliver(&alice, &bob, &again).is_err());
     assert_eq!(held_by_bob(&bob, &alice), None);
     assert!(probe_grant(&bob.app, &bob.device, bob.account_id, alice.account_id).is_none());
+}
+
+/// An owner who removes a friend stops renewing that friend's restore grant.
+#[tokio::test]
+async fn an_owner_who_removes_a_friend_does_not_renew_the_restore_grant() {
+    let Friends { alice, bob } = friends().await;
+    let root = alice_root(&alice);
+    assert!(GrantIssuer::prepare(&alice.app, alice.account_id, &root).is_some());
+    alice
+        .app
+        .friend_private_decisions()
+        .remove_friend(&alice.device, bob.account_id, 3_300)
+        .unwrap();
+    assert!(
+        GrantIssuer::prepare(&alice.app, alice.account_id, &root).is_none(),
+        "a removed friend's grant is not renewed"
+    );
 }
 
 /// A registry that counts lookups and holds nothing but what is published to it; a hanging one

@@ -27,10 +27,10 @@ use crate::{Store, StoreResult, schema};
 /// Per-store cap on each table's rows: one per contact of up to four accounts' full friend lists.
 pub const MAX_RESTORE_RENDEZVOUS_GRANTS: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
-const HELD_VALUE_VERSION: u16 = 1;
-/// version(2) + holder(32) + device(32) + generation(4) + locator key(32) + two sealed secrets,
-/// each an encapsulated key (32) and a ciphertext (48).
-const HELD_VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 2 * (32 + 48);
+const HELD_VALUE_VERSION: u16 = 2;
+/// version(2) + holder(32) + device(32) + generation(4) + locator key(32) + expiry(8)
+/// + two sealed secrets, each an encapsulated key (32) and a ciphertext (48).
+const HELD_VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 8 + 2 * (32 + 48);
 
 impl Store {
     /// The sealed grant `owner` gave the local account `local`, if this store holds one.
@@ -161,8 +161,8 @@ impl Store {
         Ok(removed)
     }
 
-    /// The locator key of the grant last queued for each contact.
-    pub fn restore_rendezvous_grants_sent(&self) -> StoreResult<BTreeMap<AccountId, [u8; 32]>> {
+    /// When the grant last queued for each contact expires.
+    pub fn restore_rendezvous_grants_sent(&self) -> StoreResult<BTreeMap<AccountId, u64>> {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
         let mut rows = BTreeMap::new();
@@ -170,21 +170,21 @@ impl Store {
             let (key, value) = row?;
             let (Ok(key), Ok(value)) = (
                 <[u8; 32]>::try_from(key.value()),
-                <[u8; 32]>::try_from(value.value()),
+                <[u8; 8]>::try_from(value.value()),
             ) else {
                 continue;
             };
-            rows.insert(AccountId::from_bytes(key), value);
+            rows.insert(AccountId::from_bytes(key), u64::from_be_bytes(value));
         }
         Ok(rows)
     }
 
-    /// Records that the grant naming `locator_key` was queued for `peer`. A new row past
-    /// [`MAX_RESTORE_RENDEZVOUS_GRANTS`] is refused; returns whether it was recorded.
+    /// Records that a grant expiring at `expires_at_ms` was queued for `peer`. A new row
+    /// past [`MAX_RESTORE_RENDEZVOUS_GRANTS`] is refused; returns whether it was recorded.
     pub fn record_restore_rendezvous_grant_sent(
         &self,
         peer: AccountId,
-        locator_key: [u8; 32],
+        expires_at_ms: u64,
     ) -> StoreResult<bool> {
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
@@ -194,7 +194,10 @@ impl Store {
             if !exists && table.len()? >= MAX_RESTORE_RENDEZVOUS_GRANTS as u64 {
                 return Ok(false);
             }
-            table.insert(peer.as_bytes().as_slice(), locator_key.as_slice())?;
+            table.insert(
+                peer.as_bytes().as_slice(),
+                expires_at_ms.to_be_bytes().as_slice(),
+            )?;
         }
         write.commit()?;
         Ok(true)
@@ -250,6 +253,7 @@ fn encode_held(sealed: &SealedRendezvousGrant) -> [u8; HELD_VALUE_BYTES] {
     put(sealed.device_id.as_bytes());
     put(&sealed.device_generation.to_be_bytes());
     put(&sealed.locator_key);
+    put(&sealed.expires_at_ms.to_be_bytes());
     put(&sealed.seal_key.0);
     put(&sealed.seal_key.1);
     put(&sealed.holder_secret.0);
@@ -274,12 +278,14 @@ fn decode_held(owner: AccountId, value: &[u8]) -> Option<SealedRendezvousGrant> 
     let device_id = DeviceId::from_bytes(take(32).try_into().ok()?);
     let device_generation = u32::from_be_bytes(take(4).try_into().ok()?);
     let locator_key = take(32).try_into().ok()?;
+    let expires_at_ms = u64::from_be_bytes(take(8).try_into().ok()?);
     let seal_key = (take(32).try_into().ok()?, take(48).try_into().ok()?);
     let holder_secret = (take(32).try_into().ok()?, take(48).try_into().ok()?);
     Some(SealedRendezvousGrant {
         owner,
         holder,
         locator_key,
+        expires_at_ms,
         device_id,
         device_generation,
         seal_key,
@@ -314,6 +320,7 @@ mod tests {
             locator_key: [key; 32],
             seal_key: [key.wrapping_add(0x40); 32],
             holder_secret: [key.wrapping_add(0x80); 32],
+            expires_at_ms: 10_000,
             ext: OpaqueExtensions::default(),
         }
     }
@@ -440,22 +447,22 @@ mod tests {
         );
         assert!(
             store
-                .record_restore_rendezvous_grant_sent(first, [7; 32])
+                .record_restore_rendezvous_grant_sent(first, 7)
                 .unwrap()
         );
         assert!(
             store
-                .record_restore_rendezvous_grant_sent(second, [7; 32])
+                .record_restore_rendezvous_grant_sent(second, 7)
                 .unwrap()
         );
         assert!(
             store
-                .record_restore_rendezvous_grant_sent(first, [8; 32])
+                .record_restore_rendezvous_grant_sent(first, 8)
                 .unwrap()
         );
         assert_eq!(
             store.restore_rendezvous_grants_sent().unwrap(),
-            BTreeMap::from([(first, [8; 32]), (second, [7; 32])])
+            BTreeMap::from([(first, 8), (second, 7)])
         );
         assert_eq!(
             store
@@ -465,7 +472,7 @@ mod tests {
         );
         assert_eq!(
             store.restore_rendezvous_grants_sent().unwrap(),
-            BTreeMap::from([(first, [8; 32])])
+            BTreeMap::from([(first, 8)])
         );
     }
 }

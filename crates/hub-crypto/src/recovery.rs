@@ -128,10 +128,22 @@ mod hosted_read_tests {
                 expected: None,
                 after: None,
                 limit: 512,
-                ext: Default::default(),
+                ext: hub_core::friend_recovery::RecoveryReadExt {
+                    expires_at_ms: Some(
+                        hub_core::time::unix_now_ms_saturating()
+                            + hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS,
+                    ),
+                    ..Default::default()
+                },
             })
             .unwrap();
-        verify_friend_recovery_read(&request, claimant, service).unwrap();
+        verify_friend_recovery_read(
+            &request,
+            claimant,
+            service,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .unwrap();
         for change in 0..8 {
             let mut altered = request.clone();
             match change {
@@ -161,10 +173,34 @@ mod hosted_read_tests {
                 }
                 _ => altered.unsigned.ext = postcard::from_bytes(&[3, 4, 1, 0xaa]).unwrap(),
             }
-            assert!(verify_friend_recovery_read(&altered, claimant, service).is_err());
+            assert!(
+                verify_friend_recovery_read(
+                    &altered,
+                    claimant,
+                    service,
+                    hub_core::time::unix_now_ms_saturating(),
+                )
+                .is_err()
+            );
         }
-        assert!(verify_friend_recovery_read(&request, service, service).is_err());
-        assert!(verify_friend_recovery_read(&request, claimant, claimant).is_err());
+        assert!(
+            verify_friend_recovery_read(
+                &request,
+                service,
+                service,
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .is_err()
+        );
+        assert!(
+            verify_friend_recovery_read(
+                &request,
+                claimant,
+                claimant,
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .is_err()
+        );
         // Claim fragments cannot be replayed as their separately fetched
         // ancestry, even though the bounded header layouts are shared.
         let capability = hub_core::wire::RecoveryCapability::from_bytes([12; 32]);
