@@ -833,7 +833,7 @@ fn buddy_statement_extension_has_exact_codec_vector() {
 }
 
 #[test]
-fn empty_profile_page_v2_has_exact_vector_and_rejects_old_schema() {
+fn empty_profile_page_has_exact_vector_and_rejects_other_schema() {
     let page = hub_core::device_catalog::CatalogProfileCardPage {
         request_id: CatalogRequestId::from_bytes([0x11; 32]),
         page_index: 0,
@@ -842,7 +842,7 @@ fn empty_profile_page_v2_has_exact_vector_and_rejects_old_schema() {
     };
     let mut body = DeviceCatalogBody::from_profile_card_page(&page).unwrap();
     let bytes = hub_core::codec::encode_canonical_body(&body).unwrap();
-    let expected = include_str!("../../../testdata/wire-v1/catalog-profile-empty-v2.hex").trim();
+    let expected = include_str!("../../../testdata/wire-v1/catalog-profile-empty-v1.hex").trim();
     let actual = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     assert_eq!(actual, expected);
     assert_eq!(
@@ -852,7 +852,7 @@ fn empty_profile_page_v2_has_exact_vector_and_rejects_old_schema() {
             .unwrap(),
         page
     );
-    body.schema_version = 1;
+    body.schema_version = 0;
     assert!(hub_core::codec::encode_canonical_body(&body).is_err());
 }
 #[test]
@@ -880,7 +880,7 @@ fn current_profile_request_vector() -> String {
 fn current_profile_request_has_exact_vector() {
     assert_eq!(
         current_profile_request_vector(),
-        include_str!("../../../testdata/wire-v1/catalog-profile-request-v2.hex")
+        include_str!("../../../testdata/wire-v1/catalog-profile-request-v1.hex")
     );
 }
 #[test]
@@ -888,7 +888,7 @@ fn current_profile_request_has_exact_vector() {
 fn regenerate_current_profile_vectors() {
     let root = std::path::PathBuf::from(std::env::var_os("HUB_GOLDEN_OUTPUT_DIR").unwrap());
     std::fs::write(
-        root.join("catalog-profile-request-v2.hex"),
+        root.join("catalog-profile-request-v1.hex"),
         current_profile_request_vector(),
     )
     .unwrap();
@@ -903,7 +903,7 @@ fn regenerate_current_profile_vectors() {
     )
     .unwrap();
     std::fs::write(
-        root.join("catalog-profile-empty-v2.hex"),
+        root.join("catalog-profile-empty-v1.hex"),
         bytes
             .iter()
             .map(|byte| format!("{byte:02x}"))

@@ -32,7 +32,7 @@ use hub_core::{
         derive_room_scoped_operation_id,
     },
     room_scoped_session::RoomScopedFrameKind,
-    room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2,
+    room_scoped_writer::decode_room_scoped_writer_keys_sealed,
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword};
@@ -364,7 +364,7 @@ fn local_space_cap_survives_restart_and_ingress_above_cap_without_exempting_left
 /// scope, resolves the key of the channel epoch its publication binds from
 /// `app`'s own store (ADR 0055 owner decision 20 and plan slice S32: the
 /// content key is derived from that epoch's key, never sealed per message)
-/// via a grant sealed to `recipient_device` by a writer-lane `KEYS_SEALED_V2`
+/// via a grant sealed to `recipient_device` by a writer-lane `KEYS_SEALED`
 /// (ADR 0055 plan slice S46a), opened fresh or read from the process cache,
 /// decrypts the channel object, and decodes its framed [`ChannelMessagePayload`]
 /// (ADR 0055 plan slice S23, owner decision 21), returning its `text`.
@@ -421,7 +421,7 @@ fn open_stored_message(
 /// Resolves `device`'s own key for `channel_id`'s epoch `epoch_id`, exactly
 /// the way ordinary production reads do
 /// (`ScopedRoomUseCases::resolve_channel_epoch_key`, via the process-local
-/// cache or a grant sealed to `device` by a writer-lane `KEYS_SEALED_V2`, ADR
+/// cache or a grant sealed to `device` by a writer-lane `KEYS_SEALED`, ADR
 /// 0055 plan slice S46a).
 fn channel_epoch_key(
     app: &Arc<HubApp>,
@@ -441,7 +441,7 @@ fn channel_epoch_key(
 /// `to_app`, along with the target message's channel object. Moving the
 /// whole lane (not just the target message) carries the `OPENED` operation
 /// the message's own `previous_operation_id` depends on, and every
-/// `KEYS_SEALED_V2` its author sealed there (ADR 0055 plan slice S46a): a
+/// `KEYS_SEALED` its author sealed there (ADR 0055 plan slice S46a): a
 /// recipient's key grant from the channel's creator or an access grant
 /// travels in the granter's lane, not in the channel's own scope.
 fn move_message(
@@ -1273,7 +1273,7 @@ fn invitee_joins_and_both_exchange_text() {
         .unwrap();
     assert!(report.rejected.is_empty());
     // ADR 0055 plan slice S46a: `grant_channel_access` seals member's own
-    // epoch key grant as a `KEYS_SEALED_V2` in the owner's writer lane, which
+    // epoch key grant as a `KEYS_SEALED` in the owner's writer lane, which
     // `move_message` below carries to member before member sends.
 
     owner
@@ -3239,7 +3239,7 @@ fn duplicate_batch_is_idempotent() {
         derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
 
     // ADR 0055 plan slice S46a: `writer_ops` already carries owner's own
-    // `KEYS_SEALED_V2` beside its lane's `OPENED` and message -- an epoch key
+    // `KEYS_SEALED` beside its lane's `OPENED` and message -- an epoch key
     // grant is no separate batch item admitted alongside operations, it
     // *is* one.
     let mut ops = space_ops(&owner.app, room_id);
@@ -3293,7 +3293,7 @@ fn duplicate_batch_is_idempotent() {
 /// channel accumulates `CHANNEL_CREATED`, the owner's own and everyone's
 /// `CHANNEL_ACCESS_GRANTED`, its creation's `CHANNEL_PLACEMENT_SET` (test
 /// round 1, backlog item D) and `CHANNEL_KEY_EPOCH`, and in the owner's lane
-/// its `WRITER_LANE_CONTROL` OPENED and `KEYS_SEALED_V2` and one or two
+/// its `WRITER_LANE_CONTROL` OPENED and `KEYS_SEALED` and one or two
 /// `MESSAGE` operations -- seventeen operations touching a channel, plus
 /// one `SPACE_CREATED` that touches none, eighteen in total), all admitted
 /// by a fresh `importer` account in exactly one `admit_batch` call. If this
@@ -3376,7 +3376,7 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
     // Two channels each gained the owner's sealed epoch keys in its lane (ADR
     // 0055 plan slice S46a), a grant to everyone (plan slice S34d) and its
     // creation's placement (test round 1, backlog item D): 1 + 2 * 5 in the
-    // Space and channel scopes, 4 + 3 in the two lanes (OPENED, KEYS_SEALED_V2
+    // Space and channel scopes, 4 + 3 in the two lanes (OPENED, KEYS_SEALED
     // and two or one messages) = 18.
     assert_eq!(ops.len(), 18);
 
@@ -3632,7 +3632,7 @@ fn channel_record_admission_still_names_the_space() {
 
 /// ADR 0055 plan slices S27b2 and S46a: a sealed epoch key never travels as
 /// a detached carrier a store can simply decline to keep for an epoch it
-/// has not admitted yet -- it is an ordinary writer-lane `KEYS_SEALED_V2`, so
+/// has not admitted yet -- it is an ordinary writer-lane `KEYS_SEALED`, so
 /// delivering it ahead of what it rests on (here, the Space, the lane's
 /// `OPENED` and the `CHANNEL_KEY_EPOCH` announcement it seals) is `Pending`
 /// on a missing reference exactly like any other operation, never silently
@@ -3668,7 +3668,7 @@ fn keys_sealed_before_what_it_rests_on_is_pending() {
     let sealed_op = authoring::fetch_scope_operations(owner.app.store(), writer)
         .expect("read the owner's writer lane")
         .into_iter()
-        .find(|operation| decode_room_scoped_writer_keys_sealed_v2(operation).is_ok())
+        .find(|operation| decode_room_scoped_writer_keys_sealed(operation).is_ok())
         .expect("create_channel seals the owner's own epoch key in its lane");
     let sealed_operation_id = sealed_op.unsigned.operation_id;
 
@@ -3927,7 +3927,7 @@ fn channel_creation_announces_first_epoch_and_seals_it() {
     assert_eq!(epoch.epoch, 1);
     let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body).unwrap();
 
-    // The self-sealed grant is a `KEYS_SEALED_V2` in the owner's own lane,
+    // The self-sealed grant is a `KEYS_SEALED` in the owner's own lane,
     // indexed as the key-grant rows it carries.
     let device = Some(owner.device().device_id());
     let grants = index::counted_key_grants(owner.app.store(), &state, epoch_id, device)
@@ -4339,7 +4339,7 @@ fn message_count_does_not_grow_key_grants() {
     let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body).unwrap();
 
     // ADR 0055 plan slice S46a: the grants are the key-grant rows of the
-    // `KEYS_SEALED_V2` operations in the owner's lane.
+    // `KEYS_SEALED` operations in the owner's lane.
     let mut devices: Vec<DeviceId> =
         index::counted_key_grants(owner.app.store(), &state, epoch_id, None)
             .expect("read the sealed keys")
@@ -4362,7 +4362,7 @@ fn message_count_does_not_grow_key_grants() {
 
 /// ADR 0055 plan slices S27b2 and S46a: `grant_channel_access` commits the
 /// `CHANNEL_ACCESS_GRANTED` and the new member's own sealed key, a
-/// `KEYS_SEALED_V2` in the granter's writer lane, in one atomic batch -- never
+/// `KEYS_SEALED` in the granter's writer lane, in one atomic batch -- never
 /// a later, separate delivery step. The member, after importing the channel
 /// scope and the owner's lane, holds everything needed to resolve the epoch
 /// key and read a message the owner sends afterwards.
@@ -4460,8 +4460,8 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
         .filter(|operation| !lane_before.contains(&operation.unsigned.operation_id))
         .collect();
     assert_eq!(sealed.len(), 1, "the grant's batch seals once: {sealed:?}");
-    let action = decode_room_scoped_writer_keys_sealed_v2(sealed[0])
-        .expect("grant_channel_access seals a KEYS_SEALED_V2 for the new grant");
+    let action = decode_room_scoped_writer_keys_sealed(sealed[0])
+        .expect("grant_channel_access seals a KEYS_SEALED for the new grant");
     assert!(action.groups.as_slice().iter().any(|group| {
         group.target_account_id == member_account
             && group.recipient_membership_operation_id == member_incarnation
@@ -4524,7 +4524,7 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
 
 /// ADR 0055 plan slices S27b2 and S46a: this device's own epoch key is never
 /// held anywhere but the process-local cache and its own durable
-/// `KEYS_SEALED_V2` in its lane -- there is no detached grant row left to fall
+/// `KEYS_SEALED` in its lane -- there is no detached grant row left to fall
 /// back to. A restart clears the cache
 /// (`registry::ScopedRoomRuntime::channel_epoch_keys` lives only on the
 /// `HubApp` instance the restart replaces), so the owner reading its own

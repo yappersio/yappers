@@ -28,7 +28,7 @@ use hub_core::{
     ids::{
         AccountId, DeviceId, IrohEndpointId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
-    limits::ROOM_SCOPED_KEYS_SEALED_V2_GROUPS,
+    limits::ROOM_SCOPED_KEYS_SEALED_GROUPS,
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::{
@@ -2350,7 +2350,7 @@ fn import_channels(from: &Device, to: &Device, room_id: RoomId, channels: &[Room
 /// account's lane, opened for it first (ADR 0055 plan slice S46a), and
 /// nothing else. The revocation costs each channel one rotation by the
 /// owner, its only `manage_channels` holder: its announcement and one
-/// operation per [`ROOM_SCOPED_KEYS_SEALED_V2_GROUPS`] reader accounts in
+/// operation per [`ROOM_SCOPED_KEYS_SEALED_GROUPS`] reader accounts in
 /// the owner's lane, and nothing from any other reader. Returns what each
 /// cost one channel.
 async fn channel_operations_for_a_pairing_and_a_revocation(members: usize) -> (usize, usize) {
@@ -2444,7 +2444,7 @@ async fn a_pairing_and_a_revocation_cost_a_channel_a_bounded_number_of_operation
     // The owner's account, each member's and the account that revoked a device.
     let reader_accounts = members + 2;
     assert!(
-        revocation <= 1 + reader_accounts.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS),
+        revocation <= 1 + reader_accounts.div_ceil(ROOM_SCOPED_KEYS_SEALED_GROUPS),
         "{revocation} operations for one rotation"
     );
 }
@@ -2463,7 +2463,7 @@ async fn a_pairing_and_a_revocation_cost_a_channel_a_bounded_number_of_operation
     );
     let reader_accounts = members + 2;
     assert!(
-        revocation <= 1 + reader_accounts.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS),
+        revocation <= 1 + reader_accounts.div_ceil(ROOM_SCOPED_KEYS_SEALED_GROUPS),
         "{revocation} operations for one rotation"
     );
 }

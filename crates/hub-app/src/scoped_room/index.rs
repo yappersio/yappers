@@ -30,7 +30,7 @@
 //!
 //! # Sealed keys
 //!
-//! A writer-lane `KEYS_SEALED_V2` (P-KEY-BUNDLE D4) is content like
+//! A writer-lane `KEYS_SEALED` (P-KEY-BUNDLE D4) is content like
 //! any other: judged by its lane position, needing read access, bound to its
 //! epoch. Beside its content row, each grant it carries has a key-grant row
 //! under (epoch, target device, seal, index) holding its recipient
@@ -130,8 +130,8 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_writer::{
         RoomScopedWriterActionKind, RoomScopedWriterShapeError, decode_room_scoped_writer_anchored,
-        decode_room_scoped_writer_keys_sealed_v2, decode_room_scoped_writer_opened,
-        keys_sealed_v2_grantor, room_scoped_writer_action_kind,
+        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_opened,
+        keys_sealed_grantor, room_scoped_writer_action_kind,
     },
 };
 use hub_crypto::ChannelEpochKey;
@@ -215,15 +215,12 @@ const FALLOUT_READ_ROWS: usize = 64;
 pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 
 /// The content index's own version (design section 3.3, "index version
-/// stamp", ADR 0055 plan slice S46e): bumped whenever a change to the lane
+/// stamp", ADR 0055 plan slice S46e): raised whenever a change to the lane
 /// profile, the content fingerprint or the content judge would make an index
-/// built under an older version read differently. A room whose meta row
-/// names any other version, or none, rebuilds before this device serves
-/// another read of it ([`ensure_index_ready`]). Version 8: a lane position
-/// no anchor covers has no effect, and pacing binds every create. Version 13:
-/// the derived `AnchorTimes` table newest-first history reads; an index built
-/// before it has no rows and would serve an exhausted walk at once.
-const INDEX_VERSION: u32 = 13;
+/// built under another version read differently. A room whose meta row names
+/// any other version, or none, rebuilds before this device serves another
+/// read of it ([`ensure_index_ready`]).
+const INDEX_VERSION: u32 = 1;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -870,7 +867,7 @@ impl ChainState {
     fn encode(&self, chain: &IndexChain) -> Vec<u8> {
         let lane = &chain.lane;
         let mut out = RowWriter::default();
-        out.bytes(b"lane-profile-v3\0");
+        out.bytes(b"lane-profile-v1\0");
         out.bytes(lane.channel_id.as_bytes());
         out.bytes(lane.account_id.as_bytes());
         out.bytes(lane.membership.as_bytes());
@@ -899,7 +896,7 @@ impl ChainState {
         let device_generation = key_input.u32()?;
         key_input.finish()?;
         let mut input = RowReader(bytes);
-        if input.take(16)? != b"lane-profile-v3\0" {
+        if input.take(16)? != b"lane-profile-v1\0" {
             return Err(ScopedRoomError::Pending { missing: 0 });
         }
         let lane = LaneChainId {
@@ -949,7 +946,7 @@ impl ChainState {
 }
 
 fn write_segments(out: &mut RowWriter, segments: &[LaneSegment]) {
-    out.bytes(b"lane-profile-v3\0");
+    out.bytes(b"lane-profile-v1\0");
     out.u32(u32::try_from(segments.len()).unwrap_or(u32::MAX));
     for segment in segments {
         out.u64(segment.from_seq);
@@ -963,7 +960,7 @@ fn write_segments(out: &mut RowWriter, segments: &[LaneSegment]) {
 }
 
 fn read_segments(input: &mut RowReader<'_>) -> Result<Vec<LaneSegment>, ScopedRoomError> {
-    if input.take(16)? != b"lane-profile-v3\0" {
+    if input.take(16)? != b"lane-profile-v1\0" {
         return Err(ScopedRoomError::Pending { missing: 0 });
     }
     let count = input.u32()?;
@@ -1346,7 +1343,7 @@ impl ParsedContent {
                     Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
                     Err(_) => None,
                 };
-                let sealed = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED_V2);
+                let sealed = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED);
                 let anchored = action_kind == Some(RoomScopedWriterActionKind::ANCHORED);
                 let (kind, epoch) = if anchored {
                     match decode_room_scoped_writer_anchored(operation) {
@@ -1356,7 +1353,7 @@ impl ParsedContent {
                     }
                     (ContentKind::Anchored, None)
                 } else if sealed {
-                    let action = match decode_room_scoped_writer_keys_sealed_v2(operation) {
+                    let action = match decode_room_scoped_writer_keys_sealed(operation) {
                         Ok(action) => action,
                         Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
                         Err(_) => {
@@ -1974,7 +1971,7 @@ fn require_lane_permission_fresh(
         return Ok(());
     };
     let mut input = RowReader(&raw);
-    if input.take(16)? != b"lane-profile-v3\0" {
+    if input.take(16)? != b"lane-profile-v1\0" {
         return Err(ScopedRoomError::Pending { missing: 0 });
     }
     let channel = RoomChannelId::from_bytes(input.id()?);
@@ -3291,7 +3288,7 @@ impl<'a> IndexBatch<'a> {
                 room_scoped_writer_action_kind(operation),
                 Ok(RoomScopedWriterActionKind::OPENED
                     | RoomScopedWriterActionKind::ANCHORED
-                    | RoomScopedWriterActionKind::KEYS_SEALED_V2)
+                    | RoomScopedWriterActionKind::KEYS_SEALED)
             ) || !self.prepare_structural_profile(&lane)?)
         {
             return Ok(ContentJudgment::Pending(Vec::new()));
@@ -4158,7 +4155,7 @@ impl<'a> IndexBatch<'a> {
         &mut self,
         task: derived::PermissionDerivedTask,
     ) -> Result<(), ScopedRoomError> {
-        let mut hasher = blake3::Hasher::new_derive_key("iroh-hub permission derived job v3");
+        let mut hasher = blake3::Hasher::new_derive_key("iroh-hub permission derived job v1");
         hasher.update(task.target.as_bytes());
         hasher.update(&[task.phase]);
         let topic = RoomScopeId::from_bytes(*hasher.finalize().as_bytes());
@@ -4465,7 +4462,7 @@ impl<'a> IndexBatch<'a> {
         Ok(())
     }
 
-    /// Writes the rows of `operation`, a `KEYS_SEALED_V2` stored as `row`
+    /// Writes the rows of `operation`, a `KEYS_SEALED` stored as `row`
     /// (see the module doc's "Sealed keys"): one holder row naming every key
     /// it carries ([`SealHolders`]), and for each key to a device of this
     /// device's own account its key-grant and seal-recipient rows, recording
@@ -4491,7 +4488,7 @@ impl<'a> IndexBatch<'a> {
             .local_account_id(self.app.store())?;
         let holders = SealHolders {
             lane_scope: row.chain.lane_scope,
-            grantor: keys_sealed_v2_grantor(operation).account_id,
+            grantor: keys_sealed_grantor(operation).account_id,
             effective,
             grants: grants
                 .iter()
@@ -6942,12 +6939,12 @@ struct SealedGrantRow {
     history: bool,
 }
 
-/// The epoch `operation`, a `KEYS_SEALED_V2`, seals and its grants in their
+/// The epoch `operation`, a `KEYS_SEALED`, seals and its grants in their
 /// place order.
 fn sealed_grants(
     operation: &SignedRoomScopedOperation,
 ) -> Result<(ChannelKeyEpochId, Vec<SealedGrantRow>), ScopedRoomError> {
-    let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
+    let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
     let grants = action
         .groups
         .as_slice()
@@ -6969,7 +6966,7 @@ fn sealed_grants(
     Ok((action.epoch_id, grants))
 }
 
-/// One sealed key as its `KEYS_SEALED_V2` seal carries it: a compact grant
+/// One sealed key as its `KEYS_SEALED` seal carries it: a compact grant
 /// with its group and grantor (P-KEY-BUNDLE).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SealedKeyGrant {
@@ -6981,13 +6978,13 @@ pub(super) struct SealedKeyGrant {
 }
 
 impl SealedKeyGrant {
-    /// The grant at `index` of `operation`, a `KEYS_SEALED_V2`: a grant's
+    /// The grant at `index` of `operation`, a `KEYS_SEALED`: a grant's
     /// place counts the devices across the groups in order.
     fn of_seal(
         operation: &SignedRoomScopedOperation,
         index: usize,
     ) -> Result<Self, ScopedRoomError> {
-        let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
+        let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
         let (group, device) = action
             .groups
             .as_slice()
@@ -7004,7 +7001,7 @@ impl SealedKeyGrant {
         Ok(Self {
             epoch_id: action.epoch_id,
             audience_root: action.ext.audience_root,
-            grantor: keys_sealed_v2_grantor(operation),
+            grantor: keys_sealed_grantor(operation),
             group: group.clone(),
             device: device.clone(),
         })
@@ -9651,7 +9648,7 @@ pub(super) fn ensure_index_ready_held(
     bootstrap_own_read(app, room_id)
 }
 
-// Bounded derived-version upgrade (the chain codec remains v3). All scratch keys live in the existing IndexMeta
+// Bounded derived-version upgrade (the chain codec remains v1). All scratch keys live in the existing IndexMeta
 // namespace; they are work receipts, never permission or content authority.
 const UPGRADE_TAG: u8 = 0x73;
 const UPGRADE_WORK_TAG: u8 = 0x74;
@@ -9752,7 +9749,7 @@ fn upgrade_chain_header(
     let device_generation = k.u32()?;
     k.finish()?;
     let mut input = RowReader(raw);
-    if input.take(16)? != b"lane-profile-v3\0" {
+    if input.take(16)? != b"lane-profile-v1\0" {
         return Err(corrupt());
     }
     let lane = LaneChainId {
@@ -10117,7 +10114,7 @@ pub(super) fn reconcile_index_upgrade_chunk(
             }
         }
         5 => {
-            // All headers are now v3, so bounded fallout may join cross-chain
+            // All headers are current, so bounded fallout may join cross-chain
             // targets safely. Ready waits for all derived/aggregate work too.
             if batch.run_fallout(PERMISSION_PAIR_CHUNK)? {
                 let (start, end) = upgrade_work_range(room, None);

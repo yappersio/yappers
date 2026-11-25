@@ -424,25 +424,14 @@ mod tests {
     const PARKED_CONTENT_DECODERS: &[(&str, u32)] = &[
         (DIRECT_MESSAGE_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, 1),
-        (DIRECT_MESSAGE_GIF_CONTENT_TYPE, 2),
+        (DIRECT_MESSAGE_GIF_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_EDIT_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_DELETE_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_REACTION_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_PIN_CONTENT_TYPE, 1),
-        (DIRECT_MESSAGE_POLL_CONTENT_TYPE, 2),
-        (DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE, 2),
-        (DIRECT_MESSAGE_POLL_END_CONTENT_TYPE, 2),
-    ];
-
-    /// The decoders that existed at the generation-1 freeze, level 1. A new decoder must not be
-    /// added here: it ships at a later level and raises [`hub_core::FORMAT_LEVEL`].
-    const FROZEN_PARKED_CONTENT_DECODERS: &[&str] = &[
-        DIRECT_MESSAGE_CONTENT_TYPE,
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-        DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE,
+        (DIRECT_MESSAGE_POLL_CONTENT_TYPE, 1),
+        (DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE, 1),
+        (DIRECT_MESSAGE_POLL_END_CONTENT_TYPE, 1),
     ];
 
     /// Every variant, so a new one cannot slip past the registry check.
@@ -550,15 +539,6 @@ mod tests {
             level,
             hub_core::FORMAT_LEVEL,
             "raise FORMAT_LEVEL when a parked-content decoder is added"
-        );
-        let level_one: Vec<_> = PARKED_CONTENT_DECODERS
-            .iter()
-            .filter(|(_, level)| *level == 1)
-            .map(|(label, _)| *label)
-            .collect();
-        assert_eq!(
-            level_one, FROZEN_PARKED_CONTENT_DECODERS,
-            "a decoder added after the freeze ships above level 1"
         );
     }
 

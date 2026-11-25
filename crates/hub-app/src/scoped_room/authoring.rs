@@ -20,7 +20,7 @@ use hub_core::{
     },
     key_bundle::KeyBundleEntry,
     limits::{
-        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_ANCHOR_HEADS, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS,
+        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_ANCHOR_HEADS, ROOM_SCOPED_KEYS_SEALED_GROUPS,
     },
     room_operation::{RoomOperationCausalParents, RoomOperationKind},
     room_permissions::RoomPermissions,
@@ -37,7 +37,7 @@ use hub_core::{
     },
     room_scoped_writer::{
         RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterAnchoredAction,
-        RoomScopedWriterKeysSealedV2Action, RoomScopedWriterOpenedAction,
+        RoomScopedWriterKeysSealedAction, RoomScopedWriterOpenedAction,
         RoomScopedWriterOpenedExtensions, decode_room_scoped_writer_opened,
     },
     wire::WireVersion,
@@ -869,7 +869,7 @@ pub(super) struct SealedEpochKey {
 }
 
 /// Groups `keys` by epoch and target account into the compact groups one
-/// `KEYS_SEALED_V2` each carries (P-KEY-BUNDLE D4): each group's devices
+/// `KEYS_SEALED` each carries (P-KEY-BUNDLE D4): each group's devices
 /// ascending, an exact duplicate device dropped, at most
 /// [`KEY_GRANT_DEVICES_PER_ACCOUNT`] a group. Ordered by epoch, then account,
 /// for a deterministic batch. Pure, so it is unit-tested directly.
@@ -1083,9 +1083,9 @@ pub(super) fn sign_writer_opened(
     sign_writer_control(device, author, writer, step, &action, now_ms)
 }
 
-/// Wraps `grants` into signed writer-lane `KEYS_SEALED_V2` operations, their
+/// Wraps `grants` into signed writer-lane `KEYS_SEALED` operations, their
 /// account groups ([`group_sealed_keys`]) at most
-/// [`ROOM_SCOPED_KEYS_SEALED_V2_GROUPS`] an operation and one epoch each (ADR
+/// [`ROOM_SCOPED_KEYS_SEALED_GROUPS`] an operation and one epoch each (ADR
 /// 0055 plan slice S46a, P-KEY-BUNDLE D4), in `author`'s own writer lane of
 /// `channel_id`, under the membership
 /// incarnation it reads the channel under in `state`, the room's governance
@@ -1171,14 +1171,14 @@ pub(super) fn author_keys_sealed_operations_with_root(
     }
     let chunks = by_epoch.into_iter().flat_map(|(epoch_id, groups)| {
         groups
-            .chunks(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS)
+            .chunks(ROOM_SCOPED_KEYS_SEALED_GROUPS)
             .map(|chunk| (epoch_id, chunk.to_vec()))
             .collect::<Vec<_>>()
     });
     for (epoch_id, chunk) in chunks {
-        let action = RoomScopedWriterKeysSealedV2Action {
+        let action = RoomScopedWriterKeysSealedAction {
             version: WireVersion::new(),
-            kind: RoomScopedWriterActionKind::KEYS_SEALED_V2,
+            kind: RoomScopedWriterActionKind::KEYS_SEALED,
             epoch_id,
             groups: BoundedVec::new(chunk)?,
             ext: hub_core::room_scoped_writer::AudienceGrantExtensions {

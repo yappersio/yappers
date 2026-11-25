@@ -21,7 +21,7 @@ const PRESENT: &[u8] = &[];
 const LOCATOR_BYTES: usize = 33;
 const INDEX_KEY_BYTES: usize = LOCATOR_BYTES + 32;
 const CHUNK: usize = 256;
-const CONTROL_CONTEXT: &str = "hub.physical-owner-locator-index.v2";
+const CONTROL_CONTEXT: &str = "hub.physical-owner-locator-index.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnerLocatorIndexPhase {

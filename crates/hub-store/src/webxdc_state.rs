@@ -36,9 +36,8 @@ use serde::{Deserialize, Serialize};
 use crate::{Store, StoreError, schema};
 
 const ROW_VERSION: u8 = 1;
-/// Instance rows gained the plaintext app hash; they are local and unreleased, so the version
-/// moves and an older row is quarantined rather than migrated.
-const INSTANCE_ROW_VERSION: u8 = 2;
+/// Instance rows carry the plaintext app hash; an older row is quarantined rather than migrated.
+const INSTANCE_ROW_VERSION: u8 = 1;
 const INSTANCE_ID_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES;
 
 /// What kind of chat an instance lives in: a DM, a group or Space text

@@ -150,7 +150,7 @@ pub const ALPN_FRIEND_PACKET: &[u8] = b"/hub/friend-packet/1";
 pub const ALPN_DEVICE_SYNC: &[u8] = b"/hub/device-sync/1";
 pub const ALPN_PAIRING: &[u8] = b"/hub/pairing/1";
 pub const ALPN_MAILBOX: &[u8] = b"/hub/mailbox/1";
-pub const ALPN_ACCOUNT_RECOVERY_PAGED: &[u8] = b"/hub/account-recovery/2";
+pub const ALPN_ACCOUNT_RECOVERY_PAGED: &[u8] = b"/hub/account-recovery/1";
 pub const ALPN_FRIEND_RECOVERY: &[u8] = b"/hub/friend-recovery/1";
 pub const ALPN_RESTORE_RENDEZVOUS: &[u8] = b"/hub/restore-rendezvous/1";
 
@@ -170,10 +170,8 @@ pub const ALPN_PROFILE_PHOTO: &[u8] = b"/hub/profile-photo/1";
 pub const ALPN_ACCOUNT_BACKUP: &[u8] = b"/hub/account-backup/1";
 
 /// ALPNs of retired protocols: never registered, so a connection naming one fails its handshake,
-/// and never reused. The unpaged account recovery, the dormant byte stream, then the legacy room
-/// protocols.
-pub const RESERVED_ALPNS: [&[u8]; 10] = [
-    b"/hub/account-recovery/1",
+/// and never reused. The dormant byte stream, then the legacy room protocols.
+pub const RESERVED_ALPNS: [&[u8]; 9] = [
     b"/hub/byte-stream/1",
     b"/hub/room-live/1",
     b"/hub/room-sync/1",

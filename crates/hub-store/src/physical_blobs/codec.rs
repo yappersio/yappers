@@ -9,11 +9,9 @@ use super::model::{
 };
 
 const VERSION: u16 = 1;
-// Store schema 60 dropped the legacy room-branding and Space-attachment
-// owners, lease scopes and claim tags, so every owner, lease and claim tag
-// now names exactly one content id: kind 1 is plain content, kind 2 a scoped
-// attachment (ADR 0055 plan slices S23b2 and S23c1), kind 3 a downloaded copy
-// of another account's scoped attachment (test round 1, T38).
+/// Every owner, lease and claim tag names exactly one content id: kind 1 is plain content,
+/// kind 2 a scoped attachment (ADR 0055 plan slices S23b2 and S23c1), kind 3 a downloaded copy
+/// of another account's scoped attachment (test round 1, T38).
 const OWNER_VERSION: u16 = 1;
 const LEASE_VERSION: u16 = 1;
 const CLAIM_VERSION: u16 = 1;
@@ -200,7 +198,7 @@ pub(super) fn encode_record(value: &PhysicalBlobRecord) -> Result<Vec<u8>, Physi
             eligible_after_ms: value.eligible_after_ms,
             last_used_at_ms: value.last_used_at_ms,
         },
-        "hub.physical-blob-record.v2",
+        "hub.physical-blob-record.v1",
         MAX_RECORD_BYTES,
     )
 }
@@ -208,7 +206,7 @@ pub(super) fn decode_record(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobRecord, PhysicalBlobStoreError> {
-    let value: StoredRecord = decode(bytes, "hub.physical-blob-record.v2", MAX_RECORD_BYTES)?;
+    let value: StoredRecord = decode(bytes, "hub.physical-blob-record.v1", MAX_RECORD_BYTES)?;
     if value.version != VERSION || value.hash != *key.as_bytes() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     };
@@ -239,7 +237,7 @@ pub(super) fn encode_owner(
             kind,
             content_id,
         },
-        "hub.physical-blob-owner.v4",
+        "hub.physical-blob-owner.v1",
         MAX_OWNER_BYTES,
     )
 }
@@ -247,7 +245,7 @@ pub(crate) fn decode_owner(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobOwner, PhysicalBlobStoreError> {
-    let value: StoredOwner = decode(bytes, "hub.physical-blob-owner.v4", MAX_OWNER_BYTES)?;
+    let value: StoredOwner = decode(bytes, "hub.physical-blob-owner.v1", MAX_OWNER_BYTES)?;
     if value.version != OWNER_VERSION || value.hash != *key.as_bytes() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
@@ -283,7 +281,7 @@ pub(super) fn encode_lease(value: &PhysicalBlobLease) -> Result<Vec<u8>, Physica
             acquired_at_ms: value.acquired_at_ms,
             expires_at_ms: value.expires_at_ms,
         },
-        "hub.physical-blob-lease.v4",
+        "hub.physical-blob-lease.v1",
         MAX_LEASE_BYTES,
     )
 }
@@ -291,7 +289,7 @@ pub(super) fn decode_lease(
     token: PhysicalBlobLeaseToken,
     bytes: &[u8],
 ) -> Result<PhysicalBlobLease, PhysicalBlobStoreError> {
-    let value: StoredLease = decode(bytes, "hub.physical-blob-lease.v4", MAX_LEASE_BYTES)?;
+    let value: StoredLease = decode(bytes, "hub.physical-blob-lease.v1", MAX_LEASE_BYTES)?;
     if value.content_id.as_bytes() == &[0; 32] {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
@@ -344,7 +342,7 @@ pub(super) fn encode_claim(value: &PhysicalBlobGcClaim) -> Result<Vec<u8>, Physi
                 })
                 .collect(),
         },
-        "hub.physical-blob-gc-claim.v5",
+        "hub.physical-blob-gc-claim.v1",
         MAX_CLAIM_BYTES,
     )
 }
@@ -352,7 +350,7 @@ pub(super) fn decode_claim(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobGcClaim, PhysicalBlobStoreError> {
-    let value: StoredClaim = decode(bytes, "hub.physical-blob-gc-claim.v5", MAX_CLAIM_BYTES)?;
+    let value: StoredClaim = decode(bytes, "hub.physical-blob-gc-claim.v1", MAX_CLAIM_BYTES)?;
     if value.version != CLAIM_VERSION || value.hash != *key.as_bytes() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     };
@@ -487,7 +485,7 @@ mod tests {
                 acquired_at_ms: 1,
                 expires_at_ms: 2,
             };
-            let bytes = encode(&stored, "hub.physical-blob-lease.v4", MAX_LEASE_BYTES).unwrap();
+            let bytes = encode(&stored, "hub.physical-blob-lease.v1", MAX_LEASE_BYTES).unwrap();
             assert!(matches!(
                 decode_lease(token, &bytes),
                 Err(PhysicalBlobStoreError::InvalidRecord)
@@ -519,7 +517,7 @@ mod tests {
         assert_eq!(decode_claim(key, &encoded).unwrap(), claim);
 
         let old = StoredClaim {
-            version: VERSION,
+            version: 0,
             hash: *key.as_bytes(),
             exact_bytes: 10,
             record_revision: 1,
@@ -545,7 +543,7 @@ mod tests {
                 content_id: ContentId::from_bytes([3; 32]),
             }],
         };
-        let unknown = encode(&unknown, "hub.physical-blob-gc-claim.v5", MAX_CLAIM_BYTES).unwrap();
+        let unknown = encode(&unknown, "hub.physical-blob-gc-claim.v1", MAX_CLAIM_BYTES).unwrap();
         assert!(matches!(
             decode_claim(key, &unknown),
             Err(PhysicalBlobStoreError::InvalidRecord)

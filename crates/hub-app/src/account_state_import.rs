@@ -119,9 +119,7 @@ const OMITTED_BY_SEALER: &str = "account record: omitted by the device that seal
 
 fn map_backup_format_error(error: AccountBackupFormatError) -> AccountBackupImportError {
     match error {
-        AccountBackupFormatError::NeedsNewerApp | AccountBackupFormatError::OlderFormat => {
-            AccountBackupImportError::Unsupported
-        }
+        AccountBackupFormatError::NeedsNewerApp => AccountBackupImportError::Unsupported,
         AccountBackupFormatError::TooLarge => AccountBackupImportError::TooLarge,
         AccountBackupFormatError::Invalid => AccountBackupImportError::Malformed,
     }

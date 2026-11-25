@@ -1,7 +1,7 @@
 //! Scoped writer segment identities, the initial OPENED action,
 //! (P-SPACE-AUTHZ) the `ANCHORED` action, which names the governance the
 //! lane's next operations are written under, and (P-KEY-BUNDLE D4) the
-//! `KEYS_SEALED_V2` action, which carries a channel's compact sealed epoch
+//! `KEYS_SEALED` action, which carries a channel's compact sealed epoch
 //! keys in the sealer's own writer lane.
 //!
 //! Shape and context validation do not authenticate signatures, permissions,
@@ -19,8 +19,8 @@ use crate::{
     domains::IdentifierDomain,
     ids::{ChannelKeyEpochId, RoomSegmentId},
     limits::{
-        ROOM_SCOPED_ANCHOR_BYTES, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS,
-        ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES, ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES,
+        ROOM_SCOPED_ANCHOR_BYTES, ROOM_SCOPED_KEYS_SEALED_GROUPS,
+        ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES, ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
         SMALL_EXTENSION_BYTES,
     },
     room_operation::RoomOperationKind,
@@ -81,7 +81,7 @@ impl RoomScopedWriterActionKind {
     /// P-SPACE-AUTHZ: the anchor of the lane's operations from this one on.
     pub const ANCHORED: Self = Self(5);
     /// P-KEY-BUNDLE D4: one account's compact sealed keys, no segment.
-    pub const KEYS_SEALED_V2: Self = Self(6);
+    pub const KEYS_SEALED: Self = Self(6);
 
     /// Retired codes, which never decode and are never reused: 4, ADR 0055
     /// plan slice S46a's `KEYS_SEALED` of signed exact-device grants.
@@ -175,21 +175,21 @@ impl RoomScopedWriterOpenedAction {
 }
 
 /// Carries compact sealed keys of one of the lane's channel's epochs
-/// (P-KEY-BUNDLE D4), up to [`ROOM_SCOPED_KEYS_SEALED_V2_GROUPS`] account
+/// (P-KEY-BUNDLE D4), up to [`ROOM_SCOPED_KEYS_SEALED_GROUPS`] account
 /// groups, ascending by account: a join's or a reseal's, and a rotation's
 /// that seals inline, in the sealer's own writer lane of that channel, where
 /// they are judged as content -- the sealer must read the channel at its
 /// lane position, and the epoch must be admitted. A rotation to many readers
 /// uses a key bundle instead (`crate::key_bundle`). The grantor of every grant is the operation's own
-/// author ([`keys_sealed_v2_grantor`]); the action names no channel, the
+/// author ([`keys_sealed_grantor`]); the action names no channel, the
 /// lane's scope does. A grant's place in the operation counts its devices
 /// across the groups in order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomScopedWriterKeysSealedV2Action {
+pub struct RoomScopedWriterKeysSealedAction {
     pub version: WireVersion,
     pub kind: RoomScopedWriterActionKind,
     pub epoch_id: ChannelKeyEpochId,
-    pub groups: BoundedVec<CompactKeyGrantGroup, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS>,
+    pub groups: BoundedVec<CompactKeyGrantGroup, ROOM_SCOPED_KEYS_SEALED_GROUPS>,
     pub ext: AudienceGrantExtensions,
 }
 
@@ -200,14 +200,14 @@ crate::codec::extensions! {
     }
 }
 
-impl RoomScopedWriterKeysSealedV2Action {
-    /// `kind` must be `KEYS_SEALED_V2`, `epoch_id` nonzero, and `groups`
+impl RoomScopedWriterKeysSealedAction {
+    /// `kind` must be `KEYS_SEALED`, `epoch_id` nonzero, and `groups`
     /// nonempty, ascending by account, each passing its own
     /// [`CompactKeyGrantGroup::validate_shape`].
     pub fn validate_shape(&self) -> Result<(), RoomScopedWriterShapeError> {
         let groups = self.groups.as_slice();
         if self.ext.audience_root == Some([0; 32])
-            || self.kind != RoomScopedWriterActionKind::KEYS_SEALED_V2
+            || self.kind != RoomScopedWriterActionKind::KEYS_SEALED
             || self.epoch_id.as_bytes() == &[0; 32]
             || groups.is_empty()
             || !groups
@@ -215,7 +215,7 @@ impl RoomScopedWriterKeysSealedV2Action {
                 .all(|pair| pair[0].target_account_id < pair[1].target_account_id)
             || groups.iter().any(|group| group.validate_shape().is_err())
         {
-            return Err(RoomScopedWriterShapeError::InvalidKeysSealedV2Action);
+            return Err(RoomScopedWriterShapeError::InvalidKeysSealedAction);
         }
         Ok(())
     }
@@ -280,14 +280,14 @@ pub fn decode_room_scoped_writer_opened(
     Ok(action)
 }
 
-/// Checks operation integrity and binds a `KEYS_SEALED_V2` action to its
+/// Checks operation integrity and binds a `KEYS_SEALED` action to its
 /// operation: a writer lane of one channel, authored by the lane's own
-/// account, whose author seals every grant ([`keys_sealed_v2_grantor`]). It
+/// account, whose author seals every grant ([`keys_sealed_grantor`]). It
 /// does not authenticate a signature, judge the sealer's standing or the
 /// epoch, or admit the operation.
-pub fn decode_room_scoped_writer_keys_sealed_v2(
+pub fn decode_room_scoped_writer_keys_sealed(
     operation: &SignedRoomScopedOperation,
-) -> Result<RoomScopedWriterKeysSealedV2Action, RoomScopedWriterShapeError> {
+) -> Result<RoomScopedWriterKeysSealedAction, RoomScopedWriterShapeError> {
     operation
         .validate_integrity()
         .map_err(|_| RoomScopedWriterShapeError::InvalidOperation)?;
@@ -295,9 +295,9 @@ pub fn decode_room_scoped_writer_keys_sealed_v2(
     if body.operation_kind != RoomOperationKind::WRITER_LANE_CONTROL {
         return Err(RoomScopedWriterShapeError::WrongOperationKind);
     }
-    let action: RoomScopedWriterKeysSealedV2Action =
+    let action: RoomScopedWriterKeysSealedAction =
         decode_canonical_body(body.operation_body.as_slice()).map_err(|error| {
-            unknown_or(error, RoomScopedWriterShapeError::InvalidKeysSealedV2Action)
+            unknown_or(error, RoomScopedWriterShapeError::InvalidKeysSealedAction)
         })?;
     if body.scope.kind != RoomScopeKind::WRITER_LANE
         || body.scope.channel_id.is_none()
@@ -308,10 +308,10 @@ pub fn decode_room_scoped_writer_keys_sealed_v2(
     Ok(action)
 }
 
-/// The grantor of every grant a `KEYS_SEALED_V2` operation carries: its own
+/// The grantor of every grant a `KEYS_SEALED` operation carries: its own
 /// author's account, device, generation and manifest.
 #[must_use]
-pub fn keys_sealed_v2_grantor(operation: &SignedRoomScopedOperation) -> KeyGrantor {
+pub fn keys_sealed_grantor(operation: &SignedRoomScopedOperation) -> KeyGrantor {
     let body = &operation.unsigned.id_body;
     KeyGrantor {
         account_id: body.author_account_id,
@@ -360,7 +360,7 @@ fn unknown_or(
 }
 
 /// The action kind a `WRITER_LANE_CONTROL` operation's body names, read off
-/// its first fields alone: what tells an `OPENED` from a `KEYS_SEALED_V2`
+/// its first fields alone: what tells an `OPENED` from a `KEYS_SEALED`
 /// before either is decoded in full. A kind this build does not know is
 /// `Unknown`; a body whose first fields do not read, or that names a
 /// reserved kind, is `InvalidActionHeader`.
@@ -433,11 +433,11 @@ impl CanonicalBody for RoomScopedWriterAnchoredAction {
     }
 }
 
-impl private::Sealed for RoomScopedWriterKeysSealedV2Action {}
-impl CanonicalBody for RoomScopedWriterKeysSealedV2Action {
-    const BODY_NAME: &'static str = "room-scoped-writer-keys-sealed-v2-action-v1";
+impl private::Sealed for RoomScopedWriterKeysSealedAction {}
+impl CanonicalBody for RoomScopedWriterKeysSealedAction {
+    const BODY_NAME: &'static str = "room-scoped-writer-keys-sealed-action-v1";
     const MAX_BODY_BYTES: usize =
-        ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES + SMALL_EXTENSION_BYTES;
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES;
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -445,8 +445,8 @@ impl CanonicalBody for RoomScopedWriterKeysSealedV2Action {
     }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        RoomScopedWriterKeysSealedV2Action::validate_shape(self).map_err(|_| {
-            CanonicalShapeError::new("room scoped writer keys sealed v2 action is invalid")
+        RoomScopedWriterKeysSealedAction::validate_shape(self).map_err(|_| {
+            CanonicalShapeError::new("room scoped writer keys sealed action is invalid")
         })
     }
 }
@@ -466,10 +466,10 @@ pub enum RoomScopedWriterShapeError {
     #[error("room scoped writer ANCHORED action is invalid")]
     InvalidAnchoredAction,
     #[error(
-        "room scoped writer KEYS_SEALED_V2 action must name a nonzero epoch and carry 1 to 64 \
+        "room scoped writer KEYS_SEALED action must name a nonzero epoch and carry 1 to 64 \
          valid account groups ascending by account"
     )]
-    InvalidKeysSealedV2Action,
+    InvalidKeysSealedAction,
     #[error("scoped room operation is invalid")]
     InvalidOperation,
     #[error("scoped room operation has the wrong broad kind")]
