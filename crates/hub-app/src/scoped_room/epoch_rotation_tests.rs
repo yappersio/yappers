@@ -580,7 +580,7 @@ fn a_second_kick_within_ten_minutes_stays_lazy() {
         room_id,
         channel_id,
         "after the second kick",
-        700_020,
+        700_010 + super::denial::rotation_window_ms() + 1,
     );
     assert_ne!(
         current_epoch(&owner, room_id, channel_id),
@@ -961,6 +961,121 @@ fn leave_is_rotated_by_the_owners_next_send() {
     let expected = ["carol first", "owner first", "owner second"];
     assert_eq!(readable_texts(&owner, room_id, channel_id), expected);
     assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
+}
+
+/// Final red-team finding 3: the inline rotation cost at the 5,000-member
+/// design point, measured from the exact fixture and the codec's maxima.
+/// Every account's five served devices gets one HPKE seal; the grants travel
+/// in `KEYS_SEALED_V2` groups of 64 accounts.
+#[test]
+fn w5_inline_rotation_cost_at_5000_members() {
+    use hub_core::limits::{
+        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS,
+        ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES,
+    };
+
+    let owner = TestAccount::create("w5-cost-owner");
+    let (room, _) = room_with_members(&owner, &[], 1_000);
+    let mut others: BTreeSet<_> = (1..5_000u32)
+        .map(|n| {
+            let mut bytes = [0x6e; 32];
+            bytes[..4].copy_from_slice(&n.to_le_bytes());
+            AccountId::from_bytes(bytes)
+        })
+        .collect();
+    others.insert(owner.account_id());
+    let shaped = space_state(&owner, room).with_member_roster_for_test(others.iter().copied());
+    let members = shaped.members().count();
+    assert_eq!(members, 5_000);
+    let seals = members * KEY_GRANT_DEVICES_PER_ACCOUNT;
+    let groups = members.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS);
+    let lane_bytes = groups * ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES;
+    assert_eq!(seals, 25_000);
+    assert_eq!(groups, 79);
+    assert!(lane_bytes > 4_600_000 && lane_bytes < 4_800_000);
+}
+
+/// Final red-team finding 3: the ten-minute coalescing window holds on the
+/// manager's send path. Leave/rejoin churn inside one window produces no
+/// rotation; the first send after the window rotates once, and churn inside
+/// the next window again waits.
+#[test]
+fn a_manager_send_rotates_at_most_once_per_coalescing_window() {
+    let owner = TestAccount::create("window-owner");
+    let bob = TestAccount::create("window-bob");
+    let carol = TestAccount::create("window-carol");
+    let (room, channel) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let window = super::denial::rotation_window_ms();
+    let first = current_epoch(&owner, room, channel);
+    let created = space_state(&owner, room)
+        .created_at(first.operation_id)
+        .expect("the first epoch has an admission time");
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, bob.account_id(), created + 100)
+        .expect("kick bob inside the window");
+    send(
+        &owner,
+        room,
+        channel,
+        "inside the first window",
+        created + 50,
+    );
+    assert_eq!(
+        current_epoch(&owner, room, channel).epoch_id,
+        first.epoch_id,
+        "a send inside the window does not rotate"
+    );
+
+    send(
+        &owner,
+        room,
+        channel,
+        "after the first window",
+        created + window + 1,
+    );
+    let second = current_epoch(&owner, room, channel);
+    assert_ne!(second.epoch_id, first.epoch_id);
+    let second_created = space_state(&owner, room)
+        .created_at(second.operation_id)
+        .expect("the second epoch has an admission time");
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(
+            owner.device(),
+            room,
+            carol.account_id(),
+            second_created + 100,
+        )
+        .expect("kick carol inside the second window");
+    send(
+        &owner,
+        room,
+        channel,
+        "inside the second window",
+        second_created + 50,
+    );
+    assert_eq!(
+        current_epoch(&owner, room, channel).epoch_id,
+        second.epoch_id,
+        "churn inside the next window still does not rotate"
+    );
+    send(
+        &owner,
+        room,
+        channel,
+        "after the second window",
+        second_created + window + 1,
+    );
+    assert_ne!(
+        current_epoch(&owner, room, channel).epoch_id,
+        second.epoch_id,
+        "the first send after the window rotates"
+    );
 }
 
 /// The deep red-team round: a current reader cannot author an epoch, even
@@ -2427,13 +2542,19 @@ fn w5_offline_reader_recovers_every_epoch_after_many_bans_and_restart() {
             .root_id,
     );
     for (i, victim) in victims.iter().enumerate() {
-        let now = 3_000 + i as u64 * 100;
+        let now = 3_000 + i as u64 * (super::denial::rotation_window_ms() + 100);
         owner
             .app
             .scoped_rooms()
             .ban_member(owner.device(), room, victim.account_id(), None, now)
             .unwrap();
-        send(&owner, room, channel, &format!("epoch-{}", i + 1), now + 1);
+        send(
+            &owner,
+            room,
+            channel,
+            &format!("epoch-{}", i + 1),
+            now + super::denial::rotation_window_ms() + 1,
+        );
         assert!(
             roots.insert(
                 current_epoch(&owner, room, channel)
@@ -2782,7 +2903,13 @@ fn a_rotated_root_carries_a_link_to_the_one_before() {
         .scoped_rooms()
         .kick_member(owner.device(), room, carol.account_id(), 2_100)
         .unwrap();
-    send(&owner, room, channel, "second rotation", 2_110);
+    send(
+        &owner,
+        room,
+        channel,
+        "second rotation",
+        2_010 + super::denial::rotation_window_ms() + 1,
+    );
     let third = space_state(&owner, room)
         .channel_key_epoch(line)
         .unwrap()

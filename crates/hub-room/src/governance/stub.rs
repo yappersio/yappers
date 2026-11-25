@@ -413,6 +413,10 @@ pub(super) struct Stub {
     /// The epoch number when this stub stands for an effective
     /// `CHANNEL_KEY_EPOCH` (ROOM-D01); `None` for every other stub.
     pub(super) epoch: Option<u32>,
+    /// The audience root id and root epoch when the pruned record was a
+    /// Space-line root carrier (ROOM-D01 final round); `None` otherwise.
+    pub(super) root_id: Option<[u8; 32]>,
+    pub(super) root_epoch: Option<u32>,
 }
 
 impl Graph {
@@ -475,6 +479,8 @@ impl Graph {
                         .map(|(subject, clock)| (SubjectId::of(&subject), (subject, clock)))
                         .collect(),
                     epoch: stub.ext.epoch,
+                    root_id: stub.ext.root_id,
+                    root_epoch: stub.ext.root_epoch,
                 },
             );
             if let Some((epoch, number)) = epoch {
@@ -740,6 +746,16 @@ impl Graph {
             ) if record.verdict.is_effective() => {
                 hub_core::governance_checkpoint::CheckpointStubExtensions {
                     epoch: Some(announcement.epoch.epoch),
+                    root_id: announcement
+                        .ext
+                        .audience_root
+                        .as_ref()
+                        .map(|root| root.root_id),
+                    root_epoch: announcement
+                        .ext
+                        .audience_root
+                        .as_ref()
+                        .map(|root| root.epoch.epoch),
                     ..Default::default()
                 }
             }

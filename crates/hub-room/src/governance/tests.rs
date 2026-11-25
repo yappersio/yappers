@@ -7324,6 +7324,171 @@ fn space_line_announcement_needs_manage_channels() {
     );
 }
 
+/// Final red-team finding 6: two announcements of one epoch body -- hence one
+/// epoch id -- with different extension regions are one effective epoch, not
+/// two. The evaluator and the fold both keep the smaller operation id and
+/// reject the other.
+#[test]
+fn a_same_id_epoch_with_a_different_ext_is_not_a_second_effective_epoch() {
+    use hub_core::room_scoped_control::ChannelKeyHistory;
+
+    let cast = cast();
+    let mut story = Story::new(&cast, 87, reader_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let (first, _, first_body) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
+    let room = story.room();
+    let author = &cast[0];
+    story.tick();
+    let body = ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        channel_id: channel,
+        epoch: 2,
+        issuer_account_id: author.account,
+        issuer_device_id: author.key.device_id(),
+        issuer_device_generation: author.key.generation(),
+        nonce: story.builder.nonce(),
+        previous_epoch_id: Some(derive_channel_key_epoch_id(&first_body).unwrap()),
+        key_commitment: story.builder.nonce(),
+    };
+    let bare = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch: body,
+        reason: ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED,
+        ext: Default::default(),
+    };
+    let stripped = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch: body,
+        reason: ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED,
+        ext: ChannelKeyEpochExtensions {
+            history: Some(ChannelKeyHistory {
+                key_commitment: [44; 32],
+                link: None,
+            }),
+            ..Default::default()
+        },
+    };
+    let draft_bare = story.builder.channel_draft(
+        channel,
+        &RoomScopedControlAction::channel_key_epoch(&bare).unwrap(),
+    );
+    let draft_stripped = story.builder.channel_draft(
+        channel,
+        &RoomScopedControlAction::channel_key_epoch(&stripped).unwrap(),
+    );
+    let place = story.builder.place(0, &super::channel_scope(room, channel));
+    let (first_id, _) = story.builder.sign_at(0, draft_bare, place);
+    let (second_id, _) = story.builder.sign_at(0, draft_stripped, place);
+    assert_ne!(first_id, second_id);
+    assert_eq!(
+        derive_channel_key_epoch_id(&body).unwrap(),
+        derive_channel_key_epoch_id(&body).unwrap(),
+        "the same body is the same epoch id"
+    );
+    let (winner, loser) = if first_id < second_id {
+        (first_id, second_id)
+    } else {
+        (second_id, first_id)
+    };
+    let inputs = story.inputs();
+    let loser_input = inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == loser)
+        .cloned()
+        .unwrap();
+    let winner_input = inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == winner)
+        .cloned()
+        .unwrap();
+    let rest: Vec<_> = inputs
+        .into_iter()
+        .filter(|input| {
+            !matches!(
+                input.operation.unsigned.operation_id,
+                id if id == first_id || id == second_id
+            )
+        })
+        .collect();
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    let report = evaluator.insert(rest);
+    assert!(report.refused.is_empty(), "{report:?}");
+    // Insert the larger id first, so the smaller duplicate arriving second
+    // must re-judge it and take the line.
+    let report = evaluator.insert(vec![loser_input]);
+    assert!(report.refused.is_empty(), "{report:?}");
+    assert_eq!(verdict(&evaluator, loser), GovernanceVerdict::Effective);
+    let report = evaluator.insert(vec![winner_input]);
+    assert!(report.refused.is_empty(), "{report:?}");
+    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, winner), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, loser),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::ChannelKeyEpochAlreadyInitialized
+        ))
+    );
+    let live = evaluator.state();
+    assert_eq!(
+        live.channel_key_epoch(channel)
+            .map(|epoch| epoch.operation_id),
+        Some(winner)
+    );
+    let state = fold(&story);
+    assert!(state.is_effective(winner));
+    assert_eq!(
+        state.rejection_reason(loser),
+        Some(&ScopedRejectReason::ChannelKeyEpochAlreadyInitialized)
+    );
+    let _ = (member, third, first_id);
+}
+
+/// Final red-team finding 4: a second INITIAL epoch on a line that already
+/// has one is refused, exactly as the fold refuses it. A stale manager
+/// device that does not know the first epoch cannot replace the line.
+#[test]
+fn a_second_initial_epoch_is_refused_by_the_evaluator() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 86, reader_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let (first, _, _) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
+    let (second, _, _) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![first]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, second),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::ChannelKeyEpochAlreadyInitialized
+        ))
+    );
+    let state = fold(&story);
+    assert_verdict_matches_fold(&evaluator, &state, first, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        second,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::ChannelKeyEpochAlreadyInitialized,
+        )),
+    );
+    let _ = (member, third);
+}
+
 /// The deep red-team round: a current reader cannot announce an epoch, even
 /// after a real kick, and a confederate's voluntary leave does not help.
 #[test]
@@ -7686,7 +7851,7 @@ fn a_root_carrier_committing_to_a_bundle_has_effect() {
         issuer_device_generation: author.key.generation(),
         nonce: story.builder.nonce(),
         previous_epoch_id: None,
-        key_commitment: [1; 32],
+        key_commitment: [9; 32],
     };
     let carrier_id = derive_channel_key_epoch_id(&epoch).unwrap();
     let root_epoch = AudienceRootEpochIdBody {
@@ -7697,7 +7862,7 @@ fn a_root_carrier_committing_to_a_bundle_has_effect() {
         issuer_account_id: author.account,
         issuer_device_id: author.key.device_id(),
         issuer_device_generation: author.key.generation(),
-        nonce: carrier_id.into_bytes(),
+        nonce: epoch.nonce,
     };
     let anchor = space_anchor(vec![story.genesis]);
     let root = AudienceRootContext {
@@ -7711,11 +7876,7 @@ fn a_root_carrier_committing_to_a_bundle_has_effect() {
     };
     let carrier = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
-        epoch: ChannelKeyEpochIdBody {
-            previous_epoch_id: None,
-            key_commitment: [9; 32],
-            ..epoch
-        },
+        epoch,
         reason: ChannelKeyEpochReasonKind::INITIAL,
         ext: ChannelKeyEpochExtensions {
             key_bundle: Some(ChannelKeyBundleCommitment {
@@ -7783,6 +7944,230 @@ fn a_root_carrier_committing_to_a_bundle_has_effect() {
         verdict(&evaluator, announcement),
         GovernanceVerdict::Effective
     );
+}
+
+/// ROOM-D01 final round: a Space-scope root carrier names its audience
+/// root's Space heads in its anchor. A peer missing one of them waits for it
+/// instead of refusing the carrier as an invalid anchor.
+#[test]
+fn a_space_root_carrier_waits_for_an_unknown_anchor_head() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 84, member_bits());
+    let (channel, creation) = story.create_channel(0);
+    let _grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let room = story.room();
+    let line = derive_space_key_line_id(room);
+    let audience = space_audience_id(room).unwrap();
+    let author = &cast[0];
+    let head = story.invite(0, THIRD, vec![story.genesis]);
+
+    story.tick();
+    let epoch = ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        channel_id: line,
+        epoch: 1,
+        issuer_account_id: author.account,
+        issuer_device_id: author.key.device_id(),
+        issuer_device_generation: author.key.generation(),
+        nonce: story.builder.nonce(),
+        previous_epoch_id: None,
+        key_commitment: [9; 32],
+    };
+    let carrier_id = derive_channel_key_epoch_id(&epoch).unwrap();
+    let root_epoch = AudienceRootEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        audience_id: audience,
+        epoch: 1,
+        issuer_account_id: author.account,
+        issuer_device_id: author.key.device_id(),
+        issuer_device_generation: author.key.generation(),
+        nonce: epoch.nonce,
+    };
+    let anchor = space_anchor(vec![head]);
+    let root = AudienceRootContext {
+        root_id: derive_audience_root_epoch_id(&root_epoch).unwrap(),
+        epoch: root_epoch,
+        key_commitment: [7; 32],
+        history_commitment: [8; 32],
+        anchor: anchor.clone(),
+        previous_root_id: None,
+        ext: hub_core::audience_key::AudienceRootContextExtensions::default(),
+    };
+    let carrier = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch,
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        ext: ChannelKeyEpochExtensions {
+            audience: Some(AudienceChannelBinding {
+                root_id: root.root_id,
+                policy_stamp: [0; 32],
+                audience_id: audience,
+                channel: line,
+                epoch: carrier_id,
+                operation: None,
+            }),
+            audience_root: Some(root),
+            ..Default::default()
+        },
+    };
+    let control = RoomScopedControlAction::channel_key_epoch(&carrier)
+        .unwrap()
+        .anchored(anchor);
+    let carrier = story.space_record(0, &control, vec![story.genesis]);
+
+    let inputs = story.inputs();
+    let head_input = inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == head)
+        .cloned()
+        .expect("the anchor head is in the story");
+    let rest: Vec<_> = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != head)
+        .collect();
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    let report = evaluator.insert(rest);
+    assert!(report.refused.is_empty(), "{report:?}");
+    assert!(
+        matches!(
+            verdict(&evaluator, carrier),
+            GovernanceVerdict::Pending(GovernanceWait::Missing(missing)) if missing == vec![head]
+        ),
+        "the carrier waits for its missing Space head: {:?}",
+        verdict(&evaluator, carrier)
+    );
+    let report = evaluator.insert(vec![head_input]);
+    assert!(report.refused.is_empty(), "{report:?}");
+    assert_eq!(verdict(&evaluator, carrier), GovernanceVerdict::Effective);
+}
+
+/// ROOM-D01 final finding 5: when the previous root carrier is a checkpoint
+/// stub, its optional region keeps the root id and root epoch, so a successor
+/// root carrier still binds and takes effect.
+#[test]
+fn a_root_carrier_successor_survives_a_stubbed_previous_carrier() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 85, member_bits());
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let room = story.room();
+    let line = derive_space_key_line_id(room);
+    let audience = space_audience_id(room).unwrap();
+    let author = &cast[0];
+    let anchor = space_anchor(vec![story.genesis]);
+    let make_carrier = |story: &mut Story<'_>,
+                        epoch: u32,
+                        previous_epoch_id: Option<hub_core::ids::ChannelKeyEpochId>,
+                        root_epoch: u32,
+                        previous_root_id: Option<[u8; 32]>,
+                        commitment: [u8; 32]| {
+        story.tick();
+        let body = ChannelKeyEpochIdBody {
+            version: WireVersion::new(),
+            room_id: room,
+            channel_id: line,
+            epoch,
+            issuer_account_id: author.account,
+            issuer_device_id: author.key.device_id(),
+            issuer_device_generation: author.key.generation(),
+            nonce: story.builder.nonce(),
+            previous_epoch_id,
+            key_commitment: commitment,
+        };
+        let carrier_id = derive_channel_key_epoch_id(&body).unwrap();
+        let root_epoch_body = AudienceRootEpochIdBody {
+            version: WireVersion::new(),
+            room_id: room,
+            audience_id: audience,
+            epoch: root_epoch,
+            issuer_account_id: author.account,
+            issuer_device_id: author.key.device_id(),
+            issuer_device_generation: author.key.generation(),
+            nonce: body.nonce,
+        };
+        let root = AudienceRootContext {
+            root_id: derive_audience_root_epoch_id(&root_epoch_body).unwrap(),
+            epoch: root_epoch_body,
+            key_commitment: [7; 32],
+            history_commitment: [8; 32],
+            anchor: anchor.clone(),
+            previous_root_id,
+            ext: hub_core::audience_key::AudienceRootContextExtensions::default(),
+        };
+        let action = ChannelKeyEpochAnnouncementAction {
+            version: WireVersion::new(),
+            epoch: body,
+            reason: if previous_epoch_id.is_some() {
+                ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED
+            } else {
+                ChannelKeyEpochReasonKind::INITIAL
+            },
+            ext: ChannelKeyEpochExtensions {
+                audience: Some(AudienceChannelBinding {
+                    root_id: root.root_id,
+                    policy_stamp: [0; 32],
+                    audience_id: audience,
+                    channel: line,
+                    epoch: carrier_id,
+                    operation: None,
+                }),
+                audience_root: Some(root.clone()),
+                ..Default::default()
+            },
+        };
+        let control = RoomScopedControlAction::channel_key_epoch(&action)
+            .unwrap()
+            .anchored(anchor.clone());
+        let record = story.space_record(0, &control, vec![story.genesis]);
+        (record, body, root)
+    };
+    let (first, first_body, first_root) = make_carrier(&mut story, 1, None, 1, None, [9; 32]);
+    let first_id = derive_channel_key_epoch_id(&first_body).unwrap();
+    let (second, _, second_root) = make_carrier(
+        &mut story,
+        2,
+        Some(first_id),
+        2,
+        Some(first_root.root_id),
+        [10; 32],
+    );
+
+    let full = evaluate(&story.inputs());
+    assert_eq!(verdict(&full, first), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&full, second), GovernanceVerdict::Effective);
+    let stub = full.stub(first).expect("the first carrier has a stub");
+    assert_eq!(stub.ext.epoch, Some(1));
+    assert_eq!(stub.ext.root_id, Some(first_root.root_id));
+    assert_eq!(stub.ext.root_epoch, Some(1));
+
+    let inputs: Vec<_> = story
+        .inputs()
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != first)
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(room, NOW_MS);
+    pruned.seed_stubs(BTreeMap::from([(first, stub)]));
+    let report = pruned.insert(inputs);
+    assert!(report.refused.is_empty(), "{report:?}");
+    assert_eq!(
+        verdict(&pruned, second),
+        GovernanceVerdict::Effective,
+        "the successor binds through the stub's root context"
+    );
+    assert_eq!(second_root.previous_root_id, Some(first_root.root_id));
+    let _ = grant;
 }
 
 /// P-KEY-BUNDLE, amendment 2026-10-06 (slice KB2): a Space-line epoch counts

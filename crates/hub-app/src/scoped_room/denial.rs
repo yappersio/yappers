@@ -187,6 +187,22 @@ pub(super) const MAX_LOSS_BATCH_OPERATIONS: usize = 5_000;
 /// later losses inside the window wait for a send or the sweep.
 pub(super) const IN_BATCH_ROTATION_WINDOW_MS: u64 = 10 * 60 * 1_000;
 
+/// The coalescing window every authoring path reads. Production uses the
+/// ten-minute value; the app's tests shorten it so their small millisecond
+/// clocks can exercise the boundary without spreading every fixture over ten
+/// minutes. The production constant is asserted separately.
+#[cfg(not(test))]
+const ROTATION_WINDOW_MS: u64 = IN_BATCH_ROTATION_WINDOW_MS;
+#[cfg(test)]
+pub(super) const TEST_ROTATION_WINDOW_MS: u64 = 100;
+#[cfg(test)]
+const ROTATION_WINDOW_MS: u64 = TEST_ROTATION_WINDOW_MS;
+
+/// [`ROTATION_WINDOW_MS`] for callers and tests.
+pub(super) fn rotation_window_ms() -> u64 {
+    ROTATION_WINDOW_MS
+}
+
 /// SEC-1: how long after a loss its skipped in-batch rotation stays owed. It
 /// keeps a raid clean-up's coalescing and is longer than the sweep's own wait,
 /// so the author's watcher still wins while that process lives.
@@ -237,16 +253,35 @@ fn line_rotation_due(
     revocations: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> bool {
-    line_rotation_due_for(state, loss_line(state, revocations), now_ms)
+    line_rotation_due_for_window(
+        state,
+        loss_line(state, revocations),
+        now_ms,
+        IN_BATCH_ROTATION_WINDOW_MS,
+    )
 }
 
 /// Whether `line`'s current epoch was announced more than
-/// [`IN_BATCH_ROTATION_WINDOW_MS`] before `now_ms`.
-fn line_rotation_due_for(state: &GovernanceState, line: RoomChannelId, now_ms: u64) -> bool {
+/// [`IN_BATCH_ROTATION_WINDOW_MS`] before `now_ms`: the loss batch's own
+/// window, always the production ten minutes.
+pub(super) fn line_rotation_due_for(
+    state: &GovernanceState,
+    line: RoomChannelId,
+    now_ms: u64,
+) -> bool {
+    line_rotation_due_for_window(state, line, now_ms, rotation_window_ms())
+}
+
+fn line_rotation_due_for_window(
+    state: &GovernanceState,
+    line: RoomChannelId,
+    now_ms: u64,
+    window_ms: u64,
+) -> bool {
     state
         .channel_key_epoch(line)
         .and_then(|current| state.created_at(current.operation_id))
-        .is_some_and(|created| now_ms.saturating_sub(created) > IN_BATCH_ROTATION_WINDOW_MS)
+        .is_some_and(|created| now_ms.saturating_sub(created) > window_ms)
 }
 
 impl ScopedRoomUseCases {
@@ -1176,4 +1211,14 @@ pub(super) fn lane_cutoffs(heads: ChainHeads) -> RoomScopedChainCutoffs {
         chains.sort_unstable_by_key(RoomScopedChainCutoff::chain);
     }
     BoundedVec::new(chains).expect("at most ROOM_SCOPED_CHAIN_CUTOFFS chains")
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn the_production_coalescing_window_is_ten_minutes() {
+        assert_eq!(IN_BATCH_ROTATION_WINDOW_MS, 600_000);
+    }
 }

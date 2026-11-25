@@ -210,7 +210,9 @@ impl SubjectId {
             Self::CategoryOverride(category_id, _) => {
                 vec![Watch::CategoryOverridesOf(category_id)]
             }
-            Self::Epoch(_, epoch_id) => vec![Watch::EpochId(epoch_id)],
+            Self::Epoch(channel_id, epoch_id) => {
+                vec![Watch::EpochId(epoch_id), Watch::EpochLine(channel_id)]
+            }
             _ => Vec::new(),
         }
     }

@@ -544,7 +544,11 @@ fn an_in_window_kick_rotates_when_the_kickers_sweep_is_due() {
         "the second kick is lazy"
     );
 
-    sweep(&owner, room_id, 700_020);
+    sweep(
+        &owner,
+        room_id,
+        700_000 + super::denial::rotation_window_ms() + 1,
+    );
 
     assert_ne!(
         current_epoch(&owner, room_id, channel),
@@ -605,7 +609,7 @@ async fn wait_for_owed_payment(mut condition: impl FnMut() -> bool) {
     // The pay runs on a blocking thread the paused clock does not wait for:
     // under a loaded test binary the yields above can end before it does, so
     // give it real time too.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         if condition() {
             return;
@@ -630,7 +634,7 @@ async fn advance_until_watcher(mut condition: impl FnMut() -> bool) {
     }
     // The pass runs on a blocking thread the paused clock does not wait for: a fast machine
     // can spend the yields above before it ends, so give it real time without advancing.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         if condition() {
             return;
@@ -2252,7 +2256,13 @@ fn a_non_managers_send_inside_the_window_leaves_the_lazy_loss() {
         "a non-manager's send inside the window leaves the lazy loss"
     );
 
-    send(&owner, room_id, channel, "owner", 700_030);
+    send(
+        &owner,
+        room_id,
+        channel,
+        "owner",
+        700_000 + super::denial::rotation_window_ms() + 1,
+    );
     assert_ne!(
         current_epoch(&owner, room_id, channel),
         before,

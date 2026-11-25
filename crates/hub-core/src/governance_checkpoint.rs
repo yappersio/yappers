@@ -518,6 +518,14 @@ crate::codec::extensions! {
         /// reader's successor can then be judged after the announcement
         /// itself is pruned.
         2 => epoch: u32,
+        /// The audience root id when the pruned record is a Space-line root
+        /// carrier (ROOM-D01 final round): a successor root carrier names it
+        /// as its previous root. Absent for a channel epoch and for a
+        /// non-audience epoch.
+        4 => root_id: [u8; 32],
+        /// The pruned root carrier's own root epoch number, beside
+        /// [`Self::root_id`].
+        6 => root_epoch: u32,
     }
 }
 
@@ -1294,18 +1302,18 @@ mod tests {
         sample
             .ext
             .unknown
-            .push(4, vec![0xaa; crate::limits::SMALL_EXTENSION_BYTES]);
+            .push(8, vec![0xaa; crate::limits::SMALL_EXTENSION_BYTES]);
         assert!(CheckpointStubCommitment::from_entry(&sample.to_entry()).is_none());
     }
 
     #[test]
     fn stub_entry_refuses_an_unknown_odd_field_and_keeps_an_even_one() {
         let mut odd = stub_commitment_sample();
-        odd.ext.unknown.push(3, vec![1]);
+        odd.ext.unknown.push(7, vec![1]);
         assert!(CheckpointStubCommitment::from_entry(&odd.to_entry()).is_none());
 
         let mut even = stub_commitment_sample();
-        even.ext.unknown.push(4, vec![2, 3]);
+        even.ext.unknown.push(8, vec![2, 3]);
         let entry = even.to_entry();
         assert_eq!(CheckpointStubCommitment::from_entry(&entry), Some(even));
     }

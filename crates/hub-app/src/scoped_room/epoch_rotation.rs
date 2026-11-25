@@ -912,8 +912,15 @@ impl ScopedRoomUseCases {
             EpochRefresh::Fresh => {}
             EpochRefresh::Rotate => {
                 fresh = false;
-                self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
-                state = governance::state(&self.app, room_id)?;
+                // The ten-minute coalescing window holds on every authoring
+                // path, not only a loss batch: a leave/rejoin churn cannot
+                // turn every manager send into a full rotation. After the
+                // window the next send rotates; a manager that cannot open the
+                // current epoch recovered above.
+                if super::denial::line_rotation_due_for(&state, channel_id, now_ms) {
+                    self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
+                    state = governance::state(&self.app, room_id)?;
+                }
             }
             EpochRefresh::Reseal(recipients) => {
                 fresh = false;
@@ -1085,11 +1092,18 @@ impl ScopedRoomUseCases {
             // The first exposure pass runs unlocked: in the ordinary case a
             // ranked sweep already rotated, and this pass only clears the row.
             let mut exposed = Vec::new();
+            let mut young = false;
             let mut failed = false;
             for channel_id in channels {
                 let state = governance::state(&self.app, room_id)?;
                 match epoch_refresh_with_bundles(&self.app, &state, channel_id) {
-                    Ok(EpochRefresh::Rotate) => exposed.push(channel_id),
+                    Ok(EpochRefresh::Rotate) => {
+                        if super::denial::line_rotation_due_for(&state, channel_id, now_ms) {
+                            exposed.push(channel_id);
+                        } else {
+                            young = true;
+                        }
+                    }
                     Ok(_) => {}
                     Err(error) => {
                         tracing::warn!(
@@ -1106,6 +1120,11 @@ impl ScopedRoomUseCases {
                 continue;
             }
             if exposed.is_empty() {
+                if young {
+                    // The line is exposed but still inside its coalescing
+                    // window: keep the row for a later pass.
+                    continue;
+                }
                 #[cfg(test)]
                 run_before_owed_rotation_clear_for_test();
                 self.clear_owed_rotation(room_id, line, read)?;
@@ -1138,7 +1157,9 @@ impl ScopedRoomUseCases {
                 // A sibling's rotation already covered this channel: read it
                 // again right before rotating, as a loss batch does.
                 match epoch_refresh_with_bundles(&self.app, &state, *channel_id) {
-                    Ok(EpochRefresh::Rotate) => {}
+                    Ok(EpochRefresh::Rotate)
+                        if super::denial::line_rotation_due_for(&state, *channel_id, now_ms) => {}
+                    Ok(EpochRefresh::Rotate) => continue,
                     Ok(_) => continue,
                     Err(error) => {
                         tracing::warn!(
@@ -1185,7 +1206,7 @@ impl ScopedRoomUseCases {
                     }
                 }
             }
-            if !still_exposed {
+            if !still_exposed && !young {
                 self.clear_owed_rotation(room_id, line, read)?;
             }
         }
@@ -1444,6 +1465,7 @@ impl ScopedRoomUseCases {
         let deleted = state.is_archived() || state.is_channel_archived(channel_id);
         if deleted
             || epoch_refresh_with_bundles(&self.app, &state, channel_id)? != EpochRefresh::Rotate
+            || !super::denial::line_rotation_due_for(&state, channel_id, now_ms)
         {
             return Ok(None);
         }

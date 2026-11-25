@@ -58,6 +58,9 @@ pub(super) enum Watch {
     CategoryOverridesOf(RoomCategoryId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
+    /// Every `EPOCH(line, *)`, so a second INITIAL epoch sees the line's
+    /// existing one.
+    EpochLine(RoomChannelId),
     /// Every ownership record of one link (ADR 0063 OWN-4).
     OwnershipLink(RoomOperationId),
     /// Every acceptance or close of one ownership offer.
@@ -230,8 +233,10 @@ impl Node {
     }
 
     /// Every other record the header names: superseded and seen heads, then
-    /// the named authority, and the Space heads a channel-scope record's
-    /// anchor names. The genesis names itself as its authority, which it
+    /// the named authority, and every Space head the record's anchor names --
+    /// a channel-scope record's and a Space-scope root carrier's alike, so
+    /// the carrier waits for a head this device does not hold instead of
+    /// being refused. The genesis names itself as its authority, which it
     /// does not wait for.
     pub(super) fn named(&self) -> Vec<RoomOperationId> {
         let header = &self.header;
@@ -245,6 +250,16 @@ impl Node {
             named.extend(read.seen.as_slice().iter().copied());
         }
         named.extend(header.authority.as_slice().iter().copied());
+        // ROOM-D01: a Space-scope root carrier anchors its audience root to
+        // Space heads too. Include them so the carrier waits for one this
+        // device has not seen yet; `anchor_covers_parents` checks their scope
+        // once they arrive.
+        named.extend(
+            self.anchor
+                .as_ref()
+                .into_iter()
+                .flat_map(|anchor| anchor.space.as_slice().iter().copied()),
+        );
         named.extend(self.anchor_heads());
         named.retain(|named| *named != self.id());
         named.sort_unstable();
@@ -1212,6 +1227,19 @@ impl Graph {
         epoch_id: ChannelKeyEpochId,
     ) -> Option<(RoomOperationId, u32)> {
         self.stub_epochs.get(&(channel, epoch_id)).copied()
+    }
+
+    /// The audience root a stubbed root carrier named: its root id and root
+    /// epoch. `None` when the stub is not a root carrier or this device never
+    /// stored that context.
+    pub(super) fn stub_epoch_root(
+        &self,
+        channel: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<([u8; 32], u32)> {
+        let (operation, _) = self.stub_epoch(channel, epoch_id)?;
+        let stub = self.stubs.get(&operation)?;
+        Some((stub.root_id?, stub.root_epoch?))
     }
 
     /// The scope of the record or stub `anchor_id` names, if this device

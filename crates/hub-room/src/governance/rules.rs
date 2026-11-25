@@ -6769,23 +6769,37 @@ impl<'a> Ctx<'a> {
                     .copied()
                     .find(|node| self.verdict(*node).is_effective())
             });
-            let previous_root = previous.and_then(|previous| {
-                let Action::ChannelKeyEpoch(action) = &self.record(previous).action else {
-                    return None;
-                };
-                let binding = action.ext.audience?;
-                let carrier = binding
-                    .operation
-                    .and_then(|id| self.lookup(id))
-                    .unwrap_or(previous);
-                match &self.record(carrier).action {
-                    Action::ChannelKeyEpoch(root) => root.ext.audience_root.as_ref(),
-                    _ => None,
-                }
-            });
-            if root.previous_root_id != previous_root.map(|r| r.root_id)
+            let previous_root = previous
+                .and_then(|previous| {
+                    let Action::ChannelKeyEpoch(action) = &self.record(previous).action else {
+                        return None;
+                    };
+                    let binding = action.ext.audience?;
+                    let carrier = binding
+                        .operation
+                        .and_then(|id| self.lookup(id))
+                        .unwrap_or(previous);
+                    match &self.record(carrier).action {
+                        Action::ChannelKeyEpoch(root) => root
+                            .ext
+                            .audience_root
+                            .as_ref()
+                            .map(|root| (root.root_id, root.epoch.epoch)),
+                        _ => None,
+                    }
+                })
+                .or_else(|| {
+                    // ROOM-D01 final round: the previous root carrier may be a
+                    // checkpoint stub; its optional region keeps the root id
+                    // and root epoch the successor needs.
+                    self.graph.stub_epoch_root(
+                        announcement.epoch.channel_id,
+                        announcement.epoch.previous_epoch_id?,
+                    )
+                });
+            if root.previous_root_id != previous_root.map(|(root_id, _)| root_id)
                 || Some(root.epoch.epoch)
-                    != previous_root.map_or(Some(1), |r| r.epoch.epoch.checked_add(1))
+                    != previous_root.map_or(Some(1), |(_, epoch)| epoch.checked_add(1))
             {
                 return Err(bad());
             }
@@ -6842,6 +6856,41 @@ impl<'a> Ctx<'a> {
         });
         if repeated {
             return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
+        }
+        // A second INITIAL epoch on a line that already has one is refused,
+        // as the fold refuses it. An epoch in this record's causal past blocks
+        // it; a concurrent epoch blocks it only when its operation id is the
+        // smaller one, the same canonical tie-break `repeated` uses. A later
+        // record that merely descends from this one does not block it.
+        if epoch.previous_epoch_id.is_none() {
+            // A second INITIAL is refused when an epoch announcement is in
+            // its causal past, or when a concurrent INITIAL has the smaller
+            // canonical operation id. A successor is not a concurrent first
+            // epoch even when its id is smaller: it is judged after its
+            // predecessor, so ignoring it here also keeps this read acyclic.
+            let own_id = record.id();
+            let blocked = self.bucket(Watch::EpochLine(line)).iter().any(|other| {
+                if *other == node {
+                    return false;
+                }
+                if self.graph.reaches(node, *other) {
+                    return true;
+                }
+                self.record(*other).id() < own_id
+                    && !self.graph.reaches(*other, node)
+                    && matches!(
+                        &self.record(*other).action,
+                        Action::ChannelKeyEpoch(action)
+                            if action.epoch.previous_epoch_id.is_none()
+                    )
+                    && matches!(
+                        self.verdict(*other),
+                        GovernanceVerdict::Effective | GovernanceVerdict::Held
+                    )
+            });
+            if blocked {
+                return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
+            }
         }
         let denied = Reason::ChannelKeyEpochPermissionDenied;
         match channel {

@@ -198,6 +198,8 @@ fn stored_stub(graph: &Graph, id: RoomOperationId) -> Option<GovernanceStub> {
             .collect(),
         ext: hub_core::governance_checkpoint::CheckpointStubExtensions {
             epoch: stub.epoch,
+            root_id: stub.root_id,
+            root_epoch: stub.root_epoch,
             ..Default::default()
         },
     })

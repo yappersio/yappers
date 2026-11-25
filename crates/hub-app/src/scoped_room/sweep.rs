@@ -2002,6 +2002,7 @@ impl ScopedRoomUseCases {
         if manages_channels
             && epoch_rotation::epoch_refresh_with_bundles(&self.app, &state, channel_id)?
                 == EpochRefresh::Rotate
+            && super::denial::line_rotation_due_for(&state, channel_id, now_ms)
             && gate.acts(RankedSteps::ROTATE, || {
                 eligible_devices(store, &state, channel_id, true)
             })?
@@ -2149,6 +2150,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         if manages_channels
             && revoked
+            && super::denial::line_rotation_due_for(&state, channel_id, now_ms)
             && gate.acts(RankedSteps::ROTATE, || {
                 eligible_devices(store, &state, channel_id, true)
             })?
