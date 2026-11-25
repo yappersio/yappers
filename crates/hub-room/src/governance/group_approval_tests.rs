@@ -467,8 +467,7 @@ fn group_approval_issuer_losing_invite_voids_pending_direct_and_link_admissions(
             ext: Default::default(),
         },
     )
-    .unwrap()
-    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+    .unwrap();
     let loss = story.space_record(0, &control, vec![invite]);
     let accepted = story.accept(5, invite, vec![loss]);
     assert_group_parity(
@@ -583,8 +582,7 @@ fn group_approval_link_use_limit_and_issuer_permission_loss_are_causal_in_both_e
                 ext: Default::default(),
             },
         )
-        .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
+        .unwrap(),
         vec![fresh],
     );
     let third = linked(

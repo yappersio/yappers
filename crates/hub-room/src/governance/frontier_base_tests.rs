@@ -58,8 +58,7 @@ fn p2_kick(story: &mut SignedPermissionStory<'_>, acceptance: RoomOperationId) -
             cutoffs: BoundedVec::new(vec![cutoff]).unwrap(),
             ext: Default::default(),
         })
-        .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
+        .unwrap(),
     )
 }
 

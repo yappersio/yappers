@@ -47,7 +47,20 @@ use hub_core::{
     room_scoped_writer::{RoomScopedWriterActionKind, room_scoped_writer_action_kind},
 };
 
+use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+
 use super::{CutoffChain, ScopedAuthorization, ScopedChainCutoffs, ScopedRejectReason};
+
+/// The one latest-state rule every loss judgment shares: a record whose
+/// signed time is later than the earliest effective loss's time by more than
+/// the shared clock skew is refused; a record at or inside the window is
+/// judged normally. Re-grants start a new interval because a later grant is
+/// a new source with no earlier loss; the loss lists only retain what no
+/// later seen grant restored.
+#[must_use]
+pub fn loss_refuses(loss_created_at_ms: u64, record_created_at_ms: u64) -> bool {
+    record_created_at_ms > loss_created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+}
 
 /// The governance a content judgment reads (ADR 0055 plan slice S46b): the
 /// owner, the default mask, channel types, membership incarnations and their
@@ -151,8 +164,9 @@ pub trait GovernanceView {
     /// section 6): it takes from a lane position only by its anchor.
     fn statement_free(&self, loss_id: RoomOperationId) -> bool;
 
-    /// ADR 0066: the frontier root the loss signs, when it carries one.
-    fn automatic_cut(&self, _loss_id: RoomOperationId) -> Option<hub_core::wire::SparseMerkleRoot> {
+    /// The signed time of the loss `loss_id`, when this view holds it. This
+    /// is the single latest-state input every path judges a loss by.
+    fn loss_created_at(&self, _loss_id: RoomOperationId) -> Option<u64> {
         None
     }
 
@@ -185,9 +199,10 @@ pub trait GovernanceView {
 pub struct ChainAnchors {
     pub anchored_from: Option<u64>,
     pub holds_from: BTreeMap<RoomOperationId, u64>,
-    /// ADR 0066: verified openings for this one chain. Missing openings keep
-    /// its lost uses pending.
-    pub automatic_cuts: BTreeMap<RoomOperationId, Option<hub_core::room_cut::CutTip>>,
+    /// Latest-state losses reaching this chain: the first `author_seq` whose
+    /// signed time is past the loss's window, derived from the chain's own
+    /// operation times. Compact: one entry per loss, not per event.
+    pub loss_cutoffs: BTreeMap<RoomOperationId, u64>,
 }
 
 impl ChainAnchors {
@@ -277,6 +292,7 @@ impl LaneChainId {
             chain: self,
             author_seq,
             operation: None,
+            created_at_ms: 0,
         }
     }
 
@@ -297,8 +313,11 @@ pub struct LanePosition {
     pub chain: LaneChainId,
     pub author_seq: u64,
     /// The exact operation at this position, when the caller judges a
-    /// concrete signed record (ADR 0066 fork discrimination).
+    /// concrete signed record.
     pub operation: Option<RoomOperationId>,
+    /// The position's signed time, `0` when the caller judges a profile
+    /// position and the anchors carry the derived cutoff instead.
+    pub created_at_ms: u64,
 }
 
 impl LanePosition {
@@ -310,6 +329,7 @@ impl LanePosition {
             chain,
             author_seq: operation.unsigned.id_body.author_seq,
             operation: Some(operation.unsigned.operation_id),
+            created_at_ms: operation.unsigned.id_body.created_at_ms,
         })
     }
 }
@@ -535,76 +555,33 @@ fn expression_write_verdict(standing: &Standing) -> ScopedAuthorization {
     }
 }
 
-/// How a statement of the loss `loss_id` judges `position`: at or below its
-/// lane cutoff it keeps it, above it it cuts it. Without a statement, an
-/// anchor holding the loss cuts it, a statement-free loss it does not hold
-/// keeps it, and otherwise `reading` decides (see "Anchors" in the module
-/// documentation).
+/// How the loss `loss_id` judges `position`, the one latest-state rule
+/// shared by the fold, the evaluator and the app index: a record signed more
+/// than the clock skew past the loss is refused; a record at or before that
+/// window keeps the permission it had. A concrete operation compares its own
+/// signed time; a profile position compares the chain's derived cutoff. No
+/// statement, tip or opening can turn a missing value into a cut.
 fn record_verdict<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
     position: &LanePosition,
     loss_id: RoomOperationId,
-    reading: StatementReading,
+    _reading: StatementReading,
 ) -> RecordVerdict {
-    let chain = &position.chain;
-    if view.automatic_cut(loss_id).is_some() {
-        // ADR 0066: the signed frontier replaces the anchor rule. A position
-        // at or below the committed tip keeps the permission it had; a later
-        // position (a descendant of the tip) loses only what the loss takes,
-        // which `Cuts` subtracts for a grant or Everyone layer. A position off
-        // the tip's path is an unobserved concurrent use and loses that too.
-        match anchors.automatic_cuts.get(&loss_id) {
-            Some(Some(tip)) if !view.operation_known(tip.operation) => {
-                // A tip this device cannot resolve is unknown evidence: hold
-                // it, never read it as a cut.
-                return RecordVerdict::Missing;
-            }
-            Some(Some(tip)) => match position.operation {
-                Some(operation) => {
-                    let prefix = operation == tip.operation
-                        || view
-                            .operation_precedes(operation, tip.operation)
-                            .unwrap_or(false);
-                    if !prefix {
-                        return RecordVerdict::Cuts;
-                    }
-                }
-                None if position.author_seq > tip.seq => return RecordVerdict::Cuts,
-                None => {}
-            },
-            // An empty chain captured no position of this chain. A later use
-            // that saw the loss keeps the bits its anchor then held; one that
-            // did not is unknown, never a deletion of the past.
-            Some(None) => {
-                if !anchors.holds(position.author_seq, loss_id) {
-                    return RecordVerdict::Missing;
-                }
-            }
-            // No opening at all is unknown: hold, never cut.
-            None => return RecordVerdict::Missing,
-        }
-    }
-    let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {
-        if anchors.automatic_cuts.contains_key(&loss_id) {
-            return RecordVerdict::Keeps;
-        }
-        if anchors.holds(position.author_seq, loss_id) {
-            return RecordVerdict::Cuts;
-        }
-        if view.statement_free(loss_id) {
-            return RecordVerdict::Keeps;
-        }
-        return match reading {
-            StatementReading::Reach => RecordVerdict::Keeps,
-            StatementReading::Kept => RecordVerdict::Missing,
-        };
+    let Some(loss_created_at_ms) = view.loss_created_at(loss_id) else {
+        return RecordVerdict::Missing;
     };
-    let (membership, device_id, device_generation) = chain.cutoff_chain();
-    if position.author_seq <= statement.cutoff(membership, device_id, device_generation) {
-        RecordVerdict::Keeps
+    let refused = if position.created_at_ms != 0 {
+        loss_refuses(loss_created_at_ms, position.created_at_ms)
+    } else if let Some(cutoff) = anchors.loss_cutoffs.get(&loss_id) {
+        *cutoff != u64::MAX && position.author_seq >= *cutoff
     } else {
+        return RecordVerdict::Missing;
+    };
+    if refused {
         RecordVerdict::Cuts
+    } else {
+        RecordVerdict::Keeps
     }
 }
 

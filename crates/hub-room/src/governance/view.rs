@@ -72,13 +72,6 @@ pub struct GovernanceSnapshot {
     pub(super) statements: Sharded<(RoomOperationId, RoomChannelId, AccountId), Statements>,
     /// Every admitted loss that states nothing in channels (P-SPACE-AUTHZ).
     pub(super) statement_free: Sharded<RoomOperationId, ()>,
-    /// ADR 0066: every admitted loss's immutable cut root, by loss.
-    pub(super) automatic_cuts: Sharded<RoomOperationId, hub_core::wire::SparseMerkleRoot>,
-    /// The channel each cut root belongs to; `None` for a Space-scope loss.
-    pub(super) automatic_cut_scopes: Sharded<RoomOperationId, Option<RoomChannelId>>,
-    /// The account that signed each cut loss: the only extra witness a
-    /// private channel's readers may ask without reading it.
-    pub(super) automatic_cut_authors: Sharded<RoomOperationId, AccountId>,
 }
 
 impl GovernanceSnapshot {
@@ -99,9 +92,6 @@ impl GovernanceSnapshot {
             ineffective_member_grants: Sharded::default(),
             statements: Sharded::default(),
             statement_free: Sharded::default(),
-            automatic_cuts: Sharded::default(),
-            automatic_cut_scopes: Sharded::default(),
-            automatic_cut_authors: Sharded::default(),
         }
     }
 
@@ -132,8 +122,6 @@ impl GovernanceSnapshot {
             ineffective_member_grants,
             statements,
             statement_free,
-            automatic_cuts,
-            automatic_cut_scopes,
         );
         None
     }
@@ -305,9 +293,6 @@ impl GovernanceView for GovernanceSnapshot {
             .map(|statements| &statements.merged)
     }
 
-    fn automatic_cut(&self, loss_id: RoomOperationId) -> Option<hub_core::wire::SparseMerkleRoot> {
-        self.automatic_cuts.get(&loss_id).copied()
-    }
     fn statement_free(&self, loss_id: RoomOperationId) -> bool {
         self.statement_free.contains_key(&loss_id)
     }

@@ -106,6 +106,7 @@ use std::{
     sync::Arc,
 };
 
+use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
 use hub_core::{
     channel_epoch_key_grant::{CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor},
     channel_message_payload::ChannelMessageBody,
@@ -139,7 +140,7 @@ use hub_room::{
     ChainAnchors, ContentNeed, GovernanceState, GovernanceView, LaneChainId, LaneChainOperations,
     LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization,
     ScopedChannelHistory, ScopedRejectReason, StatementTip, content_fingerprint, lane_losses,
-    lane_profile,
+    lane_profile, loss_refuses,
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
@@ -508,20 +509,6 @@ impl IndexChain {
     }
 
     /// ADR 0066: the chain a demotion's signed frontier names.
-    fn cut_chain(&self, room: RoomId) -> hub_core::room_cut::CutChain {
-        hub_core::room_cut::CutChain {
-            scope: authoring::writer_scope(
-                room,
-                self.lane.channel_id,
-                self.lane.account_id,
-                self.lane.membership,
-            ),
-            account: self.lane.account_id,
-            device: self.lane.device_id,
-            generation: self.lane.device_generation,
-        }
-    }
-
     fn position_key(&self, seq: u64, operation_id: RoomOperationId) -> [u8; 108] {
         chain_positions_key(
             self.lane_scope,
@@ -2239,46 +2226,6 @@ impl UnreadCounter {
     }
 }
 
-/// Whether `candidate` lies on `tip`'s predecessor path, walking the exact
-/// signed links with no step bound: a long forked lane must agree with the
-/// evaluator's unbounded `reaches`, not lose its prefix at an arbitrary count.
-pub(super) fn predecessor_path_contains<E>(
-    tip: RoomOperationId,
-    candidate: RoomOperationId,
-    mut previous: impl FnMut(RoomOperationId) -> Result<Option<RoomOperationId>, E>,
-) -> Result<bool, E> {
-    let mut current = tip;
-    loop {
-        if current == candidate {
-            return Ok(true);
-        }
-        let Some(previous) = previous(current)? else {
-            return Ok(false);
-        };
-        current = previous;
-    }
-}
-
-/// Whether a loss's signed frontier can bind this channel at all: a channel
-/// created after the loss did not exist when the frontier was captured, so
-/// its chains are later uses, never a captured prefix.
-fn loss_covers_channel(
-    state: &GovernanceState,
-    loss: RoomOperationId,
-    channel_id: RoomChannelId,
-) -> bool {
-    let Some((_, channel)) = state.channels().find(|(id, _)| *id == channel_id) else {
-        return true;
-    };
-    match (
-        state.created_at(channel.operation_id),
-        state.created_at(loss),
-    ) {
-        (Some(created), Some(lost)) => created <= lost,
-        _ => true,
-    }
-}
-
 impl<'a> IndexBatch<'a> {
     pub(super) fn new(app: &'a HubApp, room_id: RoomId) -> Self {
         let rows = Rows::new(app.store(), room_id);
@@ -2585,6 +2532,48 @@ impl<'a> IndexBatch<'a> {
         Ok(true)
     }
 
+    /// The first `author_seq` of `chain` whose signed content time is past
+    /// `after_ms`, found by bisection over stored positions: the compact
+    /// latest-state cutoff a profile segment rest on. `None` when every
+    /// stored position is at or before it.
+    fn chain_loss_cutoff(
+        &self,
+        chain: &IndexChain,
+        after_ms: u64,
+    ) -> Result<Option<u64>, ScopedRoomError> {
+        let (start, end) = chain.positions(0, u64::MAX);
+        let Some((last_key, _)) = self.rows.last(Table::ChainPositions, &start, &end)? else {
+            return Ok(None);
+        };
+        let last = position_of(&last_key)?.0;
+        let time_at = |seq: u64| -> Result<Option<u64>, ScopedRoomError> {
+            let (start, end) = chain.positions(seq, seq);
+            let Some((key, _)) = self
+                .rows
+                .range(Table::ChainPositions, &start, &end, 1)?
+                .into_iter()
+                .next()
+            else {
+                return Ok(None);
+            };
+            let (_, operation_id) = position_of(&key)?;
+            let Some(raw) = self.rows.get(Table::Content, &content_key(operation_id))? else {
+                return Ok(None);
+            };
+            Ok(Some(ContentRow::decode(&raw)?.created_at_ms))
+        };
+        let (mut low, mut high) = (1, last.saturating_add(1));
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if time_at(middle)?.is_some_and(|created| created > after_ms) {
+                high = middle;
+            } else {
+                low = middle.saturating_add(1);
+            }
+        }
+        Ok((low <= last).then_some(low))
+    }
+
     /// What `chain`'s anchors hold of the losses reaching its lane in
     /// `state` (P-SPACE-AUTHZ): its recorded anchors in position order, and
     /// for each loss the first of them holding it, found by bisection since
@@ -2594,19 +2583,15 @@ impl<'a> IndexBatch<'a> {
         chain: &IndexChain,
         state: &GovernanceState,
     ) -> Result<ChainAnchors, ScopedRoomError> {
-        // ADR 0066: the signed cut survives removal of the chain's last
-        // effective anchor. Otherwise a denied opening would alternately
-        // remove and resurrect itself.
         let mut anchors = ChainAnchors::default();
         for loss in lane_losses(state, &chain.lane) {
-            if let Some(root) = state.automatic_cut_root(loss) {
-                let selector = chain.cut_chain(self.room_id);
-                if let Some(tip) =
-                    super::automatic_cuts::tip(self.app, self.room_id, loss, root, selector)?
-                {
-                    anchors.automatic_cuts.insert(loss, tip);
-                }
-            }
+            let Some(created_at) = state.created_at(loss) else {
+                continue;
+            };
+            let cutoff = self
+                .chain_loss_cutoff(chain, created_at.saturating_add(ALLOWED_CLOCK_SKEW_MS))?
+                .unwrap_or(u64::MAX);
+            anchors.loss_cutoffs.insert(loss, cutoff);
         }
         let (start, end) = chain.positions(0, u64::MAX);
         let Some((first_key, _)) = self
@@ -2695,17 +2680,6 @@ impl<'a> IndexBatch<'a> {
             .incarnation_denials(lane.account_id, lane.membership)
             .collect();
         for loss_id in losses {
-            // ADR 0066: a signed frontier lowers the floor to its tip; an
-            // unknown opening leaves the floor alone (the judge waits first).
-            if let Some(root) = state.automatic_cut_root(loss_id) {
-                let selector = chain.cut_chain(self.room_id);
-                if let Some(tip) =
-                    super::automatic_cuts::tip(self.app, self.room_id, loss_id, root, selector)?
-                {
-                    floor = lowered(floor, tip.map_or(0, |tip| tip.seq));
-                }
-                continue;
-            }
             let cutoff = match state.statement(loss_id, lane.channel_id, lane.account_id) {
                 Some(statement) => statement.cutoff(
                     Some(lane.membership),
@@ -2944,21 +2918,6 @@ impl<'a> IndexBatch<'a> {
         Ok(bound)
     }
 
-    /// Whether `tip`'s predecessor path reaches `candidate` (ADR 0066).
-    fn cut_tip_precedes(
-        &self,
-        lane_scope: RoomScopeId,
-        tip: RoomOperationId,
-        candidate: RoomOperationId,
-    ) -> Result<bool, ScopedRoomError> {
-        predecessor_path_contains(tip, candidate, |current| {
-            let Some(operation) = self.operation(lane_scope, current)? else {
-                return Ok(None);
-            };
-            Ok(operation.unsigned.id_body.previous_operation_id)
-        })
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "Index judgment binds one chain and epoch to its exact sequence, operation, original anchor and creation time."
@@ -2977,6 +2936,18 @@ impl<'a> IndexBatch<'a> {
     ) -> Result<ContentStanding, ScopedRoomError> {
         if self.waits_for_its_time(&chain, kind, created_at_ms)? {
             return Ok(ContentStanding::NotDue);
+        }
+        // Latest-state time is judged from the concrete operation, not the
+        // chain's derived profile, so a new post past the window is cut even
+        // when every earlier position is on the kept side.
+        for loss in lane_losses(state, &chain.lane) {
+            if let Some(loss_at) = state.created_at(loss)
+                && loss_refuses(loss_at, created_at_ms)
+            {
+                return Ok(ContentStanding::NoEffect(
+                    ScopedRejectReason::AfterDenialCutoff,
+                ));
+            }
         }
         // An anchor-bearing original is its own signed governance basis,
         // including when its derived row was removed by equivocation. Only
@@ -3011,70 +2982,6 @@ impl<'a> IndexBatch<'a> {
         } else {
             chain_state.profile.at(seq).reach[kind.need().index()]
         };
-        // ADR 0066: a signed frontier keeps exactly the operations on the
-        // committed tip's predecessor path, including one at the tip's own
-        // sequence. A same-sequence fork is not a position above the tip and
-        // must lose effect too. A known empty frontier cuts everything.
-        // The latest frontier a loss observed subsumes every earlier one for
-        // the same chain: everything it did not observe is cut. A sync after
-        // a category reduction is exactly this case.
-        let anchors = self.chain_anchors(&chain, state)?;
-        // Missing, empty and unresolved tips are unknown evidence: keep the
-        // row and hide it, never read the absence as a cut.
-        for loss in lane_losses(state, &chain.lane) {
-            if state.automatic_cut_root(loss).is_none()
-                || !loss_covers_channel(state, loss, chain.lane.channel_id)
-            {
-                continue;
-            }
-            match anchors.automatic_cuts.get(&loss).copied() {
-                // No opening, or a verification failure: unknown evidence.
-                None => return Ok(ContentStanding::EpochUnknown),
-                // A captured empty chain: a later use that saw the loss is
-                // judged by the loss itself; anything older is held, never
-                // deleted by an absence.
-                Some(None) => {
-                    if anchors.holds(seq, loss) {
-                        continue;
-                    }
-                    return Ok(ContentStanding::EpochUnknown);
-                }
-                Some(Some(tip)) => {
-                    // On a linear lane every position is on the tip's path,
-                    // so the tip body is not needed to judge; a forked lane
-                    // needs it, and a tip this device cannot resolve there
-                    // is unknown evidence (finding 8), never a cut.
-                    if chain_state.fork_floor.is_some()
-                        && operation_id != tip.operation
-                        && self.operation(chain.lane_scope, tip.operation)?.is_none()
-                    {
-                        return Ok(ContentStanding::EpochUnknown);
-                    }
-                }
-            }
-        }
-        let latest_cut = anchors
-            .automatic_cuts
-            .iter()
-            .filter(|(loss, _)| {
-                state.automatic_cut_root(**loss).is_some()
-                    && loss_covers_channel(state, **loss, chain.lane.channel_id)
-            })
-            .max_by_key(|(_, tip)| tip.map_or(0, |tip| tip.seq));
-        if let Some((_, Some(tip))) = latest_cut {
-            // A position on the tip's path keeps what it had: the prefix
-            // below it and the later uses continuing from it. A chain with
-            // no fork has one path, so every stored position is on it.
-            let keeps = operation_id == tip.operation
-                || chain_state.fork_floor.is_none()
-                || self.cut_tip_precedes(chain.lane_scope, tip.operation, operation_id)?
-                || self.cut_tip_precedes(chain.lane_scope, operation_id, tip.operation)?;
-            if !keeps {
-                return Ok(ContentStanding::NoEffect(
-                    ScopedRejectReason::AfterDenialCutoff,
-                ));
-            }
-        }
         // P-SPACE-AUTHZ section 1: a position no anchor covers has no effect,
         // decided after its chain's forks.
         let unanchored = reach == LaneVerdict::NoEffect(ScopedRejectReason::Unanchored);
@@ -3473,29 +3380,6 @@ impl<'a> IndexBatch<'a> {
         let chain = IndexChain::of(self.room_id, lane)?;
         let chain_state = self.chain_state(chain, &state)?;
         let seq = body.author_seq;
-        if self.judging == Judging::Admission {
-            // ADR 0066: every loss's opening is evidence. Missing, empty or
-            // unresolved evidence is never permission to act; hold the
-            // content in the bounded pending buffer for any lane loss, not
-            // only an incarnation denial.
-            for loss in lane_losses(&*state, &lane) {
-                if !loss_covers_channel(&state, loss, lane.channel_id) {
-                    continue;
-                }
-                if let Some(root) = state.automatic_cut_root(loss)
-                    && super::automatic_cuts::tip(
-                        self.app,
-                        self.room_id,
-                        loss,
-                        root,
-                        chain.cut_chain(self.room_id),
-                    )?
-                    .is_none()
-                {
-                    return Ok(ContentJudgment::Pending(Vec::new()));
-                }
-            }
-        }
         let (at_capacity, first_oversized_fork, fork, lowers_floor) = if self.judging
             == Judging::Admission
         {
@@ -3627,34 +3511,11 @@ impl<'a> IndexBatch<'a> {
         self.track_own_read(operation_id, &row);
         self.stored.insert(operation_id, operation.clone());
         let position_key = chain.position_key(row.seq, operation_id);
-        let position_was_new = self
-            .rows
-            .get(Table::ChainPositions, &position_key)?
-            .is_none();
         self.rows.put(
             Table::ChainPositions,
             &position_key,
             encode_position(row.kind, previous),
         );
-        // A cut tip that arrives after its opening settles every held row
-        // on the chain: before it, the frontier was unknown and held.
-        if position_was_new && !self.permission_reconciling {
-            let state = self.state()?;
-            if lane_losses(&*state, &chain.lane)
-                .iter()
-                .any(|loss| state.automatic_cut_root(*loss).is_some())
-            {
-                let anchors = self.chain_anchors(&chain, &state)?;
-                if anchors
-                    .automatic_cuts
-                    .values()
-                    .flatten()
-                    .any(|tip| tip.operation == operation_id)
-                {
-                    self.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
-                }
-            }
-        }
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
         if row.standing == ContentStanding::NotDue {
@@ -3663,9 +3524,8 @@ impl<'a> IndexBatch<'a> {
         let anchored = self.reconcile_anchor(operation_id, &row)?;
 
         let state = self.state()?;
-        // A chain row can exist before any of its operations is stored (a cut
-        // opening builds its profile), so the lane row keys on the lane, not
-        // the chain.
+        // A chain row can exist before any of its operations is stored, so the
+        // lane row keys on the lane, not the chain.
         let lane_key = lanes_key(
             channel_topic(self.room_id, chain.lane.channel_id)?,
             chain.lane.account_id,
@@ -5564,49 +5424,6 @@ impl<'a> IndexBatch<'a> {
         repair: bool,
     ) -> Result<(), ScopedRoomError> {
         self.mark_permission_scope(channel, repair)?;
-        Ok(())
-    }
-
-    /// ADR 0066: one received opening invalidates only its own account/channel,
-    /// under the owner.
-    pub(super) fn plan_cut_opening(
-        &mut self,
-        chain: &hub_core::room_cut::CutChain,
-        _empty: bool,
-    ) -> Result<(), ScopedRoomError> {
-        let channel = chain.scope.channel_id.ok_or_else(corrupt)?;
-        if chain.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY {
-            self.defer_permission_scope(Some(channel), false)?;
-        } else {
-            let topic = channel_topic(self.room_id, channel)?;
-            self.rows.delete(
-                Table::Fingerprints,
-                &fingerprints_key(self.room_id, topic, chain.account),
-            );
-            self.plan_channel(channel, &BTreeSet::from([chain.account]), &BTreeSet::new())?;
-            self.mark_permission_scope(Some(channel), false)?;
-            // Rebuild this one chain now: a received opening changes the
-            // frontier boundary even when the fingerprint row has already
-            // been rewritten by the permission path.
-            if let Some(membership) = chain.scope.authority_grant_id {
-                let lane = LaneChainId {
-                    channel_id: channel,
-                    account_id: chain.account,
-                    membership,
-                    device_id: chain.device,
-                    device_generation: chain.generation,
-                };
-                let index_chain = IndexChain::of(self.room_id, lane)?;
-                let state = self.state()?;
-                let old = self.chain_state(index_chain, &state)?;
-                self.recompute_chain(index_chain, &old, old.clone(), &state)?;
-                // The chain's cached profile may already have been rebuilt
-                // with the opening in this batch, so force its content rows
-                // through the normal bounded rejudge queue regardless.
-                self.enqueue_chain(&index_chain, 0, u64::MAX, ALL_NEEDS)?;
-                self.counter_stale(channel)?;
-            }
-        }
         Ok(())
     }
 
@@ -7707,27 +7524,6 @@ fn snapshot_marker_key(
 /// derived again from the queue it removes, so it does not wait for the
 /// disk: a durable commit here would also put a relayed admission before it
 /// on disk, which its sender never asked for.
-/// Re-judge the rows one received cut opening touches (ADR 0066): its own
-/// chain, or the channel's permission rows for an authority chain.
-pub(super) fn receive_cut_opening(
-    app: &HubApp,
-    room_id: RoomId,
-    chain: &hub_core::room_cut::CutChain,
-    empty: bool,
-) -> Result<(), ScopedRoomError> {
-    if chain.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY {
-        // Channel governance is judged from the evaluator, not content rows.
-        return Ok(());
-    }
-    let mut batch = IndexBatch::new(app, room_id);
-    batch.plan_cut_opening(chain, empty)?;
-    let finish = batch.finish()?;
-    app.store()
-        .commit_room_scoped_index_deferred(&finish.rows)
-        .map_err(ScopedRoomError::from)?;
-    drain(app, room_id)
-}
-
 pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
     let mut own_read_candidates = BTreeSet::new();
     #[cfg(test)]
@@ -11022,9 +10818,6 @@ impl IndexTestKnobs {
     pub(super) fn take_touch_rows(&self) -> usize {
         self.touch_rows
             .swap(0, std::sync::atomic::Ordering::Relaxed)
-    }
-    pub(super) fn take_recounts(&self) -> usize {
-        self.recounts.swap(0, std::sync::atomic::Ordering::Relaxed)
     }
     pub(super) fn take_permission_rows(&self) -> usize {
         self.permission_rows

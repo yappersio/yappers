@@ -1972,7 +1972,6 @@ fn spawn_frame_reader(
 // The hot select loop moves its bounded received frame inline without a heap allocation per step.
 #[allow(clippy::large_enum_variant)]
 enum LoopStep {
-    CutDue,
     Cancelled,
     LinkClosed(ScopedLinkClosed),
     WriterFailed(ScopedSyncError),
@@ -2383,21 +2382,6 @@ async fn run_scoped_sync_loop_body(
                 .history_backfill()
                 .waits_for_capacity(room_id, session.id)
         });
-        // ADR 0066: openings this reader may ask this peer for, at the next
-        // bounded retry; an owner may ask for an opaque one.
-        let cut_notice = app.scoped_room_runtime.automatic_cuts.notify.notified();
-        let cut_owner =
-            governance::loaded_state(app, room_id).and_then(|state| state.owner_account_id());
-        let cut_due = app
-            .scoped_room_runtime
-            .automatic_cuts
-            .due(room_id, |channel| {
-                Some(local_account_id) == cut_owner
-                    || Some(peer_account_id) == cut_owner
-                    || index::channel_topic(room_id, channel)
-                        .is_ok_and(|topic| gossip.peer_may_read(&topic))
-            })
-            .map(|due| peer.cut_send_after.map_or(due, |after| due.max(after)));
         let step = tokio::time::timeout(SCOPED_SYNC_LOOP_STEP_TIMEOUT, async {
             tokio::select! {
                 biased;
@@ -2415,13 +2399,6 @@ async fn run_scoped_sync_loop_body(
                 failure = failure_rx.recv() => LoopStep::WriterFailed(failure.unwrap_or(
                     ScopedSyncError::Protocol("writer task ended without reporting an error"),
                 )),
-                _ = cut_notice => LoopStep::CutDue,
-                _ = async {
-                    match cut_due {
-                        Some(at) => tokio::time::sleep_until(at).await,
-                        None => std::future::pending().await,
-                    }
-                } => LoopStep::CutDue,
                 work = async { tokio::select! {
                 _ = queue.reports().changes() => LoopStep::ReportChanged,
                 _ = interval.tick() => LoopStep::Tick,
@@ -2454,22 +2431,6 @@ async fn run_scoped_sync_loop_body(
         .map_err(|_elapsed| ScopedSyncError::Protocol("scoped sync loop step timed out"))?;
 
         match step {
-            LoopStep::CutDue => {
-                let now = tokio::time::Instant::now();
-                if peer.cut_send_after.is_none_or(|after| now >= after) {
-                    super::automatic_cuts::drive(
-                        app,
-                        room_id,
-                        peer_account_id,
-                        queue,
-                        |channel| {
-                            index::channel_topic(room_id, channel)
-                                .is_ok_and(|topic| gossip.peer_may_read(&topic))
-                        },
-                    )?;
-                    peer.cut_send_after = Some(now + Duration::from_millis(250));
-                }
-            }
             LoopStep::Cancelled => {
                 queue.enqueue_close(RoomScopedCloseCode::DONE);
                 return Ok(());
@@ -2933,37 +2894,6 @@ async fn handle_inbound_frame(
                 let before=peer.opening.status();
                 if !peer.opening.acknowledge(round) { return Err(ScopedSyncError::Protocol("invalid opening acknowledgement")); }
                 if before!=peer.opening.status(){app.scoped_room_runtime.runtime_events().publish(super::registry::ScopedRuntimeEvent::Room(room_id));}
-            }
-            // ADR 0066: one bounded opening request or answer per carrier.
-            if let Some(want) = ext.cut_want {
-                let now = tokio::time::Instant::now();
-                let window = peer.cut_answer_window.get_or_insert((now, 0));
-                if now.duration_since(window.0) >= Duration::from_millis(250) {
-                    *window = (now, 0);
-                }
-                if window.1 < 4 {
-                    window.1 += 1;
-                    let worker = Arc::clone(app);
-                    let answer = tokio::task::spawn_blocking(move || {
-                        super::automatic_cuts::answer(&worker, room_id, peer_account_id, want)
-                    })
-                    .await
-                    .map_err(|_| ScopedSyncError::TaskPanicked)??;
-                    if let Some(answer) = answer {
-                        let _ = queue.enqueue_live(answer)?;
-                    }
-                }
-                return Ok(LoopControl::Continue);
-            }
-            if let Some(answer) = ext.cut_answer {
-                let worker = Arc::clone(app);
-                tokio::task::spawn_blocking(move || {
-                    super::automatic_cuts::receive(&worker, room_id, answer)
-                })
-                .await
-                .map_err(|_| ScopedSyncError::TaskPanicked)??;
-                super::automatic_cuts::spawn_local_repairs(app, room_id);
-                return Ok(LoopControl::Continue);
             }
             #[cfg(feature = "scale-lab")]
             crate::lab_support::record_operation_ingress(app, peer_account_id, "OpsPush", ops.as_slice().iter());
@@ -8703,10 +8633,6 @@ struct PeerKnowledge {
     serving: ServingWindow,
     /// P6-S1: the peer's attachment permit request budget.
     permit_requests: super::attachment_permit::PermitRequestBucket,
-    /// ADR 0066: when this session may next send cut wants, and the peer's
-    /// bounded answer window.
-    cut_send_after: Option<tokio::time::Instant>,
-    cut_answer_window: Option<(tokio::time::Instant, u8)>,
     /// RH: the history pages served to this session beyond its rate.
     history_budget: HistoryBudget,
     /// #51: the reaction states this session may still be answered.
@@ -9496,14 +9422,7 @@ async fn process_inbound_push_off_workers(
     arriving: impl Fn(&RoomOperationId) -> bool,
 ) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
     let (carried_targets, store_objects) = prepare_inbound(&ops, objects, chase_budget);
-    let cuts_changed = ops.iter().any(|op| {
-        hub_core::room_scoped_governance::decode_governance_record(op)
-            .is_ok_and(|record| record.action.ext.automatic_cut.is_some())
-    });
     let admission = admit_inbound(app, room_id, ops, store_objects, arrival).await?;
-    if cuts_changed {
-        super::automatic_cuts::spawn_local_repairs(app, room_id);
-    }
     #[cfg(feature = "swarm-hooks")]
     if crate::swarm_hooks::sync_trace_enabled() {
         let hex = crate::swarm_hooks::sync_trace_hex;

@@ -6857,28 +6857,16 @@ impl GovernanceView for ScopedSpaceState {
 struct ChainPosition {
     channel_id: RoomChannelId,
     author: AccountId,
-    /// The writer lane's membership incarnation, `None` for the
-    /// channel-authority chain.
-    writer_membership_operation_id: Option<RoomOperationId>,
-    device_id: DeviceId,
-    device_generation: u32,
-    author_seq: u64,
+    created_at_ms: u64,
 }
 
 impl ChainPosition {
-    fn of(
-        operation: &SignedRoomScopedOperation,
-        channel_id: RoomChannelId,
-        writer_membership_operation_id: Option<RoomOperationId>,
-    ) -> Self {
+    fn of(operation: &SignedRoomScopedOperation, channel_id: RoomChannelId) -> Self {
         let body = &operation.unsigned.id_body;
         Self {
             channel_id,
             author: body.author_account_id,
-            writer_membership_operation_id,
-            device_id: body.author_device_id,
-            device_generation: body.author_device_generation,
-            author_seq: body.author_seq,
+            created_at_ms: body.created_at_ms,
         }
     }
 
@@ -6899,18 +6887,16 @@ impl ChainPosition {
     /// How the loss `revocation_id`'s records in this channel judge this
     /// position.
     fn verdict(&self, state: &ScopedSpaceState, revocation_id: RoomOperationId) -> RecordVerdict {
-        let Some(record) = self.record(state, revocation_id) else {
+        let Some(loss) = state.admitted.get(&revocation_id) else {
             return RecordVerdict::Missing;
         };
-        let cutoff = record.cutoffs.cutoff(
-            self.writer_membership_operation_id,
-            self.device_id,
-            self.device_generation,
-        );
-        if self.author_seq <= cutoff {
-            RecordVerdict::Keeps
-        } else {
+        if crate::scoped_space::judge::loss_refuses(
+            loss.unsigned.id_body.created_at_ms,
+            self.created_at_ms,
+        ) {
             RecordVerdict::Cuts
+        } else {
+            RecordVerdict::Keeps
         }
     }
 
@@ -6981,7 +6967,7 @@ fn channel_standing(
             Standing::NONE
         };
     };
-    let position = ChainPosition::of(operation, channel_id, None);
+    let position = ChainPosition::of(operation, channel_id);
     let verdict = |revocation_id: RoomOperationId| position.verdict(state, revocation_id);
     let access_of = |founding: RoomOperationId| {
         channel_access(
@@ -7371,29 +7357,6 @@ fn stated_cutoffs(
     )
 }
 
-/// Whether `cutoffs` keep every operation of `subject` in `operation`'s own
-/// scope and causal past (ADR 0055 owner decisions 28 and 33): a denial or a
-/// revocation cutoff record states at least what its author had admitted, so
-/// it can never take effect away from an operation it itself follows.
-fn cutoffs_cover_causal_past(
-    state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-    subject: AccountId,
-    cutoffs: &ScopedChainCutoffs,
-) -> bool {
-    let scope = operation.unsigned.id_body.scope;
-    causal_past(state, operation)
-        .iter()
-        .filter_map(|operation_id| state.admitted.get(operation_id))
-        .all(|ancestor| {
-            let ancestor = &ancestor.unsigned.id_body;
-            let chain = (ancestor.author_device_id, ancestor.author_device_generation);
-            ancestor.author_account_id != subject
-                || ancestor.scope != scope
-                || ancestor.author_seq <= cutoffs.cutoff(None, chain.0, chain.1)
-        })
-}
-
 /// Whether `membership` founds a membership incarnation of `account_id`,
 /// ended or not, with effect or without (ADR 0055 plan slice S34b): the
 /// Space genesis for the owner, an admitted `TARGET_INVITE_ACCEPTED` of its
@@ -7478,10 +7441,7 @@ fn authorize_denial(
             return ScopedAuthorization::Reject(ScopedRejectReason::DenialMembershipMismatch);
         }
     }
-    let cutoffs = stated_cutoffs(state, operation, action.subject_account_id, &action.cutoffs);
-    if !cutoffs_cover_causal_past(state, operation, action.subject_account_id, &cutoffs) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
-    }
+    let _cutoffs = stated_cutoffs(state, operation, action.subject_account_id, &action.cutoffs);
     let (needed, denied) = match action.kind {
         RoomScopedDenialKind::GRANT_REVOKED => (
             RoomPermissions::KICK,
@@ -7616,10 +7576,7 @@ fn authorize_revocation_cutoff(
     if !state.is_loss_of(revocation, action.subject_account_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidRevocationCutoffContext);
     }
-    let cutoffs = stated_cutoffs(state, operation, action.subject_account_id, &action.cutoffs);
-    if !cutoffs_cover_causal_past(state, operation, action.subject_account_id, &cutoffs) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
-    }
+    let _cutoffs = stated_cutoffs(state, operation, action.subject_account_id, &action.cutoffs);
     let leaves = state
         .denials
         .get(&action.revocation_id)
@@ -8123,6 +8080,15 @@ fn chain_anchors(
         .collect(),
         None => state.admitted.values().map(Arc::as_ref).collect(),
     };
+    let chain_operations: Vec<(u64, u64)> = operations
+        .iter()
+        .filter_map(|operation| {
+            (LaneChainId::of(operation) == Some(*chain)).then_some((
+                operation.unsigned.id_body.author_seq,
+                operation.unsigned.id_body.created_at_ms,
+            ))
+        })
+        .collect();
     let mut anchored: Vec<(u64, Vec<RoomOperationId>)> = operations
         .into_iter()
         .filter_map(|operation| {
@@ -8147,8 +8113,24 @@ fn chain_anchors(
     let mut anchors = ChainAnchors {
         anchored_from: anchored.first().map(|(author_seq, _)| *author_seq),
         holds_from: BTreeMap::new(),
-        automatic_cuts: Default::default(),
+        loss_cutoffs: BTreeMap::new(),
     };
+    for loss_id in lane_losses(state, chain) {
+        let Some(loss) = state.admitted.get(&loss_id) else {
+            continue;
+        };
+        let after = loss
+            .unsigned
+            .id_body
+            .created_at_ms
+            .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        let cutoff = chain_operations
+            .iter()
+            .filter(|(_, created_at)| *created_at > after)
+            .min_by_key(|(author_seq, _)| *author_seq)
+            .map_or(u64::MAX, |(author_seq, _)| *author_seq);
+        anchors.loss_cutoffs.insert(loss_id, cutoff);
+    }
     for loss_id in lane_losses(state, chain) {
         let first = anchored.iter().find(|(_, heads)| {
             heads.iter().any(|head| {

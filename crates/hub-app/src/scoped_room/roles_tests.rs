@@ -303,21 +303,6 @@ fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
     governance::state(&account.app, room_id).expect("read the Space's governance")
 }
 
-/// Every loss `account` holds with no record in `channel_id` yet, as the
-/// loss records' own path decides it (`fetch_loss_state`).
-fn unrecorded_losses(
-    account: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> BTreeSet<(RoomOperationId, AccountId)> {
-    let (state, lanes) = account
-        .app
-        .scoped_rooms()
-        .fetch_loss_state(room_id, channel_id)
-        .expect("read the channel's loss state");
-    state.unrecorded_losses_among(channel_id, &lanes)
-}
-
 fn space_operation_count(account: &TestAccount, room_id: RoomId) -> usize {
     authoring::fetch_scope_operations(account.app.store(), authoring::space_scope(room_id))
         .expect("read the Space scope")
@@ -1690,8 +1675,6 @@ fn a_moderator_with_kick_alone_keeps_the_kicked_members_messages_in_every_channe
                 .revocation_record(kick, channel_id, bob_account)
                 .is_none()
         );
-        assert!(state.automatic_cut_root(kick).is_some());
-        assert!(unrecorded_losses(&moderator, room_id, channel_id).is_empty());
         assert_eq!(
             channel_contents(&moderator, room_id, channel_id),
             vec![available(text)]
@@ -1711,7 +1694,6 @@ fn a_moderator_with_kick_alone_keeps_the_kicked_members_messages_in_every_channe
             room_id,
             authoring::channel_scope(room_id, channel_id),
         );
-        super::automatic_cuts::relay_for_tests(&moderator.app, &owner.app, room_id, true);
         assert_eq!(
             channel_contents(&owner, room_id, channel_id),
             vec![available(text)]
@@ -1732,111 +1714,6 @@ fn a_moderator_with_kick_alone_keeps_the_kicked_members_messages_in_every_channe
     assert_eq!(
         channel_contents(&owner, room_id, general),
         vec![available("hi general"), available("after")]
-    );
-}
-
-/// A manager's frontier proves the absence of an unobserved private chain.
-/// The owner waits for that opening, then cuts it without signing a second
-/// governance record or revealing the private scope to the manager.
-#[test]
-fn a_referenced_kick_cuts_an_unobserved_private_prefix_without_a_second_action() {
-    let owner = TestAccount::create("s33b-complete-owner");
-    let moderator = TestAccount::create("s33b-complete-mod");
-    let bob = TestAccount::create("s33b-complete-bob");
-    let bob_account = bob.account_id();
-    let (room_id, general) = room_with_members(&owner, &[&moderator, &bob], 1_000);
-    let staff = channel_for(&owner, &[&bob], room_id, "staff", 1_200);
-    make_moderator(&owner, &moderator, room_id, 1_300);
-
-    send(&bob, room_id, staff, "staff note", 2_000);
-    import_scope(
-        &bob,
-        &owner,
-        room_id,
-        lane_of(&bob, room_id, staff, bob_account),
-    );
-    let staff_epoch = current_epoch(&owner, room_id, staff);
-
-    let kick = moderator
-        .app
-        .scoped_rooms()
-        .kick_member(moderator.device(), room_id, bob_account, 3_000)
-        .expect("the moderator kicks bob");
-    assert!(
-        space_state(&moderator, room_id)
-            .revocation_record(kick, general, bob_account)
-            .is_none()
-    );
-    import_space(&moderator, &owner, room_id);
-    import_scope(
-        &moderator,
-        &owner,
-        room_id,
-        authoring::channel_scope(room_id, general),
-    );
-    assert!(unrecorded_losses(&owner, room_id, general).is_empty());
-    let owner_staff = space_state(&owner, room_id);
-    assert!(
-        owner_staff
-            .revocation_record(kick, staff, bob_account)
-            .is_none()
-    );
-    assert!(unrecorded_losses(&owner, room_id, staff).is_empty());
-    // No opening yet: the pre-kick content is held and shown as pending,
-    // never deleted. The manual opening below settles it.
-    assert_eq!(
-        channel_contents(&owner, room_id, staff),
-        vec![ScopedMessageContent::ContentPending]
-    );
-    super::test_support::finish_deferred_index(&owner.app, room_id);
-    let root = space_state(&moderator, room_id)
-        .automatic_cut_root(kick)
-        .unwrap();
-    let chain = hub_core::room_cut::CutChain {
-        scope: lane_of(&bob, room_id, staff, bob_account),
-        account: bob_account,
-        device: bob.device().device_id(),
-        generation: bob.device().generation(),
-    };
-    let opening = moderator
-        .app
-        .store()
-        .room_cut_proof(root, chain)
-        .unwrap()
-        .unwrap();
-    owner
-        .app
-        .store()
-        .accept_room_cut_proof(chain, &opening)
-        .unwrap();
-    governance::reload(&owner.app, room_id);
-    super::index::receive_cut_opening(&owner.app, room_id, &chain, opening.tip.is_none()).unwrap();
-    while super::automatic_cuts::reconcile_local_chunk(&owner.app, room_id).unwrap() {}
-    super::test_support::finish_deferred_index(&owner.app, room_id);
-    super::index::drain(&owner.app, room_id).unwrap();
-    super::test_support::finish_deferred_index(&owner.app, room_id);
-    // An absence proof is unknown evidence, never a deletion: the
-    // unobserved prefix stays held until a real chain tip exists.
-    assert_eq!(
-        channel_contents(&owner, room_id, staff),
-        vec![ScopedMessageContent::ContentPending]
-    );
-    send(&owner, room_id, staff, "after", 3_100);
-    let owner_staff = space_state(&owner, room_id);
-    assert!(
-        owner_staff
-            .revocation_record(kick, staff, bob_account)
-            .is_none()
-    );
-    assert!(unrecorded_losses(&owner, room_id, staff).is_empty());
-    assert_ne!(
-        current_epoch(&owner, room_id, staff),
-        staff_epoch,
-        "the opening comes before the rotation, not instead of it"
-    );
-    assert_eq!(
-        channel_contents(&owner, room_id, staff),
-        vec![ScopedMessageContent::ContentPending, available("after")]
     );
 }
 
@@ -2017,104 +1894,6 @@ const NO_NEIGHBORS: ScopedChannelNeighbors = ScopedChannelNeighbors {
     before: None,
 };
 
-/// An unassignment commits the moderator's observed channel prefix in one
-/// record. Every reader preserves that prefix and cuts its stale extension.
-#[test]
-fn an_unassignment_keeps_the_observed_prefix_and_cuts_a_stale_channel_move() {
-    let owner = TestAccount::create("s34a-crew-owner");
-    let moderator = TestAccount::create("s34a-crew-mod");
-    let bob = TestAccount::create("s34a-crew-bob");
-    let moderator_account = moderator.account_id();
-    let (room_id, general) = room_with_members(&owner, &[&moderator, &bob], 1_000);
-    let crew = make_role_holder(
-        &owner,
-        &moderator,
-        &[],
-        room_id,
-        "Channel crew",
-        RoomPermissions::MANAGE_CHANNELS,
-        1_200,
-    );
-    let lobby = owner
-        .app
-        .scoped_rooms()
-        .create_category(owner.device(), room_id, "Lobby", 1_300)
-        .expect("create a category");
-    import_space(&owner, &moderator, room_id);
-    let channel = authoring::channel_scope(room_id, general);
-
-    let moderator_rooms = moderator.app.scoped_rooms();
-    let earlier = moderator_rooms
-        .move_channel(
-            moderator.device(),
-            room_id,
-            general,
-            None,
-            NO_NEIGHBORS,
-            2_000,
-        )
-        .expect("the moderator places general");
-    import_scope(&moderator, &owner, room_id, channel);
-
-    let unassignment = owner
-        .app
-        .scoped_rooms()
-        .unassign_role(owner.device(), room_id, crew, moderator_account, 3_000)
-        .expect("the owner takes the crew role from the moderator")[0];
-    assert!(
-        space_state(&owner, room_id)
-            .revocation_record(unassignment, general, moderator_account)
-            .is_none(),
-        "the unassignment states nothing in the channel"
-    );
-    assert!(unrecorded_losses(&owner, room_id, general).is_empty());
-
-    // The moderator has not seen the unassignment, but its signed frontier
-    // preserves only the earlier move. A stale anchor cannot extend it.
-    let later = moderator_rooms
-        .move_channel(
-            moderator.device(),
-            room_id,
-            general,
-            Some(lobby),
-            NO_NEIGHBORS,
-            3_100,
-        )
-        .expect("the moderator, unaware, moves general into the lobby");
-    import_scope(&moderator, &owner, room_id, channel);
-    let owner_general = space_state(&owner, room_id);
-    assert!(owner_general.is_effective(earlier));
-    assert!(!owner_general.is_effective(later));
-    let placement = owner_general
-        .channel_placement(general)
-        .expect("general is placed");
-    assert_eq!(placement.category_id, None);
-
-    // Bob receives the same immutable opening through the session carrier.
-    import_space(&owner, &bob, room_id);
-    import_scope(&moderator, &bob, room_id, channel);
-    super::automatic_cuts::relay_for_tests(&owner.app, &bob.app, room_id, true);
-    let bob_general = space_state(&bob, room_id);
-    assert!(bob_general.is_effective(earlier));
-    assert!(!bob_general.is_effective(later));
-    assert!(unrecorded_losses(&bob, room_id, general).is_empty());
-
-    // Once the moderator admits the unassignment it moves nothing more.
-    import_space(&owner, &moderator, room_id);
-    assert!(
-        moderator_rooms
-            .move_channel(
-                moderator.device(),
-                room_id,
-                general,
-                None,
-                NO_NEIGHBORS,
-                3_200,
-            )
-            .is_err()
-    );
-}
-
 /// P-SPACE-AUTHZ: removing an Admin is one record and states nothing in any
 /// channel, whether the Admin holds a chain there or not; no channel waits on
 /// it, and the Admin's message, which needs nothing the removal took, stays
@@ -2152,7 +1931,6 @@ fn removing_an_admin_writes_no_channel_record() {
                 .revocation_record(removal, channel_id, bob_account)
                 .is_none()
         );
-        assert!(unrecorded_losses(&owner, room_id, channel_id).is_empty());
     }
     assert_eq!(
         channel_operation_count(&owner, room_id, general),
@@ -2225,7 +2003,6 @@ fn a_loss_of_bits_no_channel_judges_writes_no_channel_record() {
             "a loss no channel judges is recorded nowhere"
         );
     }
-    assert!(unrecorded_losses(&owner, room_id, general).is_empty());
     assert_eq!(
         channel_operation_count(&owner, room_id, general),
         channel_operations,
@@ -2277,7 +2054,6 @@ fn a_reduction_of_a_bit_a_channel_judges_writes_no_record_either() {
             .revocation_record(reduction, general, bob_account)
             .is_none()
     );
-    assert!(unrecorded_losses(&owner, room_id, general).is_empty());
     assert_eq!(
         channel_operation_count(&owner, room_id, general),
         channel_operations
@@ -2340,7 +2116,6 @@ fn a_loss_batch_past_its_bound_is_refused_and_writes_nothing() {
     let kick = kick(3_100).expect("within the bound the kick commits");
     let state = space_state(&owner, room_id);
     assert!(state.is_effective(kick));
-    assert!(state.automatic_cut_root(kick).is_some());
     for channel_id in [general, random] {
         assert!(
             state
@@ -2397,10 +2172,23 @@ fn a_role_loss_leaves_nothing_to_complete_in_a_channel_its_author_cannot_see() {
                 .revocation_record(unassignment, channel_id, bob_account)
                 .is_none()
         );
-        assert!(unrecorded_losses(&owner, room_id, channel_id).is_empty());
     }
-    super::automatic_cuts::relay_for_tests(&manager.app, &owner.app, room_id, true);
-    assert!(!space_state(&owner, room_id).is_effective(placed));
+    assert!(
+        space_state(&owner, room_id).is_effective(placed),
+        "a pre-loss move keeps the bit it had"
+    );
+    // The manager cannot read `staff`, but its loss still blocks the stale
+    // device's later move there under the time judge.
+    let stale = bob
+        .app
+        .scoped_rooms()
+        .move_channel(bob.device(), room_id, staff, None, NO_NEIGHBORS, 400_000)
+        .expect("the stale device signs a later move");
+    import_scope(&bob, &owner, room_id, staff_scope);
+    assert!(
+        !space_state(&owner, room_id).is_effective(stale),
+        "the loss refuses the later move in the unread channel"
+    );
 }
 
 /// Whether `account` holds `transfer` with effect and `new_owner` as the
@@ -2486,7 +2274,6 @@ fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
                 .is_none(),
             "a transfer states nothing in channels (P-SPACE-AUTHZ)"
         );
-        assert!(unrecorded_losses(&owner, room_id, channel_id).is_empty());
     }
 
     import_space(&owner, &bob, room_id);
@@ -2774,240 +2561,6 @@ fn the_roles_read_lists_open_ownership_offers_until_they_close() {
     assert_owned_by(&owner, room_id, transfer, bob_account);
 }
 
-/// The signed frontier preserves the observed prefix and cuts subsequent stale uses.
-#[test]
-fn a_demotion_automatically_cuts_stale_deletes_on_every_reader() {
-    let owner = TestAccount::create("auto-cut-owner");
-    let bob = TestAccount::create("auto-cut-bob");
-    let carol = TestAccount::create("auto-cut-carol");
-    let (room, channel) = room_with_members(&owner, &[&bob, &carol], 1_000);
-    let role = make_role_holder(
-        &owner,
-        &bob,
-        &[&bob, &carol],
-        room,
-        "Mods",
-        RoomPermissions::DELETE_OTHERS_MESSAGES,
-        1_200,
-    );
-    let first = carol
-        .app
-        .scoped_rooms()
-        .send_text(carol.device(), room, channel, "before", 1_300)
-        .unwrap();
-    let second = carol
-        .app
-        .scoped_rooms()
-        .send_text(carol.device(), room, channel, "after", 1_301)
-        .unwrap();
-    let carol_lane = lane_of(&carol, room, channel, carol.account_id());
-    import_scope(&carol, &owner, room, carol_lane);
-    import_scope(&carol, &bob, room, carol_lane);
-    let observed_delete = bob
-        .app
-        .scoped_rooms()
-        .delete_message(bob.device(), room, channel, first.operation_id, 1_400)
-        .unwrap();
-    let bob_lane = lane_of(&bob, room, channel, bob.account_id());
-    import_scope(&bob, &owner, room, bob_lane);
-    let before = authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room))
-        .unwrap()
-        .len();
-    let loss = owner
-        .app
-        .scoped_rooms()
-        .update_role(
-            owner.device(),
-            room,
-            role,
-            "Mods",
-            RoomPermissions::NONE,
-            Default::default(),
-            2_000,
-        )
-        .unwrap();
-    assert_eq!(
-        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room))
-            .unwrap()
-            .len(),
-        before + 1
-    );
-    let root = space_state(&owner, room)
-        .automatic_cut_root(loss)
-        .expect("cut is in the demotion itself");
-    let selector = hub_core::room_cut::CutChain {
-        scope: bob_lane,
-        account: bob.account_id(),
-        device: bob.device().device_id(),
-        generation: bob.device().generation(),
-    };
-    let opaque = hub_core::room_cut::CutRequest {
-        loss,
-        key: selector.key().unwrap().into(),
-        chain: None,
-    };
-    assert!(
-        super::automatic_cuts::answer(&owner.app, room, bob.account_id(), opaque)
-            .unwrap()
-            .is_none(),
-        "only an owner may request an undisclosed scope"
-    );
-    // Bob has not learned the loss and continues signing against his old anchor.
-    let stale_delete = bob
-        .app
-        .scoped_rooms()
-        .delete_message(bob.device(), room, channel, second.operation_id, 2_100)
-        .unwrap();
-    import_scope(&bob, &owner, room, bob_lane);
-    assert_eq!(
-        channel_contents(&owner, room, channel),
-        vec![ScopedMessageContent::Deleted, available("after")]
-    );
-    for reader in [&carol, &bob] {
-        // Carol learns the loss before Bob's historical prefix; Bob already held both uses.
-        import_space(&owner, reader, room);
-        import_scope(
-            &owner,
-            reader,
-            room,
-            authoring::channel_scope(room, channel),
-        );
-        import_scope(&bob, reader, room, bob_lane);
-        super::automatic_cuts::relay_for_tests(&owner.app, &reader.app, room, true);
-        let contents = channel_contents(reader, room, channel);
-        assert_eq!(
-            contents.last(),
-            Some(&available("after")),
-            "the stale delete cannot remove another member's message"
-        );
-        let _ = (observed_delete, stale_delete);
-        assert_eq!(
-            space_state(reader, room).automatic_cut_root(loss),
-            Some(root)
-        );
-        assert!(
-            space_state(reader, room)
-                .revocation_record(loss, channel, bob.account_id())
-                .is_none()
-        );
-    }
-}
-
-#[test]
-fn update_required_refuses_the_demotion_and_its_cut_together() {
-    use hub_core::{
-        bounded::{BoundedBytes, BoundedVec},
-        codec::{decode_canonical_body, encode_canonical_body},
-        room_operation::RoomOperationKind,
-        room_scoped_control::{RoomScopedControlAction, RoomSpaceArchivedAction},
-        room_scoped_governance::{GovernanceHeader, GovernanceRecord},
-        room_scoped_operation::{
-            RoomScopedOperationIdBody, RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
-        },
-        wire::WireVersion,
-    };
-    let owner = TestAccount::create("cut-update-required-owner");
-    let bob = TestAccount::create("cut-update-required-bob");
-    let (room, _) = room_with_members(&owner, &[&bob], 1_000);
-    let role = make_role_holder(
-        &owner,
-        &bob,
-        &[&bob],
-        room,
-        "Mods",
-        RoomPermissions::DELETE_OTHERS_MESSAGES,
-        1_200,
-    );
-    let known = RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
-        version: WireVersion::new(),
-        ext: Default::default(),
-    })
-    .unwrap();
-    let mut bytes = encode_canonical_body(&known).unwrap();
-    bytes[1] = 101;
-    let action: RoomScopedControlAction = decode_canonical_body(&bytes).unwrap();
-    let authority = owner
-        .app
-        .scoped_rooms()
-        .local_account_authority(room)
-        .unwrap();
-    let state = space_state(&owner, room);
-    let header = GovernanceHeader {
-        writes: BoundedVec::new(vec![]).unwrap(),
-        reads: BoundedVec::new(vec![]).unwrap(),
-        authority: BoundedVec::new(vec![state.membership(owner.account_id()).unwrap()]).unwrap(),
-        ext: Default::default(),
-    };
-    let scope = authoring::space_scope(room);
-    let (seq, previous, parents) = authoring::next_step_after(
-        owner.app.store(),
-        scope,
-        owner.account_id(),
-        owner.device(),
-        &[],
-    )
-    .unwrap();
-    let body = RoomScopedOperationIdBody {
-        version: WireVersion::new(),
-        scope,
-        author_account_id: owner.account_id(),
-        author_device_id: owner.device().device_id(),
-        author_device_generation: owner.device().generation(),
-        author_manifest_id: authority.current_manifest().manifest_id,
-        author_seq: seq,
-        previous_operation_id: previous,
-        causal_parents: parents,
-        authority: authoring::space_authority(room).unwrap(),
-        created_at_ms: 1_500,
-        operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(
-            encode_canonical_body(&GovernanceRecord { header, action }).unwrap(),
-        )
-        .unwrap(),
-        ext: Default::default(),
-    };
-    let id = derive_room_scoped_operation_id(&body).unwrap();
-    let record = owner
-        .device()
-        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id: id,
-            id_body: body,
-        })
-        .unwrap();
-    assert!(
-        owner
-            .app
-            .scoped_rooms()
-            .import_operations(room, vec![record], vec![])
-            .unwrap()
-            .admitted
-            .contains(&id)
-    );
-    assert!(space_state(&owner, room).update_required());
-    let revision = owner.app.store().room_scoped_revision(room).unwrap();
-    assert!(matches!(
-        owner.app.scoped_rooms().update_role(
-            owner.device(),
-            room,
-            role,
-            "Mods",
-            RoomPermissions::NONE,
-            Default::default(),
-            2_000
-        ),
-        Err(super::ScopedRoomError::UpdateRequired { .. })
-    ));
-    assert_eq!(
-        owner.app.store().room_scoped_revision(room).unwrap(),
-        revision
-    );
-    assert_eq!(
-        space_state(&owner, room).role(role).unwrap().permissions,
-        RoomPermissions::DELETE_OTHERS_MESSAGES
-    );
-}
-
 /// Review scoped-room-rest (HIGH): a manager's sync to a category commits as
 /// a loss batch, so a line epoch inside the ten-minute window owes the
 /// channel's rotation instead of waiting for an unrelated send.
@@ -3140,10 +2693,6 @@ fn a_non_managers_sync_records_the_category_loss_and_asks_for_a_sweep() {
         Some(false),
         "the sync applies the category's deny"
     );
-    assert!(
-        unrecorded_losses(&moderator, room_id, general).is_empty(),
-        "the sync states the loss it applies"
-    );
 
     let operation = authoring::fetch_scope_operations(
         moderator.app.store(),
@@ -3253,35 +2802,6 @@ fn a_refused_offer_does_not_appoint_the_heir() {
     assert!(state.ownership_offers().is_empty());
 }
 
-/// ADR 0066 and the review's M6: a grant mints no tree at all.
-#[test]
-fn a_permission_grant_writes_no_cut_tree() {
-    let owner = TestAccount::create("66-grant-no-tree-owner");
-    let (room, _) = room_with_members(&owner, &[], 1_000);
-    let captures = || {
-        owner
-            .app
-            .scoped_room_runtime
-            .automatic_cuts
-            .captures
-            .load(std::sync::atomic::Ordering::Relaxed)
-    };
-    let before = captures();
-    let current = space_state(&owner, room)
-        .default_member_permissions()
-        .unwrap();
-    owner
-        .app
-        .scoped_rooms()
-        .set_everyone_permissions(owner.device(), room, current, 1_100)
-        .unwrap();
-    assert_eq!(
-        captures(),
-        before,
-        "a grant carries no automatic cut and captures no frontier"
-    );
-}
-
 /// ADR 0066: a channel synced to a category after a category reduction cuts
 /// only from the sync, so content written while the channel still kept its own
 /// permissive layer survives.
@@ -3340,106 +2860,65 @@ fn a_sync_after_a_category_reduction_keeps_the_pre_sync_prefix() {
     );
 }
 
-/// ADR 0066: a reduction through a category override is a loss and signs the
-/// same frontier. A holder that has not seen it loses only the stale use.
+/// Latest-state model: a post signed past the loss window is refused on
+/// every member, whether the loss or the post arrives first, while a post
+/// signed before the loss stays visible.
 #[test]
-fn a_category_override_reduction_cuts_stale_member_use() {
-    use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
-    let owner = TestAccount::create("66-category-cut-owner");
-    let bob = TestAccount::create("66-category-cut-bob");
-    let carol = TestAccount::create("66-category-cut-carol");
+fn a_latest_state_loss_refuses_the_post_in_every_arrival_order() {
+    let owner = TestAccount::create("latest-order-owner");
+    let bob = TestAccount::create("latest-order-bob");
+    let reader = TestAccount::create("latest-order-reader");
     let bob_account = bob.account_id();
-    let (room, channel) = room_with_members(&owner, &[&bob, &carol], 1_000);
-    let role = make_role_holder(
-        &owner,
-        &bob,
-        &[&bob, &carol],
-        room,
-        "Mods",
-        RoomPermissions::ADD_REACTIONS,
-        1_200,
-    );
-    let rooms = owner.app.scoped_rooms();
-    let category = rooms
-        .create_category(owner.device(), room, "quiet", 1_300)
-        .unwrap();
-    rooms
-        .move_channel(
-            owner.device(),
-            room,
-            channel,
-            Some(category),
-            NO_NEIGHBORS,
-            1_310,
-        )
-        .unwrap();
-    rooms
-        .sync_channel_permissions(owner.device(), room, channel, 1_320)
-        .unwrap();
-    import_space(&owner, &bob, room);
-    import_scope(&owner, &bob, room, authoring::channel_scope(room, channel));
-
-    bob.app
-        .scoped_rooms()
-        .ensure_writer_lane(bob.device(), room, channel, 1_400)
-        .unwrap();
-    let before = bob
-        .app
-        .scoped_rooms()
-        .send_text(bob.device(), room, channel, "observed before", 1_401)
-        .unwrap();
-    let bob_lane = lane_of(&bob, room, channel, bob_account);
-    import_scope(&bob, &owner, room, bob_lane);
-    super::test_support::finish_deferred_index(&owner.app, room);
-
-    let loss = rooms
-        .set_category_permission_override(
-            owner.device(),
-            room,
-            category,
-            RoomPermissionOverrideTarget::Role { role_id: role },
-            RoomPermissions::NONE,
-            RoomPermissions::ADD_REACTIONS,
-            2_000,
-        )
-        .unwrap();
-    let state = space_state(&owner, room);
-    assert!(state.is_effective(loss));
-    let root = state
-        .automatic_cut_root(loss)
-        .expect("a category reduction signs its frontier");
-    assert!(
-        state
-            .revocation_record(loss, channel, bob_account)
-            .is_none()
-    );
-    let chain = hub_core::room_cut::CutChain {
-        scope: bob_lane,
-        account: bob_account,
-        device: bob.device().device_id(),
-        generation: bob.device().generation(),
+    let (room_id, general) = room_with_members(&owner, &[&bob, &reader], 1_000);
+    let before = {
+        let rooms = bob.app.scoped_rooms();
+        rooms
+            .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+            .unwrap();
+        rooms
+            .send_text(bob.device(), room_id, general, "before the loss", 1_501)
+            .unwrap()
     };
-    let opening = owner
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        lane_of(&bob, room_id, general, bob_account),
+    );
+    import_scope(
+        &bob,
+        &reader,
+        room_id,
+        lane_of(&bob, room_id, general, bob_account),
+    );
+    owner
         .app
-        .store()
-        .room_cut_proof(root, chain)
-        .unwrap()
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob_account, 2_000)
+        .expect("kick bob");
+    let after = bob
+        .app
+        .scoped_rooms()
+        .send_text(bob.device(), room_id, general, "after the loss", 400_000)
         .unwrap();
-    let before_seq =
-        authoring::find_scope_operation(bob.app.store(), bob_lane, before.operation_id)
-            .unwrap()
-            .unwrap()
-            .unsigned
-            .id_body
-            .author_seq;
-    assert!(
-        opening.tip.is_some_and(|tip| tip.seq >= before_seq),
-        "the frontier commits bob's observed prefix"
-    );
-    assert!(
-        state
-            .channel_losses_of(bob_account, channel)
-            .any(|id| id == loss),
-        "the category reduction reaches bob's lane as a loss"
-    );
+    let lane = lane_of(&bob, room_id, general, bob_account);
+    // Owner already holds the loss and now receives the post; the reader
+    // receives the post first and the loss second.
+    import_scope(&bob, &owner, room_id, lane);
+    import_scope(&bob, &reader, room_id, lane);
+    import_space(&owner, &reader, room_id);
+    for (holder, text) in [(&owner, "owner"), (&reader, "reader")] {
+        assert_eq!(
+            super::index::current_standing(&holder.app, room_id, after.operation_id).unwrap(),
+            Some(super::index::ContentStanding::NoEffect(
+                super::ScopedRejectReason::AfterDenialCutoff
+            )),
+            "{text} kept the post-loss message"
+        );
+        assert_eq!(
+            super::index::current_standing(&holder.app, room_id, before.operation_id).unwrap(),
+            Some(super::index::ContentStanding::Effective),
+            "{text} lost the pre-loss message"
+        );
+    }
 }

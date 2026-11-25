@@ -35,7 +35,7 @@ pub use scoped_space::{
     ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
     ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
     ScopedVoiceStanding, StatementReading, StatementTip, app_pin_refusal, content_fingerprint,
-    lane_holds_at, lane_losses, lane_profile, lane_role_holds_at, lane_standing_at,
+    lane_holds_at, lane_losses, lane_profile, lane_role_holds_at, lane_standing_at, loss_refuses,
 };
 /// The joint fold (plan slice S46h): the oracle the subject model and the
 /// content index are tested against, for tests and the `fold-oracle` feature

@@ -463,8 +463,7 @@ fn removal_takes_are_checked_against_the_oracle() {
             assignment_operation_id: assignment,
             ext: Default::default(),
         })
-        .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
+        .unwrap(),
     );
     let state = history.evaluator.current_state();
     assert!(
@@ -520,8 +519,7 @@ fn a_role_that_starts_reaching_channels_refreshes_its_holders() {
             assignment_operation_id: assignment,
             ext: Default::default(),
         })
-        .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
+        .unwrap(),
     );
     let channel = history.channel();
     assert!(

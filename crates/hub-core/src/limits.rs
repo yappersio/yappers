@@ -808,10 +808,7 @@ pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYT
     + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES
     + 1
     + 2
-    + ROOM_JOIN_LINK_REQUEST_BYTES
-    // ADR 0066: one automatic-cut opening and its carrier fields.
-    + crate::room_cut::CUT_PROOF_BYTES
-    + 512;
+    + ROOM_JOIN_LINK_REQUEST_BYTES;
 /// The same note's character bound, checked with its shape.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
 /// The most characters (Unicode scalar values) in DM, Space or group text,
@@ -985,11 +982,10 @@ pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PU
 pub const ROOM_SCOPED_SESSION_NOT_HELD_CHAINS: usize = 8;
 /// One such chain: lane scope (32), device (32), five-byte generation and ten-byte position.
 pub const ROOM_SCOPED_SESSION_NOT_HELD_ENTRY_BYTES: usize = 32 + 32 + 5 + 10;
-/// An `OpsPush`'s whole extension region: ADR 0066's one automatic-cut opening
-/// dominates every other optional field (a full not-held list is 638 bytes).
-/// Leave room for its carrier fields and extension framing.
+/// An `OpsPush`'s whole extension region with every chain named: its length prefix (2), the
+/// field's number (1) and value length (2), the list's length (1) and its entries = 638.
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES: usize =
-    crate::room_cut::CUT_PROOF_BYTES + 512;
+    2 + 1 + 2 + 1 + ROOM_SCOPED_SESSION_NOT_HELD_CHAINS * ROOM_SCOPED_SESSION_NOT_HELD_ENTRY_BYTES;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES <= ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
     "an OpsPush's region must fit a frame's region cap"

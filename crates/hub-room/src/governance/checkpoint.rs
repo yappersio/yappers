@@ -1329,7 +1329,6 @@ fn replay_evaluator(
 ) -> (GovernanceEvaluator, InsertReport) {
     let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
     evaluator.graph.nested = true;
-    evaluator.graph.cut_proofs = graph.cut_proofs.clone();
     let (judged, judged_stubs) = judged_from(graph, covered, covered_stubs);
     evaluator.seed_stubs(
         judged_stubs
@@ -1813,12 +1812,7 @@ fn replaceable_writes(
 ) -> BTreeMap<SubjectId, BTreeSet<NodeId>> {
     let mut subjects: BTreeMap<SubjectId, BTreeSet<NodeId>> = BTreeMap::new();
     for (node, record) in graph.nodes.iter().enumerate() {
-        if record.removed
-            || record.body().scope != scope
-            || record.automatic_cut.is_some()
-            || graph.cut_tips.contains(&record.id())
-            || !replaceable(&record.action)
-        {
+        if record.removed || record.body().scope != scope || !replaceable(&record.action) {
             continue;
         }
         for write in record.header.writes.as_slice() {
@@ -2126,10 +2120,7 @@ fn stubs_over_history(
                 .or_default()
                 .push(node);
         }
-        if record.automatic_cut.is_none()
-            && !graph.cut_tips.contains(&record.id())
-            && replaceable(&record.action)
-        {
+        if replaceable(&record.action) {
             unpruned.insert(node);
         }
     }
@@ -2273,8 +2264,6 @@ fn stubs_oracle(
     for (node, record) in graph.nodes.iter().enumerate() {
         if record.removed
             || record.body().scope != scope
-            || record.automatic_cut.is_some()
-            || graph.cut_tips.contains(&record.id())
             || !replaceable(&record.action)
             || !covered_by(graph, node, tops)
         {
@@ -2568,31 +2557,6 @@ impl GovernanceEvaluator {
             &state,
             checkpoint.previous,
         ))
-    }
-
-    /// The cumulative stub list a checkpoint covering `roots` would commit in
-    /// `scope`, without needing a checkpoint record (ADR 0066 regression).
-    #[cfg(test)]
-    pub(crate) fn stub_entries_covering_for_test(
-        &self,
-        scope: RoomScopeIdBody,
-        roots: &[RoomOperationId],
-    ) -> Vec<Vec<u8>> {
-        let mut tops: BTreeMap<ChainRef, u64> = BTreeMap::new();
-        for root in roots {
-            let Some(node) = self.graph.get(*root) else {
-                continue;
-            };
-            let record = &self.graph.nodes[node];
-            let chain = self.graph.chains[record.chain].chain_ref;
-            let seq = record.seq();
-            tops.entry(chain)
-                .and_modify(|top| *top = (*top).max(seq))
-                .or_insert(seq);
-        }
-        let group =
-            self.state().space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
-        stubs_oracle(&self.graph, scope, group, &tops)
     }
 
     /// The old cumulative stub list at `operation_id`'s checkpoint: the test

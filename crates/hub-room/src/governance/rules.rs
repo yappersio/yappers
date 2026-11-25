@@ -4343,7 +4343,7 @@ impl<'a> Ctx<'a> {
         &self,
         loss: NodeId,
         channel: RoomChannelId,
-        account: AccountId,
+        _account: AccountId,
         node: NodeId,
     ) -> Kept {
         // A loss in the channel's own scope -- an access revocation -- keeps
@@ -4364,138 +4364,17 @@ impl<'a> Ctx<'a> {
         if creation && matches!(self.record(loss).action, Action::OwnershipAccepted(_)) {
             return Kept::Keeps;
         }
-        let loss_id = self.record(loss).id();
-        let mut records: Vec<NodeId> = self
-            .effective_of(SubjectId::Record(loss_id, channel, account))
-            .filter(|record| *record != node && !self.cuts.same_component(node, *record))
-            .collect();
-        let own = judged.author() == account
-            && judged.channel() == Some(channel)
-            && matches!(
-                &judged.action,
-                Action::RevocationCutoff(cutoff)
-                    if cutoff.revocation_id == loss_id && cutoff.subject_account_id == account
-            );
-        if own {
-            records.retain(|record| self.record(*record).author() != account);
-            if records.is_empty() {
-                return Kept::Cuts;
-            }
-        }
-        if let Some(root) = self.record(loss).automatic_cut {
-            let body = judged.body();
-            let chain = hub_core::room_cut::CutChain {
-                scope: body.scope,
-                account: body.author_account_id,
-                device: body.author_device_id,
-                generation: body.author_device_generation,
-            };
-            let key =
-                hub_core::room_cut::selector_key(root, &chain).expect("admitted governance chain");
-            self.read(Watch::AutomaticCut(key));
-            // A zero root is not a frontier; a shape-valid record never
-            // carries one, and a direct call fails closed as unknown.
-            if root.as_bytes() == &[0; 32] {
-                return Kept::Missing;
-            }
-            match self.graph.cut_proofs.get(&key).copied() {
-                None => {
-                    let mut needs = self
-                        .graph
-                        .cut_needs
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    if !needs.entries.contains_key(&key) {
-                        needs.work.insert(key);
-                    }
-                    let need = needs
-                        .entries
-                        .entry(key)
-                        .or_insert_with(|| super::graph::CutNeed {
-                            loss: loss_id,
-                            root,
-                            chain,
-                            users: Default::default(),
-                        });
-                    need.users.insert(self.record(node).id());
-                    return Kept::Missing;
-                }
-                // An empty chain is unknown evidence, never a cut and never
-                // permission to keep authority.
-                Some(None) => return Kept::Missing,
-                Some(Some(tip)) => {
-                    let Some(end) = self.lookup(tip.operation) else {
-                        // A checkpoint may have pruned the tip operation. Its
-                        // stub still knows the chain prefix it continued, so
-                        // resolve the judged record through it instead of
-                        // waiting forever for an operation this build refuses
-                        // to re-add. A tip with neither record nor stub is
-                        // fake or unsupported evidence: hold it.
-                        let Some(stub) = self.graph.stubs.get(&tip.operation) else {
-                            return Kept::Missing;
-                        };
-                        return if self.graph.stub_holds_id(
-                            stub,
-                            judged.id(),
-                            judged.body().author_seq,
-                        ) {
-                            Kept::Keeps
-                        } else {
-                            Kept::Cuts
-                        };
-                    };
-                    // Only the committed prefix keeps. Any later or off-path
-                    // use loses the bits this loss took; the channel-
-                    // governance path must never keep authority a later use
-                    // would otherwise borrow from the removed grants.
-                    let prefix = end == node || self.graph.reaches(end, node);
-                    if !prefix {
-                        return Kept::Cuts;
-                    }
-                    if records.is_empty() {
-                        return Kept::Keeps;
-                    }
-                }
-            }
-        }
-        if records.is_empty() {
-            // P-SPACE-AUTHZ: with no record, an anchor holding the loss cuts
-            // the record at once, and a statement-free loss takes nothing
-            // else; any other waits for its record.
-            if self.anchor_holds(node, loss) {
-                Kept::Cuts
-            } else if self.record(loss).statement_free {
-                Kept::Keeps
-            } else {
-                Kept::Missing
-            }
-        } else if records
-            .iter()
-            .all(|record| self.frontier_contains(*record, node))
-        {
-            Kept::Keeps
-        } else {
+        // Latest-state (owner decision 2026-11-25): a record signed more
+        // than the shared clock skew past the loss is refused; a record at or
+        // inside the window keeps what the loss does not take by normal
+        // permission arithmetic. No statement, tip or opening participates.
+        let loss_at = self.record(loss).body().created_at_ms;
+        let record_at = self.record(node).body().created_at_ms;
+        if crate::scoped_space::judge::loss_refuses(loss_at, record_at) {
             Kept::Cuts
+        } else {
+            Kept::Keeps
         }
-    }
-
-    /// Whether the loss `loss` lies in the governance the channel-scope
-    /// record `node` was written under (P-SPACE-AUTHZ section 2): a loss of
-    /// its own scope in its causal past, a Space loss one of its anchor's
-    /// heads is or rests on.
-    fn anchor_holds(&self, node: NodeId, loss: NodeId) -> bool {
-        let record = self.record(node);
-        if self.record(loss).body().scope == record.body().scope {
-            return self.graph.reaches(node, loss);
-        }
-        record.anchor_heads().any(|head| match self.lookup(head) {
-            Some(head) => head == loss || self.graph.reaches(head, loss),
-            None => self
-                .graph
-                .stubs
-                .get(&head)
-                .is_some_and(|stub| self.graph.stub_holds(stub, loss)),
-        })
     }
 
     /// Every valid revocation of the access grant `grant`.
@@ -5312,11 +5191,6 @@ impl<'a> Ctx<'a> {
                 &cutoff.cutoffs,
             ),
             Action::SpaceEveryonePermissionsSet(action) => {
-                if self.record(node).automatic_cut.is_none()
-                    && self.everyone_removed_bits(node) != RoomPermissions::NONE
-                {
-                    return Ok(reject(Reason::InvalidPayload));
-                }
                 self.require_grant(node, action.permissions)
             }
             Action::ChannelPermissionOverrideSet(action) => {
@@ -5354,16 +5228,6 @@ impl<'a> Ctx<'a> {
                             override_subject(channel, action.target, source),
                         )
                     });
-                if self.record(node).automatic_cut.is_none() {
-                    let reduces = if applying == (RoomPermissions::NONE, RoomPermissions::NONE) {
-                        action.deny != RoomPermissions::NONE
-                    } else {
-                        !action.allow.contains(applying.0) || !applying.1.contains(action.deny)
-                    };
-                    if reduces {
-                        return Ok(reject(Reason::InvalidPayload));
-                    }
-                }
                 let added = action
                     .allow
                     .difference(applying.0)
@@ -5388,43 +5252,6 @@ impl<'a> Ctx<'a> {
                 if !created {
                     return Err(unresolved());
                 }
-                if self.record(node).automatic_cut.is_none() {
-                    let subject = SubjectId::CategoryOverride(action.category_id, action.target);
-                    let snapshot = self.override_snapshot(subject);
-                    let versions: Vec<NodeId> = snapshot
-                        .versions
-                        .iter()
-                        .copied()
-                        .filter(|version| *version != node)
-                        .collect();
-                    let seen: Vec<NodeId> = versions
-                        .iter()
-                        .copied()
-                        .filter(|version| self.anchor_head_holds(node, *version))
-                        .collect();
-                    let latest = maxima_of(self.graph, subject, &seen);
-                    let mut allow = None;
-                    let mut deny = RoomPermissions::NONE;
-                    for version in &seen {
-                        if !latest.contains(version) {
-                            continue;
-                        }
-                        if let Some((_, version_allow, version_deny)) =
-                            override_pair(&self.record(*version).action)
-                        {
-                            allow = Some(allow.map_or(version_allow, |mask: RoomPermissions| {
-                                mask.intersection(version_allow)
-                            }));
-                            deny = deny.union(version_deny);
-                        }
-                    }
-                    let reduces = allow.map_or(action.deny != RoomPermissions::NONE, |allow| {
-                        !action.allow.contains(allow) || !deny.contains(action.deny)
-                    });
-                    if reduces {
-                        return Ok(reject(Reason::InvalidPayload));
-                    }
-                }
                 let standing = self.standing(node)?;
                 let verdict =
                     standing.verdict(RoomPermissions::MANAGE_ROLES, Reason::RolePermissionDenied);
@@ -5440,9 +5267,6 @@ impl<'a> Ctx<'a> {
                 // ADR 0066: the sync commits the moment the category's
                 // reductions begin to reach this channel, so it always signs
                 // its own frontier.
-                if self.record(node).automatic_cut.is_none() {
-                    return Ok(reject(Reason::InvalidPayload));
-                }
                 let Some(channel) = self.record(node).channel() else {
                     return Ok(reject(Reason::InvalidPayload));
                 };
@@ -7272,37 +7096,6 @@ impl<'a> Ctx<'a> {
         if let Some(reason) = checkpoint::precheck(&covered, checkpoint) {
             return Ok(reject(reason));
         }
-        // ADR 0066: a channel checkpoint cannot digest a prefix whose cut is
-        // still unknown; it waits for the opening like the content it covers.
-        if self.record(node).channel().is_some() {
-            let missing = self
-                .graph
-                .cut_needs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .entries
-                .iter()
-                .find_map(|(key, need)| {
-                    (need.chain.scope == self.record(node).body().scope
-                        && self
-                            .graph
-                            .get(need.loss)
-                            .is_some_and(|loss| self.anchor_holds(node, loss))
-                        && need
-                            .users
-                            .iter()
-                            .filter_map(|id| self.graph.get(*id))
-                            .any(|user| {
-                                self.record(user).verdict == GovernanceVerdict::Held
-                                    && self.frontier_contains(node, user)
-                            }))
-                    .then_some(*key)
-                });
-            if let Some(key) = missing {
-                self.read(Watch::AutomaticCut(key));
-                return Ok(GovernanceVerdict::Held);
-            }
-        }
         let digest = checkpoint::of_record(self.graph, node, self.now_ms);
         Ok(if digest.matches(checkpoint) {
             GovernanceVerdict::Effective
@@ -7523,35 +7316,6 @@ impl<'a> Ctx<'a> {
         )
     }
 
-    /// Whether a loss's frontier covers every operation of `subject` in its
-    /// causal past at or below the
-    /// cutoffs it states: a cutoff states at least what its author had seen.
-    /// A chain of the loss's own scope it does not list is cut at its top in
-    /// the frontier (P-SPACE-AUTHZ slice AZ0), so it always covers.
-    fn covers(&self, node: NodeId, subject: AccountId, cutoffs: &RoomScopedChainCutoffs) -> bool {
-        let Some(frontier) = &self.record(node).frontier else {
-            return false;
-        };
-        self.graph
-            .frontier_tops(frontier)
-            .into_iter()
-            .all(|(chain, (top, _))| {
-                let chain = &self.graph.chains[chain];
-                if chain.account != subject {
-                    return true;
-                }
-                cutoffs
-                    .as_slice()
-                    .iter()
-                    .find(|cutoff| {
-                        cutoff.writer_membership_operation_id.is_none()
-                            && cutoff.device_id == chain.device
-                            && cutoff.device_generation == chain.generation
-                    })
-                    .is_none_or(|cutoff| top <= cutoff.author_seq)
-            })
-    }
-
     /// Whether `account` is an Admin to `node`, a denial or purge acting on
     /// it: one of its incarnations is, by [`Ctx::role_subject_is_admin`] --
     /// what the record's clock, frontier or causal past had seen, never an
@@ -7621,7 +7385,7 @@ impl<'a> Ctx<'a> {
         kind: RoomScopedDenialKind,
         subject: AccountId,
         membership: Option<RoomOperationId>,
-        cutoffs: &RoomScopedChainCutoffs,
+        _cutoffs: &RoomScopedChainCutoffs,
     ) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
@@ -7633,9 +7397,6 @@ impl<'a> Ctx<'a> {
             if !self.founds_incarnation(founding, subject) {
                 return Ok(reject(Reason::DenialMembershipMismatch));
             }
-        }
-        if !self.covers(node, subject, cutoffs) {
-            return Ok(reject(Reason::DenialCutoffBelowCausalPast));
         }
         let (needed, denied) = if kind == RoomScopedDenialKind::GRANT_REVOKED {
             (RoomPermissions::KICK, Reason::KickPermissionDenied)
@@ -7807,7 +7568,7 @@ impl<'a> Ctx<'a> {
         node: NodeId,
         revocation_id: RoomOperationId,
         subject: AccountId,
-        cutoffs: &RoomScopedChainCutoffs,
+        _cutoffs: &RoomScopedChainCutoffs,
     ) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
@@ -7827,9 +7588,6 @@ impl<'a> Ctx<'a> {
         self.rests_on(revocation)?;
         if !self.is_loss_of(revocation, subject) {
             return Ok(no_effect(Reason::InvalidRevocationCutoffContext));
-        }
-        if !self.covers(node, subject, cutoffs) {
-            return Ok(reject(Reason::DenialCutoffBelowCausalPast));
         }
         // A loss of its own subject -- a leave, or an acceptance of the
         // subject's own offer (ADR 0063) -- is recorded by that account with
@@ -7880,47 +7638,6 @@ impl<'a> Ctx<'a> {
         permissions: RoomPermissions,
     ) -> Judged<GovernanceVerdict> {
         self.role_standing(node, role)?;
-        if self.record(node).automatic_cut.is_none() {
-            // ADR 0066: a mask reduction must sign its frontier. Compare the
-            // role at this record's causal position, never today's
-            // concurrent projection. Metadata-only changes need no frontier.
-            let subject = SubjectId::Role(role);
-            // A metadata update that contains every version's mask cannot
-            // take a bit from any of them, so it needs no causal walk. This
-            // keeps a role's ordinary renames from folding its history.
-            let pure_grant = self
-                .graph
-                .bucket(Watch::Subject(subject))
-                .iter()
-                .all(|write| match &self.record(*write).action {
-                    Action::RoleDefined(definition) => permissions.contains(definition.permissions),
-                    Action::RoleUpdated(update) => permissions.contains(update.permissions),
-                    _ => true,
-                });
-            let previous = if pure_grant {
-                permissions
-            } else {
-                let snapshot = self.role_snapshot(role);
-                let past: Vec<_> = snapshot
-                    .writes
-                    .iter()
-                    .copied()
-                    .filter(|write| self.frontier_contains(node, *write))
-                    .collect();
-                past.iter()
-                    .filter(|write| {
-                        !past
-                            .iter()
-                            .any(|other| self.dominates(*other, subject, **write))
-                    })
-                    .map(|write| self.mask_of(*write))
-                    .reduce(RoomPermissions::intersection)
-                    .unwrap_or_else(|| self.mask_at(node, role))
-            };
-            if !permissions.contains(previous) {
-                return Ok(reject(ScopedRejectReason::InvalidPayload));
-            }
-        }
         self.require_grant(node, permissions)
     }
 

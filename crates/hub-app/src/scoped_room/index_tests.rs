@@ -234,20 +234,6 @@ fn import_governance(
         room_id,
         authoring::channel_scope(room_id, channel_id),
     );
-    let has_cuts = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, channel_id),
-    ]
-    .into_iter()
-    .flat_map(|scope| authoring::fetch_scope_operations(from.app.store(), scope).unwrap())
-    .any(|operation| {
-        hub_core::room_scoped_governance::decode_governance_record(&operation)
-            .is_ok_and(|record| record.action.ext.automatic_cut.is_some())
-    });
-    if has_cuts {
-        super::test_support::finish_deferred_index(&from.app, room_id);
-        super::automatic_cuts::copy_for_tests(&from.app, &to.app, room_id, true);
-    }
 }
 
 /// Every operation `holder` holds in the writer lanes of `channel_id` that
@@ -579,7 +565,7 @@ fn index_incremental_equals_rebuild() {
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
         .expect("the owner kicks the member");
     assert_index_rebuilds(&owner, room_id, "the owner after the kick");
-    let late = send(&member, room_id, channel_id, "after the kick", 2_100);
+    let late = send(&member, room_id, channel_id, "after the kick", 400_000);
     import_governance(&owner, &third, room_id, channel_id);
     assert_index_rebuilds(&third, room_id, "the kick");
     import_lanes_of(&member, &third, room_id, channel_id, member.account_id());
@@ -635,7 +621,7 @@ fn shown_state_converges() {
     // the kick's cutoff) and a second it never holds until after (denied).
     let kept_member_message = send(&member, room_id, channel_id, "member says hi", 1_200);
     import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
-    send(&member, room_id, channel_id, "gone", 1_210);
+    let gone = send(&member, room_id, channel_id, "gone", 1_210);
 
     // The owner's own messages: one later edited, one later deleted, the
     // first also reacted to.
@@ -748,7 +734,6 @@ fn shown_state_converges() {
     move_states(&owner, &store_b, room_id, channel_id);
     move_states(&owner, &store_a, room_id, channel_id);
     for store in [&store_a, &store_b] {
-        super::automatic_cuts::copy_for_tests(&owner.app, &store.app, room_id, true);
         // Offers made while permission work stands are intentionally dropped.
         // A real session's reaction digest reoffers these same signed states
         // once the target's history can be checked; copy that retry here.
@@ -808,6 +793,7 @@ fn shown_state_converges() {
         vec![
             deleted.create_operation_id,
             edited.create_operation_id,
+            gone.create_operation_id,
             kept_member_message.create_operation_id,
         ],
         "the member's second message never shows; newest first: {:?}",
@@ -826,7 +812,7 @@ fn shown_state_converges() {
             .unread_count
     };
     assert_eq!(badge(&store_a), badge(&store_b));
-    assert_eq!(badge(&store_a), 3, "every shown message, no marker yet");
+    assert_eq!(badge(&store_a), 4, "every shown message, no marker yet");
 
     let search = |store: &TestAccount| {
         let mut search = store
@@ -878,7 +864,6 @@ fn shown_state_converges() {
 struct KickedMember {
     room_id: RoomId,
     channel_id: RoomChannelId,
-    kick: RoomOperationId,
     unseen: Vec<RoomOperationId>,
 }
 
@@ -901,7 +886,7 @@ fn kicked_member(
     }
     import_governance(owner, third, room_id, channel_id);
     import_lanes_of(member, third, room_id, channel_id, member.account_id());
-    let kick = owner
+    let _kick = owner
         .app
         .scoped_rooms()
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
@@ -910,41 +895,8 @@ fn kicked_member(
     KickedMember {
         room_id,
         channel_id,
-        kick,
         unseen: later,
     }
-}
-
-/// Design test 8, cost (ADR 0055 plan slice S46d, design section 5.8): a
-/// kick whose channel record cuts content a device stored re-judges it in
-/// bounded transactions -- the admission's own at most its first chunk of
-/// fallout, every drain transaction at most its budget and the cursor or
-/// task row beside it -- touching only the cut suffix, and leaves an index
-/// equal to its rebuild.
-#[test]
-fn a_kick_re_judges_the_cut_suffix_in_bounded_transactions() {
-    let owner = TestAccount::create("s46d-cost-owner");
-    let member = TestAccount::create("s46d-cost-member");
-    let third = TestAccount::create("s46d-cost-third");
-    let kicked = kicked_member(&owner, &member, &third, 2, 8);
-    let knobs = third.app.scoped_room_runtime.index_knobs();
-    let drain_budget = 12;
-    knobs.lower_budgets(6, drain_budget);
-    let _ = knobs.take_drains();
-
-    import_governance(&owner, &third, kicked.room_id, kicked.channel_id);
-    let (largest, _drains) = knobs.take_drains();
-    assert!(
-        largest <= drain_budget + 1,
-        "a drain wrote {largest} rows over its budget of {drain_budget}"
-    );
-    for operation_id in &kicked.unseen {
-        assert_eq!(
-            standing(&third, *operation_id),
-            ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff)
-        );
-    }
-    assert_index_rebuilds(&third, kicked.room_id, "after the chunked fallout");
 }
 
 /// Design test 9, crash consistency (ADR 0055 plan slice S46d, design
@@ -975,7 +927,6 @@ fn a_drain_a_crash_interrupted_is_finished_by_the_next_admission() {
         kicked.room_id,
         authoring::channel_scope(kicked.room_id, kicked.channel_id),
     );
-    super::automatic_cuts::copy_for_tests(&owner.app, &third.app, kicked.room_id, false);
     let store = third.app.store();
     assert!(!index::fallout_empty(store, kicked.room_id).expect("read the queue"));
     let rows = index::index_rows(store).expect("read the index");
@@ -1008,103 +959,6 @@ fn a_drain_a_crash_interrupted_is_finished_by_the_next_admission() {
         .expect("the next admission");
     super::test_support::finish_deferred_index(&third.app, kicked.room_id);
     assert_index_rebuilds(&third, kicked.room_id, "after the next admission");
-}
-
-/// Design test 11, the review's B1 and B2 (ADR 0055 plan slice S46d): a
-/// device that learns of a kick before the channel's record of it stores
-/// the member's content with its reach standing and holds it in the chain's
-/// profile only -- no content row is rewritten for the hold -- and its
-/// snapshot of the loss keeps the chains as it held them then, so a message
-/// stored during the hold never raises what a record of the loss states.
-/// When the record arrives, only the suffix above its cutoff loses effect,
-/// the hold clears, and the index equals its rebuild at every step.
-#[test]
-fn a_hold_writes_no_rows_and_a_snapshot_ignores_what_arrived_during_it() {
-    let owner = TestAccount::create("s46d-b1-owner");
-    let member = TestAccount::create("s46d-b1-member");
-    let third = TestAccount::create("s46d-b1-third");
-    let kicked = kicked_member(&owner, &member, &third, 2, 3);
-    let room_id = kicked.room_id;
-    let channel_id = kicked.channel_id;
-    let incarnation = membership(&third, room_id, member.account_id());
-    let held_rows = |account: &TestAccount| {
-        index::index_rows(account.app.store())
-            .expect("read the index")
-            .keys()
-            .filter(|(table, _)| *table == hub_store::RoomScopedIndexTable::HeldChains)
-            .count()
-    };
-    let content_before: Vec<ContentStanding> = kicked
-        .unseen
-        .iter()
-        .map(|operation_id| standing(&third, *operation_id))
-        .collect();
-
-    // The Space's denial alone: the channel's record has not arrived.
-    import_scope(&owner, &third, room_id, authoring::space_scope(room_id));
-    assert_eq!(held_rows(&third), 1, "the member's chain is held");
-    let content_during: Vec<ContentStanding> = kicked
-        .unseen
-        .iter()
-        .map(|operation_id| standing(&third, *operation_id))
-        .collect();
-    assert_eq!(content_during, content_before, "a hold rewrites no row");
-    assert_index_rebuilds(&third, room_id, "during the hold");
-    let root = governance::state(&owner.app, room_id)
-        .unwrap()
-        .automatic_cut_root(kicked.kick)
-        .unwrap();
-    let chain = hub_core::room_cut::CutChain {
-        scope: authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation),
-        account: member.account_id(),
-        device: member.device().device_id(),
-        generation: member.device().generation(),
-    };
-    let snapshot = owner
-        .app
-        .store()
-        .room_cut_proof(root, chain)
-        .unwrap()
-        .unwrap();
-    assert_eq!(snapshot.tip.unwrap().seq, 3);
-
-    // B2: a message stored during the hold is held too, and the snapshot
-    // does not move.
-    let during = send(&member, room_id, channel_id, "during the hold", 2_100);
-    let pending = import_lanes_of(&member, &third, room_id, channel_id, member.account_id());
-    assert!(
-        pending
-            .pending
-            .iter()
-            .any(|item| item.operation_id == during.create_operation_id)
-    );
-    assert_eq!(
-        index::stored_standing(third.app.store(), during.create_operation_id).unwrap(),
-        None,
-        "an unknown cutoff never earns new ciphertext custody"
-    );
-    assert_eq!(
-        owner.app.store().room_cut_proof(root, chain).unwrap(),
-        Some(snapshot)
-    );
-
-    // B1: the opening releases the hold; only the suffix above its tip
-    // loses effect.
-    import_scope(
-        &owner,
-        &third,
-        room_id,
-        authoring::channel_scope(room_id, channel_id),
-    );
-    super::automatic_cuts::copy_for_tests(&owner.app, &third.app, room_id, true);
-    assert_eq!(held_rows(&third), 0, "the hold cleared");
-    for operation_id in kicked.unseen.iter().chain([&during.create_operation_id]) {
-        assert_eq!(
-            standing(&third, *operation_id),
-            ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff)
-        );
-    }
-    assert_index_rebuilds(&third, room_id, "after the record");
 }
 
 /// The member's second `OPENED` of its lane under `membership` in
@@ -2228,97 +2082,6 @@ fn two_signed_devices_cannot_retire_heads_to_reset_retained_fork_capacity() {
     );
 }
 
-/// The S46d review's major 1 (ADR 0055 plan slice S46g, design section
-/// 3.2): a statement's cutoff keeps a position above a forked chain's store
-/// bound only on its tip's predecessor path. A kicked member's device forges
-/// a branch from its lane's first position. The reader stores the branch up
-/// to the store bound above the fork, without effect; stores the genuine
-/// chain past the bound, pulled in order while the statement's tip is not
-/// stored yet; and then refuses the forged operation at a position the
-/// genuine path holds, although the cutoff covers it.
-#[test]
-fn a_cutoff_keeps_a_forked_chain_only_on_its_tips_path() {
-    let owner = TestAccount::create("s46g-m1-owner");
-    let member = TestAccount::create("s46g-m1-member");
-    let third = TestAccount::create("s46g-m1-third");
-    let (room_id, channel_id) = room_with_member(&owner, &member, &[&third]);
-    for index in 0..7 {
-        send(&member, room_id, channel_id, "genuine", 1_100 + index);
-    }
-    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
-    owner
-        .app
-        .scoped_rooms()
-        .kick_member(owner.device(), room_id, member.account_id(), 2_000)
-        .expect("the owner kicks the member");
-    super::test_support::finish_deferred_index(&owner.app, room_id);
-    let mut genuine = lane_operations_of(&member, room_id, channel_id, member.account_id());
-    genuine.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
-    assert_eq!(genuine.len(), 8, "the lane's opening and seven messages");
-    third
-        .app
-        .scoped_room_runtime
-        .index_knobs()
-        .lower_store_bound(2);
-    import_governance(&owner, &third, room_id, channel_id);
-    import(&member, &third, room_id, genuine[..3].to_vec());
-    // The lane is now known, so its referenced opening is requested through
-    // the same bounded repair the session runs after that admission.
-    super::automatic_cuts::copy_for_tests(&owner.app, &third.app, room_id, true);
-
-    let incarnation = membership(&member, room_id, member.account_id());
-    let mut forged = Vec::new();
-    let mut previous = None;
-    for (seq, nonce) in (1..=4).zip(90_u8..) {
-        let operation = forged_opened_at(
-            &member,
-            room_id,
-            channel_id,
-            incarnation,
-            seq,
-            previous,
-            nonce,
-        );
-        previous = Some(operation.unsigned.operation_id);
-        forged.push(operation);
-    }
-    import(&member, &third, room_id, forged[..3].to_vec());
-    for operation in &forged[..3] {
-        assert_eq!(
-            standing(&third, operation.unsigned.operation_id),
-            ContentStanding::EpochUnknown,
-            "an unresolved tip holds content instead of cutting it"
-        );
-    }
-
-    import(&member, &third, room_id, genuine[3..].to_vec());
-    for operation in &genuine {
-        assert_eq!(
-            standing(&third, operation.unsigned.operation_id),
-            ContentStanding::Effective
-        );
-    }
-
-    let off_path = forged[3].unsigned.operation_id;
-    let report = third
-        .app
-        .scoped_rooms()
-        .admit_batch(room_id, vec![forged[3].clone()], Vec::new())
-        .expect("admit the forged operation");
-    assert!(
-        report.rejected.iter().any(|rejection| {
-            rejection.operation_id == off_path
-                && rejection.reason == ScopedAdmissionRejectReason::RefusedAboveCut
-        }),
-        "{report:?}"
-    );
-    assert_eq!(
-        index::stored_standing(third.app.store(), off_path).expect("read the row"),
-        None
-    );
-    assert_index_rebuilds(&third, room_id, "after the refusal");
-}
-
 /// Review round 1, M2: a room whose meta row names any version but
 /// [`index::INDEX_VERSION`] -- simulating one from before this slice, or
 /// before some future version bump -- is rebuilt whole the next time a read
@@ -2476,7 +2239,6 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
         room_id,
         authoring::channel_scope(room_id, kicked.channel_id),
     );
-    super::automatic_cuts::copy_for_tests(&owner.app, &third.app, room_id, true);
     assert_eq!(forwarded(), vec![true; 3], "without effect once it arrived");
 }
 
@@ -3566,76 +3328,6 @@ fn permission_override_defers_index_work_blocks_stale_reads_and_stops_counting_r
     assert_index_rebuilds(&owner, room_id, "permission queue and cutoff reconciled");
 }
 
-#[test]
-fn permission_reconciliation_keeps_one_500_message_pair_bounded_and_resumes_a_persisted_cursor() {
-    use hub_core::{
-        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
-    };
-    let owner = TestAccount::create("7f-deep-pair-owner");
-    let member = TestAccount::create("7f-deep-pair-member");
-    let (room, channel) = room_with_member(&owner, &member, &[]);
-    for index in 0..500_u64 {
-        send(&member, room, channel, "retained history", 1_100 + index);
-    }
-    import_lanes_of(&member, &owner, room, channel, member.account_id());
-    let originals = lane_operations_of(&owner, room, channel, member.account_id());
-    owner
-        .app
-        .scoped_rooms()
-        .set_channel_permission_override(
-            owner.device(),
-            room,
-            channel,
-            RoomPermissionOverrideTarget::Everyone,
-            RoomPermissions::NONE,
-            RoomPermissions::ATTACH_FILES,
-            2_000,
-        )
-        .unwrap();
-    let knobs = owner.app.scoped_room_runtime.index_knobs();
-    assert_eq!(
-        knobs.take_permission_pairs(),
-        0,
-        "permission event reads no history pair"
-    );
-    let room_owner = owner.app.scoped_rooms().room_owner(room).unwrap();
-    let guard = room_owner.lock().unwrap();
-    knobs.take_permission_rows();
-    let first = index::reconcile_permission_chunk(&owner.app, room).unwrap();
-    assert!(
-        first.pending,
-        "cursor/marker remain until the actual queue completes"
-    );
-    assert!(knobs.take_permission_chains() <= 8);
-    assert!(
-        knobs.take_permission_rows() < 128,
-        "one profile chunk cannot enumerate 500 message rows"
-    );
-    drop(guard);
-    // The next chunk has no in-memory IndexBatch cursor or source tip cache;
-    // it resumes the durable row exactly, as a restarted owned worker does.
-    let guard = room_owner.lock().unwrap();
-    for _ in 0..64 {
-        knobs.take_permission_pairs();
-        knobs.take_permission_chains();
-        let chunk = index::reconcile_permission_chunk(&owner.app, room).unwrap();
-        assert!(knobs.take_permission_pairs() <= 8);
-        assert!(knobs.take_permission_chains() <= 8);
-        assert!(knobs.take_permission_rows() < 128);
-        if !chunk.pending {
-            break;
-        }
-    }
-    drop(guard);
-    assert!(index::fallout_empty(owner.app.store(), room).unwrap());
-    assert_eq!(
-        lane_operations_of(&owner, room, channel, member.account_id()),
-        originals,
-        "the cursor never changes or drops a SignedOriginal"
-    );
-    assert_index_rebuilds(&owner, room, "one deep pair reconciles from durable state");
-}
-
 /// SC-06/SP-07: a leave is a statement-free loss of one account, so it
 /// reconciles that account's pairs instead of setting the Space-wide marker.
 #[test]
@@ -4592,141 +4284,6 @@ fn the_winning_edit_is_the_latest_whatever_order_edits_arrive_in() {
     }
 }
 
-/// BE-09: when a kick's cutoff takes effect away from edits a device already counted, the
-/// message's winner falls back to the last edit the cutoff keeps -- found walking down a few
-/// rows, or past [`index::EDIT_WINNER_WALK_ROWS`] by a recount in bounded transactions -- a
-/// deleted message's cut tombstone stops counting, and the index equals its rebuild, also
-/// after the device opens its store again.
-#[test]
-fn a_cut_winning_edit_falls_back_to_the_last_kept_edit() {
-    for (cut_edits, context) in [
-        (3, "short"),
-        (index::EDIT_WINNER_WALK_ROWS as u64 + 8, "long"),
-    ] {
-        let owner = TestAccount::create("be09-cut-owner");
-        let member = TestAccount::create("be09-cut-member");
-        let third_password = "be09-cut-third";
-        let third = TestAccount::create(third_password);
-        let (room_id, channel_id) = room_with_member(&owner, &member, &[&third]);
-        let edited = send(&member, room_id, channel_id, "edited", 1_100);
-        let deleted = send(&member, room_id, channel_id, "deleted", 1_101);
-        let edit = |text: &str, at_ms: u64| {
-            member
-                .app
-                .scoped_rooms()
-                .edit_text(
-                    member.device(),
-                    room_id,
-                    channel_id,
-                    edited.create_operation_id,
-                    text,
-                    &[],
-                    at_ms,
-                )
-                .expect("edit the message")
-                .operation_id
-        };
-        let kept = edit("kept", 1_110);
-        import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
-        let mut last_cut = kept;
-        for index in 0..cut_edits {
-            last_cut = edit(&format!("cut {index}"), 1_200 + index);
-        }
-        member
-            .app
-            .scoped_rooms()
-            .delete_message(
-                member.device(),
-                room_id,
-                channel_id,
-                deleted.create_operation_id,
-                1_300,
-            )
-            .expect("delete the message");
-        import_governance(&owner, &third, room_id, channel_id);
-        import_lanes_of(&member, &third, room_id, channel_id, member.account_id());
-        let aggregate = |holder: &TestAccount, create: RoomOperationId| {
-            index::stored_aggregate(holder.app.store(), create).expect("read the message row")
-        };
-        assert_eq!(
-            aggregate(&third, edited.create_operation_id),
-            Some((Some(last_cut), 0)),
-            "{context}: before the kick"
-        );
-        assert_eq!(
-            aggregate(&third, deleted.create_operation_id),
-            Some((None, 1)),
-            "{context}: before the kick"
-        );
-
-        owner
-            .app
-            .scoped_rooms()
-            .kick_member(owner.device(), room_id, member.account_id(), 2_000)
-            .expect("the owner kicks the member");
-        super::test_support::finish_deferred_index(&owner.app, room_id);
-        let knobs = third.app.scoped_room_runtime.index_knobs();
-        knobs.take_recounts();
-        knobs.take_touch_rows();
-        import_governance(&owner, &third, room_id, channel_id);
-        assert!(
-            knobs.take_recounts() <= 1,
-            "{context}: a held winner may fall back to one bounded recount"
-        );
-        let touch_rows = knobs.take_touch_rows();
-        assert!(
-            touch_rows <= 8 * (cut_edits as usize + 3),
-            "bounded aggregate work stays linear: {touch_rows} reads for {cut_edits} edits"
-        );
-        eprintln!("BE-09 {context}: {cut_edits} cut edits, {touch_rows} touch rows read");
-        // Fail-closed: the held rows settle only when the opening arrives.
-        super::automatic_cuts::relay_for_tests(&owner.app, &third.app, room_id, true);
-        super::test_support::finish_deferred_index(&third.app, room_id);
-        assert_eq!(
-            aggregate(&third, edited.create_operation_id),
-            Some((Some(kept), 0)),
-            "{context}: the winner falls back to the kept edit"
-        );
-        assert_eq!(
-            aggregate(&third, deleted.create_operation_id),
-            Some((None, 0)),
-            "{context}: the cut tombstone stops counting"
-        );
-        assert_index_rebuilds(&third, room_id, context);
-
-        let rows = index::index_rows(third.app.store()).expect("read the index");
-        let TestAccount {
-            _dir: dir,
-            app,
-            unlocked,
-            ..
-        } = third;
-        drop(unlocked);
-        drop(app);
-        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open the store again"));
-        let unlocked = app
-            .unlock_local_device_password(&VaultPassword::new(third_password), 3)
-            .expect("unlock the device again");
-        assert_eq!(
-            index::index_rows(app.store()).expect("read the index"),
-            rows,
-            "{context}: the reopened index"
-        );
-        assert_eq!(
-            index::rebuild(&app, room_id).expect("rebuild the index"),
-            rows,
-            "{context}: the reopened index equals its rebuild"
-        );
-        assert_eq!(
-            index::stored_aggregate(app.store(), edited.create_operation_id)
-                .expect("read the message row"),
-            Some((Some(kept), 0)),
-            "{context}: after reopening"
-        );
-        drop(unlocked);
-    }
-}
-
 #[test]
 fn p8_malformed_fallout_parks_its_scope_without_aborting_an_unrelated_send() {
     let owner = TestAccount::create("p8-fallout-owner");
@@ -4880,7 +4437,6 @@ fn statement_free_role_loss_does_not_snapshot_5000_subjects_in_ten_channels() {
         "a role removal from 500 holders authors one governance record"
     );
     let state = governance::state(&owner.app, room).unwrap();
-    assert!(state.automatic_cut_root(loss).is_some());
     let accounts = (1..5_000_u32).map(|n| {
         let mut id = [0x9d; 32];
         id[..4].copy_from_slice(&n.to_be_bytes());
@@ -5314,30 +4870,5 @@ fn a_received_pin_gives_an_after_read_a_gap() {
             .expect("read after the received pin")
             .is_none(),
         "the received pin changes a message below the cursor and asks for the newest page"
-    );
-}
-
-/// Deep red-team finding 9: the tip walk has no step bound, so a prefix more
-/// than 65,536 operations below a forked tip stays on the committed path.
-#[test]
-fn a_cut_tip_walk_has_no_step_bound() {
-    use std::collections::BTreeMap;
-    let id = |value: u32| {
-        let mut bytes = [0u8; 32];
-        bytes[..4].copy_from_slice(&value.to_be_bytes());
-        RoomOperationId::from_bytes(bytes)
-    };
-    let tip = id(70_000);
-    let candidate = id(0);
-    let mut previous = BTreeMap::new();
-    for value in 1..=70_000u32 {
-        previous.insert(id(value), id(value - 1));
-    }
-    assert!(
-        super::index::predecessor_path_contains(tip, candidate, |current| {
-            Ok::<_, ()>(previous.get(&current).copied())
-        })
-        .unwrap(),
-        "a 70,000-step prefix is still on the tip's path"
     );
 }

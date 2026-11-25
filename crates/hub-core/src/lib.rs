@@ -99,7 +99,6 @@ pub mod room;
 pub mod room_app_controls;
 pub mod room_category;
 pub mod room_channel;
-pub mod room_cut;
 pub mod room_document;
 pub mod room_join_link;
 pub mod room_join_preview;

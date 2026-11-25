@@ -319,8 +319,7 @@ fn leave(
         cutoffs: BoundedVec::new(vec![cutoff]).unwrap(),
         ext: Default::default(),
     })
-    .unwrap()
-    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+    .unwrap();
     story.control(author, None, action)
 }
 
@@ -447,8 +446,7 @@ fn channel_history(
             grant_operation_id: grant,
             ext: Default::default(),
         })
-        .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
+        .unwrap(),
     );
     let mut records = Vec::new();
     let mut checkpoint_ids = Vec::new();
@@ -1653,8 +1651,7 @@ fn measure_access_revocations() {
                 grant_operation_id: *grant,
                 ext: Default::default(),
             })
-            .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
+            .unwrap(),
         );
     }
     let inputs = growth_inputs(&story);
@@ -1876,8 +1873,7 @@ fn shared_loss_descriptors_take_no_per_member_rows() {
             hoist: false,
             ext: Default::default(),
         })
-        .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
+        .unwrap(),
     );
     let revocation = story.control(
         0,
@@ -1887,8 +1883,7 @@ fn shared_loss_descriptors_take_no_per_member_rows() {
             grant_operation_id: grant,
             ext: Default::default(),
         })
-        .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
+        .unwrap(),
     );
     assert_eq!(
         story.evaluator.verdict(grant),

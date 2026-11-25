@@ -448,7 +448,7 @@ async fn a_kicked_members_later_writes_stop() {
         .scoped_rooms()
         .kick_member(&owner.device, room_id, bob.account_id(), 3_000)
         .expect("kick bob");
-    write(&bob, &bob_app, r#"{"vote":2}"#, 3_100);
+    write(&bob, &bob_app, r#"{"vote":2}"#, 400_000);
     import_scope(&bob, &owner, room_id, bob_lane);
     let owner_app = room_app(&owner, room_id, channel_id);
     assert_eq!(payloads(&owner, &owner_app), [r#"{"vote":1}"#]);

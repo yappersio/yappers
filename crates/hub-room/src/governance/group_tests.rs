@@ -283,8 +283,7 @@ fn group_channel_and_category_structure_is_fixed_for_owner_admin_and_member() {
                     grant_operation_id: everyone,
                     ext: Default::default(),
                 })
-                .unwrap()
-                .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
+                .unwrap(),
             ),
             (
                 Some(text),
@@ -341,8 +340,7 @@ fn group_custom_role_lifecycle_stays_without_effect() {
         assignment_operation_id: assigned,
         ext: Default::default(),
     })
-    .unwrap()
-    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+    .unwrap();
     let removed = story.space_record(0, &unassign, vec![assigned]);
     assert_group_parity(
         &story,
@@ -453,7 +451,6 @@ fn group_open_policy_has_no_effect_and_supported_member_switches_do_not_manage()
     let cast = cast();
     let mut story = Story::new_group(&cast, 819);
     let mut probes = Vec::new();
-    let mut previous = RoomPermissions::GROUP_MEMBER_DEFAULT;
     for mask in [
         RoomPermissions::GROUP_MEMBER_BASE,
         RoomPermissions::GROUP_MEMBER_DEFAULT,
@@ -469,12 +466,6 @@ fn group_open_policy_has_no_effect_and_supported_member_switches_do_not_manage()
             },
         )
         .unwrap();
-        let control = if mask.contains(previous) {
-            control
-        } else {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
-        };
-        previous = mask;
         probes.push((story.space_record(0, &control, vec![]), Class::Effective));
     }
     // Extra bits are refused, and so is a base without STREAM: every member may stream.
@@ -492,11 +483,6 @@ fn group_open_policy_has_no_effect_and_supported_member_switches_do_not_manage()
             },
         )
         .unwrap();
-        let control = if permissions.contains(previous) {
-            control
-        } else {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
-        };
         probes.push((story.space_record(0, &control, vec![]), Class::NoEffect));
     }
     let open = RoomScopedControlAction::space_join_policy_set(&RoomSpaceJoinPolicySetAction {

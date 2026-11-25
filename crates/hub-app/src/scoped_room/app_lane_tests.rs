@@ -233,7 +233,7 @@ async fn a_kick_stops_the_members_later_updates() {
         .expect("kick bob");
     bob.app
         .scoped_rooms()
-        .send_channel_app_update(&bob.device, &bob_app, r#"{"vote":2}"#, "", 3_100)
+        .send_channel_app_update(&bob.device, &bob_app, r#"{"vote":2}"#, "", 400_000)
         .unwrap();
     import_scope(&bob, &owner, room_id, bob_lane);
     let owner_app = instance(&owner, room_id, channel_id, create);

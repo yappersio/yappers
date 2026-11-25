@@ -1682,7 +1682,6 @@ async fn work_room(
     let mut admissions = app.scoped_room_runtime.subscribe_live(room_id);
     let mut invalidations = app.subscribe_state_invalidations();
     let mut invalidations_closed = false;
-    super::automatic_cuts::spawn_local_repairs(&app, room_id);
     // When the next chunk runs, and when the first wake it serves came.
     let mut due = Some(tokio::time::Instant::now());
     let mut first_wake: Option<tokio::time::Instant> = None;

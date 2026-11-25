@@ -1468,9 +1468,7 @@ fn denial_operation(
         cutoffs: sorted_cutoffs(cutoffs),
         ext: Default::default(),
     };
-    let control = RoomScopedControlAction::denial(&action)
-        .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+    let control = RoomScopedControlAction::denial(&action).unwrap();
     build_operation(
         space_scope(room),
         author_key,
@@ -7927,7 +7925,6 @@ fn role_deleted_control(role_id: RoomOperationId) -> RoomScopedControlAction {
         ext: Default::default(),
     })
     .unwrap()
-    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
 }
 
 fn role_assigned_control(
@@ -7952,7 +7949,6 @@ fn role_unassigned_control(assignment: RoomOperationId) -> RoomScopedControlActi
         ext: Default::default(),
     })
     .unwrap()
-    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
 }
 
 fn admin_appointed_control(
@@ -7975,7 +7971,6 @@ fn admin_removed_control(appointment: RoomOperationId) -> RoomScopedControlActio
         ext: Default::default(),
     })
     .unwrap()
-    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
 }
 
 /// A sound clip reference naming the blob hash `[blob; 32]` (soundboard
@@ -9951,9 +9946,7 @@ fn access_revocation_operation_by(
         grant_operation_id: grant,
         ext: Default::default(),
     };
-    let control = RoomScopedControlAction::channel_access_revoked(&action)
-        .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+    let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
     channel_control_operation(
         key,
         account,

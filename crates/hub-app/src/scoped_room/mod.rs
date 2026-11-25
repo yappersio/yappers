@@ -34,7 +34,6 @@ pub use groups::{
     ScopedGroupApprovalRequest, ScopedGroupCreated, ScopedGroupInfo, ScopedGroupPreviewMember,
 };
 mod admission;
-mod automatic_cuts;
 pub use admission::{
     ScopedAdmissionPending, ScopedAdmissionPendingReason, ScopedAdmissionRejectReason,
     ScopedAdmissionRejection, ScopedAdmissionReport, ScopedLaneGap, ScopedNewlyAdmitted,
@@ -2312,8 +2311,7 @@ impl ScopedRoomUseCases {
             mode,
             history.unwrap_or_else(|| state.history_policy()),
         )?;
-        let cut_root = self.prepare_automatic_cut(room_id)?;
-        self.revoke_channel_access_locked(device, room_id, channel_id, grant_id, cut_root, now_ms)?;
+        self.revoke_channel_access_locked(device, room_id, channel_id, grant_id, now_ms)?;
         self.grant_channel_access_with_history_locked(
             device, room_id, channel_id, grantee, mode, history, now_ms,
         )
@@ -2349,19 +2347,11 @@ impl ScopedRoomUseCases {
         grant_operation_id: RoomOperationId,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        let cut_root = self.prepare_automatic_cut(room_id)?;
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::All)?;
 
-        self.revoke_channel_access_locked(
-            device,
-            room_id,
-            channel_id,
-            grant_operation_id,
-            cut_root,
-            now_ms,
-        )
+        self.revoke_channel_access_locked(device, room_id, channel_id, grant_operation_id, now_ms)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2371,7 +2361,6 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
         grant_operation_id: RoomOperationId,
-        cut_root: hub_core::wire::SparseMerkleRoot,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let local_authority = self.local_account_authority(room_id)?;
@@ -2429,9 +2418,7 @@ impl ScopedRoomUseCases {
         };
         // P-SPACE-AUTHZ: the revocation states nothing in the channel; what
         // its subjects write there later anchors past it.
-        let control = RoomScopedControlAction::channel_access_revoked(&action)?
-            .automatically_cut(cut_root)
-            .statement_free();
+        let control = RoomScopedControlAction::channel_access_revoked(&action)?.statement_free();
         let revocation = governance::sign(
             &self.app,
             device,
@@ -3023,13 +3010,6 @@ impl ScopedRoomUseCases {
         sync: bool,
         now_ms: u64,
     ) -> Result<(RoomOperationId, bool), ScopedRoomError> {
-        // A move-and-sync may switch the channel to its category's
-        // reductions, so its sync record signs the frontier at the switch.
-        let cut_root = if sync {
-            Some(self.prepare_automatic_cut(room_id)?)
-        } else {
-            None
-        };
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -3085,8 +3065,7 @@ impl ScopedRoomUseCases {
                 category_id: Some(category),
                 ext: Default::default(),
             };
-            let control = RoomScopedControlAction::channel_permission_sync_set(&action)?
-                .automatically_cut(cut_root.expect("a move-and-sync captured its cut"));
+            let control = RoomScopedControlAction::channel_permission_sync_set(&action)?;
             match governance::sign(
                 &self.app,
                 device,
@@ -4862,7 +4841,7 @@ impl ScopedRoomUseCases {
                         .into_iter()
                         .map(|loss| (loss, author_seq))
                         .collect(),
-                    automatic_cuts: Default::default(),
+                    loss_cutoffs: Default::default(),
                 };
                 let standing = hub_room::lane_standing_at(
                     &*state,

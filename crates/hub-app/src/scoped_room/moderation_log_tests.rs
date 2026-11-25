@@ -569,7 +569,6 @@ fn moderation_log_held_channel_record_settles_when_loss_evidence_arrives_and_rej
         room,
         authoring::channel_scope(room, channel),
     );
-    super::super::automatic_cuts::copy_for_tests(&owner.app, &reader.app, room, true);
     assert_eq!(
         audit(&reader, room)
             .iter()

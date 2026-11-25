@@ -87,8 +87,6 @@ pub(super) enum Watch {
     /// reads them (round 11): a notification only, with no bucket; the
     /// evaluator touches it whenever the rules memo says they may change.
     IncarnationEnds(RoomOperationId),
-    /// ADR 0066: one chain's verified opening of one signed cut, by selector.
-    AutomaticCut([u8; 32]),
 }
 
 impl Watch {
@@ -125,8 +123,6 @@ pub(super) struct Node {
     /// the Space-scope heads a channel-scope record was written under
     /// (P-SPACE-AUTHZ).
     pub(super) statement_free: bool,
-    /// ADR 0066: the immutable frontier this loss cuts, when it carries one.
-    pub(super) automatic_cut: Option<hub_core::wire::SparseMerkleRoot>,
     pub(super) anchor: Option<RoomScopedAnchor>,
     pub(super) chain: usize,
     /// The record's scope id, derived once when stored (ADR 0063 R3/F1).
@@ -672,30 +668,9 @@ impl LinkClasses {
     }
 }
 
-/// Every automatic-cut opening a judgment needs but has not verified yet
-/// (ADR 0066): the work queue the session drains in bounded requests.
-#[derive(Default)]
-pub(super) struct CutNeeds {
-    pub(super) entries: BTreeMap<[u8; 32], CutNeed>,
-    pub(super) work: BTreeSet<[u8; 32]>,
-}
-pub(super) struct CutNeed {
-    pub(super) loss: RoomOperationId,
-    pub(super) root: hub_core::wire::SparseMerkleRoot,
-    pub(super) chain: hub_core::room_cut::CutChain,
-    pub(super) users: BTreeSet<RoomOperationId>,
-}
-
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) member_chains: MemberChains,
-    /// ADR 0066: verified openings by selector, kept with the records they
-    /// judge and inherited by checkpoint recomputations.
-    pub(super) cut_proofs: BTreeMap<[u8; 32], Option<hub_core::room_cut::CutTip>>,
-    /// Operations a verified opening names as a committed tip: a checkpoint
-    /// never replaces them with a stub.
-    pub(super) cut_tips: BTreeSet<RoomOperationId>,
-    pub(super) cut_needs: Mutex<CutNeeds>,
     /// Checkpoint digests by the root of the records they cover and the
     /// previous checkpoint the stub delta subtracts, the most recent first
     /// (verified-6 H3): a checkpoint covering a frontier already digested --
@@ -1240,13 +1215,9 @@ impl Graph {
         let control = decode_governance_record(&operation)
             .ok()
             .map(|record| record.action);
-        let automatic_cut = control
+        let statement_free = control
             .as_ref()
-            .and_then(|control| control.ext.automatic_cut);
-        let statement_free = automatic_cut.is_some()
-            || control
-                .as_ref()
-                .is_some_and(|control| control.is_statement_free());
+            .is_some_and(|control| control.is_statement_free());
         let anchor = control.and_then(|control| control.ext.anchor);
         let seeded_digest = self.seeded_digests.remove(&operation_id);
         self.nodes.push(Node {
@@ -1254,7 +1225,6 @@ impl Graph {
             header,
             action,
             statement_free,
-            automatic_cut,
             anchor,
             chain,
             scope_id,
@@ -1359,24 +1329,12 @@ impl Graph {
     /// Keeps `node`'s place in the stub delta's indexes as it is stored
     /// (`add`) or leaves: a replaceable record by its chain and sequence, any
     /// other record under each subject it writes.
-    /// Keeps a newly learned committed tip out of the stub set (ADR 0066).
-    pub(super) fn keep_cut_tip(&mut self, operation_id: RoomOperationId) {
-        self.cut_tips.insert(operation_id);
-        if let Some(node) = self.get(operation_id) {
-            self.index_stub_writers(node, false);
-            self.index_stub_writers(node, true);
-        }
-    }
-
     fn index_stub_writers(&mut self, node: NodeId, add: bool) {
         let record = &self.nodes[node];
         // ADR 0066: neither a record carrying a signed frontier nor the
         // operation its opening names as the tip is replaced by a stub; a
         // checkpoint keeps both whole so the cut stays judgeable.
-        if record.automatic_cut.is_none()
-            && !self.cut_tips.contains(&record.id())
-            && super::checkpoint::replaceable(&record.action)
-        {
+        if super::checkpoint::replaceable(&record.action) {
             let (chain, seq) = (record.chain, record.seq());
             let by_seq = self.replaceable_by_chain.entry(chain).or_default();
             let nodes = by_seq.entry(seq).or_default();

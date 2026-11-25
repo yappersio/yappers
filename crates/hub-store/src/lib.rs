@@ -154,7 +154,6 @@ pub use room_scoped_delivery::{
     MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL, MAX_ROOM_SCOPED_DELIVERY_WATERMARKS,
     RoomScopedDeliveryChain, RoomScopedDeliveryError,
 };
-mod room_cut;
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableScopeReader, RoomScopedDurableStoreError};
 mod room_scoped_held_from;

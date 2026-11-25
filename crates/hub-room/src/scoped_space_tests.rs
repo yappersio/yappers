@@ -1216,9 +1216,7 @@ impl HistoryBuilder<'_> {
             grant_operation_id: grant_id,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::channel_access_revoked(&action)
-            .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+        let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
         let mut draft = self.channel_draft(channel_id, &control);
         draft.parents.push(grant_id);
         let (revocation_id, _) = self.sign(author, draft);
@@ -1764,9 +1762,7 @@ impl HistoryBuilder<'_> {
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::denial(&action)
-            .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+        let control = RoomScopedControlAction::denial(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents = parents;
         draft.name_heads = false;
@@ -2015,15 +2011,6 @@ impl HistoryBuilder<'_> {
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_updated(&action).unwrap();
-        let control = if self
-            .state
-            .role(role_id)
-            .is_some_and(|role| !action.permissions.contains(role.permissions))
-        {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
-        } else {
-            control
-        };
         let mut draft = self.space_draft(&control);
         draft.parents.push(role_id);
         let (update_id, _) = self.sign(author, draft);
@@ -2045,9 +2032,7 @@ impl HistoryBuilder<'_> {
             role_id,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::role_deleted(&action)
-            .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+        let control = RoomScopedControlAction::role_deleted(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(role_id);
         let (deletion_id, _) = self.sign(author, draft);
@@ -2125,9 +2110,7 @@ impl HistoryBuilder<'_> {
             assignment_operation_id: assignment_id,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::role_unassigned(&action)
-            .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+        let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(assignment_id);
         let (unassignment_id, _) = self.sign(author, draft);
@@ -2170,9 +2153,7 @@ impl HistoryBuilder<'_> {
             appointment_operation_id: appointment_id,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::admin_removed(&action)
-            .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
+        let control = RoomScopedControlAction::admin_removed(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(appointment_id);
         let (removal_id, _) = self.sign(author, draft);
