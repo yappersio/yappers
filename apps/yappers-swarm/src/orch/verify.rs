@@ -558,6 +558,11 @@ pub fn verify(
         };
         let snapshot_account = &dump["snapshot"]["account"];
         result.check("account");
+        // A planned spare that never paired has no account; the life oracle
+        // reports a base account that never became ready.
+        if ledger.life && ledger.life_unpaired.contains(&device.id) {
+            continue;
+        }
         if snapshot_account["state"] != "ready"
             || snapshot_account["accountId"] != account_id.as_str()
         {
@@ -575,29 +580,54 @@ pub fn verify(
             continue;
         }
 
-        // Devices.
-        result.check("devices");
-        let listed: BTreeSet<String> = snapshot_account["devices"]["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|item| item["status"] == "active")
-            .filter_map(|item| item["deviceId"].as_str().map(str::to_owned))
-            .collect();
-        let expected_devices = ledger.device_ids_of(account);
-        if listed != expected_devices {
-            result.find(
-                "devices_mismatch",
-                true,
-                &device.id,
-                account,
-                None,
-                format!(
-                    "missing {:?}, extra {:?}",
-                    expected_devices.difference(&listed).collect::<Vec<_>>(),
-                    listed.difference(&expected_devices).collect::<Vec<_>>()
-                ),
-            );
+        // Devices. A device removed during the run still lists itself active
+        // in its own stale snapshot; only the account's remaining devices
+        // can show the removal. The removed device's messages and contacts
+        // are checked below as usual.
+        let removed_in_life = ledger.life && ledger.life_removed_devices.contains(&device.id);
+        if !removed_in_life {
+            result.check("devices");
+            let listed: BTreeSet<String> = snapshot_account["devices"]["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item["status"] == "active")
+                .filter_map(|item| item["deviceId"].as_str().map(str::to_owned))
+                .collect();
+            let expected_devices = if ledger.life {
+                ledger
+                    .life_devices
+                    .get(account)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                ledger.device_ids_of(account)
+            };
+            // A failed spare pairing can leave a half-registered active id
+            // on the account. It belongs to no planned device, so it is not
+            // compared as one; every expected device still is.
+            let listed: BTreeSet<String> = if ledger.life {
+                listed
+                    .difference(&ledger.life_ignored_device_ids)
+                    .cloned()
+                    .collect()
+            } else {
+                listed
+            };
+            if listed != expected_devices {
+                result.find(
+                    "devices_mismatch",
+                    true,
+                    &device.id,
+                    account,
+                    None,
+                    format!(
+                        "missing {:?}, extra {:?}",
+                        expected_devices.difference(&listed).collect::<Vec<_>>(),
+                        listed.difference(&expected_devices).collect::<Vec<_>>()
+                    ),
+                );
+            }
         }
 
         // Friends.
@@ -611,7 +641,15 @@ pub fn verify(
             .filter(|contact| contact["state"] == "accepted")
             .filter_map(|contact| contact["accountId"].as_str().map(str::to_owned))
             .collect();
-        let expected = friends.get(account).cloned().unwrap_or_default();
+        let expected = if ledger.life {
+            ledger
+                .life_friends
+                .get(account)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            friends.get(account).cloned().unwrap_or_default()
+        };
         if accepted != expected {
             result.find(
                 "friends_mismatch",

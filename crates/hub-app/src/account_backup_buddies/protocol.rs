@@ -265,6 +265,8 @@ fn admit(
     let buddies = app.store().backup_buddies();
     match app.record_backup_trust_at(local, trust, now_ms) {
         Ok(hub_store::BackupTrustRecordOutcome::Stale { held_sequence }) => {
+            #[cfg(feature = "swarm-hooks")]
+            super::note_backup_trust_refusal();
             return Ok(Admitted::Stale {
                 requester,
                 held_sequence,
