@@ -236,6 +236,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_instances",
     "webxdc_instance_messages",
     "webxdc_updates",
+    "webxdc_update_usage",
     "webxdc_update_authors",
     "webxdc_update_cursors",
     "webxdc_recent_authors",
@@ -405,6 +406,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "webxdc_opened_app_rooms",
     "webxdc_pending_updates",
     "webxdc_recent_authors",
+    "webxdc_update_usage",
 ];
 /// Every table this schema holds that is the user's data. The release gate compares
 /// all of them across an update; a new schema table must be added here or to
@@ -821,7 +823,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            245 + crate::mailbox::schema::TABLES.len()
+            247 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
