@@ -83,6 +83,10 @@ crate::codec::extensions! {
         /// The owner chose to start without their earlier backup: this copy may replace one
         /// it does not build on.
         6 => fresh_start: (),
+        /// A restored device sealed this copy without adopting a lineage and without the
+        /// person's fresh start. It is a partial baseline: no buddy may take it, and no restore
+        /// may adopt it by version alone.
+        8 => restored_without_lineage: (),
     }
 }
 
@@ -92,7 +96,9 @@ impl AccountBackupExt {
     /// fresh start. RS-2: a copy built on another device's equal counter is no descendant.
     #[must_use]
     pub fn may_replace(&self, held: AccountBackupVersion) -> bool {
-        self.fresh_start.is_some() || self.based_on.is_some_and(|based_on| based_on >= held)
+        self.restored_without_lineage.is_none()
+            && (self.fresh_start.is_some()
+                || self.based_on.is_some_and(|based_on| based_on >= held))
     }
 }
 

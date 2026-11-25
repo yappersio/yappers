@@ -116,6 +116,12 @@ impl NotificationHistory {
 #[cfg(windows)]
 pub(crate) const NOTIFICATION_CLICKED_EVENT: &str = "notification-clicked";
 
+/// The Linux notification handles this process showed. notify-rust closes a notice only through
+/// the handle its `show` returns, so retraction needs them kept.
+#[cfg(target_os = "linux")]
+static LINUX_SHOWN: std::sync::Mutex<std::collections::VecDeque<notify_rust::NotificationHandle>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
 /// The longest title and body, in characters. The frontend cuts both far shorter; this bounds what
 /// a call can ask.
 const MAX_TEXT_CHARS: usize = 512;
@@ -261,6 +267,19 @@ fn read_history(
     }
 }
 
+/// Removes every delivered notification of this app on every platform: a lock, a wipe or a
+/// swap must not leave readable notices in the tray, Action Center, notification centre or
+/// Android shade after the app has hidden the content.
+pub(crate) fn retract_all(app: &AppHandle) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    clear_all_delivered(app);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        crate::push_commands::clear_delivered_notifications();
+    }
+}
+
 /// Removes every delivered notification of this app: a swap must not leave the old
 /// account's notices in the tray or Action Center.
 pub(crate) fn clear_all_delivered(app: &AppHandle) {
@@ -298,11 +317,12 @@ pub(crate) fn clear_all_delivered(app: &AppHandle) {
     }
     #[cfg(target_os = "linux")]
     {
-        // `tauri-plugin-notification` shows through notify-rust, which only closes a
-        // notification through the id/handle its `show` returned; the plugin drops that
-        // handle, and the freedesktop notification API has no "clear this app's
-        // notifications" call. Nothing can be cleared here without taking over the show
-        // path with a direct notify-rust dependency.
+        let mut shown = LINUX_SHOWN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for handle in shown.drain(..) {
+            handle.close();
+        }
         let _ = app;
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -471,8 +491,45 @@ fn activate(app: &AppHandle, target: Option<&str>, session_id: u64) {
     }
 }
 
+/// Linux: the plugin drops the handle its backend returns, so a delivered notice could never
+/// be retracted. Keep the handle here; a click still does what the desktop does.
+#[cfg(target_os = "linux")]
+fn show(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    _target: Option<String>,
+    _history: Option<ToastKey>,
+    _session_id: u64,
+) {
+    let app = app.clone();
+    let (title, body) = (title.to_owned(), body.to_owned());
+    tauri::async_runtime::spawn(async move {
+        let shown = notify_rust::Notification::new()
+            .summary(&title)
+            .body(&body)
+            .show();
+        match shown {
+            Ok(handle) => {
+                let mut shown = LINUX_SHOWN
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                shown.push_back(handle);
+                while shown.len() > 64 {
+                    if let Some(old) = shown.pop_front() {
+                        old.close();
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, app = %app.package_info().name, "system notification: not shown");
+            }
+        }
+    });
+}
+
 /// The plugin's notification, which hears no click on this platform (see the module doc).
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "linux")))]
 fn show(
     app: &AppHandle,
     title: &str,
