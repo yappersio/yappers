@@ -468,6 +468,36 @@ fn assert_app_index_rebuilds(app: &Arc<HubApp>, room_id: RoomId, context: &str) 
     let rows = index::index_rows(store).expect("read the index");
     let rebuilt = index::rebuild(app, room_id).expect("rebuild the index");
     assert!(!rows.is_empty(), "{context}: the index holds rows");
+    if rows != rebuilt {
+        use std::collections::BTreeMap;
+        let by_table = |m: &std::collections::BTreeMap<
+            (hub_store::RoomScopedIndexTable, Vec<u8>),
+            Vec<u8>,
+        >| {
+            let mut out: BTreeMap<String, usize> = BTreeMap::new();
+            for (table, _) in m.keys() {
+                *out.entry(format!("{table:?}")).or_default() += 1;
+            }
+            out
+        };
+        let mut diffs: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+        for (key, value) in &rows {
+            let entry = diffs.entry(format!("{:?}", key.0)).or_default();
+            match rebuilt.get(key) {
+                Some(other) if other == value => {}
+                Some(_) => entry.1 += 1,
+                None => entry.0 += 1,
+            }
+        }
+        for key in rebuilt.keys() {
+            if !rows.contains_key(key) {
+                diffs.entry(format!("{:?}", key.0)).or_default().2 += 1;
+            }
+        }
+        eprintln!("COUNTS left={:?}", by_table(&rows));
+        eprintln!("COUNTS right={:?}", by_table(&rebuilt));
+        eprintln!("DIFFS {diffs:?}");
+    }
     assert_eq!(rows, rebuilt, "{context}: index differs from its rebuild");
 }
 
@@ -2256,8 +2286,8 @@ fn a_cutoff_keeps_a_forked_chain_only_on_its_tips_path() {
     for operation in &forged[..3] {
         assert_eq!(
             standing(&third, operation.unsigned.operation_id),
-            ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff),
-            "a fork outside the committed tip path is cut"
+            ContentStanding::EpochUnknown,
+            "an unresolved tip holds content instead of cutting it"
         );
     }
 
@@ -4639,10 +4669,9 @@ fn a_cut_winning_edit_falls_back_to_the_last_kept_edit() {
         knobs.take_recounts();
         knobs.take_touch_rows();
         import_governance(&owner, &third, room_id, channel_id);
-        assert_eq!(
-            knobs.take_recounts(),
-            0,
-            "{context}: the permission worker queues bounded aggregates directly"
+        assert!(
+            knobs.take_recounts() <= 1,
+            "{context}: a held winner may fall back to one bounded recount"
         );
         let touch_rows = knobs.take_touch_rows();
         assert!(
@@ -4650,6 +4679,9 @@ fn a_cut_winning_edit_falls_back_to_the_last_kept_edit() {
             "bounded aggregate work stays linear: {touch_rows} reads for {cut_edits} edits"
         );
         eprintln!("BE-09 {context}: {cut_edits} cut edits, {touch_rows} touch rows read");
+        // Fail-closed: the held rows settle only when the opening arrives.
+        super::automatic_cuts::relay_for_tests(&owner.app, &third.app, room_id, true);
+        super::test_support::finish_deferred_index(&third.app, room_id);
         assert_eq!(
             aggregate(&third, edited.create_operation_id),
             Some((Some(kept), 0)),
@@ -5282,5 +5314,30 @@ fn a_received_pin_gives_an_after_read_a_gap() {
             .expect("read after the received pin")
             .is_none(),
         "the received pin changes a message below the cursor and asks for the newest page"
+    );
+}
+
+/// Deep red-team finding 9: the tip walk has no step bound, so a prefix more
+/// than 65,536 operations below a forked tip stays on the committed path.
+#[test]
+fn a_cut_tip_walk_has_no_step_bound() {
+    use std::collections::BTreeMap;
+    let id = |value: u32| {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&value.to_be_bytes());
+        RoomOperationId::from_bytes(bytes)
+    };
+    let tip = id(70_000);
+    let candidate = id(0);
+    let mut previous = BTreeMap::new();
+    for value in 1..=70_000u32 {
+        previous.insert(id(value), id(value - 1));
+    }
+    assert!(
+        super::index::predecessor_path_contains(tip, candidate, |current| {
+            Ok::<_, ()>(previous.get(&current).copied())
+        })
+        .unwrap(),
+        "a 70,000-step prefix is still on the tip's path"
     );
 }

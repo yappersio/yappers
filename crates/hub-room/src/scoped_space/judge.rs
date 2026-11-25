@@ -166,6 +166,12 @@ pub trait GovernanceView {
     ) -> Option<bool> {
         None
     }
+
+    /// Whether this view holds the operation itself. A tip this view cannot
+    /// resolve is unknown evidence, never a cut.
+    fn operation_known(&self, _operation: RoomOperationId) -> bool {
+        true
+    }
 }
 
 /// What a writer lane chain's anchors hold (P-SPACE-AUTHZ sections 1 and 2):
@@ -549,6 +555,11 @@ fn record_verdict<G: GovernanceView>(
         // which `Cuts` subtracts for a grant or Everyone layer. A position off
         // the tip's path is an unobserved concurrent use and loses that too.
         match anchors.automatic_cuts.get(&loss_id) {
+            Some(Some(tip)) if !view.operation_known(tip.operation) => {
+                // A tip this device cannot resolve is unknown evidence: hold
+                // it, never read it as a cut.
+                return RecordVerdict::Missing;
+            }
             Some(Some(tip)) => match position.operation {
                 Some(operation) => {
                     let prefix = operation == tip.operation
@@ -562,20 +573,16 @@ fn record_verdict<G: GovernanceView>(
                 None if position.author_seq > tip.seq => return RecordVerdict::Cuts,
                 None => {}
             },
+            // An empty chain captured no position of this chain. A later use
+            // that saw the loss keeps the bits its anchor then held; one that
+            // did not is unknown, never a deletion of the past.
             Some(None) => {
-                // An empty frontier captured no chain here: an operation that
-                // saw the loss is a later use, one that did not is unobserved
-                // and cut.
                 if !anchors.holds(position.author_seq, loss_id) {
-                    return RecordVerdict::Cuts;
+                    return RecordVerdict::Missing;
                 }
             }
-            None => {
-                return match reading {
-                    StatementReading::Reach => RecordVerdict::Keeps,
-                    StatementReading::Kept => RecordVerdict::Missing,
-                };
-            }
+            // No opening at all is unknown: hold, never cut.
+            None => return RecordVerdict::Missing,
         }
     }
     let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {

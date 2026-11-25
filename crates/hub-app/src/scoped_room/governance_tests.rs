@@ -2712,6 +2712,7 @@ fn buffered_during_permission_work(
     RoomChannelId,
     RoomScopeIdBody,
     RoomOperationId,
+    RoomOperationId,
 ) {
     let owner = TestAccount::create(&format!("{name}-owner"));
     let member = TestAccount::create(&format!("{name}-member"));
@@ -2729,7 +2730,7 @@ fn buffered_during_permission_work(
         import_scope(&owner, &member, room_id, lane);
     }
     let reduced = space_default_everyone().difference(RoomPermissions::ADD_REACTIONS);
-    rooms
+    let loss = rooms
         .set_everyone_permissions(owner.device(), room_id, reduced, 3_000)
         .expect("reduce the Everyone permissions");
     let sent = rooms
@@ -2764,6 +2765,7 @@ fn buffered_during_permission_work(
         channel_id,
         owner_lane,
         sent.operation_id,
+        loss,
     )
 }
 
@@ -2792,13 +2794,16 @@ async fn held_within_a_sweep(
 /// is stored.
 #[tokio::test(start_paused = true)]
 async fn content_buffered_during_permission_work_is_judged_once_it_settles() {
-    let (_owner, member, room_id, channel_id, owner_lane, sent) =
+    let (_owner, member, room_id, _channel_id, owner_lane, sent, _loss) =
         buffered_during_permission_work("everyone-buffer");
     member
         .app
         .scoped_rooms()
-        .settle_permissions(room_id, super::index::PermissionTarget::Channel(channel_id))
+        .settle_permissions(room_id, super::index::PermissionTarget::Global)
         .expect("reconcile the member's permission work");
+    // Fail-closed: clean permissions are not the only evidence a cut needs.
+    assert!(!holds(&member, owner_lane, sent));
+    super::automatic_cuts::relay_for_tests(&_owner.app, &member.app, room_id, true);
     held_within_a_sweep(&member, owner_lane, sent).await;
 }
 
@@ -2807,7 +2812,7 @@ async fn content_buffered_during_permission_work_is_judged_once_it_settles() {
 /// write nor the worker: the buffer is judged again at once all the same.
 #[tokio::test(start_paused = true)]
 async fn content_buffered_during_permission_work_is_judged_once_a_read_settles_it() {
-    let (_owner, member, room_id, channel_id, owner_lane, sent) =
+    let (_owner, member, room_id, channel_id, owner_lane, sent, _loss) =
         buffered_during_permission_work("everyone-read");
     let store = member.app.store();
     let dirty = || {
@@ -2815,13 +2820,16 @@ async fn content_buffered_during_permission_work_is_judged_once_a_read_settles_i
             || super::index::permission_target_dirty(store, room_id, Some(channel_id)).unwrap()
     };
     assert!(dirty(), "the change's permission work stands");
-    for _ in 0..64 {
+    for _ in 0..256 {
         if !dirty() {
             break;
         }
         let _ = member.app.scoped_rooms().channels(room_id);
     }
     assert!(!dirty(), "reads reconciled the permission work");
+    // Fail-closed: the read settles permissions, not the unknown cut.
+    assert!(!holds(&member, owner_lane, sent));
+    super::automatic_cuts::relay_for_tests(&_owner.app, &member.app, room_id, true);
     held_within_a_sweep(&member, owner_lane, sent).await;
 }
 

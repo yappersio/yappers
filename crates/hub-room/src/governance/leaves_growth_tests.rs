@@ -34,7 +34,8 @@ fn leaves_leave(
         cutoffs: BoundedVec::new(vec![cutoff]).unwrap(),
         ext: Default::default(),
     })
-    .unwrap();
+    .unwrap()
+    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
     story.control(author, None, action)
 }
 

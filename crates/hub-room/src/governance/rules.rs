@@ -4393,12 +4393,12 @@ impl<'a> Ctx<'a> {
             let key =
                 hub_core::room_cut::selector_key(root, &chain).expect("admitted governance chain");
             self.read(Watch::AutomaticCut(key));
-            let tip = if root.as_bytes() == &[0; 32] {
-                Some(None)
-            } else {
-                self.graph.cut_proofs.get(&key).copied()
-            };
-            match tip {
+            // A zero root is not a frontier; a shape-valid record never
+            // carries one, and a direct call fails closed as unknown.
+            if root.as_bytes() == &[0; 32] {
+                return Kept::Missing;
+            }
+            match self.graph.cut_proofs.get(&key).copied() {
                 None => {
                     let mut needs = self
                         .graph
@@ -4420,21 +4420,17 @@ impl<'a> Ctx<'a> {
                     need.users.insert(self.record(node).id());
                     return Kept::Missing;
                 }
-                // An empty frontier captured no chain here: a later use that
-                // saw the loss is kept, an unobserved one is cut.
-                Some(None) if !self.anchor_holds(node, loss) => return Kept::Cuts,
-                Some(None) => {
-                    if records.is_empty() {
-                        return Kept::Keeps;
-                    }
-                }
+                // An empty chain is unknown evidence, never a cut and never
+                // permission to keep authority.
+                Some(None) => return Kept::Missing,
                 Some(Some(tip)) => {
                     let Some(end) = self.lookup(tip.operation) else {
                         // A checkpoint may have pruned the tip operation. Its
                         // stub still knows the chain prefix it continued, so
                         // resolve the judged record through it instead of
                         // waiting forever for an operation this build refuses
-                        // to re-add.
+                        // to re-add. A tip with neither record nor stub is
+                        // fake or unsupported evidence: hold it.
                         let Some(stub) = self.graph.stubs.get(&tip.operation) else {
                             return Kept::Missing;
                         };
@@ -4448,14 +4444,12 @@ impl<'a> Ctx<'a> {
                             Kept::Cuts
                         };
                     };
-                    // The committed frontier keeps the prefix at or below the
-                    // tip. A later use continuing from it keeps only if it saw
-                    // the loss; a continuation written without seeing it is an
-                    // unobserved concurrent use and is cut. A fork off the
-                    // path is cut as well.
+                    // Only the committed prefix keeps. Any later or off-path
+                    // use loses the bits this loss took; the channel-
+                    // governance path must never keep authority a later use
+                    // would otherwise borrow from the removed grants.
                     let prefix = end == node || self.graph.reaches(end, node);
-                    let later = self.graph.reaches(node, end);
-                    if !(prefix || later && self.anchor_holds(node, loss)) {
+                    if !prefix {
                         return Kept::Cuts;
                     }
                     if records.is_empty() {

@@ -213,9 +213,6 @@ const FALLOUT_READ_ROWS: usize = 64;
 /// How many touch rows below an edit that stops taking effect while it wins its message are
 /// walked for the next winner before a recount is queued instead (BE-09).
 pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
-/// How far a cut-tip opening walks a forked lane's predecessor path before it
-/// treats an unseen position as outside the signed prefix.
-const MAX_CUT_TIP_WALK: usize = 65_536;
 
 /// The content index's own version (design section 3.3, "index version
 /// stamp", ADR 0055 plan slice S46e): bumped whenever a change to the lane
@@ -2242,6 +2239,46 @@ impl UnreadCounter {
     }
 }
 
+/// Whether `candidate` lies on `tip`'s predecessor path, walking the exact
+/// signed links with no step bound: a long forked lane must agree with the
+/// evaluator's unbounded `reaches`, not lose its prefix at an arbitrary count.
+pub(super) fn predecessor_path_contains<E>(
+    tip: RoomOperationId,
+    candidate: RoomOperationId,
+    mut previous: impl FnMut(RoomOperationId) -> Result<Option<RoomOperationId>, E>,
+) -> Result<bool, E> {
+    let mut current = tip;
+    loop {
+        if current == candidate {
+            return Ok(true);
+        }
+        let Some(previous) = previous(current)? else {
+            return Ok(false);
+        };
+        current = previous;
+    }
+}
+
+/// Whether a loss's signed frontier can bind this channel at all: a channel
+/// created after the loss did not exist when the frontier was captured, so
+/// its chains are later uses, never a captured prefix.
+fn loss_covers_channel(
+    state: &GovernanceState,
+    loss: RoomOperationId,
+    channel_id: RoomChannelId,
+) -> bool {
+    let Some((_, channel)) = state.channels().find(|(id, _)| *id == channel_id) else {
+        return true;
+    };
+    match (
+        state.created_at(channel.operation_id),
+        state.created_at(loss),
+    ) {
+        (Some(created), Some(lost)) => created <= lost,
+        _ => true,
+    }
+}
+
 impl<'a> IndexBatch<'a> {
     pub(super) fn new(app: &'a HubApp, room_id: RoomId) -> Self {
         let rows = Rows::new(app.store(), room_id);
@@ -2528,6 +2565,8 @@ impl<'a> IndexBatch<'a> {
             return Ok(false);
         }
         if row.standing == ContentStanding::Effective {
+            // A lane's own opening carries the anchor a later opening proof
+            // rejudges against; store it even while the cut is unknown.
             let original = self
                 .operation(row.chain.lane_scope, operation_id)?
                 .ok_or_else(corrupt)?;
@@ -2912,20 +2951,12 @@ impl<'a> IndexBatch<'a> {
         tip: RoomOperationId,
         candidate: RoomOperationId,
     ) -> Result<bool, ScopedRoomError> {
-        let mut current = tip;
-        for _ in 0..=MAX_CUT_TIP_WALK {
-            if current == candidate {
-                return Ok(true);
-            }
+        predecessor_path_contains(tip, candidate, |current| {
             let Some(operation) = self.operation(lane_scope, current)? else {
-                return Ok(false);
+                return Ok(None);
             };
-            let Some(previous) = operation.unsigned.id_body.previous_operation_id else {
-                return Ok(false);
-            };
-            current = previous;
-        }
-        Ok(false)
+            Ok(operation.unsigned.id_body.previous_operation_id)
+        })
     }
 
     #[expect(
@@ -2988,26 +3019,56 @@ impl<'a> IndexBatch<'a> {
         // the same chain: everything it did not observe is cut. A sync after
         // a category reduction is exactly this case.
         let anchors = self.chain_anchors(&chain, state)?;
+        // Missing, empty and unresolved tips are unknown evidence: keep the
+        // row and hide it, never read the absence as a cut.
+        for loss in lane_losses(state, &chain.lane) {
+            if state.automatic_cut_root(loss).is_none()
+                || !loss_covers_channel(state, loss, chain.lane.channel_id)
+            {
+                continue;
+            }
+            match anchors.automatic_cuts.get(&loss).copied() {
+                // No opening, or a verification failure: unknown evidence.
+                None => return Ok(ContentStanding::EpochUnknown),
+                // A captured empty chain: a later use that saw the loss is
+                // judged by the loss itself; anything older is held, never
+                // deleted by an absence.
+                Some(None) => {
+                    if anchors.holds(seq, loss) {
+                        continue;
+                    }
+                    return Ok(ContentStanding::EpochUnknown);
+                }
+                Some(Some(tip)) => {
+                    // On a linear lane every position is on the tip's path,
+                    // so the tip body is not needed to judge; a forked lane
+                    // needs it, and a tip this device cannot resolve there
+                    // is unknown evidence (finding 8), never a cut.
+                    if chain_state.fork_floor.is_some()
+                        && operation_id != tip.operation
+                        && self.operation(chain.lane_scope, tip.operation)?.is_none()
+                    {
+                        return Ok(ContentStanding::EpochUnknown);
+                    }
+                }
+            }
+        }
         let latest_cut = anchors
             .automatic_cuts
             .iter()
-            .filter(|(loss, _)| state.automatic_cut_root(**loss).is_some())
+            .filter(|(loss, _)| {
+                state.automatic_cut_root(**loss).is_some()
+                    && loss_covers_channel(state, **loss, chain.lane.channel_id)
+            })
             .max_by_key(|(_, tip)| tip.map_or(0, |tip| tip.seq));
-        if let Some((loss, tip)) = latest_cut {
-            let keeps = match tip {
-                // An empty frontier captured no chain here. Only a later use
-                // that saw the loss survives it.
-                None => anchors.holds(seq, *loss),
-                // A position on the tip's path keeps what it had: the prefix
-                // below it and the later uses continuing from it. A chain with
-                // no fork has one path, so every stored position is on it.
-                Some(tip) => {
-                    operation_id == tip.operation
-                        || chain_state.fork_floor.is_none()
-                        || self.cut_tip_precedes(chain.lane_scope, tip.operation, operation_id)?
-                        || self.cut_tip_precedes(chain.lane_scope, operation_id, tip.operation)?
-                }
-            };
+        if let Some((_, Some(tip))) = latest_cut {
+            // A position on the tip's path keeps what it had: the prefix
+            // below it and the later uses continuing from it. A chain with
+            // no fork has one path, so every stored position is on it.
+            let keeps = operation_id == tip.operation
+                || chain_state.fork_floor.is_none()
+                || self.cut_tip_precedes(chain.lane_scope, tip.operation, operation_id)?
+                || self.cut_tip_precedes(chain.lane_scope, operation_id, tip.operation)?;
             if !keeps {
                 return Ok(ContentStanding::NoEffect(
                     ScopedRejectReason::AfterDenialCutoff,
@@ -3413,7 +3474,14 @@ impl<'a> IndexBatch<'a> {
         let chain_state = self.chain_state(chain, &state)?;
         let seq = body.author_seq;
         if self.judging == Judging::Admission {
-            for loss in state.incarnation_denials(lane.account_id, lane.membership) {
+            // ADR 0066: every loss's opening is evidence. Missing, empty or
+            // unresolved evidence is never permission to act; hold the
+            // content in the bounded pending buffer for any lane loss, not
+            // only an incarnation denial.
+            for loss in lane_losses(&*state, &lane) {
+                if !loss_covers_channel(&state, loss, lane.channel_id) {
+                    continue;
+                }
                 if let Some(root) = state.automatic_cut_root(loss)
                     && super::automatic_cuts::tip(
                         self.app,
@@ -3424,10 +3492,6 @@ impl<'a> IndexBatch<'a> {
                     )?
                     .is_none()
                 {
-                    // ADR 0066: unknown cutoffs cannot grant unbounded
-                    // ciphertext custody. Keep this in the bounded pending
-                    // buffer, never at a guessed floor that could permanently
-                    // refuse legitimate retained history.
                     return Ok(ContentJudgment::Pending(Vec::new()));
                 }
             }
@@ -3562,11 +3626,35 @@ impl<'a> IndexBatch<'a> {
             .any(|(key, _)| position_of(key).is_ok_and(|(_, other)| other != operation_id));
         self.track_own_read(operation_id, &row);
         self.stored.insert(operation_id, operation.clone());
+        let position_key = chain.position_key(row.seq, operation_id);
+        let position_was_new = self
+            .rows
+            .get(Table::ChainPositions, &position_key)?
+            .is_none();
         self.rows.put(
             Table::ChainPositions,
-            &chain.position_key(row.seq, operation_id),
+            &position_key,
             encode_position(row.kind, previous),
         );
+        // A cut tip that arrives after its opening settles every held row
+        // on the chain: before it, the frontier was unknown and held.
+        if position_was_new && !self.permission_reconciling {
+            let state = self.state()?;
+            if lane_losses(&*state, &chain.lane)
+                .iter()
+                .any(|loss| state.automatic_cut_root(*loss).is_some())
+            {
+                let anchors = self.chain_anchors(&chain, &state)?;
+                if anchors
+                    .automatic_cuts
+                    .values()
+                    .flatten()
+                    .any(|tip| tip.operation == operation_id)
+                {
+                    self.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
+                }
+            }
+        }
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
         if row.standing == ContentStanding::NotDue {
@@ -3575,8 +3663,15 @@ impl<'a> IndexBatch<'a> {
         let anchored = self.reconcile_anchor(operation_id, &row)?;
 
         let state = self.state()?;
-        let first_of_chain = self.rows.get(Table::Chains, &chain.key())?.is_none();
-        if first_of_chain {
+        // A chain row can exist before any of its operations is stored (a cut
+        // opening builds its profile), so the lane row keys on the lane, not
+        // the chain.
+        let lane_key = lanes_key(
+            channel_topic(self.room_id, chain.lane.channel_id)?,
+            chain.lane.account_id,
+            chain.lane.membership,
+        );
+        if self.rows.get(Table::Lanes, &lane_key)?.is_none() {
             self.lane_stored(&chain, &state)?;
         }
         let old = self.chain_state(chain, &state)?;
@@ -5477,7 +5572,7 @@ impl<'a> IndexBatch<'a> {
     pub(super) fn plan_cut_opening(
         &mut self,
         chain: &hub_core::room_cut::CutChain,
-        empty: bool,
+        _empty: bool,
     ) -> Result<(), ScopedRoomError> {
         let channel = chain.scope.channel_id.ok_or_else(corrupt)?;
         if chain.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY {
@@ -5490,10 +5585,10 @@ impl<'a> IndexBatch<'a> {
             );
             self.plan_channel(channel, &BTreeSet::from([chain.account]), &BTreeSet::new())?;
             self.mark_permission_scope(Some(channel), false)?;
-            // Rebuild this one chain now: an opening with an empty frontier
-            // changes no fingerprint row (there is no lane tip to compare),
-            // yet every position on the chain must lose effect.
-            if empty && let Some(membership) = chain.scope.authority_grant_id {
+            // Rebuild this one chain now: a received opening changes the
+            // frontier boundary even when the fingerprint row has already
+            // been rewritten by the permission path.
+            if let Some(membership) = chain.scope.authority_grant_id {
                 let lane = LaneChainId {
                     channel_id: channel,
                     account_id: chain.account,
@@ -7612,6 +7707,27 @@ fn snapshot_marker_key(
 /// derived again from the queue it removes, so it does not wait for the
 /// disk: a durable commit here would also put a relayed admission before it
 /// on disk, which its sender never asked for.
+/// Re-judge the rows one received cut opening touches (ADR 0066): its own
+/// chain, or the channel's permission rows for an authority chain.
+pub(super) fn receive_cut_opening(
+    app: &HubApp,
+    room_id: RoomId,
+    chain: &hub_core::room_cut::CutChain,
+    empty: bool,
+) -> Result<(), ScopedRoomError> {
+    if chain.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY {
+        // Channel governance is judged from the evaluator, not content rows.
+        return Ok(());
+    }
+    let mut batch = IndexBatch::new(app, room_id);
+    batch.plan_cut_opening(chain, empty)?;
+    let finish = batch.finish()?;
+    app.store()
+        .commit_room_scoped_index_deferred(&finish.rows)
+        .map_err(ScopedRoomError::from)?;
+    drain(app, room_id)
+}
+
 pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
     let mut own_read_candidates = BTreeSet::new();
     #[cfg(test)]
@@ -7987,6 +8103,9 @@ pub(super) fn settle_permissions_held(
         derived::publish_channels(app, room_id, &chunk.channels, &BTreeSet::new());
         settled |= chunk.settled;
     }
+    // A held cut waits on no operation of its own; settling the permission
+    // work is the wake-up, never the periodic sweep alone.
+    app.scoped_room_runtime.request_pending_sweep(room_id);
     Ok(settled)
 }
 
@@ -9810,8 +9929,8 @@ pub(super) fn ensure_index_ready_held(
     // nothing else comes back for it. One task a room; the room lock before
     // the registry's, as `ScopedRoomUseCases::settle_permissions_held` takes
     // them.
-    if chunk.settled {
-        super::admission::arm_trailing_sweep(app, room_id);
+    if !chunk.pending && !app.scoped_room_runtime.pending_ids(room_id).is_empty() {
+        super::admission::arm_pending_sweep_now(app, room_id);
     }
     // Dirty channel A does not block an otherwise fresh channel B. Every
     // target read applies its own marker guard. Global bootstrap waits.

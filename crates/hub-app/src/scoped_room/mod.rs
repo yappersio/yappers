@@ -3664,13 +3664,14 @@ impl ScopedRoomUseCases {
         if !target.pending(self.app.store(), room_id)? {
             return Ok(());
         }
-        if index::settle_permissions_held(
+        index::settle_permissions_held(
             &self.app,
             room_id,
             target,
             index::PERMISSION_SETTLE_BUDGET,
-        )? {
-            admission::arm_trailing_sweep(&self.app, room_id);
+        )?;
+        if !self.app.scoped_room_runtime.pending_ids(room_id).is_empty() {
+            admission::arm_pending_sweep_now(&self.app, room_id);
         }
         Ok(())
     }

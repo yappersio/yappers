@@ -76,7 +76,7 @@ use hub_core::{
 
 use hub_crypto::DeviceKeyBundle;
 
-use super::super::{ScopedSpaceState, reduce_scoped_space};
+use super::super::{ScopedSpaceState, authorize_scoped_operation, reduce_scoped_space};
 use super::{
     Author, DENIAL_SEEDS, DEVICE_SEEDS, Draft, Entropy, HistoryBuilder, MEMBER, MIXED_SEEDS, OWNER,
     OWNERSHIP_SEEDS, ROLE_SEEDS, SplitMix64, THIRD, assert_profile_equals_per_op_judgment, cast,
@@ -2825,12 +2825,9 @@ impl<'a> Story<'a> {
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::denial(&action).unwrap();
-        let control = if kind == RoomScopedDenialKind::MEMBER_LEFT {
-            control
-        } else {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
-        };
+        let control = RoomScopedControlAction::denial(&action)
+            .unwrap()
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
         let draft = self.builder.space_draft(&control);
         self.sign(author, draft, parents, Some((author_seq, previous)))
     }
@@ -3189,7 +3186,7 @@ impl<'a> Story<'a> {
         };
         let control = RoomScopedControlAction::role_unassigned(&action)
             .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
         self.space_record(author, &control, parents)
     }
 
@@ -3207,7 +3204,7 @@ impl<'a> Story<'a> {
         };
         let control = RoomScopedControlAction::role_deleted(&action)
             .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
         self.space_record(author, &control, parents)
     }
 
@@ -3277,7 +3274,7 @@ impl<'a> Story<'a> {
         };
         let control = RoomScopedControlAction::admin_removed(&action)
             .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
         self.space_record(author, &control, parents)
     }
 
@@ -5833,7 +5830,7 @@ fn denial_scope_cut_comes_from_the_frontier() {
     };
     let control = RoomScopedControlAction::denial(&action)
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
     let kick = story.space_record(0, &control, vec![first, second]);
     let concurrent = story.invite(3, AccountId::from_bytes([11; 32]), vec![second]);
 
@@ -5903,12 +5900,9 @@ fn crowded_denial<'a>(
         cutoffs: BoundedVec::new(Vec::new()).unwrap(),
         ext: Default::default(),
     };
-    let control = RoomScopedControlAction::denial(&action).unwrap();
-    let control = if kind == RoomScopedDenialKind::MEMBER_LEFT {
-        control
-    } else {
-        control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
-    };
+    let control = RoomScopedControlAction::denial(&action)
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
     let denial = story.space_record(0, &control, vec![before[69]]);
     (story, denial, before)
 }
@@ -6041,7 +6035,8 @@ fn unassign_as(
     };
     let mut control = RoomScopedControlAction::role_unassigned(&action).unwrap();
     if statement_free {
-        control = control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
+        control =
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
     }
     story.space_record(0, &control, parents)
 }
@@ -6201,7 +6196,7 @@ fn governance_by_an_admin_removed_concurrently_loses_its_effect() {
     };
     let control = RoomScopedControlAction::admin_removed(&action)
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
     let removal = story.space_record(0, &control, vec![before]);
     let kick = story.deny(
         2,
@@ -7407,7 +7402,7 @@ fn channel_line_is_judged_at_the_anchor() {
     };
     let control = RoomScopedControlAction::channel_access_revoked(&action)
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
     let closed = story.channel_record(0, channel, &control, vec![opened]);
     let evaluator = evaluate(&story.inputs());
     let space_line = evaluator.state().space_line();
@@ -7524,7 +7519,8 @@ fn measure_member_space(members: usize, channel_updates: usize, losses: usize) {
             cutoffs: BoundedVec::new(vec![cutoff]).unwrap(),
             ext: Default::default(),
         })
-        .unwrap();
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
         story.control(author, None, action);
     }
 
@@ -8656,7 +8652,7 @@ fn channel_checkpoint_with_a_later_space_loss() -> (Vec<GovernanceInput>, RoomOp
             ext: Default::default(),
         })
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
     );
     let scope = story.story.space();
     let (_, previous) = story.story.next(0, &scope);
@@ -8676,7 +8672,7 @@ fn channel_checkpoint_with_a_later_space_loss() -> (Vec<GovernanceInput>, RoomOp
             ext: Default::default(),
         })
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
     );
     let _ = story.evaluator.current_state();
     let uses_before = story.evaluator.measurements().live_digest_uses;
@@ -8860,7 +8856,7 @@ fn channel_checkpoint_over_a_forked_space_chain() -> (Vec<GovernanceInput>, Room
             ext: Default::default(),
         })
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
     );
     story.parents = Some(vec![prefix]);
     story.place = Some((sequence, Some(prefix)));
@@ -11683,7 +11679,7 @@ impl<'a> SignedPermissionStory<'a> {
         )
         .unwrap();
         let control = if reduces {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
         } else {
             control
         };
@@ -11717,7 +11713,7 @@ impl<'a> SignedPermissionStory<'a> {
         )
         .unwrap();
         let control = if reduces {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
         } else {
             control
         };
@@ -12083,7 +12079,7 @@ fn signed_role_allow_beats_everyone_deny_and_admin_bypasses_both_then_deleted_ro
             ext: Default::default(),
         })
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
     );
     let state = history.evaluator.current_state();
     assert!(
@@ -12137,7 +12133,7 @@ fn signed_concurrent_overrides_intersect_allow_and_union_deny_in_every_arrival_o
         )
         .unwrap();
         let control = if deny != RoomPermissions::NONE {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
         } else {
             control
         };
@@ -12570,7 +12566,7 @@ impl SignedPermissionStory<'_> {
                 },
             )
             .unwrap()
-            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
+            .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
         )
     }
     fn category_override(
@@ -12602,7 +12598,7 @@ impl SignedPermissionStory<'_> {
         )
         .unwrap();
         let control = if reduces {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
         } else {
             control
         };
@@ -13297,7 +13293,7 @@ fn concurrent_syncs_by_two_moderators_converge_in_every_arrival_order() {
             },
         )
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
         .anchored(anchor.clone());
         let mut draft = history.story.builder.channel_draft(channel, &control);
         let (seq, _) = history.story.next(author, &draft.scope);
@@ -13516,7 +13512,7 @@ fn a_stale_anchor_keeps_its_credit_until_a_cutoff_cuts_it() {
             },
         )
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
     );
     assert_eq!(
         history.evaluator.verdict(reduction),
@@ -14723,6 +14719,97 @@ fn automatic_cut_keeps_the_signed_prefix_and_cuts_a_later_stale_governance_use()
     evaluator.accept_cut_proof(&proof).unwrap();
     evaluator.insert(delayed);
     assert!(!verdict(&evaluator, fork_id).is_effective());
+
+    // Deep red-team finding 10: the deterministic fold has no opening here,
+    // so it must treat the cut as unknown, never keep the stale use.
+    let folded = reduce_scoped_space(story.room(), story.history()).unwrap();
+    let after_operation = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == after)
+        .unwrap();
+    assert!(
+        !matches!(
+            authorize_scoped_operation(&folded, after_operation),
+            crate::ScopedAuthorization::Admit
+        ),
+        "the fold kept what the app index cuts"
+    );
+}
+
+/// The deep red-team finding 1: the cut is a boundary on the
+/// channel-governance path too. A member whose role carried manage_channels
+/// cannot author a later channel access grant after the observed frontier.
+#[test]
+fn a_later_channel_access_grant_loses_the_removed_authority() {
+    use hub_core::room_cut::{CutChain, CutHasher, CutProof, CutTip};
+    use sparse_merkle_tree::{H256, SparseMerkleTree, default_store::DefaultStore};
+    let cast = cast();
+    let mut story = Story::new(&cast, 151, plain_member_bits());
+    let (_, channel, grant, assignment) = channel_crew(&mut story);
+    let before = rename_under(
+        &mut story,
+        2,
+        channel,
+        Some(space_anchor(vec![assignment])),
+        vec![grant],
+    );
+    let body = &story.history().last().unwrap().unsigned.id_body;
+    let chain = CutChain {
+        scope: body.scope,
+        account: body.author_account_id,
+        device: body.author_device_id,
+        generation: body.author_device_generation,
+    };
+    let tip = CutTip {
+        seq: body.author_seq,
+        operation: before,
+    };
+    let mut tree: SparseMerkleTree<CutHasher, H256, DefaultStore<H256>> =
+        SparseMerkleTree::default();
+    tree.update(
+        hub_core::room_cut::tree_key([21; 32], chain.key().unwrap().into()),
+        CutTip::hash([21; 32], Some(tip)).unwrap(),
+    )
+    .unwrap();
+    let proof =
+        CutProof::from_tree(&tree, chain.key().unwrap().into(), Some(tip), [21; 32]).unwrap();
+    story.tick();
+    let loss = story.space_record(
+        0,
+        &RoomScopedControlAction::role_unassigned(&RoomRoleUnassignedAction {
+            version: WireVersion::new(),
+            assignment_operation_id: assignment,
+            ext: Default::default(),
+        })
+        .unwrap()
+        .automatically_cut(proof.root),
+        vec![assignment],
+    );
+    story.tick();
+    let later = story.channel_record(
+        2,
+        channel,
+        &RoomScopedControlAction::channel_access_granted(&RoomChannelAccessGrantedAction {
+            version: WireVersion::new(),
+            grantee: RoomChannelAccessGrantee::Everyone,
+            history: RoomHistoryEntitlement::ALL_RETAINED,
+            mode: RoomChannelAccessMode::READ_WRITE,
+            ext: Default::default(),
+        })
+        .unwrap()
+        .anchored(space_anchor(vec![loss])),
+        vec![loss],
+    );
+    let inputs = story.inputs();
+    let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+    evaluator.accept_cut_proof(&proof).unwrap();
+    evaluator.insert(inputs);
+    assert_eq!(verdict(&evaluator, before), GovernanceVerdict::Effective);
+    assert!(
+        !verdict(&evaluator, later).is_effective(),
+        "a later grant keeps authority the loss took"
+    );
 }
 
 /// The review's HIGH 4: a checkpoint never replaces the operation a verified
@@ -14846,6 +14933,30 @@ fn a_plain_reduction_without_a_cut_is_rejected() {
     })
     .unwrap();
     assert!(encode_canonical_body(&missing_cut).is_err());
+    let zero_cut = RoomScopedControlAction::role_unassigned(&RoomRoleUnassignedAction {
+        version: WireVersion::new(),
+        assignment_operation_id: RoomOperationId::from_bytes([1; 32]),
+        ext: Default::default(),
+    })
+    .unwrap()
+    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
+    assert!(
+        encode_canonical_body(&zero_cut).is_err(),
+        "a zero root is not a signed frontier"
+    );
+    let uncut_leave = RoomScopedControlAction::denial(&RoomScopedDenialAction {
+        version: WireVersion::new(),
+        kind: RoomScopedDenialKind::MEMBER_LEFT,
+        subject_account_id: AccountId::from_bytes([2; 32]),
+        grant_operation_id: Some(RoomOperationId::from_bytes([3; 32])),
+        cutoffs: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    assert!(
+        encode_canonical_body(&uncut_leave).is_err(),
+        "a voluntary leave now carries its own observed-prefix cut"
+    );
 
     let cast = cast();
     let mut story = Story::new(&cast, 143, plain_member_bits());

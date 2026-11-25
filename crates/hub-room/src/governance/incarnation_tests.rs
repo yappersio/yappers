@@ -773,7 +773,8 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
             ext: Default::default(),
         })
-        .unwrap(),
+        .unwrap()
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
     );
     // Another author's replaceable record after the leave, and one that
     // dominates it so it may be pruned to a stub.

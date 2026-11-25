@@ -994,6 +994,12 @@ async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
         .leave_space(&bob.device, room_id, 3_000)
         .expect("bob leaves");
     assert!(
+        space_state(&bob, room_id)
+            .automatic_cut_root(leave_id)
+            .is_some(),
+        "a voluntary leave signs its observed prefix"
+    );
+    assert!(
         bob.app
             .scoped_rooms()
             .list_spaces()
@@ -1036,6 +1042,7 @@ async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
         "a leave states nothing in channels"
     );
     assert_eq!(member_ids(&owner, room_id), vec![owner.account_id()]);
+    super::automatic_cuts::relay_for_tests(&bob.app, &owner.app, room_id, true);
     let shown = channel_messages(&owner, room_id, channel_id);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(shown[0].author_account_id, bob_account);

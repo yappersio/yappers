@@ -680,15 +680,28 @@ impl CanonicalBody for RoomScopedControlAction {
         {
             return Err(CanonicalShapeError::new("invalid scoped control anchor"));
         }
+        // ADR 0066: a zero root is not a frontier. It names no chain and
+        // would otherwise read as "everything is outside the observed
+        // prefix"; an honest capture always has its blind leaf and hashes
+        // non-zero.
+        if self
+            .ext
+            .automatic_cut
+            .as_ref()
+            .is_some_and(|root| root.as_bytes() == &[0; 32])
+        {
+            return Err(CanonicalShapeError::new("automatic cut cannot be zero"));
+        }
         // ADR 0066: only a loss takes an automatic frontier. Self-leave and
         // ownership handover keep their existing policies; every other
         // action carrying one is refused.
         if self.ext.automatic_cut.is_some()
             && decoded.as_ref().is_some_and(|action| match action {
-                DecodedRoomScopedControlAction::Denial(denial) => {
-                    denial.kind == RoomScopedDenialKind::MEMBER_LEFT
-                }
                 DecodedRoomScopedControlAction::OwnershipAccepted(_) => true,
+                // Every denial -- kick, ban or leave -- cuts the observed
+                // prefix; a kick or ban without per-channel cutoffs uses the
+                // frontier too.
+                DecodedRoomScopedControlAction::Denial(_) => false,
                 _ => !takes_statement_free(action),
             })
         {
@@ -699,16 +712,16 @@ impl CanonicalBody for RoomScopedControlAction {
         // always a reduction must carry it whether or not it also sets the
         // legacy statement-free marker; no plain format remains.
         if self.ext.automatic_cut.is_none()
-            && decoded.as_ref().is_some_and(|action| match action {
-                DecodedRoomScopedControlAction::Denial(denial) => {
-                    denial.kind != RoomScopedDenialKind::MEMBER_LEFT
-                }
-                DecodedRoomScopedControlAction::RoleDeleted(_)
-                | DecodedRoomScopedControlAction::RoleUnassigned(_)
-                | DecodedRoomScopedControlAction::AdminRemoved(_)
-                | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-                | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_) => true,
-                _ => false,
+            && decoded.as_ref().is_some_and(|action| {
+                matches!(
+                    action,
+                    DecodedRoomScopedControlAction::Denial(_)
+                        | DecodedRoomScopedControlAction::RoleDeleted(_)
+                        | DecodedRoomScopedControlAction::RoleUnassigned(_)
+                        | DecodedRoomScopedControlAction::AdminRemoved(_)
+                        | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+                        | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_)
+                )
             })
         {
             return Err(CanonicalShapeError::new(

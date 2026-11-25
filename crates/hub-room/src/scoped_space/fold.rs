@@ -6845,6 +6845,10 @@ impl GovernanceView for ScopedSpaceState {
         }
         Some(false)
     }
+
+    fn operation_known(&self, operation: RoomOperationId) -> bool {
+        self.admitted.contains_key(&operation)
+    }
 }
 
 /// Where one operation sits among its author's chains in its channel: what

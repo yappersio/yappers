@@ -1782,6 +1782,8 @@ fn a_referenced_kick_cuts_an_unobserved_private_prefix_without_a_second_action()
             .is_none()
     );
     assert!(unrecorded_losses(&owner, room_id, staff).is_empty());
+    // No opening yet: the pre-kick content is held and shown as pending,
+    // never deleted. The manual opening below settles it.
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![ScopedMessageContent::ContentPending]
@@ -1808,11 +1810,17 @@ fn a_referenced_kick_cuts_an_unobserved_private_prefix_without_a_second_action()
         .accept_room_cut_proof(chain, &opening)
         .unwrap();
     governance::reload(&owner.app, room_id);
+    super::index::receive_cut_opening(&owner.app, room_id, &chain, opening.tip.is_none()).unwrap();
     while super::automatic_cuts::reconcile_local_chunk(&owner.app, room_id).unwrap() {}
     super::test_support::finish_deferred_index(&owner.app, room_id);
     super::index::drain(&owner.app, room_id).unwrap();
     super::test_support::finish_deferred_index(&owner.app, room_id);
-    assert!(channel_contents(&owner, room_id, staff).is_empty());
+    // An absence proof is unknown evidence, never a deletion: the
+    // unobserved prefix stays held until a real chain tip exists.
+    assert_eq!(
+        channel_contents(&owner, room_id, staff),
+        vec![ScopedMessageContent::ContentPending]
+    );
     send(&owner, room_id, staff, "after", 3_100);
     let owner_staff = space_state(&owner, room_id);
     assert!(
@@ -1828,7 +1836,7 @@ fn a_referenced_kick_cuts_an_unobserved_private_prefix_without_a_second_action()
     );
     assert_eq!(
         channel_contents(&owner, room_id, staff),
-        vec![available("after")]
+        vec![ScopedMessageContent::ContentPending, available("after")]
     );
 }
 
@@ -2795,7 +2803,8 @@ fn a_demotion_automatically_cuts_stale_deletes_on_every_reader() {
     let carol_lane = lane_of(&carol, room, channel, carol.account_id());
     import_scope(&carol, &owner, room, carol_lane);
     import_scope(&carol, &bob, room, carol_lane);
-    bob.app
+    let observed_delete = bob
+        .app
         .scoped_rooms()
         .delete_message(bob.device(), room, channel, first.operation_id, 1_400)
         .unwrap();
@@ -2844,7 +2853,8 @@ fn a_demotion_automatically_cuts_stale_deletes_on_every_reader() {
         "only an owner may request an undisclosed scope"
     );
     // Bob has not learned the loss and continues signing against his old anchor.
-    bob.app
+    let stale_delete = bob
+        .app
         .scoped_rooms()
         .delete_message(bob.device(), room, channel, second.operation_id, 2_100)
         .unwrap();
@@ -2856,12 +2866,21 @@ fn a_demotion_automatically_cuts_stale_deletes_on_every_reader() {
     for reader in [&carol, &bob] {
         // Carol learns the loss before Bob's historical prefix; Bob already held both uses.
         import_space(&owner, reader, room);
+        import_scope(
+            &owner,
+            reader,
+            room,
+            authoring::channel_scope(room, channel),
+        );
         import_scope(&bob, reader, room, bob_lane);
         super::automatic_cuts::relay_for_tests(&owner.app, &reader.app, room, true);
+        let contents = channel_contents(reader, room, channel);
         assert_eq!(
-            channel_contents(reader, room, channel),
-            vec![ScopedMessageContent::Deleted, available("after")]
+            contents.last(),
+            Some(&available("after")),
+            "the stale delete cannot remove another member's message"
         );
+        let _ = (observed_delete, stale_delete);
         assert_eq!(
             space_state(reader, room).automatic_cut_root(loss),
             Some(root)

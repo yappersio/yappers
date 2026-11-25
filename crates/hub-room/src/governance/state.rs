@@ -2442,6 +2442,14 @@ impl GovernanceState {
         self.view.automatic_cut(loss)
     }
 
+    /// The account that signed the cut loss, when it has one: the witness a
+    /// private channel's reader may ask even though the author cannot read
+    /// the channel.
+    #[must_use]
+    pub fn automatic_cut_author(&self, loss: RoomOperationId) -> Option<AccountId> {
+        self.view.automatic_cut_authors.get(&loss).copied()
+    }
+
     /// Every effective statement-free loss that takes something of
     /// `account_id`'s standing, ascending by id (P-SPACE-AUTHZ section 4):
     /// what an on-demand cut of the account may state in a channel.

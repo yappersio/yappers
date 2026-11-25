@@ -284,7 +284,7 @@ fn group_channel_and_category_structure_is_fixed_for_owner_admin_and_member() {
                     ext: Default::default(),
                 })
                 .unwrap()
-                .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
+                .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
             ),
             (
                 Some(text),
@@ -342,7 +342,7 @@ fn group_custom_role_lifecycle_stays_without_effect() {
         ext: Default::default(),
     })
     .unwrap()
-    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]));
+    .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]));
     let removed = story.space_record(0, &unassign, vec![assigned]);
     assert_group_parity(
         &story,
@@ -472,7 +472,7 @@ fn group_open_policy_has_no_effect_and_supported_member_switches_do_not_manage()
         let control = if mask.contains(previous) {
             control
         } else {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
         };
         previous = mask;
         probes.push((story.space_record(0, &control, vec![]), Class::Effective));
@@ -495,7 +495,7 @@ fn group_open_policy_has_no_effect_and_supported_member_switches_do_not_manage()
         let control = if permissions.contains(previous) {
             control
         } else {
-            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]))
+            control.automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32]))
         };
         probes.push((story.space_record(0, &control, vec![]), Class::NoEffect));
     }

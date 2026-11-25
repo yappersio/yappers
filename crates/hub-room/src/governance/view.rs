@@ -76,6 +76,9 @@ pub struct GovernanceSnapshot {
     pub(super) automatic_cuts: Sharded<RoomOperationId, hub_core::wire::SparseMerkleRoot>,
     /// The channel each cut root belongs to; `None` for a Space-scope loss.
     pub(super) automatic_cut_scopes: Sharded<RoomOperationId, Option<RoomChannelId>>,
+    /// The account that signed each cut loss: the only extra witness a
+    /// private channel's readers may ask without reading it.
+    pub(super) automatic_cut_authors: Sharded<RoomOperationId, AccountId>,
 }
 
 impl GovernanceSnapshot {
@@ -98,6 +101,7 @@ impl GovernanceSnapshot {
             statement_free: Sharded::default(),
             automatic_cuts: Sharded::default(),
             automatic_cut_scopes: Sharded::default(),
+            automatic_cut_authors: Sharded::default(),
         }
     }
 

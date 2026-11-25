@@ -59,7 +59,7 @@ fn p2_kick(story: &mut SignedPermissionStory<'_>, acceptance: RoomOperationId) -
             ext: Default::default(),
         })
         .unwrap()
-        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0; 32])),
+        .automatically_cut(hub_core::wire::SparseMerkleRoot::from_bytes([0xA5; 32])),
     )
 }
 
