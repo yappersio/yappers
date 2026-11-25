@@ -31,15 +31,15 @@ use crate::{
 };
 
 #[test]
-fn active_block_overrides_friendship_and_exact_unblock_restores_it() {
+fn a_block_that_named_no_request_still_ends_the_old_friendship() {
     let local = account(1);
     let peer = account(2);
     let request = requested(peer, local, 1);
     let acceptance = accepted(local, peer, &request, 2);
-    let pair = pair(local, peer, vec![acceptance], vec![request]);
+    let friends = pair(local, peer, vec![acceptance], vec![request.clone()]);
     let block = block(local, peer, 3, vec![]);
 
-    let blocked = project(&pair, policies(local, peer, &[&block], &pair));
+    let blocked = project(&friends, policies(local, peer, &[&block], &friends));
     let blocked_contact = blocked.contact().unwrap();
     assert_eq!(blocked_contact.state, ContactState::BLOCKED);
     assert_eq!(
@@ -48,8 +48,30 @@ fn active_block_overrides_friendship_and_exact_unblock_restores_it() {
     );
 
     let unblock = unblock(local, peer, 4, operation_id(&block));
-    let restored = project(&pair, policies(local, peer, &[&unblock, &block], &pair));
-    assert_eq!(restored.contact().unwrap().state, ContactState::ACCEPTED);
+    let restored = project(
+        &friends,
+        policies(local, peer, &[&unblock, &block], &friends),
+    );
+    assert!(
+        restored.contact().is_none(),
+        "a block a device signed without the request still ends the old generation"
+    );
+
+    let renewed = requested(local, peer, 5);
+    let renewed_pair = pair(local, peer, vec![renewed.clone()], vec![request]);
+    let pending = project(
+        &renewed_pair,
+        policies(local, peer, &[&unblock, &block], &renewed_pair),
+    );
+    assert_eq!(
+        pending.contact().unwrap().state,
+        ContactState::PENDING,
+        "only a request signed after the unblock starts again"
+    );
+    assert_eq!(
+        pending.contact().unwrap().request_id,
+        Some(request_id(&renewed))
+    );
 }
 
 /// Plan slice S40b: a block that saw the friendship's request closes it, so
@@ -97,12 +119,11 @@ fn unblocking_a_block_that_saw_the_request_leaves_no_contact() {
     assert_eq!(contact.request_id, Some(request_id(&again)));
 }
 
-/// Plan slice S40b (review m6): with crossing requests, a block that names
-/// only one of them leaves the other -- and the peer's concurrent acceptance
-/// of it -- outside its causal past, so the friendship would return after
-/// the unblock; a block naming every request of the pair leaves no contact.
+/// A block ends every request of the pair, not only the ones it named: with crossing requests a
+/// partial name (a policy signed before the other request arrived) leaves no contact after the
+/// unblock either, just as the complete name does.
 #[test]
-fn a_block_naming_every_crossing_request_leaves_no_contact_after_unblock() {
+fn a_block_ends_every_crossing_request_even_when_it_named_one() {
     let local = account(1);
     let peer = account(2);
     let from_peer = requested(peer, local, 1);
@@ -137,7 +158,10 @@ fn a_block_naming_every_crossing_request_leaves_no_contact_after_unblock() {
         &crossing,
         policies(local, peer, &[&partial_unblock, &partial], &crossing),
     );
-    assert_eq!(restored.contact().unwrap().state, ContactState::ACCEPTED);
+    assert!(
+        restored.contact().is_none(),
+        "the request the partial block did not name is still of the ended generation"
+    );
 
     let complete = block_naming(6, vec![event_id(&from_peer), event_id(&from_local)]);
     let complete_unblock = unblock(local, peer, 7, operation_id(&complete));
@@ -176,15 +200,12 @@ fn unblocking_one_of_two_concurrent_blocks_leaves_other_active() {
 fn descendant_block_through_non_policy_source_op_does_not_revive_ancestor() {
     let local = account(1);
     let peer = account(2);
-    let request = requested(peer, local, 1);
-    let acceptance = accepted(local, peer, &request, 2);
-    let pair = pair(local, peer, vec![acceptance], vec![request]);
     let first = policy_on_source(
         local,
         10,
         1,
         None,
-        10,
+        1,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
             ext: Default::default(),
@@ -197,13 +218,13 @@ fn descendant_block_through_non_policy_source_op_does_not_revive_ancestor() {
         vec![],
     );
     let middle =
-        source_operation_on_source(local, 10, 2, Some(operation_id(&first)), 11, vec![0xff]);
+        source_operation_on_source(local, 10, 2, Some(operation_id(&first)), 2, vec![0xff]);
     let second = policy_on_source(
         local,
         10,
         3,
         Some(operation_id(&middle)),
-        12,
+        3,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
             ext: Default::default(),
@@ -215,7 +236,10 @@ fn descendant_block_through_non_policy_source_op_does_not_revive_ancestor() {
         vec![],
         vec![],
     );
-    let unblock_second = unblock(local, peer, 20, operation_id(&second));
+    let unblock_second = unblock(local, peer, 4, operation_id(&second));
+    let request = requested(peer, local, 5);
+    let acceptance = accepted(local, peer, &request, 6);
+    let pair = pair(local, peer, vec![acceptance], vec![request]);
 
     let result = project(
         &pair,
@@ -395,10 +419,10 @@ fn expire_closes_pending_request() {
 fn projection_input_permutations_converge() {
     let local = account(1);
     let peer = account(2);
-    let request = requested(peer, local, 1);
-    let acceptance = accepted(local, peer, &request, 2);
-    let block = block(local, peer, 3, vec![]);
-    let unblock = unblock(local, peer, 4, operation_id(&block));
+    let block = block(local, peer, 1, vec![]);
+    let unblock = unblock(local, peer, 2, operation_id(&block));
+    let request = requested(peer, local, 3);
+    let acceptance = accepted(local, peer, &request, 4);
     let ignore = ignore(local, peer, &request, 5);
 
     let first_pair = pair(local, peer, vec![acceptance.clone()], vec![request.clone()]);
@@ -734,5 +758,83 @@ fn accepting_a_crossed_request_releases_its_pending_inbound_slot() {
     let pair = pair(local, peer, vec![outbound, acceptance], vec![inbound]);
     let projection = project(&pair, policies(local, peer, &[], &pair));
     assert_eq!(projection.contact().unwrap().state, ContactState::ACCEPTED);
+    assert!(!projection.pending_inbound());
+}
+
+/// A block or an unblock ends the pair's earlier request generation even when the policy did
+/// not name the request -- a device was offline while it was signed. A renewed request after
+/// the unblock is the only pending one, and no old row can win the contact.
+#[test]
+fn a_block_and_unblock_end_requests_the_policy_did_not_name() {
+    let local = account(1);
+    let peer = account(2);
+    let old_inbound = requested_at(peer, local, 9, 1);
+    let old_outbound = requested_at(local, peer, 8, 8);
+    let block = block(local, peer, 10, vec![]);
+    let unblock = unblock(local, peer, 11, operation_id(&block));
+    let renewed = requested_at(peer, local, 1, 12);
+    let pair = pair(
+        local,
+        peer,
+        vec![old_outbound],
+        vec![old_inbound, renewed.clone()],
+    );
+
+    let projection = project(&pair, policies(local, peer, &[&unblock, &block], &pair));
+    let contact = projection
+        .contact()
+        .expect("the renewed request is pending");
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&renewed)));
+    assert!(projection.pending_inbound());
+}
+
+/// An ignore signed before a later block or unblock is part of the ended generation: it cannot
+/// silence the pair's renewed request for the rest of its seven-day cooldown.
+#[test]
+fn an_ignore_before_a_block_does_not_silence_the_new_generation() {
+    let local = account(1);
+    let peer = account(2);
+    let old = requested_at(peer, local, 9, 1);
+    let ignore = ignore(local, peer, &old, 2);
+    let block = block(local, peer, 3, vec![]);
+    let unblock = unblock(local, peer, 4, operation_id(&block));
+    let renewed = requested_at(peer, local, 1, 5);
+    let pair = pair(local, peer, vec![], vec![old, renewed.clone()]);
+
+    let projection = project(
+        &pair,
+        policies(local, peer, &[&unblock, &block, &ignore], &pair),
+    );
+    let contact = projection.contact().expect("the renewed request shows");
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&renewed)));
+    assert!(projection.pending_inbound());
+}
+
+/// A removal ends the pair's earlier request generation like a block does: an old crossing
+/// request cannot pair with a request made after the friendship was removed.
+#[test]
+fn a_removal_ends_the_pairs_earlier_request_generation() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested_at(local, peer, 9, 1);
+    let old_inbound = requested_at(peer, local, 8, 1);
+    let acceptance = accepted(peer, local, &first, 2);
+    let removal = removed(peer, local, &acceptance, 3);
+    let renewed = requested_at(local, peer, 1, 8);
+    let pair = pair(
+        local,
+        peer,
+        vec![first.clone(), renewed.clone()],
+        vec![old_inbound, acceptance, removal],
+    );
+
+    let projection = project(&pair, policies(local, peer, &[], &pair));
+    let contact = projection
+        .contact()
+        .expect("the renewed request is pending");
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&renewed)));
     assert!(!projection.pending_inbound());
 }
