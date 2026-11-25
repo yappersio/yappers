@@ -1060,7 +1060,7 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, 512);
     assert_eq!(limits::RELATIONSHIP_LANE_OVERFLOW_EVENTS, 65);
     assert_eq!(limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS, 33);
-    assert_eq!(limits::CHANNEL_KEY_EPOCH_ID_BODY_BYTES, 171);
+    assert_eq!(limits::CHANNEL_KEY_EPOCH_ID_BODY_BYTES, 236);
     assert_eq!(limits::CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, 238);
     assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFFS, 64);
     assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFF_BYTES, 112);

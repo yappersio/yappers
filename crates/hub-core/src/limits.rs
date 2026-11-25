@@ -108,10 +108,11 @@ pub const CHANNEL_OBJECT_COMMITMENT_BYTES: usize = 446;
 /// so anything the crypto layer will encrypt and the store will hold, the
 /// wire can always carry.
 pub const CHANNEL_OBJECT_PLAINTEXT_BYTES: usize = 32 * 1_024;
-/// V1 byte + four fixed 32-byte selectors + two maximum u32 varints + 32-byte nonce.
-pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
-/// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id +
-/// 32-byte key commitment (ADR 0055 plan slice S46a).
+/// V1 byte + four fixed 32-byte selectors + two maximum u32 varints + 32-byte nonce +
+/// optional 32-byte previous epoch id + 32-byte key commitment (deep red-team
+/// finding 4: the id commits to the epoch it replaces and to its key).
+pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 236;
+/// V1 byte + channel key epoch id body + reason byte (ADR 0055 plan slice S46a).
 pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 238;
 /// Bounded audience-root context and channel binding extension region: the
 /// room its control carrier leaves after the announcement's own bytes.

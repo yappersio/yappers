@@ -68,8 +68,12 @@ fn derive_channel(
     if !root.matches_channel(channel) {
         return Err(CryptoError::SelectorMismatch);
     }
-    let epoch =
-        derive_channel_key_epoch_id(channel).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    // The key commitment is part of the epoch id but is computed from the
+    // key, so the key derives from the body without it. The placeholder must
+    // be nonzero: shape validation refuses a zero commitment.
+    let mut base = *channel;
+    base.key_commitment = [1; 32];
+    let epoch = derive_channel_key_epoch_id(&base).map_err(|_| CryptoError::InvalidProtocolBody)?;
     let mut bytes = Zeroizing::new([0; 192]);
     bytes[..32].copy_from_slice(secret);
     bytes[32..].copy_from_slice(&root.channel_context(channel.channel_id, epoch));

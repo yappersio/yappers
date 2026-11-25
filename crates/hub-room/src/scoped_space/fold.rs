@@ -4743,12 +4743,9 @@ fn grant_membership(
 /// An epoch id already admitted is refused too
 /// (`ChannelKeyEpochAlreadyInitialized`): an epoch is announced once. A
 /// `manage_channels` holder announces one for any reason and needs access to
-/// the channel (ADR 0055 plan slice S34c). ROOM-D01 also lets any remaining
-/// current reader announce the successor of a loss that ended another
-/// reader's access, once per loss: the loss must lie in the announcement's
-/// governance -- its own scope's causal past or a Space head of its anchor --
-/// and not already in the epoch it replaces
-/// ([`fold_epoch_answers_loss`]). An initial epoch is still a manager's alone.
+/// the channel (ADR 0055 plan slice S34c). A non-manager cannot announce one:
+/// the deep red-team round removed the reader-authored successor because no
+/// fold-verifiable seal set exists. An initial epoch is a manager's alone.
 fn authorize_channel_key_epoch(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -4759,7 +4756,7 @@ fn authorize_channel_key_epoch(
     if body.scope.channel_id.is_some() && !state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
-    let context_previous = match action.previous_epoch_id {
+    let context_previous = match action.epoch.previous_epoch_id {
         None if state.current_channel_key_epochs.contains_key(&channel_id) => {
             return ScopedAuthorization::Reject(
                 ScopedRejectReason::ChannelKeyEpochAlreadyInitialized,
@@ -4780,113 +4777,12 @@ fn authorize_channel_key_epoch(
     if state.channel_key_epochs.contains_key(&epoch_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized);
     }
-    let previous_node = action
-        .previous_epoch_id
-        .and_then(|id| state.channel_key_epochs.get(&id))
-        .map(|epoch| epoch.operation_id);
     let denied = ScopedRejectReason::ChannelKeyEpochPermissionDenied;
-    let manages = if body.scope.channel_id.is_some() {
+    if body.scope.channel_id.is_some() {
         require_channel_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
     } else {
         require_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
-    };
-    match manages {
-        ScopedAuthorization::Admit => return ScopedAuthorization::Admit,
-        ScopedAuthorization::Pending { .. } => return manages,
-        _ => {}
     }
-    let reads = if body.scope.channel_id.is_some() {
-        require_channel_permission(state, operation, RoomPermissions::NONE, denied)
-    } else {
-        require_permission(state, operation, RoomPermissions::NONE, denied)
-    };
-    match reads {
-        ScopedAuthorization::Admit => {}
-        _ => return reads,
-    }
-    let Some(previous_node) = previous_node else {
-        return ScopedAuthorization::Reject(denied);
-    };
-    if fold_epoch_answers_loss(state, operation, previous_node) {
-        ScopedAuthorization::Admit
-    } else {
-        ScopedAuthorization::Reject(denied)
-    }
-}
-
-/// ROOM-D01: whether `operation`, a non-manager's epoch announcement, answers
-/// a loss that `previous` -- the announcement of the epoch it replaces -- did
-/// not: a loss of its own scope in its causal past, or one a Space head of
-/// its anchor names or rests on. A loss in `previous`'s reach is answered, so
-/// a second rotation for it is refused.
-fn fold_epoch_answers_loss(
-    state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-    previous: RoomOperationId,
-) -> bool {
-    let Some(previous) = state.admitted.get(&previous) else {
-        return false;
-    };
-    let answered = fold_losses_in_reach(state, previous);
-    fold_losses_in_reach(state, operation)
-        .into_iter()
-        .any(|loss| !answered.contains(&loss))
-}
-
-/// Every effective loss `operation` was written under (ROOM-D01): of its own
-/// scope in its causal past, and every loss a head of its anchor names or
-/// rests on. The peers' evaluator reads the same relation off the newest-loss
-/// antichains (`hub_room::governance`'s `epoch_answers_loss`).
-fn fold_losses_in_reach(
-    state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-) -> BTreeSet<RoomOperationId> {
-    fn take(
-        state: &ScopedSpaceState,
-        operation_id: RoomOperationId,
-        losses: &mut BTreeSet<RoomOperationId>,
-    ) {
-        if !state.is_effective(operation_id) {
-            return;
-        }
-        let Some(operation) = state.admitted.get(&operation_id) else {
-            return;
-        };
-        if decode_room_scoped_control_action(operation)
-            .ok()
-            .is_some_and(|action| crate::has_frontier(&action))
-        {
-            losses.insert(operation_id);
-        }
-    }
-    let mut losses = BTreeSet::new();
-    for operation_id in causal_past(state, operation) {
-        take(state, operation_id, &mut losses);
-    }
-    // ROOM-D01: only a channel-scope announcement reads its anchor as a loss
-    // witness, and only Space-scope anchor heads may witness a loss. A
-    // Space-scope announcement names its Space losses directly in its causal
-    // parents.
-    if operation.unsigned.id_body.scope.channel_id.is_some()
-        && let Ok(record) = decode_governance_record(operation)
-        && let Some(anchor) = record.action.anchor()
-    {
-        let room = operation.unsigned.id_body.scope.room_id;
-        for head in anchor.space.as_slice() {
-            let Some(head_operation) = state.admitted.get(head) else {
-                continue;
-            };
-            let scope = head_operation.unsigned.id_body.scope;
-            if scope.kind != RoomScopeKind::SPACE_GOVERNANCE || scope.room_id != room {
-                continue;
-            }
-            take(state, *head, &mut losses);
-            for operation_id in causal_past(state, head_operation) {
-                take(state, operation_id, &mut losses);
-            }
-        }
-    }
-    losses
 }
 
 /// How `epoch_id` stands for an operation of `channel_id` naming it (ADR
@@ -9154,7 +9050,7 @@ fn apply_admitted_governance(
                         epoch_id,
                         epoch_id_body: action.epoch,
                         epoch: action.epoch.epoch,
-                        key_commitment: action.key_commitment,
+                        key_commitment: action.epoch.key_commitment,
                         operation_id,
                     },
                 );

@@ -20,8 +20,7 @@
 //! account that no longer holds effective access there: some sealed key of
 //! the epoch that counts (`super::index::counted_key_holders`) targets a
 //! device of such an account ([`epoch_refresh`]). A `manage_channels` holder
-//! announces an epoch for any reason, and one rotates in three places (a
-//! remaining reader lends the same rotation to a loss; see ROOM-D01 below):
+//! announces an epoch for any reason, and one rotates in three places:
 //!
 //! - **A loss.** A loss batch authored by a `manage_channels` holder rotates
 //!   every channel it reads that the loss leaves exposed -- and any an
@@ -41,8 +40,9 @@
 //!   -- a message, an edit, attachments -- first runs
 //!   [`ScopedRoomUseCases::refresh_channel_epoch`] under the room lock, and
 //!   a channel its state shows exposed is rotated right there by a
-//!   `manage_channels` holder, or by any remaining reader under ROOM-D01,
-//!   before anything is encrypted. So the first time such a device writes in
+//!   `manage_channels` holder, before anything is encrypted. A reader without
+//!   that bit writes under the epoch it already has and waits for a manager.
+//!   So the first time such a device writes in
 //!   a channel after it admitted a loss there, the loss is rotated away
 //!   first -- after the device records, in that channel, every loss whose
 //!   author could not (see `super::denial`, "Channels the author cannot
@@ -52,21 +52,13 @@
 //!   landing in between; a runtime hook would race the send it has to
 //!   precede.
 //!
-//! ROOM-D01 adds a fourth author: any remaining current reader of a channel,
-//! not only a `manage_channels` holder, may announce the epoch that answers a
-//! loss which ended another reader's access. It uses the same
-//! `CHANNEL_KEY_EPOCH` announcement, key grants and seals, and names no new
-//! field: the loss it answers lies in the announcement's own causal past or
-//! its anchor's Space heads, and the evaluator refuses a non-manager's
-//! announcement that answers no loss the replaced epoch already had
-//! (`hub_room::governance`'s `epoch_answers_loss`). The send path defers
-//! every reader rotation: a reader that sees the channel exposed writes under
-//! the epoch it already has and leaves one local owed rotation for the room's
-//! watcher, due after a short stable spread and never before the ten-minute
-//! coalescing window ends ([`non_manager_rotation_due`],
-//! [`ScopedRoomUseCases::owe_non_manager_rotation`]). The earliest watcher
-//! rotates; a burst of readers therefore does not author one alternative
-//! epoch each, and the existing conflict rule still settles any that race.
+//! The deep red-team round withdrew the reader-authored successor: a reader
+//! cannot prove a complete seal set in governance, so a modified reader could
+//! announce a random key with no grants and make the line unusable. Rotation
+//! is again a `manage_channels` holder's alone. A manager whose device cannot
+//! open the current epoch -- a peer's epoch it never received the key for --
+//! rotates to a fresh epoch it can key before writing, so the line always
+//! recovers. Readers simply wait for a manager's send or sweep.
 //!
 //! A deleted channel, and every channel of a deleted Space, never rotates or
 //! reseals in any of these (ADR 0055 plan slice S41c, owner decision 71):
@@ -322,34 +314,6 @@ pub(super) fn epoch_refresh(
     })
 }
 
-/// ROOM-D01: whether a remaining reader holding no `manage_channels` may
-/// author the rotation now -- the channel's current epoch was announced more
-/// than the same ten-minute coalescing window [`super::denial`] gives a
-/// manager's loss batch. Inside the window the send leaves an owed rotation
-/// instead, so losses arriving together share one rotation and one device
-/// cannot author a run of alternatives.
-pub(super) fn non_manager_rotation_due(
-    state: &GovernanceState,
-    channel_id: RoomChannelId,
-    now_ms: u64,
-) -> bool {
-    rotation_window_elapsed(
-        state
-            .channel_key_epoch(channel_id)
-            .and_then(|current| state.created_at(current.operation_id)),
-        now_ms,
-    )
-}
-
-/// [`non_manager_rotation_due`]'s pure decision: an unknown creation time --
-/// a current epoch that arrived through a checkpoint or a stub -- counts as
-/// due, so a pruned epoch never blocks the reader path for ever.
-pub(super) fn rotation_window_elapsed(created_at_ms: Option<u64>, now_ms: u64) -> bool {
-    created_at_ms.is_none_or(|created| {
-        now_ms.saturating_sub(created) > super::denial::IN_BATCH_ROTATION_WINDOW_MS
-    })
-}
-
 /// P-KEY-BUNDLE D2: whether `account` is out of an OPEN Space only by its own
 /// leaves: it is no member, at least one denial names it, and every denial
 /// naming it is a voluntary leave. Such an account does not expose the Space root.
@@ -555,7 +519,6 @@ impl EpochDeviceHolders {
         let mut holders = BTreeMap::new();
         let account = author.account_id();
         for epoch in state.channel_key_epochs(channel) {
-            let issuer = state.channel_key_epoch_issuer(epoch.epoch_id);
             for device in served_devices(author) {
                 for grant in
                     index::counted_key_grants(store, state, epoch.epoch_id, Some(device.device_id))?
@@ -570,8 +533,6 @@ impl EpochDeviceHolders {
                     if grant.target_account_id == account
                         && grant.target_device_generation == device.device_generation
                         && (grantor == account
-                            // ROOM-D01: the epoch's announcer's own seals count.
-                            || Some(grantor) == issuer
                             || state.permission_of(grantor).is_some_and(|held| {
                                 held.contains(RoomPermissions::MANAGE_CHANNELS)
                             }))
@@ -715,7 +676,7 @@ impl ScopedRoomUseCases {
             ),
             None => (1, ChannelKeyEpochReasonKind::INITIAL, None),
         };
-        let epoch_body = ChannelKeyEpochIdBody {
+        let mut epoch_body = ChannelKeyEpochIdBody {
             version: WireVersion::new(),
             room_id,
             channel_id,
@@ -724,8 +685,10 @@ impl ScopedRoomUseCases {
             issuer_device_id: device.device_id(),
             issuer_device_generation: device.generation(),
             nonce,
+            previous_epoch_id,
+            // A placeholder until the key is known; key derivation ignores it.
+            key_commitment: [1; 32],
         };
-        let epoch_id = derive_channel_key_epoch_id(&epoch_body)?;
         // The independently gated bundle prototype retains its existing per-channel contract.
         let audience = if bundles {
             None
@@ -736,12 +699,12 @@ impl ScopedRoomUseCases {
             Some(material) => material.key.channel_key(&material.root, &epoch_body)?,
             None => ChannelEpochKey::generate(&mut entropy)?,
         };
+        epoch_body.key_commitment = derive_channel_epoch_key_commitment(&epoch_key);
+        let epoch_id = derive_channel_key_epoch_id(&epoch_body)?;
         let mut action = ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
             epoch: epoch_body,
             reason,
-            previous_epoch_id,
-            key_commitment: derive_channel_epoch_key_commitment(epoch_id, &epoch_key),
             ext: Default::default(),
         };
         if let Some(material) = &audience {
@@ -882,13 +845,14 @@ impl ScopedRoomUseCases {
     /// in the channel gets its record there (ADR 0055 plan slices S33b and
     /// S34a, [`Self::complete_loss_records`]), in a batch of its own.
     ///
-    /// A local account without `manage_channels` takes the ROOM-D01 path
-    /// instead ([`Self::refresh_non_manager_channel_epoch`]): a channel it
-    /// reads that a loss left exposed is left to the room's watcher through
-    /// one local owed rotation, and the send writes under the epoch it already
-    /// has. Neither path does anything for a deleted channel or Space (ADR
-    /// 0055 plan slice S41c). The caller holds the room lock, so nothing is
-    /// admitted between this refresh and the write it precedes.
+    /// A local account without `manage_channels` authors nothing and costs
+    /// one state read: readers wait for a manager's send or sweep. A manager
+    /// whose device cannot open the current epoch -- one a peer announced but
+    /// did not seal to it -- rotates to a fresh epoch it can key before
+    /// writing, so a key line nobody honest can use always recovers. Neither
+    /// path does anything for a deleted channel or Space (ADR 0055 plan slice
+    /// S41c). The caller holds the room lock, so nothing is admitted between
+    /// this refresh and the write it precedes.
     pub(super) fn refresh_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
@@ -905,13 +869,25 @@ impl ScopedRoomUseCases {
             return Ok(());
         }
         if !manages_channels {
-            return self.refresh_non_manager_channel_epoch(device, &state, channel_id, now_ms);
+            return Ok(());
         }
         // P-SPACE-SCALE SS5: a channel found complete under this governance and these seals
         // costs nothing more.
         let runtime = &self.app.scoped_room_runtime;
         if runtime.channel_keys_complete(room_id, channel_id, &state) {
             return Ok(());
+        }
+        // A manager that cannot open the current epoch rotates to one it can:
+        // a peer's epoch sealed to no one else must not brick the line. This
+        // check runs only when the channel's keys are not complete, so a
+        // repeated send under complete keys costs no key read.
+        if let Some(current) = state.channel_key_epoch(channel_id)
+            && self
+                .resolve_channel_epoch_key(room_id, channel_id, device, current.epoch_id)?
+                .is_none()
+        {
+            self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
+            state = governance::state(&self.app, room_id)?;
         }
         // A record this device cannot write leaves the channel waiting for
         // another device's, never the send it precedes (P-SPACE-AUTHZ slice
@@ -949,115 +925,6 @@ impl ScopedRoomUseCases {
         if losses_complete && fresh && history_complete {
             runtime.note_channel_keys_complete(room_id, channel_id, &state, seal_generation);
         }
-        Ok(())
-    }
-
-    /// ROOM-D01: [`Self::refresh_channel_epoch`] for a remaining reader
-    /// holding no `manage_channels`. A channel its governance shows exposed
-    /// leaves one local owed rotation ([`Self::owe_non_manager_rotation`])
-    /// and the send writes under the epoch it already has; the room's watcher
-    /// pays the row after a short stable spread, never before the ten-minute
-    /// coalescing window ends. A row already present for the line short-
-    /// circuits the scan, so a burst of sends pays the exposure read once. A
-    /// channel found unexposed is cached under the current governance and
-    /// seal generation (`ScopedRoomRuntime::channel_exposure_fresh`), so its
-    /// later sends cost no key scan. Loss records and reseals stay a
-    /// manager's; the rotation's own seals count under its author
-    /// ([`GovernanceState::channel_key_epoch_issuer`]). A read that fails
-    /// leaves the channel to another reader's send or the watcher, never the
-    /// send this refresh precedes.
-    fn refresh_non_manager_channel_epoch(
-        &self,
-        device: &DeviceKeyBundle,
-        state: &std::sync::Arc<GovernanceState>,
-        channel_id: RoomChannelId,
-        now_ms: u64,
-    ) -> Result<(), ScopedRoomError> {
-        let room_id = state.room_id();
-        let line = state.channel_line(channel_id).unwrap_or(channel_id);
-        if self
-            .app
-            .store()
-            .room_scoped_owed_rotation(room_id, line)?
-            .is_some()
-        {
-            return Ok(());
-        }
-        let runtime = &self.app.scoped_room_runtime;
-        if runtime.channel_exposure_fresh(room_id, channel_id, state) {
-            return Ok(());
-        }
-        let seal_generation = runtime.seal_generation(room_id);
-        #[cfg(test)]
-        note_exposure_scan();
-        match epoch_refresh_with_bundles(&self.app, state, channel_id) {
-            Ok(EpochRefresh::Rotate) => {
-                if let Err(error) = self.owe_non_manager_rotation(device, state, channel_id, now_ms)
-                {
-                    tracing::warn!(
-                        room = ?room_id,
-                        channel = ?channel_id,
-                        %error,
-                        "scoped epoch refresh: a non-manager could not record the owed rotation"
-                    );
-                }
-            }
-            Ok(_) => {
-                runtime.note_channel_exposure_fresh(room_id, channel_id, state, seal_generation)
-            }
-            Err(error) => {
-                tracing::warn!(
-                    room = ?room_id,
-                    channel = ?channel_id,
-                    %error,
-                    "scoped epoch refresh: a non-manager could not read the channel's exposure"
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// ROOM-D01: records on this device that `channel_id`'s line is owed a
-    /// reader rotation, due at the later of the ten-minute coalescing window's
-    /// end and the short fixed delay plus this device's stable spread. Every
-    /// non-manager rotation waits for it, so readers that saw the same loss
-    /// write under the current epoch and only the earliest watcher rotates.
-    /// One local row per line: a row already present keeps its earlier due
-    /// time, exactly as a manager's loss batch leaves one.
-    pub(super) fn owe_non_manager_rotation(
-        &self,
-        device: &DeviceKeyBundle,
-        state: &GovernanceState,
-        channel_id: RoomChannelId,
-        now_ms: u64,
-    ) -> Result<(), ScopedRoomError> {
-        let room_id = state.room_id();
-        let line = state.channel_line(channel_id).unwrap_or(channel_id);
-        if self
-            .app
-            .store()
-            .room_scoped_owed_rotation(room_id, line)?
-            .is_some()
-        {
-            return Ok(());
-        }
-        let spread = super::sweep::owed_rotation_spread_ms(device.device_id(), room_id);
-        let window_due = state
-            .channel_key_epoch(channel_id)
-            .and_then(|current| state.created_at(current.operation_id))
-            .map(|created| {
-                created
-                    .saturating_add(super::denial::IN_BATCH_ROTATION_WINDOW_MS)
-                    .saturating_add(spread)
-            })
-            .unwrap_or(0);
-        let delay_due = now_ms
-            .saturating_add(super::denial::OWED_ROTATION_DELAY_MS)
-            .saturating_add(spread);
-        let due_at_ms = window_due.max(delay_due);
-        self.app
-            .store()
-            .record_room_scoped_owed_rotation(room_id, line, due_at_ms)?;
         Ok(())
     }
 
@@ -1143,13 +1010,11 @@ impl ScopedRoomUseCases {
     /// a line still exposed gets the same lazy rotation the send path uses,
     /// signed with the local clock at this pass, and the row is cleared in a
     /// small write once nothing it covers is left exposed. A line no longer
-    /// exposed is only cleared. ROOM-D01: a device whose account holds no
-    /// `manage_channels` pays a row the same way, but only once the channel's
-    /// current epoch is past the ten-minute coalescing window
-    /// ([`non_manager_rotation_due`]); before then it leaves the row for a
-    /// later pass. The first exposure pass runs without the room lock; the
-    /// lock is taken only when a channel is exposed, and the state is read
-    /// again under it. Every
+    /// exposed is only cleared. A device whose account holds no
+    /// `manage_channels` clears every row of the room and authors nothing:
+    /// only a manager rotates. The first exposure pass runs without the room
+    /// lock; the lock is taken only when a channel is exposed, and the state
+    /// is read again under it. Every
     /// clear compares the row with the value read before the pass decided to
     /// clear it, so a loss this device authors on another task while the
     /// unlocked pass runs keeps its row for the next pass. A rotation that
@@ -1167,6 +1032,16 @@ impl ScopedRoomUseCases {
             return Ok(());
         }
         let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state
+            .permission_of(local_account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+        {
+            self.app
+                .store()
+                .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
+            return Ok(());
+        }
         let due = self
             .app
             .store()
@@ -1238,9 +1113,6 @@ impl ScopedRoomUseCases {
             let owner = self.room_owner(room_id)?;
             let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
             let state = governance::state(&self.app, room_id)?;
-            let manages_channels = state
-                .permission_of(local_account_id)
-                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
             if state.is_archived() {
                 self.clear_owed_rotation(room_id, line, read)?;
                 continue;
@@ -1260,11 +1132,6 @@ impl ScopedRoomUseCases {
             }
             for channel_id in &exposed {
                 let state = governance::state(&self.app, room_id)?;
-                if !manages_channels && !non_manager_rotation_due(&state, *channel_id, now_ms) {
-                    // ROOM-D01: inside the coalescing window the row waits for
-                    // a later pass, exactly as a manager's loss batch leaves it.
-                    continue;
-                }
                 // A sibling's rotation already covered this channel: read it
                 // again right before rotating, as a loss batch does.
                 match epoch_refresh_with_bundles(&self.app, &state, *channel_id) {
@@ -1888,21 +1755,4 @@ pub(super) fn note_key_refresh_read() {
 #[cfg(test)]
 pub(super) fn key_refresh_reads() -> usize {
     KEY_REFRESH_READS.with(std::cell::Cell::get)
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Test-only: the exposure scans a non-manager's send path ran on this
-    /// thread (ROOM-D01's per-send cache).
-    static EXPOSURE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn note_exposure_scan() {
-    EXPOSURE_SCANS.with(|scans| scans.set(scans.get() + 1));
-}
-
-#[cfg(test)]
-pub(super) fn exposure_scans() -> usize {
-    EXPOSURE_SCANS.with(std::cell::Cell::get)
 }

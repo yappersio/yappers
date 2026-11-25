@@ -1392,7 +1392,7 @@ fn a_grant_whose_key_misses_the_commitment_is_skipped_for_the_next() {
         .expect("the epoch is announced")
         .key_commitment;
     assert_eq!(
-        hub_crypto::derive_channel_epoch_key_commitment(epoch_id, &key),
+        hub_crypto::derive_channel_epoch_key_commitment(&key),
         announced
     );
     assert_eq!(

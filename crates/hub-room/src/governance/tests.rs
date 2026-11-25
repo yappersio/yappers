@@ -982,7 +982,9 @@ fn mark_differences(
             Action::CategoryArchived(archive) => {
                 Some([&[2_u8][..], &archive.category_id.as_bytes()[..]].concat())
             }
-            Action::ChannelKeyEpoch(announcement) if announcement.previous_epoch_id.is_none() => {
+            Action::ChannelKeyEpoch(announcement)
+                if announcement.epoch.previous_epoch_id.is_none() =>
+            {
                 Some([&[3_u8][..], &announcement.epoch.channel_id.as_bytes()[..]].concat())
             }
             // ADR 0063: the acceptances of one ownership, which canonical
@@ -1155,7 +1157,7 @@ fn resting_on(
         })
         .collect();
     let epoch = match action {
-        Action::ChannelKeyEpoch(announcement) => announcement.previous_epoch_id,
+        Action::ChannelKeyEpoch(announcement) => announcement.epoch.previous_epoch_id,
         _ => None,
     };
     let category = match action {
@@ -7164,13 +7166,13 @@ fn space_line_epoch(
         issuer_device_id: cast[author].key.device_id(),
         issuer_device_generation: cast[author].key.generation(),
         nonce: story.builder.nonce(),
+        previous_epoch_id: None,
+        key_commitment: [7; 32],
     };
     let action = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
         epoch,
         reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [7; 32],
         ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
@@ -7205,6 +7207,10 @@ fn channel_epoch(
         issuer_device_id: cast[author].key.device_id(),
         issuer_device_generation: cast[author].key.generation(),
         nonce: story.builder.nonce(),
+        previous_epoch_id: previous
+            .as_ref()
+            .map(|previous| derive_channel_key_epoch_id(previous).unwrap()),
+        key_commitment: story.builder.nonce(),
     };
     let action = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
@@ -7214,10 +7220,6 @@ fn channel_epoch(
         } else {
             ChannelKeyEpochReasonKind::INITIAL
         },
-        previous_epoch_id: previous
-            .as_ref()
-            .map(|previous| derive_channel_key_epoch_id(previous).unwrap()),
-        key_commitment: story.builder.nonce(),
         ext: Default::default(),
     };
     let mut control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
@@ -7270,6 +7272,10 @@ fn space_line_epoch_after(
         issuer_device_id: cast[author].key.device_id(),
         issuer_device_generation: cast[author].key.generation(),
         nonce: story.builder.nonce(),
+        previous_epoch_id: previous
+            .as_ref()
+            .map(|previous| derive_channel_key_epoch_id(previous).unwrap()),
+        key_commitment: story.builder.nonce(),
     };
     let action = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
@@ -7279,10 +7285,6 @@ fn space_line_epoch_after(
         } else {
             ChannelKeyEpochReasonKind::INITIAL
         },
-        previous_epoch_id: previous
-            .as_ref()
-            .map(|previous| derive_channel_key_epoch_id(previous).unwrap()),
-        key_commitment: story.builder.nonce(),
         ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
@@ -7322,11 +7324,10 @@ fn space_line_announcement_needs_manage_channels() {
     );
 }
 
-/// ROOM-D01: a current reader without `manage_channels` announces the epoch
-/// that answers a kick it admitted. The evaluator and the fold oracle admit
-/// it, and a second announcement of the same answered loss is refused.
+/// The deep red-team round: a current reader cannot announce an epoch, even
+/// after a real kick, and a confederate's voluntary leave does not help.
 #[test]
-fn a_reader_may_announce_the_epoch_answer_to_a_loss_once() {
+fn a_reader_cannot_announce_an_epoch() {
     let cast = cast();
     let mut story = Story::new(&cast, 82, reader_bits());
     let (member, third) = join_both(&mut story);
@@ -7345,7 +7346,7 @@ fn a_reader_may_announce_the_epoch_answer_to_a_loss_once() {
         Some(member),
         vec![third],
     );
-    let (rotation, rotation_id, rotation_body) = channel_epoch(
+    let (reader, _, _) = channel_epoch(
         &mut story,
         4,
         channel,
@@ -7354,59 +7355,43 @@ fn a_reader_may_announce_the_epoch_answer_to_a_loss_once() {
         Some(space_anchor(vec![kick])),
         vec![first],
     );
-    let (second, _, _) = channel_epoch(
+    let (manager, _, _) = channel_epoch(
         &mut story,
-        4,
+        0,
         channel,
-        3,
-        Some(rotation_body),
-        Some(space_anchor(vec![kick])),
-        vec![rotation],
+        2,
+        Some(first_body),
+        None,
+        vec![first],
     );
     let evaluator = evaluate(&story.inputs());
-    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
     assert_eq!(
-        verdict(&evaluator, rotation),
-        GovernanceVerdict::Effective,
-        "a remaining reader rotates the channel after the kick"
-    );
-    assert_eq!(
-        verdict(&evaluator, second),
+        verdict(&evaluator, reader),
         GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
             ScopedRejectReason::ChannelKeyEpochPermissionDenied
         )),
-        "a second rotation for the same loss is refused"
+        "a reader cannot announce an epoch even after a kick"
     );
-    // The fold, the evaluator's oracle, reaches the same verdicts.
+    assert_eq!(verdict(&evaluator, manager), GovernanceVerdict::Effective);
     let state = fold(&story);
-    for (operation, expected) in [
-        (kick, GovernanceVerdict::Effective),
-        (rotation, GovernanceVerdict::Effective),
-        (
-            second,
-            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-                ScopedRejectReason::ChannelKeyEpochPermissionDenied,
-            )),
-        ),
-    ] {
-        assert_verdict_matches_fold(&evaluator, &state, operation, expected);
-    }
-    assert_eq!(
-        evaluator
-            .state()
-            .channel_key_epoch(channel)
-            .map(|epoch| epoch.epoch_id),
-        Some(rotation_id)
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        reader,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::ChannelKeyEpochPermissionDenied,
+        )),
     );
+    assert_verdict_matches_fold(&evaluator, &state, manager, GovernanceVerdict::Effective);
 }
 
-/// ROOM-D01: a non-manager's rotation with no new loss is refused, while a
-/// `manage_channels` holder still rotates for any reason.
+/// The red-team's confederate-leave excuse: a voluntary leave is a loss, but
+/// it cannot fund a non-manager's rotation.
 #[test]
-fn a_reader_rotation_needs_a_loss_but_a_manager_needs_none() {
+fn a_reader_cannot_use_a_confederate_leave() {
     let cast = cast();
     let mut story = Story::new(&cast, 83, reader_bits());
-    let (_member, _third) = join_both(&mut story);
+    let (member, third) = join_both(&mut story);
     let (channel, creation) = story.create_channel(0);
     let grant = story.grant(
         0,
@@ -7415,16 +7400,23 @@ fn a_reader_rotation_needs_a_loss_but_a_manager_needs_none() {
         vec![creation],
     );
     let (first, _, first_body) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
-    let no_loss = channel_epoch(
-        &mut story,
+    let leave = story.deny(
         4,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        THIRD,
+        Some(third),
+        vec![third],
+    );
+    let (reader, _, _) = channel_epoch(
+        &mut story,
+        2,
         channel,
         2,
         Some(first_body),
-        None,
+        Some(space_anchor(vec![leave])),
         vec![first],
     );
-    let manager = channel_epoch(
+    let (manager, _, _) = channel_epoch(
         &mut story,
         0,
         channel,
@@ -7434,192 +7426,70 @@ fn a_reader_rotation_needs_a_loss_but_a_manager_needs_none() {
         vec![first],
     );
     let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, leave), GovernanceVerdict::Effective);
     assert_eq!(
-        verdict(&evaluator, no_loss.0),
+        verdict(&evaluator, reader),
         GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
             ScopedRejectReason::ChannelKeyEpochPermissionDenied
         )),
-        "a reader with no loss to answer may not rotate"
+        "a confederate's leave is no reader rotation"
     );
-    assert_eq!(
-        verdict(&evaluator, manager.0),
-        GovernanceVerdict::Effective,
-        "a manager still rotates for any reason"
-    );
-    let state = fold(&story);
-    assert_verdict_matches_fold(
-        &evaluator,
-        &state,
-        no_loss.0,
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::ChannelKeyEpochPermissionDenied,
-        )),
-    );
-    assert_verdict_matches_fold(&evaluator, &state, manager.0, GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, manager), GovernanceVerdict::Effective);
+    let _ = member;
 }
 
-/// ROOM-D01 HIGH 1: another channel's loss cannot witness a rotation, and a
-/// channel-scope loss cannot witness the Space line. A mixed anchor is
-/// refused at admission; a valid Space anchor with no loss still needs a loss.
+/// Another channel's loss cannot witness a rotation, and a reader cannot
+/// answer a real kick in this channel either.
 #[test]
 fn a_reader_cannot_answer_another_channels_loss() {
     let cast = cast();
     let mut story = Story::new(&cast, 84, reader_bits());
-    let (_member, third) = join_both(&mut story);
+    let (member, third) = join_both(&mut story);
     let (a, a_creation) = story.create_channel(0);
     let (b, b_creation) = story.create_channel(0);
-    let (c, c_creation) = story.create_channel(0);
     let a_grant = story.grant(0, a, RoomChannelAccessGrantee::Everyone, vec![a_creation]);
     let b_grant = story.grant(0, b, RoomChannelAccessGrantee::Everyone, vec![b_creation]);
-    let c_grant = story.grant(0, c, RoomChannelAccessGrantee::Everyone, vec![c_creation]);
     let (a_epoch, _, _) = channel_epoch(&mut story, 0, a, 1, None, None, vec![a_grant]);
     let (b_epoch, _, b_epoch_body) = channel_epoch(&mut story, 0, b, 1, None, None, vec![b_grant]);
-    let (c_epoch, _, c_epoch_body) = channel_epoch(&mut story, 0, c, 1, None, None, vec![c_grant]);
     let a_loss = revoke_channel_grant(&mut story, 0, a, a_grant, vec![a_epoch]);
-
-    let (mixed_b, _, _) = channel_epoch(
+    let mixed_b = channel_epoch(
         &mut story,
-        4,
+        0,
         b,
         2,
         Some(b_epoch_body),
         Some(space_anchor(vec![third, a_loss])),
         vec![b_epoch],
     );
-    let (no_loss_b, _, _) = channel_epoch(
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let reader_b = channel_epoch(
         &mut story,
         4,
-        c,
+        b,
         2,
-        Some(c_epoch_body),
-        Some(space_anchor(vec![third])),
-        vec![c_epoch],
+        Some(b_epoch_body),
+        Some(space_anchor(vec![kick])),
+        vec![b_epoch],
     );
-
-    let (line_epoch, _, line_epoch_body) = space_line_epoch_after(&mut story, 0, None, vec![third]);
-    story.tick();
-    let body = ChannelKeyEpochIdBody {
-        version: WireVersion::new(),
-        room_id: story.room(),
-        channel_id: derive_space_key_line_id(story.room()),
-        epoch: line_epoch_body.epoch + 1,
-        issuer_account_id: cast[4].account,
-        issuer_device_id: cast[4].key.device_id(),
-        issuer_device_generation: cast[4].key.generation(),
-        nonce: story.builder.nonce(),
-    };
-    let action = ChannelKeyEpochAnnouncementAction {
-        version: WireVersion::new(),
-        epoch: body,
-        reason: ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED,
-        previous_epoch_id: Some(derive_channel_key_epoch_id(&line_epoch_body).unwrap()),
-        key_commitment: story.builder.nonce(),
-        ext: Default::default(),
-    };
-    let control = RoomScopedControlAction::channel_key_epoch(&action)
-        .unwrap()
-        .anchored(space_anchor(vec![third, a_loss]));
-    let mixed_space = story.space_record(4, &control, vec![line_epoch]);
-
     let evaluator = evaluate(&story.inputs());
     assert_eq!(verdict(&evaluator, a_loss), GovernanceVerdict::Effective);
     assert_eq!(
-        verdict(&evaluator, mixed_b),
+        verdict(&evaluator, mixed_b.0),
         GovernanceVerdict::Reject(GovernanceRejectReason::InvalidAnchor),
         "a channel-scope loss in another channel is no anchor witness"
     );
     assert_eq!(
-        verdict(&evaluator, mixed_space),
-        GovernanceVerdict::Reject(GovernanceRejectReason::InvalidAnchor),
-        "a channel-scope loss is no Space-line anchor witness"
-    );
-    assert_eq!(
-        verdict(&evaluator, no_loss_b),
+        verdict(&evaluator, reader_b.0),
         GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
             ScopedRejectReason::ChannelKeyEpochPermissionDenied
         )),
-        "a valid Space anchor still needs an actual loss"
-    );
-    let state = fold(&story);
-    assert_verdict_matches_fold(
-        &evaluator,
-        &state,
-        no_loss_b,
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::ChannelKeyEpochPermissionDenied,
-        )),
-    );
-}
-
-/// ROOM-D01 HIGH 2: an ineffective loss cannot shadow the effective loss it
-/// follows in the newest-loss antichain. The reader's rotation still answers
-/// the effective kick; the evaluator and the fold agree.
-#[test]
-fn an_ineffective_loss_does_not_shadow_an_effective_one() {
-    let cast = cast_with_fourth();
-    let mut story = Story::new(&cast, 85, reader_bits());
-    let (member, third) = join_both(&mut story);
-    let invite = story.invite(0, FOURTH, vec![third]);
-    let fourth = story.accept(5, invite, vec![invite]);
-    let (channel, creation) = story.create_channel(0);
-    let grant = story.grant(
-        0,
-        channel,
-        RoomChannelAccessGrantee::Everyone,
-        vec![creation],
-    );
-    let (epoch, _, epoch_body) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
-    // MEMBER is a plain moderator (KICK, no manage_channels); THIRD is Admin.
-    let role = story.define_role(0, RoomPermissions::KICK, vec![third]);
-    let moderation = story.assign(0, role, MEMBER, member, vec![role]);
-    let appointment = story.appoint(0, THIRD, third, vec![member, third]);
-    // L1: effective.
-    let kick = story.deny(
-        0,
-        RoomScopedDenialKind::GRANT_REVOKED,
-        FOURTH,
-        Some(fourth),
-        vec![fourth],
-    );
-    // L2: present but without effect (a moderator cannot deny an Admin),
-    // after L1.
-    let shadow = story.deny(
-        2,
-        RoomScopedDenialKind::GRANT_REVOKED,
-        THIRD,
-        Some(third),
-        vec![kick, moderation, appointment],
-    );
-    let (rotation, _, _) = channel_epoch(
-        &mut story,
-        2,
-        channel,
-        2,
-        Some(epoch_body),
-        Some(space_anchor(vec![shadow])),
-        vec![epoch],
-    );
-    let evaluator = evaluate(&story.inputs());
-    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
-    assert_eq!(
-        verdict(&evaluator, appointment),
-        GovernanceVerdict::Effective,
-        "the Admin appointment stands"
-    );
-    assert_eq!(
-        verdict(&evaluator, shadow),
-        no_effect(ScopedRejectReason::PrivilegedSubject)
-    );
-    assert_eq!(
-        verdict(&evaluator, rotation),
-        GovernanceVerdict::Effective,
-        "the effective kick is still in the ineffective loss's reach"
-    );
-    assert_verdict_matches_fold(
-        &evaluator,
-        &fold(&story),
-        rotation,
-        GovernanceVerdict::Effective,
+        "a reader cannot answer even a real kick"
     );
 }
 
@@ -7676,10 +7546,9 @@ fn concurrent_epoch_announcements_pick_one_current() {
     );
 }
 
-/// ROOM-D01 LOW 7: a current reader announces a Space-line successor for a
-/// Space loss, and a second successor for the same answered loss is refused.
+/// A manager rotates the Space line after a loss; a current reader cannot.
 #[test]
-fn a_reader_rotates_the_space_line_for_a_space_loss() {
+fn a_manager_rotates_the_space_line_and_a_reader_cannot() {
     let cast = cast();
     let mut story = Story::new(&cast, 87, reader_bits());
     let (member, third) = join_both(&mut story);
@@ -7691,39 +7560,33 @@ fn a_reader_rotates_the_space_line_for_a_space_loss() {
         Some(member),
         vec![third],
     );
-    let (rotation, _, rotation_body) =
-        space_line_epoch_after(&mut story, 4, Some(line_body), vec![kick, line]);
-    let (second, _, _) = space_line_epoch_after(&mut story, 4, Some(rotation_body), vec![rotation]);
+    let (manager, _, _) = space_line_epoch_after(&mut story, 0, Some(line_body), vec![kick, line]);
+    let (reader, _, _) = space_line_epoch_after(&mut story, 4, Some(line_body), vec![kick, line]);
     let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, manager), GovernanceVerdict::Effective);
     assert_eq!(
-        verdict(&evaluator, rotation),
-        GovernanceVerdict::Effective,
-        "a reader rotates the Space line after a Space loss"
-    );
-    assert_eq!(
-        verdict(&evaluator, second),
+        verdict(&evaluator, reader),
         GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
             ScopedRejectReason::ChannelKeyEpochPermissionDenied
         )),
-        "the answered loss cannot fund a second successor"
+        "a reader cannot rotate the Space line"
     );
     let state = fold(&story);
-    assert_verdict_matches_fold(&evaluator, &state, rotation, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(&evaluator, &state, manager, GovernanceVerdict::Effective);
     assert_verdict_matches_fold(
         &evaluator,
         &state,
-        second,
+        reader,
         GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
             ScopedRejectReason::ChannelKeyEpochPermissionDenied,
         )),
     );
 }
 
-/// ROOM-D01 fix round 2: a previous epoch whose announcement is only a
-/// checkpoint stub still funds a manager's and a reader's successor. The
-/// stub's optional region keeps its epoch number.
+/// A manager's successor still works when its previous epoch is a checkpoint
+/// stub; a reader's does not.
 #[test]
-fn a_reader_rotates_after_a_checkpoint_stub_previous_epoch() {
+fn a_manager_rotates_after_a_checkpoint_stub_previous_epoch_and_a_reader_cannot() {
     let cast = cast();
     let mut story = Story::new(&cast, 88, reader_bits());
     let (member, third) = join_both(&mut story);
@@ -7762,13 +7625,14 @@ fn a_reader_rotates_after_a_checkpoint_stub_previous_epoch() {
     );
     let full = evaluate(&story.inputs());
     assert_eq!(verdict(&full, manager), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&full, reader), GovernanceVerdict::Effective);
-    let stub = full.stub(first).expect("the epoch has a stub");
     assert_eq!(
-        stub.ext.epoch,
-        Some(1),
-        "the stub carries the epoch number in its optional region"
+        verdict(&full, reader),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::ChannelKeyEpochPermissionDenied
+        ))
     );
+    let stub = full.stub(first).expect("the epoch has a stub");
+    assert_eq!(stub.ext.epoch, Some(1));
 
     let inputs: Vec<_> = story
         .inputs()
@@ -7786,8 +7650,10 @@ fn a_reader_rotates_after_a_checkpoint_stub_previous_epoch() {
     );
     assert_eq!(
         verdict(&pruned, reader),
-        GovernanceVerdict::Effective,
-        "a reader's successor names the stubbed previous epoch and answers the kick"
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::ChannelKeyEpochPermissionDenied
+        )),
+        "a reader still cannot announce one"
     );
 }
 
@@ -7819,6 +7685,8 @@ fn a_root_carrier_committing_to_a_bundle_has_effect() {
         issuer_device_id: author.key.device_id(),
         issuer_device_generation: author.key.generation(),
         nonce: story.builder.nonce(),
+        previous_epoch_id: None,
+        key_commitment: [1; 32],
     };
     let carrier_id = derive_channel_key_epoch_id(&epoch).unwrap();
     let root_epoch = AudienceRootEpochIdBody {
@@ -7843,10 +7711,12 @@ fn a_root_carrier_committing_to_a_bundle_has_effect() {
     };
     let carrier = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
-        epoch,
+        epoch: ChannelKeyEpochIdBody {
+            previous_epoch_id: None,
+            key_commitment: [9; 32],
+            ..epoch
+        },
         reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [9; 32],
         ext: ChannelKeyEpochExtensions {
             key_bundle: Some(ChannelKeyBundleCommitment {
                 hash: [7; 32],
@@ -7880,13 +7750,17 @@ fn a_root_carrier_committing_to_a_bundle_has_effect() {
         issuer_device_id: author.key.device_id(),
         issuer_device_generation: author.key.generation(),
         nonce: story.builder.nonce(),
+        previous_epoch_id: None,
+        key_commitment: [1; 32],
     };
     let announcement = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
-        epoch: channel_epoch,
+        epoch: ChannelKeyEpochIdBody {
+            previous_epoch_id: None,
+            key_commitment: [10; 32],
+            ..channel_epoch
+        },
         reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [10; 32],
         ext: ChannelKeyEpochExtensions {
             audience: Some(AudienceChannelBinding {
                 root_id: root.root_id,

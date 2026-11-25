@@ -56,10 +56,9 @@
 //! when the line's current epoch is older than ten minutes. A later loss
 //! inside that window records a local owed rotation due a minute later
 //! (SEC-1; the row is written in the same commit), and a loss by anyone else
-//! waits for a remaining reader's send path or owed rotation (ROOM-D01), or
-//! the sweep (ADR 0055 plan slices S32 and S34d; see `super::epoch_rotation`
-//! and `super::sweep`), so nothing written there from then on is readable to
-//! the subject. Everything commits in one batch,
+//! waits for a manager's send path or owed rotation, or the sweep (ADR 0055
+//! plan slices S32 and S34d; see `super::epoch_rotation` and `super::sweep`),
+//! so nothing written there from then on is readable to the subject. Everything commits in one batch,
 //! so this device never holds a
 //! revocation without the records and rotations it wrote for it.
 //!
@@ -314,10 +313,9 @@ impl ScopedRoomUseCases {
     /// membership to leave; the owner cannot leave. A leave is not a ban:
     /// the account can join again through a fresh invite. It rotates no key
     /// itself, which the leaver cannot do: a `manage_channels` holder's
-    /// device, or since ROOM-D01 any remaining reader's, rotates each channel
-    /// the leaver could read before it next writes there (ADR 0055 plan
-    /// slice S32, `super::epoch_rotation`). Returns the leave's own operation
-    /// id.
+    /// device rotates each channel the leaver could read before it next
+    /// writes there (ADR 0055 plan slice S32, `super::epoch_rotation`).
+    /// Returns the leave's own operation id.
     pub fn leave_space(
         &self,
         device: &DeviceKeyBundle,

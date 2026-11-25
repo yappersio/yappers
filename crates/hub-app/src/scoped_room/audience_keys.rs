@@ -400,13 +400,15 @@ impl ScopedRoomUseCases {
         let mut entropy = OsEntropy;
         let key = AudienceRootKey::generate(&mut entropy)?;
         let history = AudienceHistoryRootKey::generate(&mut entropy)?;
-        let root_channel = ChannelKeyEpochIdBody {
+        let mut root_channel = ChannelKeyEpochIdBody {
             channel_id: line,
             epoch: previous.map_or(1, |e| e.epoch.saturating_add(1)),
+            previous_epoch_id: previous.map(|e| e.epoch_id),
+            // A placeholder until the derived key is known; key derivation
+            // ignores the commitment.
+            key_commitment: [1; 32],
             ..*channel
         };
-        let carrier_id = derive_channel_key_epoch_id(&root_channel)?;
-        let nonce = carrier_id.into_bytes();
         let root_epoch = AudienceRootEpochIdBody {
             version: WireVersion::new(),
             room_id: channel.room_id,
@@ -417,7 +419,9 @@ impl ScopedRoomUseCases {
             issuer_account_id: channel.issuer_account_id,
             issuer_device_id: channel.issuer_device_id,
             issuer_device_generation: channel.issuer_device_generation,
-            nonce,
+            // The carrier's own nonce, not its id: the id now commits to the
+            // key and cannot be an input to it.
+            nonce: root_channel.nonce,
         };
         let root_id = derive_audience_root_epoch_id(&root_epoch)?;
         let mut root = AudienceRootContext {
@@ -451,6 +455,9 @@ impl ScopedRoomUseCases {
                 &mut entropy,
             )?);
         }
+        let epoch_key = key.channel_key(&root, &root_channel)?;
+        root_channel.key_commitment = hub_crypto::derive_channel_epoch_key_commitment(&epoch_key);
+        let carrier_id = derive_channel_key_epoch_id(&root_channel)?;
         let binding = AudienceChannelBinding {
             root_id,
             audience_id,
@@ -470,7 +477,6 @@ impl ScopedRoomUseCases {
             history,
             operations: Vec::new(),
         };
-        let epoch_key = material.key.channel_key(&material.root, &root_channel)?;
         let mut action = hub_core::room_scoped_control::ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
             epoch: root_channel,
@@ -479,8 +485,6 @@ impl ScopedRoomUseCases {
             } else {
                 hub_core::room_scoped_control::ChannelKeyEpochReasonKind::INITIAL
             },
-            previous_epoch_id: previous.map(|e| e.epoch_id),
-            key_commitment: hub_crypto::derive_channel_epoch_key_commitment(carrier_id, &epoch_key),
             ext: Default::default(),
         };
         action.ext.audience = Some(binding);

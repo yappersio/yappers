@@ -396,8 +396,6 @@ pub struct ChannelKeyEpochAnnouncementAction {
     pub version: WireVersion,
     pub epoch: ChannelKeyEpochIdBody,
     pub reason: ChannelKeyEpochReasonKind,
-    pub previous_epoch_id: Option<ChannelKeyEpochId>,
-    pub key_commitment: [u8; 32],
     pub ext: ChannelKeyEpochExtensions,
 }
 
@@ -481,7 +479,8 @@ impl ChannelKeyEpochAnnouncementAction {
                     binding.operation.is_some()
                         || binding.root_id != root.root_id
                         || binding.audience_id != root.epoch.audience_id
-                        || binding.epoch.as_bytes() != &root.epoch.nonce
+                        || crate::channel_key_epoch::derive_channel_key_epoch_id(&self.epoch).ok()
+                            != Some(binding.epoch)
                 })
                 || root.epoch.room_id != self.epoch.room_id
             {
@@ -494,7 +493,7 @@ impl ChannelKeyEpochAnnouncementAction {
         {
             return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
         }
-        if self.key_commitment == [0; 32] {
+        if self.epoch.key_commitment == [0; 32] {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
         if let Some(history) = &self.ext.history
@@ -513,7 +512,7 @@ impl ChannelKeyEpochAnnouncementAction {
         {
             return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
         }
-        match (self.reason, self.previous_epoch_id) {
+        match (self.reason, self.epoch.previous_epoch_id) {
             (ChannelKeyEpochReasonKind::INITIAL, None) => {}
             (
                 ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED | ChannelKeyEpochReasonKind::ROTATED,

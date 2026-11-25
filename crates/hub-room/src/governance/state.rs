@@ -3065,16 +3065,6 @@ impl GovernanceState {
             .is_some_and(|epoch| epoch.epoch_id_body.channel_id == self.space_line())
     }
 
-    /// The account that announced `epoch_id`, if this device admits it
-    /// (ROOM-D01): the author whose seals of its own epoch count beside a
-    /// `manage_channels` holder's, so a reader's rotation delivers the keys
-    /// it sealed.
-    #[must_use]
-    pub fn channel_key_epoch_issuer(&self, epoch_id: ChannelKeyEpochId) -> Option<AccountId> {
-        self.epoch(&epoch_id)
-            .map(|epoch| epoch.epoch_id_body.issuer_account_id)
-    }
-
     /// The reserved id of the Space's key line (P-KEY-BUNDLE section 1),
     /// which keys every everyone-readable channel; its epochs are announced
     /// in the Space scope.

@@ -128,7 +128,7 @@ pub(super) fn epoch_original(
     else {
         return Ok(None);
     };
-    if action.epoch != epoch.epoch_id_body || action.key_commitment != epoch.key_commitment {
+    if action.epoch != epoch.epoch_id_body || action.epoch.key_commitment != epoch.key_commitment {
         return Ok(None);
     }
     let body = &operation.unsigned.id_body;
@@ -275,17 +275,14 @@ pub(super) fn open_part(
             return Ok(None);
         };
         let key = key.channel_key(root, &epoch.epoch_id_body)?;
-        return Ok((derive_channel_epoch_key_commitment(epoch.epoch_id, &key)
-            == epoch.key_commitment)
-            .then_some(key));
+        return Ok(
+            (derive_channel_epoch_key_commitment(&key) == epoch.key_commitment).then_some(key),
+        );
     }
     let Ok((key, _)) = hub_crypto::open_compact_key_grant(device, &aad, grant) else {
         return Ok(None);
     };
-    Ok(
-        (derive_channel_epoch_key_commitment(epoch.epoch_id, &key) == epoch.key_commitment)
-            .then_some(key),
-    )
+    Ok((derive_channel_epoch_key_commitment(&key) == epoch.key_commitment).then_some(key))
 }
 
 pub(super) fn open_saved_part(
@@ -303,9 +300,9 @@ pub(super) fn open_saved_part(
         && let Some(root) = &epoch.audience_root
     {
         let key = root_key.channel_key(root, &epoch.epoch_id_body)?;
-        return Ok((derive_channel_epoch_key_commitment(epoch.epoch_id, &key)
-            == epoch.key_commitment)
-            .then_some(key));
+        return Ok(
+            (derive_channel_epoch_key_commitment(&key) == epoch.key_commitment).then_some(key),
+        );
     }
     let Some(part) = app.store().room_scoped_key_part(
         state.room_id(),

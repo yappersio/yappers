@@ -2168,8 +2168,8 @@ fn a_manager_leaving_owes_the_rooms_rotation() {
     );
 }
 
-/// SEC-1 and ROOM-D01: a device without `manage_channels` pays a row too, but
-/// a line that exposes nothing is only cleared: it authors nothing.
+/// A device without `manage_channels` clears every row of the room and
+/// authors nothing, whether or not a line is exposed.
 #[tokio::test(start_paused = true)]
 async fn a_non_manager_clears_a_row_that_exposes_nothing_and_authors_nothing() {
     let owner = TestAccount::create("sec1-nonmanager-owner");

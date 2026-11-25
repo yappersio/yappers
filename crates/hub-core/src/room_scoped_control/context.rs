@@ -186,7 +186,7 @@ pub fn validate_channel_key_epoch_context(
         return Err(ChannelKeyEpochContextError::WrongAction);
     };
     validate_channel_key_epoch_binding(operation, &action)?;
-    match (action.previous_epoch_id, previous) {
+    match (action.epoch.previous_epoch_id, previous) {
         (None, _) if action.epoch.epoch == 1 => Ok(()),
         (None, _) => Err(ChannelKeyEpochContextError::EpochNotNext),
         (Some(_), None) => Err(ChannelKeyEpochContextError::MissingPreviousEpoch),
@@ -218,7 +218,7 @@ pub fn validate_channel_key_epoch_context_after_stub(
         return Err(ChannelKeyEpochContextError::WrongAction);
     };
     validate_channel_key_epoch_binding(operation, &action)?;
-    if action.previous_epoch_id != Some(previous_epoch_id) {
+    if action.epoch.previous_epoch_id != Some(previous_epoch_id) {
         return Err(ChannelKeyEpochContextError::BindingMismatch);
     }
     if previous_epoch.checked_add(1) != Some(action.epoch.epoch) {

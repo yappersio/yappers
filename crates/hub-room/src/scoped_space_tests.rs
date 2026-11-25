@@ -1267,13 +1267,17 @@ impl HistoryBuilder<'_> {
             issuer_device_id: issuer.key.device_id(),
             issuer_device_generation: issuer.key.generation(),
             nonce: self.nonce(),
+            previous_epoch_id: None,
+            key_commitment: [1; 32],
         };
         let action = ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
-            epoch,
+            epoch: ChannelKeyEpochIdBody {
+                previous_epoch_id: previous.map(|body| derive_channel_key_epoch_id(&body).unwrap()),
+                key_commitment: self.nonce(),
+                ..epoch
+            },
             reason,
-            previous_epoch_id: previous.map(|body| derive_channel_key_epoch_id(&body).unwrap()),
-            key_commitment: self.nonce(),
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();

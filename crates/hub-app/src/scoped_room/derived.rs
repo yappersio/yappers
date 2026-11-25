@@ -1395,8 +1395,7 @@ impl ScopedRoomUseCases {
         }
         for counted in &grants {
             if let Some(epoch_key) = open_sealed_grant(local_device, &counted.grant, epoch)
-                && derive_channel_epoch_key_commitment(epoch.epoch_id, &epoch_key)
-                    == epoch.key_commitment
+                && derive_channel_epoch_key_commitment(&epoch_key) == epoch.key_commitment
             {
                 return Ok(Some(epoch_key));
             }
@@ -1418,7 +1417,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
         for counted in grants {
             if let Some(key) = open_sealed_grant(local_device, &counted.grant, epoch)
-                && derive_channel_epoch_key_commitment(epoch.epoch_id, &key) == epoch.key_commitment
+                && derive_channel_epoch_key_commitment(&key) == epoch.key_commitment
             {
                 return Ok(Some(key));
             }

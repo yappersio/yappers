@@ -668,6 +668,8 @@ fn channel_key_epoch_body(
         issuer_device_id: issuer_key.device_id(),
         issuer_device_generation: issuer_key.generation(),
         nonce,
+        previous_epoch_id: None,
+        key_commitment: [1; 32],
     }
 }
 
@@ -688,13 +690,16 @@ fn channel_key_epoch_operation(
     previous_operation_id: Option<RoomOperationId>,
     created_at_ms: u64,
 ) -> SignedRoomScopedOperation {
-    let previous_epoch_id = previous_epoch.map(|body| derive_channel_key_epoch_id(&body).unwrap());
+    let previous_epoch_id = epoch
+        .previous_epoch_id
+        .or_else(|| previous_epoch.map(|body| derive_channel_key_epoch_id(&body).unwrap()));
     let action = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
-        epoch,
+        epoch: ChannelKeyEpochIdBody {
+            previous_epoch_id,
+            ..epoch
+        },
         reason,
-        previous_epoch_id,
-        key_commitment: [13; 32],
         ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
@@ -2896,7 +2901,10 @@ fn concurrent_same_number_epochs_resolve_deterministically() {
 
     // Two independent rotations, both claiming epoch 2 and both naming the
     // same real first epoch as their previous: a genuine concurrent fork.
-    let candidate_a_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [92; 32]);
+    let first_id = derive_channel_key_epoch_id(&first_body).unwrap();
+    let mut candidate_a_body =
+        channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [92; 32]);
+    candidate_a_body.previous_epoch_id = Some(first_id);
     let candidate_a = channel_key_epoch_operation(
         &owner_key,
         OWNER,
@@ -2910,7 +2918,9 @@ fn concurrent_same_number_epochs_resolve_deterministically() {
         Some(first_op.unsigned.operation_id),
         1_020,
     );
-    let candidate_b_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [93; 32]);
+    let mut candidate_b_body =
+        channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [93; 32]);
+    candidate_b_body.previous_epoch_id = Some(first_id);
     let candidate_b = channel_key_epoch_operation(
         &owner_key,
         OWNER,
@@ -2970,7 +2980,8 @@ fn concurrent_same_number_epochs_resolve_deterministically() {
     assert_eq!(kept.operation_id, loser.unsigned.operation_id);
 
     // A rotation that follows the loser still wins on a higher number.
-    let successor_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 3, [94; 32]);
+    let mut successor_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 3, [94; 32]);
+    successor_body.previous_epoch_id = Some(derive_channel_key_epoch_id(&loser_body).unwrap());
     let successor = channel_key_epoch_operation(
         &owner_key,
         OWNER,
@@ -3008,7 +3019,7 @@ fn every_admitted_epoch_stays_resolvable_and_the_highest_is_current() {
         [5; 32],
         1_090,
     );
-    let second_body = channel_key_epoch_body(
+    let mut second_body = channel_key_epoch_body(
         &world.owner_key,
         OWNER,
         world.room,
@@ -3016,6 +3027,7 @@ fn every_admitted_epoch_stays_resolvable_and_the_highest_is_current() {
         2,
         [92; 32],
     );
+    second_body.previous_epoch_id = Some(world.epoch_id);
     let second = channel_key_epoch_operation(
         &world.owner_key,
         OWNER,
@@ -3029,7 +3041,7 @@ fn every_admitted_epoch_stays_resolvable_and_the_highest_is_current() {
         Some(world.placement_op.unsigned.operation_id),
         1_100,
     );
-    let third_body = channel_key_epoch_body(
+    let mut third_body = channel_key_epoch_body(
         &world.owner_key,
         OWNER,
         world.room,
@@ -3037,6 +3049,7 @@ fn every_admitted_epoch_stays_resolvable_and_the_highest_is_current() {
         3,
         [93; 32],
     );
+    third_body.previous_epoch_id = Some(derive_channel_key_epoch_id(&second_body).unwrap());
     let third = channel_key_epoch_operation(
         &world.owner_key,
         OWNER,
@@ -3140,7 +3153,7 @@ fn publications_bind_an_admitted_epoch_of_their_own_channel() {
         1_095,
     );
     let other_epoch_id = derive_channel_key_epoch_id(&other_epoch_body).unwrap();
-    let second_body = channel_key_epoch_body(
+    let mut second_body = channel_key_epoch_body(
         &world.owner_key,
         OWNER,
         world.room,
@@ -3148,6 +3161,7 @@ fn publications_bind_an_admitted_epoch_of_their_own_channel() {
         2,
         [92; 32],
     );
+    second_body.previous_epoch_id = Some(world.epoch_id);
     let second_id = derive_channel_key_epoch_id(&second_body).unwrap();
     let second = channel_key_epoch_operation(
         &world.owner_key,
