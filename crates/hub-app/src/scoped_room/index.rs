@@ -5228,21 +5228,14 @@ impl<'a> IndexBatch<'a> {
         Ok(())
     }
 
-    /// [`Self::snapshot_losses`] for one loss in one channel.
+    /// Latest-state losses are judged by signed time, not by a per-subject
+    /// snapshot; nothing is written per member.
     fn snapshot_loss(
         &mut self,
         loss_id: RoomOperationId,
         channel_id: RoomChannelId,
     ) -> Result<(), ScopedRoomError> {
-        let state = self.state()?;
-        let topic = channel_topic(self.room_id, channel_id)?;
-        let caught_up = self.app.scoped_room_runtime.caught_up(self.room_id, topic);
-        let subjects = state.loss_subjects(loss_id);
-        // #51: the subjects' reaction states are judged again.
-        super::reaction_states::recount_losses(&mut self.rows, self.room_id, topic, &subjects);
-        for subject in subjects {
-            self.snapshot_loss_subject(loss_id, channel_id, subject, caught_up)?;
-        }
+        let _ = (loss_id, channel_id);
         Ok(())
     }
 
@@ -5427,62 +5420,6 @@ impl<'a> IndexBatch<'a> {
         Ok(())
     }
 
-    fn snapshot_loss_subject(
-        &mut self,
-        loss_id: RoomOperationId,
-        channel_id: RoomChannelId,
-        subject: AccountId,
-        caught_up: bool,
-    ) -> Result<(), ScopedRoomError> {
-        let state = self.state()?;
-        let topic = channel_topic(self.room_id, channel_id)?;
-        let marker = snapshot_marker_key(self.room_id, loss_id, topic, subject);
-        if self.rows.get(Table::LossSnapshots, &marker)?.is_some() {
-            return Ok(());
-        }
-        self.rows
-            .put(Table::LossSnapshots, &marker, vec![u8::from(caught_up)]);
-        for membership in state.loss_incarnations(loss_id, subject) {
-            let lane_scope = derive_room_scope_id(&authoring::writer_scope(
-                self.room_id,
-                channel_id,
-                subject,
-                membership,
-            ))?;
-            let (start, end) = (
-                lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
-                lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
-            );
-            let chains = self.rows.range(Table::Chains, &start, &end, usize::MAX)?;
-            for (chain_key, value) in chains {
-                let (chain, chain_state) = ChainState::decode(&chain_key, &value)?;
-                let lane = &chain.lane;
-                let Some((seq, tip)) = chain_state.tip else {
-                    continue;
-                };
-                let snapshot = SnapshotRow {
-                    membership,
-                    seq,
-                    tip,
-                    caught_up,
-                };
-                self.rows.put(
-                    Table::LossSnapshots,
-                    &loss_snapshots_key(
-                        self.room_id,
-                        loss_id,
-                        topic,
-                        subject,
-                        lane_scope,
-                        lane.device_id,
-                        lane.device_generation,
-                    ),
-                    snapshot.encode(),
-                );
-            }
-        }
-        Ok(())
-    }
     fn run_permission_task(
         &mut self,
         key: &[u8],
