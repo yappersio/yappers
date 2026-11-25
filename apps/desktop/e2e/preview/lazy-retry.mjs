@@ -23,7 +23,7 @@ let writes = Promise.resolve();
 async function inspect(page) {
   return page.evaluate(() => ({
     look: [...document.documentElement.classList].find((value) => value.startsWith('hub-look-'))?.slice(9),
-    preference: localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v5`),
+    preference: localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v1`),
     toasts: window.__RETRY_PROOF__.module.toastStore.getState().toasts.map((record) => ({
       id: record.id, title: record.options.title, key: record.options.dedupeKey ?? null,
       closing: record.closing })),

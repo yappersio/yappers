@@ -51,18 +51,18 @@ describe("account storage", () => {
   it("stores under the open slot, hides it from another slot, and clears only its own slot", async () => {
     const local = useSlot(SLOT_A);
     let scoped = await load();
-    scoped.accountStorage.setItem("hub.appearance.v3", "a-look");
-    expect(local.getItem(`a.${SLOT_A}.hub.appearance.v3`)).toBe("a-look");
-    expect(local.getItem("hub.appearance.v3")).toBeNull();
-    expect(scoped.accountStorage.getItem("hub.appearance.v3")).toBe("a-look");
+    scoped.accountStorage.setItem("hub.appearance.sample", "a-look");
+    expect(local.getItem(`a.${SLOT_A}.hub.appearance.sample`)).toBe("a-look");
+    expect(local.getItem("hub.appearance.sample")).toBeNull();
+    expect(scoped.accountStorage.getItem("hub.appearance.sample")).toBe("a-look");
 
     local.setItem(scoped.ACTIVE_SLOT_KEY, SLOT_B);
     scoped = await load();
-    expect(scoped.accountStorage.getItem("hub.appearance.v3")).toBeNull();
+    expect(scoped.accountStorage.getItem("hub.appearance.sample")).toBeNull();
     scoped.accountStorage.setItem("hub.other", "b");
     scoped.accountStorage.clear();
     expect(local.getItem(`a.${SLOT_B}.hub.other`)).toBeNull();
-    expect(local.getItem(`a.${SLOT_A}.hub.appearance.v3`)).toBe("a-look");
+    expect(local.getItem(`a.${SLOT_A}.hub.appearance.sample`)).toBe("a-look");
     expect(local.getItem(scoped.ACTIVE_SLOT_KEY)).toBe(SLOT_B);
   });
 
@@ -90,15 +90,15 @@ describe("account storage", () => {
 
   it("reads nothing and writes nothing without a slot", async () => {
     const local = memoryStorage();
-    local.setItem("hub.appearance.v3", "shared");
+    local.setItem("hub.appearance.sample", "shared");
     vi.stubGlobal("localStorage", local);
     const { accountStorage, accountSessionStorage, currentSlot } = await load();
     expect(currentSlot()).toBeNull();
-    expect(accountStorage.getItem("hub.appearance.v3")).toBeNull();
-    accountStorage.setItem("hub.appearance.v3", "new");
-    accountSessionStorage.setItem("hub.appearance.v3", "new");
+    expect(accountStorage.getItem("hub.appearance.sample")).toBeNull();
+    accountStorage.setItem("hub.appearance.sample", "new");
+    accountSessionStorage.setItem("hub.appearance.sample", "new");
     expect(local.length).toBe(1);
-    expect(local.getItem("hub.appearance.v3")).toBe("shared");
+    expect(local.getItem("hub.appearance.sample")).toBe("shared");
     expect(accountStorage.length).toBe(0);
   });
 
@@ -155,8 +155,8 @@ describe("the foreign slot sweep", () => {
     const local = useSlot(SLOT_A);
     const session = memoryStorage();
     vi.stubGlobal("sessionStorage", session);
-    local.setItem(`a.${SLOT_A}.hub.appearance.v3`, "a");
-    local.setItem(`a.${SLOT_B}.hub.appearance.v3`, "b");
+    local.setItem(`a.${SLOT_A}.hub.appearance.sample`, "a");
+    local.setItem(`a.${SLOT_B}.hub.appearance.sample`, "b");
     local.setItem("hub.locale.v1", "tr");
     local.setItem("hub.mobile.haptics.v1", "false");
     local.setItem("hub.voice.pushToTalkShortcut.v1", "{}");
@@ -170,9 +170,9 @@ describe("the foreign slot sweep", () => {
     ]);
     const { sweepForeignSlots, ACTIVE_SLOT_KEY } = await load();
     await sweepForeignSlots([SLOT_A]);
-    expect(local.getItem(`a.${SLOT_B}.hub.appearance.v3`)).toBeNull();
+    expect(local.getItem(`a.${SLOT_B}.hub.appearance.sample`)).toBeNull();
     expect(session.getItem(`a.${SLOT_B}.restore`)).toBeNull();
-    expect(local.getItem(`a.${SLOT_A}.hub.appearance.v3`)).toBe("a");
+    expect(local.getItem(`a.${SLOT_A}.hub.appearance.sample`)).toBe("a");
     expect(session.getItem(`a.${SLOT_A}.restore`)).toBe("a");
     expect(local.getItem("hub.locale.v1")).toBe("tr");
     expect(local.getItem("hub.mobile.haptics.v1")).toBe("false");
@@ -183,7 +183,7 @@ describe("the foreign slot sweep", () => {
 
   it("deletes the known databases of a foreign slot where databases cannot be listed", async () => {
     const local = useSlot(SLOT_A);
-    local.setItem(`a.${SLOT_B}.hub.appearance.v3`, "b");
+    local.setItem(`a.${SLOT_B}.hub.appearance.sample`, "b");
     const deleted = fakeIndexedDb([], false);
     const { sweepForeignSlots } = await load();
     await sweepForeignSlots([SLOT_A]);
@@ -200,8 +200,8 @@ describe("a slot's page storage purge", () => {
     const local = useSlot(SLOT_A);
     const session = memoryStorage();
     vi.stubGlobal("sessionStorage", session);
-    local.setItem(`a.${SLOT_A}.hub.appearance.v3`, "a");
-    local.setItem(`a.${SLOT_B}.hub.appearance.v3`, "b");
+    local.setItem(`a.${SLOT_A}.hub.appearance.sample`, "a");
+    local.setItem(`a.${SLOT_B}.hub.appearance.sample`, "b");
     local.setItem("hub.locale.v1", "tr");
     local.setItem("hub.mobile.haptics.v1", "false");
     session.setItem(`a.${SLOT_A}.restore`, "a");
@@ -216,9 +216,9 @@ describe("a slot's page storage purge", () => {
 
     await purgeSlotStorage([SLOT_A]);
 
-    expect(local.getItem(`a.${SLOT_A}.hub.appearance.v3`)).toBeNull();
+    expect(local.getItem(`a.${SLOT_A}.hub.appearance.sample`)).toBeNull();
     expect(session.getItem(`a.${SLOT_A}.restore`)).toBeNull();
-    expect(local.getItem(`a.${SLOT_B}.hub.appearance.v3`)).toBe("b");
+    expect(local.getItem(`a.${SLOT_B}.hub.appearance.sample`)).toBe("b");
     expect(session.getItem(`a.${SLOT_B}.restore`)).toBe("b");
     expect(local.getItem("hub.locale.v1")).toBe("tr");
     expect(local.getItem("hub.mobile.haptics.v1")).toBe("false");

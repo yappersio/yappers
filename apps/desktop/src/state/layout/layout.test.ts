@@ -54,9 +54,9 @@ describe("UI layout schema", () => {
     ).toBeNull();
   });
 
-  it("replaces an older schema version with the default layout", async () => {
+  it("replaces a non-current schema version with the default layout", async () => {
     const current = createDefaultUiLayout("account-a");
-    const v3 = { ...current, schemaVersion: 3, layoutRevision: 11 } as const;
+    const v3 = { ...current, schemaVersion: 0, layoutRevision: 11 } as const;
     const storage = createMemoryStorage();
     storage.values.set("account-a", JSON.stringify(v3));
     const store = createUiLayoutStore(storage);
