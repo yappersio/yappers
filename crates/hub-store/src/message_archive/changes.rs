@@ -41,18 +41,12 @@ use super::{
         CHECKSUM_BYTES, SliceReader, checksum, decode_direction, decode_record, direction_code,
     },
     history::{LogSubject, append_log_in_write},
-    keys::{
-        ACCOUNT_BYTES, DELIVERY_BYTES, conversation_key, decode_sequence, delivery_index_key,
-        record_key,
-    },
+    keys::{ACCOUNT_BYTES, DELIVERY_BYTES, decode_sequence, delivery_index_key, record_key},
     model::{
         ArchivedEdit, ArchivedMessage, EDIT_BINDING_SEQ, MessageArchiveRepository,
         MessageArchiveStoreError,
     },
-    usage::{
-        load_conversation_usage_in_write, load_global_usage_in_write, metadata_from_record,
-        persist_conversation_usage, persist_global_usage, remove_record_in_write,
-    },
+    usage::{metadata_from_record, remove_record_in_write},
 };
 
 /// How many edits, deletes and reactions may wait for their DMs in one conversation.
@@ -747,13 +741,6 @@ pub(crate) fn apply_delete_in_write(
     }
     let record = metadata_from_record(&message, encoded_bytes);
     remove_record_in_write(write, &record)?;
-    let mut global = load_global_usage_in_write(write)?;
-    global.remove(encoded_bytes)?;
-    persist_global_usage(write, global)?;
-    let conversation = conversation_key(message.account_id, message.peer_account_id);
-    let mut usage = load_conversation_usage_in_write(write, conversation)?;
-    usage.remove(encoded_bytes)?;
-    persist_conversation_usage(write, conversation, usage)?;
     take_pending_in_conversation_in_write(
         write,
         change.account_id,

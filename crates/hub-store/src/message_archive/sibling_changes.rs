@@ -22,10 +22,7 @@ use super::{
         decode_conversation_index_key, delivery_index_key, record_key, validate_conversation,
     },
     model::{MessageArchiveRepository, MessageArchiveStoreError},
-    usage::{
-        load_conversation_usage_in_write, load_global_usage_in_write, metadata_from_record,
-        persist_conversation_usage, persist_global_usage, remove_record_in_write,
-    },
+    usage::{metadata_from_record, remove_record_in_write},
 };
 
 const COPIED_TOMBSTONE_CONTEXT: &str = "hub.message-archive-copied-tombstone.v1";
@@ -547,13 +544,6 @@ impl MessageArchiveRepository<'_> {
             }
             known_author = Some(super::changes::author_of(&message));
             remove_record_in_write(write, &metadata_from_record(&message, bytes))?;
-            let mut global = load_global_usage_in_write(write)?;
-            global.remove(bytes)?;
-            persist_global_usage(write, global)?;
-            let key = conversation_key(account, peer);
-            let mut usage = load_conversation_usage_in_write(write, key)?;
-            usage.remove(bytes)?;
-            persist_conversation_usage(write, key, usage)?;
         }
         if let Some(author_account_id) = known_author {
             // Preserve an actually known author using the existing native tombstone encoding.

@@ -1,8 +1,8 @@
 // What a Space invitation card shows and offers for the state it is in (test round 1, T7). Pure:
 // the card asks the backend for the preview (`invitePreviewCache.ts`), this reads the answer.
 //
-//   waiting      the card has not scrolled into view yet, or its answer has not come: Join is
-//                shown but cannot be pressed, and nothing else moves when the answer arrives
+//   notAsked     previews are allowed but the reader has not asked yet: Load preview is shown
+//   waiting      a look is under way: nothing can be pressed until it answers
 //   open         the invitation stands: name, members, who is online, the inviter, when it
 //                ends; Join
 //   member       the reader is in the Space already: its details, and Open
@@ -19,6 +19,7 @@ import type { ScopedJoinHistoryPolicy, ScopedJoinPreview } from "../../bridge/li
 
 export type InviteCardState =
   | { kind: "plain" }
+  | { kind: "notAsked" }
   | { kind: "waiting" }
   | { kind: "answer"; preview: ScopedJoinPreview }
   /** The lookup itself was refused or broke; this is not an answer about the invitation. */
@@ -74,6 +75,8 @@ export function inviteCardFacts(state: InviteCardState, unnamed: (spaceId: strin
   switch (state.kind) {
     case "plain":
       return { ...NO_DETAILS, tone: "plain", action: "join", actionDisabled: false };
+    case "notAsked":
+      return { ...NO_DETAILS, tone: "plain", action: "load", actionDisabled: false };
     case "waiting":
       return { ...NO_DETAILS, tone: "waiting", action: "join", actionDisabled: true };
     case "failed":

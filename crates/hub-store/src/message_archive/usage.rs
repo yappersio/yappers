@@ -9,7 +9,7 @@ use redb::ReadableTable;
 use crate::{StoreError, schema};
 
 use super::{
-    attachments::remove_attachment_rows_in_write,
+    attachments::{delivery_attachment_bytes_in_write, remove_attachment_rows_in_write},
     codec::{
         decode_conversation_usage, decode_global_usage, decode_record, encode_conversation_usage,
         encode_global_usage,
@@ -221,6 +221,11 @@ pub(super) fn remove_record_in_write(
             },
         )?;
     }
+    let attachment_bytes = if record.direction == LocalMessageDirection::Incoming {
+        delivery_attachment_bytes_in_write(write, record.account_id, record.delivery_id)?
+    } else {
+        0
+    };
     remove_attachment_rows_in_write(write, record.account_id, record.delivery_id)?;
     let conversation = conversation_key(record.account_id, record.peer_account_id);
     let mut cursors = write.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)?;
@@ -251,6 +256,15 @@ pub(super) fn remove_record_in_write(
                 .insert(conversation.as_slice(), previous)?;
         }
     }
+    let mut global = load_global_usage_in_write(write)?;
+    global.remove(record.encoded_bytes)?;
+    persist_global_usage(write, global)?;
+    let mut usage = load_conversation_usage_in_write(write, conversation)?;
+    usage.remove(record.encoded_bytes)?;
+    if record.direction == LocalMessageDirection::Incoming {
+        usage.remove_incoming_attachments(attachment_bytes)?;
+    }
+    persist_conversation_usage(write, conversation, usage)?;
     Ok(())
 }
 
