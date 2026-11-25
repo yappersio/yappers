@@ -66,6 +66,7 @@ mod attachment_safety;
 mod attachment_swarm;
 mod attachment_thumbnail;
 mod attachment_upload_progress;
+mod read_receipts;
 pub use attachment_upload_progress::AttachmentUploadProgress;
 mod audio_control_authoring;
 mod audio_runtime;

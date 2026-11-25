@@ -28,9 +28,13 @@ impl DesktopState {
             .ok_or(DesktopStateError::StateUnavailable)
     }
 
-    /// This account's receipt choice, read from the same row the mailbox enforces.
+    /// This account's receipt choice, read from the same row the mailbox enforces after
+    /// applying the latest signed account setting synced from another device.
     pub fn receipt_settings(&self) -> Result<ReceiptSettings, DesktopStateError> {
         let account = self.receipt_account()?;
+        self.app
+            .apply_read_receipts_setting(account)
+            .map_err(|_| DesktopStateError::ReceiptSettingsUnavailable)?;
         let preference = self
             .app
             .store()
@@ -55,6 +59,19 @@ impl DesktopState {
             return Err(DesktopStateError::ReceiptSettingsUnavailable);
         }
         let account = self.receipt_account()?;
+        let device = self
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .map_err(|_| DesktopStateError::ReceiptSettingsUnavailable)?;
+        self.app
+            .account_checkpoints()
+            .publish_read_receipts(
+                device.signing_device(),
+                settings.read_receipts,
+                super::now_ms()?,
+            )
+            .map_err(|_| DesktopStateError::ReceiptSettingsUnavailable)?;
         self.app
             .store()
             .mailbox()
@@ -68,5 +85,15 @@ impl DesktopState {
             )
             .map_err(|_| DesktopStateError::ReceiptSettingsUnavailable)?;
         Ok(settings)
+    }
+
+    /// Applies a setting another device of this account synced, at startup.
+    pub(super) fn apply_receipt_settings(&self) {
+        let Ok(account) = self.receipt_account() else {
+            return;
+        };
+        if let Err(error) = self.app.apply_read_receipts_setting(account) {
+            eprintln!("Hub desktop read receipt setting was not applied: {error}");
+        }
     }
 }

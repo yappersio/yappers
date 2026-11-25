@@ -2378,6 +2378,7 @@ impl DesktopState {
             screen_share,
         };
         state.apply_presence_settings();
+        state.apply_receipt_settings();
         state.apply_mirror_spaces();
         state.apply_space_wake_wakers();
         state.apply_space_relay_trust();
