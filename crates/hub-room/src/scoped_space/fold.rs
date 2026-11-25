@@ -9051,6 +9051,7 @@ fn apply_admitted_governance(
                         epoch_id_body: action.epoch,
                         epoch: action.epoch.epoch,
                         key_commitment: action.epoch.key_commitment,
+                        key_bundle: action.ext.key_bundle,
                         operation_id,
                     },
                 );

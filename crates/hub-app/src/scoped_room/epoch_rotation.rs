@@ -689,12 +689,10 @@ impl ScopedRoomUseCases {
             // A placeholder until the key is known; key derivation ignores it.
             key_commitment: [1; 32],
         };
-        // The independently gated bundle prototype retains its existing per-channel contract.
-        let audience = if bundles {
-            None
-        } else {
-            self.prepare_audience_epoch(device, state, &epoch_body, context, true, now_ms)?
-        };
+        // A public channel rotates the Space's audience root; a private
+        // channel's own epoch can travel as a bundle.
+        let audience =
+            self.prepare_audience_epoch(device, state, &epoch_body, context, true, now_ms)?;
         let epoch_key = match &audience {
             Some(material) => material.key.channel_key(&material.root, &epoch_body)?,
             None => ChannelEpochKey::generate(&mut entropy)?,
@@ -754,7 +752,7 @@ impl ScopedRoomUseCases {
                 account_id,
             });
         }
-        if bundles && grants.len() > 64 {
+        if bundles && audience.is_none() && grants.len() > 64 {
             let bundle = hub_core::key_bundle::KeyBundle::assemble(
                 hub_core::key_bundle::KeyBundleIdentity {
                     room_id,
@@ -1089,6 +1087,13 @@ impl ScopedRoomUseCases {
             } else {
                 Vec::new()
             };
+            // A Space-line row covers every channel. A manager that cannot
+            // read one of them cannot know whether it is exposed, so it must
+            // not clear the row: a manager who can read it keeps the fallback.
+            let unreadable = line == state.space_line()
+                && state.channels().any(|(channel_id, _)| {
+                    !state.is_channel_archived(channel_id) && !reads(channel_id)
+                });
             // The first exposure pass runs unlocked: in the ordinary case a
             // ranked sweep already rotated, and this pass only clears the row.
             let mut exposed = Vec::new();
@@ -1120,9 +1125,9 @@ impl ScopedRoomUseCases {
                 continue;
             }
             if exposed.is_empty() {
-                if young {
-                    // The line is exposed but still inside its coalescing
-                    // window: keep the row for a later pass.
+                if young || unreadable {
+                    // The line is exposed inside its window, or covers a
+                    // channel this manager cannot read: keep the row.
                     continue;
                 }
                 #[cfg(test)]
@@ -1149,6 +1154,9 @@ impl ScopedRoomUseCases {
                 })
                 .collect();
             if exposed.is_empty() {
+                if young || unreadable {
+                    continue;
+                }
                 self.clear_owed_rotation(room_id, line, read)?;
                 continue;
             }
@@ -1206,7 +1214,7 @@ impl ScopedRoomUseCases {
                     }
                 }
             }
-            if !still_exposed && !young {
+            if !still_exposed && !young && !unreadable {
                 self.clear_owed_rotation(room_id, line, read)?;
             }
         }

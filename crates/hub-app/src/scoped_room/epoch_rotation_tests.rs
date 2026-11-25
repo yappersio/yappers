@@ -995,6 +995,110 @@ fn w5_inline_rotation_cost_at_5000_members() {
     assert!(lane_bytes > 4_600_000 && lane_bytes < 4_800_000);
 }
 
+/// Cost round: a 5,000-member rotation's seals exceed half the loss-batch
+/// seal budget, so a Space-scope loss across many private channels can
+/// author at most one full rotation in one batch.
+#[test]
+fn a_5000_member_loss_batch_bounds_rotations_by_seals() {
+    let owner = TestAccount::create("w5-batch-bound-owner");
+    let (room, channel) = room_with_members(&owner, &[], 1_000);
+    let mut others: BTreeSet<_> = (1..5_000u32)
+        .map(|n| {
+            let mut bytes = [0x6f; 32];
+            bytes[..4].copy_from_slice(&n.to_le_bytes());
+            AccountId::from_bytes(bytes)
+        })
+        .collect();
+    others.insert(owner.account_id());
+    let shaped = space_state(&owner, room).with_member_roster_for_test(others.iter().copied());
+    let (_, seals, bytes) = super::denial::rotation_cost_bound_for(&shaped, channel);
+    assert_eq!(seals, 25_000);
+    assert!(bytes <= super::denial::MAX_LOSS_BATCH_ROTATION_BYTES);
+    let mut seal_budget = super::denial::MAX_LOSS_BATCH_SEALS;
+    assert!(seals <= seal_budget, "one full rotation fits");
+    seal_budget -= seals;
+    assert!(
+        seals > seal_budget,
+        "a second full rotation cannot fit the same batch"
+    );
+    let mut byte_budget = super::denial::MAX_LOSS_BATCH_ROTATION_BYTES;
+    byte_budget -= bytes;
+    assert!(bytes > byte_budget, "nor a second full byte budget");
+}
+
+/// Cost round: with bundle custody on, a reader's per-rotation storage is one
+/// own part and its traffic is the header plus one chunk, tens of KB rather
+/// than the inline megabytes. The sealer still performs 25,000 HPKE seals;
+/// this measures a representative batch and extrapolates.
+#[test]
+fn w5_bundle_reader_cost_and_sealer_cpu_at_5000_members() {
+    use hub_core::{
+        channel_epoch_key_grant::CompactKeyGrantAad,
+        ids::{DeviceId, ManifestId},
+        limits::{
+            COMPACT_KEY_GRANT_DEVICE_BYTES, KEY_BUNDLE_CHUNK_BYTES, KEY_BUNDLE_CHUNK_DEVICES,
+            KEY_BUNDLE_CHUNK_REF_BYTES,
+        },
+        wire::WireVersion,
+    };
+    use hub_crypto::{OsEntropy, seal_compact_key_grant};
+
+    let devices = 5_000 * hub_core::limits::KEY_GRANT_DEVICES_PER_ACCOUNT;
+    let chunks = devices.div_ceil(KEY_BUNDLE_CHUNK_DEVICES);
+    assert_eq!(chunks, 196);
+    // The header's exact size from the codec's fixed core and one chunk ref
+    // per chunk: V1 + six selectors + generation/entry-count varints + chunk
+    // count, then each ref.
+    let header_bytes = 1 + 6 * 32 + 5 + 3 + 2 + chunks * KEY_BUNDLE_CHUNK_REF_BYTES;
+    // One reader fetches the header and one chunk; stores only its own part.
+    let traffic = header_bytes + KEY_BUNDLE_CHUNK_BYTES;
+    let part = 32 + (3 * 32 + 5 + 32) + (3 * 32 + 1 + COMPACT_KEY_GRANT_DEVICE_BYTES);
+    assert!(
+        traffic < 64 * 1_024,
+        "per-reader traffic {traffic} bytes must stay in KBs"
+    );
+    assert!(part < 1_024, "per-reader stored part {part} bytes");
+    assert!(header_bytes >= chunks * KEY_BUNDLE_CHUNK_REF_BYTES);
+
+    // Representative HPKE batch; report the extrapolated 25,000-seal CPU.
+    let recipient = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let epoch_key = ChannelEpochKey::generate(&mut OsEntropy).unwrap();
+    let aad = CompactKeyGrantAad {
+        version: WireVersion::new(),
+        epoch_id: ChannelKeyEpochId::from_bytes([7; 32]),
+        grantor_account_id: AccountId::from_bytes([8; 32]),
+        grantor_device_id: DeviceId::from_bytes([9; 32]),
+        grantor_device_generation: 1,
+        grantor_manifest_id: ManifestId::from_bytes([10; 32]),
+        target_account_id: AccountId::from_bytes([11; 32]),
+        target_device_id: recipient.device_id(),
+        target_device_generation: 1,
+        target_manifest_id: ManifestId::from_bytes([12; 32]),
+        target_encryption_key_id: recipient.encryption_key().key_id(),
+        recipient_membership_operation_id: RoomOperationId::from_bytes([13; 32]),
+    };
+    let batch = 200_u32;
+    let started = std::time::Instant::now();
+    for _ in 0..batch {
+        seal_compact_key_grant(
+            recipient.encryption_key().public_key(),
+            &aad,
+            &epoch_key,
+            None,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    }
+    let elapsed = started.elapsed();
+    let extrapolated = elapsed.mul_f64(25_000.0 / f64::from(batch));
+    eprintln!(
+        "W5_BUNDLE_COST devices={devices} chunks={chunks} header_bytes={} chunk_bytes={} traffic_bytes={traffic} part_bytes={part} seals_25k_cpu_ms={}",
+        header_bytes,
+        KEY_BUNDLE_CHUNK_BYTES,
+        extrapolated.as_millis()
+    );
+}
+
 /// Final red-team finding 3: the ten-minute coalescing window holds on the
 /// manager's send path. Leave/rejoin churn inside one window produces no
 /// rotation; the first send after the window rotates once, and churn inside
@@ -1513,6 +1617,57 @@ fn an_unverifiable_epoch_original_sends_with_member_independent_refresh_reads() 
     );
 }
 
+/// Cost round: a public channel's Space root also travels as one bundle at
+/// 65 devices, not as inline seals.
+#[test]
+fn a_65_device_public_root_is_one_bundle_carrier() {
+    use hub_core::room_scoped_control::{
+        DecodedRoomScopedControlAction, decode_room_scoped_control_action,
+    };
+    let owner = TestAccount::create("kb4-root65-owner");
+    let members: Vec<_> = (0..64)
+        .map(|index| TestAccount::create(&format!("kb4-root65-{index}")))
+        .collect();
+    let refs: Vec<_> = members.iter().collect();
+    let (room, channel) = room_with_members(&owner, &refs, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let authority = rooms.local_account_authority(room).unwrap();
+    let state = governance::state(&owner.app, room).unwrap();
+    let prepared = rooms
+        .author_channel_epoch_with_bundles(
+            owner.device(),
+            &authority,
+            &state,
+            channel,
+            &[],
+            10_000,
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        prepared.operations.len(),
+        2,
+        "the root carrier and its bound channel announcement, no seals"
+    );
+    let root = prepared
+        .operations
+        .iter()
+        .find_map(|operation| {
+            decode_room_scoped_control_action(operation)
+                .ok()
+                .and_then(|action| match action {
+                    DecodedRoomScopedControlAction::ChannelKeyEpoch(action)
+                        if action.ext.audience_root.is_some() =>
+                    {
+                        action.ext.key_bundle
+                    }
+                    _ => None,
+                })
+        })
+        .expect("the root carrier names a bundle");
+    assert_ne!(root.hash, [0; 32]);
+}
+
 /// KB4's real sealer at 65 current reader devices, plus the actual
 /// custodian server/reader handlers. No network poll or synthetic grants.
 #[test]
@@ -1528,7 +1683,27 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         .map(|index| TestAccount::create(&format!("kb4-real-65-{index}")))
         .collect();
     let refs: Vec<_> = members.iter().collect();
-    let (room, channel) = room_with_members(&owner, &refs, 1000);
+    let (room, _public) = room_with_members(&owner, &refs, 1000);
+    let before = space_state(&owner, room);
+    let access: Vec<_> = members
+        .iter()
+        .map(|member| {
+            (
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: before
+                        .membership(member.account_id())
+                        .expect("a current member"),
+                },
+                RoomChannelAccessMode::READ_WRITE,
+            )
+        })
+        .collect();
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(owner.device(), room, "private-65", &access, 1_100)
+        .expect("create a private channel for the 64 readers");
     let rooms = owner.app.scoped_rooms();
     let authority = rooms.local_account_authority(room).unwrap();
     let state = governance::state(&owner.app, room).unwrap();
@@ -1564,8 +1739,8 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         rooms
             .resolve_channel_epoch_key(room, channel, owner.device(), epoch)
             .unwrap()
-            .is_none(),
-        "cached plaintext cannot replace the missing durable ORIGINAL"
+            .is_some(),
+        "the sealer may use the key it just authored and cached"
     );
     let mut authorities = BTreeMap::new();
     authorities.insert((room, owner.account_id()), authority);
@@ -1813,6 +1988,37 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
             .unwrap()
             .is_some()
     );
+    // A checkpoint/stub-delivered epoch has no ORIGINAL here, but the reader
+    // still opens its own sealed part by the committed bundle hash.
+    super::key_bundle::hide_originals_for_test(true);
+    let checkpoint_state = governance::state(&reader.app, room).unwrap();
+    let checkpoint_epoch = checkpoint_state
+        .channel_key_epoch_by_id(channel, epoch)
+        .unwrap();
+    assert!(
+        super::key_bundle::open_saved_part(
+            &reader.app,
+            reader.device(),
+            &checkpoint_state,
+            checkpoint_epoch,
+        )
+        .unwrap()
+        .is_some(),
+        "the reader opens its own part after a checkpoint"
+    );
+    // A reader with no part yet and no ORIGINAL asks any holder for the
+    // bundle by the commitment its checkpoint state carries.
+    let late = &members[2];
+    import_scope(&owner, late, room, authoring::channel_scope(room, channel));
+    let (late_queue, mut late_requested) = super::sync::WriterQueue::new_for_test();
+    let mut late_probe = super::sync::BundleReadProbe::new();
+    late_probe.request(&late.app, room, &late_queue).unwrap();
+    let fetched = match late_requested.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::KeyBundleFetch { hash, .. } => hash,
+        other => panic!("checkpoint reader asks for the bundle header, got {other:?}"),
+    };
+    assert_eq!(fetched, commitment.hash);
+    super::key_bundle::hide_originals_for_test(false);
     assert!(
         super::key_bundle::open_part(
             &reader.app,
@@ -1839,10 +2045,11 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
     let mut extra_channels = Vec::new();
     for ordinal in 0..33u64 {
         let extra = rooms
-            .create_channel(
+            .create_channel_with_access(
                 owner.device(),
                 room,
                 &format!("bundle-refill-{ordinal}"),
+                &access,
                 11000 + ordinal * 20,
             )
             .unwrap();

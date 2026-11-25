@@ -1248,7 +1248,7 @@ fn one_pay_rotates_a_public_and_a_private_exposed_channel() {
 /// SEC-1: a private channel the manager does not read is not rotated and
 /// authors nothing; the public channel still rotates and the row clears.
 #[test]
-fn one_pay_skips_a_private_channel_the_manager_does_not_read() {
+fn one_pay_keeps_the_row_for_a_channel_the_manager_cannot_read() {
     let owner = TestAccount::create("sec1-pay-skip-owner");
     let manager = TestAccount::create("sec1-pay-skip-manager");
     let carol = TestAccount::create("sec1-pay-skip-carol");
@@ -1393,8 +1393,36 @@ fn one_pay_skips_a_private_channel_the_manager_does_not_read() {
             .store()
             .room_scoped_owed_rotation_earliest(room_id)
             .expect("read the owed rotation"),
-        None,
-        "the row is cleared"
+        Some(now_ms + 60_000),
+        "the row stays for a manager who can read the private channel"
+    );
+
+    // The owner reads both channels: its own row rotates the private one, and
+    // the kicked member cannot open the new staff epoch.
+    let owner_state = space_state(&owner, room_id);
+    owner
+        .app
+        .store()
+        .record_room_scoped_owed_rotation(room_id, owner_state.space_line(), now_ms + 60_000)
+        .expect("record the owner's row");
+    let staff_before_owner = current_epoch(&owner, room_id, staff);
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("the owner pays the Space line");
+    let staff_after = current_epoch(&owner, room_id, staff);
+    assert_ne!(staff_after, staff_before_owner, "the owner rotates staff");
+    import_channel(&owner, &carol, room_id, staff);
+    import_lane(&owner, &carol, room_id, staff);
+    assert!(
+        carol
+            .app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room_id, staff, carol.device(), staff_after)
+            .expect("resolve the new staff key")
+            .is_none(),
+        "the kicked member cannot read staff after the window"
     );
 }
 

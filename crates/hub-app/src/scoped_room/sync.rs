@@ -11133,13 +11133,33 @@ fn ask_bundle_header(
     action: hub_core::room_scoped_control::ChannelKeyEpochAnnouncementAction,
     grantor: hub_core::channel_epoch_key_grant::KeyGrantor,
 ) -> Result<(), ScopedSyncError> {
-    let hash = action
-        .ext
-        .key_bundle
-        .ok_or(ScopedSyncError::Protocol(
-            "bundle request lacks ORIGINAL commitment",
-        ))?
-        .hash;
+    let commitment = action.ext.key_bundle.ok_or(ScopedSyncError::Protocol(
+        "bundle request lacks ORIGINAL commitment",
+    ))?;
+    ask_bundle_header_for(queue, peer, epoch, commitment, Some(action), Some(grantor))
+}
+
+/// A request for an epoch whose ORIGINAL this device does not hold: the
+/// commitment comes from trusted checkpoint/stub state, and the header's
+/// grantor is checked against the epoch's issuer.
+fn ask_bundle_header_bare(
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    epoch: hub_room::ScopedChannelKeyEpoch,
+    commitment: hub_core::room_scoped_control::ChannelKeyBundleCommitment,
+) -> Result<(), ScopedSyncError> {
+    ask_bundle_header_for(queue, peer, epoch, commitment, None, None)
+}
+
+fn ask_bundle_header_for(
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    epoch: hub_room::ScopedChannelKeyEpoch,
+    commitment: hub_core::room_scoped_control::ChannelKeyBundleCommitment,
+    action: Option<hub_core::room_scoped_control::ChannelKeyEpochAnnouncementAction>,
+    grantor: Option<hub_core::channel_epoch_key_grant::KeyGrantor>,
+) -> Result<(), ScopedSyncError> {
+    let hash = commitment.hash;
     if peer.bundle_headers.contains_key(&hash) || peer.bundle_headers.len() >= 32 {
         return Ok(());
     }
@@ -11153,6 +11173,7 @@ fn ask_bundle_header(
             super::key_bundle::Pending {
                 epoch,
                 action,
+                commitment,
                 grantor,
                 header: None,
             },
@@ -11225,6 +11246,15 @@ fn refill_bundle_headers(
                 .hash;
             ask_bundle_header(queue, peer, epoch.clone(), action, grantor)?;
             if !peer.bundle_headers.contains_key(&hash) {
+                peer.bundle_refill_due = Some(now + Duration::from_secs(1));
+                return Ok(());
+            }
+        } else if let Some(commitment) = epoch.key_bundle {
+            // A checkpoint- or stub-delivered epoch: its trusted state names
+            // the bundle, so the reader can still ask any holder for its own
+            // part.
+            ask_bundle_header_bare(queue, peer, epoch.clone(), commitment)?;
+            if !peer.bundle_headers.contains_key(&commitment.hash) {
                 peer.bundle_refill_due = Some(now + Duration::from_secs(1));
                 return Ok(());
             }
@@ -11450,7 +11480,19 @@ fn receive_own_bundle_part(
         else {
             return Ok(());
         };
-        if !super::key_bundle::verified_header(&header, bytes, &epoch, &action, grantor) {
+        let verified = match (action.as_ref(), grantor) {
+            (Some(action), Some(grantor)) => {
+                super::key_bundle::verified_header(&header, bytes, &epoch, action, grantor)
+            }
+            _ => super::key_bundle::verified_header_for_commitment(
+                &header,
+                bytes,
+                &epoch,
+                &pending.commitment,
+                None,
+            ),
+        };
+        if !verified {
             return Ok(());
         }
         let Some(chunk) = header.chunk_for(device.device_id()) else {
@@ -11491,7 +11533,18 @@ fn receive_own_bundle_part(
         return Ok(());
     };
     let state = governance::state(app, room)?;
-    let Some(key) = super::key_bundle::open_part(app, device, &state, &epoch, &part)? else {
+    let key = match (action.as_ref(), grantor) {
+        (Some(_), Some(_)) => super::key_bundle::open_part(app, device, &state, &epoch, &part)?,
+        _ => super::key_bundle::open_part_with_commitment(
+            app,
+            device,
+            &state,
+            &epoch,
+            &part,
+            &pending.commitment,
+        )?,
+    };
+    let Some(key) = key else {
         return Ok(());
     };
     super::key_bundle::note_verified_own_chunk(app, &state, &epoch, header, &chunk, bytes)?;

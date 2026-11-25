@@ -38,6 +38,12 @@ use crate::ScopedRejectReason;
 /// a compaction kept ([`Graph::compact`]).
 pub(super) type NodeId = usize;
 
+/// The most epoch announcements a line's `EpochLine` watch keeps. The
+/// second-INITIAL rule scans this bucket; older settled epochs beyond the cap
+/// cannot change its answer once an earlier effective one is present, and the
+/// cap keeps a rotation O(1) rather than O(line length).
+pub(super) const EPOCH_LINE_WATCH_CAP: usize = 64;
+
 /// What a judgment reads: one record by id, or the bucket of every present
 /// record writing one subject or one family of subjects. A record whose
 /// presence or verdict changes re-judges its readers.
@@ -2350,6 +2356,14 @@ impl Graph {
         #[cfg(test)]
         let touched_started = std::time::Instant::now();
         for watch in self.touched(node).into_iter().filter(Watch::has_bucket) {
+            if matches!(watch, Watch::EpochLine(_))
+                && self
+                    .buckets
+                    .get(&watch)
+                    .is_some_and(|bucket| bucket.len() >= EPOCH_LINE_WATCH_CAP)
+            {
+                continue;
+            }
             self.buckets.entry(watch).or_default().push(node);
         }
         #[cfg(test)]

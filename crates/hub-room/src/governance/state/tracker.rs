@@ -2154,6 +2154,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                         epoch_id_body: announcement.epoch,
                         epoch: announcement.epoch.epoch,
                         key_commitment: announcement.epoch.key_commitment,
+                        key_bundle: announcement.ext.key_bundle,
                         operation_id,
                     }),
                 ));

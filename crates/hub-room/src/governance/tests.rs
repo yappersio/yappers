@@ -7451,6 +7451,44 @@ fn a_same_id_epoch_with_a_different_ext_is_not_a_second_effective_epoch() {
     let _ = (member, third, first_id);
 }
 
+/// Cost round: the line's epoch watch is capped, so a rotation's second-
+/// INITIAL read stays bounded instead of scanning every epoch of a long-lived
+/// line.
+#[test]
+fn an_epoch_line_watch_stays_bounded() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 88, reader_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let (mut previous, _, mut body) =
+        channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
+    for epoch in 2..=70 {
+        let (next, _, next_body) = channel_epoch(
+            &mut story,
+            0,
+            channel,
+            epoch,
+            Some(body),
+            None,
+            vec![previous],
+        );
+        previous = next;
+        body = next_body;
+    }
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        evaluator.epoch_line_watch_len(channel),
+        crate::governance::EPOCH_LINE_WATCH_CAP
+    );
+    let _ = (member, third);
+}
+
 /// Final red-team finding 4: a second INITIAL epoch on a line that already
 /// has one is refused, exactly as the fold refuses it. A stale manager
 /// device that does not know the first epoch cannot replace the line.

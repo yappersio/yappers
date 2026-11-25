@@ -490,6 +490,47 @@ impl ScopedRoomUseCases {
         action.ext.audience = Some(binding);
         action.ext.audience_root = Some(material.root.clone());
         let author = self.local_account_authority(state.room_id())?;
+        let mut grants = Vec::new();
+        for (account, membership) in state.members() {
+            let recipient = match self.resolve_authority(state.room_id(), account) {
+                Ok(recipient) => recipient,
+                Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
+                Err(error) => return Err(error),
+            };
+            grants.extend(seal_root_to_account(
+                device, &author, state, &material, &recipient, membership,
+            )?);
+        }
+        // The Space root seals to every member. Above a small bundle, publish
+        // them as one root bundle so each reader stores only its own part.
+        let bundle = if super::key_bundle::BUNDLE_ROTATIONS_ENABLED && grants.len() > 64 {
+            Some(
+                hub_core::key_bundle::KeyBundle::assemble(
+                    hub_core::key_bundle::KeyBundleIdentity {
+                        room_id: state.room_id(),
+                        line_id: line,
+                        epoch_id: material.binding.epoch,
+                        sealer: hub_core::channel_epoch_key_grant::KeyGrantor {
+                            account_id: author.account_id(),
+                            device_id: device.device_id(),
+                            device_generation: device.generation(),
+                            manifest_id: author.current_manifest().manifest_id,
+                        },
+                    },
+                    grants.iter().map(|grant| grant.entry.clone()).collect(),
+                )
+                .map_err(|_| {
+                    ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload)
+                })?,
+            )
+        } else {
+            None
+        };
+        if let Some(bundle) = &bundle {
+            action.ext.key_bundle = Some(bundle.commitment().map_err(|_| {
+                ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload)
+            })?);
+        }
         let control =
             hub_core::room_scoped_control::RoomScopedControlAction::channel_key_epoch(&action)?
                 .anchored(material.root.anchor.clone());
@@ -502,32 +543,50 @@ impl ScopedRoomUseCases {
             pending,
             now_ms,
         )?;
-        let mut batch = pending.to_vec();
-        batch.push(announcement.clone());
-        let mut grants = Vec::new();
-        for (account, membership) in state.members() {
-            let recipient = match self.resolve_authority(state.room_id(), account) {
-                Ok(recipient) => recipient,
-                Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
-                Err(error) => return Err(error),
-            };
-            grants.extend(seal_root_to_account(
-                device, &author, state, &material, &recipient, membership,
-            )?);
+        if let Some(bundle) = &bundle {
+            self.app.store().put_room_scoped_key_bundle(
+                state.room_id(),
+                line,
+                bundle,
+                u64::from(material.root.epoch.epoch),
+            )?;
+            if let Some(index) = bundle.header.chunk_for(device.device_id()) {
+                let chunk = hub_core::codec::decode_canonical_body::<
+                    hub_core::key_bundle::KeyBundleChunk,
+                >(&bundle.chunks[index])?;
+                if let Some(part) = super::key_bundle::own_part(
+                    &bundle.header,
+                    &chunk,
+                    index,
+                    &bundle.chunks[index],
+                    device.device_id(),
+                ) {
+                    self.app.store().put_room_scoped_key_part(
+                        state.room_id(),
+                        line,
+                        material.binding.epoch,
+                        &part,
+                    )?;
+                }
+            }
+            material.operations.push(announcement.clone());
+        } else {
+            let mut batch = pending.to_vec();
+            batch.push(announcement.clone());
+            let sealed = authoring::author_keys_sealed_operations_with_root(
+                &self.app,
+                device,
+                &author,
+                state,
+                channel.channel_id,
+                &batch,
+                grants,
+                now_ms,
+                Some(material.root.root_id),
+            )?;
+            material.operations.push(announcement.clone());
+            material.operations.extend(sealed);
         }
-        let sealed = authoring::author_keys_sealed_operations_with_root(
-            &self.app,
-            device,
-            &author,
-            state,
-            channel.channel_id,
-            &batch,
-            grants,
-            now_ms,
-            Some(material.root.root_id),
-        )?;
-        material.operations.push(announcement.clone());
-        material.operations.extend(sealed);
         material.binding.operation = Some(announcement.unsigned.operation_id);
         material.binding.policy_stamp = state.channel_policy_stamp(channel.channel_id);
         Ok(Some(material))

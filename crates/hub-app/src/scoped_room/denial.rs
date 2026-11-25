@@ -146,7 +146,11 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
-    limits::{ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS},
+    limits::{
+        KEY_BUNDLE_CHUNK_BYTES, KEY_BUNDLE_CHUNK_DEVICES, KEY_BUNDLE_CHUNK_REF_BYTES,
+        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_CHAIN_CUTOFFS,
+        ROOM_SCOPED_KEYS_SEALED_V2_GROUPS, ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES,
+    },
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
     room_scoped_control::{
@@ -181,6 +185,17 @@ type ChannelStateAndLanes = (Arc<GovernanceState>, BTreeSet<(AccountId, RoomOper
 /// records for hundreds of holders in many channels -- is refused up front
 /// rather than failing its commit after holding the room's lock for seconds.
 pub(super) const MAX_LOSS_BATCH_OPERATIONS: usize = 5_000;
+
+/// The most HPKE seals one loss batch may author across all its rotations:
+/// one full 5,000-member design-point rotation. A second rotation in the same
+/// batch would cross it, so a Space-scope loss across many private channels
+/// rotates at most the first and leaves the rest to later windows.
+pub(super) const MAX_LOSS_BATCH_SEALS: usize = 25_000;
+
+/// The most rotation bytes one loss batch may author: one inline 5,000-member
+/// rotation's ~4.7 MB with headroom. The bundle path stores far less lane
+/// content; the seal bound is its primary bound.
+pub(super) const MAX_LOSS_BATCH_ROTATION_BYTES: usize = 8 * 1024 * 1024;
 
 /// A loss by a `manage_channels` holder rotates in its own batch only when its
 /// line's current epoch was announced more than this long before the loss;
@@ -776,6 +791,8 @@ impl ScopedRoomUseCases {
         let mut rotated_keys = Vec::new();
         let mut left_exposed = false;
         let mut rotation_budget = loss_batch_limit().saturating_sub(planned);
+        let mut seal_budget = MAX_LOSS_BATCH_SEALS;
+        let mut byte_budget = MAX_LOSS_BATCH_ROTATION_BYTES;
         let (channels, mut recorded) = (seen.len(), 0);
         for channel_id in seen {
             let all_losses_here = record_every_loss && Some(channel_id) == sync_channel;
@@ -796,10 +813,16 @@ impl ScopedRoomUseCases {
                 });
             }
             // Counted before anything is sealed: the announcement, a lane
-            // opening and one seal per group of readers' accounts.
+            // opening, one seal per reader device and the lane or bundle
+            // bytes. Operations alone would let 61 private channels of 5,000
+            // members fit the 5,000-operation budget while authoring 1.5M
+            // seals; the seal and byte budgets stop that.
+            let (ops, seals, bytes) = self.rotation_cost_bound(room_id, channel_id)?;
             let rotates_here = rotate
                 && !left_exposed
-                && self.rotation_ops_bound(room_id, channel_id)? <= rotation_budget;
+                && ops <= rotation_budget
+                && seals <= seal_budget
+                && bytes <= byte_budget;
             left_exposed |= rotate && !rotates_here;
             if rotates_here
                 && let Some(epoch) = self.rotate_exposed_channel(
@@ -807,6 +830,8 @@ impl ScopedRoomUseCases {
                 )?
             {
                 rotation_budget = rotation_budget.saturating_sub(epoch.operations.len());
+                seal_budget = seal_budget.saturating_sub(seals);
+                byte_budget = byte_budget.saturating_sub(bytes);
                 context.extend(epoch.operations);
                 rotated_keys.push((epoch.epoch_id, epoch.epoch_key));
             }
@@ -854,20 +879,13 @@ impl ScopedRoomUseCases {
     /// announcement, a writer-lane opening and one `KEYS_SEALED_V2` per
     /// [`ROOM_SCOPED_KEYS_SEALED_V2_GROUPS`] reading accounts -- read from the
     /// governance alone, before any key is sealed.
-    fn rotation_ops_bound(
+    fn rotation_cost_bound(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
-    ) -> Result<usize, ScopedRoomError> {
+    ) -> Result<(usize, usize, usize), ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
-        let readers = state
-            .members()
-            .filter(|(account_id, _)| state.channel_lane_basis(channel_id, *account_id).is_some())
-            .count();
-        Ok(
-            2 + usize::from(state.channel_audience(channel_id).is_some())
-                + readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS),
-        )
+        Ok(rotation_cost_bound_for(&state, channel_id))
     }
 
     /// Completes, in `channel_id`, every loss whose author could not record
@@ -1211,6 +1229,38 @@ pub(super) fn lane_cutoffs(heads: ChainHeads) -> RoomScopedChainCutoffs {
         chains.sort_unstable_by_key(RoomScopedChainCutoff::chain);
     }
     BoundedVec::new(chains).expect("at most ROOM_SCOPED_CHAIN_CUTOFFS chains")
+}
+
+/// The operations, HPKE seals and lane bytes a rotation of `channel_id` may
+/// author, from governance alone. Seals count the design-point maximum of
+/// [`KEY_GRANT_DEVICES_PER_ACCOUNT`] devices per current member; bytes are the
+/// inline lane groups, or the bundle header and chunks when bundle custody is
+/// on.
+pub(super) fn rotation_cost_bound_for(
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+) -> (usize, usize, usize) {
+    let readers = state
+        .members()
+        .filter(|(account_id, _)| state.channel_lane_basis(channel_id, *account_id).is_some())
+        .count();
+    let groups = readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS);
+    let ops = 2 + usize::from(state.channel_audience(channel_id).is_some()) + groups;
+    let seals = readers.saturating_mul(KEY_GRANT_DEVICES_PER_ACCOUNT);
+    let bundle =
+        super::key_bundle::BUNDLE_ROTATIONS_ENABLED && readers > ROOM_SCOPED_KEYS_SEALED_V2_GROUPS;
+    let bytes = if bundle {
+        let chunks = seals.div_ceil(KEY_BUNDLE_CHUNK_DEVICES);
+        1 + 6 * 32
+            + 5
+            + 3
+            + 2
+            + chunks * KEY_BUNDLE_CHUNK_REF_BYTES
+            + chunks * KEY_BUNDLE_CHUNK_BYTES
+    } else {
+        groups * ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES
+    };
+    (ops, seals, bytes)
 }
 
 #[cfg(test)]
