@@ -48,6 +48,17 @@ pub struct LifeLedger {
     /// Every plan device ever seen, including removed ones, so a seen event
     /// can still be attributed.
     pub device_accounts: BTreeMap<String, String>,
+    /// Plan devices a `remove_device` took out of the account. Their own
+    /// snapshots still list themselves active; the oracle does not compare
+    /// that stale list, but still checks their messages and contacts.
+    pub removed_devices: BTreeSet<String>,
+    /// App device ids a failed spare pairing left half-registered on the
+    /// account. They are not expected devices; ignoring them is not a pass
+    /// for any planned device.
+    pub ignored_device_ids: BTreeSet<String>,
+    /// Bot clock minus this machine's clock, by plan device. Empty on one
+    /// host; the multihost fleet hook fills it before comparisons.
+    pub clock_offsets: BTreeMap<String, i64>,
     pub findings: Vec<Finding>,
     pub checkpoints: Vec<CheckpointRecord>,
 }
@@ -65,6 +76,8 @@ pub struct LifeActionRecord {
     /// `ok`, `skipped`, `failed` or `ambiguous`.
     pub outcome: String,
     pub detail: Option<String>,
+    /// A required oracle probe; a non-ok outcome is a hard coverage finding.
+    pub required: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -94,7 +107,6 @@ pub struct BlockRecord {
     pub probe_outcome: String,
     pub friend_request_refused: Option<bool>,
     pub unblocked_at: Option<u64>,
-    pub refriended_at: Option<u64>,
     pub after_unblock_nonce: Option<String>,
     pub after_unblock_at: Option<u64>,
 }
@@ -177,9 +189,6 @@ pub struct MessageRecord {
     /// `ok`, `failed`, `ambiguous` or `skipped`.
     pub outcome: String,
     pub error: Option<String>,
-    pub edit_nonce: Option<String>,
-    pub reaction: Option<String>,
-    pub deleted_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -221,6 +230,8 @@ pub struct JoinRecord {
     /// or `skipped`.
     pub outcome: String,
     pub link_found: bool,
+    /// What the plan expected, independent of what the bot did.
+    pub expected_join: bool,
     pub admin_decision: Option<String>,
     pub error: Option<String>,
     pub pre_join_nonce: Option<String>,
@@ -246,6 +257,8 @@ pub struct RemovalRecord {
     pub new_link_nonce: Option<String>,
     pub new_joined_at: Option<u64>,
     pub new_joined: Option<bool>,
+    /// The plan expects a successful new-link rejoin.
+    pub new_expected: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -391,6 +404,23 @@ pub fn pending_key(requester: &str, target: &str) -> String {
 
 /// A hard finding with the evidence the brief asks for: who, what, when,
 /// expected and seen.
+pub fn soft(
+    category: &str,
+    device: Option<&str>,
+    account: Option<&str>,
+    item: Option<&str>,
+    detail: String,
+) -> Finding {
+    Finding {
+        category: category.to_owned(),
+        hard: false,
+        device: device.map(str::to_owned),
+        account: account.map(str::to_owned),
+        item: item.map(str::to_owned),
+        detail,
+    }
+}
+
 pub fn hard(
     category: &str,
     device: Option<&str>,

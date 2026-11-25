@@ -215,7 +215,6 @@ fn permanent(code: &str) -> bool {
             | "scoped_invalid_input"
             | "pairing_device_limit"
             | "held_revision_changed"
-            | "scoped_not_found"
     ) || code.starts_with("invalid_")
         || code.ends_with("_too_long")
 }

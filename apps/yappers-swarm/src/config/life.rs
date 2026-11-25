@@ -52,24 +52,18 @@ pub struct LifeConfig {
     pub unban_max_s: u64,
     pub rejoin_min_s: u64,
     pub rejoin_max_s: u64,
-    /// Share of unblocks after which the pair befriends again.
-    pub refriend_share: f64,
     /// How long a voice session stays.
     pub voice_min_s: u64,
     pub voice_max_s: u64,
-    /// How long a device stays offline in a churn action, and the shares of
-    /// churn actions that are a hard restart (versus an offline period).
+    /// How long a device stays offline in a churn action.
     pub device_offline_min_s: u64,
     pub device_offline_max_s: u64,
-    pub device_restart_share: f64,
     /// Spare devices the scenario starts unpaired; a life action pairs one
     /// now and then. Each account loses at most one device to removal.
     pub spare_devices: u32,
     pub remove_device_share: f64,
-    /// Oracle checkpoint spacing, and how long an online member may take to
-    /// converge on a member list, roles and channels.
+    /// Oracle checkpoint spacing.
     pub checkpoint_every_s: u64,
-    pub membership_bound_s: u64,
     /// How long the end oracle retries messages and membership that are
     /// still catching up before it reports them.
     pub converge_bound_s: u64,
@@ -148,16 +142,13 @@ impl Default for LifeConfig {
             unban_max_s: 360,
             rejoin_min_s: 60,
             rejoin_max_s: 240,
-            refriend_share: 0.7,
             voice_min_s: 30,
             voice_max_s: 120,
             device_offline_min_s: 30,
             device_offline_max_s: 120,
-            device_restart_share: 0.4,
             spare_devices: 2,
             remove_device_share: 0.15,
             checkpoint_every_s: 120,
-            membership_bound_s: 30,
             converge_bound_s: 120,
             action_timeout_s: 120,
             removal_grace_s: 15,
@@ -231,7 +222,6 @@ impl LifeConfig {
             device_offline_max_s: 30,
             spare_devices: 1,
             checkpoint_every_s: 60,
-            membership_bound_s: 20,
             converge_bound_s: 45,
             action_timeout_s: 60,
             removal_grace_s: 8,

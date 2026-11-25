@@ -28,6 +28,8 @@ pub struct LifeReport {
     pub blocks: usize,
     pub removals: usize,
     pub checkpoints: usize,
+    pub required_actions: usize,
+    pub required_not_run: usize,
     pub findings: Vec<Finding>,
 }
 
@@ -92,8 +94,35 @@ pub fn analyze(
             _ => {}
         }
     }
+    let required_actions = ledger
+        .actions
+        .iter()
+        .filter(|action| action.required)
+        .count();
+    let required_not_run = ledger
+        .actions
+        .iter()
+        .filter(|action| action.required && action.outcome != "ok")
+        .count();
+    for action in ledger
+        .actions
+        .iter()
+        .filter(|action| action.required && action.outcome.is_empty())
+    {
+        findings.push(super::ledger::hard(
+            "life_probe_not_run",
+            None,
+            None,
+            None,
+            format!(
+                "required {} never finished; the run ended while it was still waiting",
+                action.kind
+            ),
+        ));
+    }
+    let pass = !findings.iter().any(|finding| finding.hard) && required_not_run == 0;
     LifeReport {
-        pass: !findings.iter().any(|finding| finding.hard),
+        pass,
         actions,
         messages: ledger.messages.len(),
         links: ledger.links.len(),
@@ -101,6 +130,8 @@ pub fn analyze(
         blocks: ledger.blocks.len(),
         removals: ledger.removals.len(),
         checkpoints: ledger.checkpoints.len(),
+        required_actions,
+        required_not_run,
         findings,
     }
 }
@@ -123,6 +154,8 @@ pub fn attach(
         "blocks": report.blocks,
         "removals": report.removals,
         "checkpoints": report.checkpoints,
+        "requiredActions": report.required_actions,
+        "requiredNotRun": report.required_not_run,
         "actions": report.actions,
         "findings": report.findings,
     });

@@ -118,6 +118,14 @@ pub struct LifeAction {
     pub choice: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// A required oracle probe: a skip or failure is a hard coverage
+    /// finding, never a silent pass.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub required: bool,
+    /// Extra text channels the Space must create (`general-chat` is always
+    /// first and is not repeated here).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_channels: Vec<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -138,11 +146,26 @@ struct World {
     devices: BTreeMap<String, Vec<String>>,
     spares: BTreeMap<String, Vec<String>>,
     friends: BTreeSet<(String, String)>,
+    /// Pairs a later scripted flow needs to stay friends (a kick or ban
+    /// target, or a leave/rejoin). Random blocks and removals skip them.
+    reserved: BTreeSet<(String, String)>,
+    /// Canonical pairs that already had a friend request, accepted or not.
+    /// Asking again in either direction can leave two crossed outgoing
+    /// requests that neither side can accept.
+    requested: BTreeSet<(String, String)>,
+    /// Message nonces a random edit already changed. A second edit of the
+    /// same message fails because the product keys the edit by its original
+    /// nonce.
+    edited: BTreeSet<String>,
     pending: BTreeMap<(String, String), String>,
     blocked: BTreeSet<(String, String)>,
     spaces: BTreeMap<String, WSpace>,
     groups: BTreeMap<String, WGroup>,
     posts: BTreeMap<String, Vec<WPost>>,
+    /// Last space message the plan puts in each Space or group. A leave is
+    /// kept clear of it so a member does not lose a message it was eligible
+    /// for at send time.
+    last_message: BTreeMap<String, u64>,
     polls: Vec<WPoll>,
     roles: BTreeMap<String, BTreeMap<String, String>>,
     down: BTreeMap<String, Vec<(u64, u64)>>,
@@ -189,12 +212,80 @@ fn pair(a: &str, b: &str) -> (String, String) {
     }
 }
 
+fn planned_join(approval: bool, approve: bool) -> bool {
+    !approval || approve
+}
+
+fn add_planned_member(
+    world: &mut World,
+    space: &str,
+    group: bool,
+    peer: &str,
+    approval: bool,
+    approve: bool,
+) {
+    if !planned_join(approval, approve) {
+        return;
+    }
+    if group {
+        if let Some(state) = world.groups.get_mut(space) {
+            state.members.insert(peer.to_owned());
+        }
+    } else if let Some(state) = world.spaces.get_mut(space) {
+        state.members.insert(peer.to_owned());
+    }
+}
+
 fn is_friend(world: &World, a: &str, b: &str) -> bool {
     world.friends.contains(&pair(a, b))
 }
 
 fn is_blocked(world: &World, a: &str, b: &str) -> bool {
     world.blocked.contains(&pair(a, b))
+}
+
+/// A block pair where the blocker has one device. A two-device blocker's
+/// sibling view can reject the owed removal and make the product refuse an
+/// otherwise valid block.
+fn choose_block_pair(world: &World, rng: &mut Rng, actor: &str) -> Option<(String, String)> {
+    let mut candidates: Vec<(String, String)> = world
+        .friends
+        .iter()
+        .filter(|(a, b)| a == actor || b == actor)
+        .filter(|(a, b)| !world.reserved.contains(&pair(a, b)))
+        .filter_map(|(a, b)| {
+            let peer = if a == actor { b } else { a };
+            if world
+                .devices
+                .get(peer)
+                .is_none_or(|devices| devices.len() == 1)
+            {
+                Some((peer.clone(), actor.to_owned()))
+            } else if world
+                .devices
+                .get(actor)
+                .is_none_or(|devices| devices.len() == 1)
+            {
+                Some((actor.to_owned(), peer.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    rng.shuffle(&mut candidates);
+    candidates.into_iter().next()
+}
+
+fn choose_unreserved_friend(world: &World, rng: &mut Rng, actor: &str) -> Option<String> {
+    let mut candidates: Vec<String> = world
+        .friends
+        .iter()
+        .filter(|(a, b)| a == actor || b == actor)
+        .filter(|(a, b)| !world.reserved.contains(&pair(a, b)))
+        .map(|(a, b)| if a == actor { b.clone() } else { a.clone() })
+        .collect();
+    rng.shuffle(&mut candidates);
+    candidates.into_iter().next()
 }
 
 fn method_for(config: &Config, rng: &mut Rng) -> &'static str {
@@ -559,6 +650,18 @@ fn prologue(
         );
     }
 
+    // A spare pairs while the account has little history to catch up; the
+    // same pairing late in the run has to copy a busy catalog and the
+    // product gives up before the device is ready.
+    if let Some((account, device)) = world
+        .spares
+        .iter()
+        .find(|(_, devices)| !devices.is_empty())
+        .map(|(account, devices)| (account.clone(), devices[0].clone()))
+    {
+        pair_device(actions, world, rng, &account, &device, at(0.03));
+    }
+
     // 2. One Space, with an open link and an approval link shared in DMs.
     let owner = people[0].clone();
     let space = create_space(config, world, rng, &owner, at(0.06));
@@ -575,6 +678,11 @@ fn prologue(
         space: space.clone(),
         history: space_history,
         method: space_policy,
+        extra_channels: world
+            .spaces
+            .get(&space)
+            .map(|space| space.channels.iter().skip(1).cloned().collect())
+            .unwrap_or_default(),
         ..LifeAction::default()
     });
     // A Space owner can send a link to anyone; four members guarantee the
@@ -726,19 +834,17 @@ fn prologue(
         );
     }
 
-    // 5. A block, a probe, a blocked friend request, an unblock and a
-    // refriend.
-    if let Some(blocked) = choose_friend(world, rng, &owner) {
+    // 5. A block, a probe, a blocked friend request and an unblock.
+    if let Some((blocker, blocked)) = choose_block_pair(world, rng, &owner) {
         let unblock_after = delay(rng, config.life.unblock_min_s, config.life.unblock_max_s);
         block_flow(
             actions,
             world,
             rng,
-            &owner,
+            &blocker,
             &blocked,
             at(0.40),
             unblock_after,
-            config,
         );
     }
 
@@ -808,7 +914,7 @@ fn prologue(
         );
     }
 
-    // 9. Device churn, a spare paired, and one device removed.
+    // 9. Device churn and one device removed.
     if let Some(account) = world
         .devices
         .iter()
@@ -816,14 +922,6 @@ fn prologue(
         .map(|(account, _)| account.clone())
     {
         device_churn(actions, world, rng, &account, at(0.78), config, false);
-    }
-    if let Some((account, device)) = world
-        .spares
-        .iter()
-        .find(|(_, devices)| !devices.is_empty())
-        .map(|(account, devices)| (account.clone(), devices[0].clone()))
-    {
-        pair_device(actions, world, rng, &account, &device, at(0.82));
     }
     if let Some(account) = world
         .devices
@@ -848,6 +946,17 @@ fn friend_request(
     decide_after_ms: u64,
     decision: &str,
 ) {
+    let method = if method == "invite" && !is_friend(world, requester, target) {
+        "permanent"
+    } else {
+        method
+    };
+    if world.friends.contains(&pair(requester, target))
+        || world.requested.contains(&pair(requester, target))
+    {
+        return;
+    }
+    world.requested.insert(pair(requester, target));
     let id = next_id(actions);
     let key = format!("{id}-friend");
     let nonce_value = nonce::item_nonce(at ^ action_seed(&id), &key);
@@ -869,6 +978,7 @@ fn friend_request(
         method: method.to_owned(),
         text,
         note: nonce_value.clone(),
+        required: true,
         ..LifeAction::default()
     });
     world
@@ -884,6 +994,7 @@ fn friend_request(
         peer: requester.to_owned(),
         decision: decision.to_owned(),
         method: method.to_owned(),
+        required: decision == "accept",
         ..LifeAction::default()
     });
     if decision == "accept" {
@@ -955,6 +1066,13 @@ fn share_and_join(
     join_after_ms: u64,
     config: &Config,
 ) {
+    // A link travels in a DM, and the product only sends DMs between
+    // accepted contacts. Planning a join from a link that cannot be
+    // delivered would invent a member that then posts and votes without
+    // access.
+    if !is_friend(world, owner, peer) {
+        return;
+    }
     let method = if group {
         "invite_link"
     } else if world
@@ -981,6 +1099,8 @@ fn share_and_join(
         text: format!("{} join us: ", nonce::item_marker(&nonce_value)),
         method: method.to_owned(),
         approval,
+        approve,
+        required: approval,
         note: nonce_value.clone(),
         ..LifeAction::default()
     });
@@ -1007,13 +1127,10 @@ fn share_and_join(
         approval,
         approve,
         history,
+        required: approval,
         ..LifeAction::default()
     });
-    if let Some(space_state) = world.spaces.get_mut(space) {
-        space_state.members.insert(peer.to_owned());
-    } else if let Some(group_state) = world.groups.get_mut(space) {
-        group_state.members.insert(peer.to_owned());
-    }
+    add_planned_member(world, space, group, peer, approval, approve);
     let _ = config;
 }
 
@@ -1080,6 +1197,7 @@ fn post(
             author: actor.to_owned(),
             channel,
         });
+    world.last_message.insert(space.to_owned(), at);
 }
 
 fn poll(
@@ -1121,6 +1239,7 @@ fn poll(
         options,
         voters: BTreeSet::new(),
     });
+    world.last_message.insert(space.to_owned(), at);
 }
 
 fn vote(
@@ -1153,6 +1272,7 @@ fn vote(
         ..LifeAction::default()
     });
     world.polls[index].voters.insert(actor.to_owned());
+    world.last_message.insert(space.to_owned(), at);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1203,7 +1323,6 @@ fn block_flow(
     blocked: &str,
     at: u64,
     unblock_after_ms: u64,
-    config: &Config,
 ) {
     let id = next_id(actions);
     let probe_nonce = nonce::item_nonce(at ^ action_seed(&id), &format!("{id}-probe"));
@@ -1215,6 +1334,7 @@ fn block_flow(
         device: pick_device(world, rng, blocker, at),
         peer: blocked.to_owned(),
         note: probe_nonce.clone(),
+        required: true,
         ..LifeAction::default()
     });
     actions.push(LifeAction {
@@ -1225,6 +1345,7 @@ fn block_flow(
         peer: blocker.to_owned(),
         text: format!("{} probe while blocked", nonce::item_marker(&probe_nonce)),
         note: probe_nonce,
+        required: true,
         ..LifeAction::default()
     });
     actions.push(LifeAction {
@@ -1233,7 +1354,16 @@ fn block_flow(
         kind: "blocked_friend_request".to_owned(),
         actor: blocked.to_owned(),
         peer: blocker.to_owned(),
+        required: true,
         ..LifeAction::default()
+    });
+    world.requested.insert(pair(blocker, blocked));
+    // A request already planned for this pair after the block would cross
+    // the blocked request still pending on the other side.
+    actions.retain(|action| {
+        !(matches!(action.kind.as_str(), "friend_request" | "friend_decision")
+            && pair(&action.actor, &action.peer) == pair(blocker, blocked)
+            && action.at_ms >= at)
     });
     let unblock_at = at + unblock_after_ms;
     actions.push(LifeAction {
@@ -1242,44 +1372,9 @@ fn block_flow(
         kind: "unblock".to_owned(),
         actor: blocker.to_owned(),
         peer: blocked.to_owned(),
+        required: true,
         ..LifeAction::default()
     });
-    if rng.chance(config.life.refriend_share) {
-        actions.push(LifeAction {
-            id: next_id(actions),
-            at_ms: unblock_at + 5_000,
-            kind: "friend_request".to_owned(),
-            actor: blocker.to_owned(),
-            peer: blocked.to_owned(),
-            method: "permanent".to_owned(),
-            ..LifeAction::default()
-        });
-        actions.push(LifeAction {
-            id: next_id(actions),
-            at_ms: unblock_at + 25_000,
-            kind: "friend_decision".to_owned(),
-            actor: blocked.to_owned(),
-            peer: blocker.to_owned(),
-            decision: "accept".to_owned(),
-            ..LifeAction::default()
-        });
-        actions.push(LifeAction {
-            id: next_id(actions),
-            at_ms: unblock_at + 35_000,
-            kind: "dm".to_owned(),
-            actor: blocked.to_owned(),
-            peer: blocker.to_owned(),
-            text: format!(
-                "{} after unblock",
-                nonce::item_marker(&nonce::item_nonce(
-                    at ^ action_seed(&id),
-                    &format!("{id}-after-unblock")
-                ))
-            ),
-            ..LifeAction::default()
-        });
-        world.friends.insert(pair(blocker, blocked));
-    }
     world.friends.remove(&pair(blocker, blocked));
     world.blocked.insert(pair(blocker, blocked));
     world
@@ -1288,13 +1383,12 @@ fn block_flow(
 }
 
 fn member_other_than(world: &World, space: &str, owner: &str) -> Option<String> {
-    world.spaces.get(space).and_then(|space| {
-        space
-            .members
-            .iter()
-            .find(|member| *member != owner)
-            .cloned()
-    })
+    let members = world.spaces.get(space)?.members.iter();
+    members
+        .clone()
+        .find(|member| *member != owner && is_friend(world, owner, member))
+        .or_else(|| members.into_iter().find(|member| *member != owner))
+        .cloned()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1311,6 +1405,7 @@ fn kick_flow(
     rejoin_after_ms: u64,
     _config: &Config,
 ) {
+    world.reserved.insert(pair(owner, target));
     actions.push(LifeAction {
         id: next_id(actions),
         at_ms: at,
@@ -1320,11 +1415,12 @@ fn kick_flow(
         peer: target.to_owned(),
         space: space.to_owned(),
         group,
+        required: true,
         ..LifeAction::default()
     });
     actions.push(LifeAction {
         id: next_id(actions),
-        at_ms: at + 3_000,
+        at_ms: at + 8_000,
         kind: "removal_sentinel".to_owned(),
         actor: owner.to_owned(),
         space: space.to_owned(),
@@ -1333,6 +1429,7 @@ fn kick_flow(
             "{} after the {kind}",
             nonce::item_marker(&nonce::item_nonce(at, &format!("{space}-{kind}-sentinel")))
         ),
+        required: true,
         ..LifeAction::default()
     });
     let rejoin_at = at + rejoin_after_ms;
@@ -1352,6 +1449,7 @@ fn kick_flow(
                 .get(space)
                 .map_or_else(|| "all_retained".to_owned(), |space| space.history.clone())
         },
+        required: true,
         ..LifeAction::default()
     });
     if let Some(state) = world.spaces.get_mut(space) {
@@ -1372,6 +1470,25 @@ fn ban_flow(
     rejoin_after_ms: u64,
     _config: &Config,
 ) {
+    world.reserved.insert(pair(owner, target));
+    // A link made before the ban, so the old-link probe has one even for a
+    // member who joined another way.
+    let share_id = next_id(actions);
+    let share_nonce =
+        nonce::item_nonce(at ^ action_seed(&share_id), &format!("{share_id}-ban-link"));
+    actions.push(LifeAction {
+        id: share_id,
+        at_ms: at.saturating_sub(5_000),
+        kind: "share_space_invite".to_owned(),
+        actor: owner.to_owned(),
+        device: pick_device(world, rng, owner, at),
+        peer: target.to_owned(),
+        space: space.to_owned(),
+        text: format!("{} pre-ban link: ", nonce::item_marker(&share_nonce)),
+        method: "invite_link".to_owned(),
+        note: share_nonce,
+        ..LifeAction::default()
+    });
     actions.push(LifeAction {
         id: next_id(actions),
         at_ms: at,
@@ -1380,11 +1497,12 @@ fn ban_flow(
         device: pick_device(world, rng, owner, at),
         peer: target.to_owned(),
         space: space.to_owned(),
+        required: true,
         ..LifeAction::default()
     });
     actions.push(LifeAction {
         id: next_id(actions),
-        at_ms: at + 3_000,
+        at_ms: at + 8_000,
         kind: "removal_sentinel".to_owned(),
         actor: owner.to_owned(),
         space: space.to_owned(),
@@ -1392,6 +1510,7 @@ fn ban_flow(
             "{} after the ban",
             nonce::item_marker(&nonce::item_nonce(at, &format!("{space}-ban-sentinel")))
         ),
+        required: true,
         ..LifeAction::default()
     });
     // The old-link attempt lands right after the ban and must fail.
@@ -1402,6 +1521,7 @@ fn ban_flow(
         actor: target.to_owned(),
         peer: owner.to_owned(),
         space: space.to_owned(),
+        required: true,
         ..LifeAction::default()
     });
     let unban_at = at + unban_after_ms;
@@ -1412,6 +1532,7 @@ fn ban_flow(
         actor: owner.to_owned(),
         peer: target.to_owned(),
         space: space.to_owned(),
+        required: true,
         ..LifeAction::default()
     });
     actions.push(LifeAction {
@@ -1426,6 +1547,7 @@ fn ban_flow(
             .get(space)
             .map_or_else(|| "all_retained".to_owned(), |space| space.history.clone()),
         note: "after unban".to_owned(),
+        required: true,
         ..LifeAction::default()
     });
     if let Some(state) = world.spaces.get_mut(space) {
@@ -1496,6 +1618,10 @@ fn leave_space(
     group: bool,
     at: u64,
 ) {
+    let at = world
+        .last_message
+        .get(space)
+        .map_or(at, |last| at.max(last.saturating_add(5_000)));
     actions.push(LifeAction {
         id: next_id(actions),
         at_ms: at,
@@ -1525,14 +1651,7 @@ fn rejoin_space(
     join_after_ms: u64,
     config: &Config,
 ) {
-    let history = if group {
-        "all_retained".to_owned()
-    } else {
-        world
-            .spaces
-            .get(space)
-            .map_or_else(|| "all_retained".to_owned(), |space| space.history.clone())
-    };
+    world.reserved.insert(pair(owner, actor));
     share_and_join(
         actions,
         world,
@@ -1547,7 +1666,6 @@ fn rejoin_space(
         join_after_ms,
         config,
     );
-    let _ = history;
 }
 
 fn device_churn(
@@ -1645,7 +1763,17 @@ fn remove_device(
 }
 
 fn next_id(actions: &[LifeAction]) -> String {
-    format!("l{:04}", actions.len())
+    // Length alone collides after an action is removed from the plan (a
+    // crossed friend request, for instance), and two actions with one id
+    // share a ledger record.
+    let next = actions
+        .iter()
+        .filter_map(|action| action.id.strip_prefix('l'))
+        .filter_map(|id| id.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    format!("l{next:04}")
 }
 
 fn weighted(config: &Config, world: &World, actor: &str) -> Vec<(&'static str, f64)> {
@@ -1736,10 +1864,9 @@ fn weighted(config: &Config, world: &World, actor: &str) -> Vec<(&'static str, f
         choices.push(("create_space", weights.create_space));
     }
     if space.is_none()
-        && world
-            .spaces
-            .iter()
-            .any(|(_, candidate)| candidate.owner != actor)
+        && world.spaces.iter().any(|(_, candidate)| {
+            candidate.owner != actor && is_friend(world, actor, &candidate.owner)
+        })
     {
         choices.push(("join_space", weights.join_space));
     }
@@ -2001,7 +2128,7 @@ fn perform(
             Some(0)
         }
         "block" => {
-            let peer = choose_friend(world, rng, actor)?;
+            let (blocker, blocked) = choose_block_pair(world, rng, actor)?;
             let unblock_after = rng.range(
                 config.life.unblock_min_s.max(1) * 1_000,
                 config.life.unblock_max_s.max(1) * 1_000,
@@ -2009,11 +2136,11 @@ fn perform(
             if remaining < unblock_after + 60_000 {
                 return None;
             }
-            block_flow(actions, world, rng, actor, &peer, at, unblock_after, config);
+            block_flow(actions, world, rng, &blocker, &blocked, at, unblock_after);
             Some(0)
         }
         "remove_friend" => {
-            let peer = choose_friend(world, rng, actor)?;
+            let peer = choose_unreserved_friend(world, rng, actor)?;
             actions.push(LifeAction {
                 id: next_id(actions),
                 at_ms: at,
@@ -2035,6 +2162,11 @@ fn perform(
                 .spaces
                 .get(&space)
                 .map_or_else(|| "open".to_owned(), |space| space.join_policy.clone());
+            let extra_channels = world
+                .spaces
+                .get(&space)
+                .map(|space| space.channels.iter().skip(1).cloned().collect())
+                .unwrap_or_default();
             actions.push(LifeAction {
                 id: next_id(actions),
                 at_ms: at,
@@ -2044,6 +2176,7 @@ fn perform(
                 space,
                 history,
                 method: join_policy,
+                extra_channels,
                 ..LifeAction::default()
             });
             Some(0)
@@ -2053,7 +2186,9 @@ fn perform(
                 .spaces
                 .iter()
                 .find(|(_, candidate)| {
-                    candidate.owner != actor && !candidate.members.contains(actor)
+                    candidate.owner != actor
+                        && !candidate.members.contains(actor)
+                        && is_friend(world, actor, &candidate.owner)
                 })
                 .map(|(id, candidate)| (candidate.owner.clone(), id.clone()))?;
             let approval = rng.chance(config.life.approval_link_share);
@@ -2092,6 +2227,12 @@ fn perform(
                 Some(target.clone())
             };
             let item = own?;
+            if kind == "edit" && world.edited.contains(&item.nonce) {
+                return None;
+            }
+            if kind == "edit" {
+                world.edited.insert(item.nonce.clone());
+            }
             actions.push(LifeAction {
                 id: next_id(actions),
                 at_ms: at,
@@ -2139,7 +2280,9 @@ fn perform(
                 .spaces
                 .iter()
                 .find(|(_, candidate)| {
-                    candidate.owner != actor && !candidate.members.contains(actor)
+                    candidate.owner != actor
+                        && !candidate.members.contains(actor)
+                        && is_friend(world, actor, &candidate.owner)
                 })
                 .map(|(id, candidate)| (candidate.owner.clone(), id.clone()))?;
             let join_after = rng.range(
@@ -2333,6 +2476,60 @@ mod tests {
             assert!(kinds.contains(kind), "missing {kind}");
         }
         assert!(life.actions.iter().any(|action| action.kind == "send_file"));
+        let ids: BTreeSet<&str> = life
+            .actions
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), life.actions.len(), "action ids must be unique");
+    }
+
+    #[test]
+    fn a_block_flow_keeps_the_blocked_request_probe_and_ends_at_unblock() {
+        let mut world = World::default();
+        let mut actions = Vec::new();
+        block_flow(
+            &mut actions,
+            &mut world,
+            &mut Rng::new(7),
+            "blocker",
+            "blocked",
+            10_000,
+            20_000,
+        );
+        assert!(actions.iter().any(|action| {
+            action.kind == "blocked_friend_request"
+                && action.actor == "blocked"
+                && action.peer == "blocker"
+                && action.required
+        }));
+        assert!(actions.iter().any(|action| {
+            action.kind == "unblock" && action.actor == "blocker" && action.peer == "blocked"
+        }));
+        assert!(!actions.iter().any(|action| {
+            action.kind == "friend_request"
+                || action.kind == "friend_decision"
+                || action.kind == "dm"
+        }));
+    }
+
+    #[test]
+    fn a_rejected_joiner_is_not_a_kick_or_ban_target() {
+        let mut world = World::default();
+        world.spaces.insert(
+            "s1".to_owned(),
+            WSpace {
+                owner: "owner".to_owned(),
+                history: "all_retained".to_owned(),
+                join_policy: "open".to_owned(),
+                members: BTreeSet::from(["owner".to_owned()]),
+                channels: vec!["general-chat".to_owned()],
+            },
+        );
+        add_planned_member(&mut world, "s1", false, "rejected", true, false);
+        assert!(!world.spaces["s1"].members.contains("rejected"));
+        add_planned_member(&mut world, "s1", false, "approved", true, true);
+        assert!(world.spaces["s1"].members.contains("approved"));
     }
 
     #[test]

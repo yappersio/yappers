@@ -8,7 +8,30 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::orch::{life::ledger::RemovalRecord, verify::Finding};
 
-use super::ledger::{BlockRecord, hard};
+use super::ledger::{BlockRecord, MemberState, hard};
+
+/// Whether a member may hold a message signed at `sent_at`, by the Space or
+/// group history policy and the member's own join/leave/removal times.
+#[must_use]
+pub fn history_allows(history: &str, member: &MemberState, sent_at: u64, group: bool) -> bool {
+    // `from_grant` is the product's `last_7_days` window: a message sent
+    // shortly before the join is part of the granted history, not a leak.
+    const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+    let full = group || matches!(history, "all_retained" | "full");
+    let joined_at = member.joined_at.unwrap_or(0);
+    let in_window = sent_at.saturating_add(WEEK_MS) >= joined_at;
+    if member.current() {
+        return full || in_window;
+    }
+    let left = member.left_at.into_iter().chain(member.removed_at).max();
+    let before_leave = left.is_none_or(|left| sent_at <= left);
+    before_leave
+        && (if full {
+            joined_at <= sent_at
+        } else {
+            in_window
+        })
+}
 
 /// Whether a contacts list holds a pending or accepted request from `peer`.
 #[must_use]
@@ -77,7 +100,7 @@ pub fn check_block(block: &BlockRecord, observation: &BlockObservation) -> Vec<F
                 Some(&block.blocker),
                 block.after_unblock_nonce.as_deref(),
                 format!(
-                    "{} unblocked {} at {}; after the refriend the blocked account's DM is missing on {} of {} blocker device(s) (missing {})",
+                    "{} unblocked {} at {}; after the unblock the blocked account's DM is missing on {} of {} blocker device(s) (missing {})",
                     block.blocker,
                     block.blocked,
                     block.unblocked_at.unwrap_or_default(),
@@ -142,7 +165,7 @@ pub fn check_removal(record: &RemovalRecord, observation: &RemovalObservation) -
             ),
         ));
     }
-    if observation.new_expected && observation.new_joined != Some(true) {
+    if (observation.new_expected || record.new_expected) && observation.new_joined != Some(true) {
         findings.push(hard(
             "life_unban_rejoin",
             None,
@@ -166,6 +189,7 @@ pub struct LinkJoinObservation {
     /// The share action never produced a link (its DM failed).
     pub no_link: bool,
     pub joined: bool,
+    /// The plan's expectation, not the observed outcome.
     pub expect_joined: bool,
     pub actual_space: Option<String>,
     /// A message sent before the join, and whether the joiner's device shows
@@ -231,7 +255,10 @@ pub fn check_link_join(
         ));
     }
     if let Some(visible) = observation.pre_join_visible {
-        let expected = observation.expected_history != "from_grant";
+        // Both history policies grant a message sent minutes before the
+        // join: `from_grant` is the product's last-seven-days window, and
+        // `all_retained` grants everything.
+        let expected = true;
         if visible != expected {
             findings.push(hard(
                 "life_join_history",
@@ -433,6 +460,26 @@ mod tests {
     }
 
     #[test]
+    fn a_kick_that_did_not_land_is_a_finding() {
+        // The kick is recorded, but the target still reads a message posted
+        // after it: the removal did not take effect on its device.
+        let findings = check_removal(
+            &removal("kick"),
+            &RemovalObservation {
+                sentinel_seen: vec!["a01-d1".to_owned()],
+                new_joined: Some(true),
+                new_expected: true,
+                ..RemovalObservation::default()
+            },
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| { finding.category == "life_removed_read" && finding.hard })
+        );
+    }
+
+    #[test]
     fn a_banned_members_old_link_is_void_and_a_new_link_works() {
         let old = check_removal(
             &removal("ban"),
@@ -456,6 +503,87 @@ mod tests {
         );
         assert_eq!(new.len(), 1);
         assert_eq!(new[0].category, "life_unban_rejoin");
+    }
+
+    #[test]
+    fn an_undeliverable_new_link_after_unban_is_a_finding() {
+        let mut record = removal("ban");
+        record.new_expected = true;
+        let findings = check_removal(
+            &record,
+            &RemovalObservation {
+                old_link_joined: Some(false),
+                new_joined: None,
+                new_expected: true,
+                ..RemovalObservation::default()
+            },
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.category == "life_unban_rejoin")
+        );
+    }
+
+    #[test]
+    fn a_targeted_invite_old_link_rejoin_is_a_ban_finding() {
+        let findings = check_removal(
+            &removal("ban"),
+            &RemovalObservation {
+                old_link_joined: Some(true),
+                new_joined: Some(true),
+                new_expected: true,
+                ..RemovalObservation::default()
+            },
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.category == "life_ban_old_link")
+        );
+    }
+
+    #[test]
+    fn a_planned_approval_that_is_rejected_is_a_link_finding() {
+        let findings = check_link_join(
+            "a01",
+            "s1",
+            Some("space-1"),
+            &LinkJoinObservation {
+                link_found: true,
+                joined: false,
+                expect_joined: true,
+                expected_history: "all_retained".to_owned(),
+                ..LinkJoinObservation::default()
+            },
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.category == "life_link_join")
+        );
+    }
+
+    #[test]
+    fn a_member_list_that_has_not_converged_is_a_finding() {
+        let expectation = MembershipExpectation {
+            space: "s1".to_owned(),
+            members: BTreeSet::from(["a00".to_owned(), "a01".to_owned()]),
+            roles: BTreeMap::new(),
+            channels: BTreeSet::new(),
+        };
+        let observation = MembershipObservation {
+            device: "a00-d1".to_owned(),
+            account: "a00".to_owned(),
+            listed: true,
+            members: BTreeSet::from(["a00".to_owned()]),
+            ..MembershipObservation::default()
+        };
+        assert!(
+            check_membership(&expectation, &observation)
+                .iter()
+                .any(|finding| finding.category == "life_membership")
+        );
     }
 
     #[test]
@@ -485,7 +613,7 @@ mod tests {
                 expect_joined: true,
                 actual_space: Some("space-1".to_owned()),
                 pre_join_nonce: Some("before".to_owned()),
-                pre_join_visible: Some(false),
+                pre_join_visible: Some(true),
                 expected_history: "from_grant".to_owned(),
             },
         );
@@ -501,7 +629,7 @@ mod tests {
                 expect_joined: true,
                 actual_space: Some("space-1".to_owned()),
                 pre_join_nonce: Some("before".to_owned()),
-                pre_join_visible: Some(true),
+                pre_join_visible: Some(false),
                 expected_history: "from_grant".to_owned(),
             },
         );
@@ -547,6 +675,24 @@ mod tests {
         assert!(contact_lists_request(&contacts, "peer-b"));
         assert!(contact_lists_request(&contacts, "peer-c"));
         assert!(!contact_lists_request(&contacts, "peer-d"));
+    }
+
+    #[test]
+    fn a_left_group_member_cannot_read_post_leave_messages() {
+        let member = MemberState {
+            joined_at: Some(100),
+            left_at: Some(200),
+            ..MemberState::default()
+        };
+        assert!(history_allows("full", &member, 150, true));
+        assert!(!history_allows("full", &member, 250, true));
+        let joined = MemberState {
+            joined_at: Some(7 * 24 * 60 * 60 * 1_000 + 300),
+            ..MemberState::default()
+        };
+        assert!(history_allows("full", &joined, 150, true));
+        assert!(!history_allows("from_grant", &joined, 150, false));
+        assert!(history_allows("from_grant", &joined, 350, false));
     }
 
     #[test]

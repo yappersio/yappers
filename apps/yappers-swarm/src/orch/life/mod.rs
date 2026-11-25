@@ -24,13 +24,14 @@ use std::{
 };
 
 use hub_app::{SCOPED_INVITE_LINK_PREFIX, SCOPED_JOIN_LINK_PREFIX};
+use hub_core::friend_invite::FRIEND_INVITE_PREFIX;
 use serde_json::{Value, json};
 
 use self::{
     ledger::{
         BlockRecord, CheckpointRecord, JoinRecord, LifeActionRecord, LifeGroup, LifeLedger,
-        LifeSpace, LinkRecord, MemberState, MessageRecord, PollRecord, RemovalRecord,
-        SharedLifeLedger, VoiceRecord, hard,
+        LifeSpace, LinkRecord, MemberState, MessageRecord, PendingRecord, PollRecord,
+        RemovalRecord, SharedLifeLedger, VoiceRecord, hard, soft,
     },
     oracle::{
         BlockObservation, LinkJoinObservation, MembershipExpectation, MembershipObservation,
@@ -127,6 +128,43 @@ impl Life {
         Self::progress(&exec, "activity done");
     }
 
+    fn sync_expectations(&self, exec: &Exec) {
+        let life = self.lock();
+        let mut main = main_ledger::lock(&exec.ledger);
+        let mut devices = BTreeMap::new();
+        for (account, plan_devices) in &life.devices {
+            let mut ids = BTreeSet::new();
+            for device in plan_devices {
+                if let Some(record) = main.devices.get(device)
+                    && let Some(id) = &record.device_id
+                {
+                    ids.insert(id.clone());
+                }
+            }
+            devices.insert(account.clone(), ids);
+        }
+        let paired: BTreeSet<&String> = life.devices.values().flatten().collect();
+        let unpaired = self
+            .plan
+            .spares
+            .iter()
+            .map(|spare| spare.device.clone())
+            .filter(|device| !paired.contains(device))
+            .collect();
+        let mut friends: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (a, b) in &life.friends {
+            if let (Some(a_id), Some(b_id)) = (life.account_ids.get(a), life.account_ids.get(b)) {
+                friends.entry(a.clone()).or_default().insert(b_id.clone());
+                friends.entry(b.clone()).or_default().insert(a_id.clone());
+            }
+        }
+        main.life_devices = devices;
+        main.life_friends = friends;
+        main.life_unpaired = unpaired;
+        main.life_removed_devices = life.removed_devices.clone();
+        main.life_ignored_device_ids = life.ignored_device_ids.clone();
+    }
+
     fn seed(&self, exec: &Exec) {
         let main = main_ledger::lock(&exec.ledger);
         let mut ledger = self.lock();
@@ -192,6 +230,9 @@ impl Life {
                 },
             );
         }
+        drop(ledger);
+        drop(main);
+        self.sync_expectations(exec);
     }
 
     async fn run_action(self: &Arc<Self>, exec: &Arc<Exec>, action: LifeAction) {
@@ -205,6 +246,7 @@ impl Life {
                 device: action.device.clone(),
                 planned_at: action.at_ms,
                 started_at: Some(now_ms()),
+                required: action.required,
                 ..LifeActionRecord::default()
             });
         }
@@ -221,10 +263,21 @@ impl Life {
             )),
         };
         let at = now_ms();
+        let (outcome, finding) = classify_life_result(&action.kind, action.required, &result);
         let mut ledger = self.lock();
-        match result {
-            Ok(detail) => ledger.action_done(&action.id, None, "ok", detail, at),
-            Err(detail) => ledger.action_done(&action.id, None, "skipped", Some(detail), at),
+        ledger.action_done(
+            &action.id,
+            None,
+            &outcome,
+            result
+                .as_ref()
+                .err()
+                .cloned()
+                .or_else(|| result.as_ref().ok().and_then(std::clone::Clone::clone)),
+            at,
+        );
+        if let Some(finding) = finding {
+            ledger.findings.push(finding);
         }
     }
 
@@ -241,7 +294,10 @@ impl Life {
             "join_from_message" => self.join_from_message(exec, action).await,
             "create_space" => self.create_space(exec, action).await,
             "create_group" => self.create_group(exec, action).await,
-            "dm" | "send_file" => self.send_dm(exec, action).await,
+            "dm" => self.send_dm(exec, action).await,
+            // A file in a Space or group is a channel message, not a DM.
+            "send_file" if action.space.is_empty() => self.send_dm(exec, action).await,
+            "send_file" => self.send_space(exec, action).await,
             "post" | "reply" | "group_message" => self.send_space(exec, action).await,
             "react" | "edit" => self.change_message(exec, action).await,
             "create_poll" => self.create_poll(exec, action).await,
@@ -435,21 +491,49 @@ impl Life {
     #[allow(clippy::too_many_arguments)]
     fn register_item(
         &self,
-        _exec: &Exec,
-        _kind: &str,
-        _nonce_value: &str,
-        _from: &str,
-        _to: Option<&str>,
-        _space: Option<&str>,
-        _channel: Option<&str>,
-        _text: &str,
-        _files: &[PlanFile],
-        _sent_at: u64,
-        _done_at: u64,
-        _forbidden: bool,
+        exec: &Exec,
+        kind: &str,
+        nonce_value: &str,
+        from: &str,
+        to: Option<&str>,
+        space: Option<&str>,
+        channel: Option<&str>,
+        text: &str,
+        files: &[PlanFile],
+        sent_at: u64,
+        done_at: u64,
+        forbidden: bool,
     ) {
-        // The life ledger is the only item ledger for this loop; the fixed
-        // verifier is told to leave life markers alone.
+        let mut item = main_ledger::ItemRecord {
+            key: format!("life-{nonce_value}"),
+            nonce: nonce_value.to_owned(),
+            kind: kind.to_owned(),
+            from: from.to_owned(),
+            to: to.map(str::to_owned),
+            space: space.map(str::to_owned),
+            channel: channel.map(str::to_owned),
+            text: text.to_owned(),
+            outcome: "life".to_owned(),
+            sent_at: Some(sent_at),
+            done_at: Some(done_at),
+            forbidden_for_recipient: forbidden,
+            note: Some("life mode: judged by the life oracle".to_owned()),
+            files: files
+                .iter()
+                .map(|file| main_ledger::FileRecord {
+                    name: file.name.clone(),
+                    size: file.size,
+                    sha256: crate::files::random_sha256(file.seed, file.size),
+                })
+                .collect(),
+            ..main_ledger::ItemRecord::default()
+        };
+        if !forbidden {
+            item.forbidden_for_recipient = false;
+        }
+        main_ledger::lock(&exec.ledger)
+            .items
+            .insert(item.nonce.clone(), item);
     }
 
     fn seen_snapshot(exec: &Exec) -> BTreeMap<(String, String), u64> {
@@ -463,6 +547,17 @@ impl Life {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// MULTIHOST HOOK: `feat/swarm-multihost` records `BotSlot::clock_offset`;
+    /// its `Fleet::device_clock_offsets()` should fill `clock_offsets` here
+    /// before the life comparisons. On master the map is empty (one host, 0).
+    fn local_ms(&self, device: Option<&str>, at: u64) -> u64 {
+        let offset = device
+            .and_then(|device| self.lock().clock_offsets.get(device).copied())
+            .unwrap_or(0);
+        let local = i128::from(at) - i128::from(offset);
+        u64::try_from(local.max(0)).unwrap_or(u64::MAX)
     }
 
     fn account_of(&self, device: &str) -> String {
@@ -507,6 +602,50 @@ impl Life {
         }
     }
 
+    /// A DM that meets a contact whose device is restarting fails at
+    /// authoring time; the same message succeeds once the device is back.
+    /// Retry only those transient delivery answers.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_dm_retrying(
+        &self,
+        exec: &Arc<Exec>,
+        id: &str,
+        account: &str,
+        device: Option<&str>,
+        peer: &str,
+        text: &str,
+        wait: Duration,
+    ) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let result = self
+                .act(
+                    exec,
+                    "life_dm_retry",
+                    id,
+                    account,
+                    device,
+                    "send_dm",
+                    json!({ "peer": peer, "text": text }),
+                    exec.command_timeout(),
+                    Retry::Safe,
+                )
+                .await;
+            match result {
+                Ok(_) => return Ok(()),
+                Err(error)
+                    if matches!(
+                        error.as_str(),
+                        "packet_delivery_failed" | "bot_offline" | "timeout"
+                    ) && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     async fn send_dm(
         &self,
         exec: &Arc<Exec>,
@@ -538,8 +677,8 @@ impl Life {
         } else {
             Duration::from_secs(self.config.timeouts.attachment_s)
         };
-        let done = self
-            .act(
+        let done = if action.files.is_empty() {
+            self.act(
                 exec,
                 "life_dm",
                 &action.id,
@@ -550,7 +689,38 @@ impl Life {
                 timeout,
                 Retry::Safe,
             )
-            .await?;
+            .await?
+        } else {
+            // A just-restarted contact can answer the attachment path with
+            // an internal error before its routes settle; the same files
+            // send once it does.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let result = self
+                    .act(
+                        exec,
+                        "life_dm",
+                        &action.id,
+                        &action.actor,
+                        action.device.as_deref(),
+                        cmd,
+                        args.clone(),
+                        timeout,
+                        Retry::Safe,
+                    )
+                    .await;
+                match result {
+                    Ok(done) => break done,
+                    Err(error)
+                        if error == "dm_attachment_internal"
+                            && tokio::time::Instant::now() < deadline =>
+                    {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
         self.register_item(
             exec,
             "dm",
@@ -840,62 +1010,115 @@ impl Life {
         let Some(_pending) = pending else {
             return Err("no pending request".to_owned());
         };
-        match action.decision.as_str() {
-            "accept" => {
-                let Some(requester) = self.real(exec, &action.peer) else {
-                    return Err("account_missing".to_owned());
-                };
-                self.act(
-                    exec,
-                    "life_accept_friend",
-                    &action.id,
-                    &action.actor,
-                    None,
-                    "accept_friend",
-                    json!({ "peer": requester }),
-                    exec.command_timeout(),
-                    Retry::Always,
-                )
+        if action.decision == "ignore" {
+            if let Some(pending) = self
+                .lock()
+                .pending
+                .get_mut(&ledger::pending_key(&action.peer, &action.actor))
+            {
+                pending.ignored = true;
+            }
+            return Ok(Some("ignored".to_owned()));
+        }
+        let Some(requester) = self.real(exec, &action.peer) else {
+            return Err("account_missing".to_owned());
+        };
+        let device = self
+            .online_device(exec, &action.actor, None, Duration::from_secs(30))
+            .await
+            .ok_or("bot_offline")?;
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_secs(self.config.timeouts.request_arrival_s.min(60));
+        loop {
+            let contacts = self
+                .call(exec, &device, "contacts", json!({}), exec.command_timeout())
                 .await?;
+            let listed = contacts["contacts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|contact| contact["accountId"] == requester.as_str())
+                .and_then(|contact| contact["state"].as_str());
+            match listed {
+                Some("accepted") => {
+                    let mut ledger = self.lock();
+                    ledger.add_friend(&action.actor, &action.peer);
+                    ledger
+                        .pending
+                        .remove(&ledger::pending_key(&action.peer, &action.actor));
+                    return Ok(None);
+                }
+                Some("pending")
+                    if contacts["contacts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|contact| contact["accountId"] == requester.as_str())
+                        .is_some_and(|contact| contact["canAccept"] == true) =>
+                {
+                    break;
+                }
+                Some("pending") => tokio::time::sleep(Duration::from_secs(1)).await,
+                Some("blocked") => return Err("contact_blocked".to_owned()),
+                _ if tokio::time::Instant::now() >= deadline => {
+                    return Err(format!("request_never_listed:{listed:?}"));
+                }
+                _ => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+        let decision = if action.decision == "decline" {
+            "decline_friend"
+        } else {
+            "accept_friend"
+        };
+        let acted = self
+            .act(
+                exec,
+                if action.decision == "decline" {
+                    "life_decline_friend"
+                } else {
+                    "life_accept_friend"
+                },
+                &action.id,
+                &action.actor,
+                Some(&device),
+                decision,
+                json!({ "peer": requester }),
+                exec.command_timeout(),
+                Retry::Always,
+            )
+            .await;
+        if let Err(error) = acted {
+            // The product may have accepted it between the read and the
+            // command (a crossed request); only that is a success.
+            let contacts = self
+                .call(exec, &device, "contacts", json!({}), exec.command_timeout())
+                .await?;
+            let accepted = contacts["contacts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|contact| {
+                    contact["accountId"] == requester.as_str() && contact["state"] == "accepted"
+                });
+            if action.decision == "accept" && accepted {
                 let mut ledger = self.lock();
                 ledger.add_friend(&action.actor, &action.peer);
                 ledger
                     .pending
                     .remove(&ledger::pending_key(&action.peer, &action.actor));
-                Ok(None)
+                return Ok(None);
             }
-            "decline" => {
-                let Some(requester) = self.real(exec, &action.peer) else {
-                    return Err("account_missing".to_owned());
-                };
-                self.act(
-                    exec,
-                    "life_decline_friend",
-                    &action.id,
-                    &action.actor,
-                    None,
-                    "decline_friend",
-                    json!({ "peer": requester }),
-                    exec.command_timeout(),
-                    Retry::Always,
-                )
-                .await?;
-                self.lock()
-                    .pending
-                    .remove(&ledger::pending_key(&action.peer, &action.actor));
-                Ok(None)
-            }
-            _ => {
-                if let Some(pending) = self
-                    .lock()
-                    .pending
-                    .get_mut(&ledger::pending_key(&action.peer, &action.actor))
-                {
-                    pending.ignored = true;
-                }
-                Ok(Some("ignored".to_owned()))
-            }
+            return Err(error);
         }
+        let mut ledger = self.lock();
+        if action.decision == "accept" {
+            ledger.add_friend(&action.actor, &action.peer);
+        }
+        ledger
+            .pending
+            .remove(&ledger::pending_key(&action.peer, &action.actor));
+        Ok(None)
     }
 
     async fn share_space_invite(
@@ -1023,7 +1246,7 @@ impl Life {
         };
         self.register_item(
             exec,
-            if sent_in_group { "group" } else { "dm" },
+            share_message_kind(sent_in_group),
             &nonce_value,
             &action.actor,
             Some(&action.peer),
@@ -1035,12 +1258,12 @@ impl Life {
             sent.answer.finished_ms,
             false,
         );
-        if !action.group {
+        if !sent_in_group {
             let readers =
                 BTreeMap::from([(action.peer.clone(), self.lock().device_set(&action.peer))]);
             self.record_message(MessageRecord {
                 nonce: nonce_value.clone(),
-                kind: "dm".to_owned(),
+                kind: share_message_kind(false).to_owned(),
                 from: action.actor.clone(),
                 to: Some(action.peer.clone()),
                 sent_at: sent.answer.started_ms,
@@ -1052,7 +1275,7 @@ impl Life {
         } else {
             self.record_message(MessageRecord {
                 nonce: nonce_value.clone(),
-                kind: "group".to_owned(),
+                kind: share_message_kind(true).to_owned(),
                 from: action.actor.clone(),
                 space: Some(action.space.clone()),
                 channel: Some(channel_id),
@@ -1289,6 +1512,27 @@ impl Life {
             Err(error) => (false, None, format!("failed: {error}")),
         };
         let joined_at = joined.then(now_ms);
+        // A member rejoining after a leave or removal already had a history
+        // window; a pre-join message from that earlier membership is not a
+        // history violation.
+        let previously_member = {
+            let ledger = self.lock();
+            let member = ledger
+                .spaces
+                .get(&action.space)
+                .and_then(|space| space.members.get(&action.actor))
+                .or_else(|| {
+                    ledger
+                        .groups
+                        .get(&action.space)
+                        .and_then(|group| group.members.get(&action.actor))
+                });
+            member.is_some_and(|member| {
+                member.joined_at.is_some()
+                    || member.left_at.is_some()
+                    || member.removed_at.is_some()
+            })
+        };
         if joined {
             self.add_member(
                 &action.space,
@@ -1299,7 +1543,11 @@ impl Life {
                 Some(&action.item),
             );
         }
-        let pre_join = self.pre_join_check(exec, action, &device).await;
+        let pre_join = if previously_member {
+            (None, None)
+        } else {
+            self.pre_join_check(exec, action, &device).await
+        };
         self.lock().joins.push(JoinRecord {
             message_nonce: action.item.clone(),
             account: action.actor.clone(),
@@ -1311,6 +1559,7 @@ impl Life {
             device: Some(device),
             outcome,
             link_found: true,
+            expected_join: !action.approval || action.approve,
             admin_decision,
             pre_join_nonce: pre_join.0,
             pre_join_visible: pre_join.1,
@@ -1372,7 +1621,7 @@ impl Life {
         if action.group {
             return (None, None);
         }
-        let (space_id, channel_id) = match self.channel(exec, &action.space, action.group, 0) {
+        let (space_id, default_channel) = match self.channel(exec, &action.space, action.group, 0) {
             Ok(value) => value,
             Err(_) => return (None, None),
         };
@@ -1382,12 +1631,17 @@ impl Life {
                 .messages
                 .iter()
                 .filter(|message| message.space.as_deref() == Some(action.space.as_str()))
-                .filter(|message| message.sent_at < now_ms())
+                .filter(|message| self.local_ms(None, message.sent_at) < now_ms())
                 .filter(|message| message.from != action.actor)
                 .max_by_key(|message| message.sent_at)
-                .map(|message| message.nonce.clone())
+                .map(|message| {
+                    (
+                        message.nonce.clone(),
+                        selected_channel(message, &default_channel),
+                    )
+                })
         };
-        let Some(item) = item else {
+        let Some((item, channel_id)) = item else {
             return (None, None);
         };
         let shown = self
@@ -1439,8 +1693,8 @@ impl Life {
                     "name": name,
                     "historyPolicy": action.history,
                     "joinPolicy": action.method,
-                    "extraChannels": [],
-                    "extraVoiceChannels": ["general-voice"],
+                    "extraChannels": action.extra_channels,
+                    "extraVoiceChannels": [],
                 }),
                 exec.command_timeout(),
                 Retry::Never,
@@ -1693,7 +1947,13 @@ impl Life {
         exec: &Arc<Exec>,
         action: &LifeAction,
     ) -> Result<Option<String>, String> {
-        let (space_id, channel_id) = self.channel(exec, &action.space, false, 0)?;
+        let (space_id, _) = self.channel(exec, &action.space, false, 0)?;
+        let channel_id = self
+            .lock()
+            .spaces
+            .get(&action.space)
+            .and_then(|space| space.voice_channels.first().map(|(_, id)| id.clone()))
+            .ok_or("voice_channel_missing")?;
         let device = self
             .online_device(
                 exec,
@@ -1710,18 +1970,33 @@ impl Life {
                 .iter()
                 .any(|voice| voice.space == action.space && voice.joined && !voice.left)
         };
-        self.act(
-            exec,
-            "life_voice_join",
-            &action.id,
-            &action.actor,
-            Some(&device),
-            "voice_join",
-            json!({ "spaceId": space_id, "channelId": channel_id }),
-            exec.command_timeout(),
-            Retry::Safe,
-        )
-        .await?;
+        let mut joined = None;
+        for attempt in 0..20 {
+            let result = self
+                .act(
+                    exec,
+                    "life_voice_join",
+                    &action.id,
+                    &action.actor,
+                    Some(&device),
+                    "voice_join",
+                    json!({ "spaceId": space_id, "channelId": channel_id }),
+                    exec.command_timeout(),
+                    Retry::Safe,
+                )
+                .await;
+            match result {
+                Ok(done) => {
+                    joined = Some(done);
+                    break;
+                }
+                Err(error) if error == "scoped_no_channel_access" && attempt < 19 => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let _done = joined.ok_or("voice_join_did_not_finish")?;
         if first {
             let _ = self
                 .act(
@@ -1846,8 +2121,25 @@ impl Life {
     ) -> Result<Option<String>, String> {
         // A new targeted invite from the owner, sent in a DM and redeemed
         // from what the joiner's own conversation shows.
+        let nonce_value = nonce::item_nonce(self.config.seed, &format!("{}-rejoin", action.id));
+        {
+            let mut ledger = self.lock();
+            if let Some(removal) = ledger
+                .removals
+                .iter_mut()
+                .rev()
+                .find(|removal| removal.space == action.space && removal.account == action.peer)
+            {
+                removal.new_link_nonce = Some(nonce_value.clone());
+                removal.new_expected = true;
+            }
+        }
         let (space_id, _) = self.channel(exec, &action.space, action.group, 0)?;
         let target = self.real(exec, &action.peer).ok_or("account_missing")?;
+        let device = self
+            .online_device(exec, &action.peer, None, Duration::from_secs(30))
+            .await
+            .ok_or("joiner_offline")?;
         let made = self
             .act(
                 exec,
@@ -1865,19 +2157,16 @@ impl Life {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        let nonce_value = nonce::item_nonce(self.config.seed, &format!("{}-rejoin", action.id));
         let text = format!("{} rejoin: {link_text}", nonce::item_marker(&nonce_value));
         let owner = self.real(exec, &action.actor).ok_or("account_missing")?;
-        self.act(
+        self.send_dm_retrying(
             exec,
-            "life_rejoin_dm",
             &action.id,
             &action.actor,
             action.device.as_deref(),
-            "send_dm",
-            json!({ "peer": target, "text": text }),
-            exec.command_timeout(),
-            Retry::Safe,
+            &target,
+            &text,
+            Duration::from_secs(30),
         )
         .await?;
         self.register_item(
@@ -1894,10 +2183,6 @@ impl Life {
             now_ms(),
             false,
         );
-        let device = self
-            .online_device(exec, &action.peer, None, Duration::from_secs(60))
-            .await
-            .ok_or("joiner_offline")?;
         let found = self
             .wait_dm_text(
                 exec,
@@ -1955,11 +2240,36 @@ impl Life {
             .rev()
             .find(|removal| removal.space == action.space && removal.account == action.peer)
         {
-            removal.new_link_nonce = Some(nonce_value);
-            removal.new_joined_at = Some(now_ms());
+            removal.new_joined_at = joined.then(now_ms);
             removal.new_joined = Some(joined);
         }
         Ok(None)
+    }
+
+    /// Waits until `account`'s own view no longer lists `space`, so a
+    /// post-removal probe runs after the removal landed instead of racing
+    /// its propagation.
+    async fn wait_not_member(
+        &self,
+        exec: &Arc<Exec>,
+        space: &str,
+        account: &str,
+    ) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if self
+                .online_device(exec, account, None, Duration::ZERO)
+                .await
+                .is_some()
+                && self.current_space_of(exec, account, space).await.is_none()
+            {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("removal_not_observed".to_owned());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     async fn removal_sentinel(
@@ -1967,6 +2277,18 @@ impl Life {
         exec: &Arc<Exec>,
         action: &LifeAction,
     ) -> Result<Option<String>, String> {
+        let account = {
+            let ledger = self.lock();
+            ledger
+                .removals
+                .iter()
+                .rev()
+                .find(|removal| removal.space == action.space)
+                .map(|removal| removal.account.clone())
+        };
+        if let Some(account) = account {
+            self.wait_not_member(exec, &action.space, &account).await?;
+        }
         let (space_id, channel_id) = self.channel(exec, &action.space, action.group, 0)?;
         let done = self
             .act(
@@ -2119,7 +2441,13 @@ impl Life {
                 Retry::Optional,
             )
             .await;
-        let outcome = if sent.is_ok() { "sent" } else { "refused" };
+        let outcome = match &sent {
+            Ok(_) => "sent".to_owned(),
+            Err(error) if error == "bot_offline" || error == "timeout" => {
+                return Err(error.clone());
+            }
+            Err(error) => format!("refused: {error}"),
+        };
         if let Some(block) = self
             .lock()
             .blocks
@@ -2128,7 +2456,7 @@ impl Life {
             .find(|block| block.blocker == action.peer && block.blocked == action.actor)
         {
             block.probe_at = Some(now_ms());
-            block.probe_outcome = outcome.to_owned();
+            block.probe_outcome = outcome.clone();
         }
         if sent.is_ok() {
             self.register_item(
@@ -2247,12 +2575,32 @@ impl Life {
                     Retry::Optional,
                 )
                 .await;
+            if requested.is_ok() {
+                // The request is kept, pending, even though the blocker does
+                // not list it while the block stands. The plan accepts it
+                // after the unblock.
+                self.lock().pending.insert(
+                    ledger::pending_key(&action.actor, &action.peer),
+                    PendingRecord {
+                        requester: action.actor.clone(),
+                        target: action.peer.clone(),
+                        method: "permanent".to_owned(),
+                        requested_at: now_ms(),
+                        message_nonce: None,
+                        ignored: false,
+                    },
+                );
+            }
             if requested.is_err() {
                 Some(true)
             } else {
-                self.blocker_lists_request(exec, &action.peer, &action.actor, &code_device)
+                match self
+                    .blocker_lists_request(exec, &action.peer, &action.actor, &code_device)
                     .await
-                    .map(|listed| !listed)
+                {
+                    Some(listed) => Some(!listed),
+                    None => return Err("contacts_unreadable".to_owned()),
+                }
             }
         } else {
             None
@@ -2277,12 +2625,20 @@ impl Life {
         let Some(peer) = self.real(exec, &action.peer) else {
             return Err("account_missing".to_owned());
         };
+        let device = action.device.clone().or_else(|| {
+            self.lock()
+                .blocks
+                .iter()
+                .rev()
+                .find(|block| block.blocker == action.actor && block.blocked == action.peer)
+                .and_then(|block| block.device.clone())
+        });
         self.act(
             exec,
             "life_unblock",
             &action.id,
             &action.actor,
-            action.device.as_deref(),
+            device.as_deref(),
             "unblock",
             json!({ "peer": peer }),
             exec.command_timeout(),
@@ -2332,6 +2688,9 @@ impl Life {
         action: &LifeAction,
     ) -> Result<Option<String>, String> {
         let (space_id, _) = self.channel(exec, &action.space, action.group, 0)?;
+        if !self.lock().member(&action.space, &action.peer) {
+            return Err("not_member".to_owned());
+        }
         let Some(target) = self.real(exec, &action.peer) else {
             return Err("account_missing".to_owned());
         };
@@ -2405,6 +2764,11 @@ impl Life {
         exec: &Arc<Exec>,
         action: &LifeAction,
     ) -> Result<Option<String>, String> {
+        // The old link is only evidence against the ban once the ban has
+        // reached the banned account; attempting it microseconds after the
+        // ban command races the removal.
+        self.wait_not_member(exec, &action.space, &action.actor)
+            .await?;
         let (link, space_id) = {
             let ledger = self.lock();
             let link = ledger
@@ -2413,7 +2777,8 @@ impl Life {
                 .rev()
                 .find(|link| {
                     link.space == action.space
-                        && link.used_by.as_deref() == Some(action.actor.as_str())
+                        && (link.used_by.as_deref() == Some(action.actor.as_str())
+                            || link.peer == action.actor)
                 })
                 .cloned();
             let space_id = ledger
@@ -2468,9 +2833,11 @@ impl Life {
             )
             .await
         };
-        let joined = tried
-            .as_ref()
-            .is_ok_and(|done| done.answer.result["outcome"] == "joined");
+        let joined = match &tried {
+            Ok(done) if link.kind == "join_link" => done.answer.result["outcome"] == "joined",
+            Ok(_) => invite_redeemed(&tried),
+            Err(_) => false,
+        };
         if let Some(removal) = self.lock().removals.iter_mut().rev().find(|removal| {
             removal.space == action.space
                 && removal.account == action.actor
@@ -2512,7 +2879,10 @@ impl Life {
             let mut ledger = self.lock();
             let roles = ledger.roles.entry(action.space.clone()).or_default();
             if action.kind == "promote" {
-                roles.insert(action.peer.clone(), ("admin".to_owned(), String::new()));
+                roles.insert(
+                    action.peer.clone(),
+                    ("admin".to_owned(), group_admin_role().to_owned()),
+                );
             } else {
                 roles.remove(&action.peer);
             }
@@ -2641,6 +3011,7 @@ impl Life {
             return Err("primary_missing".to_owned());
         };
         let real = self.real(exec, &action.actor);
+        let before = self.active_device_ids(exec, &primary).await;
         exec.pair(&account, &primary, &device, real.as_deref())
             .await;
         let paired = main_ledger::lock(&exec.ledger)
@@ -2657,8 +3028,33 @@ impl Life {
             ledger.device_accounts.insert(device, action.actor.clone());
             Ok(None)
         } else {
+            // A pairing can register a device before it gives up on catch-up.
+            // The account then lists an active id no planned device owns;
+            // that id is not an expected device, so the verifier must not
+            // read it as one.
+            let after = self.active_device_ids(exec, &primary).await;
+            let mut ledger = self.lock();
+            ledger
+                .ignored_device_ids
+                .extend(after.difference(&before).cloned());
             Err("pairing_did_not_finish".to_owned())
         }
+    }
+
+    async fn active_device_ids(&self, exec: &Arc<Exec>, device: &str) -> BTreeSet<String> {
+        self.call(exec, device, "info", json!({}), exec.command_timeout())
+            .await
+            .ok()
+            .and_then(|info| {
+                info["devices"].as_array().map(|items| {
+                    items
+                        .iter()
+                        .filter(|item| item["status"] == "active")
+                        .filter_map(|item| item["deviceId"].as_str().map(str::to_owned))
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
     }
 
     async fn remove_device(
@@ -2704,11 +3100,15 @@ impl Life {
             Retry::Always,
         )
         .await?;
-        self.lock()
-            .devices
-            .entry(action.actor.clone())
-            .or_default()
-            .remove(&device);
+        {
+            let mut ledger = self.lock();
+            ledger
+                .devices
+                .entry(action.actor.clone())
+                .or_default()
+                .remove(&device);
+            ledger.removed_devices.insert(device);
+        }
         Ok(None)
     }
 
@@ -2745,9 +3145,10 @@ impl Life {
             let ledger = self.lock();
             ledger.messages.iter().rev().take(4).cloned().collect()
         };
+        let seen = Self::seen_snapshot(exec);
         for message in recent {
             checks += 1;
-            if let Some(finding) = self.observe_message(exec, &message, true).await {
+            if let Some(finding) = self.observe_message(exec, &seen, &message, true).await {
                 findings.push(finding);
             }
         }
@@ -2761,6 +3162,7 @@ impl Life {
     /// The end check: the whole expected ledger against the bots, retried
     /// while what remains is only late sync.
     pub async fn end_check(self: &Arc<Self>, exec: &Arc<Exec>) {
+        self.sync_expectations(exec);
         let deadline = tokio::time::Instant::now()
             + Duration::from_secs(self.config.life.converge_bound_s.max(5));
         loop {
@@ -2776,6 +3178,23 @@ impl Life {
 
     async fn collect_end_findings(self: &Arc<Self>, exec: &Arc<Exec>) -> Vec<Finding> {
         let mut findings = Vec::new();
+        {
+            let ledger = self.lock();
+            for account in &self.base.accounts {
+                if !ledger.account_ids.contains_key(&account.id) {
+                    findings.push(hard(
+                        "life_account_not_ready",
+                        None,
+                        Some(&account.id),
+                        None,
+                        format!(
+                            "account {} never became ready; the life loop could not run on it",
+                            account.id
+                        ),
+                    ));
+                }
+            }
+        }
         let blocks = self.lock().blocks.clone();
         for block in &blocks {
             let observation = self.observe_block(exec, block).await;
@@ -2811,7 +3230,7 @@ impl Life {
                     .as_deref()
                     .is_some_and(|error| error.contains("no planned link")),
                 joined: join.joined_at.is_some(),
-                expect_joined: join.outcome != "pending_rejected" && join.outcome != "skipped",
+                expect_joined: join.expected_join,
                 actual_space,
                 pre_join_nonce: join.pre_join_nonce.clone(),
                 pre_join_visible: join.pre_join_visible,
@@ -2841,6 +3260,8 @@ impl Life {
             }
         }
         let messages = self.lock().messages.clone();
+        let seen = Arc::new(Self::seen_snapshot(exec));
+        let slots = Arc::new(tokio::sync::Semaphore::new(8));
         let mut tasks = tokio::task::JoinSet::new();
         for message in messages {
             if message.outcome != "ok" {
@@ -2848,7 +3269,12 @@ impl Life {
             }
             let life = Arc::clone(self);
             let exec = Arc::clone(exec);
-            tasks.spawn(async move { life.observe_message(&exec, &message, false).await });
+            let seen = Arc::clone(&seen);
+            let slots = Arc::clone(&slots);
+            tasks.spawn(async move {
+                let _permit = slots.acquire_owned().await.ok()?;
+                life.observe_message(&exec, &seen, &message, false).await
+            });
         }
         while let Some(joined) = tasks.join_next().await {
             if let Ok(Some(finding)) = joined {
@@ -3148,36 +3574,34 @@ impl Life {
         let device = self
             .online_device(exec, account, None, Duration::from_secs(10))
             .await?;
+        let group = self.lock().groups.contains_key(space);
+        let (command, key) = if group {
+            ("groups", "groupId")
+        } else {
+            ("spaces", "spaceId")
+        };
         let list = self
-            .call(exec, &device, "spaces", json!({}), exec.command_timeout())
+            .call(exec, &device, command, json!({}), exec.command_timeout())
             .await
             .ok()?;
-        let group = self.lock().groups.contains_key(space);
-        if group {
-            let group_id = self
-                .lock()
+        let wanted = if group {
+            self.lock()
                 .groups
                 .get(space)
-                .and_then(|group| group.group_id.clone())?;
-            list["spaces"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|entry| entry["spaceId"] == group_id.as_str() && entry["isMember"] == true)
-                .map(|entry| entry["spaceId"].as_str().unwrap_or_default().to_owned())
+                .and_then(|group| group.group_id.clone())?
         } else {
-            let space_id = self
-                .lock()
+            self.lock()
                 .spaces
                 .get(space)
-                .and_then(|space| space.space_id.clone())?;
-            list["spaces"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|entry| entry["spaceId"] == space_id.as_str() && entry["isMember"] == true)
-                .map(|entry| entry["spaceId"].as_str().unwrap_or_default().to_owned())
-        }
+                .and_then(|space| space.space_id.clone())?
+        };
+        list[if group { "groups" } else { "spaces" }]
+            .as_array()
+            .or_else(|| list.as_array())
+            .into_iter()
+            .flatten()
+            .find(|entry| entry[key] == wanted.as_str())
+            .map(|entry| entry[key].as_str().unwrap_or_default().to_owned())
     }
 
     /// Checks one message: expected readers show it, nobody else does. With
@@ -3185,12 +3609,22 @@ impl Life {
     async fn observe_message(
         &self,
         exec: &Arc<Exec>,
+        seen: &BTreeMap<(String, String), u64>,
         message: &MessageRecord,
         sample: bool,
     ) -> Option<crate::orch::verify::Finding> {
-        let seen = Self::seen_snapshot(exec);
         let sender = message.from.clone();
         for (account, devices) in &message.readers {
+            // A member who left or was removed no longer holds the chat in
+            // its own view; the removal checks cover what it must not read.
+            if message.kind != "dm"
+                && message
+                    .space
+                    .as_deref()
+                    .is_some_and(|space| !self.member_current(space, account))
+            {
+                continue;
+            }
             let current = self.lock().device_set(account);
             let mut targets: Vec<&String> = devices
                 .iter()
@@ -3297,6 +3731,21 @@ impl Life {
     /// Whether `account` may legitimately hold a Space message it was not a
     /// reader of when it was sent: an `all_retained` history backfills a
     /// later member, a `from_grant` Space does not.
+    fn member_current(&self, space: &str, account: &str) -> bool {
+        let ledger = self.lock();
+        ledger
+            .spaces
+            .get(space)
+            .and_then(|space| space.members.get(account))
+            .or_else(|| {
+                ledger
+                    .groups
+                    .get(space)
+                    .and_then(|group| group.members.get(account))
+            })
+            .is_some_and(MemberState::current)
+    }
+
     fn history_covers(&self, message: &MessageRecord, account: &str) -> bool {
         if message.kind == "dm" {
             return false;
@@ -3305,31 +3754,16 @@ impl Life {
             return false;
         };
         let ledger = self.lock();
-        if let Some(group) = ledger.groups.get(space) {
-            return group.members.contains_key(account);
-        }
-        let Some(space) = ledger.spaces.get(space) else {
+        let (history, member, group) = if let Some(group) = ledger.groups.get(space) {
+            (group.history.as_str(), group.members.get(account), true)
+        } else if let Some(space) = ledger.spaces.get(space) {
+            (space.history.as_str(), space.members.get(account), false)
+        } else {
             return false;
         };
-        let full = matches!(space.history.as_str(), "all_retained" | "full");
-        let Some(member) = space.members.get(account) else {
-            return false;
-        };
-        if member.current() {
-            return full
-                || member
-                    .joined_at
-                    .is_some_and(|joined| joined <= message.sent_at);
-        }
-        full && member
-            .joined_at
-            .is_some_and(|joined| joined <= message.sent_at)
-            && member
-                .left_at
-                .into_iter()
-                .chain(member.removed_at)
-                .max()
-                .is_none_or(|left| message.sent_at <= left)
+        member.is_some_and(|member| {
+            oracle::history_allows(history, member, self.local_ms(None, message.sent_at), group)
+        })
     }
 
     async fn message_shows(
@@ -3361,7 +3795,8 @@ impl Life {
         } else {
             let space = message.space.as_deref().unwrap_or_default();
             let group = message.kind == "group";
-            let (space_id, channel_id) = self.channel(exec, space, group, 0)?;
+            let (space_id, fallback_channel) = self.channel(exec, space, group, 0)?;
+            let channel_id = selected_channel(message, &fallback_channel);
             let found = self
                 .call(
                     exec,
@@ -3374,6 +3809,101 @@ impl Life {
             Ok(found.is_ok_and(|found| found["content"]["kind"] == "available"))
         }
     }
+}
+
+fn expected_life_skip(detail: &str) -> bool {
+    matches!(
+        detail,
+        "not_friends"
+            | "no pending request"
+            | "request_not_found"
+            | "voice_session_missing"
+            | "device_not_online"
+            | "account_missing"
+            | "bot_offline"
+            | "space_not_created"
+            | "group_missing"
+            | "poll_missing"
+            | "share_skipped"
+            | "no planned link"
+            | "not_member"
+            | "no old link"
+    ) || detail.contains("link share skipped")
+}
+
+/// Turns one action result into its ledger outcome and the finding the oracle
+/// must show. The pure part is tested with the failing fixtures below.
+fn classify_life_result(
+    kind: &str,
+    required: bool,
+    result: &Result<Option<String>, String>,
+) -> (String, Option<Finding>) {
+    match result {
+        Ok(note) => {
+            if required && note.is_some() {
+                (
+                    "skipped".to_owned(),
+                    Some(hard(
+                        "life_probe_not_run",
+                        None,
+                        None,
+                        None,
+                        format!(
+                            "required {kind} did not complete: {}",
+                            note.clone().unwrap_or_default()
+                        ),
+                    )),
+                )
+            } else {
+                ("ok".to_owned(), None)
+            }
+        }
+        Err(detail) if required => (
+            "skipped".to_owned(),
+            Some(hard(
+                "life_probe_not_run",
+                None,
+                None,
+                None,
+                format!("required {kind} did not run: {detail}"),
+            )),
+        ),
+        Err(detail) if expected_life_skip(detail) => (
+            "skipped".to_owned(),
+            Some(soft(
+                "life_action_refused",
+                None,
+                None,
+                None,
+                format!("{kind} was legitimately refused: {detail}"),
+            )),
+        ),
+        Err(detail) => (
+            "failed".to_owned(),
+            Some(hard(
+                "life_action_failed",
+                None,
+                None,
+                None,
+                format!("{kind} failed: {detail}"),
+            )),
+        ),
+    }
+}
+
+fn share_message_kind(sent_in_group: bool) -> &'static str {
+    if sent_in_group { "group" } else { "dm" }
+}
+
+fn group_admin_role() -> &'static str {
+    "admin"
+}
+
+fn selected_channel(message: &MessageRecord, fallback: &str) -> String {
+    message
+        .channel
+        .clone()
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 fn invite_redeemed<T>(result: &Result<T, String>) -> bool {
@@ -3428,6 +3958,7 @@ pub fn link_in_text(text: &str) -> Option<&str> {
         });
         if token.starts_with(SCOPED_INVITE_LINK_PREFIX)
             || token.starts_with(SCOPED_JOIN_LINK_PREFIX)
+            || token.starts_with(FRIEND_INVITE_PREFIX)
         {
             return Some(token);
         }
@@ -3437,7 +3968,55 @@ pub fn link_in_text(text: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{invite_redeemed, link_in_text};
+    use super::{
+        MessageRecord, classify_life_result, group_admin_role, invite_redeemed, link_in_text,
+        selected_channel, share_message_kind,
+    };
+
+    #[test]
+    fn a_failed_dm_between_accepted_friends_is_a_finding() {
+        let result = Err("packet_delivery_failed".to_owned());
+        let (outcome, finding) = classify_life_result("dm", false, &result);
+        assert_eq!(outcome, "failed");
+        let finding = finding.expect("a failed DM must be reported");
+        assert_eq!(finding.category, "life_action_failed");
+        assert!(finding.hard);
+    }
+
+    #[test]
+    fn a_required_probe_that_skips_is_a_finding() {
+        let result = Err("packet_delivery_failed".to_owned());
+        let (outcome, finding) = classify_life_result("block_probe_dm", true, &result);
+        assert_eq!(outcome, "skipped");
+        let finding = finding.expect("a missing required probe must be reported");
+        assert_eq!(finding.category, "life_probe_not_run");
+        assert!(finding.hard);
+    }
+
+    #[test]
+    fn a_group_link_dm_is_recorded_as_a_dm() {
+        assert_eq!(share_message_kind(false), "dm");
+        assert_eq!(share_message_kind(true), "group");
+    }
+
+    #[test]
+    fn a_group_promote_expects_the_admin_role() {
+        assert_eq!(group_admin_role(), "admin");
+    }
+
+    #[test]
+    fn a_post_in_a_second_channel_is_checked_in_that_channel() {
+        let message = MessageRecord {
+            channel: Some("channel-2".to_owned()),
+            ..MessageRecord::default()
+        };
+        assert_eq!(selected_channel(&message, "general-chat"), "channel-2");
+        let no_channel = MessageRecord::default();
+        assert_eq!(
+            selected_channel(&no_channel, "general-chat"),
+            "general-chat"
+        );
+    }
 
     #[test]
     fn a_successful_targeted_invite_counts_as_joined() {
@@ -3452,6 +4031,10 @@ mod tests {
             Some("yapjoin1:abc?x=1")
         );
         assert_eq!(link_in_text("(yapinvite1:xyz)"), Some("yapinvite1:xyz"));
+        assert_eq!(
+            link_in_text("friend: hubfriend1:abc"),
+            Some("hubfriend1:abc")
+        );
         assert_eq!(link_in_text("no link here"), None);
     }
 }
