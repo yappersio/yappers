@@ -173,6 +173,8 @@ export function spaceHandlers(context) {
         // Plan slice S37f, 0.0.1 test #75: the Spaces still being fetched,
         // only in the `syncing-space` scenario.
         syncing: state.syncing.map((entry) => ({ ...entry })),
+        // The preview world never exceeds the directory bound.
+        directoryOverflow: 0,
       };
     },
     // 0.0.1 test #75: a retry marks the Space tried now; a removal drops it.

@@ -245,8 +245,10 @@ extensions! {
         /// `.webp` attachment. Even: an older client shows the attachment.
         12 => sticker: crate::sticker::StickerMarker,
         /// The mini app (webxdc) instance this message starts: one of its
-        /// attachments is the bundle. Even: an older build shows the bundle
-        /// as a plain file. Usable only through [`ChannelMessagePayload::app`].
+        /// attachments is the bundle, named by the BLAKE3 hash of its plaintext
+        /// bytes. Even: an older build shows the bundle as a plain file. Usable
+        /// only through [`ChannelMessagePayload::app`]. Field 16 and above stay
+        /// reserved for future app metadata.
         14 => app: crate::webxdc::WebxdcAppMeta,
     }
 }

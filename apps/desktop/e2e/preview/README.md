@@ -24,7 +24,7 @@ its brief assigns, e.g. `-- --port 1421`.) Then open
 | `scenario=<name>` | A committed world (below) or a scenario-catalogue id (`e2e/preview/scenarios/*.mjs`, hub-rebuild-plan.md 6.3); `default` when absent or unknown. A catalogue id carries its own route, and its own steps unless `run=` overrides them. |
 | `route=<path>` | Product route to open once the account is active, e.g. `/spaces`, `/settings/mailbox`; overrides a catalogue id's own route. |
 | `look=<id>` | One of the nine look ids (e.g. `sky-light`, `night-dark`); applied through the real appearance pipeline once the app mounts (`src/dev/previewLook.ts`). `theme=` is the same parameter under its old name. |
-| `locale=<en\|tr>` | The UI language; seeds `hub.locale.v1` before mount. |
+| `locale=<en\|tr\|de\|es\|fr\|pt-BR>` | The UI language; seeds `hub.locale.v1` before mount. |
 | `delay=<ms>` | Every read waits this long before answering (any scenario). |
 | `clock=live` | Keep the real clock; by default time starts at the fixtures' base time. |
 | `run=<name>` | Runs a named step list from the scenario's catalogue entry (`runs`) instead of its default `steps`; `run=none` runs no steps. |

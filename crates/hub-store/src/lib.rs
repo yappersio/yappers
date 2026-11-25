@@ -97,6 +97,8 @@ mod audio_session;
 mod authority_commit;
 mod chat_locks;
 mod content_gc;
+mod friend_safety;
+pub use friend_safety::FriendSafetyRepository;
 mod content_resource_policy;
 mod content_staging;
 mod data_dir;
@@ -270,7 +272,8 @@ pub use authority_commit::{
     GovernanceManifestCommitError, RelationshipFreezePublication,
 };
 pub use chat_locks::{
-    ChatLockCode, ChatLockKind, ChatLockRepository, ChatLockSettings, ChatLockTarget,
+    ChatLockAttempts, ChatLockCode, ChatLockKind, ChatLockRepository, ChatLockSettings,
+    ChatLockTarget,
 };
 pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
 pub use content_resource_policy::{
@@ -340,11 +343,12 @@ pub use message_archive::{
     ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, ArchivedPin,
     ArchivedPollDefinition, ArchivedPollEnd, ArchivedPollTally, ArchivedPollVote, ArchivedReaction,
     AttachmentIndexBackfill, CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmPinCursor,
-    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_DM_POLL_VOTES,
-    MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
-    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
-    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
-    OwedPollDefinition, PendingArchiveCleanupProgress, PinOutcome, direct_message_body_has_unknown,
+    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES,
+    MAX_DM_POLL_VOTES, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE,
+    MessageArchiveCursor, MessageArchiveHistoryEntry, MessageArchiveHistoryPage,
+    MessageArchiveInsertOutcome, MessageArchivePage, MessageArchiveRepository,
+    MessageArchiveStoreError, MessageArchiveUsage, OwedPollDefinition,
+    PendingArchiveCleanupProgress, PinOutcome, direct_message_body_has_unknown,
 };
 pub use mirror_bookkeeping::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,

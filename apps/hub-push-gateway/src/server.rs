@@ -93,6 +93,7 @@ pub struct Gateway {
     call_rates: [Rate; 2],
     state: Mutex<Limits>,
     admission: Arc<Admission>,
+    stats: Arc<crate::stats::PushStats>,
     /// Registrations opened so far, for the tests that count HPKE work.
     #[cfg(test)]
     opened: std::sync::atomic::AtomicUsize,
@@ -121,6 +122,7 @@ impl Gateway {
         pusher: Arc<dyn Pusher>,
         limits: LimitsSection,
         mailboxes: &[(IrohEndpointId, MailboxRate)],
+        stats_enabled: bool,
     ) -> Self {
         let pins: HashMap<_, _> = mailboxes
             .iter()
@@ -140,6 +142,7 @@ impl Gateway {
             keys,
             pusher,
             admission: Arc::new(Admission::default()),
+            stats: Arc::new(crate::stats::PushStats::new(stats_enabled)),
             #[cfg(test)]
             opened: std::sync::atomic::AtomicUsize::new(0),
             message_rates: [
@@ -218,6 +221,7 @@ impl Gateway {
         let target = push_target(&registration, class);
         let class = target.class;
         let token_key = target.rate_key();
+        self.stats.wake(target.platform, class, target.token);
         let rates = if class == PushWakeClass::CALL {
             &self.call_rates
         } else {
@@ -229,9 +233,17 @@ impl Gateway {
             .take(token_key, rates, 1.0, Instant::now())
             .is_err()
         {
+            self.stats.coalesced();
             return PushWakeResult::RETRY;
         }
-        self.pusher.push(&registration, class).await
+        let result = self.pusher.push(&registration, class).await;
+        self.stats.provider_result(result);
+        result
+    }
+
+    /// Local aggregate stats, safe to expose only on a loopback listener.
+    pub fn stats(&self) -> Arc<crate::stats::PushStats> {
+        Arc::clone(&self.stats)
     }
 }
 
@@ -577,6 +589,7 @@ mod tests {
             Arc::clone(&pushed) as Arc<dyn Pusher>,
             limits,
             &mailboxes,
+            false,
         ));
         Fixture {
             gateway,

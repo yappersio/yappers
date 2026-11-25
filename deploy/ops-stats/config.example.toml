@@ -1,0 +1,16 @@
+# ops-stats-collector run --config /etc/ops-stats/config.toml
+#
+# Every source is loopback only. Leave mailbox_stats or push_stats commented
+# out until that service enables its stats listener.
+
+interval_seconds = 60
+database = "/var/lib/ops-stats/stats.redb"
+mailbox_stats = "http://127.0.0.1:9465/stats"
+push_stats = "http://127.0.0.1:9466/stats"
+relay_metrics = "http://127.0.0.1:9090/metrics"
+
+# Read the systemd restart counter for these units.
+services = ["iroh-relay.service", "hub-mailbox.service", "hub-push-gateway.service"]
+
+# The filesystem whose use is reported; defaults to the database directory.
+disk_path = "/var/lib/ops-stats"

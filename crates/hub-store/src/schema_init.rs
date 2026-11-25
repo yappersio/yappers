@@ -292,8 +292,10 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACCOUNT_VIEW_DIRTY_PEERS)?;
     write.open_table(schema::DM_FILE_REFERENCES)?;
     write.open_table(schema::CONTENT_PIN_RECONCILIATION)?;
+    write.open_table(schema::FRIEND_SAFETY_VERIFICATIONS)?;
     write.open_table(schema::CHAT_LOCKS)?;
     write.open_table(schema::CHAT_LOCK_SETTINGS)?;
+    write.open_table(schema::CHAT_LOCK_ATTEMPTS)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;
     write.open_table(schema::LOCAL_HUB_CARDS)?;
@@ -412,6 +414,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::WEBXDC_INSTANCES)?;
     write.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?;
     write.open_table(schema::WEBXDC_UPDATES)?;
+    write.open_table(schema::WEBXDC_UPDATE_USAGE)?;
     write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
     write.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
     write.open_table(schema::WEBXDC_RECENT_AUTHORS)?;

@@ -12,6 +12,7 @@ const app: WebxdcChannelInstance = {
   context: "group",
   manifestName: "Checklist",
   iconHash: null,
+  bundleHash: "f".repeat(64),
   bundleOriginId: "4".repeat(64),
   bundleFileName: "checklist.xdc",
   bundleBytes: 10,

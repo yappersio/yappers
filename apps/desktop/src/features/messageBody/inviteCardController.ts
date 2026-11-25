@@ -1,7 +1,8 @@
 // What a Space invitation card does with its answers, apart from React (test round 1, T7). The
-// card asks for its preview once it is about to be seen (`watch`) and keeps the answer; a press on
-// its button first looks afresh (`press`) and only then acts on what the look finds, never on what
-// the card showed a while ago:
+// card shows a cached answer and asks for its preview only when the reader presses Load preview,
+// Join, Open or Try again; merely showing the row must not dial a sender-chosen endpoint. A press
+// first looks afresh (`press`) and only then acts on what the look finds, never on what the card
+// showed a while ago:
 //  - Join, and the invitation stands: the join screen opens with the link filled in (the reader's
 //    own Join there redeems it);
 //  - Join or Open, and the reader is in the Space now (joined meanwhile, here or on another
@@ -56,7 +57,7 @@ export interface InviteCardControllerDependencies {
 
 export interface InviteCardController {
   store: StoreApi<InviteCardStoreState>;
-  /** The card is about to be seen: asks for the preview. Returns the stop for when it leaves. */
+  /** The card is on screen: presses may act. Returns the stop for when it leaves. */
   watch(): () => void;
   press(action: InviteCardAction): Promise<void>;
 }
@@ -82,11 +83,6 @@ export function createInviteCardController(
       watching += 1;
       const mine = watching;
       live = true;
-      const ticket = ++request;
-      const land = (answer: InviteAnswer) => {
-        if (mine === watching && ticket === request && current()) store.setState({ answer });
-      };
-      previews.load(link).then(land, () => land("failed"));
       return () => {
         if (mine !== watching) return;
         live = false;
@@ -102,7 +98,8 @@ export function createInviteCardController(
       const mine = watching;
       const ticket = ++request;
       store.setState({ busy: true });
-      const answer = await previews.load(link, true, action === "load").then(
+      // Every press is the reader asking; even Join and Try again may dial the link's device.
+      const answer = await previews.load(link, true, true).then(
         (preview): InviteAnswer => preview,
         (): InviteAnswer => "failed",
       );

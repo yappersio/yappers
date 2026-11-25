@@ -26,7 +26,7 @@ export const spaceManageMessages: MessageCatalog["spaceManage"] = {
   editChannel: "Kanalı düzenle…",
   editChannelTitle: (name: string) => `#${name} kanalını düzenle`,
   channelTopicLabel: "Konu",
-  channelTopicHint: "Kanal başlığında görünür.",
+  channelTopicHint: "Kanal başlığında görünür. İsteğe bağlı.",
   channelTopicTooLong: "Bu konu çok uzun.",
   channelEditGone: (name: string) => `#${name} sen düzenlerken silindi.`,
 

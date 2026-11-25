@@ -1,0 +1,15 @@
+<resources>
+  <string name="connection_channel">Hintergrundverbindung</string>
+  <string name="connection_title">Yappers ist verbunden</string>
+  <string name="connection_text">Nachrichten und Anrufe kommen auch im Hintergrund an.</string>
+  <string name="locked_call_title">Eingehender Anruf</string>
+  <string name="locked_call_decline">Ablehnen</string>
+  <string name="locked_call_answer">Annehmen</string>
+  <string name="locked_call_speaker">Lautsprecher</string>
+  <string name="locked_call_with">Anruf mit %1$s</string>
+  <string name="locked_call_in_call">Anruf</string>
+  <string name="locked_call_answer_failed">Anruf konnte nicht beantwortet werden</string>
+  <string name="push_new_message">Neue Nachricht</string>
+  <string name="push_other_activity">Neue Aktivität · %1$s</string>
+  <string name="push_other_call">Anruf auf %1$s</string>
+</resources>

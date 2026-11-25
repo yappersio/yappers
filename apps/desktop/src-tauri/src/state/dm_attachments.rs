@@ -88,6 +88,8 @@ pub(crate) enum DmAttachmentErrorKind {
     PreviewUnsupported,
     FetchIntentChanged,
     AutomaticDownloadLimit,
+    /// This sender's automatic downloads reached their budget; a manual Download still works.
+    AutomaticDownloadPaused,
     /// The caption is longer than a DM with files may carry.
     TextTooLong,
     /// The friend is no accepted contact any more: unfriended or blocked.
@@ -125,6 +127,7 @@ impl DmAttachmentErrorKind {
             Self::PreviewUnsupported => "dm_attachment_preview_unsupported",
             Self::FetchIntentChanged => "attachment_fetch_intent_changed",
             Self::AutomaticDownloadLimit => "attachment_automatic_download_limit",
+            Self::AutomaticDownloadPaused => "attachment_automatic_download_paused",
             Self::TextTooLong => "dm_attachment_text_too_long",
             Self::ContactUnavailable => "dm_attachment_contact_unavailable",
             Self::SenderUnreachable => "dm_attachment_sender_unreachable",
@@ -491,6 +494,7 @@ fn dm_fetch_error_kind(error: &DesktopDmAttachmentFetchNetworkError) -> DmAttach
             F::Intent(hub_app::AttachmentFetchIntentError::AutomaticSizeLimit) => {
                 DmAttachmentErrorKind::AutomaticDownloadLimit
             }
+            F::AutomaticDownloadBudget => DmAttachmentErrorKind::AutomaticDownloadPaused,
             F::Intent(_) => DmAttachmentErrorKind::FetchIntentChanged,
         },
     }
@@ -512,7 +516,7 @@ fn map_dm_history_error(error: MessageHistoryError) -> DesktopStateError {
     }
 }
 
-fn parse_content_id(value: &str) -> Result<ContentId, DesktopStateError> {
+pub(super) fn parse_content_id(value: &str) -> Result<ContentId, DesktopStateError> {
     decode_hex_32(value)
         .map(ContentId::from_bytes)
         .ok_or(dm_error(DmAttachmentErrorKind::InvalidInput))
@@ -593,6 +597,7 @@ impl DesktopState {
         bundle: Vec<u8>,
         manifest_name: String,
         icon_hash: Option<[u8; 32]>,
+        bundle_hash: [u8; 32],
     ) -> Result<(String, PacketDeliveryResponse), DesktopStateError> {
         use hub_core::{
             content::ContentFileName,
@@ -670,6 +675,7 @@ impl DesktopState {
             manifest_name: hub_core::bounded::BoundedString::new(manifest_name)
                 .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?,
             icon_hash,
+            bundle_hash,
         };
         let draft = {
             let _operation = self.operations.write().await;
@@ -2134,6 +2140,7 @@ mod tests {
         for failure in [
             DmAttachmentErrorKind::FetchIntentChanged,
             DmAttachmentErrorKind::AutomaticDownloadLimit,
+            DmAttachmentErrorKind::AutomaticDownloadPaused,
             DmAttachmentErrorKind::SenderUnreachable,
         ] {
             let operation = transfers.begin(content);

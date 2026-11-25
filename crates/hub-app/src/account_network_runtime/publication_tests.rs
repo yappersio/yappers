@@ -2332,6 +2332,7 @@ async fn live_dm_app_realtime_round_trip_drops_offline_and_over_budget_and_write
         salt: [4; 32],
         manifest_name: "Board".to_owned(),
         icon_hash: None,
+        bundle_hash: [7; 32],
         bundle: hub_store::WebxdcBundleRef {
             content_id: hub_core::ids::ContentId::from_bytes([5; 32]),
             ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([6; 32]),

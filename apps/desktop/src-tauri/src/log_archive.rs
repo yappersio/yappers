@@ -39,6 +39,11 @@ enum LogLook {
 enum LogLocale {
     En,
     Tr,
+    De,
+    Es,
+    Fr,
+    #[serde(rename = "pt-BR")]
+    PtBr,
 }
 
 impl LogExportInput {
@@ -58,6 +63,10 @@ impl LogExportInput {
         let locale = match self.locale {
             LogLocale::En => "en",
             LogLocale::Tr => "tr",
+            LogLocale::De => "de",
+            LogLocale::Es => "es",
+            LogLocale::Fr => "fr",
+            LogLocale::PtBr => "pt-BR",
         };
         format!(
             "App version: {}\nBuild hash: {}\nOS: {}\nLook: {look}\nLocale: {locale}\n",

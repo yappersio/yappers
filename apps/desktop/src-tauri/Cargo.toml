@@ -59,6 +59,8 @@ ed25519-dalek.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
 serde.workspace = true
 serde_json.workspace = true
+# The mini app manifest's real TOML reader (B3): the workspace version, already locked.
+toml.workspace = true
 # `image-png` decodes the embedded per-look window icons for `set_icon`.
 tauri = { version = "=2.11.6", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "=2.5.5"
@@ -102,6 +104,9 @@ webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 # The platform smoke's native window count (`webxdc_e2e_native_windows`): the
 # version wry and Tauri already lock; nothing new is fetched.
 gtk = "=0.18.2"
+# The delivered-notification handles the plugin drops (`system_notification.rs`):
+# notify-rust is already the plugin's Linux backend at this exact version.
+notify-rust = "=4.18.1"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
 hub-audio-platform.workspace = true

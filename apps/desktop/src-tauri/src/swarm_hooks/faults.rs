@@ -92,6 +92,21 @@ pub async fn backup_trust(
     state
         .set_desktop_backup_buddies(account_id, peers, true, None)
         .await
+        .map(|_| ())
+        .map_err(|error| code(&error))
+}
+
+/// Stops trusting `peers` with this account's backup, as the settings switch
+/// does when a person turns a friend off.
+pub async fn backup_untrust(
+    state: &DesktopState,
+    account_id: String,
+    peers: Vec<String>,
+) -> Result<(), String> {
+    state
+        .set_desktop_backup_buddies(account_id, peers, false, None)
+        .await
+        .map(|_| ())
         .map_err(|error| code(&error))
 }
 

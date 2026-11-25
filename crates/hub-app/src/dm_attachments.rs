@@ -59,8 +59,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata,
-    AttachmentFetchPhase, AttachmentUploadProgress, ContentContactError, ConversationAttachment,
-    HubApp, MessageHistoryError, StateInvalidationScope,
+    AttachmentFetchPhase, AttachmentFetchPurpose, AttachmentUploadProgress, ContentContactError,
+    ConversationAttachment, HubApp, MessageHistoryError, StateInvalidationScope,
     attachment_fetch_deadline::{PERSIST_DEADLINE, PLAN_DEADLINE, transfer_deadline, within},
     attachment_upload_progress::UploadProgressReader,
     content_blocking::BlockingContentTask,
@@ -241,6 +241,10 @@ pub enum DirectMessageAttachmentFetchError {
     /// This device already holds the file: nothing to fetch.
     #[error("this device already holds the file")]
     AlreadyAvailable,
+    /// The peer's archived files reached the automatic-download budget. The reader may still
+    /// download this file explicitly.
+    #[error("this sender's automatic download budget is used up")]
+    AutomaticDownloadBudget,
     /// This device sent the file, holds no copy of it any more, and knows no
     /// other device that may hold it.
     #[error("this device sent the file but no longer holds it")]
@@ -1413,6 +1417,12 @@ pub fn preflight_direct_message_attachment_fetch(
     ))
 }
 
+/// Whether this peer's archived files have used up the automatic-download budget. The reader
+/// may still download a file explicitly; the budget only stops silent growth.
+pub(crate) fn automatic_download_budget_exhausted(usage: &hub_store::MessageArchiveUsage) -> bool {
+    usage.conversation_incoming_attachment_bytes >= hub_store::MAX_AUTOMATIC_DM_DOWNLOAD_BYTES
+}
+
 fn validate_fetch_attachment(
     app: &HubApp,
     local_account: AccountId,
@@ -1426,6 +1436,18 @@ fn validate_fetch_attachment(
         media_type: attachment.media_type.as_str().to_owned(),
         plaintext_bytes: attachment.plaintext_bytes,
     })?;
+    if intent.purpose == AttachmentFetchPurpose::Automatic
+        && resolved.direction == LocalMessageDirection::Incoming
+    {
+        let usage = app
+            .store()
+            .message_archive()
+            .usage(local_account, peer_account_id)
+            .map_err(|_| DirectMessageAttachmentFetchError::ContentUnavailable)?;
+        if automatic_download_budget_exhausted(&usage) {
+            return Err(DirectMessageAttachmentFetchError::AutomaticDownloadBudget);
+        }
+    }
     // The fetch transfers `ciphertext_bytes`, which the DM declares apart from
     // its plaintext. Container length is strictly increasing with plaintext
     // length, every chunk's tag included, so requiring the exact framing binds
@@ -2099,6 +2121,25 @@ mod tests {
         assert_eq!(outgoing.expires_at_ms, None);
         let incoming = pin_reference(LocalMessageDirection::Incoming, first, 7);
         assert_eq!(incoming.reason, ContentPinReason::ReceivedCopy);
+    }
+
+    /// A sender's automatic downloads stop at the per-peer budget; its explicit downloads do
+    /// not consult this flag.
+    #[test]
+    fn the_automatic_download_budget_is_per_sender_and_stops_at_its_bound() {
+        let usage = |bytes| hub_store::MessageArchiveUsage {
+            total_messages: 1,
+            total_encoded_bytes: bytes,
+            conversation_messages: 1,
+            conversation_encoded_bytes: bytes,
+            conversation_incoming_attachment_bytes: bytes,
+        };
+        assert!(!automatic_download_budget_exhausted(&usage(
+            hub_store::MAX_AUTOMATIC_DM_DOWNLOAD_BYTES - 1
+        )));
+        assert!(automatic_download_budget_exhausted(&usage(
+            hub_store::MAX_AUTOMATIC_DM_DOWNLOAD_BYTES
+        )));
     }
 
     #[test]

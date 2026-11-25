@@ -300,6 +300,58 @@ fn join_link_bodies_have_exact_golden_bytes() {
     );
 }
 
+/// The mirror role is a critical field 3 the server mirror feature will use.
+/// Today it parses, round-trips and validates, but it changes nothing else.
+#[test]
+fn a_join_link_mirror_role_round_trips_and_must_be_nonzero() {
+    let role = RoomOperationId::from_bytes([0x55; 32]);
+    let mut with_role = created(None, Some(1));
+    with_role.ext.mirror_role = Some(role);
+    let encoded = encode_canonical_body(&with_role).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomJoinLinkCreatedAction>(&encoded).unwrap(),
+        with_role
+    );
+
+    let plain = created(None, Some(1));
+    assert!(plain.ext.mirror_role.is_none());
+    assert_eq!(
+        decode_canonical_body::<RoomJoinLinkCreatedAction>(&encode_canonical_body(&plain).unwrap())
+            .unwrap(),
+        plain
+    );
+
+    let mut zero_role = created(None, Some(1));
+    zero_role.ext.mirror_role = Some(RoomOperationId::from_bytes([0; 32]));
+    assert!(encode_canonical_body(&zero_role).is_err());
+}
+
+/// An unknown even extension still leaves the link readable and applicable;
+/// an unknown critical one is unknown exactly as before this field existed.
+#[test]
+fn unknown_join_link_extension_fields_keep_the_forward_compat_rule() {
+    let mut even = created(None, Some(1));
+    even.ext = postcard::from_bytes(&[3, 6, 1, 0xAA]).unwrap();
+    let encoded = encode_canonical_body(&even).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomJoinLinkCreatedAction>(&encoded).unwrap(),
+        even
+    );
+    let control = RoomScopedControlAction::join_link_created(&even).unwrap();
+    assert!(matches!(
+        control.decode(),
+        Ok(DecodedRoomScopedControlAction::JoinLinkCreated(action)) if action == even
+    ));
+
+    let mut critical = created(None, Some(1));
+    critical.ext = postcard::from_bytes(&[3, 5, 1, 0xAA]).unwrap();
+    let encoded = encode_canonical_body(&critical).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<RoomJoinLinkCreatedAction>(&encoded),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
+    ));
+}
+
 #[test]
 fn a_use_limit_above_the_product_limit_decodes() {
     let value = created(None, Some(ROOM_JOIN_LINK_MAX_USES + 1));

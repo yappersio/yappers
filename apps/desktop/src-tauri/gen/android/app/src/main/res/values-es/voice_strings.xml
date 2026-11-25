@@ -1,0 +1,12 @@
+<resources>
+  <string name="voice_service_space">Yappers · Canal de voz</string>
+  <string name="voice_service_direct">Yappers · Llamada</string>
+  <string name="voice_service_active">Llamada activa · Micrófono activado</string>
+  <string name="voice_service_muted">Llamada activa · Micrófono desactivado</string>
+  <string name="voice_service_idle_muted">Micrófono desactivado tras 10 minutos sin voz</string>
+  <string name="voice_service_end">Finalizar llamada</string>
+  <string name="voice_service_mute">Silenciar</string>
+  <string name="voice_service_unmute">Activar micrófono</string>
+  <string name="voice_service_reconnecting">Conectando audio · Micrófono desactivado</string>
+  <string name="voice_service_public">Llamada en curso</string>
+</resources>

@@ -27,7 +27,9 @@ use std::{collections::BTreeMap, sync::PoisonError};
 use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
     limits::ROOM_JOIN_LINKS_ACTIVE,
-    room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction},
+    room_join_link::{
+        RoomJoinLinkCreatedAction, RoomJoinLinkCreatedExt, RoomJoinLinkRevokedAction,
+    },
     room_permissions::RoomPermissions,
     room_scoped_control::{RoomScopedControlAction, RoomScopedJoinPolicy},
     wire::WireVersion,
@@ -61,6 +63,16 @@ pub(crate) fn join_link_closed(
         state.join_link(link_operation_id).is_some()
             && !state.join_link_admits(link_operation_id, now_ms)
     })
+}
+
+/// The extension region a new link record carries. A product link carries
+/// none; a swarm probe may set the mirror role through the test-only switch.
+#[cfg(feature = "swarm-hooks")]
+fn join_link_created_ext() -> RoomJoinLinkCreatedExt {
+    RoomJoinLinkCreatedExt {
+        mirror_role: crate::swarm_hooks::join_link_mirror_role(),
+        ..Default::default()
+    }
 }
 
 /// The use cases' own typed refusal.
@@ -177,7 +189,16 @@ impl ScopedRoomUseCases {
                 .map(|expires_in_ms| now_ms.saturating_add(expires_in_ms)),
             max_uses: options.max_uses,
             requires_approval: options.requires_approval,
-            ext: Default::default(),
+            ext: {
+                #[cfg(feature = "swarm-hooks")]
+                {
+                    join_link_created_ext()
+                }
+                #[cfg(not(feature = "swarm-hooks"))]
+                {
+                    RoomJoinLinkCreatedExt::default()
+                }
+            },
         };
         let control = RoomScopedControlAction::join_link_created(&action)?;
         let space = authoring::space_scope(room_id);
@@ -346,6 +367,26 @@ impl ScopedRoomUseCases {
             .collect();
         links.sort_by_key(|link| std::cmp::Reverse((link.created_at_ms, link.link_operation_id)));
         Ok(links)
+    }
+
+    /// Harness only: what the evaluator holds for one join link -- whether its
+    /// record names a mirror role and whether it still admits.
+    #[cfg(feature = "swarm-hooks")]
+    pub fn swarm_join_link_state(
+        &self,
+        room_id: RoomId,
+        link_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<serde_json::Value, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        let link = state.join_link(link_operation_id);
+        Ok(serde_json::json!({
+            "known": link.is_some(),
+            "mirrorRole": link
+                .and_then(|link| link.mirror_role)
+                .map(|role| data_encoding::HEXLOWER.encode(role.as_bytes())),
+            "admits": state.join_link_admits(link_operation_id, now_ms),
+        }))
     }
 
     /// Revokes `room_id`'s join link `link_operation_id`

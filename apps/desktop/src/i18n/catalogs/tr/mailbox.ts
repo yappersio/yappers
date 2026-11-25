@@ -9,7 +9,7 @@ import type { MessageCatalog } from "../../types";
 
 export const mailboxMessages: MessageCatalog["mailbox"] = {
   setupStatus: "Kurulum",
-  setUp: "Kuruldu",
+  setUp: "Kur",
   deliveryHealth: "Çevrimdışı teslimat",
   health: {
     unknown: "Henüz kontrol edilmedi",
@@ -42,11 +42,11 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   testing: "Deneniyor…",
   answered: (time: string) => `Posta kutusu ${time} ms içinde yanıt verdi.`,
   testFailed: (error: MailboxTestError, code?: string): string => commandErrorMessage("tr", code ?? "mailbox_test_" + error, "mailbox.testFailed"),
-  checking: "Posta kutusu kontrol ediliyor…",
+  checking: "Posta kutusu yapılandırması uygulanıyor…",
   apply: "Uygula",
   applied: "Posta kutusu ayarları uygulandı.",
   notSetUp: "Henüz kurulmadı",
-  setupPending: "Posta kutusu kurulumu tamamlanmadı. Yeniden denemek için uygulamayı çevrimiçi tutun.",
+  setupPending: "Posta kutusu kurulumu tamamlanmadı. Yeniden denemek için uygulamayı çevrimiçi tut.",
   loadError: "Posta kutusu ayarları yüklenemedi.",
   refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("tr", code, "mailbox.refusal", graceEnds),
   switch: {
@@ -78,7 +78,7 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
     confirm: "Posta kutusu değişikliğini onayla",
     requested: "Değişiklik istendi. Çevrimdışı cihazlar beklemede kalır.",
     error: "Değişiklik sürdürülemedi. Posta kutusunu yeniden denetle.",
-    devicesPending: "cihaz bekliyor. Devam etmek için bu cihazlarda Yappers’ı aç.",
+    devicesPending: "cihaz bekliyor. Devam etmek için bu cihazlarda Yappers'ı aç.",
     reasons: {
       account_not_allowed: "Bu posta kutusu hesabına izin vermiyor. Hesap kimliğini izin listesine ekle, sonra yeniden denetle.",
       full: "Posta kutusu dolu.",

@@ -10,8 +10,10 @@ import { useEffect } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
+import { panicStore } from "../deadhand/panicStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
 import { WebxdcAddDialog } from "./WebxdcAddDialog";
+import { WebxdcGateHost } from "./WebxdcGateHost";
 import { WebxdcInfoDialog } from "./WebxdcInfoDialog";
 import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
 import { closeWebxdcRunner } from "./webxdcRunner";
@@ -35,15 +37,23 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
 
   useEffect(() => {
     const closeIfLocked = () => {
-      if (appLockCovers(appLockStore.getState()) || runnerChatLocked()) void closeWebxdcRunner();
+      if (
+        appLockCovers(appLockStore.getState()) ||
+        runnerChatLocked() ||
+        panicStore.getState().open
+      ) {
+        void closeWebxdcRunner();
+      }
     };
     const stopApp = appLockStore.subscribe(closeIfLocked);
     const stopChat = chatLockStore.subscribe(closeIfLocked);
     const stopRunner = webxdcStore.subscribe(closeIfLocked);
+    const stopPanic = panicStore.subscribe(closeIfLocked);
     return () => {
       stopApp();
       stopChat();
       stopRunner();
+      stopPanic();
     };
   }, []);
 
@@ -62,6 +72,7 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
       {runner !== null && (
         <WebxdcRunnerPane key={runner.instance.instance} runner={runner} accountId={accountId} senderName={senderName} />
       )}
+      <WebxdcGateHost />
       <WebxdcInfoDialog accountId={accountId} selfName={selfName} />
       <WebxdcAddDialog />
     </>

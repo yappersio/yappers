@@ -274,9 +274,18 @@ const COPY = {
     accordionBDetail: "Başkalarının neleri görebileceğini denetleyin.",
     pttKey: "Bas konuş tuşu",
   },
-} as const satisfies Record<Locale, Record<string, string>>;
+} as const;
 
-type Copy = (typeof COPY)[Locale];
+type Copy = { [K in keyof (typeof COPY)["en"]]: string };
+
+const COPY_BY_LOCALE: Record<Locale, Copy> = {
+  en: COPY.en,
+  tr: COPY.tr,
+  de: COPY.en,
+  es: COPY.en,
+  fr: COPY.en,
+  "pt-BR": COPY.en,
+};
 
 const page: CSSProperties = {
   display: "grid",
@@ -329,7 +338,7 @@ function Cell({ title, wide = false, children }: { title: string; wide?: boolean
 
 export function PrimitiveFixture() {
   const { locale, messages } = useI18n();
-  const copy = COPY[locale];
+  const copy = COPY_BY_LOCALE[locale];
   return (
     <HubLiveRegion>
       <div style={page} data-testid="gallery-primitives">

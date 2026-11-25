@@ -1,4 +1,12 @@
-import type { AccountBackupStatus, BackupBuddyStatus } from "../settings/accountStateExport";
+import type { AccountBackupStatus, BackupBuddyStatus, BackupTrustChange } from "../settings/accountStateExport";
+
+/** The honest notice a trust change earns when it was a no-op or a stale refusal. */
+export type BackupTrustNotice = "alreadyKnown" | "stale";
+
+/** `null` when the change applied; otherwise the notice key the UI shows. */
+export function backupTrustNotice(outcome: BackupTrustChange): BackupTrustNotice | null {
+  return outcome === "recorded" ? null : outcome;
+}
 
 /**
  * One friend's trust state. `trusted` is this account's choice; `trustsBack` the friend's. Only

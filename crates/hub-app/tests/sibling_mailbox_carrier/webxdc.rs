@@ -277,6 +277,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 manifest_name: hub_core::bounded::BoundedString::new("Shared list".to_owned())
                     .unwrap(),
                 icon_hash: Some([0x33; 32]),
+                bundle_hash: [0x34; 32],
             };
             let draft = d1
                 .app

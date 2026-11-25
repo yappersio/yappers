@@ -1198,6 +1198,25 @@ fn spawn_busy_refuser(
     retry_after_ms: u32,
     dials: Arc<Mutex<Vec<tokio::time::Instant>>>,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_close_refuser(
+        app,
+        device,
+        listener,
+        RoomScopedCloseCode::BUSY,
+        Some(retry_after_ms),
+        dials,
+    )
+}
+
+/// [`spawn_busy_refuser`]'s body, closing with any code a test chooses.
+fn spawn_close_refuser(
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+    listener: Arc<dyn ScopedListener>,
+    code: RoomScopedCloseCode,
+    retry_after_ms: Option<u32>,
+    dials: Arc<Mutex<Vec<tokio::time::Instant>>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let Ok(link) = listener.accept().await else {
@@ -1222,8 +1241,8 @@ fn spawn_busy_refuser(
                 let close = RoomScopedFrame {
                     version: WireVersion::new(),
                     kind: RoomScopedFrameKind::Close {
-                        code: RoomScopedCloseCode::BUSY,
-                        retry_after_ms: Some(retry_after_ms),
+                        code,
+                        retry_after_ms,
                     },
                 };
                 let body = encode_canonical_body(&close).expect("encode the busy close");
@@ -1422,6 +1441,60 @@ async fn runtime_waits_out_a_busy_peers_retry_after() {
         "a busy refusal must hold the next dial back for its own retry_after_ms \
          ({RETRY_AFTER_MS} ms), not merely the retry schedule's own delay (waited only \
          {waited:?})"
+    );
+
+    let _ = owner_runtime.shutdown().await;
+}
+
+/// Dormancy: a peer's `DORMANT` close puts its pair on the six-hour floor for ordinary
+/// reconciliation, but a person opening or posting in the Space dials it at once
+/// ([`ScopedRoomSessionRuntime::ensure_session_with`] ignores the retry cooldown).
+#[tokio::test(start_paused = true)]
+async fn a_dormant_close_blocks_reconcile_but_not_a_targeted_open_or_post() {
+    let owner = TestAccount::create("dormant-owner").await;
+    let member = TestAccount::create("dormant-member").await;
+    let member_account = member.account_id();
+    let (room_id, _) = join_space(&owner, &member, test_now_ms());
+
+    let network = MemoryNetwork::new();
+    let dials = Arc::new(Mutex::new(Vec::new()));
+    let _refuser = spawn_close_refuser(
+        Arc::clone(&member.app),
+        Arc::clone(&member.device),
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        RoomScopedCloseCode::DORMANT,
+        None,
+        Arc::clone(&dials),
+    );
+    let owner_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    wait_for(|| !dials.lock().expect("dial log lock").is_empty()).await;
+    // Let the DORMANT close reach the runtime and end that first session.
+    for _ in 0..100 {
+        if owner_runtime.outbound_session_count(room_id).await == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(owner_runtime.outbound_session_count(room_id).await, 0);
+    let before = dials.lock().expect("dial log lock").len();
+    assert!(
+        owner_runtime
+            .ensure_session_with(room_id, member_account)
+            .await,
+        "opening or posting could not dial a dormant Space"
+    );
+    wait_for(|| dials.lock().expect("dial log lock").len() > before).await;
+    assert_eq!(
+        dials.lock().expect("dial log lock").len(),
+        before + 1,
+        "the targeted dial did not immediately bypass the six-hour dormant retry"
     );
 
     let _ = owner_runtime.shutdown().await;

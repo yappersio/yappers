@@ -14,7 +14,7 @@ import { createDeadhandBackend, readDeadhandParams } from "./deadhand-backend.mj
 import { applyRestoreParams, createRestoreBackend, readRestoreParams } from "./restore-backend.mjs";
 import { createDirectMessageBackend } from "./dm-backend.mjs";
 import { createDmHistoryShareBackend } from "./dm-history-share-backend.mjs";
-import { BASE_TIME_MS, previewAccountKey } from "./ids.mjs";
+import { BASE_TIME_MS, hexId, previewAccountKey } from "./ids.mjs";
 import { createPairingBackend } from "./pairing-backend.mjs";
 import { createPendingSendsBackend } from "./pending-sends-backend.mjs";
 import { buildPreviewWorld } from "./scenarios.mjs";
@@ -22,7 +22,7 @@ import { createSalvageBackend } from "./salvage-backend.mjs";
 import { createScopedBackend } from "./scoped-backend.mjs";
 import { installScreenShareFakes } from "./screen-share-page.mjs";
 import { createSyncStatusBackend } from "./sync-status-backend.mjs";
-import { createWebxdcBackend, seedWebxdcMessages } from "./webxdc-backend.mjs";
+import { createWebxdcBackend, seedWebxdcMessages, seededWebxdcInstances } from "./webxdc-backend.mjs";
 import { LOCAL_ACCOUNT_ID } from "./fixtures/people.mjs";
 
 /** How often the speaking set moves on: well under the backend's ten times a second. */
@@ -75,7 +75,42 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
     world.snapshot.account.restoredAtMs = BASE_TIME_MS - 2 * 3_600_000;
   }
   // Mini apps (note 33, S4): every `webxdc-*` scenario carries two app messages in Kenji's chat.
-  if (typeof previewId === "string" && previewId.startsWith("webxdc")) seedWebxdcMessages(world);
+  if (typeof previewId === "string" && previewId.startsWith("webxdc")) {
+    seedWebxdcMessages(world);
+    // 2026-11-23: the safety gate's stored state. `webxdc=gate` starts before the introduction,
+    // `webxdc=intro-accepted` after it (the trust card shows); every other webxdc world trusts the
+    // seeded apps, so its own screen opens as before.
+    const webxdcMode = new URLSearchParams(window.location.search).get("webxdc");
+    if (webxdcMode !== "gate") {
+      const trusted = webxdcMode === "intro-accepted" || webxdcMode === "catalog-trust" ? {} : {
+        [hexId("bundle:checklist.xdc")]: { name: "Checklist" },
+        [hexId("bundle:tictactoe.xdc")]: { name: "Tic-tac-toe" },
+        [hexId("bundle:channel:checklist")]: { name: "Shared checklist" },
+        [hexId("bundle:chess")]: { name: "Chess" },
+      };
+      window.localStorage.setItem(previewAccountKey("hub.webxdc.trust.v1"),
+        JSON.stringify({ version: 1, intro: true, apps: trusted }));
+      // `webxdc=catalog-trust`: the first app's own note says it came from the signed catalog,
+      // which is what the trust card's badge reads.
+      if (webxdcMode === "catalog-trust") {
+        const checklist = seededWebxdcInstances(world, LOCAL_ACCOUNT_ID)
+          .find((instance) => instance.bundleFileName === "checklist.xdc");
+        if (checklist !== undefined) {
+          window.localStorage.setItem(previewAccountKey("hub.webxdc.catalog-sources.v1"), JSON.stringify({
+            version: 1,
+            sources: {
+              [checklist.instance]: {
+                appId: "org.yappers.checklist",
+                version: "1.0.0",
+                sha256: hexId("sha:checklist"),
+                keyFingerprint: "b3c9 41e0 7a2d 5f18",
+              },
+            },
+          }));
+        }
+      }
+    }
+  }
   // S7r2: the runner's Live badge comes from a host event; `host` exists once the mock installs.
   const webxdc = createWebxdcBackend({
     world,

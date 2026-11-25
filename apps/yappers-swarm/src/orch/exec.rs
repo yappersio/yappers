@@ -265,6 +265,7 @@ impl Exec {
     ) -> Arc<Self> {
         {
             let mut ledger = ledger::lock(&ledger);
+            ledger.life = config.life.enabled;
             for device in &plan.devices {
                 let record = ledger.devices.entry(device.id.clone()).or_default();
                 record.account.clone_from(&device.account);

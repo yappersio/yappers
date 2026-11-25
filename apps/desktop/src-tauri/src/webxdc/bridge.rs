@@ -802,6 +802,7 @@ mod tests {
                     salt,
                     manifest_name: "Test app".to_owned(),
                     icon_hash: None,
+                    bundle_hash: [0x15; 32],
                     bundle: hub_store::WebxdcBundleRef {
                         content_id: hub_core::ids::ContentId::from_bytes([0x13; 32]),
                         ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes(

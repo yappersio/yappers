@@ -64,6 +64,11 @@ pub async fn reveal_recovery_words(
 pub enum RecoveryConfirmLocale {
     En,
     Tr,
+    De,
+    Es,
+    Fr,
+    #[serde(rename = "pt-BR")]
+    PtBr,
 }
 
 impl RecoveryConfirmLocale {
@@ -72,6 +77,10 @@ impl RecoveryConfirmLocale {
         match self {
             Self::En => "Show your account recovery words.",
             Self::Tr => "Hesabının kurtarma kelimelerini göster.",
+            Self::De => "Zeige deine Kontowiederherstellungswörter.",
+            Self::Es => "Muestra tus palabras de recuperación de la cuenta.",
+            Self::Fr => "Affiche tes mots de récupération de compte.",
+            Self::PtBr => "Mostre suas palavras de recuperação da conta.",
         }
     }
 
@@ -90,6 +99,30 @@ impl RecoveryConfirmLocale {
                 "Bu kelimeleri gören herkes hesabını ele geçirebilir. Onları yalnızca ekranını kimsenin göremediği bir yerde göster.",
                 "Kelimeleri göster",
                 "Vazgeç",
+            ),
+            Self::De => (
+                "Wiederherstellungswörter anzeigen?",
+                "Wer diese Wörter sieht, kann dein Konto übernehmen. Zeige sie nur dort, wo niemand sonst auf deinen Bildschirm sehen kann.",
+                "Wörter anzeigen",
+                "Abbrechen",
+            ),
+            Self::Es => (
+                "¿Mostrar tus palabras de recuperación?",
+                "Cualquiera que vea estas palabras puede tomar tu cuenta. Muéstralas solo donde nadie más pueda ver tu pantalla.",
+                "Mostrar palabras",
+                "Cancelar",
+            ),
+            Self::Fr => (
+                "Afficher tes mots de récupération ?",
+                "Toute personne qui voit ces mots peut s'emparer de ton compte. Ne les affiche que là où personne d'autre ne peut voir ton écran.",
+                "Afficher les mots",
+                "Annuler",
+            ),
+            Self::PtBr => (
+                "Mostrar suas palavras de recuperação?",
+                "Qualquer pessoa que vire estas palavras pode assumir sua conta. Mostre-as apenas onde ninguém mais possa ver sua tela.",
+                "Mostrar palavras",
+                "Cancelar",
             ),
         }
     }
@@ -2431,9 +2464,31 @@ mod tests {
 
     use super::{
         CommandError, DesktopStateError, FriendPacketRejectionDiagnostic, NetworkDiagnostic,
-        delivery_retry_diagnostic, get_desktop_build_provenance, json_body_bytes,
-        network_route_diagnostic,
+        RecoveryConfirmLocale, delivery_retry_diagnostic, get_desktop_build_provenance,
+        json_body_bytes, network_route_diagnostic,
     };
+
+    #[test]
+    fn recovery_confirmation_speaks_every_shipped_language() {
+        for locale in [
+            RecoveryConfirmLocale::En,
+            RecoveryConfirmLocale::Tr,
+            RecoveryConfirmLocale::De,
+            RecoveryConfirmLocale::Es,
+            RecoveryConfirmLocale::Fr,
+            RecoveryConfirmLocale::PtBr,
+        ] {
+            assert!(!locale.presence_reason().is_empty());
+            let (title, text, show, cancel) = locale.copy();
+            for value in [title, text, show, cancel] {
+                assert!(!value.trim().is_empty());
+            }
+        }
+        assert!(matches!(
+            serde_json::from_str::<RecoveryConfirmLocale>("\"pt-BR\""),
+            Ok(RecoveryConfirmLocale::PtBr)
+        ));
+    }
 
     /// F1: a command that builds a snapshot must not run on the UI main thread.
     #[test]

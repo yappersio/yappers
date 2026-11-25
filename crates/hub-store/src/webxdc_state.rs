@@ -26,7 +26,8 @@ use hub_core::{
     },
     limits::ALLOWED_CLOCK_SKEW_MS,
     webxdc::{
-        WEBXDC_MAX_SEEN, WEBXDC_MAX_SUMMARY_BYTES, WEBXDC_MAX_UPDATE_BYTES, WEBXDC_UPDATE_PAGE,
+        WEBXDC_MAX_SEEN, WEBXDC_MAX_SUMMARY_BYTES, WEBXDC_MAX_UPDATE_BYTES,
+        WEBXDC_UPDATE_BYTES_PER_INSTANCE, WEBXDC_UPDATE_PAGE, WEBXDC_UPDATES_PER_INSTANCE,
         WebxdcInstanceId, WebxdcSalt, WebxdcSeen,
     },
 };
@@ -36,6 +37,9 @@ use serde::{Deserialize, Serialize};
 use crate::{Store, StoreError, schema};
 
 const ROW_VERSION: u8 = 1;
+/// Instance rows gained the plaintext app hash; they are local and unreleased, so the version
+/// moves and an older row is quarantined rather than migrated.
+const INSTANCE_ROW_VERSION: u8 = 2;
 const INSTANCE_ID_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES;
 
 /// What kind of chat an instance lives in: a DM, a group or Space text
@@ -112,6 +116,8 @@ pub struct WebxdcInstance {
     pub salt: WebxdcSalt,
     pub manifest_name: String,
     pub icon_hash: Option<[u8; 32]>,
+    /// BLAKE3 of the plaintext `.xdc` bytes: the trust key every chat shares.
+    pub bundle_hash: [u8; 32],
     /// What this device knows of the bundle without holding its key: the DM
     /// body keeps the key sealed, and opening reads it from there.
     pub bundle: WebxdcBundleRef,
@@ -376,6 +382,133 @@ pub(crate) fn update_key(account: AccountId, instance: &WebxdcInstanceId, serial
     let mut key = update_prefix(account, instance);
     key.extend_from_slice(&serial.to_be_bytes());
     key
+}
+
+fn update_range(account: AccountId, instance: &WebxdcInstanceId) -> (Vec<u8>, Vec<u8>) {
+    let start = update_prefix(account, instance);
+    let mut end = start.clone();
+    end.extend_from_slice(&[u8::MAX; 8]);
+    (start, end)
+}
+
+/// The stored update rows and sealed bytes of one instance. A row that predates the usage
+/// table is counted from the update range once and written back, so the bound still applies.
+fn update_usage_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<(u64, u64), WebxdcStateError> {
+    let key = update_prefix(account, instance);
+    if let Some(value) = write
+        .open_table(schema::WEBXDC_UPDATE_USAGE)?
+        .get(key.as_slice())?
+    {
+        let bytes: [u8; 16] = value
+            .value()
+            .try_into()
+            .map_err(|_| WebxdcStateError::Corrupt("update usage row is invalid"))?;
+        return Ok((
+            u64::from_be_bytes(bytes[..8].try_into().unwrap()),
+            u64::from_be_bytes(bytes[8..].try_into().unwrap()),
+        ));
+    }
+    let (start, end) = update_range(account, instance);
+    let table = write.open_table(schema::WEBXDC_UPDATES)?;
+    let mut count = 0_u64;
+    let mut bytes = 0_u64;
+    for row in table.range(start.as_slice()..=end.as_slice())? {
+        let (_, value) = row?;
+        count = count
+            .checked_add(1)
+            .ok_or(WebxdcStateError::Corrupt("update count overflow"))?;
+        bytes = bytes
+            .checked_add(value.value().len() as u64)
+            .ok_or(WebxdcStateError::Corrupt("update byte usage overflow"))?;
+    }
+    drop(table);
+    write_usage_in_write(write, account, instance, count, bytes)?;
+    Ok((count, bytes))
+}
+
+fn write_usage_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    count: u64,
+    bytes: u64,
+) -> Result<(), WebxdcStateError> {
+    let key = update_prefix(account, instance);
+    if count == 0 {
+        write
+            .open_table(schema::WEBXDC_UPDATE_USAGE)?
+            .remove(key.as_slice())?;
+    } else {
+        let mut value = [0_u8; 16];
+        value[..8].copy_from_slice(&count.to_be_bytes());
+        value[8..].copy_from_slice(&bytes.to_be_bytes());
+        write
+            .open_table(schema::WEBXDC_UPDATE_USAGE)?
+            .insert(key.as_slice(), value.as_slice())?;
+    }
+    Ok(())
+}
+
+/// Drops the oldest stored updates of one instance until both its row and byte bounds hold.
+/// The newest update is always kept; it was just admitted.
+fn prune_updates_in_write(
+    write: &redb::WriteTransaction,
+    seal_key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    peer: Option<AccountId>,
+) -> Result<(), WebxdcStateError> {
+    let (mut count, mut bytes) = update_usage_in_write(write, account, instance)?;
+    if count <= WEBXDC_UPDATES_PER_INSTANCE && bytes <= WEBXDC_UPDATE_BYTES_PER_INSTANCE {
+        return Ok(());
+    }
+    let (start, end) = update_range(account, instance);
+    loop {
+        if count <= WEBXDC_UPDATES_PER_INSTANCE && bytes <= WEBXDC_UPDATE_BYTES_PER_INSTANCE {
+            break;
+        }
+        let oldest = {
+            let updates = write.open_table(schema::WEBXDC_UPDATES)?;
+            let Some(row) = updates.range(start.as_slice()..=end.as_slice())?.next() else {
+                break;
+            };
+            let (key, value) = row?;
+            (key.value().to_vec(), value.value().to_vec())
+        };
+        if oldest.0.len() != start.len() + 8 {
+            return Err(WebxdcStateError::Corrupt("update key is invalid"));
+        }
+        let serial = u64::from_be_bytes(oldest.0[start.len()..].try_into().unwrap());
+        let update = decode_update(&oldest.1, seal_key, account, instance)?;
+        let authors_key = author_key(
+            account,
+            instance,
+            update.author_account,
+            update.author_device,
+            update.author_serial,
+        );
+        write
+            .open_table(schema::WEBXDC_UPDATE_AUTHORS)?
+            .remove(authors_key.as_slice())?;
+        write
+            .open_table(schema::WEBXDC_UPDATES)?
+            .remove(oldest.0.as_slice())?;
+        if let Some(peer) = peer {
+            crate::message_archive::remove_app_update_in_write(
+                write, account, peer, *instance, serial,
+            )
+            .map_err(|_| {
+                WebxdcStateError::Corrupt("updated mini app history row could not be pruned")
+            })?;
+        }
+        count = count.saturating_sub(1);
+        bytes = bytes.saturating_sub(oldest.1.len() as u64);
+    }
+    write_usage_in_write(write, account, instance, count, bytes)
 }
 
 fn author_key(
@@ -827,7 +960,7 @@ pub(crate) fn encode_instance(record: &WebxdcInstance) -> Result<Vec<u8>, Webxdc
     let encoded = postcard::to_allocvec(record)
         .map_err(|_| WebxdcStateError::Corrupt("instance row could not be encoded"))?;
     let mut row = Vec::with_capacity(1 + encoded.len());
-    row.push(ROW_VERSION);
+    row.push(INSTANCE_ROW_VERSION);
     row.extend_from_slice(&encoded);
     Ok(row)
 }
@@ -836,7 +969,7 @@ pub(crate) fn decode_instance(row: &[u8]) -> Result<WebxdcInstance, WebxdcStateE
     let (version, encoded) = row
         .split_first()
         .ok_or(WebxdcStateError::Corrupt("instance row is empty"))?;
-    if *version != ROW_VERSION {
+    if *version != INSTANCE_ROW_VERSION {
         return Err(WebxdcStateError::Corrupt(
             "instance row version is unsupported",
         ));
@@ -875,7 +1008,11 @@ pub(crate) fn decode_instance(row: &[u8]) -> Result<WebxdcInstance, WebxdcStateE
                 && !all_zero(bundle_origin.as_bytes())
         }
     };
-    if all_zero(&record.instance) || all_zero(&record.salt) || !place_named {
+    if all_zero(&record.instance)
+        || all_zero(&record.salt)
+        || all_zero(&record.bundle_hash)
+        || !place_named
+    {
         return Err(WebxdcStateError::Corrupt(
             "instance row names no instance or peer",
         ));
@@ -1181,6 +1318,7 @@ impl<'store> WebxdcStateRepository<'store> {
                 held.created_by = record.created_by;
                 held.manifest_name = hub_core::webxdc::display_safe(&record.manifest_name);
                 held.icon_hash = record.icon_hash;
+                held.bundle_hash = record.bundle_hash;
                 held.bundle = record.bundle.clone();
                 write.open_table(schema::WEBXDC_INSTANCES)?.insert(
                     instance_key(record.account, &record.instance).as_slice(),
@@ -1844,6 +1982,9 @@ pub(crate) fn delete_instance_in_write(
             cursors.remove(row_key.as_slice())?;
         }
     }
+    write
+        .open_table(schema::WEBXDC_UPDATE_USAGE)?
+        .remove(prefix.as_slice())?;
     if let Some(peer) = record.dm_peer() {
         let rows = pending_rows_of_instance(write, account, peer, instance)?;
         let mut table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
@@ -2054,6 +2195,14 @@ pub(crate) fn append_update_in_write(
         }
     }
     let local_serial = record.next_serial;
+    let (update_count, update_bytes) = update_usage_in_write(write, account, instance)?;
+    write_usage_in_write(
+        write,
+        account,
+        instance,
+        update_count.saturating_add(1),
+        update_bytes.saturating_add(row.len() as u64),
+    )?;
     write.open_table(schema::WEBXDC_UPDATES)?.insert(
         update_key(account, instance, local_serial).as_slice(),
         row.as_slice(),
@@ -2089,6 +2238,7 @@ pub(crate) fn append_update_in_write(
             serial: author_serial,
         },
     )?;
+    prune_updates_in_write(write, seal_key, account, instance, record.dm_peer())?;
     record.next_serial = local_serial
         .checked_add(1)
         .ok_or(WebxdcStateError::Corrupt("update sequence exhausted"))?;
@@ -2190,6 +2340,7 @@ mod tests {
             salt: SALT,
             manifest_name: "Shared list".to_owned(),
             icon_hash: None,
+            bundle_hash: [0x12; 32],
             bundle: bundle(),
             next_sequence: 1,
             next_serial: 1,
@@ -2197,6 +2348,32 @@ mod tests {
             last_seen_serial: 0,
             created_at_ms: 1,
         }
+    }
+
+    /// Two sends of one `.xdc` encrypt differently but name the same app hash; a changed bundle
+    /// names another. The row keeps the hash across its encode and decode.
+    #[test]
+    fn two_sends_of_one_bundle_share_the_bundle_hash_and_a_changed_bundle_does_not() {
+        let first = record();
+        let mut second = record();
+        second.salt = [0x23; 32];
+        second.instance = hub_core::webxdc::dm_instance_id(PEER, ACCOUNT, &second.salt);
+        second.bundle = WebxdcBundleRef {
+            content_id: ContentId::from_bytes([0x24; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([0x25; 32]),
+            ciphertext_bytes: 99,
+            ..bundle()
+        };
+        assert_ne!(
+            first.bundle.ciphertext_blob_hash,
+            second.bundle.ciphertext_blob_hash
+        );
+        assert_eq!(first.bundle_hash, second.bundle_hash);
+        let decoded = decode_instance(&encode_instance(&second).unwrap()).unwrap();
+        assert_eq!(decoded.bundle_hash, first.bundle_hash);
+        let mut changed = second;
+        changed.bundle_hash = [0x26; 32];
+        assert_ne!(first.bundle_hash, changed.bundle_hash);
     }
 
     /// One device for the whole module, so every row a test writes opens again.

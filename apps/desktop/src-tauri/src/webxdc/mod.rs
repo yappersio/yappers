@@ -259,6 +259,8 @@ pub(crate) struct WebxdcOpenRequest {
     pub(crate) height: f64,
     pub(crate) instance: String,
     pub(crate) self_name: String,
+    /// The plaintext app hash the UI trusted before this open. Another row hash is refused.
+    pub(crate) expected_bundle_hash: String,
 }
 
 /// One app the host chrome lists or shows.
@@ -271,6 +273,9 @@ pub(crate) struct WebxdcInstanceDto {
     pub(crate) context: String,
     pub(crate) manifest_name: String,
     pub(crate) icon_hash: Option<String>,
+    /// BLAKE3 of the plaintext `.xdc` bytes: the same hash an app room pin names,
+    /// and what the UI's trust gate keys an app by across chats.
+    pub(crate) bundle_hash: String,
     pub(crate) delivery_id: String,
     pub(crate) bundle_content_id: String,
     pub(crate) bundle_file_name: String,
@@ -295,6 +300,7 @@ impl WebxdcInstanceDto {
             icon_hash: record
                 .icon_hash
                 .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
+            bundle_hash: data_encoding::HEXLOWER.encode(&record.bundle_hash),
             delivery_id: crate::state::encode_id(delivery.as_bytes()),
             bundle_content_id: crate::state::encode_id(record.bundle.content_id.as_bytes()),
             bundle_file_name: record.bundle.file_name.clone(),
@@ -451,6 +457,9 @@ pub(crate) struct WebxdcChannelInstanceDto {
     pub(crate) context: String,
     pub(crate) manifest_name: String,
     pub(crate) icon_hash: Option<String>,
+    /// BLAKE3 of the plaintext `.xdc` bytes: the same hash an app room pin names,
+    /// and what the UI's trust gate keys an app by across chats.
+    pub(crate) bundle_hash: String,
     /// The bundle file's attachment origin, what a download of it names.
     pub(crate) bundle_origin_id: String,
     pub(crate) bundle_file_name: String,
@@ -483,6 +492,7 @@ impl WebxdcChannelInstanceDto {
             icon_hash: record
                 .icon_hash
                 .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
+            bundle_hash: data_encoding::HEXLOWER.encode(&record.bundle_hash),
             bundle_origin_id: crate::state::encode_id(bundle_origin.as_bytes()),
             bundle_file_name: record.bundle.file_name.clone(),
             bundle_bytes: record.bundle.plaintext_bytes,
@@ -546,7 +556,7 @@ pub(crate) async fn webxdc_send_channel_instance(
             &request.channel_id,
             request.file_name,
             request.bundle,
-            Some((manifest_name, summary.icon_hash)),
+            Some((manifest_name, summary.icon_hash, summary.bundle_hash)),
         )
         .await
         .map_err(CommandError::from)
@@ -730,6 +740,7 @@ pub(crate) async fn webxdc_send_instance(
             request.bundle,
             manifest_name,
             summary.icon_hash,
+            summary.bundle_hash,
         )
         .await
         .map_err(CommandError::from)?;
@@ -765,6 +776,7 @@ pub(crate) async fn webxdc_open(
 ) -> Result<WebxdcStatus, CommandError> {
     validate_rect(request.x, request.y, request.width, request.height)?;
     validate_self_name(&request.self_name)?;
+    let expected_bundle_hash = parse_bundle_hash(&request.expected_bundle_hash)?;
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
@@ -785,6 +797,7 @@ pub(crate) async fn webxdc_open(
         request.instance,
         request.self_name,
         None,
+        Some(expected_bundle_hash),
     )
     .await?;
     open_impl(&app, &state, input).await
@@ -802,9 +815,10 @@ async fn open_input(
     instance: String,
     self_name: String,
     probe: Option<String>,
+    expected_bundle_hash: Option<[u8; 32]>,
 ) -> Result<OpenInput, CommandError> {
     let prepared = state
-        .webxdc_storage_open(&instance)
+        .webxdc_storage_open(&instance, expected_bundle_hash)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "mini app instance could not be opened");
@@ -814,6 +828,9 @@ async fn open_input(
                 }
                 crate::state::webxdc::WebxdcHostError::BundleMismatch => {
                     CommandError::from_code("webxdc_bundle_mismatch")
+                }
+                crate::state::webxdc::WebxdcHostError::BundleChanged => {
+                    CommandError::from_code("webxdc_bundle_changed")
                 }
                 crate::state::webxdc::WebxdcHostError::BundleTooLarge => {
                     CommandError::from_code("webxdc_bundle_too_large")
@@ -976,6 +993,58 @@ fn validate_self_name(name: &str) -> Result<(), CommandError> {
     } else {
         Err(CommandError::from_code("webxdc_invalid_request"))
     }
+}
+
+/// Harness only: the manifest name, icon hash and plaintext hash a probe's
+/// send carries, from the same reader.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) type ProbeBundleSummary = (String, Option<[u8; 32]>, [u8; 32]);
+
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn probe_summary(bundle: &[u8]) -> Result<ProbeBundleSummary, String> {
+    let summary =
+        archive::XdcArchive::summary(bundle).map_err(|_| "webxdc_invalid_bundle".to_owned())?;
+    Ok((
+        clip_manifest_name(summary.manifest_name.unwrap_or_default()),
+        summary.icon_hash,
+        summary.bundle_hash,
+    ))
+}
+
+/// Harness only: run the bundle reader every open runs, so a probe sees the
+/// same `webxdc_needs_newer_app` refusal without a webview.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn probe_verify_bundle(bundle: &[u8]) -> Result<(), &'static str> {
+    let initial = js::InitialData::new(
+        String::new(),
+        String::new(),
+        "dm".to_owned(),
+        false,
+        false,
+        Default::default(),
+    );
+    match archive::XdcArchive::load(bundle, initial) {
+        Ok(_) => Ok(()),
+        Err(archive::XdcError::NeedsNewerApp) => Err("webxdc_needs_newer_app"),
+        Err(_) => Err("webxdc_invalid_bundle"),
+    }
+}
+
+/// The plaintext app hash the gate trusted, as 64 lowercase hex characters.
+fn parse_bundle_hash(value: &str) -> Result<[u8; 32], CommandError> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(CommandError::from_code("webxdc_invalid_request"));
+    }
+    let bytes = data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .map_err(|_| CommandError::from_code("webxdc_invalid_request"))?;
+    bytes
+        .try_into()
+        .map_err(|_| CommandError::from_code("webxdc_invalid_request"))
 }
 
 pub(crate) struct OpenInput {

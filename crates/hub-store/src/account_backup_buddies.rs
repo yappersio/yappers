@@ -11,6 +11,7 @@ use hub_core::{
     account_backup_buddy::SignedBackupTrust,
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
 };
 use hub_crypto::account_backup::{verify_account_backup, verify_backup_trust};
 use redb::{ReadableDatabase, ReadableTable};
@@ -78,6 +79,11 @@ pub enum BackupTrustRecordOutcome {
     Recorded,
     /// An equal or later statement already stands.
     AlreadyKnown,
+    /// The incoming statement is older than the held one; the held sequence is returned so the
+    /// grantor can re-sign above it.
+    Stale {
+        held_sequence: u64,
+    },
 }
 
 /// What this device holds of one account's backup, without the file.
@@ -121,11 +127,24 @@ impl BackupBuddyRepository<'_> {
     /// Records a verified statement made by or about `local`, unless an equal or later one of
     /// the same grantor about the same grantee stands. Any number of friends may be trusted. A
     /// statement that ends mutual trust drops the copy held for the friend and the friend's
-    /// possession check.
+    /// possession check. A stale statement reports the held sequence instead of being lost.
     pub fn record_trust(
         &self,
         local: AccountId,
         trust: &SignedBackupTrust,
+    ) -> Result<BackupTrustRecordOutcome, BackupBuddyStoreError> {
+        self.record_trust_at(local, trust, hub_core::time::unix_now_ms_saturating())
+    }
+
+    /// [`Self::record_trust`] at `now_ms`: a grant beyond `now_ms + ALLOWED_CLOCK_SKEW_MS` is
+    /// refused, so a clock far ahead cannot freeze trust. A revocation beyond that bound is
+    /// accepted, because it fails closed. A stored statement stands at face value, even after
+    /// this device's clock rolls back, so a replayed older grant cannot revive trust.
+    pub fn record_trust_at(
+        &self,
+        local: AccountId,
+        trust: &SignedBackupTrust,
+        now_ms: u64,
     ) -> Result<BackupTrustRecordOutcome, BackupBuddyStoreError> {
         verify_backup_trust(trust).map_err(|_| BackupBuddyStoreError::Unverified)?;
         let unsigned = &trust.unsigned;
@@ -136,17 +155,29 @@ impl BackupBuddyRepository<'_> {
         } else {
             return Err(BackupBuddyStoreError::NotInvolved);
         };
+        let limit = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
         let standing = self.trust(local, peer)?;
         let previous = if unsigned.grantor == local {
             standing.own
         } else {
             standing.peer
         };
-        if previous
-            .as_ref()
-            .is_some_and(|previous| previous.precedence() >= trust.precedence())
-        {
-            return Ok(BackupTrustRecordOutcome::AlreadyKnown);
+        let far_future = unsigned.sequence > limit;
+        if far_future && unsigned.granted {
+            return Ok(BackupTrustRecordOutcome::Stale {
+                held_sequence: previous
+                    .as_ref()
+                    .map_or(0, |previous| previous.unsigned.sequence.min(limit)),
+            });
+        }
+        if !far_future && let Some(previous) = previous {
+            let held_sequence = previous.unsigned.sequence;
+            if unsigned.sequence < previous.unsigned.sequence {
+                return Ok(BackupTrustRecordOutcome::Stale { held_sequence });
+            }
+            if previous.precedence() >= trust.precedence() {
+                return Ok(BackupTrustRecordOutcome::AlreadyKnown);
+            }
         }
         let encoded =
             encode_canonical_body(trust).map_err(|_| BackupBuddyStoreError::Unverified)?;
@@ -155,11 +186,27 @@ impl BackupBuddyRepository<'_> {
             let mut table = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
             let key = trust_key(unsigned.grantor, unsigned.grantee);
             let previous = read_trust(&table, &key)?;
-            if previous
-                .as_ref()
-                .is_some_and(|previous| previous.precedence() >= trust.precedence())
-            {
-                BackupTrustRecordOutcome::AlreadyKnown
+            if far_future && unsigned.granted {
+                BackupTrustRecordOutcome::Stale {
+                    held_sequence: previous
+                        .as_ref()
+                        .map_or(0, |previous| previous.unsigned.sequence.min(limit)),
+                }
+            } else if far_future {
+                // A revocation from a fast clock fails closed and stands at face value.
+                table.insert(key.as_slice(), encoded.as_slice())?;
+                BackupTrustRecordOutcome::Recorded
+            } else if let Some(previous) = previous {
+                if unsigned.sequence < previous.unsigned.sequence {
+                    BackupTrustRecordOutcome::Stale {
+                        held_sequence: previous.unsigned.sequence,
+                    }
+                } else if previous.precedence() >= trust.precedence() {
+                    BackupTrustRecordOutcome::AlreadyKnown
+                } else {
+                    table.insert(key.as_slice(), encoded.as_slice())?;
+                    BackupTrustRecordOutcome::Recorded
+                }
             } else {
                 table.insert(key.as_slice(), encoded.as_slice())?;
                 BackupTrustRecordOutcome::Recorded
@@ -246,6 +293,11 @@ impl BackupBuddyRepository<'_> {
         };
         let write = crate::durable_write(&self.store.database())?;
         if owner != local {
+            if unsigned.ext.restored_without_lineage.is_some() {
+                // A restored device that adopted nothing sealed a partial baseline. No buddy
+                // takes it, even with no older copy held.
+                return Err(BackupBuddyStoreError::NotDescendant);
+            }
             let trust = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
             let standing = BackupTrustStanding {
                 own: read_trust(&trust, &trust_key(local, owner))?,

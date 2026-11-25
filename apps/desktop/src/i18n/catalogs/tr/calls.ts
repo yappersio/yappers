@@ -95,11 +95,11 @@ export const callsMessages: MessageCatalog["calls"] = {
   noticeFailed: (name: string) => `${name} ile arama beklenmedik şekilde bitti`,
   noticeHandledElsewhere: "Arama başka bir cihazda halledildi",
   noticeVoiceLostSpace: (channel: string, space: string) =>
-    `${channel} kanalındaki ses bitti: artık ${space} içinde değilsin.`,
+    `${channel} kanalındaki sesli arama bitti: artık ${space} içinde değilsin.`,
   noticeVoiceLostChannel: (channel: string) =>
-    `${channel} kanalındaki ses bitti: kanal artık yok.`,
-  noticeVoiceLost: (channel: string) => `${channel} kanalındaki ses bitti.`,
-  noticeVoiceLostUnknown: "Ses bitti.",
+    `${channel} kanalındaki sesli arama bitti: kanal artık yok.`,
+  noticeVoiceLost: (channel: string) => `${channel} kanalındaki sesli arama bitti.`,
+  noticeVoiceLostUnknown: "Sesli arama bitti.",
   noticeVoiceConnectionLost: "Arama bitti: bağlantı koptu",
   noticeAudioDeviceLost:
     "Mikrofonun ya da hoparlörün durdu. Geri gelince yeniden bağlanır.",
@@ -117,7 +117,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   askDeclineAndCall: (caller: string, name: string) =>
     `${caller} kişisinin aramasını reddedip ${name} kişisi aransın mı?`,
   askLeaveDeclineAndCall: (channel: string, caller: string, name: string) =>
-    `${channel} kanalından çıkıp ${caller} reddedilsin ve ${name} aransın mı?`,
+    `${channel} kanalından çıkılıp ${caller} kişisinin araması reddedilsin ve ${name} aransın mı?`,
   askCancelAndJoin: (name: string, channel: string) =>
     `${name} araması iptal edilip ${channel} kanalına geçilsin mi?`,
   askHangUpAndJoin: (name: string, channel: string) =>
@@ -135,7 +135,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   askDescriptionDecline: (caller: string) =>
     `Aynı anda tek arama. Önce ${caller} kişisinin araması reddedilir.`,
   askDescriptionLeaveDecline: (channel: string, caller: string) =>
-    `Aynı anda tek arama. Önce ${channel} kanalından çıkarsın, ${caller} aramasını reddedersin.`,
+    `Aynı anda tek arama. Önce ${channel} kanalından çıkarsın, ${caller} kişisinin aramasını reddedersin.`,
   confirmLeaveAndCall: "Çık ve ara",
   confirmHangUpAndCall: "Kapat ve ara",
   confirmCancelAndCall: "İptal et ve ara",

@@ -1,14 +1,15 @@
 import { noteInboxInviteSpace } from "../../app/notifications/inboxInvites";
 // The card under a message that holds a Space invitation link (test round 1, T7): what the link
-// leads to, in the message that carries it, as on Discord. It asks for the preview when it scrolls
-// into view (`invitePreviewCache.ts`) and shows the Space's name, its members and who is online,
-// who invited, and when the invitation ends, with Join, or Open for a Space the reader is in, or
-// the state of a link that cannot be used (expired, revoked, not for this account, invalid,
+// leads to, in the message that carries it, as on Discord. Showing the row asks nothing: the card
+// offers Load preview, and only that press (or Join, Open or Try again) asks the link for its
+// preview (`invitePreviewCache.ts`). It then shows the Space's name, its members and who is
+// online, who invited, and when the invitation ends, with Join, or Open for a Space the reader is
+// in, or the state of a link that cannot be used (expired, revoked, not for this account, invalid,
 // unreachable). Join runs the existing join flow: it fills the join screen with the link and the
 // history window the card shows (`openScopedSpaceJoin`), and the reader's own Join there redeems
 // it; the card never joins by itself. The card's history line is the same control the join
-// preview shows (`JoinHistoryField`, S7). With previews off the card asks nothing and only says
-// what kind of link it is.
+// preview shows (`JoinHistoryField`, S7). With previews off or refused by Private mode the card
+// asks nothing and only says what kind of link it is.
 //
 // The card never acts on what it showed a while ago: `inviteCardController.ts` looks afresh before
 // Join, Open and Try again do anything (a Space the reader has joined meanwhile, on this or another
@@ -258,7 +259,7 @@ export function SpaceInviteCard({
   const session = useInvitePreviewSession();
   const ownsSession = session?.accountId === accountId && session.current();
   const navigate = useNavigate();
-  const { ref, seen } = useSeen<HTMLDivElement>();
+  const { ref } = useSeen<HTMLDivElement>();
   const { link } = invite;
   const [history, setHistory] = useState<ScopedJoinHistoryChoice>(JOIN_HISTORY_DEFAULT);
   const controller = useMemo(
@@ -275,16 +276,18 @@ export function SpaceInviteCard({
     [accountId, link, navigate, session, ownsSession, history],
   );
   useEffect(
-    () => (previews && seen && ownsSession ? controller.watch() : undefined),
-    [controller, previews, seen, ownsSession],
+    () => (ownsSession ? controller.watch() : undefined),
+    [controller, ownsSession],
   );
   const answer = useStore(controller.store, (state) => state.answer);
   const busy = useStore(controller.store, (state) => state.busy);
 
+  // Showing the card never dials: with previews allowed it offers Load preview, and every
+  // answer in hand (a cached one or the one a press just fetched) is shown as it is.
   const state: InviteCardState = !previews
     ? { kind: "plain" }
     : answer === null
-      ? { kind: "waiting" }
+      ? { kind: "notAsked" }
       : answer === "failed"
         ? { kind: "failed" }
         : { kind: "answer", preview: answer };

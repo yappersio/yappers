@@ -303,7 +303,7 @@ describe("GoLiveDialogView", () => {
     const turkish = render({ locale: "tr" });
     expect(byRole(turkish, "radio", "Akıcı hareket")).not.toBeNull();
     expect(byRole(turkish, "radio", "Net yazı")).not.toBeNull();
-    expect(words(turkish)).toContain("Şunun için");
+    expect(words(turkish)).toContain("En uygun");
   });
 
   it("in privacy mode offers 720p and 1080p at 30 fps at most, and says fewer viewers are fed directly", () => {
@@ -327,11 +327,11 @@ describe("GoLiveDialogView", () => {
 
   it("is written in Turkish when the app is", () => {
     const html = render({ locale: "tr" });
-    expect(byRole(html, "dialog", "Yay\u0131na ba\u015fla")).not.toBeNull();
+    expect(byRole(html, "dialog", "Go Live")).not.toBeNull();
     expect(byRole(html, "radio", "Ekran")).toBeNull();
     expect(byRole(html, "radio", "Pencere")).toBeNull();
     expect(words(html)).toContain("Sonra sistem hangi ekran\u0131 ya da pencereyi payla\u015faca\u011f\u0131n\u0131 sorar.");
-    expect(byRole(html, "button", "Yay\u0131na ba\u015fla")).not.toBeNull();
+    expect(byRole(html, "button", "Go Live")).not.toBeNull();
 
     const own = render({ locale: "tr", ownPicker: OWN_PICKER });
     expect(byRole(own, "radio", "Ekran")).not.toBeNull();

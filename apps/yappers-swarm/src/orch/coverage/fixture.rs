@@ -49,6 +49,10 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     } else if rank == 39 {
         // The owner, the fresh joiner and five bots chatting through the backfill.
         7
+    } else if rank == 51 || rank == 55 {
+        // 51: two friends and a third account. 55: the author (two devices), the
+        // downloader and the second holder.
+        3
     } else if rank == 49 {
         // A, B and C, and eight listeners that tip the call past the mesh
         // (`VOICE_MESH_MAX` = 10) for the forwarder repeat.
@@ -73,7 +77,8 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             || rank == 18
             || (index == 0 && rank == 31)
             || (index == 0 && rank == 32)
-            || (index == 0 && matches!(rank, 33 | 36 | 37 | 44 | 45))
+            || (index == 0 && matches!(rank, 33 | 36 | 37 | 44 | 45 | 55))
+            || (index == 1 && rank == 55)
             || (index == 1
                 && matches!(
                     rank,
@@ -190,12 +195,12 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
         let mut initial = account.clone();
         if matches!(
             exec.plan.coverage[0],
-            4 | 8 | 17 | 19 | 23 | 31 | 32 | 33 | 36 | 37
+            4 | 8 | 17 | 19 | 23 | 31 | 32 | 33 | 36 | 37 | 55
         ) {
             initial.devices.truncate(1);
         }
         exec.account_setup(&initial).await;
-        if matches!(exec.plan.coverage[0], 4 | 8 | 19 | 23 | 31 | 32 | 33) {
+        if matches!(exec.plan.coverage[0], 4 | 8 | 19 | 23 | 31 | 32 | 33 | 55) {
             super::enrollment::ready(exec, &initial.devices[0], 2).await?;
             let account_id = exec.real_account(&account.id).ok_or("account missing")?;
             for joiner in &account.devices[1..] {
@@ -262,6 +267,7 @@ mod isolation_tests {
             .chain(16..=27)
             .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43])
             .chain(44..=48)
+            .chain(50..=55)
             .chain([56])
         {
             let plan = fixture_plan(&base, rank);
@@ -398,6 +404,18 @@ mod isolation_tests {
         assert_eq!(friendships(47), 2);
         assert_eq!(devices(48), [1, 1, 1, 1]);
         assert_eq!(friendships(48), 3);
+        assert_eq!(devices(50), [1, 1]);
+        assert_eq!(friendships(50), 1);
+        assert_eq!(devices(51), [1, 1, 1]);
+        assert_eq!(friendships(51), 2);
+        assert_eq!(devices(52), [1, 1]);
+        assert_eq!(friendships(52), 1);
+        assert_eq!(devices(53), [1, 1]);
+        assert_eq!(friendships(53), 1);
+        assert_eq!(devices(54), [1, 1]);
+        assert_eq!(friendships(54), 1);
+        assert_eq!(devices(55), [2, 2, 1]);
+        assert_eq!(friendships(55), 2);
         for rank in 44..=48 {
             let plan = fixture_plan(&base, rank);
             assert!(

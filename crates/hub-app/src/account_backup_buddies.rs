@@ -16,11 +16,37 @@ use hub_core::{
 };
 use hub_crypto::RootVaultSession;
 use hub_store::{BackupBuddyStoreError, BackupHolderCheck, HeldBackupMeta, HoldOutcome};
+use std::sync::PoisonError;
+#[cfg(feature = "swarm-hooks")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::HubApp;
 
 pub(crate) mod protocol;
 mod runtime;
+
+/// Harness only: far-future grants the backup exchange refused as stale.
+#[cfg(feature = "swarm-hooks")]
+static BACKUP_TRUST_REFUSALS: AtomicU64 = AtomicU64::new(0);
+
+/// Harness only: one more refused far-future grant was observed.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn note_backup_trust_refusal() {
+    BACKUP_TRUST_REFUSALS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Harness only: how many far-future grants this process refused.
+#[cfg(feature = "swarm-hooks")]
+#[must_use]
+pub fn backup_trust_refusals() -> u64 {
+    BACKUP_TRUST_REFUSALS.load(Ordering::Acquire)
+}
+
+/// Harness only: clear the refusal count for one probe step.
+#[cfg(feature = "swarm-hooks")]
+pub fn reset_backup_trust_refusals() {
+    BACKUP_TRUST_REFUSALS.store(0, Ordering::Release);
+}
 
 pub(crate) use protocol::{
     BackupBuddyHandler, FetchedBackup, RetrieveOutcome, fetch_backup_copy, fetch_relink_invite,
@@ -81,7 +107,7 @@ impl HubApp {
         root: Option<&RootVaultSession>,
         peer: AccountId,
         granted: bool,
-    ) -> Result<(), BackupBuddyError> {
+    ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyError> {
         let root = root.ok_or(BackupBuddyError::WaitingForUnlock)?;
         let local = self
             .store()
@@ -101,11 +127,16 @@ impl HubApp {
         // RS-8: a restored device does not hold its earlier statements; a sequence that
         // restarted at 1 would lose to them at the friend. The wall clock in milliseconds
         // carries it past any earlier one, and the stored statement keeps it rising.
+        let now_ms = hub_core::time::unix_now_ms_saturating();
+        let limit = now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        let floor = self.backup_trust_floor(local, peer);
         let sequence = standing
             .own
             .as_ref()
             .map_or(1, |own| own.unsigned.sequence.saturating_add(1))
-            .max(hub_core::time::unix_now_ms_saturating());
+            .max(now_ms)
+            .max(floor.map_or(0, |held| held.saturating_add(1)))
+            .min(limit);
         let statement = root.root().sign_backup_trust(BackupTrustUnsigned {
             version: WireVersion::new(),
             grantor: local,
@@ -114,8 +145,53 @@ impl HubApp {
             granted,
             ext: OpaqueExtensions::default(),
         })?;
-        self.record_backup_trust(local, &statement)?;
-        Ok(())
+        Ok(self.record_backup_trust_at(local, &statement, now_ms)?)
+    }
+
+    /// The next automatic trust renewal for `peer` is due at `now_ms`, and starts its ten
+    /// minute window. Only one remote-triggered root unlock per peer is allowed in it.
+    pub(crate) fn admit_backup_trust_renewal(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        now_ms: u64,
+    ) -> bool {
+        const RENEWAL_SPACING_MS: u64 = 10 * 60 * 1_000;
+        let mut renewals = self
+            .backup_trust_renewals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let previous = renewals.get(&(local, peer)).copied();
+        if previous.is_some_and(|at| now_ms < at.saturating_add(RENEWAL_SPACING_MS)) {
+            return false;
+        }
+        renewals.insert((local, peer), now_ms);
+        true
+    }
+
+    /// The sequence a holder reported ours was below, if a meeting learned it without a root
+    /// to re-sign under. The next root-signed statement passes it.
+    pub(crate) fn backup_trust_floor(&self, local: AccountId, peer: AccountId) -> Option<u64> {
+        self.backup_trust_floors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(local, peer))
+            .copied()
+    }
+
+    /// Keeps `held_sequence` for `peer` until a later own statement exceeds it.
+    pub(crate) fn note_backup_trust_floor(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        held_sequence: u64,
+    ) {
+        self.backup_trust_floors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((local, peer))
+            .and_modify(|held| *held = (*held).max(held_sequence))
+            .or_insert(held_sequence);
     }
 
     pub(crate) fn record_backup_trust(
@@ -123,15 +199,37 @@ impl HubApp {
         local: AccountId,
         statement: &hub_core::account_backup_buddy::SignedBackupTrust,
     ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
+        self.record_backup_trust_at(local, statement, hub_core::time::unix_now_ms_saturating())
+    }
+
+    /// [`Self::record_backup_trust`] at the time the statement was received.
+    pub(crate) fn record_backup_trust_at(
+        &self,
+        local: AccountId,
+        statement: &hub_core::account_backup_buddy::SignedBackupTrust,
+        now_ms: u64,
+    ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
         let outcome = self
             .store()
             .backup_buddies()
-            .record_trust(local, statement)?;
+            .record_trust_at(local, statement, now_ms)?;
         if outcome == hub_store::BackupTrustRecordOutcome::Recorded {
+            if statement.unsigned.grantor == local {
+                self.backup_trust_floors
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&(local, statement.unsigned.grantee));
+            }
             self.backup_buddy_wake.notify_one();
             self.notify_account_projection_changed(local);
         }
         Ok(outcome)
+    }
+
+    /// Harness only: wake the backup runtime now, as a trust change would.
+    #[cfg(feature = "swarm-hooks")]
+    pub fn wake_backup_buddies(&self) {
+        self.backup_buddy_wake.notify_one();
     }
 
     /// #53: a possession check or a held copy changed; the UI refreshes the backup status at

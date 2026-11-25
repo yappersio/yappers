@@ -11,7 +11,13 @@ import { openIntentCoordinator } from "../app/open-intents/OpenIntentCoordinator
 import { parseOpenIntent } from "../app/open-intents/parseOpenIntent";
 import { enCatalog } from "../i18n/catalogs/en";
 import { trCatalog } from "../i18n/catalogs/tr";
+import { deCatalog } from "../i18n/catalogs/de";
+import { esCatalog } from "../i18n/catalogs/es";
+import { frCatalog } from "../i18n/catalogs/fr";
+import { ptBrCatalog } from "../i18n/catalogs/pt-BR";
+import type { Locale } from "../i18n/locale";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
+import type { MessageCatalog } from "../i18n/types";
 import { productRouter } from "../app/router/router";
 import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { loadOlderScopedChannelMessages, loadScopedChannelMessages } from "../features/scopedSpaces/scopedChannelMessagesQuery";
@@ -142,9 +148,16 @@ declare global {
   }
 }
 
-const catalogs = { en: enCatalog, tr: trCatalog };
+const catalogs: Record<Locale, MessageCatalog> = {
+  en: enCatalog,
+  tr: trCatalog,
+  de: deCatalog,
+  es: esCatalog,
+  fr: frCatalog,
+  "pt-BR": ptBrCatalog,
+};
 
-function activeLocale(): "en" | "tr" {
+function activeLocale(): Locale {
   return resolveLocalePreference(readLocalePreference(), navigator.languages);
 }
 

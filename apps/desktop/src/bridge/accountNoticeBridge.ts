@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Locale } from "../i18n/locale";
 
 /** What this account's notification settings allow its light runtime to raise. */
 export interface AccountNoticePolicy {
@@ -10,7 +11,7 @@ export interface AccountNoticePolicy {
 }
 
 /** The language for the fixed notice words; `null` follows the system language. */
-export type AccountNoticeLanguage = "en" | "tr" | null;
+export type AccountNoticeLanguage = Locale | null;
 
 /** Saves the active account's notice policy for its light runtime; best effort. */
 export async function saveAccountNoticePolicy(policy: AccountNoticePolicy): Promise<void> {

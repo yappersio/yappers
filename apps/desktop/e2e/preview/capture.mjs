@@ -11,7 +11,7 @@
 // at a time, on an idle machine).
 //
 //   node e2e/preview/capture.mjs --port 1421 [--scenario a,b|package:P5|all]
-//     [--route a,b] [--look a,b|all] [--locale en,tr] [--scale 1,1.25]
+//     [--route a,b] [--look a,b|all] [--locale en,tr,de,es,fr,pt-BR] [--scale 1,1.25]
 //     [--out dir] [--viewport 1440x900,1060x720] [--theme a,b] [--scheme dark,light]
 //     [--browser edge|chromium|webkit] [--settle ms]
 //     [--delay ms] (existing preview read-latency control)
@@ -781,14 +781,24 @@ function caseGroups(cases, options) {
   return [...groups.values()];
 }
 
+const BROWSER_LOCALES = {
+  en: "en-US",
+  tr: "tr-TR",
+  de: "de-DE",
+  es: "es-ES",
+  fr: "fr-FR",
+  "pt-BR": "pt-BR",
+};
+
 /** Loads `group[0]`'s page once, then shoots and measures each of the group's viewports. */
 async function capture(browser, group, options, defects, notes) {
   const first = group[0];
+  const previewLocale = new URL(first.url).searchParams.get("locale") ?? "en";
   const context = await browser.newContext({
     viewport: { width: first.width, height: first.height },
     deviceScaleFactor: first.scale,
     colorScheme: first.scheme,
-    locale: first.url.includes("locale=tr") ? "tr-TR" : "en-US",
+    locale: BROWSER_LOCALES[previewLocale] ?? "en-US",
     timezoneId: "UTC",
     reducedMotion: options.reducedMotion ? "reduce" : "no-preference",
     forcedColors: options.forcedColors ? "active" : "none",

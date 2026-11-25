@@ -7,6 +7,7 @@ import { fold } from "../../app/notifications/mentions";
 import { EMOJI, type EmojiEntry, type EmojiTone } from "./emojiData";
 import { getLoadedEmojiCatalog, normalizedEmojiHex, type EmojiCatalog } from "./emojiCatalog";
 import { accountStorage } from "../../shared/storage/scopedStorage";
+import type { Locale } from "../../i18n/locale";
 
 /** Emoji per row of the grid. */
 export const EMOJI_COLUMNS = 8;
@@ -14,8 +15,8 @@ export const EMOJI_COLUMNS = 8;
 /** How many recent emoji the picker keeps: three rows. */
 export const EMOJI_RECENT_MAX = 3 * EMOJI_COLUMNS;
 
-/** The name an emoji goes by in the reader's language. */
-export function emojiName(entry: EmojiEntry, locale: "en" | "tr"): string {
+/** The name an emoji goes by in the reader's language; the shipped set names English and Turkish, so other languages read English until their lane adds names. */
+export function emojiName(entry: EmojiEntry, locale: Locale): string {
   return locale === "tr" ? entry.tr : entry.en;
 }
 

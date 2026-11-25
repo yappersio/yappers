@@ -1,5 +1,5 @@
 import { isolateCatalog } from "../../isolateUserText";
-import { inboxMessages, backupBuddyMessages } from "./inbox";
+import { inboxMessages, backupBuddyMessages, inboxTitles } from "./inbox";
 import { reportingMessages } from "./reporting";
 import { connectionPrivacyMessages } from "./connectionPrivacy";
 import { backdropMessages } from "./backdrops";
@@ -27,6 +27,7 @@ import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
 import { expressionsMessages } from "./expressions";
+import { friendSafetyMessages } from "./friendSafety";
 import { groupsMessages } from "./groups";
 import { helpMessages } from "./help";
 import { homeMessages } from "./home";
@@ -68,6 +69,7 @@ import type { MessageCatalog } from "../../types";
 export const trCatalog: MessageCatalog = isolateCatalog({
   accounts: accountsMessages,
   inbox: inboxMessages,
+  inboxTitles,
   backupBuddy: backupBuddyMessages,
   backdrops: backdropMessages,
   common: commonMessages,
@@ -76,6 +78,7 @@ export const trCatalog: MessageCatalog = isolateCatalog({
   app: appMessages,
   onboarding: onboardingMessages,
   people: peopleMessages,
+  friendSafety: friendSafetyMessages,
   shortCodes: shortCodesMessages,
   devices: deviceMessages,
   diagnostics: diagnosticsMessages,

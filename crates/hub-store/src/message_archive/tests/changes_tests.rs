@@ -174,6 +174,35 @@ fn incoming_delete(
     )
 }
 
+fn own_delete(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    delivery: [u8; 16],
+    deleted_at_ms: u64,
+) -> ChangeOutcome {
+    let packet = change_envelope(
+        device,
+        account,
+        peer,
+        LocalMessageDirection::Outgoing,
+        DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
+        delivery,
+        deleted_at_ms,
+    );
+    change(
+        store,
+        device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &packet,
+        &delete_body(target),
+        deleted_at_ms + 1,
+    )
+}
+
 fn receive(
     store: &Store,
     device: &DeviceKeyBundle,
@@ -504,6 +533,77 @@ fn delete_removes_the_dm_and_its_edit() {
     crate::message_archive::audit(&store.database()).unwrap();
 }
 
+/// A peer-authored pending delete that leaves the bound must never become this account's own
+/// tombstone: the peer cannot delete the account's message, and the account's own devices sync
+/// a native `Delete` row as their own delete.
+#[test]
+fn an_evicted_peer_delete_never_becomes_the_accounts_own_tombstone() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(162);
+    let account = test_account(162);
+    let peer = test_account(163);
+    let own = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 9);
+    let target = own.delivery_id;
+    // The peer's delete for the account's own message arrives before the message does.
+    assert_eq!(
+        incoming_delete(&store, &device, account, peer, target, [0xF0; 16], 30_000),
+        ChangeOutcome::Pending
+    );
+    for index in 0..MAX_PENDING_CHANGES_PER_CONVERSATION {
+        let mut delivery = [0xF1; 16];
+        delivery[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        let mut absent = [0xE1; 16];
+        absent[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        assert_eq!(
+            incoming_delete(
+                &store,
+                &device,
+                account,
+                peer,
+                DeliveryId::from_bytes(absent),
+                delivery,
+                30_001 + index as u64,
+            ),
+            ChangeOutcome::Pending
+        );
+    }
+    // The oldest delete, the peer's delete of the account's message, left the bound.
+    let deletes = store
+        .message_archive()
+        .history_page(account, 0, 64, usize::MAX)
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|entry| matches!(entry, MessageArchiveHistoryEntry::Delete { .. }))
+        .count();
+    assert_eq!(
+        deletes, 0,
+        "a peer's delete was written as the account's own history delete"
+    );
+    let mut packet = own;
+    packet.delivery_id = target;
+    refresh_packet_id(&mut packet);
+    assert_eq!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &packet,
+            &text_body("the account's own message"),
+            40_000,
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { archive_seq: 1 }
+    );
+    assert_eq!(
+        shown(&store, &device, account, peer),
+        ["the account's own message"]
+    );
+    crate::message_archive::audit(&store.database()).unwrap();
+}
+
 /// The pending bound keeps a conversation's newest rows; a delete it drops is never lost.
 #[test]
 fn pending_changes_keep_the_newest_per_conversation_and_never_lose_a_delete() {
@@ -521,7 +621,7 @@ fn pending_changes_keep_the_newest_per_conversation_and_never_lose_a_delete() {
         let mut delivery = [0xB0; 16];
         delivery[..8].copy_from_slice(&(index as u64).to_be_bytes());
         assert_eq!(
-            incoming_delete(
+            own_delete(
                 &store,
                 &device,
                 account,
@@ -535,14 +635,14 @@ fn pending_changes_keep_the_newest_per_conversation_and_never_lose_a_delete() {
     }
     crate::message_archive::audit(&store.database()).unwrap();
     let arrive = |index: usize| {
-        let mut packet = envelope(&device, account, peer, LocalMessageDirection::Incoming, 9);
+        let mut packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 9);
         packet.delivery_id = target(index);
         refresh_packet_id(&mut packet);
         insert(
             &store,
             &device,
             account,
-            LocalMessageDirection::Incoming,
+            LocalMessageDirection::Outgoing,
             &packet,
             &text_body("late"),
             40_000,

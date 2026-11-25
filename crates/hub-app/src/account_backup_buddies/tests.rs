@@ -298,6 +298,355 @@ pub(super) async fn befriend(
         .unwrap();
 }
 
+/// HUNT-sync-backup-6: the holder reports the sequence it holds, the owner re-signs above it
+/// once under its open root, and the revocation lands even though the owner's clock is behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_clock_revocation_is_renewed_above_the_holders_sequence() {
+    use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let friend_account = friend_server.account();
+    let owner_root = root(&owner);
+    let friend_root = root(&friend);
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    friend
+        .set_backup_buddy(Some(&friend_root), local, true)
+        .unwrap();
+
+    // The holder already has an owner grant from a clock that ran slightly ahead.
+    let high = now_ms() + 60 * 1_000;
+    let future_grant = owner_root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grantor: local,
+            grantee: friend_account,
+            sequence: high,
+            granted: true,
+            ext: Default::default(),
+        })
+        .unwrap();
+    friend
+        .store()
+        .backup_buddies()
+        .record_trust_at(friend_account, &future_grant, now_ms())
+        .unwrap();
+
+    // The owner's clock is now behind that grant, so its plain revocation is stale.
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, false)
+        .unwrap();
+    owner.replace_app_password_open_root(Some(root(&owner)));
+    bounded(protocol::meet(
+        &owner,
+        owner_server.node.endpoint(),
+        friend_account,
+        now_ms(),
+    ))
+    .await
+    .unwrap();
+
+    let standing = friend
+        .store()
+        .backup_buddies()
+        .trust(friend_account, local)
+        .unwrap();
+    let held = standing
+        .peer
+        .expect("the holder keeps the owner's statement");
+    assert!(!held.unsigned.granted, "the renewal carried the revocation");
+    assert!(
+        held.unsigned.sequence > high,
+        "the owner re-signed above the sequence the holder reported"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
+/// HIGH: a grant from a clock an hour ahead is refused when it arrives, so the owner's later
+/// revocation is recorded at once and the pair never freezes. The grant is signed at one time
+/// and offered at another, so this exercises two clocks end to end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_far_future_grant_never_freezes_a_revocation() {
+    use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let friend_account = friend_server.account();
+    let owner_root = root(&owner);
+    let friend_root = root(&friend);
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    friend
+        .set_backup_buddy(Some(&friend_root), local, true)
+        .unwrap();
+    // Exchange the standing grants once, so the holder has the owner's statement to compare.
+    owner.replace_app_password_open_root(Some(root(&owner)));
+    bounded(protocol::meet(
+        &owner,
+        owner_server.node.endpoint(),
+        friend_account,
+        now_ms(),
+    ))
+    .await
+    .unwrap();
+    let held_before = friend
+        .store()
+        .backup_buddies()
+        .trust(friend_account, local)
+        .unwrap()
+        .peer
+        .unwrap()
+        .unsigned
+        .sequence;
+
+    // The owner's clock an hour ahead signs a grant the holder receives now.
+    let future_grant = owner_root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grantor: local,
+            grantee: friend_account,
+            sequence: now_ms() + 60 * 60 * 1_000,
+            granted: true,
+            ext: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(
+        friend
+            .store()
+            .backup_buddies()
+            .record_trust_at(friend_account, &future_grant, now_ms())
+            .unwrap(),
+        hub_store::BackupTrustRecordOutcome::Stale {
+            held_sequence: held_before
+        },
+        "a far-future grant is refused, not stored"
+    );
+
+    // The owner revokes; the holder records it without any renewal.
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, false)
+        .unwrap();
+    owner.replace_app_password_open_root(Some(root(&owner)));
+    bounded(protocol::meet(
+        &owner,
+        owner_server.node.endpoint(),
+        friend_account,
+        now_ms(),
+    ))
+    .await
+    .unwrap();
+
+    let standing = friend
+        .store()
+        .backup_buddies()
+        .trust(friend_account, local)
+        .unwrap();
+    let held = standing
+        .peer
+        .expect("the holder keeps the owner's statement");
+    assert!(!held.unsigned.granted, "the revocation landed");
+    assert!(
+        held.unsigned.sequence > held_before,
+        "the revocation is above the earlier grant"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
+/// LOW-3: a remote trust reply may trigger at most one automatic root renewal per peer in ten
+/// minutes.
+#[test]
+fn remote_trust_renewals_are_limited_to_one_per_peer_per_ten_minutes() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let local = hub_core::ids::AccountId::from_bytes([1; 32]);
+    let peer = hub_core::ids::AccountId::from_bytes([2; 32]);
+    let other = hub_core::ids::AccountId::from_bytes([3; 32]);
+    let now = 1_700_000_000_000;
+    assert!(app.admit_backup_trust_renewal(local, peer, now));
+    assert!(!app.admit_backup_trust_renewal(local, peer, now + 1));
+    assert!(app.admit_backup_trust_renewal(local, other, now + 1));
+    assert!(app.admit_backup_trust_renewal(local, peer, now + 10 * 60 * 1_000));
+}
+
+/// HIGH-2: a stale grant is never renewed automatically. It yields to the holder's standing
+/// statement; only a revocation may use the remote sequence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_grant_is_not_renewed_above_the_holder_sequence() {
+    use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let friend_account = friend_server.account();
+    let owner_root = root(&owner);
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    let before = owner
+        .store()
+        .backup_buddies()
+        .trust(local, friend_account)
+        .unwrap()
+        .own
+        .unwrap()
+        .unsigned
+        .sequence;
+
+    // The holder has a later grant from a clock a minute ahead.
+    let high = now_ms() + 60 * 1_000;
+    let future_grant = owner_root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grantor: local,
+            grantee: friend_account,
+            sequence: high,
+            granted: true,
+            ext: Default::default(),
+        })
+        .unwrap();
+    friend
+        .store()
+        .backup_buddies()
+        .record_trust_at(friend_account, &future_grant, now_ms())
+        .unwrap();
+    owner.replace_app_password_open_root(Some(root(&owner)));
+    bounded(protocol::meet(
+        &owner,
+        owner_server.node.endpoint(),
+        friend_account,
+        now_ms(),
+    ))
+    .await
+    .unwrap();
+
+    assert_eq!(
+        owner
+            .store()
+            .backup_buddies()
+            .trust(local, friend_account)
+            .unwrap()
+            .own
+            .unwrap()
+            .unsigned
+            .sequence,
+        before,
+        "a stale grant is not re-signed"
+    );
+    assert!(
+        friend
+            .store()
+            .backup_buddies()
+            .trust(friend_account, local)
+            .unwrap()
+            .peer
+            .is_some_and(|statement| statement.unsigned.sequence >= high),
+        "the holder's standing grant is unchanged"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
+/// HIGH and MEDIUM-1: `set_backup_buddy` returns the record outcome, refuses a far-future
+/// grant, and its own sequence never exceeds `now + ALLOWED_CLOCK_SKEW_MS`. A repeated capped
+/// statement reaches the caller as `AlreadyKnown`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn set_backup_buddy_reports_the_outcome_and_caps_its_sequence() {
+    use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let friend_account = friend_server.account();
+    let owner_root = root(&owner);
+    let now = now_ms();
+    let first = owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    assert_eq!(first, hub_store::BackupTrustRecordOutcome::Recorded);
+    let own = owner
+        .store()
+        .backup_buddies()
+        .trust(local, friend_account)
+        .unwrap()
+        .own
+        .unwrap();
+    assert!(own.unsigned.sequence <= now + hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    let future_grant = owner_root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grantor: local,
+            grantee: friend_account,
+            sequence: u64::MAX,
+            granted: true,
+            ext: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(
+        owner
+            .record_backup_trust_at(local, &future_grant, now)
+            .unwrap(),
+        hub_store::BackupTrustRecordOutcome::Stale {
+            held_sequence: own.unsigned.sequence
+        },
+        "a far-future grant is refused, not stored"
+    );
+    assert!(
+        owner
+            .store()
+            .backup_buddies()
+            .trust(local, friend_account)
+            .unwrap()
+            .own_granted(),
+        "the refused grant did not replace the standing grant"
+    );
+    // A remote floor at u64::MAX drives the statement to the capped sequence.
+    owner.note_backup_trust_floor(local, friend_account, u64::MAX);
+    assert_eq!(
+        owner
+            .set_backup_buddy(Some(&owner_root), friend_account, true)
+            .unwrap(),
+        hub_store::BackupTrustRecordOutcome::Recorded
+    );
+    let own = owner
+        .store()
+        .backup_buddies()
+        .trust(local, friend_account)
+        .unwrap()
+        .own
+        .unwrap();
+    assert!(own.unsigned.sequence <= now_ms() + hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    assert_eq!(
+        owner.record_backup_trust_at(local, &own, now_ms()).unwrap(),
+        hub_store::BackupTrustRecordOutcome::AlreadyKnown,
+        "the store's AlreadyKnown outcome reaches the app caller"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mutual_buddies_hold_challenge_and_return_a_backup_and_revocation_drops_it() {
     let (owner, _owner_directory) = account();

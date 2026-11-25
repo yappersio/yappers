@@ -12,6 +12,7 @@ import {
 } from "../../bridge/accountsBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { commandErrorMessage } from "../../i18n/commandErrors";
+import type { Locale } from "../../i18n/locale";
 import type { MessageCatalog } from "../../i18n/types";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { AccountChoiceMenu } from "../accounts/AccountChoiceMenu";
@@ -24,7 +25,7 @@ type AccountText = MessageCatalog["accounts"];
 export interface LockAccountSwitchProps {
   entries: readonly AccountSlotEntry[];
   text: AccountText;
-  locale: "en" | "tr";
+  locale: Locale;
 }
 
 /** The lock screen's account control; nothing renders until a second account exists. */

@@ -18,6 +18,7 @@ import {
   backupBuddyStore,
 } from "../../features/backup/backupBuddyStore";
 import { setBuddyTrust } from "../../features/backup/backupBuddyActions";
+import { backupTrustNotice } from "../../features/backup/backupBuddyModel";
 import { useBackupBuddyCopy } from "../../features/backup/backupBuddyCopy";
 import { useRootPassword } from "../../features/lock/useRootPassword";
 import { backUpToBuddies } from "../../features/settings/accountStateExport";
@@ -90,11 +91,13 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
       if (secret === null || !alive.current) return;
       setBusy(item.id);
       try {
-        const status = await setBuddyTrust(accountId, source.peer, true, secret);
+        const next = await setBuddyTrust(accountId, source.peer, true, secret);
         if (!alive.current || backupBuddyStore.getState().accountId !== accountId) return;
-        applyBackupBuddyStatus(accountId, status);
+        applyBackupBuddyStatus(accountId, next.status);
         recordInboxOutcome(item.id, "accepted");
-        toast.show({ tone: "positive", title: buddyText.done });
+        const notice = backupTrustNotice(next.outcome);
+        if (notice === null) toast.show({ tone: "positive", title: buddyText.done });
+        else toast.show({ tone: "info", title: buddyText[notice] });
       } catch {
         if (alive.current) toast.show({ tone: "danger", title: buddyText.failed });
       } finally {

@@ -1,6 +1,7 @@
 import { inboxCopy } from "./inboxCopy";
 import { inboxDefinition, type InboxKind } from "./inboxRegistry";
 import type { InboxOutcome } from "./inboxModel";
+import type { Locale } from "../../i18n/locale";
 
 export type InboxActionIcon = "check" | "close" | "phone" | "video" | "shield" | "arrow";
 export interface InboxActionPresentation {
@@ -18,7 +19,7 @@ export const callBackVideo = (missedVideo: boolean, cameraAvailable: boolean): b
 
 /** One action/wording table for all row renderers and languages. */
 export function inboxRowActions(
-  kind: InboxKind, outcome: InboxOutcome | null, locale: string, videoCallBack = false,
+  kind: InboxKind, outcome: InboxOutcome | null, locale: Locale, videoCallBack = false,
 ) {
   const action = inboxDefinition(kind).action;
   const text = inboxCopy(locale);
@@ -49,7 +50,7 @@ export function inboxMetaLine(
   context: string,
   outcome: InboxOutcome | null,
   time: string,
-  locale: string,
+  locale: Locale,
 ): InboxMetaPart[] {
   if (outcome && outcome !== "read") {
     const resolved: InboxMetaPart = { kind: "outcome", text: inboxCopy(locale).outcome(outcome) };
@@ -62,7 +63,7 @@ export function inboxMetaLine(
     : [{ kind: "time", text: time }];
 }
 
-export function inboxRelativeTime(at: number, now: number, locale: string, localeTag: string) {
+export function inboxRelativeTime(at: number, now: number, locale: Locale, localeTag: string) {
   const minutes = Math.max(0, Math.floor((now - at) / 60_000));
   if (!minutes) return inboxCopy(locale).now;
   const amount = minutes < 60 ? minutes : minutes < 1440
