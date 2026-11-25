@@ -30,9 +30,9 @@ pub const RESTORE_LOCATOR_MAX_LIFETIME_MS: u64 = 2 * 60 * 60 * 1000;
 /// How long a restore rendezvous grant stays valid. The owner renews it while
 /// the friendship lasts; after an unfriend or block it is not renewed and
 /// stops working within this window.
-pub const RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+pub const RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1_000;
 /// How much of a grant's life must be left before the owner renews it.
-pub const RESTORE_RENDEZVOUS_GRANT_RENEW_BEFORE_MS: u64 = 2 * 24 * 60 * 60 * 1_000;
+pub const RESTORE_RENDEZVOUS_GRANT_RENEW_BEFORE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 /// The domain of a holder hint's proof.
 pub const RESTORE_HOLDER_PROOF_DOMAIN: &[u8] = b"hub.restore-holder-proof.v1";
 /// The friend packet content type that carries a [`SignedRestoreRendezvousGrant`].

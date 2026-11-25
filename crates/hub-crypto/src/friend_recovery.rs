@@ -24,7 +24,10 @@ pub fn verify_friend_recovery_read(
         .ext
         .expires_at_ms
         .ok_or(CryptoError::InvalidProtocolBody)?;
-    if expires <= now_ms || expires - now_ms > hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS
+    let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    if expires.saturating_add(skew) <= now_ms
+        || expires
+            > now_ms.saturating_add(hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS + skew)
     {
         return Err(CryptoError::InvalidProtocolBody);
     }
@@ -176,6 +179,72 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn request_freshness_allows_clock_skew_and_replay_cache_refuses_duplicates() {
+        use hub_core::{
+            friend_recovery::{RECOVERY_REQUEST_WINDOW_MS, RecoveryReadUnsigned},
+            ids::AccountId,
+            limits::ALLOWED_CLOCK_SKEW_MS,
+            wire::WireVersion,
+        };
+        let root = crate::RootSigningKey::from_seed(zeroize::Zeroizing::new([9; 32]));
+        let claimant = IrohEndpointId::from_bytes([2; 32]);
+        let service = IrohEndpointId::from_bytes([3; 32]);
+        let now = hub_core::time::unix_now_ms_saturating();
+        let unsigned = |expiry: u64| RecoveryReadUnsigned {
+            version: WireVersion::new(),
+            request_id: [4; 16],
+            account_id: root.account_id(),
+            service_endpoint_id: service,
+            claimant_endpoint_id: claimant,
+            nonce: [5; 32],
+            expected: None,
+            after: None,
+            limit: 512,
+            ext: hub_core::friend_recovery::RecoveryReadExt {
+                expires_at_ms: Some(expiry),
+                ..Default::default()
+            },
+        };
+        let fast = root
+            .sign_friend_recovery_read(unsigned(
+                now + ALLOWED_CLOCK_SKEW_MS / 2 + RECOVERY_REQUEST_WINDOW_MS,
+            ))
+            .unwrap();
+        verify_friend_recovery_read(&fast, claimant, service, now).unwrap();
+        let slow = root
+            .sign_friend_recovery_read(unsigned(
+                now.saturating_sub(ALLOWED_CLOCK_SKEW_MS / 2) + RECOVERY_REQUEST_WINDOW_MS,
+            ))
+            .unwrap();
+        verify_friend_recovery_read(&slow, claimant, service, now).unwrap();
+        let fresh = root
+            .sign_friend_recovery_read(unsigned(now + RECOVERY_REQUEST_WINDOW_MS))
+            .unwrap();
+        assert!(
+            verify_friend_recovery_read(
+                &fresh,
+                claimant,
+                service,
+                now + RECOVERY_REQUEST_WINDOW_MS + ALLOWED_CLOCK_SKEW_MS + 1,
+            )
+            .is_err()
+        );
+        let keep = RECOVERY_REQUEST_WINDOW_MS + ALLOWED_CLOCK_SKEW_MS * 2;
+        assert!(crate::replay::consume_signed_nonce(
+            AccountId::from_bytes([8; 32]),
+            [9; 32],
+            now,
+            keep
+        ));
+        assert!(!crate::replay::consume_signed_nonce(
+            AccountId::from_bytes([8; 32]),
+            [9; 32],
+            now + 1,
+            keep
+        ));
+    }
+
     #[test]
     fn discovery_opt_in_is_covered_by_the_existing_root_signature() {
         let root = crate::RootSigningKey::from_seed(zeroize::Zeroizing::new([9; 32]));

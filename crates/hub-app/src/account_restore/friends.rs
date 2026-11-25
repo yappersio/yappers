@@ -664,12 +664,16 @@ fn due_holders(
     if !stale.is_empty() {
         let _ = app.store().forget_restore_rendezvous_grants_sent(&stale);
     }
+    let renew_before = hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_RENEW_BEFORE_MS;
     let epoch = hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS;
     let expires_at_ms = (now_ms / epoch).saturating_add(1).saturating_mul(epoch);
     Some(
         accepted
             .into_iter()
-            .filter(|peer| sent.get(peer).is_none_or(|expiry| *expiry <= now_ms))
+            .filter(|peer| {
+                sent.get(peer)
+                    .is_none_or(|expiry| *expiry <= now_ms.saturating_add(renew_before))
+            })
             .filter(|peer| {
                 app.account_block(local, *peer)
                     .is_ok_and(|block| block.is_none())

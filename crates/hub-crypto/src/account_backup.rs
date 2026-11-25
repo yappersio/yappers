@@ -64,8 +64,11 @@ pub fn verify_backup_retrieve(
         .ext
         .expires_at_ms
         .ok_or(CryptoError::InvalidProtocolBody)?;
-    if expires <= now_ms
-        || expires - now_ms > hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS
+    let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    if expires.saturating_add(skew) <= now_ms
+        || expires
+            > now_ms
+                .saturating_add(hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS + skew)
     {
         return Err(CryptoError::InvalidProtocolBody);
     }

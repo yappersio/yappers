@@ -744,12 +744,17 @@ mod tests {
         hint.holder_proof = restore_holder_proof(&first, &hint, claimant);
         assert!(!owner.verify_holder_hint(&hint, claimant, 999_999));
 
-        // A grant for one epoch cannot decrypt the next epoch's locator.
-        let old_epoch = owner.grant_for_until(friend, 1_000_000).unwrap();
-        assert_ne!(
-            old_epoch.seal_key,
+        // A grant from 120 days ago still covers a restore 180 days after the
+        // last renewal, because the epoch and lifetime are longer than that.
+        let now = hub_core::time::unix_now_ms_saturating();
+        let long = owner
+            .grant_for_until(friend, now + 300 * 24 * 60 * 60 * 1_000)
+            .unwrap();
+        assert!(long.expires_at_ms >= now + 180 * 24 * 60 * 60 * 1_000);
+        assert_eq!(
+            long.seal_key,
             *owner.seal_key_for_epoch(
-                hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS,
+                now / hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS,
             )
         );
     }

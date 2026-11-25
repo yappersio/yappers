@@ -442,6 +442,50 @@ fn trust_statements_verify_only_under_the_grantors_root_and_exact_body() {
 }
 
 #[test]
+fn retrieve_freshness_allows_clock_skew() {
+    use crate::account_backup::verify_backup_retrieve;
+    use hub_core::{
+        account_backup_buddy::{BACKUP_RETRIEVE_WINDOW_MS, BackupRetrieveUnsigned},
+        ids::IrohEndpointId,
+        limits::ALLOWED_CLOCK_SKEW_MS,
+        wire::WireVersion,
+    };
+    let owner = session(WORDS);
+    let holder = IrohEndpointId::from_bytes([2; 32]);
+    let claimant = IrohEndpointId::from_bytes([3; 32]);
+    let now = hub_core::time::unix_now_ms_saturating();
+    let request = |expiry: u64| {
+        owner
+            .root()
+            .sign_backup_retrieve(BackupRetrieveUnsigned {
+                version: WireVersion::new(),
+                owner: owner.root().account_id(),
+                holder_endpoint_id: holder,
+                claimant_endpoint_id: claimant,
+                nonce: [5; 32],
+                ext: hub_core::account_backup_buddy::BackupRetrieveExt {
+                    expires_at_ms: Some(expiry),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+    };
+    let fast = request(now + ALLOWED_CLOCK_SKEW_MS / 2 + BACKUP_RETRIEVE_WINDOW_MS);
+    verify_backup_retrieve(&fast, claimant, holder, now).unwrap();
+    let slow = request(now.saturating_sub(ALLOWED_CLOCK_SKEW_MS / 2) + BACKUP_RETRIEVE_WINDOW_MS);
+    verify_backup_retrieve(&slow, claimant, holder, now).unwrap();
+    assert!(
+        verify_backup_retrieve(
+            &fast,
+            claimant,
+            holder,
+            fast.unsigned.ext.expires_at_ms.unwrap() + ALLOWED_CLOCK_SKEW_MS + 1,
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn retrieve_requests_bind_the_owner_root_claimant_endpoint_and_holder() {
     use crate::account_backup::verify_backup_retrieve;
     use hub_core::{

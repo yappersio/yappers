@@ -248,6 +248,16 @@ fn admit(
             .ok_or(BackupExchangeError::Invalid)?;
         verify_backup_retrieve(retrieve, remote, local_endpoint, now_ms)
             .map_err(|_| BackupExchangeError::Unauthorized)?;
+        let keep = hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS
+            + hub_core::limits::ALLOWED_CLOCK_SKEW_MS * 2;
+        if !hub_crypto::replay::consume_signed_nonce(
+            retrieve.unsigned.owner,
+            retrieve.unsigned.nonce,
+            now_ms,
+            keep,
+        ) {
+            return Err(BackupExchangeError::Unauthorized);
+        }
         let owner = retrieve.unsigned.owner;
         return Ok(match request.kind {
             BackupBuddyRequestKind::RELINK => Admitted::Relink { owner },
