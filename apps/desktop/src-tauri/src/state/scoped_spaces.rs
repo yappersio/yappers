@@ -4027,6 +4027,7 @@ mod tests {
                 author_device_id: DeviceId::from_bytes([4; 32]),
                 created_at_ms: 0,
                 received_at_ms: None,
+                arrived_after_removal: false,
                 content: ScopedMessageContent::Available {
                     text: Some("hi".to_owned()),
                     attachments: Vec::new(),
@@ -4077,6 +4078,7 @@ mod tests {
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
             received_at_ms: None,
+            arrived_after_removal: false,
             content: ScopedMessageContent::Deleted,
             edited: false,
             delivery: None,
@@ -4141,6 +4143,7 @@ mod tests {
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
             received_at_ms: Some(1),
+            arrived_after_removal: false,
             content: ScopedMessageContent::Available {
                 text: Some("MARKER message".to_owned()),
                 attachments: Vec::new(),
@@ -4197,6 +4200,7 @@ mod tests {
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
             received_at_ms: None,
+            arrived_after_removal: false,
             content: ScopedMessageContent::Available {
                 text: Some("more *** now".to_owned()),
                 attachments: Vec::new(),
@@ -4248,6 +4252,7 @@ mod tests {
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
             received_at_ms: None,
+            arrived_after_removal: false,
             content: ScopedMessageContent::Available {
                 text: Some("coming".to_owned()),
                 attachments: Vec::new(),
