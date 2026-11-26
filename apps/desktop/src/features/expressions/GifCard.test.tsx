@@ -4,10 +4,10 @@ import { describe, expect, it } from "vitest";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { GifCard } from "./GifCard";
 
-// Review M9: in private mode the placeholder never shows the sender's GIF
-// title, which is free text the word filter cannot vouch for there.
-describe("the private-mode GIF placeholder", () => {
-  it("shows the localized GIF label, not the sender's title", () => {
+// GIPHY is hidden (`GIPHY_ENABLED`): a received GIF loads nothing and, as
+// review M9 asks of the private placeholder, never shows the sender's title.
+describe("a received GIF while GIPHY is hidden", () => {
+  it("shows the localized unavailable label, no GIPHY image and not the sender's title", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <GifCard
@@ -23,7 +23,10 @@ describe("the private-mode GIF placeholder", () => {
         />
       </I18nProvider>,
     );
-    expect(html).toContain('data-state="private"');
+    expect(html).toContain('data-state="invalid"');
+    expect(html).toContain("GIF unavailable");
+    expect(html).not.toContain("giphy.com");
+    expect(html).not.toContain("<img");
     expect(html).not.toContain("a blocked phrase");
   });
 });

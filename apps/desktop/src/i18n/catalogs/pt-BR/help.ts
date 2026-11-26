@@ -295,7 +295,7 @@ export const helpMessages = {
       },
     },
     media: {
-      title: "Chamadas, sons e GIFs",
+      title: "Chamadas, sons e figurinhas",
       entries: {
         soundboard: {
           q: "Limites do soundboard",

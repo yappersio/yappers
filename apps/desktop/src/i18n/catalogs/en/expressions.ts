@@ -2,6 +2,7 @@
 export const expressionsMessages = {
   tabs: { gif: "GIFs", stickers: "Stickers", emoji: "Emoji" },
   trigger: "Emoji, GIFs and stickers",
+  triggerWithoutGifs: "Emoji and stickers",
   pickerLabel: "Expressions",
   gif: {
     search: "Search GIFs",
@@ -44,7 +45,7 @@ export const expressionsMessages = {
     name: "Name",
     deleteConfirm: "Delete this sticker?",
     invalid: "That image can't be a sticker. Use a PNG, JPEG or WebP image up to 320×320.",
-    animated: "Animated images can't be stickers yet.",
+    animated: "Animated GIFs and PNGs can't be stickers. Use an animated WebP up to 3 seconds and 60 frames.",
     tooLarge: "That sticker is too large. Use an image up to 512 KiB after resizing.",
     space: {
       enable: "Enable stickers",

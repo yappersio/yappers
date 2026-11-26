@@ -1,8 +1,20 @@
 import { create } from "zustand";
 
-/** The three tabs one picker shows, in order. */
+import { GIPHY_ENABLED } from "./giphyConfig";
+
+/** The three tabs a picker can show, in order. */
 export const EXPRESSION_TABS = ["gif", "sticker", "emoji"] as const;
 export type ExpressionTab = (typeof EXPRESSION_TABS)[number];
+
+/** The tabs this build shows: no GIF tab while GIPHY is hidden. */
+export function visibleExpressionTabs(giphyEnabled = GIPHY_ENABLED): readonly ExpressionTab[] {
+  return giphyEnabled ? EXPRESSION_TABS : EXPRESSION_TABS.filter((tab) => tab !== "gif");
+}
+
+/** The tab a picker shows for `tab`: GIFs fall to Stickers while GIPHY is hidden. */
+export function shownExpressionTab(tab: ExpressionTab, giphyEnabled = GIPHY_ENABLED): ExpressionTab {
+  return tab === "gif" && !giphyEnabled ? "sticker" : tab;
+}
 
 /**
  * Session-only expression state: the last tab a picker showed, whether the

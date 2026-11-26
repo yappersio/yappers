@@ -283,9 +283,9 @@ describe("ScopedComposer replies and emoji", () => {
 
   it("offers the emoji picker beside the input, not while editing or in a read-only channel", () => {
     const html = render();
-    expect(byRole(html, "button", "Emoji, GIFs and stickers")).not.toBeNull();
+    expect(byRole(html, "button", "Emoji and stickers")).not.toBeNull();
     expect(part(html, "bar").attrs["data-trailing"]).toBe("");
-    expect(byRole(render({ readOnly: true }), "button", "Emoji, GIFs and stickers")).toBeNull();
+    expect(byRole(render({ readOnly: true }), "button", "Emoji and stickers")).toBeNull();
   });
 
   it("announces no suggestion list before an @ is typed", () => {

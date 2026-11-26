@@ -4,6 +4,7 @@ import type { MessageCatalog } from "../../types";
 export const expressionsMessages: MessageCatalog["expressions"] = {
   tabs: { gif: "GIF'ler", stickers: "Çıkartmalar", emoji: "Emoji" },
   trigger: "Emoji, GIF'ler ve çıkartmalar",
+  triggerWithoutGifs: "Emoji ve çıkartmalar",
   pickerLabel: "İfadeler",
   gif: {
     search: "GIF ara",
@@ -46,7 +47,7 @@ export const expressionsMessages: MessageCatalog["expressions"] = {
     name: "Ad",
     deleteConfirm: "Bu çıkartma silinsin mi?",
     invalid: "Bu görsel çıkartma olamaz. 320×320'ye kadar PNG, JPEG ya da WebP kullan.",
-    animated: "Hareketli görseller henüz çıkartma olamaz.",
+    animated: "Hareketli GIF ve PNG'ler çıkartma olamaz. En fazla 3 saniye ve 60 kare olan hareketli bir WebP kullan.",
     tooLarge: "Bu çıkartma çok büyük. Yeniden boyutlandırınca en fazla 512 KiB olan bir görsel kullan.",
     space: {
       enable: "Çıkartmaları etkinleştir",

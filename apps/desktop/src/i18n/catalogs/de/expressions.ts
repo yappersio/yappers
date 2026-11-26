@@ -2,7 +2,8 @@
 export const expressionsMessages = {
   tabs: { gif: "GIFs", stickers: "Sticker", emoji: "Emoji" },
   trigger: "Emoji, GIFs und Sticker",
-  pickerLabel: "Emoji, GIFs und Sticker",
+  triggerWithoutGifs: "Emoji und Sticker",
+  pickerLabel: "Ausdrücke",
   gif: {
     search: "GIFs suchen",
     trending: "Im Trend",
@@ -47,7 +48,7 @@ export const expressionsMessages = {
     name: "Name",
     deleteConfirm: "Diesen Sticker löschen?",
     invalid: "Dieses Bild kann kein Sticker sein. Verwende ein PNG-, JPEG- oder WebP-Bild bis 320×320.",
-    animated: "Animierte Bilder können noch keine Sticker sein.",
+    animated: "Animierte GIFs und PNGs können keine Sticker sein. Verwende ein animiertes WebP mit bis zu 3 Sekunden und 60 Bildern.",
     tooLarge: "Dieser Sticker ist zu groß. Verwende nach der Größenanpassung ein Bild bis 512 KiB.",
     space: {
       enable: "Sticker aktivieren",

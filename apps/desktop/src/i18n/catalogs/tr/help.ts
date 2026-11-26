@@ -291,7 +291,7 @@ export const helpMessages: MessageCatalog["help"] = {
       },
     },
     media: {
-      title: "Aramalar, sesler ve GIF'ler",
+      title: "Aramalar, sesler ve çıkartmalar",
       entries: {
         soundboard: {
           q: "Ses paneli sınırları",

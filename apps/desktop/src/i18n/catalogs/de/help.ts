@@ -295,7 +295,7 @@ export const helpMessages = {
       },
     },
     media: {
-      title: "Anrufe, Töne und GIFs",
+      title: "Anrufe, Töne und Sticker",
       entries: {
         soundboard: {
           q: "Soundboard-Limits",

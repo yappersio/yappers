@@ -18,14 +18,11 @@ import { useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStor
 import { GifTab } from "./GifTab";
 import { DM_GIPHY_RATING, pickerGiphyRating, type GiphyRatingCode } from "./giphyRating";
 import { StickerTab, type PickedSticker, type StickerSpaceContext } from "./StickerTab";
-import { giphyAllowed, needsGifPrivacy } from "./expressionSessionStore";
+import { giphyAllowed, needsGifPrivacy, shownExpressionTab, visibleExpressionTabs } from "./expressionSessionStore";
+import { GIPHY_ENABLED } from "./giphyConfig";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
-import {
-  EXPRESSION_TABS,
-  useExpressionSession,
-  type ExpressionTab,
-} from "./expressionSessionStore";
+import { useExpressionSession, type ExpressionTab } from "./expressionSessionStore";
 import giphyBadge from "../../assets/giphy-powered-by-badge.png";
 import "./expressions.css";
 
@@ -75,6 +72,7 @@ export function ExpressionPicker({
 }: ExpressionPickerProps) {
   const { messages } = useI18n();
   const text = messages.expressions;
+  const triggerLabel = GIPHY_ENABLED ? text.trigger : text.triggerWithoutGifs;
   const [open, setOpen] = useState(defaultOpen);
   const change = (value: boolean) => {
     setOpen(value);
@@ -90,7 +88,7 @@ export function ExpressionPicker({
           disabled={disabled}
           open={open}
           onClick={() => change(!open)}
-          label={text.trigger}
+          label={triggerLabel}
         />
         {open && (
           <MobileExpressionSheet
@@ -129,7 +127,7 @@ export function ExpressionPicker({
               "data-size": "md",
               "data-tone": "neutral",
               "data-action": "emoji",
-              "aria-label": text.trigger,
+              "aria-label": triggerLabel,
             })}
             disabled={disabled}
           >
@@ -235,13 +233,14 @@ export function ExpressionPickerBody({
   const { settings } = useConnectionPrivacy();
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [allowedThisOpen, setAllowedThisOpen] = useState(false);
-  const tab = initialTab ?? storedTab;
+  const tab = shownExpressionTab(initialTab ?? storedTab);
   const spaceId = space?.spaceId;
   // Review H4: read once per open, before the GIF tab makes any request.
   const [rating, setRating] = useState<GiphyRatingCode | null>(
     spaceId === undefined ? DM_GIPHY_RATING : null,
   );
   useEffect(() => {
+    if (!GIPHY_ENABLED) return undefined;
     let live = true;
     void pickerGiphyRating(spaceId).then((value) => {
       if (live) setRating(value);
@@ -279,10 +278,10 @@ export function ExpressionPickerBody({
           label={text.pickerLabel}
           value={tab}
           onValueChange={(value) => {
-            const next = EXPRESSION_TABS.find((candidate) => candidate === value);
+            const next = visibleExpressionTabs().find((candidate) => candidate === value);
             if (next !== undefined) chooseTab(next);
           }}
-          options={EXPRESSION_TABS.map((value) => {
+          options={visibleExpressionTabs().map((value) => {
             const Icon = TAB_ICONS[value];
             return {
               value,

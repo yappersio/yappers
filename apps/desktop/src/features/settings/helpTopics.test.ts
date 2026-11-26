@@ -12,6 +12,15 @@ const ids = (catalog: MessageCatalog) =>
   helpTopics(catalog.help).map((topic) => [topic.id, topic.entries.map((entry) => entry.id)]);
 
 describe("helpTopics", () => {
+  it("hides the GIPHY answer while GIPHY is hidden and keeps it for when it comes back", () => {
+    const entries = (giphy: boolean) =>
+      helpTopics(enCatalog.help, giphy).flatMap((topic) => topic.entries.map((entry) => entry.id));
+    expect(entries(false)).not.toContain("media.gifs");
+    expect(entries(true)).toContain("media.gifs");
+    expect(helpTopics(enCatalog.help).flatMap((topic) => topic.entries.map((entry) => entry.id)))
+      .toEqual(entries(false));
+  });
+
   it("lists the same topics and entries in English and Turkish, in the same order", () => {
     expect(ids(trCatalog)).toEqual(ids(enCatalog));
   });

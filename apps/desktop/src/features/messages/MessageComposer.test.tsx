@@ -185,7 +185,7 @@ describe("the DM composer's replies, mentions and emoji (test round 1, wave 4)",
 
   it("offers the emoji picker beside the input", () => {
     const html = render();
-    expect(byRole(html, "button", "Emoji, GIFs and stickers")).not.toBeNull();
+    expect(byRole(html, "button", "Emoji and stickers")).not.toBeNull();
     expect(part(html, "bar").attrs["data-trailing"]).toBe("");
   });
 

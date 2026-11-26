@@ -2,6 +2,7 @@
 export const expressionsMessages = {
   tabs: { gif: "GIFs", stickers: "Figurinhas", emoji: "Emoji" },
   trigger: "Emoji, GIFs e figurinhas",
+  triggerWithoutGifs: "Emoji e figurinhas",
   pickerLabel: "Expressões",
   gif: {
     search: "Buscar GIFs",
@@ -47,7 +48,7 @@ export const expressionsMessages = {
     name: "Nome",
     deleteConfirm: "Excluir esta figurinha?",
     invalid: "Essa imagem não pode ser uma figurinha. Use PNG, JPEG ou WebP de até 320×320.",
-    animated: "Imagens animadas ainda não podem ser figurinhas.",
+    animated: "GIFs e PNGs animados não podem ser figurinhas. Use um WebP animado de até 3 segundos e 60 quadros.",
     tooLarge: "Essa figurinha é grande demais. Use uma imagem de até 512 KiB após redimensionar.",
     space: {
       enable: "Ativar figurinhas",
