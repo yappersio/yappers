@@ -84,8 +84,6 @@ pub(crate) const PROFILE_CARD_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
 // deferred to a later slice (orchestrator decision: compaction and
 // authored statements move to after the MVP). See `room_scoped_index` for
 // each table's key encoding.
-pub(crate) const ROOM_SCOPED_HELD_CHAINS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::HELD_CHAINS;
 pub(crate) const ROOM_SCOPED_LANES: TableDefinition<&[u8], &[u8]> = crate::room_scoped_index::LANES;
 pub(crate) const ROOM_SCOPED_TOUCHES: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::TOUCHES;
@@ -112,8 +110,6 @@ pub(crate) const ROOM_SCOPED_FALLOUT: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::FALLOUT;
 pub(crate) const ROOM_SCOPED_INDEX_META: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::INDEX_META;
-pub(crate) const ROOM_SCOPED_LOSS_SNAPSHOTS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::LOSS_SNAPSHOTS;
 pub(crate) const ROOM_SCOPED_REFUSALS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::REFUSALS;
 // P-SPACE-AUTHZ (schema 84): each writer lane chain's anchors.

@@ -197,26 +197,6 @@ pub fn content_key(op: RoomOperationId) -> [u8; CONTENT_KEY_BYTES] {
     *op.as_bytes()
 }
 
-pub(crate) const HELD_CHAINS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_held_chains");
-/// One [`HELD_CHAINS`] key's length: room(32) ++ topic(32) ++ chain(68).
-pub const HELD_CHAINS_KEY_BYTES: usize = 32 + 32 + LANE_CHAIN_KEY_BYTES;
-/// `room(32) ++ topic(32) ++ lane chain(68)`. Written on profile changes;
-/// read when loading the held-range overlay at open.
-pub fn held_chains_key(
-    room: RoomId,
-    topic: RoomScopeId,
-    lane_scope: RoomScopeId,
-    device: DeviceId,
-    generation: u32,
-) -> [u8; HELD_CHAINS_KEY_BYTES] {
-    concat_key(&[
-        room.as_bytes(),
-        topic.as_bytes(),
-        &lane_chain_key(lane_scope, device, generation),
-    ])
-}
-
 pub(crate) const LANES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_scoped_lanes");
 /// One [`LANES`] key's length: topic(32) ++ account(32) ++ incarnation(32).
 pub const LANES_KEY_BYTES: usize = 32 + 32 + 32;
@@ -451,32 +431,6 @@ pub fn index_meta_key(room: RoomId) -> [u8; INDEX_META_KEY_BYTES] {
 // Per-device tables (design doc section 3.3): what this device alone
 // concluded, never derived from another device's rows.
 // ---------------------------------------------------------------------
-
-pub(crate) const LOSS_SNAPSHOTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_loss_snapshots");
-/// One [`LOSS_SNAPSHOTS`] key's length: room(32) ++ loss(32) ++ topic(32) ++
-/// subject(32) ++ lane chain(68).
-pub const LOSS_SNAPSHOTS_KEY_BYTES: usize = 32 + 32 + 32 + 32 + LANE_CHAIN_KEY_BYTES;
-/// `room(32) ++ loss(32, the losing operation's id) ++ topic(32) ++
-/// subject(32) ++ lane chain(68)`. Written when a loss is applied; read, by
-/// its room ++ loss prefix, when the loss is revisited.
-pub fn loss_snapshots_key(
-    room: RoomId,
-    loss: RoomOperationId,
-    topic: RoomScopeId,
-    subject: AccountId,
-    lane_scope: RoomScopeId,
-    device: DeviceId,
-    generation: u32,
-) -> [u8; LOSS_SNAPSHOTS_KEY_BYTES] {
-    concat_key(&[
-        room.as_bytes(),
-        loss.as_bytes(),
-        topic.as_bytes(),
-        subject.as_bytes(),
-        &lane_chain_key(lane_scope, device, generation),
-    ])
-}
 
 pub(crate) const REFUSALS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_refusals");
@@ -902,7 +856,6 @@ pub enum RoomScopedIndexTable {
     AnchorTimes,
     Content,
     Chains,
-    HeldChains,
     Lanes,
     Timeline,
     Messages,
@@ -923,7 +876,6 @@ pub enum RoomScopedIndexTable {
     Fingerprints,
     Fallout,
     IndexMeta,
-    LossSnapshots,
     Refusals,
     /// ADR 0055 plan slice S46e (design section 3.7, M8): [`LATE_UNREAD`].
     LateUnread,
@@ -983,7 +935,6 @@ impl RoomScopedIndexTable {
             Self::Chains => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_STATE),
             Self::LaneAnchors => PhysicalTable::alone(LANE_ANCHORS),
             Self::AnchorTimes => PhysicalTable::alone(ANCHOR_TIMES),
-            Self::HeldChains => PhysicalTable::alone(HELD_CHAINS),
             Self::Lanes => PhysicalTable::alone(LANES),
             Self::Touches => PhysicalTable::alone(TOUCHES),
             Self::ChainTouches => PhysicalTable::alone(CHAIN_TOUCHES),
@@ -994,7 +945,6 @@ impl RoomScopedIndexTable {
             Self::Fingerprints => PhysicalTable::alone(FINGERPRINTS),
             Self::Fallout => PhysicalTable::alone(FALLOUT),
             Self::IndexMeta => PhysicalTable::alone(INDEX_META),
-            Self::LossSnapshots => PhysicalTable::alone(LOSS_SNAPSHOTS),
             Self::Refusals => PhysicalTable::alone(REFUSALS),
             Self::LateUnread => PhysicalTable::alone(LATE_UNREAD),
             Self::DecryptQueue => PhysicalTable::alone(DECRYPT_QUEUE),
@@ -1552,10 +1502,6 @@ mod tests {
             108
         );
         assert_eq!(content_key(OP).len(), 32);
-        assert_eq!(
-            held_chains_key(ROOM, TOPIC, LANE, DEVICE, GENERATION).len(),
-            132
-        );
         assert_eq!(lanes_key(TOPIC, ACCOUNT, OP).len(), 96);
         assert_eq!(timeline_key(TOPIC, 1, OP).len(), 72);
         assert_eq!(messages_key(OP).len(), 32);
@@ -1571,10 +1517,6 @@ mod tests {
         assert_eq!(fingerprints_key(ROOM, TOPIC, ACCOUNT).len(), 96);
         assert_eq!(fallout_key(ROOM, TOPIC, 1).len(), 72);
         assert_eq!(index_meta_key(ROOM).len(), 32);
-        assert_eq!(
-            loss_snapshots_key(ROOM, OP, TOPIC, ACCOUNT, LANE, DEVICE, GENERATION).len(),
-            196
-        );
         assert_eq!(refusals_key(LANE, DEVICE, GENERATION).len(), 68);
         assert_eq!(late_unread_key(ACCOUNT, ROOM, CHANNEL, 1).len(), 104);
         assert_eq!(decrypt_queue_key(ROOM, 1, EPOCH, OP).len(), 97);
@@ -1642,16 +1584,6 @@ mod tests {
             reactor[..64],
             reaction_reactors_key(TOPIC, ACCOUNT, OP2)[..64]
         );
-    }
-
-    /// A held chain's key ends with the lane chain it holds, after its room
-    /// and topic.
-    #[test]
-    fn held_chains_key_ends_with_its_lane_chain() {
-        let key = held_chains_key(ROOM, TOPIC, LANE, DEVICE, GENERATION);
-        assert_eq!(&key[..32], ROOM.as_bytes());
-        assert_eq!(&key[32..64], TOPIC.as_bytes());
-        assert_eq!(&key[64..], lane_chain_key(LANE, DEVICE, GENERATION));
     }
 
     /// Chain position keys are read back in `author_seq` order by a
@@ -1812,33 +1744,6 @@ mod tests {
         assert!(first < second);
     }
 
-    /// [`LOSS_SNAPSHOTS`] rows of one loss share its room ++ loss prefix and
-    /// order by topic, then subject, then lane chain within it; another
-    /// loss's rows fall outside that prefix.
-    #[test]
-    fn loss_snapshots_key_orders_within_its_room_and_loss_prefix() {
-        let mut prefix = Vec::new();
-        prefix.extend_from_slice(ROOM.as_bytes());
-        prefix.extend_from_slice(OP.as_bytes());
-        let other_topic = RoomScopeId::from_bytes([3; 32]);
-        let other_account = AccountId::from_bytes([5; 32]);
-        let first = loss_snapshots_key(ROOM, OP, TOPIC, ACCOUNT, LANE, DEVICE, GENERATION);
-        let later_chain =
-            loss_snapshots_key(ROOM, OP, TOPIC, ACCOUNT, LANE, DEVICE, GENERATION + 1);
-        let later_subject =
-            loss_snapshots_key(ROOM, OP, TOPIC, other_account, LANE, DEVICE, GENERATION);
-        let later_topic =
-            loss_snapshots_key(ROOM, OP, other_topic, ACCOUNT, LANE, DEVICE, GENERATION);
-        assert!(first < later_chain);
-        assert!(later_chain < later_subject);
-        assert!(later_subject < later_topic);
-        for key in [first, later_chain, later_subject, later_topic] {
-            assert!(key.starts_with(prefix.as_slice()));
-        }
-        let other_loss = loss_snapshots_key(ROOM, OP2, TOPIC, ACCOUNT, LANE, DEVICE, GENERATION);
-        assert!(!other_loss.starts_with(prefix.as_slice()));
-    }
-
     /// Every table constant's own name round-trips through redb's table
     /// naming (guards against a copy-paste duplicate among the tables
     /// this module declares).
@@ -1847,7 +1752,6 @@ mod tests {
         let names: Vec<String> = vec![
             LANE_ANCHORS.name().to_owned(),
             ANCHOR_TIMES.name().to_owned(),
-            HELD_CHAINS.name().to_owned(),
             LANES.name().to_owned(),
             TOUCHES.name().to_owned(),
             CHAIN_TOUCHES.name().to_owned(),
@@ -1858,7 +1762,6 @@ mod tests {
             FINGERPRINTS.name().to_owned(),
             FALLOUT.name().to_owned(),
             INDEX_META.name().to_owned(),
-            LOSS_SNAPSHOTS.name().to_owned(),
             REFUSALS.name().to_owned(),
             LATE_UNREAD.name().to_owned(),
             DECRYPT_QUEUE.name().to_owned(),
@@ -1970,7 +1873,7 @@ mod tests {
         let mut delta = RoomScopedIndexDelta::default();
         delta.put(RoomScopedIndexTable::Content, &content_key(OP), b"first");
         delta.put(RoomScopedIndexTable::Content, &content_key(OP2), b"second");
-        delta.put(RoomScopedIndexTable::LossSnapshots, b"loss", b"snapshot");
+        delta.put(RoomScopedIndexTable::Refusals, b"refusal", b"floor");
         store.commit_room_scoped_index(&delta).unwrap();
 
         assert_eq!(
@@ -2011,9 +1914,9 @@ mod tests {
         );
         assert_eq!(
             store
-                .room_scoped_index_get(RoomScopedIndexTable::LossSnapshots, b"loss")
+                .room_scoped_index_get(RoomScopedIndexTable::Refusals, b"refusal")
                 .unwrap(),
-            Some(b"snapshot".to_vec())
+            Some(b"floor".to_vec())
         );
     }
 
