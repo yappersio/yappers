@@ -201,8 +201,8 @@ pub(super) fn writer_authority(
 /// already reports for this scope's genesis generation: empty when nothing
 /// has ever been admitted for it. Refused past [`SCOPED_ROOM_WORK_LIMIT`]
 /// operations, so only tests read a scope whole; production walks a scope
-/// through `hub_store::Store::room_scoped_durable_scope_reader`. (`app_room_unmirror` reads
-/// with it outside tests too; ungated so every build compiles.)
+/// through `hub_store::Store::room_scoped_durable_scope_reader`.
+#[cfg(any(test, feature = "swarm-hooks"))]
 pub(super) fn fetch_scope_operations(
     store: &Store,
     scope: RoomScopeIdBody,
