@@ -279,6 +279,28 @@ impl ScopedRoomUseCases {
                 .ok_or(ScopedRoomError::InvalidAppUpdate)?,
             Some(app) => app.state_epoch,
         };
+        // A ledger or host pin names a host key: the one asked for, else the current pin's,
+        // else a fresh one this device generates and keeps sealed in its own store (the
+        // host-key records hand it to the authority's other devices).
+        let host_key = if request.flags.has_authority() {
+            match request
+                .host_key
+                .or_else(|| current.and_then(|app| app.ext.host_key))
+            {
+                Some(key) => Some(key),
+                None => {
+                    let secret = hub_crypto::AppHostSecret::generate(&mut hub_crypto::OsEntropy)?;
+                    self.app.store().webxdc_state().put_host_key(
+                        &WebxdcStorageKey::for_device(device),
+                        account_id,
+                        &secret,
+                    )?;
+                    Some(secret.public_key())
+                }
+            }
+        } else {
+            None
+        };
         let action = RoomChannelAppSetAction {
             version: WireVersion::new(),
             bundle: CiphertextBlobHash::from_bytes(request.bundle_hash),
@@ -290,16 +312,7 @@ impl ScopedRoomUseCases {
             ext: hub_core::room_app_controls::RoomChannelAppSetExt {
                 bundle_message: Some(request.bundle_message),
                 carry: request.carry,
-                // A ledger or host pin keeps the current key unless it names a new one.
-                host_key: request
-                    .flags
-                    .has_authority()
-                    .then(|| {
-                        request
-                            .host_key
-                            .or_else(|| current.and_then(|app| app.ext.host_key))
-                    })
-                    .flatten(),
+                host_key,
                 delegates: (!request.delegates.is_empty())
                     .then(|| hub_core::bounded::BoundedVec::new(request.delegates.clone()))
                     .transpose()

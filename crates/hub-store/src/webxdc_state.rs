@@ -983,6 +983,14 @@ fn replay_pending_updates(
     Ok(())
 }
 
+/// `account(32) || host public key(32)`: one host key row.
+fn host_key_row(account: AccountId, public: &[u8; 32]) -> [u8; 64] {
+    let mut key = [0_u8; 64];
+    key[..32].copy_from_slice(account.as_bytes());
+    key[32..].copy_from_slice(public);
+    key
+}
+
 /// `room(32) || channel(32)`: one opened app room's key.
 fn app_room_key(room_id: RoomId, channel_id: RoomChannelId) -> [u8; 64] {
     let mut key = [0_u8; 64];
@@ -1617,6 +1625,59 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(existed)
     }
 
+    /// Keeps the secret of a Yapps host key this device generated for `account` (a ledger or
+    /// host pin it signs), sealed with the device's storage key and keyed by the public key, so
+    /// the host and the host-key lane find it by the key a pin names. Idempotent.
+    pub fn put_host_key(
+        &self,
+        key: &hub_crypto::WebxdcStorageKey,
+        account: AccountId,
+        host_key: &hub_crypto::AppHostSecret,
+    ) -> Result<(), WebxdcStateError> {
+        let public = host_key.public_key();
+        let sealed = key
+            .seal(
+                account,
+                &data_encoding::HEXLOWER.encode(&public),
+                host_key.secret_bytes(),
+                &mut hub_crypto::OsEntropy,
+            )
+            .map_err(|_| WebxdcStateError::Corrupt("host key could not be sealed"))?;
+        let write = crate::durable_write(&self.store.database())?;
+        write
+            .open_table(schema::WEBXDC_HOST_KEYS)?
+            .insert(host_key_row(account, &public).as_slice(), sealed.as_slice())?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// The host key whose public key is `public`, if this device holds its secret for
+    /// `account`.
+    pub fn host_key(
+        &self,
+        key: &hub_crypto::WebxdcStorageKey,
+        account: AccountId,
+        public: &[u8; 32],
+    ) -> Result<Option<hub_crypto::AppHostSecret>, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_HOST_KEYS)?;
+        let Some(value) = table.get(host_key_row(account, public).as_slice())? else {
+            return Ok(None);
+        };
+        let secret = key
+            .open(
+                account,
+                &data_encoding::HEXLOWER.encode(public),
+                value.value(),
+            )
+            .map_err(|_| WebxdcStateError::Corrupt("host key row does not open"))?;
+        let secret: [u8; 32] = secret
+            .as_slice()
+            .try_into()
+            .map_err(|_| WebxdcStateError::Corrupt("host key row is invalid"))?;
+        Ok(Some(hub_crypto::AppHostSecret::from_parts(*public, secret)))
+    }
+
     /// Y7 (review 5.10): marks the instance as needing a newer Yappers: an update, or its
     /// mode, names something this build cannot read. Idempotent.
     pub fn mark_needs_newer_app(
@@ -1699,6 +1760,8 @@ impl<'store> WebxdcStateRepository<'store> {
             instance_key(account, instance).as_slice(),
             encode_instance(&record)?.as_slice(),
         )?;
+        // The updates that waited for the carry apply now, after it.
+        replay_pending_updates(&write, key, &record, received_at_ms)?;
         write.commit()?;
         Ok(true)
     }
@@ -2285,6 +2348,26 @@ pub(crate) fn append_update_in_write(
     };
     if !record.admits_author(author_account) {
         return Err(WebxdcStateError::AuthorNotInConversation);
+    }
+    // Compaction: nothing is stored before the carried state, which is the instance's first
+    // row; an update that comes first waits for it like one whose instance is not here.
+    if record.mode.waiting_for_state() {
+        return buffer_pending_update(
+            write,
+            seal_key,
+            account,
+            instance,
+            WebxdcPendingUpdate {
+                author_account,
+                author_device,
+                author_serial,
+                payload,
+                summary,
+                seen,
+                received_at_ms,
+                signed_at_ms: signed_at_ms.unwrap_or(received_at_ms),
+            },
+        );
     }
     // The app update contract carries the page's JSON text. A body that is not
     // JSON is dropped here, before any row exists, and counted: the receipt
@@ -2996,6 +3079,67 @@ mod tests {
             WebxdcUpdateOutcome::Conflict
         );
         assert_eq!(held(&store), full as usize - 1);
+    }
+
+    /// Compaction in a DM (contract 4.2): a friend's update that arrives before the carried
+    /// state waits for it; the carry is delivered first, the update right after.
+    #[test]
+    fn a_dm_instance_with_a_carry_delivers_it_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        let blob = br#"{"board":[9]}"#.to_vec();
+        let mut carried = record();
+        carried.mode.carry = Some(WebxdcCarry {
+            source: WebxdcCarrySource::Attachment {
+                content_id: ContentId::from_bytes([0x44; 32]),
+            },
+            hash: *blake3::hash(&blob).as_bytes(),
+            size: blob.len() as u64,
+            author_account: PEER,
+            author_device: DEVICE,
+            applied: false,
+        });
+        state.insert_instance(test_key(), &carried).unwrap();
+        assert_eq!(
+            state
+                .append_update(
+                    test_key(),
+                    ACCOUNT,
+                    &INSTANCE,
+                    PEER,
+                    DEVICE,
+                    1,
+                    br#"{"move":1}"#.to_vec(),
+                    String::new(),
+                    Vec::new(),
+                    10,
+                    Some(10),
+                )
+                .unwrap(),
+            WebxdcUpdateOutcome::Pending,
+            "nothing is stored before the carry"
+        );
+        assert!(
+            state
+                .updates(test_key(), ACCOUNT, &INSTANCE, 0, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            state
+                .apply_carry(test_key(), ACCOUNT, &INSTANCE, blob.clone(), 20)
+                .unwrap()
+        );
+        let rows = state
+            .updates(test_key(), ACCOUNT, &INSTANCE, 0, 10)
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].carry && rows[0].payload == blob);
+        assert_eq!(
+            (rows[1].author_serial, rows[1].payload.clone()),
+            (1, br#"{"move":1}"#.to_vec())
+        );
     }
 
     /// Review 5.8: an app room's row follows its pin and its lane; it is never removed from

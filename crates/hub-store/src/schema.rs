@@ -661,6 +661,10 @@ pub(crate) const WEBXDC_UPDATE_CURSORS: TableDefinition<&[u8], &[u8]> =
 /// device -> next sequence due || the signed times of its newest effective updates.
 pub(crate) const WEBXDC_DM_PACE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_dm_pace");
+/// Yapps host keys this device generated, account || host public key -> the secret sealed with
+/// the device's mini app storage key.
+pub(crate) const WEBXDC_HOST_KEYS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_host_keys");
 // Cost item (hunt 2026-11-21): account || instance -> the newest causal entry of each of the
 // most recent author devices, one point read per authored update instead of a scan.
 pub(crate) const WEBXDC_RECENT_AUTHORS: TableDefinition<&[u8], &[u8]> =
