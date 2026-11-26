@@ -36,10 +36,12 @@ impl ScopedRoomUseCases {
         Ok(out)
     }
 
-    /// ADR 0066 coverage (rank 57): the canonical bytes, hex, of each of `operation_ids` this
-    /// device holds in `channel`'s channel scope or in its own writer lane there, with the
-    /// channel object of each message among them as `commitment:ciphertext` hex -- what a removed
-    /// member's stale device hands an accomplice to relay.
+    /// ADR 0066 coverage (rank 57): the canonical bytes, hex, of every record this device holds
+    /// in `channel`'s channel scope and in its own writer lane there -- `operation_ids` and all
+    /// they name, which a relaying member may lack (a private channel's scope) -- with the
+    /// channel object of each message among them as `commitment:ciphertext` hex: what a removed
+    /// member's stale device hands an accomplice to relay. Refused unless every one of
+    /// `operation_ids` is among them.
     pub fn swarm_export_channel_records(
         &self,
         room: RoomId,
@@ -56,11 +58,10 @@ impl ScopedRoomUseCases {
             ));
         }
         let (mut operations, mut objects) = (Vec::new(), Vec::new());
+        let mut found = 0;
         for scope in scopes {
             for operation in super::authoring::fetch_scope_operations(self.app.store(), scope)? {
-                if !operation_ids.contains(&operation.unsigned.operation_id) {
-                    continue;
-                }
+                found += usize::from(operation_ids.contains(&operation.unsigned.operation_id));
                 if operation.unsigned.id_body.operation_kind
                     == hub_core::room_operation::RoomOperationKind::MESSAGE
                 {
@@ -80,6 +81,11 @@ impl ScopedRoomUseCases {
                 }
                 operations.push(hex(&hub_core::codec::encode_canonical_body(&operation)?));
             }
+        }
+        if found < operation_ids.len() {
+            return Err(ScopedRoomError::Pending {
+                missing: operation_ids.len() - found,
+            });
         }
         Ok((operations, objects))
     }

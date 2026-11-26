@@ -426,7 +426,17 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
                 "objects":exported["objects"]}),
         )
         .await?;
-        if relayed["admitted"].as_u64() != Some(1) {
+        let refused = |key: &str| {
+            relayed[key]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        };
+        if relayed["admitted"]
+            .as_u64()
+            .is_none_or(|admitted| admitted == 0)
+            || refused("pending")
+            || refused("rejected")
+        {
             return Err(format!(
                 "the accomplice did not admit the relayed record: {relayed}"
             ));
