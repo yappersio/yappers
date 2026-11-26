@@ -62,6 +62,7 @@ fn record(salt: WebxdcSalt, delivery: u8) -> WebxdcInstance {
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: CREATED_AT_MS,
+        mode: Default::default(),
     }
 }
 
@@ -416,9 +417,15 @@ fn two_devices_receiving_the_same_updates_in_any_order_keep_the_same_rows() {
         let signed = CREATED_AT_MS + sequence * 1_000;
         friend_update(&first, instance, sequence, signed, late);
     }
-    for sequence in (1..=total).rev() {
-        let signed = CREATED_AT_MS + sequence * 1_000;
-        friend_update(&second, instance, sequence, signed, late);
+    // Review 5.2: a successor that arrives first waits for its predecessor (the waiting room
+    // holds a burst of them; a sender whose packet is refused offers it again later), so the
+    // second device receives every run of 50 backwards.
+    let sequences: Vec<u64> = (1..=total).collect();
+    for run in sequences.chunks(50) {
+        for sequence in run.iter().rev() {
+            let signed = CREATED_AT_MS + sequence * 1_000;
+            friend_update(&second, instance, *sequence, signed, late);
+        }
     }
     let kept = stored(&first, &instance);
     assert_eq!(

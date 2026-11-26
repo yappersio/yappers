@@ -56,11 +56,10 @@ pub struct WebxdcDeliveredUpdate {
     pub sender: WebxdcSender,
     pub sequence: u64,
     pub seen: Vec<WebxdcSeenUpdate>,
-    /// Webxdc S6 ledger mode: the update's signed time. With the sender and
-    /// sequence it gives every member the same strict total order (time,
-    /// then sender address, then device address, then sequence). `None`
-    /// outside ledger mode.
-    pub ledger_time_ms: Option<u64>,
+    /// The instance's first update, the carried state it started from (compaction):
+    /// `update.yappers.carry === true`. Ledger order is the keeper's, read from
+    /// `ledger.setListener`, never from an update (contract section 3).
+    pub carry: bool,
 }
 
 /// One update ready to send to the instance's peer.
@@ -89,8 +88,8 @@ pub enum WebxdcError {
     Attachment(#[from] crate::DirectMessageAttachmentError),
     #[error("the mini app's message is not in this conversation")]
     InstanceMessageMissing,
-    /// HUNT-apps-2: this device is past its pace in the app
-    /// ([`hub_core::webxdc::webxdc_update_paced`]), which every friend's device judges the
+    /// HUNT-apps-2: this device is past its pace in the app (the sliding window of
+    /// [`hub_core::webxdc_records::APP_UPDATE_PACE`]), which every friend's device judges the
     /// same way: nothing was stored or sent, and a write from `retry_at_ms` on goes through.
     #[error("the mini app sends updates faster than its friends accept them")]
     TooFast { retry_at_ms: u64 },
@@ -157,10 +156,9 @@ impl<'app> WebxdcUseCases<'app> {
         )?;
         let address_key = WebxdcAddressKey::for_instance_salt(&record.salt);
         let max_serial = record.next_serial.saturating_sub(1);
-        let ledger = record.is_ledger();
         Ok(updates
             .into_iter()
-            .map(|update| delivered_update(&address_key, max_serial, ledger, update))
+            .map(|update| delivered_update(&address_key, max_serial, update))
             .collect())
     }
 
@@ -305,12 +303,10 @@ pub const MAX_BUNDLE_BYTES: u64 = 10 * 1024 * 1024;
 fn delivered_update(
     address_key: &WebxdcAddressKey,
     max_serial: u64,
-    ledger: bool,
     update: WebxdcUpdate,
 ) -> WebxdcDeliveredUpdate {
     WebxdcDeliveredUpdate {
-        // A lane update's row keeps its signed time as its arrival time.
-        ledger_time_ms: ledger.then_some(update.received_at_ms),
+        carry: update.carry,
         serial: update.local_serial,
         max_serial,
         payload: update.payload,

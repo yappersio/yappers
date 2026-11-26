@@ -657,6 +657,10 @@ pub(crate) const WEBXDC_UPDATE_AUTHORS: TableDefinition<&[u8], &[u8]> =
 /// account || instance || author account || author device -> serial (`webxdc_update_cursors`).
 pub(crate) const WEBXDC_UPDATE_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_update_cursors");
+/// Review 5.2: each DM author device's pace, account || instance || author account || author
+/// device -> next sequence due || the signed times of its newest effective updates.
+pub(crate) const WEBXDC_DM_PACE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_dm_pace");
 // Cost item (hunt 2026-11-21): account || instance -> the newest causal entry of each of the
 // most recent author devices, one point read per authored update instead of a scan.
 pub(crate) const WEBXDC_RECENT_AUTHORS: TableDefinition<&[u8], &[u8]> =

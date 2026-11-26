@@ -778,6 +778,7 @@ fn apply_webxdc_in_write(
             dropped_updates: 0,
             last_seen_serial: 0,
             created_at_ms: webxdc.created_at_ms,
+            mode: webxdc.mode,
         },
         now_ms,
     )?;
@@ -1382,12 +1383,22 @@ struct ArchiveBody<'plaintext> {
     reply_to: Option<DeliveryId>,
     kind: ArchivedMessageBody,
     attachments: Vec<ArchivedAttachmentRef>,
-    /// Note 33, S3: the instance metadata and bundle a DM with app metadata names.
-    webxdc: Option<(
-        hub_core::webxdc::WebxdcAppMeta,
-        hub_core::direct_message::DirectMessageAttachment,
-    )>,
+    /// Note 33, S3: the instance metadata and bundle a DM with app metadata names, and the
+    /// instance's mode and carried state (Yapps contract 4.2).
+    webxdc: Option<ArchiveWebxdc>,
 }
+
+/// A DM's app metadata, its bundle file, its mode, and its carried state with the device that
+/// imported it.
+type ArchiveWebxdc = (
+    hub_core::webxdc::WebxdcAppMeta,
+    hub_core::direct_message::DirectMessageAttachment,
+    Option<hub_core::webxdc_records::AppModeMeta>,
+    Option<(
+        hub_core::webxdc_records::AppCarryRef,
+        hub_core::ids::DeviceId,
+    )>,
+);
 
 impl ArchiveBody<'_> {
     fn seal(
@@ -1517,7 +1528,17 @@ fn archive_body<'plaintext>(
                     .as_slice()
                     .iter()
                     .find(|attachment| attachment.content_id == app.content_id)
-                    .map(|bundle| (app.clone(), bundle.clone()))
+                    .map(|bundle| {
+                        let carry = attachments.ext.app_carry.and_then(|carry| {
+                            attachments
+                                .attachments
+                                .as_slice()
+                                .iter()
+                                .find(|file| file.content_id == carry.content_id)
+                                .map(|file| (carry, file.provider_device_id))
+                        });
+                        (app.clone(), bundle.clone(), attachments.ext.app_mode, carry)
+                    })
             });
             ArchiveBody {
                 sealed: Cow::Borrowed(plaintext),
@@ -1569,14 +1590,31 @@ fn prepared_webxdc(
     account_id: AccountId,
     identity: &ArchiveIdentity,
 ) -> Option<PreparedWebxdcInstance> {
-    let (app, bundle) = body.webxdc.clone()?;
+    let (app, bundle, mode, carry) = body.webxdc.clone()?;
+    let created_by = match identity.direction {
+        LocalMessageDirection::Outgoing => account_id,
+        LocalMessageDirection::Incoming => identity.peer_account_id,
+    };
+    let mode = crate::WebxdcMode {
+        carry: carry.map(|(carry, device)| crate::WebxdcCarry {
+            source: crate::WebxdcCarrySource::Attachment {
+                content_id: carry.content_id,
+            },
+            hash: carry.hash,
+            size: carry.size,
+            author_account: created_by,
+            author_device: device,
+            applied: false,
+        }),
+        ..mode.map_or_else(crate::WebxdcMode::default, |mode| {
+            crate::WebxdcMode::of(mode.flags, mode.host_key)
+        })
+    };
     Some(PreparedWebxdcInstance {
         account: account_id,
         instance: app.instance,
-        created_by: match identity.direction {
-            LocalMessageDirection::Outgoing => account_id,
-            LocalMessageDirection::Incoming => identity.peer_account_id,
-        },
+        created_by,
+        mode,
         peer: identity.peer_account_id,
         message_delivery_id: identity.delivery_id,
         salt: app.salt,

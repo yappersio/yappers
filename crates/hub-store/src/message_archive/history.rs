@@ -1225,20 +1225,17 @@ impl MessageArchiveRepository<'_> {
             return Err(MessageArchiveStoreError::InvalidHistoryRequest);
         }
         let author_serial = record.next_sequence;
-        // HUNT-apps-2: the pace every friend's device judges this update by
-        // (`hub_core::webxdc::webxdc_update_paced`) holds here first, so the author never keeps
-        // an update its friend drops: a write past it is refused before anything is stored.
-        if !hub_core::webxdc::webxdc_update_paced(
-            author_serial,
+        // HUNT-apps-2, review 5.2: the sliding window every friend's device judges this
+        // device's updates by holds here first, so the author never keeps an update its friend
+        // drops: a write past it is refused before anything is stored.
+        if let Some(retry_at_ms) = crate::webxdc_state::dm_author_paced_until_in_write(
+            &write,
+            account,
+            instance,
+            author_device,
             created_at_ms,
-            record.created_at_ms,
-        ) {
-            return Ok(crate::WebxdcAuthorOutcome::TooFast {
-                retry_at_ms: hub_core::webxdc::webxdc_paced_at_ms(
-                    author_serial,
-                    record.created_at_ms,
-                ),
-            });
+        )? {
+            return Ok(crate::WebxdcAuthorOutcome::TooFast { retry_at_ms });
         }
         let outcome = crate::webxdc_state::append_update_in_write(
             &write,
@@ -1286,6 +1283,13 @@ impl MessageArchiveRepository<'_> {
                 .transpose()?
                 .ok_or(MessageArchiveStoreError::PreparedStateChanged)?
         };
+        crate::webxdc_state::note_dm_author_update_in_write(
+            &write,
+            account,
+            instance,
+            author_device,
+            created_at_ms,
+        )?;
         let mut fresh = fresh;
         fresh.next_sequence = author_serial
             .checked_add(1)
