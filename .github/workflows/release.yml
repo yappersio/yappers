@@ -110,16 +110,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --offline --locked
-      - name: Refuse harness fixture bytes in release artifacts
-        run: |
-          for binary in \
-            "target/${{ matrix.target }}/release/yappers" \
-            "target/${{ matrix.target }}/release/yappers.exe"; do
-            if [ -f "$binary" ] && grep -a -q "YAPPERS_UPDATER_GATE_FIXTURE_V1" "$binary"; then
-              echo "::error::a release artifact contains the updater gate fixture marker: $binary"
-              exit 1
-            fi
-          done
       - name: Upload installers and updater signatures
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

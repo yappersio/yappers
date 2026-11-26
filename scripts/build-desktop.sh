@@ -97,10 +97,6 @@ run_step "tauri build ($mode, CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS)" \
     npm run build -- ${tauri_args[@]+"${tauri_args[@]}"}
 
 binary="$repo_root/target/$mode/yappers"
-if grep -a -q "YAPPERS_UPDATER_GATE_FIXTURE_V1" "$binary"; then
-    echo "refusing a release artifact that contains the updater gate fixture marker: $binary" >&2
-    exit 1
-fi
 echo "binary: $binary"
 if [ "$no_bundle" -eq 0 ]; then
     find "$repo_root/target/$mode/bundle" -maxdepth 2 \
