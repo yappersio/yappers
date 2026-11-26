@@ -2322,8 +2322,8 @@ mod tests {
             Err("webxdc_import_invalid")
         );
         // The desktop bounds take a film of several gigabytes; a phone's stay small.
-        assert!(MAX_DESKTOP_IMPORT_FILE_BYTES >= 8 * 1024 * 1024 * 1024);
-        assert!(MAX_IMPORT_FILE_BYTES <= 32 * 1024 * 1024);
+        const _: () = assert!(MAX_DESKTOP_IMPORT_FILE_BYTES >= 8 * 1024 * 1024 * 1024);
+        const _: () = assert!(MAX_IMPORT_FILE_BYTES <= 32 * 1024 * 1024);
     }
 
     /// Yapps round C: a desktop pick reaches the view in pieces, each a script of its own, so
