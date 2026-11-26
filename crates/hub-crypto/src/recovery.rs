@@ -78,31 +78,31 @@ paging_proof!(
     create_recovery_claim_header_proof,
     verify_recovery_claim_header_proof,
     hub_core::recovery::RecoveryClaimHeaderBody,
-    b"hub.account-recovery-claim-header.v2"
+    b"hub.account-recovery-claim-header.v1"
 );
 paging_proof!(
     create_recovery_claim_page_proof,
     verify_recovery_claim_page_proof,
     hub_core::recovery::RecoveryClaimPageBody,
-    b"hub.account-recovery-claim-page.v2"
+    b"hub.account-recovery-claim-page.v1"
 );
 paging_proof!(
     create_recovery_ancestry_request_proof,
     verify_recovery_ancestry_request_proof,
     hub_core::recovery::RecoveryAncestryRequestBody,
-    b"hub.account-recovery-ancestry-request.v2"
+    b"hub.account-recovery-ancestry-request.v1"
 );
 paging_proof!(
     create_recovery_ancestry_header_proof,
     verify_recovery_ancestry_header_proof,
     hub_core::recovery::RecoveryClaimHeaderBody,
-    b"hub.account-recovery-ancestry-header.v2"
+    b"hub.account-recovery-ancestry-header.v1"
 );
 paging_proof!(
     create_recovery_ancestry_page_proof,
     verify_recovery_ancestry_page_proof,
     hub_core::recovery::RecoveryClaimPageBody,
-    b"hub.account-recovery-ancestry-page.v2"
+    b"hub.account-recovery-ancestry-page.v1"
 );
 
 #[cfg(test)]
@@ -205,11 +205,11 @@ mod hosted_read_tests {
             header.chain_digest,
         ))
         .unwrap();
-        let mut old_preimage = b"hub.account-recovery-claim-header.v2".to_vec();
-        old_preimage.extend_from_slice(&core);
+        let mut preimage = b"hub.account-recovery-claim-header.v1".to_vec();
+        preimage.extend_from_slice(&core);
         assert_eq!(
             proof.as_bytes(),
-            blake3::keyed_hash(capability.as_bytes(), &old_preimage).as_bytes()
+            blake3::keyed_hash(capability.as_bytes(), &preimage).as_bytes()
         );
         let mut expected_frame = core;
         expected_frame.push(0); // The empty body region is nested before the proof.

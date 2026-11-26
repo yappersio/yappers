@@ -77,7 +77,7 @@ export function CurrentDeviceRevocationNotice() {
         <HubButton
           type="button"
           variant="secondary"
-          busy={resetting}
+          state={Boolean(resetting) ? "busy" : "idle"}
           disabled={resetting}
           onClick={() => void reset()}
         >

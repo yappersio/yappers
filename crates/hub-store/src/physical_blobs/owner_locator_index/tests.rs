@@ -1,6 +1,8 @@
-//! Exact owner-locator index: uniqueness, the resumable build and its cost.
+//! Exact owner-locator index: uniqueness and the exact rows every current
+//! owner write keeps.
 use super::*;
-use crate::physical_blobs::{PhysicalBlobApply, PhysicalBlobOwnerKind, budget};
+use crate::Store;
+use crate::physical_blobs::{OWNERS, PhysicalBlobApply, PhysicalBlobOwnerKind, budget};
 use hub_core::ids::ContentId;
 use redb::ReadableDatabase;
 use std::collections::BTreeSet;
@@ -22,45 +24,6 @@ fn open(dir: &tempfile::TempDir) -> Store {
     store.set_storage_budget(budget::StorageBudget::FreeSpace(u64::MAX));
     store
 }
-/// Blob `n` held by owner `n` for each `n` in `1..=count`, with the index
-/// emptied and set to build again, as a count-mismatch repair leaves it, and
-/// reopened.
-fn fixture(count: u32) -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(dir.path())).unwrap();
-    let write = store.database().begin_write().unwrap();
-    for n in 1..=count {
-        budget::seed_held_in_write(&write, blob(n), 100, &owner(n), 10).unwrap();
-    }
-    write
-        .delete_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
-        .unwrap();
-    initialize_in_write(&write).unwrap();
-    write.commit().unwrap();
-    drop(store);
-    let store = open(&dir);
-    (dir, store)
-}
-/// Runs the build to its end; the rows it visited.
-fn build(store: &Store) -> usize {
-    let mut visited = 0;
-    for _ in 0..1_000 {
-        let progress = store.backfill_owner_locator_index(CHUNK).unwrap();
-        visited += progress.visited_rows;
-        if progress.phase == OwnerLocatorIndexPhase::Ready {
-            return visited;
-        }
-    }
-    panic!("the owner locator index build did not settle");
-}
-fn phase(store: &Store) -> OwnerLocatorIndexPhase {
-    let read = store.database().begin_read().unwrap();
-    let index = read
-        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
-        .unwrap();
-    let raw = index.get(CONTROL).unwrap().unwrap().value().to_vec();
-    decode_state(&raw).unwrap().phase
-}
 fn index_rows(store: &Store) -> BTreeSet<Vec<u8>> {
     let read = store.database().begin_read().unwrap();
     let index = read
@@ -70,7 +33,6 @@ fn index_rows(store: &Store) -> BTreeSet<Vec<u8>> {
         .iter()
         .unwrap()
         .map(|row| row.unwrap().0.value().to_vec())
-        .filter(|key| key.as_slice() != CONTROL)
         .collect()
 }
 /// Every owner row, keyed as its index row.
@@ -89,37 +51,18 @@ fn expected_rows(store: &Store) -> BTreeSet<Vec<u8>> {
 fn row_of(n: u32, holder: u32) -> Vec<u8> {
     index_key(&owner_locator(&owner(n)).unwrap(), blob(holder))
 }
-fn edit_index(store: &Store, edit: impl FnOnce(&mut IndexTable<'_>)) {
-    let write = store.database().begin_write().unwrap();
-    {
-        let mut index = write
-            .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
-            .unwrap();
-        edit(&mut index);
-    }
-    write.commit().unwrap();
-}
 
 #[test]
-fn uniqueness_is_exact_and_add_remove_and_eviction_keep_the_index_exact() {
-    let (_dir, store) = fixture(8);
-    build(&store);
+fn every_owner_write_keeps_the_exact_reverse_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
     let blobs = store.physical_blobs();
-    assert!(matches!(
-        blobs.add_owner(blob(20), 100, owner(3), 11),
-        Err(PhysicalBlobStoreError::OwnerConflict)
-    ));
-    assert!(blobs.get(blob(20)).unwrap().is_none());
-    assert_eq!(
-        blobs.add_owner(blob(3), 100, owner(3), 11).unwrap().1,
-        PhysicalBlobApply::Duplicate
-    );
+    for n in 1..=8 {
+        blobs.add_owner(blob(n), 100, owner(n), 10).unwrap();
+    }
+    assert_eq!(index_rows(&store), expected_rows(&store));
     blobs.add_owner(blob(3), 100, owner(30), 12).unwrap();
     blobs.add_owner(blob(21), 100, owner(31), 12).unwrap();
-    assert!(matches!(
-        blobs.add_owner(blob(22), 100, owner(30), 12),
-        Err(PhysicalBlobStoreError::OwnerConflict)
-    ));
     assert_eq!(index_rows(&store), expected_rows(&store));
     // A removed owner is free for another blob at once.
     blobs.remove_owner(blob(3), 100, &owner(30), 13).unwrap();
@@ -156,172 +99,43 @@ fn uniqueness_is_exact_and_add_remove_and_eviction_keep_the_index_exact() {
     assert!(blobs.owners(blob(24), 10).unwrap().contains(&mirror));
     assert!(!blobs.owners(blob(24), 10).unwrap().contains(&copy));
     assert_eq!(index_rows(&store), expected_rows(&store));
-    assert!(matches!(
-        blobs.add_owner(blob(25), 100, mirror, 19),
-        Err(PhysicalBlobStoreError::OwnerConflict)
-    ));
-    assert_eq!(phase(&store), OwnerLocatorIndexPhase::Ready);
 }
 
 #[test]
-fn build_resumes_after_a_crash_and_covers_live_writes_made_meanwhile() {
-    let (dir, store) = fixture(20);
-    assert_eq!(phase(&store), OwnerLocatorIndexPhase::Building);
-    assert!(index_rows(&store).is_empty());
-    assert_eq!(
-        store.backfill_owner_locator_index(6).unwrap(),
-        OwnerLocatorIndexProgress {
-            phase: OwnerLocatorIndexPhase::Building,
-            visited_rows: 6,
-        }
-    );
-    // A chunk that dies before its commit leaves nothing of itself behind.
-    {
-        let write = store.database().begin_write().unwrap();
-        let mut index = write
-            .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
-            .unwrap();
-        index.insert(row_of(19, 19).as_slice(), PRESENT).unwrap();
-        store_state(
-            &mut index,
-            &State {
-                phase: OwnerLocatorIndexPhase::Ready,
-                after: None,
-            },
-        )
-        .unwrap();
-    }
-    drop(store);
+fn a_duplicate_locator_conflicts_without_replacing_the_holder() {
+    let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(phase(&store), OwnerLocatorIndexPhase::Building);
-    assert_eq!(index_rows(&store).len(), 6);
     let blobs = store.physical_blobs();
-    // Live writes on both sides of the build cursor (the owner row of blob 6).
-    blobs.add_owner(blob(2), 100, owner(40), 11).unwrap();
-    blobs.add_owner(blob(30), 100, owner(41), 11).unwrap();
-    blobs.remove_owner(blob(15), 100, &owner(15), 11).unwrap();
-    blobs.remove_owner(blob(1), 100, &owner(1), 11).unwrap();
-    // A holder past the cursor is found by the scan, one before it by the index.
+    blobs.add_owner(blob(1), 100, owner(1), 10).unwrap();
     assert!(matches!(
-        blobs.add_owner(blob(31), 100, owner(18), 12),
+        blobs.add_owner(blob(2), 100, owner(1), 11),
         Err(PhysicalBlobStoreError::OwnerConflict)
     ));
-    assert!(matches!(
-        blobs.add_owner(blob(32), 100, owner(40), 12),
-        Err(PhysicalBlobStoreError::OwnerConflict)
-    ));
-    assert!(matches!(
-        blobs.add_owner(blob(33), 100, owner(4), 12),
-        Err(PhysicalBlobStoreError::OwnerConflict)
-    ));
-    // The build resumes after blob 6: blobs 7 to 20 but 15, and blob 30.
+    assert!(blobs.get(blob(2)).unwrap().is_none());
     assert_eq!(
-        store.backfill_owner_locator_index(CHUNK).unwrap(),
-        OwnerLocatorIndexProgress {
-            phase: OwnerLocatorIndexPhase::Sweeping,
-            visited_rows: 14,
-        }
-    );
-    assert_eq!(
-        store.backfill_owner_locator_index(CHUNK).unwrap(),
-        OwnerLocatorIndexProgress {
-            phase: OwnerLocatorIndexPhase::Ready,
-            visited_rows: 20,
-        }
+        blobs.add_owner(blob(1), 100, owner(1), 12).unwrap().1,
+        PhysicalBlobApply::Duplicate
     );
     assert_eq!(index_rows(&store), expected_rows(&store));
-    assert!(index_rows(&store).contains(&row_of(40, 2)));
-    assert!(!index_rows(&store).contains(&row_of(1, 1)));
-    assert!(!index_rows(&store).contains(&row_of(15, 15)));
 }
 
 #[test]
-fn ready_index_keeps_fallback_visits_flat_at_4096_unrelated_owners() {
-    let (_dir, store) = fixture(4096);
-    for _ in 0..15 {
-        assert_eq!(
-            store
-                .backfill_owner_locator_index(CHUNK)
-                .unwrap()
-                .visited_rows,
-            CHUNK
-        );
+fn a_stale_index_row_is_dropped_when_its_locator_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    {
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
+            .unwrap()
+            .insert(row_of(70, 99).as_slice(), PRESENT)
+            .unwrap();
+        write.commit().unwrap();
     }
-    // Mid-build, only the owner rows past the cursor are scanned.
-    reset_fallback_visited_rows();
-    store
-        .physical_blobs()
-        .add_owner(blob(5000), 100, owner(5000), 11)
-        .unwrap();
-    assert_eq!(fallback_visited_rows(), 256);
-    build(&store);
-    reset_fallback_visited_rows();
-    store
-        .physical_blobs()
-        .add_owner(blob(5001), 100, owner(5001), 12)
-        .unwrap();
-    assert!(matches!(
-        store
-            .physical_blobs()
-            .add_owner(blob(5002), 100, owner(2000), 13),
-        Err(PhysicalBlobStoreError::OwnerConflict)
-    ));
-    assert!(matches!(
-        store
-            .physical_blobs()
-            .add_owner(blob(5003), 100, owner(5000), 13),
-        Err(PhysicalBlobStoreError::OwnerConflict)
-    ));
-    assert_eq!(fallback_visited_rows(), 0);
-    assert_eq!(phase(&store), OwnerLocatorIndexPhase::Ready);
-    assert_eq!(index_rows(&store).len(), 4098);
-}
-
-#[test]
-fn stale_lost_or_corrupt_index_state_never_decides_uniqueness_wrongly() {
-    let (_dir, store) = fixture(10);
-    build(&store);
-    // A stale row for an owner nobody holds is dropped, never a conflict; the
-    // count mismatch it causes restarts the build.
-    edit_index(&store, |index| {
-        index.insert(row_of(70, 99).as_slice(), PRESENT).unwrap();
-    });
-    reset_fallback_visited_rows();
     store
         .physical_blobs()
         .add_owner(blob(11), 100, owner(70), 11)
         .unwrap();
-    assert!(fallback_visited_rows() > 0);
     assert!(!index_rows(&store).contains(&row_of(70, 99)));
-    assert_eq!(phase(&store), OwnerLocatorIndexPhase::Building);
-    // A lost row: the scan still finds the holder.
-    edit_index(&store, |index| {
-        index.remove(row_of(5, 5).as_slice()).unwrap();
-    });
-    assert!(matches!(
-        store
-            .physical_blobs()
-            .add_owner(blob(12), 100, owner(5), 12),
-        Err(PhysicalBlobStoreError::OwnerConflict)
-    ));
-    build(&store);
-    assert_eq!(index_rows(&store), expected_rows(&store));
-    // An unreadable progress row restarts the build instead of trusting it.
-    edit_index(&store, |index| {
-        index.insert(CONTROL, b"corrupt".as_slice()).unwrap();
-    });
-    reset_fallback_visited_rows();
-    assert!(matches!(
-        store
-            .physical_blobs()
-            .add_owner(blob(13), 100, owner(6), 13),
-        Err(PhysicalBlobStoreError::OwnerConflict)
-    ));
-    store
-        .physical_blobs()
-        .add_owner(blob(13), 100, owner(80), 13)
-        .unwrap();
-    assert!(fallback_visited_rows() > 0);
-    build(&store);
     assert_eq!(index_rows(&store), expected_rows(&store));
 }

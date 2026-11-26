@@ -1,8 +1,7 @@
 //! Cleanup instead of caps (owner decision 2026-11-22): bounded maintenance
 //! reclaims the cost counters of past buckets (`work_floor.rs`), the age
 //! rows of senders unseen for 30 days (a front scan of their last-day
-//! index), the pre-2026-11-22 shared counter rows once, and every
-//! allocation that signed up but never activated within
+//! index), and every allocation that signed up but never activated within
 //! [`UNACTIVATED_RETENTION_DAYS`].
 //!
 //! A fresh enrollment writes one `ENROLLED_DAY` row keyed by its UTC day, so
@@ -41,39 +40,6 @@ fn stale(tx: &impl ReadTables, table: schema::BytesTable, tags: &[(u8, u64)]) ->
     Ok(false)
 }
 
-/// Marks a finished one-time removal of the pre-2026-11-22 counter rows.
-const LEGACY_CLEARED: &[u8] = b"legacy-limits-cleared";
-/// The old shared counters: ledger keys, then `RATES` prefixes of the old
-/// per-target stranger budgets (`[3] || Scope::Public/Invitation`).
-const LEGACY_LEDGER_KEYS: [&[u8]; 3] = [b"enrolled", b"store/day", b"endpoint/"];
-const LEGACY_RATE_PREFIXES: [&[u8]; 2] = [&[3, 3], &[3, 4]];
-
-/// Removes at most `budget` rows under `prefixes` from `table`; the flag in
-/// `flags` marks the finished removal. Returns the rows removed and whether
-/// more remain.
-fn clear_legacy(
-    tx: &WriteTransaction,
-    table: schema::BytesTable,
-    prefixes: &[&[u8]],
-    flags: schema::BytesTable,
-    budget: usize,
-) -> Result<(usize, bool)> {
-    let mut removed = 0;
-    for prefix in prefixes {
-        let left = budget.saturating_sub(removed);
-        let rows = tables::scan_prefix(tx, table, prefix, None, left + 1, 64 * 1024)?;
-        for (key, _) in rows {
-            if removed == budget {
-                return Ok((removed, true));
-            }
-            tables::delete(tx, table, &key)?;
-            removed += 1;
-        }
-    }
-    tables::raw_put(tx, flags, LEGACY_CLEARED, &[1])?;
-    Ok((removed, false))
-}
-
 /// The enrollment day at or before which an unactivated allocation is due:
 /// a full `UNACTIVATED_RETENTION_DAYS` after the end of its enrollment day.
 fn enrollment_cutoff(now: u64) -> u64 {
@@ -87,8 +53,7 @@ impl Store {
         let mut outcome = MaintenanceOutcome::default();
         let message_due = self.read(|tx| {
             Ok(stale(tx, schema::RATES, &work_floor::request_tags(now))?
-                || stale(tx, schema::RATES, &work_floor::age_tags(now))?
-                || tables::raw_get(tx, schema::MAINTENANCE, LEGACY_CLEARED)?.is_none())
+                || stale(tx, schema::RATES, &work_floor::age_tags(now))?)
         })?;
         if message_due {
             let (removed, more) = self
@@ -100,22 +65,7 @@ impl Store {
                         SWEEP_ROWS,
                     )?;
                     let (ages, more_ages) = work_floor::sweep_ages(tx, now, SWEEP_ROWS)?;
-                    let (legacy, more_legacy) =
-                        if tables::raw_get(tx, schema::MAINTENANCE, LEGACY_CLEARED)?.is_none() {
-                            clear_legacy(
-                                tx,
-                                schema::RATES,
-                                &LEGACY_RATE_PREFIXES,
-                                schema::MAINTENANCE,
-                                SWEEP_ROWS,
-                            )?
-                        } else {
-                            (0, false)
-                        };
-                    Ok((
-                        counters + ages + legacy,
-                        more_counters || more_ages || more_legacy,
-                    ))
+                    Ok((counters + ages, more_counters || more_ages))
                 })?
                 .into_outcome();
             outcome.processed += removed;
@@ -129,7 +79,6 @@ impl Store {
                     schema::SIGNUP_COUNTS,
                     &[(ENROLLED_DAY, enrollment_cutoff(now).saturating_add(1))],
                 )?
-                || tables::raw_get(&tx, schema::META, LEGACY_CLEARED)?.is_none()
         };
         if ledger_due {
             let _guard = self.lock_writer()?;
@@ -142,22 +91,7 @@ impl Store {
                         SWEEP_ROWS,
                     )?;
                     let (orphans, more_orphans) = self.reclaim_unactivated_tx(tx, now)?;
-                    let (legacy, more_legacy) =
-                        if tables::raw_get(tx, schema::META, LEGACY_CLEARED)?.is_none() {
-                            clear_legacy(
-                                tx,
-                                schema::SIGNUP_COUNTS,
-                                &LEGACY_LEDGER_KEYS,
-                                schema::META,
-                                SWEEP_ROWS,
-                            )?
-                        } else {
-                            (0, false)
-                        };
-                    Ok((
-                        counters + orphans + legacy,
-                        more_counters || more_orphans || more_legacy,
-                    ))
+                    Ok((counters + orphans, more_counters || more_orphans))
                 })?
                 .into_outcome();
             outcome.processed += removed;

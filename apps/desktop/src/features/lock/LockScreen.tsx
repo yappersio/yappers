@@ -113,7 +113,7 @@ function LockUnreadable() {
           <HubButton
             variant="primary"
             size="lg"
-            busy={retrying}
+            state={Boolean(retrying) ? "busy" : "idle"}
             icon={<RefreshCw aria-hidden="true" size={18} />}
             onClick={() => {
               setRetrying(true);

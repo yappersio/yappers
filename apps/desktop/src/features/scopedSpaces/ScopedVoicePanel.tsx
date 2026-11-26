@@ -512,7 +512,7 @@ export function ScopedVoicePanel({
                 variant="link"
                 size="xs"
                 data-voice-part="media-retry"
-                busy={pending === "devices"}
+                state={Boolean(pending === "devices") ? "busy" : "idle"}
                 disabled={isMobileRuntime() && voice.mediaError === "unsupported"}
                 onClick={refusalNeedsSettings(voice.mediaError) ? () => openAppSettings("microphone") : onRetryMedia}
               >

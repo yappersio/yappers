@@ -485,7 +485,7 @@ export function ScopedJoinDialogView({
         busy
         footer={<>
           <HubButton type="button" variant="secondary" disabled>{messages.common.cancel}</HubButton>
-          <HubButton type="button" variant="primary" busy icon={<Link2 aria-hidden="true" size={16} />}>
+          <HubButton type="button" variant="primary" state="busy" icon={<Link2 aria-hidden="true" size={16} />}>
             {text.join}
           </HubButton>
         </>}

@@ -1,6 +1,5 @@
 // Windowing policy of `HubTimeline` (design-system 6.46), independent of the
-// engine. Below the threshold every group is mounted and `content-visibility`
-// skips the off-screen ones; above it `@tanstack/react-virtual` (D10) picks
+// engine. Below the threshold every group is mounted and drawn; above it `@tanstack/react-virtual` (D10) picks
 // the range and this module turns the range into in-flow slices with
 // spacers, so the browser's scroll anchoring keeps working on real elements.
 // Heights are cached per (experience, width bucket, group key) and serve as
@@ -9,7 +8,7 @@
 
 /** Above this many loaded messages the timeline windows its groups. */
 export const WINDOW_THRESHOLD_MESSAGES = 400;
-/** The estimate for a group never measured (design-system 6.46: `contain-intrinsic-size: auto 96px`). */
+/** The windowing engine's estimate for a group never measured. */
 export const ESTIMATED_GROUP_HEIGHT_PX = 96;
 /** Groups mounted beyond each edge of the viewport while windowed. */
 export const OVERSCAN_GROUPS = 12;
@@ -124,28 +123,25 @@ export function allSlices(count: number): WindowSlice[] {
 
 export type OlderStatus = "idle" | "loading" | "error";
 
-/**
- * Older pages load automatically within one viewport of the top; an error waits for Retry.
- * Only measured heights decide: while a group above the viewport's bottom still stands at its
- * placeholder height (`content-visibility` has not drawn it yet -- every group of a newly opened
- * conversation, and a group an older page re-keys), the content's height says nothing about
- * whether the viewport is filled, and the decision waits for it to be drawn. Opening a
- * conversation so loads what fills the viewport and one viewport above it, no more.
- */
+/** Older pages load automatically within one viewport of the top; an error waits for Retry. */
 export function shouldLoadOlder(input: {
   hasOlder: boolean;
   status: OlderStatus;
   scrollTop: number;
   clientHeight: number;
-  /** Groups above the viewport's bottom not drawn yet, at their placeholder height. */
-  placeholders?: number;
 }): boolean {
-  return (
-    input.hasOlder &&
-    input.status === "idle" &&
-    (input.placeholders ?? 0) === 0 &&
-    input.scrollTop <= input.clientHeight
-  );
+  return input.hasOlder && input.status === "idle" && input.scrollTop <= input.clientHeight;
+}
+
+/**
+ * The height a group's measurement records, or null to keep the one recorded before. A hidden
+ * timeline (React Activity's `display: none` while another Space or page is shown) measures every
+ * group at 0; recording that would collapse the engine's offsets and the height cache until the
+ * next measurement, and the reader would come back to rows laid out from wrong heights.
+ */
+export function measuredHeight(size: number | undefined, viewportHeight: number): number | null {
+  if (size === undefined || !Number.isFinite(size) || size <= 0 || viewportHeight <= 0) return null;
+  return size;
 }
 
 /** A reader's wheel, touch, pointer or navigation key this recently counts as their own scrolling. */

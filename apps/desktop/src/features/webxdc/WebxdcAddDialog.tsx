@@ -270,7 +270,7 @@ export function WebxdcAddDialog() {
           <HubButton variant="secondary" disabled={busy} onClick={() => setStep({ kind: "list", catalog })}>
             {messages.common.back}
           </HubButton>
-          <HubButton variant="primary" disabled={!app.supported} busy={busy} busyLabel={text.catalogAdding}
+          <HubButton variant="primary" disabled={!app.supported} state={Boolean(busy) ? "busy" : "idle"} busyLabel={text.catalogAdding}
             onClick={() => void add(catalog, app)}
           >
             {app.supported ? text.catalogAdd : text.catalogNeedsNewer}

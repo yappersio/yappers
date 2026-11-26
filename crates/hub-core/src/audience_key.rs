@@ -381,7 +381,7 @@ mod tests {
             assert!(!crate::domains::RESERVED_DOMAINS.contains(&value.as_bytes()));
             assert_ne!(
                 value.as_bytes(),
-                crate::channel_epoch_key_grant::CHANNEL_KEY_GRANT_V2_INFO
+                crate::channel_epoch_key_grant::CHANNEL_KEY_GRANT_INFO
             );
         }
     }

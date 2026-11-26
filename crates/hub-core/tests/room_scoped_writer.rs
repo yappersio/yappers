@@ -13,8 +13,8 @@ use hub_core::{
         RoomSegmentId,
     },
     limits::{
-        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_ANCHOR_BYTES, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS,
-        ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES, SMALL_EXTENSION_BYTES,
+        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_ANCHOR_BYTES, ROOM_SCOPED_KEYS_SEALED_GROUPS,
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody},
@@ -367,7 +367,7 @@ fn scoped_writer_bodies_reject_unknown_version_kind_trailing_noncanonical_and_ov
     // Both kinds are open: any code but a reserved one decodes, and only the
     // known ones are known. 4 is the retired KEYS_SEALED (reserved, see
     // `retired_keys_sealed_kind_is_reserved_and_malformed`), 5 ANCHORED since
-    // P-SPACE-AUTHZ slice AZ2 and 6 KEYS_SEALED_V2 since P-KEY-BUNDLE; 7 is
+    // P-SPACE-AUTHZ slice AZ2 and 6 KEYS_SEALED since P-KEY-BUNDLE; 7 is
     // the first unassigned code.
     let writer_kind = |code: u8| postcard::from_bytes::<RoomScopedWriterActionKind>(&[code]);
     assert!(!writer_kind(0).unwrap().is_known());
@@ -378,7 +378,7 @@ fn scoped_writer_bodies_reject_unknown_version_kind_trailing_noncanonical_and_ov
     );
     assert_eq!(
         writer_kind(6).unwrap(),
-        RoomScopedWriterActionKind::KEYS_SEALED_V2
+        RoomScopedWriterActionKind::KEYS_SEALED
     );
     assert!(writer_kind(6).unwrap().is_known());
     assert!(!writer_kind(7).unwrap().is_known());
@@ -643,7 +643,7 @@ fn retired_keys_sealed_kind_is_reserved_and_malformed() {
     for code in [1, 2, 3, 5, 6, 7] {
         assert!(!RoomScopedWriterActionKind::is_reserved(code));
     }
-    let mut body = encode_canonical_body(&keys_sealed_v2(1)).unwrap();
+    let mut body = encode_canonical_body(&keys_sealed(1)).unwrap();
     assert_eq!(body[1], 6);
     body[1] = 4;
     let operation = envelope(
@@ -658,7 +658,7 @@ fn retired_keys_sealed_kind_is_reserved_and_malformed() {
         room_scoped_writer_action_kind(&operation),
         Err(RoomScopedWriterShapeError::InvalidActionHeader)
     );
-    assert!(decode_room_scoped_writer_keys_sealed_v2(&operation).is_err());
+    assert!(decode_room_scoped_writer_keys_sealed(&operation).is_err());
     assert!(decode_room_scoped_writer_opened(&operation).is_err());
     assert!(decode_room_scoped_writer_anchored(&operation).is_err());
 }
@@ -690,10 +690,10 @@ fn compact_group(account: u8, devices: usize) -> CompactKeyGrantGroup {
 }
 
 /// `groups` account groups of `devices` devices each, accounts 40 on.
-fn keys_sealed_v2_groups(groups: usize, devices: usize) -> RoomScopedWriterKeysSealedV2Action {
-    RoomScopedWriterKeysSealedV2Action {
+fn keys_sealed_groups(groups: usize, devices: usize) -> RoomScopedWriterKeysSealedAction {
+    RoomScopedWriterKeysSealedAction {
         version: WireVersion::new(),
-        kind: RoomScopedWriterActionKind::KEYS_SEALED_V2,
+        kind: RoomScopedWriterActionKind::KEYS_SEALED,
         epoch_id: ChannelKeyEpochId::from_bytes([10; 32]),
         groups: BoundedVec::new(
             (0..groups)
@@ -705,8 +705,8 @@ fn keys_sealed_v2_groups(groups: usize, devices: usize) -> RoomScopedWriterKeysS
     }
 }
 
-fn keys_sealed_v2(devices: usize) -> RoomScopedWriterKeysSealedV2Action {
-    keys_sealed_v2_groups(1, devices)
+fn keys_sealed(devices: usize) -> RoomScopedWriterKeysSealedAction {
+    keys_sealed_groups(1, devices)
 }
 
 /// P-KEY-BUNDLE D4: an inline seal of 64 accounts of five devices each, every
@@ -714,24 +714,21 @@ fn keys_sealed_v2(devices: usize) -> RoomScopedWriterKeysSealedV2Action {
 /// seal reads as V1 byte, kind 6, the epoch id, the group count and the group's
 /// fields in order.
 #[test]
-fn keys_sealed_v2_round_trips_at_its_exact_bound_and_matches_an_assembled_body() {
-    let maximum = keys_sealed_v2_groups(
-        ROOM_SCOPED_KEYS_SEALED_V2_GROUPS,
+fn keys_sealed_round_trips_at_its_exact_bound_and_matches_an_assembled_body() {
+    let maximum = keys_sealed_groups(
+        ROOM_SCOPED_KEYS_SEALED_GROUPS,
         KEY_GRANT_DEVICES_PER_ACCOUNT,
     );
     maximum.validate_shape().unwrap();
     let encoded = encode_canonical_body(&maximum).unwrap();
+    assert_eq!(encoded.len(), ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES);
+    assert_eq!(ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES, 59_363);
     assert_eq!(
-        encoded.len(),
-        ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES
-    );
-    assert_eq!(ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES, 59_363);
-    assert_eq!(
-        RoomScopedWriterKeysSealedV2Action::MAX_BODY_BYTES,
-        ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES + SMALL_EXTENSION_BYTES
+        RoomScopedWriterKeysSealedAction::MAX_BODY_BYTES,
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES
     );
     assert_eq!(
-        decode_canonical_body::<RoomScopedWriterKeysSealedV2Action>(&encoded).unwrap(),
+        decode_canonical_body::<RoomScopedWriterKeysSealedAction>(&encoded).unwrap(),
         maximum
     );
     assert!(
@@ -744,7 +741,7 @@ fn keys_sealed_v2_round_trips_at_its_exact_bound_and_matches_an_assembled_body()
         "a sixth device of one account is never sealed"
     );
 
-    let mut one = keys_sealed_v2(1);
+    let mut one = keys_sealed(1);
     let mut group = compact_group(40, 1);
     group.devices = BoundedVec::new(vec![CompactKeyGrantDevice {
         device_generation: 7,
@@ -769,9 +766,9 @@ fn keys_sealed_v2_round_trips_at_its_exact_bound_and_matches_an_assembled_body()
 }
 
 #[test]
-fn keys_sealed_v2_rejects_empty_unsorted_and_zero_groups() {
+fn keys_sealed_rejects_empty_unsorted_and_zero_groups() {
     let with_group = |group: CompactKeyGrantGroup| {
-        let mut action = keys_sealed_v2(1);
+        let mut action = keys_sealed(1);
         action.groups = BoundedVec::new(vec![group]).unwrap();
         action
     };
@@ -795,18 +792,18 @@ fn keys_sealed_v2_rejects_empty_unsorted_and_zero_groups() {
     .unwrap();
     assert!(with_group(zero_history).validate_shape().is_err());
 
-    let mut no_groups = keys_sealed_v2(1);
+    let mut no_groups = keys_sealed(1);
     no_groups.groups = BoundedVec::new(Vec::new()).unwrap();
     assert!(no_groups.validate_shape().is_err());
-    let mut unsorted_groups = keys_sealed_v2(1);
+    let mut unsorted_groups = keys_sealed(1);
     unsorted_groups.groups =
         BoundedVec::new(vec![compact_group(41, 1), compact_group(40, 1)]).unwrap();
     assert!(unsorted_groups.validate_shape().is_err());
 
-    let mut wrong_kind = keys_sealed_v2(1);
+    let mut wrong_kind = keys_sealed(1);
     wrong_kind.kind = RoomScopedWriterActionKind::OPENED;
     assert!(wrong_kind.validate_shape().is_err());
-    let mut zero_epoch = keys_sealed_v2(1);
+    let mut zero_epoch = keys_sealed(1);
     zero_epoch.epoch_id = ChannelKeyEpochId::from_bytes([0; 32]);
     assert!(zero_epoch.validate_shape().is_err());
     assert!(encode_canonical_body(&zero_epoch).is_err());
@@ -815,8 +812,8 @@ fn keys_sealed_v2_rejects_empty_unsorted_and_zero_groups() {
 /// The V2 seal binds its lane, authored by the lane's own account, and its
 /// grantor is the operation's author.
 #[test]
-fn keys_sealed_v2_decoder_binds_the_lane_and_names_the_author_as_grantor() {
-    let action = keys_sealed_v2(2);
+fn keys_sealed_decoder_binds_the_lane_and_names_the_author_as_grantor() {
+    let action = keys_sealed(2);
     let operation = envelope(
         encode_canonical_body(&action).unwrap(),
         writer_scope(),
@@ -826,11 +823,11 @@ fn keys_sealed_v2_decoder_binds_the_lane_and_names_the_author_as_grantor() {
         RoomOperationKind::WRITER_LANE_CONTROL,
     );
     assert_eq!(
-        decode_room_scoped_writer_keys_sealed_v2(&operation).unwrap(),
+        decode_room_scoped_writer_keys_sealed(&operation).unwrap(),
         action
     );
     assert_eq!(
-        keys_sealed_v2_grantor(&operation),
+        keys_sealed_grantor(&operation),
         KeyGrantor {
             account_id: AccountId::from_bytes([3; 32]),
             device_id: DeviceId::from_bytes([6; 32]),
@@ -840,14 +837,14 @@ fn keys_sealed_v2_decoder_binds_the_lane_and_names_the_author_as_grantor() {
     );
     assert_eq!(
         room_scoped_writer_action_kind(&operation).unwrap(),
-        RoomScopedWriterActionKind::KEYS_SEALED_V2
+        RoomScopedWriterActionKind::KEYS_SEALED
     );
     assert_eq!(
         room_scoped_writer_action_kind(&valid_envelope()).unwrap(),
         RoomScopedWriterActionKind::OPENED
     );
     assert!(decode_room_scoped_writer_opened(&operation).is_err());
-    assert!(decode_room_scoped_writer_keys_sealed_v2(&valid_envelope()).is_err());
+    assert!(decode_room_scoped_writer_keys_sealed(&valid_envelope()).is_err());
 
     // The lane must be the author's own: the id body's own shape refuses
     // any other before an operation id exists to seal under.
@@ -872,7 +869,7 @@ fn keys_sealed_v2_decoder_binds_the_lane_and_names_the_author_as_grantor() {
         RoomOperationKind::MESSAGE,
     );
     assert!(matches!(
-        decode_room_scoped_writer_keys_sealed_v2(&message),
+        decode_room_scoped_writer_keys_sealed(&message),
         Err(RoomScopedWriterShapeError::WrongOperationKind)
     ));
 }

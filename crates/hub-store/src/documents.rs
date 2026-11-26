@@ -13,7 +13,7 @@ use hub_core::{
     ids::{AccountId, DocumentId, GovernanceOpId},
     wire::{DocumentKind, WireVersion},
 };
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{Store, StoreError, schema};
 
@@ -1531,35 +1531,6 @@ pub(crate) fn account_documents_in_read(
 /// write (`open_current_tables`), before that write creates the table: one scan of the stored
 /// document rows, once, before any account-view read. A fresh store has no rows to scan, and
 /// every later document write keeps the index current.
-pub(crate) fn ensure_account_document_index_in_write(
-    write: &redb::WriteTransaction,
-) -> Result<(), DocumentStoreError> {
-    let present = write
-        .list_tables()?
-        .any(|table| table.name() == schema::DOCUMENT_ACCOUNT_INDEX.name());
-    if present {
-        return Ok(());
-    }
-    let keys = {
-        let documents = write.open_table(schema::DOCUMENTS)?;
-        let mut keys = Vec::new();
-        for entry in documents.iter()? {
-            let (key, value) = entry?;
-            let (account_id, document_id) = decode_document_key(key.value())?;
-            let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
-            if metadata.descriptor.account.is_some() {
-                keys.push(key.value().to_vec());
-            }
-        }
-        keys
-    };
-    let mut index = write.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
-    for key in keys {
-        index.insert(key.as_slice(), b"".as_slice())?;
-    }
-    Ok(())
-}
-
 pub(crate) fn account_document_count<T>(
     account_id: AccountId,
     documents: &T,
@@ -2852,40 +2823,6 @@ mod tests {
             1,
             "only the account's own document is read"
         );
-    }
-
-    /// A store written before the account-document index existed gets it built once on open,
-    /// so opening it loses no account document.
-    #[test]
-    fn opening_a_store_predating_the_account_document_index_backfills_it() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let account = AccountId::from_bytes([74; 32]);
-        let note = DocumentDescriptor::new(
-            account,
-            DocumentIdBody {
-                version: WireVersion::new(),
-                scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
-                document_kind: DocumentKind::NOTE,
-                partition: 1,
-                generation: 1,
-            },
-        )
-        .unwrap();
-        store
-            .documents()
-            .compare_and_replace(&note, None, &[], b"note")
-            .unwrap();
-        let write = store.database().begin_write().unwrap();
-        write.delete_table(schema::DOCUMENT_ACCOUNT_INDEX).unwrap();
-        write.commit().unwrap();
-        drop(store);
-
-        let store = Store::open(Some(temp.path())).unwrap();
-        let read = store.database().begin_read().unwrap();
-        let documents = account_documents_in_read(&read, account).unwrap();
-        assert_eq!(documents.len(), 1);
-        assert_eq!(documents[0].document_id, note.document_id);
     }
 
     #[test]

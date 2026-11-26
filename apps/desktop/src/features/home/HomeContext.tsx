@@ -134,7 +134,7 @@ export function HomeContext({
             <p data-type="caption" role="alert">
               {messages.home.recentActivityFailed(activity.code)}
             </p>
-            <HubButton type="button" variant="quiet" size="compact" busy={reading}
+            <HubButton type="button" variant="ghost" size="sm" state={Boolean(reading) ? "busy" : "idle"}
               busyLabel={messages.common.loading}
               onClick={(event) => { retryFocus(event.currentTarget); void loadActivity(); }}
             >

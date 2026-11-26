@@ -215,7 +215,7 @@ export function ProfileSetup({
           type="submit"
           variant="primary"
           size="lg"
-          busy={pending}
+          state={Boolean(pending) ? "busy" : "idle"}
           disabled={!draftAnalysis.canSubmit || statusSelectionPending}
         >
           {copy.saveProfile}

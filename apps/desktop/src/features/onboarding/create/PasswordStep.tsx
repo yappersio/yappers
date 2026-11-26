@@ -107,14 +107,14 @@ export function PasswordStep({ path, onSubmit, onBack }: PasswordStepProps) {
       feedbackLines={2}
       actions={
         <>
-          <HubButton disabled={busy && pending !== "skip"} busy={pending === "skip"} onClick={() => void send(null)}>
+          <HubButton disabled={busy && pending !== "skip"} state={Boolean(pending === "skip") ? "busy" : "idle"} onClick={() => void send(null)}>
             {text.onboarding.skip}
           </HubButton>
           <HubButton
             type="submit"
             variant="primary"
             size="lg"
-            busy={pending === "password"}
+            state={Boolean(pending === "password") ? "busy" : "idle"}
             disabled={busy && pending !== "password"}
             icon={
               path === "create" ? (

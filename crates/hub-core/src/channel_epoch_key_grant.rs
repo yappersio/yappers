@@ -8,7 +8,7 @@
 //!
 //! A [`CompactKeyGrantGroup`] seals one epoch's key to up to
 //! [`KEY_GRANT_DEVICES_PER_ACCOUNT`] devices of one account: inline in a
-//! `KEYS_SEALED_V2` writer action, or as part of a key bundle chunk
+//! `KEYS_SEALED` writer action, or as part of a key bundle chunk
 //! (`crate::key_bundle`). It names each id once, carries no per-grant
 //! signature -- the enclosing operation's signature, or the signed
 //! announcement's commitment to the bundle, covers it -- and may carry the
@@ -28,9 +28,9 @@ use crate::{
 };
 
 /// The HPKE info of a compact key grant (P-KEY-BUNDLE).
-pub const CHANNEL_KEY_GRANT_V2_INFO: &[u8] = b"hub.channel-key-grant.v2";
+pub const CHANNEL_KEY_GRANT_INFO: &[u8] = b"hub.channel-key-grant.v1";
 
-/// Who sealed a compact grant: a `KEYS_SEALED_V2` operation's author, or a key
+/// Who sealed a compact grant: a `KEYS_SEALED` operation's author, or a key
 /// bundle's announcement's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyGrantor {

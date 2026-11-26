@@ -119,7 +119,7 @@ async function beginSwitch(page, from, target) {
     test.generation = generation;
     test.frames = [];
     test.done = false;
-    test.beforePreference = localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v5`);
+    test.beforePreference = localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v1`);
     const started = performance.now();
     function sample() {
       if (test.generation !== generation) return;
@@ -128,7 +128,7 @@ async function beginSwitch(page, from, target) {
       const link = document.querySelector(`link[data-hub-styles="${experience}"]`);
       test.frames.push({ elapsedMs: performance.now() - started, look: currentLook,
         sheetReady: !!link?.sheet, essentialsReady: test.registry.isPackEssentialsReady(experience),
-        preferenceUnchanged: localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v5`) === test.beforePreference });
+        preferenceUnchanged: localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v1`) === test.beforePreference });
       if (!test.done) requestAnimationFrame(sample);
     }
     sample();
@@ -137,7 +137,7 @@ async function beginSwitch(page, from, target) {
         test.done = true;
         sample();
         test.result = { from, target, elapsedMs: performance.now() - started, outcome,
-          frames: test.frames, preference: localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v5`) };
+          frames: test.frames, preference: localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v1`) };
         return test.result;
       });
   }, { from, target });
@@ -284,7 +284,7 @@ export async function runLazyPreview({ port = 5174, out, part = 'all' }) {
           if (mode === 'slow') await session.page.waitForTimeout(1700);
           const before = await session.page.evaluate(() => ({
             look: document.documentElement.classList.contains('hub-look-sky-light'),
-            preferenceUnchanged: localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v5`) ===
+            preferenceUnchanged: localStorage.getItem(`a.${localStorage.getItem('yappers.active-slot.v1')}.hub.appearance.v1`) ===
               window.__LAZY_EVIDENCE__.beforePreference }));
           await picture(session.page, `resilience--${mode}--held`);
           const first = await finishSwitch(session.page), issues = assessSwitch(first, mode === 'slow');

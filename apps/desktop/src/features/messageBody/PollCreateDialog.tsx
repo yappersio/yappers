@@ -112,13 +112,13 @@ export function PollCreateDialog({
       closeLabel={text.pollCreate}
       footer={
         <>
-          <HubButton variant="quiet" onClick={onClose} disabled={busy}>
+          <HubButton variant="ghost" onClick={onClose} disabled={busy}>
             {text.cancel}
           </HubButton>
           <HubButton
             variant="primary"
             onClick={() => void submit()}
-            busy={busy}
+            state={Boolean(busy) ? "busy" : "idle"}
             disabled={!valid}
             data-autofocus={valid ? "" : undefined}
           >
@@ -165,7 +165,7 @@ export function PollCreateDialog({
           ))}
           {options.length < POLL_OPTIONS && (
             <HubButton
-              variant="quiet"
+              variant="ghost"
               size="sm"
               icon={<Plus size={16} aria-hidden="true" />}
               onClick={() => setOptions((current) => [...current, ""])}

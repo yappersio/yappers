@@ -51,7 +51,7 @@ export function ChatLockResetGroup() {
   return (
     <>
       <HubButton
-        variant="quiet"
+        variant="ghost"
         data-settings-action="reset-chat-lock-code"
         icon={<LockKeyhole size={18} />}
         onClick={() => void reset(false)}
@@ -80,7 +80,7 @@ export function ChatLockResetGroup() {
           </>
         }
         footer={
-          <HubButton variant="primary" busy={busy} onClick={() => void reset(true)}>
+          <HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} onClick={() => void reset(true)}>
             {copy.resetAction}
           </HubButton>
         }

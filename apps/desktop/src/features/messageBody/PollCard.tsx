@@ -323,7 +323,7 @@ function PollVoters({
             </ul>
           )}
           {state.status === "ready" && state.next !== null && (
-            <HubButton variant="quiet" size="sm" onClick={() => fetchPage(state.next)}>
+            <HubButton variant="ghost" size="sm" onClick={() => fetchPage(state.next)}>
               {text.pollLoadMore}
             </HubButton>
           )}

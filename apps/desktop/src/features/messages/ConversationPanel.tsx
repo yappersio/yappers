@@ -291,7 +291,7 @@ export const ConversationPanel = memo(function ConversationPanel({
         <HubLoading size="panel" label={text.loadingHistory}>
           {Array.from({ length: SKELETON_GROUPS }, (_, index) => (
             <div key={index} data-scope="messages-conversation" data-part="skeleton-group" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-skeleton-group">
-              <HubSkeleton shape="avatar" />
+              <HubSkeleton shape="circle" />
               <span data-scope="messages-conversation" data-part="skeleton-lines" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-skeleton-lines">
                 <HubSkeleton width="short" />
                 <HubSkeleton width={index % 3 === 0 ? "long" : "medium"} />

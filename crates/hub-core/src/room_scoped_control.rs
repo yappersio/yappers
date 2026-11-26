@@ -186,7 +186,7 @@ open_kind!(
     SPACE_JOIN_POLICY_SET = 16,
     // Code 17 (CHANNEL_KEY_EPOCH_SEALED, plan slices S27b1-S27b2) is retired
     // and reserved, above: sealed epoch keys travel in the sealer's own writer
-    // lane (`crate::room_scoped_writer::RoomScopedWriterActionKind::KEYS_SEALED_V2`,
+    // lane (`crate::room_scoped_writer::RoomScopedWriterActionKind::KEYS_SEALED`,
     // P-KEY-BUNDLE D4), and a control naming 17 never decodes.
     // ADR 0055 plan slice S33a, owner decision 30: Space roles and the system
     // Admin class. All seven live in SPACE_GOVERNANCE: a role is Space-wide

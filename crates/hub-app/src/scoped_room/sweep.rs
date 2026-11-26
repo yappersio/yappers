@@ -192,7 +192,7 @@ use hub_core::{
         DecodedRoomScopedControlAction, RoomOwnershipOfferClosedAction, RoomScopedControlAction,
         decode_room_scoped_control_action,
     },
-    room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2,
+    room_scoped_writer::decode_room_scoped_writer_keys_sealed,
     wire::Ed25519Signature,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
@@ -633,7 +633,7 @@ pub(super) fn own_seal_channels(
         let Some(channel_id) = body.scope.channel_id else {
             continue;
         };
-        let Ok(sealed) = decode_room_scoped_writer_keys_sealed_v2(&live.operation) else {
+        let Ok(sealed) = decode_room_scoped_writer_keys_sealed(&live.operation) else {
             continue;
         };
         if sealed
@@ -2153,7 +2153,7 @@ impl ScopedRoomUseCases {
     /// Commits `grants` -- the sweep's reseal of `channel_id`'s current epoch
     /// ([`Self::seal_current_epoch`]) or its retained history for every
     /// reader of all of it ([`Self::seal_retained_epochs`]), sealed against
-    /// `state` -- as `author`'s `device`'s `KEYS_SEALED_V2` operations in its own
+    /// `state` -- as `author`'s `device`'s `KEYS_SEALED` operations in its own
     /// lane of the channel, in one batch of their own. Returns whether it
     /// committed any: none when there are no grants, as when this device
     /// cannot open the epoch.

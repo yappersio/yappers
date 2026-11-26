@@ -4,7 +4,7 @@
 // is kept per account, since one device can hold more than one: a site trusted by one account is
 // still asked about by another. The host owns whether previews load at all (M10,
 // `linkPreviewsSettingsStore.ts`), so no preview choice is stored here. A document of another
-// version is invalid and the defaults apply (pre-v1: no migration).
+// version is invalid and the defaults apply.
 //
 // A site is trusted by its host as the platform parses it (ASCII, `xn--` labels for a non-ASCII
 // name), without port or credentials, so "example.com" never trusts "evil.example.com" nor
@@ -14,7 +14,7 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { accountStorage } from "../../shared/storage/scopedStorage";
 
-const LINK_POLICY_VERSION = 2;
+const LINK_POLICY_VERSION = 1;
 export const LINK_POLICY_STORAGE_KEY = "hub.linkPolicy.v1";
 const LINK_POLICY_MAX_BYTES = 131_072;
 /** At most this many trusted sites per account; one past the cap is not kept. */
@@ -24,7 +24,7 @@ export const MAX_TRUSTING_ACCOUNTS = 16;
 const MAX_HOST_LENGTH = 253;
 
 export interface LinkPolicy {
-  version: 2;
+  version: 1;
   /** The trusted hosts of each account, in the order they were trusted. */
   trusted: Readonly<Record<string, readonly string[]>>;
 }

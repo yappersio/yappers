@@ -1,19 +1,19 @@
-// Mini apps (note 33, S4): the card a conversation shows, the runner pane's host chrome, "Add
-// app" with the signed catalog and its GitHub notice, and App info. "Mini app" is our term; its
+// Yapps (note 33, S4): the card a conversation shows, the runner pane's host chrome, "Add
+// app" with the signed catalog and its yappers.io notice, and App info. "Yapp" is our term; its
 // tip says what the sealed view means for the person.
 
 export const webxdcMessages = {
-  term: "Mini app",
+  term: "Yapp",
   cardOpen: "Open",
   cardClose: "Close",
   cardMeta: (sender: string, size: string) => `${sender} · ${size}`,
   unavailableLine: "Can't open on this device yet",
   unavailableTipLabel: "Why doesn't this open here?",
   unavailableTip:
-    "Mini apps run in a sealed view with no internet access. This device can't build that view yet; open the app on another device or update Yappers.",
-  webviewOutdated: "Mini apps need a newer Android System WebView. Update it from Google Play.",
+    "Yapps run in a sealed view with no internet access. This device can't build that view yet; open the app on another device or update Yappers.",
+  webviewOutdated: "Yapps need a newer Android System WebView. Update it from Google Play.",
   webviewUpdate: "Update",
-  paneLabel: (name: string) => `${name}, mini app`,
+  paneLabel: (name: string) => `${name}, Yapp`,
   paneChat: (chat: string) => `Go to ${chat}`,
   paneFrom: (name: string) => `Sent by ${name}`,
   paneInfo: "App info",
@@ -21,20 +21,21 @@ export const webxdcMessages = {
   paneLive: "Live",
   paneLiveFull: "Live session full",
   paneLiveBusy: "In a call",
-  paneWarning: "Mini app: never type your recovery phrase here",
-  // The safety gate before any mini app loads (2026-11-23): the one-time introduction, then a
+  paneWarning: "Yapp: never type your recovery phrase here",
+  // The safety gate before any Yapp loads (2026-11-23): the one-time introduction, then a
   // trust card for each new bundle hash.
-  introTitle: "Mini app safety",
-  introMadeBy: "Mini apps are made by other people, not by Yappers.",
+  introTitle: "Yapp safety",
+  introMadeBy: "Yapps are made by other people, not by Yappers.",
   introNeverTitle: "Never share these",
   introNever:
-    "A mini app never needs your recovery words, password or card details. If one asks, it is a scam: close it and report it.",
-  introSealed: "Mini apps can't reach the internet and work only inside this chat.",
+    "A Yapp never needs your recovery words, password or card details. If one asks, it is a scam: close it and report it.",
+  introSealed: "Yapps can't reach the internet and work only inside this chat.",
   introWord: "I understand",
   introTypeLabel: "Type “I understand” to continue",
   introConfirm: "Continue",
-  trustTitle: "Open this mini app?",
+  trustTitle: "Open this Yapp?",
   trustFromLabel: "From",
+  trustAuthorLabel: "From the Yapp",
   trustSizeLabel: "Size",
   trustCanLabel: "It can",
   trustCan: "No internet · Keeps its data in this chat · Shares updates with this chat's members",
@@ -45,6 +46,14 @@ export const webxdcMessages = {
   paneOpening: "Starting the app",
   paneFailed: "The app didn't start",
   paneRetry: "Try again",
+  paneStopped: "This Yapp stopped responding",
+  paneReload: "Reload",
+  paneStorageFull: "This Yapp is full: new changes aren't saved on this device.",
+  importTitle: (name: string) => `${name} wants files from this device`,
+  importChoose: "Choose files",
+  importTooLarge: "Those files are too large for a Yapp.",
+  trustSelfLabel: "The Yapp says",
+  trustHomepageLabel: "Website",
   addMenu: "Add to message",
   addFiles: "Files",
   addApp: "App",
@@ -56,7 +65,7 @@ export const webxdcMessages = {
   addReadFailed: "That file couldn't be read",
   privacyTitle: "Open the app catalog?",
   privacyText:
-    "The catalog lives on GitHub. GitHub will see your IP address and which catalog and app files you download. Nothing about your account or chats is sent.",
+    "The catalog lives on yappers.io. yappers.io will see your IP address and which catalog and Yapp files you download. Nothing about your account or chats is sent.",
   privacyConfirm: "Open catalog",
   catalogTitle: "App catalog",
   catalogLoading: "Checking the catalog",
@@ -111,4 +120,11 @@ export const webxdcMessages = {
     "The new app starts with empty data. What everyone did in the current app is no longer shown.",
   roomReplaceConfirm: "Start fresh",
   toastRoomSet: (name: string) => `${name} is this room's app`,
+  categories: {
+    games: "Games",
+    productivity: "Productivity",
+    social: "Social",
+    tools: "Tools",
+    fun: "Fun",
+  },
 } as const;

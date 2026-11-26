@@ -27,8 +27,8 @@ use hub_core::{
     limits::ALLOWED_CLOCK_SKEW_MS,
     webxdc::{
         WEBXDC_MAX_SEEN, WEBXDC_MAX_SUMMARY_BYTES, WEBXDC_MAX_UPDATE_BYTES,
-        WEBXDC_UPDATE_BYTES_PER_INSTANCE, WEBXDC_UPDATE_PAGE, WEBXDC_UPDATES_PER_INSTANCE,
-        WebxdcInstanceId, WebxdcSalt, WebxdcSeen,
+        WEBXDC_UPDATE_BYTES_PER_INSTANCE, WEBXDC_UPDATE_PAGE, WebxdcInstanceId, WebxdcSalt,
+        WebxdcSeen,
     },
 };
 use redb::{ReadableDatabase, ReadableTable};
@@ -37,10 +37,12 @@ use serde::{Deserialize, Serialize};
 use crate::{Store, StoreError, schema};
 
 const ROW_VERSION: u8 = 1;
-/// Instance rows gained the plaintext app hash; they are local and unreleased, so the version
-/// moves and an older row is quarantined rather than migrated.
-const INSTANCE_ROW_VERSION: u8 = 2;
+/// Instance rows carry the plaintext app hash; an older row is quarantined rather than migrated.
+const INSTANCE_ROW_VERSION: u8 = 1;
 const INSTANCE_ID_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES;
+/// What a sealed update row holds beyond its payload and summary: the causal set at its bound
+/// (64 entries of account, device and sequence), the author, the counters and the seal.
+const ROW_ROOM_BYTES: u64 = 64 * 80 + 512;
 
 /// What kind of chat an instance lives in: a DM, a group or Space text
 /// channel (S5), or a Space app room (S6).
@@ -309,6 +311,8 @@ pub enum WebxdcAuthorOutcome {
     /// ([`hub_core::webxdc::webxdc_update_paced`]); nothing was stored or sent, and a write
     /// at `retry_at_ms` or later keeps it.
     TooFast { retry_at_ms: u64 },
+    /// The instance holds its whole byte quota: nothing was stored or sent.
+    Full,
 }
 
 /// What one admission did.
@@ -327,6 +331,10 @@ pub enum WebxdcUpdateOutcome {
     /// The payload is not the JSON text the app update contract requires: the update is
     /// dropped and counted, so one bad row can never wedge the view.
     InvalidPayload,
+    /// The instance holds its whole byte quota ([`WEBXDC_UPDATE_BYTES_PER_INSTANCE`]): nothing
+    /// new is admitted and nothing stored is ever deleted, so the log never gets a hole and every
+    /// update already admitted stays deduplicated. The refusal is counted and the host says so.
+    Full,
     /// The instance is not here yet: the update waits for it in the bounded pending buffer.
     /// A full buffer refuses the update before its receipt ([`WebxdcStateError::WaitingFull`]),
     /// so its sender offers it again later.
@@ -451,64 +459,6 @@ fn write_usage_in_write(
             .insert(key.as_slice(), value.as_slice())?;
     }
     Ok(())
-}
-
-/// Drops the oldest stored updates of one instance until both its row and byte bounds hold.
-/// The newest update is always kept; it was just admitted.
-fn prune_updates_in_write(
-    write: &redb::WriteTransaction,
-    seal_key: &hub_crypto::WebxdcStorageKey,
-    account: AccountId,
-    instance: &WebxdcInstanceId,
-    peer: Option<AccountId>,
-) -> Result<(), WebxdcStateError> {
-    let (mut count, mut bytes) = update_usage_in_write(write, account, instance)?;
-    if count <= WEBXDC_UPDATES_PER_INSTANCE && bytes <= WEBXDC_UPDATE_BYTES_PER_INSTANCE {
-        return Ok(());
-    }
-    let (start, end) = update_range(account, instance);
-    loop {
-        if count <= WEBXDC_UPDATES_PER_INSTANCE && bytes <= WEBXDC_UPDATE_BYTES_PER_INSTANCE {
-            break;
-        }
-        let oldest = {
-            let updates = write.open_table(schema::WEBXDC_UPDATES)?;
-            let Some(row) = updates.range(start.as_slice()..=end.as_slice())?.next() else {
-                break;
-            };
-            let (key, value) = row?;
-            (key.value().to_vec(), value.value().to_vec())
-        };
-        if oldest.0.len() != start.len() + 8 {
-            return Err(WebxdcStateError::Corrupt("update key is invalid"));
-        }
-        let serial = u64::from_be_bytes(oldest.0[start.len()..].try_into().unwrap());
-        let update = decode_update(&oldest.1, seal_key, account, instance)?;
-        let authors_key = author_key(
-            account,
-            instance,
-            update.author_account,
-            update.author_device,
-            update.author_serial,
-        );
-        write
-            .open_table(schema::WEBXDC_UPDATE_AUTHORS)?
-            .remove(authors_key.as_slice())?;
-        write
-            .open_table(schema::WEBXDC_UPDATES)?
-            .remove(oldest.0.as_slice())?;
-        if let Some(peer) = peer {
-            crate::message_archive::remove_app_update_in_write(
-                write, account, peer, *instance, serial,
-            )
-            .map_err(|_| {
-                WebxdcStateError::Corrupt("updated mini app history row could not be pruned")
-            })?;
-        }
-        count = count.saturating_sub(1);
-        bytes = bytes.saturating_sub(oldest.1.len() as u64);
-    }
-    write_usage_in_write(write, account, instance, count, bytes)
 }
 
 fn author_key(
@@ -1275,6 +1225,35 @@ impl<'store> WebxdcStateRepository<'store> {
             return Ok(Vec::new());
         };
         Ok(decode_recent_authors(value.value()).unwrap_or_default())
+    }
+
+    /// Whether an update of `payload_bytes` would pass the instance's byte quota
+    /// ([`WEBXDC_UPDATE_BYTES_PER_INSTANCE`]). A local author is refused before anything is
+    /// signed; with the largest payload it is the status a host shows ("this Yapp is full").
+    /// The sealed row carries more than the payload (summary, causal set, seal): the check
+    /// keeps that room, so a write it lets through is never refused at admission.
+    pub fn update_quota_reached(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        payload_bytes: usize,
+    ) -> Result<bool, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_UPDATE_USAGE)?;
+        let bytes = match table.get(update_prefix(account, instance).as_slice())? {
+            Some(value) => {
+                let value: [u8; 16] = value
+                    .value()
+                    .try_into()
+                    .map_err(|_| WebxdcStateError::Corrupt("update usage row is invalid"))?;
+                u64::from_be_bytes(value[8..].try_into().unwrap())
+            }
+            None => 0,
+        };
+        let row = (payload_bytes as u64)
+            .saturating_add(WEBXDC_MAX_SUMMARY_BYTES as u64)
+            .saturating_add(ROW_ROOM_BYTES);
+        Ok(bytes.saturating_add(row) > WEBXDC_UPDATE_BYTES_PER_INSTANCE)
     }
 
     /// Insert an instance record unless this device already holds the instance.
@@ -2196,6 +2175,15 @@ pub(crate) fn append_update_in_write(
     }
     let local_serial = record.next_serial;
     let (update_count, update_bytes) = update_usage_in_write(write, account, instance)?;
+    // F2 (review 2026-11-26): the log is never cut at its head. Past the quota nothing new is
+    // admitted, from any author; what is stored stays whole and deduplicated.
+    if update_bytes.saturating_add(row.len() as u64) > WEBXDC_UPDATE_BYTES_PER_INSTANCE {
+        record.dropped_updates = record.dropped_updates.saturating_add(1);
+        write
+            .open_table(schema::WEBXDC_INSTANCES)?
+            .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
+        return Ok(WebxdcUpdateOutcome::Full);
+    }
     write_usage_in_write(
         write,
         account,
@@ -2238,7 +2226,6 @@ pub(crate) fn append_update_in_write(
             serial: author_serial,
         },
     )?;
-    prune_updates_in_write(write, seal_key, account, instance, record.dm_peer())?;
     record.next_serial = local_serial
         .checked_add(1)
         .ok_or(WebxdcStateError::Corrupt("update sequence exhausted"))?;

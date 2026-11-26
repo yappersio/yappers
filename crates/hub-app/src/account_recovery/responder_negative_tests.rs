@@ -1,7 +1,7 @@
 //! AS-7 row 3, TH-14 (`docs/design/protocol-guarantees.md`): the account-recovery
 //! responder refuses a malicious claimant with no effect. Over real `LocalOnly`
 //! endpoints, a client that holds the account's recovery material (or not) speaks
-//! `/hub/account-recovery/2` to a seeded device's protocol server: a probe proved
+//! `/hub/account-recovery/1` to a seeded device's protocol server: a probe proved
 //! with the wrong capability, a probe naming another endpoint than its TLS peer, a
 //! claim whose AUTHORIZE names another endpoint than its TLS peer, a claim carrying
 //! an operation without a valid root signature, and a claim header declaring more

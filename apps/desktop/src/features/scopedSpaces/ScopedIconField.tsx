@@ -98,7 +98,7 @@ export function ScopedIconField({
           <HubButton
             type="button"
             size="sm"
-            variant="quiet"
+            variant="ghost"
             disabled={disabled}
             onClick={() => pick(null)}
           >

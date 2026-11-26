@@ -587,7 +587,7 @@ async function backupInput(app) {
 }
 async function capturedDocuments(app) {
   return app.page.evaluate(() => [
-    ["appearance", "hub.appearance.v3"],
+    ["appearance", "hub.appearance.v1"],
     ["notifications", "hub.notifications.v1"],
     ["notification-levels", "hub.notification-levels.v1"],
     ["interface-sounds", "hub.interface-sounds.v1"],

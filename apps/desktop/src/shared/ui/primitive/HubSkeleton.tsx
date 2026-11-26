@@ -3,8 +3,7 @@ import type { ReactNode } from "react";
 
 import { HubLoading } from "./HubLoading";
 
-/** "avatar"/"control"/"panel" are the pre-rebuild shapes, kept as aliases of "circle"/"rect"/"rect". */
-export type HubSkeletonShape = "line" | "avatar" | "control" | "panel" | "circle" | "rect" | "text";
+export type HubSkeletonShape = "line" | "circle" | "rect" | "text";
 export type HubSkeletonWidth = "short" | "medium" | "long" | "full";
 
 export interface HubSkeletonProps {
@@ -16,11 +15,9 @@ export interface HubSkeletonProps {
 /**
  * One placeholder shape (design-system 6.31 `item`), matching the final
  * geometry it stands in for: `line` and `text` are one line box, `rect` a
- * control, `circle` a square avatar box; `width` is its inline size. The
- * legacy shapes keep their old geometry through `data-legacy-shape`. Used
- * bare (as before the rebuild) or grouped under `HubSkeletonGroup`, which
- * owns the one shared animation and the hidden "Loading" announcement for
- * its region.
+ * control, `circle` a square avatar box; `width` is its inline size. Used
+ * bare or grouped under `HubSkeletonGroup`, which owns the one shared
+ * animation and the hidden "Loading" announcement for its region.
  */
 export function HubSkeleton({ shape = "line", width = "full", className }: HubSkeletonProps) {
   return (
@@ -29,17 +26,10 @@ export function HubSkeleton({ shape = "line", width = "full", className }: HubSk
       aria-hidden="true"
       data-scope="skeleton"
       data-part="item"
-      data-shape={normalizeSkeletonShape(shape)}
-      data-legacy-shape={shape === "avatar" || shape === "control" || shape === "panel" ? shape : undefined}
+      data-shape={shape}
       data-width={width}
     />
   );
-}
-
-function normalizeSkeletonShape(shape: HubSkeletonShape): "line" | "circle" | "rect" | "text" {
-  if (shape === "avatar") return "circle";
-  if (shape === "control" || shape === "panel") return "rect";
-  return shape;
 }
 
 export interface HubSkeletonGroupProps {

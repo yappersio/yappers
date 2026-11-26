@@ -505,7 +505,7 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::{
         RoomScopedWriterActionKind, decode_room_scoped_writer_anchored,
-        decode_room_scoped_writer_keys_sealed_v2, decode_room_scoped_writer_opened,
+        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_opened,
         room_scoped_writer_action_kind,
     },
 };
@@ -8295,14 +8295,14 @@ fn validate_direct_dependencies(
 /// -- never rejected: rejecting it would make whichever of two concurrent
 /// opens folds first the admitted one, so what is admitted, and everything
 /// chained after the other open, would depend on fold order. A
-/// `KEYS_SEALED_V2` (P-KEY-BUNDLE D4) is judged by [`authorize_keys_sealed`].
+/// `KEYS_SEALED` (P-KEY-BUNDLE D4) is judged by [`authorize_keys_sealed`].
 /// The retired `KEYS_SEALED` reads as no writer action at all, so it is
 /// refused like any other that does not decode.
 fn authorize_writer_lane_control(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2) {
+    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED) {
         return authorize_keys_sealed(state, operation);
     }
     // P-SPACE-AUTHZ: an `ANCHORED` needs lane standing alone, as an `OPENED`
@@ -8320,9 +8320,9 @@ fn authorize_writer_lane_control(
     }
 }
 
-/// Admits a writer-lane `KEYS_SEALED_V2` (P-KEY-BUNDLE D4): compact sealed
+/// Admits a writer-lane `KEYS_SEALED` (P-KEY-BUNDLE D4): compact sealed
 /// keys of one epoch of the lane's channel, sealed by the operation's own
-/// author ([`decode_room_scoped_writer_keys_sealed_v2`]), judged as content
+/// author ([`decode_room_scoped_writer_keys_sealed`]), judged as content
 /// -- the lane's context, direct dependencies and standing, the epoch as a
 /// publication's ([`channel_key_epoch_standing`]), and read access at the
 /// sealer's lane position: any reader may hand a key on, and a key that
@@ -8333,7 +8333,7 @@ fn authorize_keys_sealed(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    let (epoch_id, root_id) = match decode_room_scoped_writer_keys_sealed_v2(operation) {
+    let (epoch_id, root_id) = match decode_room_scoped_writer_keys_sealed(operation) {
         Ok(action) => (action.epoch_id, action.ext.audience_root),
         Err(_) => {
             return ScopedAuthorization::Reject(

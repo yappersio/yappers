@@ -89,7 +89,7 @@ func hubIOSWebxdcSnapshotRequest(_ generation: UInt64) -> Bool {
 }
 
 private enum WebxdcEvent: Int32 {
-  case newWindow = 1, download = 2, pageStarted = 3, pageFinished = 4
+  case newWindow = 1, download = 2, pageStarted = 3, pageFinished = 4, rendererGone = 5
 }
 
 private final class IOSWebxdcRunner: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -240,8 +240,10 @@ private final class IOSWebxdcRunner: NSObject, WKNavigationDelegate, WKUIDelegat
   }
 
   // A content process the app crashed takes only this view's page down; it is never reloaded.
+  // The host closes the view and offers the person Reload.
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     webView.isHidden = true
+    report(.rendererGone, webView.url)
   }
 
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

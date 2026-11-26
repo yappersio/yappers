@@ -19,7 +19,7 @@ pub const FRIEND_SAFETY_WORD_BITS: usize = 11;
 /// the stretching cost below; there is no birthday shortcut because every row's target is fixed.
 pub const FRIEND_SAFETY_ENTROPY_BITS: usize = FRIEND_SAFETY_WORDS * FRIEND_SAFETY_WORD_BITS;
 /// The domain-separated label one account's id is hashed under.
-pub const FRIEND_SAFETY_WORDS_LABEL: &str = "hub.friend-safety-words.v2.account";
+pub const FRIEND_SAFETY_WORDS_LABEL: &str = "hub.friend-safety-words.v1.account";
 /// Sequential BLAKE3 rounds after the account id's first derive. Each candidate a grinder tries
 /// pays this many extra hashes. Chosen to stay under 50 ms on a phone: the lane's Windows desktop
 /// measured about 16 ms per derivation in a debug test build, and the two rows of one dialog cost
@@ -112,11 +112,11 @@ mod tests {
     fn words_vectors_are_frozen() {
         assert_eq!(
             friend_safety_account_words(account(1)),
-            ["stadium", "meadow", "still", "insect", "flight", "doll"]
+            ["genius", "ethics", "govern", "alone", "cluster", "practice"]
         );
         assert_eq!(
             friend_safety_account_words(account(2)),
-            ["object", "box", "express", "clump", "wear", "grocery"]
+            ["program", "buddy", "ice", "pledge", "repeat", "eight"]
         );
     }
 

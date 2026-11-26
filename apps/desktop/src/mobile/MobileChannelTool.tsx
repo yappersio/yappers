@@ -8,7 +8,7 @@ export function MobileChannelTool({ label, icon, iconAlt, pressed, shortcut, ari
   ariaExpanded?: boolean; ariaControls?: string; onClick(): void;
 }) {
   return isMobileRuntime()
-    ? <HubButton variant="quiet" icon={pressed && iconAlt ? iconAlt : icon} pressed={pressed}
+    ? <HubButton variant="ghost" icon={pressed && iconAlt ? iconAlt : icon} pressed={pressed}
         aria-expanded={ariaExpanded} aria-controls={ariaControls} onClick={onClick}>{label}</HubButton>
     : <HubIconButton label={label} size="md" icon={icon} iconAlt={iconAlt} pressed={pressed} shortcut={shortcut}
         aria-expanded={ariaExpanded} aria-controls={ariaControls} onClick={onClick} />;

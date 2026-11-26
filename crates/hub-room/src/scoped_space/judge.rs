@@ -393,7 +393,7 @@ impl LanePosition {
 pub enum ContentNeed {
     /// Lane standing alone: a lane `OPENED`.
     Lane,
-    /// Read access: a `KEYS_SEALED_V2` (P-KEY-BUNDLE D4), which hands a
+    /// Read access: a `KEYS_SEALED` (P-KEY-BUNDLE D4), which hands a
     /// channel key on to other readers' devices.
     Read,
     /// `add_reactions` and read access. No content needs it since #51 took
@@ -436,7 +436,7 @@ impl ContentNeed {
     }
 
     /// What a content operation needs by its kind: `Lane` for a lane
-    /// `OPENED`, `Read` for a `KEYS_SEALED_V2`, `Tombstone` for a tombstone
+    /// `OPENED`, `Read` for a `KEYS_SEALED`, `Tombstone` for a tombstone
     /// (which needs `ModDelete` as well when it deletes another member's
     /// message), `WriteAttach` for an attachment and `WriteSend` for any other
     /// publication; `None` for an operation that is no content, or a
@@ -446,7 +446,7 @@ impl ContentNeed {
         match operation.unsigned.id_body.operation_kind {
             RoomOperationKind::WRITER_LANE_CONTROL => {
                 match room_scoped_writer_action_kind(operation).ok()? {
-                    RoomScopedWriterActionKind::KEYS_SEALED_V2 => Some(Self::Read),
+                    RoomScopedWriterActionKind::KEYS_SEALED => Some(Self::Read),
                     _ => Some(Self::Lane),
                 }
             }

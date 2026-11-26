@@ -35,7 +35,7 @@ export function SpaceHeader({ space, status, facts, onRetry }: SpaceHeaderProps)
       </h2>
       {status === "refreshing" && <HubSpinner size={16} label={messages.shell.switcher.refreshing} />}
       {status === "error" && onRetry !== undefined && (
-        <HubButton variant="quiet" size="sm" onClick={onRetry}>
+        <HubButton variant="ghost" size="sm" onClick={onRetry}>
           {text.retry}
         </HubButton>
       )}

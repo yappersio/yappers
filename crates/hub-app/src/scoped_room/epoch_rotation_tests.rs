@@ -2419,7 +2419,7 @@ fn w5_join_root_delivery_has_only_joiner_targets_in_a_5000_member_shape() {
     let planned_grants: Vec<_> = planned
         .iter()
         .filter_map(|op| {
-            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2(op).ok()
+            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed(op).ok()
         })
         .collect();
     assert_eq!(planned_grants.len(), 1);
@@ -2450,7 +2450,7 @@ fn w5_join_root_delivery_has_only_joiner_targets_in_a_5000_member_shape() {
         .iter()
         .filter(|op| op.unsigned.id_body.created_at_ms == 2_000)
         .filter_map(|op| {
-            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2(op).ok()
+            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed(op).ok()
         })
         .collect();
     assert_eq!(seals.len(), 1);

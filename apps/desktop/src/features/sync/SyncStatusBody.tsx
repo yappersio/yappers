@@ -20,7 +20,7 @@ export function SyncStatusBody({ accountId, onClose }: {
       <div data-scope="sync-status" data-part="unavailable"
         className="hub-has-scope hub-scope-sync-status hub-has-part hub-part-unavailable">
         <span data-type="body">{text.unavailable}</span>
-        <HubButton type="button" variant="quiet" size="sm" onClick={() => void refreshSyncStatus()}>
+        <HubButton type="button" variant="ghost" size="sm" onClick={() => void refreshSyncStatus()}>
           {text.retry}
         </HubButton>
       </div>

@@ -167,7 +167,7 @@ export function ScopedSpaceAvatarEditor({
       <div data-scope="space-avatar-editor" data-part="root" data-layout="row" aria-busy={removing || undefined}
         className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-root"
       >
-        <ScopedSpaceAvatar spaceId={spaceId} name={spaceName} avatar={avatar} size="large" />
+        <ScopedSpaceAvatar spaceId={spaceId} name={spaceName} avatar={avatar} size="2xl" />
         <div data-scope="space-avatar-editor" data-part="body"
           className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-body"
         >
@@ -215,7 +215,7 @@ export function ScopedSpaceAvatarEditor({
     <div data-scope="space-avatar-editor" data-part="root" aria-busy={removing || undefined}
       className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-root"
     >
-      <ScopedSpaceAvatar spaceId={spaceId} name={spaceName} avatar={avatar} size="large" />
+      <ScopedSpaceAvatar spaceId={spaceId} name={spaceName} avatar={avatar} size="2xl" />
       <div data-scope="space-avatar-editor" data-part="body"
         className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-body"
       >
@@ -236,7 +236,7 @@ export function ScopedSpaceAvatarEditor({
             onFiles={pick}
           />
           {avatar !== null && (
-            <HubButton type="button" variant="quiet" size="sm" disabled={removing} onClick={() => void removeAvatar()}>
+            <HubButton type="button" variant="ghost" size="sm" disabled={removing} onClick={() => void removeAvatar()}>
               <Trash2 aria-hidden="true" size={14} />
               {text.removeAvatar}
             </HubButton>

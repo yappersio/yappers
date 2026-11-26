@@ -83,7 +83,7 @@ export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; 
       <span data-scope="space-name" data-part="actions"
         className="hub-has-scope hub-scope-space-name hub-has-part hub-part-actions"
       >
-        <HubButton type="submit" variant="secondary" size="sm" busy={saving} disabled={!changed}>
+        <HubButton type="submit" variant="secondary" size="sm" state={Boolean(saving) ? "busy" : "idle"} disabled={!changed}>
           {manage.spaceNameSave}
         </HubButton>
       </span>

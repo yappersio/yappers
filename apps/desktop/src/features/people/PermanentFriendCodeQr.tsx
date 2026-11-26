@@ -120,7 +120,7 @@ export function PermanentFriendCodeQr({
       )}
       <HubButton
         type="button"
-        variant="quiet"
+        variant="ghost"
         size="sm"
         icon={<RefreshCw aria-hidden="true" size={14} />}
         onClick={() =>

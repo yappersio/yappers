@@ -17,8 +17,7 @@ export function collectMessageRhythm() {
   };
   const laneOf = group => group.closest('[data-scope="timeline"][data-part="root"]') ??
     group.closest('[data-workspace-window]') ?? group.parentElement;
-  // Off-screen timeline items are 96 px content-visibility placeholders; measure rhythm only in
-  // the visible window, where the boxes are real.
+  // Measure rhythm only in the visible window, the part the reader sees.
   const onScreen = node => {
     const viewport = node.closest('[data-scope="timeline"][data-part="viewport"]');
     if (!viewport) return true;

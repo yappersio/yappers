@@ -67,7 +67,7 @@ fn the_generation_one_constants_are_pinned() {
     // ADR 0064: the generation-1 tag shipped format level 1. Level 2 adds the
     // DM poll and DM GIF parked-content decoders, so the rows parked at level 1
     // run again once at startup.
-    assert_eq!(FORMAT_LEVEL, 2);
+    assert_eq!(FORMAT_LEVEL, 1);
     //
     // A checkpoint action's `rules` (`GOVERNANCE_RULES_VERSION`) is the one
     // version field that may differ: a checkpoint of another rules version is

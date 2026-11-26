@@ -6,6 +6,8 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 import type { ComposerReply } from "../composer/replyModel";
 
+import { drainWebxdcDraft, receiveWebxdcDraft } from "../webxdc/webxdcDraft";
+
 import { MessageComposer } from "./MessageComposer";
 import { IDLE_TRAY, useDmTray, type DmTray } from "./dmTrayStore";
 
@@ -101,6 +103,20 @@ describe("the DM composer's attachments (test round 1, T29h)", () => {
     expect(render({ errorCode: "dm_attachment_storage_unavailable" })).toContain(
       "This device could not read or save the file.",
     );
+  });
+
+  it("shows a Yapp's sendToChat text as this conversation's draft", () => {
+    const target = { kind: "dm" as const, peerAccountId: PEER_ID };
+    receiveWebxdcDraft({
+      instance: "f".repeat(32),
+      target,
+      text: "Here is the file you asked for",
+      selection: null,
+    });
+    const input = byRole(render(), "textbox", "Message to Aiko");
+    expect(input).not.toBeNull();
+    expect(textContent(input!)).toContain("Here is the file you asked for");
+    drainWebxdcDraft(target);
   });
 
   it("speaks Turkish", () => {

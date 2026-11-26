@@ -17,7 +17,7 @@ export function SettingsWorkspaceSection({ accountId }: { accountId: string }) {
   const names = { ctrl: messages.shell.keys.ctrl, alt: messages.shell.keys.alt, shift: messages.shell.keys.shift, keys: messages.shell.keys.names };
   const report = (ok: boolean) => toast.show({ title: ok ? text.saved : text.failed, tone: ok ? "positive" : "danger", owner: "workspace-shortcuts" });
   return <SettingsPage titleId="workspace-settings-title" title={text.title}>
-    <SettingsGroup title={text.keys} description={text.detail} footer={<HubButton variant="quiet" onClick={() => { setRejection(null); report(workspaceShortcutStore.resetDefaults()); }}>{text.reset}</HubButton>}>
+    <SettingsGroup title={text.keys} description={text.detail} footer={<HubButton variant="ghost" onClick={() => { setRejection(null); report(workspaceShortcutStore.resetDefaults()); }}>{text.reset}</HubButton>}>
       {WORKSPACE_COMMANDS.map(command => {
         const current = state.bindings[command];
         const conflict = current && bindingConflict(command, current, state.bindings, voice);

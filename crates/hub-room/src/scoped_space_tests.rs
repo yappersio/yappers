@@ -86,7 +86,7 @@ use hub_core::{
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
     room_scoped_writer::{
-        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterKeysSealedV2Action,
+        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterKeysSealedAction,
         RoomScopedWriterOpenedAction, RoomScopedWriterOpenedExtensions,
     },
     room_target_join::RoomTargetJoinRequestUnsigned,
@@ -1295,7 +1295,7 @@ impl HistoryBuilder<'_> {
     /// 0055 plan slice S32, an earlier one it keeps -- to a random nonempty
     /// subset of the devices of the accounts holding access there, each
     /// under its current membership incarnation (plan slices S34b and S34c),
-    /// as a `KEYS_SEALED_V2` in the lane of one of those accounts' devices
+    /// as a `KEYS_SEALED` in the lane of one of those accounts' devices
     /// (P-KEY-BUNDLE D4).
     fn seal_epoch_keys(&mut self) {
         let mut sealable: Vec<(RoomChannelId, BTreeMap<AccountId, RoomOperationId>)> = Vec::new();
@@ -1350,9 +1350,9 @@ impl HistoryBuilder<'_> {
                 }
             })
             .collect();
-        let action = RoomScopedWriterKeysSealedV2Action {
+        let action = RoomScopedWriterKeysSealedAction {
             version: WireVersion::new(),
-            kind: RoomScopedWriterActionKind::KEYS_SEALED_V2,
+            kind: RoomScopedWriterActionKind::KEYS_SEALED,
             epoch_id,
             groups: BoundedVec::new(groups).unwrap(),
             ext: Default::default(),

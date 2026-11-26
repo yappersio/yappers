@@ -171,66 +171,6 @@ fn past_stranger_counters_are_swept_and_current_ones_kept() {
     assert_eq!(rates(&f), baseline + 44);
 }
 
-/// The pre-2026-11-22 shared counters go once, in bounded turns.
-#[test]
-fn the_old_shared_counter_rows_are_removed_once() {
-    let f = Fixture::new(1);
-    let counter = hub_core::mailbox::storage_types::control_rows::ControlCounter {
-        bucket: 0,
-        count: 7,
-        ext: Default::default(),
-    };
-    {
-        let _writer = f.store.lock_writer().unwrap();
-        f.store
-            .ledger_write_locked(f.clock, false, |tx, _| {
-                tables::put(tx, schema::SIGNUP_COUNTS, b"enrolled", &counter)?;
-                tables::put(tx, schema::SIGNUP_COUNTS, b"store/day", &counter)?;
-                for byte in 0..100_u8 {
-                    tables::put(
-                        tx,
-                        schema::SIGNUP_COUNTS,
-                        &[b"endpoint/".as_slice(), &[byte; 32]].concat(),
-                        &counter,
-                    )?;
-                }
-                Ok(())
-            })
-            .unwrap()
-            .into_outcome();
-    }
-    f.store
-        .write(f.clock, false, |tx, _| {
-            for scope in [3_u8, 4] {
-                tables::raw_put(
-                    tx,
-                    schema::RATES,
-                    &[&[3, scope][..], f.allocation.as_bytes()].concat(),
-                    &[1],
-                )?;
-            }
-            Ok(())
-        })
-        .unwrap()
-        .into_outcome();
-    let first = f.store.limits_turn(f.clock).unwrap();
-    assert!(first.more_due_work, "102 ledger rows take two turns");
-    let second = f.store.limits_turn(f.clock).unwrap();
-    assert!(!second.more_due_work);
-    assert_eq!(first.processed + second.processed, 104);
-    assert_eq!(
-        signup_rows(&f),
-        3,
-        "only the fixture's own current rows remain"
-    );
-    let legacy_rates = f
-        .store
-        .read(|tx| tables::scan_prefix(tx, schema::RATES, &[3, 3], None, 10, 1024))
-        .unwrap();
-    assert!(legacy_rates.is_empty());
-    assert_eq!(f.store.limits_turn(f.clock).unwrap().processed, 0);
-}
-
 /// A reclaimed allocation's first activation re-admits it from its
 /// service-signed certificate; an installed allocation never is.
 #[test]

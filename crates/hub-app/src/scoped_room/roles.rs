@@ -1058,7 +1058,7 @@ impl ScopedRoomUseCases {
     /// [`Self::author_role_operation`] for an assignment or an Admin
     /// appointment of `subject_account_id`, committed in one batch with the
     /// channel keys it entitles the subject to (see the module doc): in every
-    /// channel this device reads, the `KEYS_SEALED_V2` operations
+    /// channel this device reads, the `KEYS_SEALED` operations
     /// `keys` names, each channel's chained after this device's last
     /// operation there. `before` is the room's governance every refusal was
     /// decided from, without the grant. A channel whose keys this device
@@ -1147,7 +1147,7 @@ impl ScopedRoomUseCases {
         Ok((operations, introduce))
     }
 
-    /// The `KEYS_SEALED_V2` operations [`Self::author_role_grant`]
+    /// The `KEYS_SEALED` operations [`Self::author_role_grant`]
     /// authors in `channel_id` after `batch`, the uncommitted assignment or
     /// appointment of `subject_account_id` and the operations sealed with it
     /// so far, with `granted` the room's governance holding the assignment or

@@ -66,23 +66,22 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction, fresh: bool) -
     super::activity_receipts::initialize(write, fresh)?;
     let mut table = write.open_table(schema::INBOX_RETENTION)?;
     if table.get(CURSOR)?.is_none() {
-        let occupied = table.get(USAGE)?.is_some() || table.len()? > 2;
-        table.insert(
-            CURSOR,
-            if occupied {
-                &[6u8][..]
-            } else if fresh {
-                &[5u8][..]
-            } else {
-                &[0u8][..]
-            },
-        )?;
+        // A store this build did not create fresh always carries the cursor. One without it
+        // predates the cache: refuse it so the start offers Start fresh.
+        if !fresh {
+            return Err(StoreError::UnsupportedSchema {
+                found: 0,
+                supported: crate::schema_init::CURRENT_SCHEMA_VERSION,
+            });
+        }
+        table.insert(CURSOR, &[5u8][..])?;
         table.insert(USAGE, &[0u8; 40][..])?;
     }
     drop(table);
     // The cursor persists across opens: every publication staged while the cache is not being
-    // cleared pins its receipt in the same writer, and clearing (phase 6) ends by walking the
-    // publications again, so a reopen never restarts the walk.
+    // cleared pins its receipt in the same writer, and clearing (phase 6) after a detected
+    // inconsistency ends by walking the source rows again (phases 0-4), so a reopen never
+    // restarts the walk.
     repair_header(write).map_err(|_| StoreError::Corrupt("receipt retention cache initialization"))
 }
 fn phase(write: &redb::WriteTransaction) -> Result<u8, InboxStoreError> {
@@ -361,8 +360,8 @@ fn forget_receipt_inner(
     if refs == 0 {
         table.remove(refkey.as_slice())?;
         counters[1] = change(counters[1], 0, 1)?;
-        // Until the legacy receipt scan finishes, unknown old references may
-        // still exist. Preserve their delivery row for the later bounded sweep.
+        // Until a rebuild after a cache reset has counted every receipt, other
+        // references may still exist. Preserve the delivery row for the bounded sweep.
         let row = write
             .open_table(schema::INBOX)?
             .get(delivery_key(delivery).as_slice())?
@@ -381,7 +380,8 @@ fn forget_receipt_inner(
     store_usage(write, counters)
 }
 /// Each stage examines at most `limit` rows; cursors advance over examined rows,
-/// including unanchored legacy receipts. No historical scan occurs at schema open.
+/// including unanchored receipts. Phases 0-4 rebuild the cache from its source rows after a
+/// reset (phase 6); no historical scan occurs at schema open.
 pub(super) fn maintain_in_write(
     write: &redb::WriteTransaction,
     limit: usize,
@@ -724,8 +724,8 @@ pub(super) fn pinned_in_write(
     }
     Ok(pin_witness(packet, &witness, row.as_deref()))
 }
-/// A legacy delivery with no counted references is ambiguous until the receipt
-/// backfill completes; never use an unanchored transport row as replay authority.
+/// A delivery with no counted references is ambiguous until the cache rebuild after a reset
+/// completes; never use an unanchored transport row as replay authority.
 pub(super) fn delivery_retained(
     write: &redb::WriteTransaction,
     delivery: DeliveryId,
@@ -745,6 +745,11 @@ pub(super) fn delivery_retained(
         return Err(InboxStoreError::RetentionBackfillPending);
     }
     Ok(false)
+}
+
+#[cfg(test)]
+pub(super) fn reset_cache_for_test(write: &redb::WriteTransaction) {
+    reset_cache(write).unwrap();
 }
 
 #[cfg(test)]
