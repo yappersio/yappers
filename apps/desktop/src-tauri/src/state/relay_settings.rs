@@ -635,7 +635,7 @@ mod tests {
             r#"{"choice":"custom","urls":["https://relay.example.org/"],"pkarr":"http://relay.example.org:8443/pkarr"}"#,
             r#"{"choice":"custom","urls":["https://relay.example.org/"],"pkarr":"not a url"}"#,
         ] {
-            std::fs::write(&path, contents).unwrap();
+            std::fs::write(&path, format!(r#"{{"version":1,"value":{contents}}}"#)).unwrap();
             assert_eq!(
                 DesktopRelaySettings::open(directory.path()).choice(),
                 plain,

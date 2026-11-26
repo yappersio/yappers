@@ -1150,7 +1150,8 @@ async fn dm_call_rings_over_live_audio_carries_audio_both_ways_and_hangs_up_on_b
 }
 
 #[tokio::test]
-async fn dm_call_declined_over_live_audio_ends_both_sides_and_strangers_and_offline_peers_fail() {
+async fn dm_call_declined_over_live_audio_ends_both_sides_holds_the_caller_off_and_strangers_fail()
+{
     let pair = dm_call_pair().await;
     let (caller, callee) = (&pair.caller, &pair.callee);
 
@@ -1183,6 +1184,29 @@ async fn dm_call_declined_over_live_audio_ends_both_sides_and_strangers_and_offl
         "only an accepted contact can be called"
     );
 
+    // US-04: straight after the decline, the caller's own book refuses another ring with
+    // "declined, try later" before anything rings on the callee.
+    assert_eq!(
+        caller
+            .app
+            .dm_calls()
+            .start(pair.callee_account, live_audio_media_channel().1),
+        Err(DmCallError::DeclinedTryLater)
+    );
+    assert!(callee.app.dm_calls().current().is_none());
+    assert_eq!(callee.records.borrow().len(), 1);
+
+    caller.router.shutdown().await.unwrap();
+    callee.router.shutdown().await.unwrap();
+}
+
+/// Where the callee's only device cannot be found, the call keeps calling and ends
+/// unavailable. A fresh pair: a decline would hold the caller off first (US-04).
+#[tokio::test]
+async fn dm_call_to_an_offline_peer_ends_unavailable() {
+    let pair = dm_call_pair().await;
+    let (caller, callee) = (&pair.caller, &pair.callee);
+
     // Where the callee's only device cannot be found, the call keeps calling
     // (test round #8: redials at 10 s and 20 s) and ends unavailable when the
     // 30 s ring ends; nothing rings on the callee.
@@ -1199,11 +1223,11 @@ async fn dm_call_declined_over_live_audio_ends_both_sides_and_strangers_and_offl
         .start(pair.callee_account, io)
         .unwrap();
     assert_eq!(
-        dm_call_records_within(caller, 2, Duration::from_secs(45)).await[1].outcome,
+        dm_call_records_within(caller, 1, Duration::from_secs(45)).await[0].outcome,
         DmCallOutcome::Unavailable
     );
     assert!(callee.app.dm_calls().current().is_none());
-    assert_eq!(callee.records.borrow().len(), 1);
+    assert!(callee.records.borrow().is_empty());
 
     caller.router.shutdown().await.unwrap();
     callee.router.shutdown().await.unwrap();
