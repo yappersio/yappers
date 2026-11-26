@@ -58,6 +58,142 @@ fn deterministic_last_slot_survives_and_returning_slot_recovers_old_and_new_bodi
     assert!(!meta(&f, 61).unwrap().holder_evidence);
 }
 
+/// F5: an active sibling declines a copy (`NOT_ADDRESSED`), then the addressed slot turns
+/// dormant. The clearing turn finds that slot's bit the last one, but no device stored the
+/// body: it stays for backfill, and the returning slot reads it.
+#[test]
+fn a_slot_turning_dormant_after_a_sibling_declined_keeps_the_only_copy() {
+    let mut f = Fixture::new(2);
+    for _ in 0..2 {
+        let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
+    }
+    submit(&f, &copy_request(&f, 64, Wake::NONE));
+    let anchor_id = *f.slots.iter().min().unwrap();
+    let anchor = f.slots.iter().position(|id| *id == anchor_id).unwrap();
+    let dormant = 1 - anchor;
+    crate::put::tests::ack(
+        &f,
+        anchor,
+        64,
+        hub_core::mailbox::inbox::AckDisposition::NOT_ADDRESSED,
+    );
+    assert_eq!(meta(&f, 64).unwrap().pending_bitmap.count_ones(), 1);
+    f.clock.wall_ms += 15 * DAY_MS;
+    f.clock.monotonic_ms += 15 * DAY_MS;
+    for _ in 0..3 {
+        let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
+    }
+    let row = f
+        .store
+        .read(|tx| {
+            Ok(tables::get::<SlotRecord>(
+                tx,
+                schema::SLOTS,
+                &schema::slot_key(f.allocation, f.slots[dormant]),
+            )?
+            .unwrap())
+        })
+        .unwrap();
+    assert_eq!(row.state, SlotState::DORMANT);
+    let kept = meta(&f, 64);
+    assert!(kept.is_some(), "the sole un-held copy stays");
+    let kept = kept.unwrap();
+    assert_eq!(kept.pending_bitmap, 0);
+    assert!(kept.retained_for_backfill && !kept.holder_evidence);
+    let pending = f
+        .store
+        .pending(
+            f.clock,
+            &f.actors[dormant],
+            &f.context(dormant, 72),
+            &Pending {
+                after_seq: 0,
+                limit: 64,
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+    assert_eq!(pending.items.len(), 1, "the returning slot backfills it");
+    assert_eq!(meta(&f, 64).unwrap().pending_bitmap.count_ones(), 1);
+}
+
+/// A3: no early release drops a body no device stored. Displacement and eviction refuse it,
+/// and the last pending bit going (an ACK that is not `STORED`, or a dormant slot's clearing)
+/// keeps it while a slot can replay it; with a `STORED` ACK behind it, it goes.
+#[test]
+fn no_early_release_drops_an_unstored_body() {
+    let f = Fixture::new(2);
+    submit(&f, &copy_request(&f, 65, Wake::NONE));
+    // A second copy, STORED by one of its two slots.
+    submit(&f, &copy_request(&f, 66, Wake::NONE));
+    crate::put::tests::ack(&f, 0, 66, hub_core::mailbox::inbox::AckDisposition::STORED);
+    let slot = f.slots[1];
+    f.store
+        .write(f.clock, false, |tx, _| {
+            let key = schema::slot_key(f.allocation, slot);
+            let mut row: SlotRecord = tables::get(tx, schema::SLOTS, &key)?.unwrap();
+            row.state = SlotState::DORMANT;
+            tables::put(tx, schema::SLOTS, &key, &row)
+        })
+        .unwrap()
+        .into_outcome();
+    let id = hub_core::mailbox::ids::CopyId::from_bytes([65; 32]);
+    f.store
+        .write(f.clock, false, |tx, _| {
+            let mut row = data::metadata(tx, id)?.unwrap();
+            assert!(!data::release_copy_tx(
+                tx,
+                &mut row,
+                data::Release::Displace
+            )?);
+            assert!(!data::release_copy_tx(tx, &mut row, data::Release::Evict)?);
+            // Clear the first bit as an ACK would, then let the last one go un-stored.
+            let first = row.pending_bitmap & row.pending_bitmap.wrapping_neg();
+            data::update_slot_counts(tx, row.allocation, first, row.sequence, false)?;
+            row.pending_bitmap &= !first;
+            tables::put(tx, schema::COPY_META, id.as_bytes(), &row)?;
+            let last = row.pending_bitmap;
+            assert!(!data::release_copy_tx(
+                tx,
+                &mut row,
+                data::Release::LastBit {
+                    bit: last,
+                    stored: false
+                }
+            )?);
+            Ok(())
+        })
+        .unwrap()
+        .into_outcome();
+    let row = meta(&f, 65);
+    assert!(row.is_some(), "the un-stored body stays");
+    let row = row.unwrap();
+    assert!(row.retained_for_backfill && row.pending_bitmap == 0);
+    f.store
+        .read(|tx| {
+            assert!(tables::raw_get(tx, schema::COPY_BODIES, &[65; 32])?.is_some());
+            Ok(())
+        })
+        .unwrap();
+
+    // With a STORED ACK behind it, displacement may take it.
+    f.store
+        .write(f.clock, false, |tx, _| {
+            let mut row =
+                data::metadata(tx, hub_core::mailbox::ids::CopyId::from_bytes([66; 32]))?.unwrap();
+            assert!(row.holder_evidence);
+            assert!(data::release_copy_tx(
+                tx,
+                &mut row,
+                data::Release::Displace
+            )?);
+            Ok(())
+        })
+        .unwrap()
+        .into_outcome();
+    assert!(meta(&f, 66).is_none());
+}
+
 #[test]
 fn backfill_never_double_counts_an_already_pending_new_copy() {
     let mut f = Fixture::new(2);

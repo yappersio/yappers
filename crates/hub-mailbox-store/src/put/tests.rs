@@ -129,7 +129,18 @@ fn statistics_bytes_come_from_the_committed_counter() {
 /// dormant slot. Without any STORED holder evidence the only body must stay for backfill.
 #[test]
 fn a_last_not_addressed_ack_keeps_the_only_copy_for_a_dormant_slot() {
-    let f = Fixture::new(2);
+    let f = Fixture::new(3);
+    let dormant = f.slots[2];
+    f.store
+        .write(f.clock, false, |tx, _| {
+            let key = schema::slot_key(f.allocation, dormant);
+            let mut row: hub_core::mailbox::storage_types::slots::SlotRecord =
+                tables::get(tx, schema::SLOTS, &key)?.unwrap();
+            row.state = hub_core::mailbox::storage_types::slots::SlotState::DORMANT;
+            tables::put(tx, schema::SLOTS, &key, &row)
+        })
+        .unwrap()
+        .into_outcome();
     submit(&f, &copy_request(&f, 14, Wake::NONE));
     ack(&f, 0, 14, AckDisposition::NOT_ADDRESSED);
     ack(&f, 1, 14, AckDisposition::NOT_ADDRESSED);
@@ -148,6 +159,24 @@ fn a_last_not_addressed_ack_keeps_the_only_copy_for_a_dormant_slot() {
             Ok(())
         })
         .unwrap();
+}
+
+/// F7: a copy every current slot declined, in an allocation with no dormant slot to replay it,
+/// can never be read again; it goes instead of pinning quota until it expires.
+#[test]
+fn a_copy_every_slot_declined_goes_when_no_slot_can_replay_it() {
+    let f = Fixture::new(2);
+    submit(&f, &copy_request(&f, 15, Wake::NONE));
+    ack(&f, 0, 15, AckDisposition::NOT_ADDRESSED);
+    ack(&f, 1, 15, AckDisposition::REJECTED);
+    assert!(meta(&f, 15).is_none());
+    assert_eq!(
+        f.store
+            .read(|tx| counters::allocation_usage(tx, f.allocation))
+            .unwrap()
+            .resident_items,
+        0
+    );
 }
 
 #[test]

@@ -290,13 +290,15 @@ pub(crate) fn ensure_room(
         .and_then(|index| resident.get(index))
         .map(|share| share.copy)
         .ok_or(StoreError::Quota)?;
-    let row = data::metadata(tx, copy)?.ok_or(StoreError::Integrity)?;
-    if row.pool != pool || row.allocation != allocation || !row.holder_evidence {
+    let mut row = data::metadata(tx, copy)?.ok_or(StoreError::Integrity)?;
+    if row.pool != pool || row.allocation != allocation {
         return Err(StoreError::Integrity);
     }
     // A delivered request already has a holder; its retry stays COMMITTED
     // through the retained tombstone instead of being delivered twice.
-    data::terminalize_copy_tx(tx, &row, false)?;
+    if !data::release_copy_tx(tx, &mut row, data::Release::Displace)? {
+        return Err(StoreError::Integrity);
+    }
     if quota::fits(&data::scope_usage(tx, scope)?, items, bytes, charge) {
         Ok(())
     } else {

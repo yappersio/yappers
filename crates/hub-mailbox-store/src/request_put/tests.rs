@@ -925,6 +925,67 @@ fn a_full_public_pool_refuses_instead_of_displacing_a_resident_request() {
     );
 }
 
+/// F7: a public request the target's only slot REJECTED (it could not stage it) frees its pool
+/// item at once when no dormant slot could replay it, so rejected requests cannot close a full
+/// pool to new ones.
+#[test]
+fn a_rejected_public_request_frees_its_pool_item() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    let last = u32::try_from(today).unwrap();
+    let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
+    for id in 1..=pool {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            last,
+        );
+        fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
+            )
+            .unwrap()
+            .into_outcome();
+    }
+    ack(
+        &fixture,
+        0,
+        1,
+        hub_core::mailbox::inbox::AckDisposition::REJECTED,
+    );
+    assert!(
+        !resident_copy(&fixture, [1; 32]),
+        "the rejected request left"
+    );
+    let late = pool + 1;
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        [late; 32],
+        today - 5,
+        last,
+    );
+    let reply = fixture
+        .store
+        .request_put(
+            fixture.clock,
+            &requester(&fixture, late, late),
+            &public_from(&fixture, late, 9, late, [late; 32], 0),
+        )
+        .unwrap();
+    assert_eq!(
+        reply.outcome().state,
+        hub_core::mailbox::replies::PutState::COMMITTED
+    );
+    assert!(resident_copy(&fixture, [late; 32]));
+}
+
 /// A full public pool must not displace a request no device has stored: its
 /// body is the only copy, and losing it also hides the loss from the sender's
 /// retry. The older sender is refused instead.
