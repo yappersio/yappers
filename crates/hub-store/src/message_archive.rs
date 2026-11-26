@@ -23,8 +23,8 @@ pub use unknown_body::direct_message_body_has_unknown;
 pub(crate) mod local_clear;
 mod mailbox_source;
 pub(crate) use history::{
-    append_dm_history_share_decision_in_write, record_cursor_in_write, remove_app_update_in_write,
-    remove_dm_history_share_decision_in_write,
+    append_app_update_log_in_write, append_dm_history_share_decision_in_write,
+    record_cursor_in_write, remove_app_update_in_write, remove_dm_history_share_decision_in_write,
 };
 pub(crate) use mailbox_source::current_history_source;
 pub(crate) mod keys;

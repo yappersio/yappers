@@ -223,6 +223,45 @@ pub(crate) async fn apply_friend_entry(
                 )
                 .map_err(Into::into)
         }
+        // Yapps lane 2: a shared app update counts only when the sharer or this account wrote
+        // it (the grant's signature binds the sharer), for an app this device holds in this
+        // conversation; a removed app's tombstone refuses it in the store.
+        DecodedDmHistoryEntry::AppUpdate(app_entry) => {
+            if app_entry.author_account != identity.account_id()
+                && app_entry.author_account != unsigned.owner_account_id
+            {
+                return Ok(false);
+            }
+            let Ok(update) = app_entry.update() else {
+                return Ok(false);
+            };
+            if app
+                .webxdc()
+                .instance(identity.account_id(), &update.instance)
+                .ok()
+                .flatten()
+                .is_none_or(|record| record.dm_peer() != Some(unsigned.owner_account_id))
+            {
+                return Ok(false);
+            }
+            let outcome = app
+                .store()
+                .webxdc_state()
+                .apply_copied_update(
+                    &hub_crypto::WebxdcStorageKey::for_device(device),
+                    identity.account_id(),
+                    &app_entry,
+                    now,
+                )
+                .map_err(|error| {
+                    DmHistoryError::Store(hub_store::MessageArchiveStoreError::Webxdc(error))
+                })?;
+            let changed = matches!(outcome, hub_store::WebxdcUpdateOutcome::Inserted { .. });
+            if changed {
+                app.publish_webxdc_update(identity.account_id(), &update.instance);
+            }
+            Ok(changed)
+        }
         // A share page never carries deletes, reads, pins or share decisions.
         _ => Ok(false),
     };
@@ -468,10 +507,22 @@ pub(super) async fn apply_entry(
             }
             changed
         }
-        DecodedDmHistoryEntry::AppUpdate(update) => {
+        DecodedDmHistoryEntry::AppUpdate(app_entry) => {
+            // Yapps lane 2: either side of the conversation, never a third account.
+            if app_entry.author_account != identity.account_id()
+                && app_entry.author_account != entry.peer
+            {
+                return Err(DmHistoryError::InvalidPage(
+                    "mini app update by neither side of its conversation",
+                ));
+            }
+            let instance = app_entry
+                .update()
+                .map_err(|_| DmHistoryError::InvalidPage("mini app update body"))?
+                .instance;
             if app
                 .webxdc()
-                .instance(identity.account_id(), &update.instance)
+                .instance(identity.account_id(), &instance)
                 .ok()
                 .flatten()
                 .is_some_and(|record| record.dm_peer() != Some(entry.peer))
@@ -483,11 +534,10 @@ pub(super) async fn apply_entry(
             let outcome = app
                 .store()
                 .webxdc_state()
-                .apply_sibling_update(
+                .apply_copied_update(
                     &hub_crypto::WebxdcStorageKey::for_device(device),
                     identity.account_id(),
-                    &update,
-                    source.sibling().0,
+                    &app_entry,
                     now,
                 )
                 .map_err(|error| {
@@ -495,7 +545,7 @@ pub(super) async fn apply_entry(
                 })?;
             let changed = matches!(outcome, hub_store::WebxdcUpdateOutcome::Inserted { .. });
             if changed {
-                app.publish_webxdc_update(identity.account_id(), &update.instance);
+                app.publish_webxdc_update(identity.account_id(), &instance);
             }
             changed
         }
