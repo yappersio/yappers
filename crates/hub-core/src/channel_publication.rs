@@ -207,6 +207,7 @@ pub fn validate_channel_message_edit_context(
     edit: &SignedRoomScopedOperation,
     original: &SignedRoomScopedOperation,
 ) -> Result<(), ChannelPublicationError> {
+    let edited_at_ms = edit.unsigned.id_body.created_at_ms;
     let edit = decode_scoped_channel_publication(edit)?;
     let create = decode_scoped_channel_publication(original)?;
     if edit.kind != ChannelPublicationKind::MESSAGE_EDITED
@@ -217,7 +218,22 @@ pub fn validate_channel_message_edit_context(
     {
         return Err(ChannelPublicationError::InvalidCreateReference);
     }
+    // ADR 0066 section 7: an edit is never dated before the message it
+    // edits, beyond the clock skew, so a stale device cannot date one back
+    // to before a loss.
+    if dated_before_target(edited_at_ms, original) {
+        return Err(ChannelPublicationError::DatedBeforeTarget);
+    }
     Ok(())
+}
+
+/// ADR 0066 section 7: whether an operation signed at `touched_at_ms` that
+/// acts on `target` -- an edit, a tombstone, a pin -- is dated before it,
+/// beyond [`crate::limits::ALLOWED_CLOCK_SKEW_MS`].
+#[must_use]
+pub fn dated_before_target(touched_at_ms: u64, target: &SignedRoomScopedOperation) -> bool {
+    touched_at_ms.saturating_add(crate::limits::ALLOWED_CLOCK_SKEW_MS)
+        < target.unsigned.id_body.created_at_ms
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -228,6 +244,8 @@ pub enum ChannelPublicationError {
     InvalidEnvelope,
     #[error("channel edit does not bind the exact original create")]
     InvalidCreateReference,
+    #[error("channel edit is dated before the message it edits")]
+    DatedBeforeTarget,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
 }
