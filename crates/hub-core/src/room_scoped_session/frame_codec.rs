@@ -180,6 +180,11 @@ frame_kinds! {
     67 => WakeRegister { revision, registration, ext },
     68 => WakeRegistered { room, revision, state, ext },
     69 => SoundHave { topic, sounds },
+    // Yapps realtime in group and Space text channels.
+    72 => AppLive { channel, instance, live_id, on },
+    73 => AppLiveQuery { channel, instance },
+    74 => AppLivePeers { channel, instance, accounts },
+    75 => AppLiveData (frame),
 }
 
 #[cfg(test)]
