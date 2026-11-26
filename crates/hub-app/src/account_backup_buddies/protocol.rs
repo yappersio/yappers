@@ -250,9 +250,9 @@ fn admit(
             .map_err(|_| BackupExchangeError::Unauthorized)?;
         let keep = hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS
             + hub_core::limits::ALLOWED_CLOCK_SKEW_MS * 2;
-        if !hub_crypto::replay::consume_signed_nonce(
+        if !hub_crypto::replay::consume_signed_request(
             retrieve.unsigned.owner,
-            retrieve.unsigned.nonce,
+            *retrieve.root_signature.as_bytes(),
             now_ms,
             keep,
         ) {

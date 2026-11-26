@@ -183,7 +183,6 @@ mod tests {
     fn request_freshness_allows_clock_skew_and_replay_cache_refuses_duplicates() {
         use hub_core::{
             friend_recovery::{RECOVERY_REQUEST_WINDOW_MS, RecoveryReadUnsigned},
-            ids::AccountId,
             limits::ALLOWED_CLOCK_SKEW_MS,
             wire::WireVersion,
         };
@@ -230,17 +229,32 @@ mod tests {
             )
             .is_err()
         );
+        // A replay of the same signed request inside its window is refused; a fresh signed
+        // request of the same restore (same nonce) is served.
         let keep = RECOVERY_REQUEST_WINDOW_MS + ALLOWED_CLOCK_SKEW_MS * 2;
-        assert!(crate::replay::consume_signed_nonce(
-            AccountId::from_bytes([8; 32]),
-            [9; 32],
+        let account = fresh.unsigned.account_id;
+        assert!(crate::replay::consume_signed_request(
+            account,
+            *fresh.root_signature.as_bytes(),
             now,
             keep
         ));
-        assert!(!crate::replay::consume_signed_nonce(
-            AccountId::from_bytes([8; 32]),
-            [9; 32],
+        assert!(!crate::replay::consume_signed_request(
+            account,
+            *fresh.root_signature.as_bytes(),
             now + 1,
+            keep
+        ));
+        assert!(crate::replay::consume_signed_request(
+            account,
+            *fast.root_signature.as_bytes(),
+            now + 1,
+            keep
+        ));
+        assert!(crate::replay::consume_signed_request(
+            account,
+            *fresh.root_signature.as_bytes(),
+            now + keep + 1,
             keep
         ));
     }
