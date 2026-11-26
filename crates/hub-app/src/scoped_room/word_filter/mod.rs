@@ -658,7 +658,8 @@ impl ScopedRoomUseCases {
             MessageBodyRead::Opened(body) => body.payload.text.map(|text| text.into_inner()),
             MessageBodyRead::ContentPending
             | MessageBodyRead::KeyPending
-            | MessageBodyRead::Malformed => return Err(not_held()),
+            | MessageBodyRead::Malformed
+            | MessageBodyRead::NeedsNewerVersion => return Err(not_held()),
         };
         let now = self.app.scoped_room_runtime.word_filters().now_ms()?;
         let filtered = self.filter_revision(&state, channel_id, current, text, &[])?;

@@ -98,6 +98,8 @@ export type ScopedMessageContent =
   | { kind: "contentPending" }
   | { kind: "deleted" }
   | { kind: "malformed" }
+  /** Forward behaviour: a newer Yappers wrote it; it shows after an update. */
+  | { kind: "needsNewerVersion" }
   | { kind: "locked" };
 
 /**
@@ -387,6 +389,7 @@ const SCOPED_MESSAGE_CONTENT_KINDS = [
   "contentPending",
   "deleted",
   "malformed",
+  "needsNewerVersion",
   "locked",
 ] as const;
 

@@ -406,6 +406,13 @@ impl DesktopState {
             .as_ref()
             .cloned()
             .ok_or(WebxdcHostError::BundleUnavailable)?;
+        // Forward behaviour: a Yapp this build does not run (a newer mode, field or update)
+        // never opens, in any mode; the pane offers the app update instead.
+        if !record.runs_in_this_build() {
+            drop(operation);
+            device.lock();
+            return Err(WebxdcHostError::NeedsNewerApp);
+        }
         let now_ms = hub_core::time::unix_now_ms_saturating();
         let (peer, can_write, bundle) = match record.place {
             hub_store::WebxdcPlace::Dm { peer, .. } => {
@@ -416,7 +423,6 @@ impl DesktopState {
                     .load_dm_carry(device.signing_device(), &blobs, account, &instance, now_ms)
                     .await;
                 let bundle = match carry {
-                    Ok(true) if record.mode.needs_newer_app => Err(WebxdcHostError::NeedsNewerApp),
                     Ok(true) => self
                         .app
                         .webxdc()

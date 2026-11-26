@@ -877,7 +877,8 @@ pub(crate) fn current_reference(
         ScopedMessageContent::Deleted => return Err(ScopedAttachmentFetchError::MessageDeleted),
         ScopedMessageContent::KeyPending
         | ScopedMessageContent::ContentPending
-        | ScopedMessageContent::Malformed => {
+        | ScopedMessageContent::Malformed
+        | ScopedMessageContent::NeedsNewerVersion => {
             return Err(ScopedAttachmentFetchError::ReferenceUnresolved);
         }
         ScopedMessageContent::Available { attachments, .. } => attachments,

@@ -311,6 +311,7 @@ export function appRoomInstance(roomId: string, channelId: string, room: WebxdcA
     lastSerial: 0,
     lastSeenSerial: 0,
     summary: null,
+    needsNewer: pin.needsNewer,
   };
 }
 

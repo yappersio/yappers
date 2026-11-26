@@ -1228,3 +1228,67 @@ async fn the_chat_lock_leaves_the_live_session() {
     assert!(!owner.app.scoped_rooms().app_live_joined(&instance));
     peer_a.stop().await;
 }
+
+/// Forward behaviour (item 4): a frame of a kind a newer Yappers adds (a future app-live
+/// variant) is answered `Unsupported` and ignored; the session stays up and the next frame
+/// still flows.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_frame_kind_is_ignored_and_the_session_stays_up() {
+    let owner = TestAccount::create("live-future-owner").await;
+    let a = TestAccount::create("live-future-a").await;
+    let b = TestAccount::create("live-future-b").await;
+    let (room_id, channel_id, instance) = live_room(&owner, &[&a, &b], false).await;
+    let mut channel = join(&owner, room_id, channel_id, instance);
+    let network = MemoryNetwork::new();
+    let mut peer_a =
+        live_member(&network, &a, &owner, room_id, channel_id, instance, [1; 16]).await;
+    let mut peer_b =
+        live_member(&network, &b, &owner, room_id, channel_id, instance, [2; 16]).await;
+    // What a newer build writes: this build refuses to encode a kind it does not know, so the
+    // frame goes out as raw bytes.
+    let future = postcard::to_allocvec(&RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::Unknown { tag: 900 },
+    })
+    .expect("raw bytes of a future frame");
+    write_frame_generic(
+        &mut peer_a.send,
+        MessageType::RoomScoped,
+        &future,
+        LIVE_BOUND,
+    )
+    .await
+    .expect("write the future frame");
+    let answered = peer_a
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::Unsupported { kind } => Some(*kind),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        answered,
+        Some(900),
+        "the owner says it does not know the kind"
+    );
+    let frame = signed_frame(
+        &a,
+        room_id,
+        channel_id,
+        instance,
+        [1; 16],
+        1,
+        b"after".to_vec(),
+    );
+    peer_a.write(data(frame.clone())).await;
+    let forwarded = peer_b
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::AppLiveData(frame) => Some(frame.clone()),
+            _ => None,
+        })
+        .await
+        .expect("the session is still up after the unknown frame");
+    assert_eq!(forwarded, frame);
+    assert_eq!(received(&mut channel), vec![b"after".to_vec()]);
+    peer_a.stop().await;
+    peer_b.stop().await;
+}

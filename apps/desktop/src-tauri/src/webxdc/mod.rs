@@ -286,6 +286,9 @@ pub(crate) struct WebxdcInstanceDto {
     /// The newest update's summary line, shown as plain text on the card;
     /// `None` when that update set none or no update exists.
     pub(crate) summary: Option<String>,
+    /// Forward behaviour: a newer Yappers wrote this Yapp (a mode, field or update this build
+    /// does not run); the card shows "needs a newer version" with Update and never opens it.
+    pub(crate) needs_newer: bool,
 }
 
 impl WebxdcInstanceDto {
@@ -309,6 +312,7 @@ impl WebxdcInstanceDto {
             last_serial: record.next_serial.saturating_sub(1),
             last_seen_serial: record.last_seen_serial,
             summary,
+            needs_newer: !record.runs_in_this_build(),
         })
     }
 }
@@ -513,6 +517,9 @@ pub(crate) struct WebxdcChannelInstanceDto {
     pub(crate) last_serial: u64,
     pub(crate) last_seen_serial: u64,
     pub(crate) summary: Option<String>,
+    /// Forward behaviour: a newer Yappers wrote this Yapp (a mode, field or update this build
+    /// does not run); the card shows "needs a newer version" with Update and never opens it.
+    pub(crate) needs_newer: bool,
 }
 
 impl WebxdcChannelInstanceDto {
@@ -545,6 +552,7 @@ impl WebxdcChannelInstanceDto {
             last_serial: record.next_serial.saturating_sub(1),
             last_seen_serial: record.last_seen_serial,
             summary,
+            needs_newer: !record.runs_in_this_build(),
         })
     }
 }
@@ -635,6 +643,9 @@ pub(crate) struct WebxdcAppRoomPinDto {
     pub(crate) bundle_bytes: u64,
     pub(crate) state_epoch: u32,
     pub(crate) ledger: bool,
+    /// Forward behaviour: the pin names a mode this build does not run (ledger and host ship
+    /// in 0.0.3), or its instance needs a newer Yappers.
+    pub(crate) needs_newer: bool,
     pub(crate) pinned_by: String,
     pub(crate) pinned_at_ms: u64,
     pub(crate) instance: Option<String>,
@@ -663,6 +674,8 @@ impl WebxdcAppRoomPinDto {
             bundle_bytes: pin.size,
             state_epoch: pin.state_epoch,
             ledger: pin.flags.is_ledger(),
+            needs_newer: pin.flags.has_authority()
+                || record.is_some_and(|record| !record.runs_in_this_build()),
             pinned_by: crate::state::encode_id(pin.pinned_by.as_bytes()),
             pinned_at_ms: pin.pinned_at_ms,
             instance: bundle.as_ref().map(|(instance, _, _)| instance.clone()),

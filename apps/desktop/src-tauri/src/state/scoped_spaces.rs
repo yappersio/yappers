@@ -872,6 +872,8 @@ enum ScopedMessageContentDto {
     ContentPending,
     Deleted,
     Malformed,
+    /// Forward behaviour: a newer Yappers wrote it; shown with Update.
+    NeedsNewerVersion,
     /// #173: the group is locked and the Locked chats session is closed.
     Locked,
 }
@@ -1292,6 +1294,7 @@ fn scoped_message_content_dto(content: ScopedMessageContent) -> ScopedMessageCon
         ScopedMessageContent::ContentPending => ScopedMessageContentDto::ContentPending,
         ScopedMessageContent::Deleted => ScopedMessageContentDto::Deleted,
         ScopedMessageContent::Malformed => ScopedMessageContentDto::Malformed,
+        ScopedMessageContent::NeedsNewerVersion => ScopedMessageContentDto::NeedsNewerVersion,
     }
 }
 

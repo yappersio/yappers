@@ -745,6 +745,20 @@ async fn a_lane_holding_every_app_record_kind_does_not_stall() {
             "{kind:?} waits for its reader"
         );
     }
+    // Forward behaviour (item 2): records are never applied as updates.
+    let owner_app = owner
+        .app
+        .scoped_rooms()
+        .channel_app_instance(&owner.device, room_id, channel_id, create)
+        .unwrap()
+        .unwrap();
+    let sync = owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    assert_eq!((sync.applied, sync.refused), (0, 0));
+    assert!(updates(&owner, &owner_app).is_empty());
     let page = owner
         .app
         .scoped_rooms()

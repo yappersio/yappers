@@ -4,6 +4,7 @@
 // holder sets the room's app, updates it keeping its data, or replaces it starting fresh (asked
 // first); in a ledger room nothing starts over, so Replace is not offered.
 
+import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { useEffect, type ReactNode } from "react";
 
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
@@ -159,7 +160,14 @@ export function WebxdcAppRoom({
           </span>
         )}
       </div>
-      {instance === null || bundle === null ? (
+      {pin.needsNewer ? (
+        // Forward behaviour: a mode this build does not run (ledger and host ship in 0.0.3)
+        // never opens here; the room waits for the app update.
+        <div {...scope("start")}>
+          <p {...scope("unavailable")} data-type="body">{text.catalogNeedsNewer}</p>
+          <UpdateYappersButton size="md" />
+        </div>
+      ) : instance === null || bundle === null ? (
         <HubEmptyState size="panel" title={text.roomWaitingTitle} description={text.roomWaitingLine} />
       ) : available === false ? (
         <p {...scope("unavailable")} data-type="body">
@@ -179,7 +187,7 @@ export function WebxdcAppRoom({
           <p {...scope("warning")} data-type="caption">{text.paneWarning}</p>
         </div>
       )}
-      {room.canInstall && (
+      {room.canInstall && !pin.needsNewer && (
         <div {...scope("manage")}>
           <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => install(pin.ledger, false)}>
             {text.roomUpdate}

@@ -4,6 +4,7 @@
 // phone whose Android System WebView is too old it says so and opens its Google Play page (through
 // the confirmed link opener).
 
+import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { Blocks } from "lucide-react";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
@@ -68,8 +69,11 @@ export function WebxdcCard({
   const outdated = useWebxdcStore((state) => unavailable && state.unavailableCode === WEBVIEW_OUTDATED);
   const oldAndroid = useWebxdcStore((state) => unavailable && state.unavailableCode === ANDROID_OUTDATED);
   const size = formatBytes(instance.bundleBytes, localeTag, messages.common.units);
+  // Forward behaviour: a Yapp a newer Yappers wrote never opens here, in any mode.
+  const newer = instance.needsNewer;
   return (
-    <div data-scope="webxdc-card" data-part="root" data-state={unavailable ? "unavailable" : running ? "running" : "idle"}
+    <div data-scope="webxdc-card" data-part="root"
+      data-state={newer ? "newer" : unavailable ? "unavailable" : running ? "running" : "idle"}
       className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-root"
     >
       <WebxdcAppIcon />
@@ -87,12 +91,14 @@ export function WebxdcCard({
         <span data-scope="webxdc-card" data-part="meta" data-type="caption" data-reason={outdated ? WEBVIEW_OUTDATED : undefined}
           className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-meta"
         >
-          {outdated ? text.webviewOutdated : oldAndroid ? text.androidOutdated
+          {newer ? text.catalogNeedsNewer : outdated ? text.webviewOutdated : oldAndroid ? text.androidOutdated
             : unavailable ? text.unavailableLine : text.cardMeta(senderName, size)}
         </span>
       </div>
       <div data-scope="webxdc-card" data-part="action" className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-action">
-        {outdated ? (
+        {newer ? (
+          <UpdateYappersButton />
+        ) : outdated ? (
           <WebviewUpdateButton />
         ) : oldAndroid ? null : unavailable ? (
           <HubInfoTip label={text.unavailableTipLabel}>{text.unavailableTip}</HubInfoTip>
