@@ -226,8 +226,9 @@ fn reserved_end(items: u32) -> usize {
 
 /// Admits one request of `charge` bytes into `pool`, enforcing the per-sender
 /// shares and, when the pool is full, displacing the newest delivered request
-/// of the senders that hold the most (`request_fairness::flood_victim`). A sender younger than
-/// `work_floor::YOUNG_SENDER_DAYS` gets the new sender share.
+/// of the senders that hold the most (`request_fairness::flood_victim`). A
+/// sender younger than `work_floor::YOUNG_SENDER_DAYS` gets the new sender
+/// share.
 pub(crate) fn ensure_room(
     tx: &WriteTransaction,
     allocation: AllocationId,
@@ -268,12 +269,10 @@ pub(crate) fn ensure_room(
     // make room, newest first. A delivered request is `Held` (a device stored
     // it); an un-ACKed one is the only copy and its sender was told
     // COMMITTED, so it is never dropped.
-    let others: Vec<&Share> = resident
-        .iter()
-        .filter(|share| share.sender != *sender)
-        .collect();
+    // The newcomer is not resident yet; its own sender's group competes like
+    // any other, so a flooding sender pays for its own room first.
     let victim = request_fairness::flood_victim(
-        &others,
+        &resident,
         |share| (share.sender, (share.day, share.sequence)),
         |share| {
             let row = data::metadata(tx, share.copy)?.ok_or(StoreError::Integrity)?;
@@ -288,7 +287,7 @@ pub(crate) fn ensure_room(
         },
     )?;
     let copy = victim
-        .and_then(|index| others.get(index))
+        .and_then(|index| resident.get(index))
         .map(|share| share.copy)
         .ok_or(StoreError::Quota)?;
     let row = data::metadata(tx, copy)?.ok_or(StoreError::Integrity)?;

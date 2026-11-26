@@ -16,9 +16,10 @@
 //!   ([`Custody::Committed`]) is never removed.
 //! - With nothing removable the window refuses the newcomer.
 //!
-//! The caller excludes the newcomer's own sender before asking, so a sender is
-//! never its own victim. Removal is local bookkeeping; no signed decision is
-//! ever written for it.
+//! The caller leaves out only the newcomer's own earlier entry (the request it
+//! refreshes), never the newcomer's whole group: a flooding sender pays for its
+//! own room first. Removal is local bookkeeping; no signed decision is ever
+//! written for it.
 
 /// What losing one window entry would cost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
