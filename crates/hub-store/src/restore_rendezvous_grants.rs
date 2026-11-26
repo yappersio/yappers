@@ -33,8 +33,8 @@ use crate::{Store, StoreResult, schema};
 pub const MAX_RESTORE_RENDEZVOUS_GRANTS: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
 const HELD_VALUE_VERSION: u16 = 2;
-/// version(2) + holder(32) + device(32) + generation(4) + locator key(32) + expiry(8)
-/// + seal generation(4) + two sealed secrets, each an encapsulated key (32) and a
+/// version(2), holder(32), device(32), generation(4), locator key(32), expiry(8),
+/// seal generation(4) and two sealed secrets, each an encapsulated key (32) and a
 /// ciphertext (48).
 const HELD_VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 8 + 4 + 2 * (32 + 48);
 /// The sent table's row of the account's current seal generation (never a 32-byte contact key).

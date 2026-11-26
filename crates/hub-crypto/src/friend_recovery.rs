@@ -125,7 +125,9 @@ mod tests {
                 &fresh,
                 claimant,
                 service,
-                fresh.unsigned.ext.expires_at_ms.unwrap(),
+                fresh.unsigned.ext.expires_at_ms.unwrap()
+                    + hub_core::limits::ALLOWED_CLOCK_SKEW_MS
+                    + 1,
             )
             .is_err(),
             "an old root-signed read is not replayable later"
