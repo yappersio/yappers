@@ -54,6 +54,7 @@ pub use app_realtime::{
 #[cfg(test)]
 mod app_realtime_tests;
 mod app_room;
+mod app_room_unmirror;
 pub use app_room::{ChannelAppPin, ChannelAppPinRequest, app_bundle_hash};
 mod attachment_authoring;
 pub(crate) use attachment_authoring::repair_scoped_pins_page;

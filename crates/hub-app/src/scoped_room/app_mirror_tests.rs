@@ -202,3 +202,242 @@ async fn an_app_room_is_never_a_backfill_target() {
         "no backfill cursor for an app room"
     );
 }
+
+/// `mirror` becomes an Admin of `room_id` (so it may mirror) and mirrors it.
+fn start_mirror(owner: &TestAccount, mirror: &TestAccount, room_id: RoomId, now_ms: u64) {
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(&owner.device, room_id, mirror.account_id(), now_ms)
+        .expect("appoint the mirror's account an Admin");
+    import_scope(owner, mirror, room_id, authoring::space_scope(room_id));
+    mirror
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::from([room_id]));
+    assert!(mirror.app.scoped_rooms().is_mirrored(room_id));
+}
+
+/// The object digests of `account`'s held app updates in `lane_scope`.
+fn update_objects(
+    account: &TestAccount,
+    lane_scope: RoomScopeIdBody,
+) -> Vec<hub_core::ids::ChannelObjectCommitmentDigest> {
+    authoring::fetch_scope_operations(account.app.store(), lane_scope)
+        .unwrap()
+        .iter()
+        .filter_map(|operation| {
+            let publication =
+                hub_core::channel_publication::decode_scoped_channel_publication(operation).ok()?;
+            (publication.kind == hub_core::channel_publication::ChannelPublicationKind::APP_UPDATE)
+                .then(|| {
+                    hub_core::channel_object::derive_channel_object_commitment_digest(
+                        &publication.commitment,
+                    )
+                    .unwrap()
+                })
+        })
+        .collect()
+}
+
+/// Review 2.3: every writer is gone but the mirror. A fresh joiner with a 7-day window gets
+/// the app room's pin, bundle message and every update from the mirror alone and reaches
+/// the writer's state.
+#[tokio::test]
+async fn a_fresh_joiner_reaches_the_same_state_from_the_mirror_alone_app_room() {
+    let owner = TestAccount::create("yc-alone-room-owner").await;
+    let mirror = TestAccount::create("yc-alone-room-mirror").await;
+    let joiner = TestAccount::create("yc-alone-room-joiner").await;
+    let (room_id, channel_id, owner_app) = old_room(&owner, &[&mirror, &joiner]).await;
+    start_mirror(&owner, &mirror, room_id, 3_000);
+    share_room(&owner, &mirror, room_id, channel_id);
+    // The owner is offline from here on: the joiner reads the mirror only.
+    joiner
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            60 * DAY_MS,
+        )
+        .unwrap();
+    import_scope(&mirror, &joiner, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &mirror,
+        &joiner,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    import_scope(&mirror, &joiner, room_id, lane(&owner, room_id, channel_id));
+    let joiner_app = room_app(&joiner, room_id, channel_id);
+    assert_eq!(joiner_app.bundle, owner_app.bundle);
+    assert_eq!(payloads(&joiner, &joiner_app), payloads(&owner, &owner_app));
+}
+
+/// Review 2.3: the same for a Yapp in a text channel: the mirror's copy alone gives a fresh
+/// joiner the app message and every update.
+#[tokio::test]
+async fn a_fresh_joiner_reaches_the_same_state_from_the_mirror_alone_text_channel() {
+    let owner = TestAccount::create("yc-alone-text-owner").await;
+    let mirror = TestAccount::create("yc-alone-text-mirror").await;
+    let joiner = TestAccount::create("yc-alone-text-joiner").await;
+    let (room_id, channel_id) =
+        room_with_members_in(&owner, &[&mirror, &joiner], 1_000, RoomChannelType::TEXT);
+    let bytes = bundle_bytes(1);
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = hub_net::FilesystemBlobStore::load(dir.path().join("blobs"))
+        .await
+        .unwrap();
+    let source = dir.path().join("board.xdc");
+    std::fs::write(&source, &bytes).unwrap();
+    let mut staged = owner
+        .app
+        .scoped_rooms()
+        .stage_attachments(
+            &owner.device,
+            &blobs,
+            room_id,
+            channel_id,
+            vec![ScopedOutgoingAttachment {
+                source_path: source,
+                file_name: ContentFileName::new("board.xdc".to_owned()).unwrap(),
+                media_type: hub_core::wire::ContentType::new("application/zip".to_owned()).unwrap(),
+            }],
+            2_000,
+            None,
+        )
+        .await
+        .unwrap();
+    staged.start_app("Board", None, [0x31; 32]).unwrap();
+    let create = owner
+        .app
+        .scoped_rooms()
+        .commit_staged_attachments(&owner.device, &mut staged, "", &[], None, 2_001)
+        .unwrap()
+        .operation_id;
+    let instance = |account: &TestAccount| {
+        let record = account
+            .app
+            .scoped_rooms()
+            .channel_app_instance(&account.device, room_id, channel_id, create)
+            .unwrap()
+            .expect("the message starts an app");
+        account
+            .app
+            .scoped_rooms()
+            .sync_channel_app(&account.device, &record)
+            .unwrap();
+        record
+    };
+    let owner_app = instance(&owner);
+    for n in 0..3_u64 {
+        write(
+            &owner,
+            &owner_app,
+            &format!(r#"{{"n":{n}}}"#),
+            2_100 + n * 100,
+        );
+    }
+    start_mirror(&owner, &mirror, room_id, 3_000);
+    share_room(&owner, &mirror, room_id, channel_id);
+    import_scope(&mirror, &joiner, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &mirror,
+        &joiner,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    import_scope(&mirror, &joiner, room_id, lane(&owner, room_id, channel_id));
+    let joiner_app = instance(&joiner);
+    assert_eq!(payloads(&joiner, &joiner_app), payloads(&owner, &owner_app));
+    assert_eq!(payloads(&joiner, &joiner_app).len(), 3);
+}
+
+/// Joining a Space costs nothing for an app room this device neither opened nor mirrors:
+/// a session asks for its authority part alone, and its lanes wait.
+#[tokio::test]
+async fn an_unopened_unmirrored_app_room_still_costs_nothing_at_join() {
+    let owner = TestAccount::create("yc-cost-owner").await;
+    let carol = TestAccount::create("yc-cost-carol").await;
+    let (room_id, channel_id, _) = old_room(&owner, &[&carol]).await;
+    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &owner,
+        &carol,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel_id)).unwrap();
+    assert!(!carol.app.scoped_rooms().is_mirrored(room_id));
+    let parts = pull_parts(&carol, room_id, topic);
+    assert!(
+        !parts.is_empty()
+            && parts.iter().all(|part| {
+                *part == hub_core::room_scoped_session::RoomScopedTopicPullPart::AUTHORITY
+            }),
+        "the authority part alone, got {parts:?}"
+    );
+    assert!(
+        crate::scoped_room::app_room::app_room_lanes_deferred(&carol.app, room_id, channel_id)
+            .unwrap()
+    );
+}
+
+/// Turning mirroring off drops the update objects of every app room this device never
+/// opened; a room it opened keeps them.
+#[tokio::test]
+async fn turning_the_mirror_off_drops_the_lanes_of_rooms_never_opened() {
+    let owner = TestAccount::create("yc-off-owner").await;
+    let mirror = TestAccount::create("yc-off-mirror").await;
+    let (room_id, channel_id, _) = old_room(&owner, &[&mirror]).await;
+    start_mirror(&owner, &mirror, room_id, 3_000);
+    share_room(&owner, &mirror, room_id, channel_id);
+    let objects = update_objects(&mirror, lane(&owner, room_id, channel_id));
+    assert_eq!(objects.len(), 3, "the mirror holds the three updates");
+    for digest in &objects {
+        assert!(
+            mirror
+                .app
+                .store()
+                .room_scoped_object(*digest)
+                .unwrap()
+                .is_some()
+        );
+    }
+    mirror
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::new());
+    for digest in &objects {
+        assert!(
+            mirror
+                .app
+                .store()
+                .room_scoped_object(*digest)
+                .unwrap()
+                .is_none(),
+            "a room never opened keeps no update once mirroring is off"
+        );
+    }
+    // A room this device opened keeps its updates when mirroring goes off.
+    let opener = TestAccount::create("yc-off-opener").await;
+    let (room_id, channel_id, _) = old_room(&owner, &[&opener]).await;
+    start_mirror(&owner, &opener, room_id, 3_000);
+    share_room(&owner, &opener, room_id, channel_id);
+    let _ = room_app(&opener, room_id, channel_id);
+    let kept = update_objects(&opener, lane(&owner, room_id, channel_id));
+    opener
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::new());
+    for digest in &kept {
+        assert!(
+            opener
+                .app
+                .store()
+                .room_scoped_object(*digest)
+                .unwrap()
+                .is_some()
+        );
+    }
+}
