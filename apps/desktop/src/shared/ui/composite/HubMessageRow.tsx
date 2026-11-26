@@ -11,9 +11,10 @@ import { anatomyProps } from "../anatomy";
 // pointer or focus and then stays, so a timeline renders none of its rows' buttons and pickers
 // up front; the gutter (the
 // group's avatar column) shows a continuation row's time on hover. The
-// delivery tick sits on the content's last line in a fixed box, so no state
-// change moves the text (0.0.1 test #120): after the text (and its edited
-// marker), or beside the last file when the message carries files. Own-message actions live only in the toolbar
+// delivery tick is the row's own last column, level with the first line, in a
+// fixed box: it never takes a line of its own, never wraps and no state change
+// moves the text (0.0.1 test #120). On a phone it rides the end of the last
+// line of text, like the bubble apps. Own-message actions live only in the toolbar
 // and the context menu, both supplied by the owner. A marker line above the
 // body (a pinned message) and a reaction bar under it are the owner's too.
 //
@@ -110,18 +111,21 @@ export function HubMessageRow({
 
   const timeId = useId();
   const mainId = useId();
+  const tickId = useId();
   const nameIds = [group?.authorId, time !== undefined ? timeId : group?.timeId].filter(
     (id): id is string => id !== undefined,
   );
   // While the message is edited its field takes the line; the tick and the time come back after.
+  const showTick = !editing && tick !== undefined && tick !== null;
+  const mobile = isMobileRuntime();
   const inlineMeta =
-    !editing && tick !== undefined && tick !== null ? (
+    mobile && showTick ? (
       <span data-scope="message-row" data-part="meta" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-meta">
-        {isMobileRuntime() && time && <time className="mobile-inline-message-time" dateTime={time.dateTime}>{time.label}</time>}
+        {time && <time className="mobile-inline-message-time" dateTime={time.dateTime}>{time.label}</time>}
         {tick}
       </span>
     ) : null;
-  if (isMobileRuntime()) return <MobileChatRow {...mobilePress} {...articleProps} tabIndex={0} time={time} timeId={timeId}
+  if (mobile) return <MobileChatRow {...mobilePress} {...articleProps} tabIndex={0} time={time} timeId={timeId}
     aria-labelledby={nameIds.length > 0 ? nameIds.join(" ") : undefined}
     aria-describedby={mainId}
     data-scope="message-row" data-part="row" data-key={messageKey} data-kind={content.kind}
@@ -138,7 +142,7 @@ export function HubMessageRow({
 
       tabIndex={0}
       aria-labelledby={nameIds.length > 0 ? nameIds.join(" ") : undefined}
-      aria-describedby={mainId}
+      aria-describedby={showTick ? `${mainId} ${tickId}` : mainId}
       {...anatomyProps("article", {
 ...(articleProps),
 "data-scope": "message-row",
@@ -177,7 +181,12 @@ export function HubMessageRow({
         <MessageRowBody content={content} edited={edited} inlineMeta={inlineMeta} />
         {reactions}
       </div>
-      {!isMobileRuntime() && showToolbar && (
+      {showTick && (
+        <span id={tickId} data-scope="message-row" data-part="tick" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-tick">
+          {tick}
+        </span>
+      )}
+      {showToolbar && (
         <div data-scope="message-row" data-part="toolbar" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-toolbar">
           {toolbar}
         </div>
@@ -193,7 +202,7 @@ function MessageRowBody({
 }: {
   content: MessageRowContent;
   edited: ReactNode;
-  /** The tick, after the text, or beside the last file when the message has files. */
+  /** A phone's tick: after the text, or beside the last file when the message has files. */
   inlineMeta: ReactNode;
 }) {
   const editedMarker =

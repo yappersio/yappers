@@ -221,38 +221,50 @@ describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
     expect(part(html, "message-row", "row").attrs["data-mentioned"]).toBeUndefined();
   });
 
-  it("keeps the attachment-only edited marker and delivery tick with the cards", () => {
+  it("keeps the attachment-only edited marker with the cards and the tick in its own column", () => {
     const html = render(
       <HubMessageRow messageKey="m1" own edited={copy.edited}
         content={{ kind: "available", text: null, attachments: <i data-scope="probe" data-part="file" /> }}
         tick={<HubDeliveryTick state="delivered" label={copy.delivered} />} />,
     );
     const attachments = part(html, "message-row", "attachments");
-    expect(attachments.children.map((child) => child.attrs["data-part"])).toEqual(["file", "attachment-meta"]);
-    const meta = part(html, "message-row", "attachment-meta");
-    expect(meta.children.map((child) => child.attrs["data-part"])).toEqual(["edited", "meta"]);
+    expect(attachments.children.map((child) => child.attrs["data-part"])).toEqual(["file"]);
+    expect(part(html, "message-row", "edited").parent?.attrs["data-part"]).toBe("main");
+    expect(part(html, "message-row", "tick").parent?.attrs["data-part"]).toBe("row");
+    expect(hasPart(html, "message-row", "attachment-meta")).toBe(false);
+    expect(hasPart(html, "message-row", "meta")).toBe(false);
     expect(hasPart(html, "message-row", "body")).toBe(false);
   });
 
-  // 0.0.1 test #120: the tick sits on the content's last line, by the last file when there are files.
-  it("keeps a text message's delivery tick on its text", () => {
+  // The tick never rides the text or the files: it is the row's own column beside the main
+  // column, so it adds no line under the body and cannot wrap.
+  it("puts a text message's delivery tick in the row's tick column, after the main column", () => {
     const html = render(
       <HubMessageRow messageKey="m1" own content={{ kind: "available", text: "hello" }}
         tick={<HubDeliveryTick state="delivered" label={copy.delivered} />} />,
     );
-    expect(part(html, "message-row", "meta").parent?.attrs["data-part"]).toBe("paragraph");
+    const row = part(html, "message-row", "row");
+    expect(row.children.map((child) => child.attrs["data-part"])).toEqual(["gutter", "main", "tick"]);
+    const tick = part(html, "message-row", "tick");
+    expect(byRole(html, "img", copy.delivered)).not.toBeNull();
+    const ancestors: Array<MarkupNode | null> = [];
+    for (let node = part(html, "delivery-tick", "root").parent; node !== null; node = node.parent) ancestors.push(node);
+    expect(ancestors).toContain(tick);
+    expect(part(html, "message-row", "main").children.map((child) => child.attrs["data-part"])).toEqual(["body"]);
+    expect(hasPart(html, "message-row", "meta")).toBe(false);
   });
 
-  it("puts the delivery tick by the last file of a message with text and files, the edited marker on the text", () => {
+  it("keeps the tick out of a message with text and files, the edited marker on the text", () => {
     const html = render(
       <HubMessageRow messageKey="m1" own edited={copy.edited}
         content={{ kind: "available", text: "hello", attachments: <i data-scope="probe" data-part="file" /> }}
         tick={<HubDeliveryTick state="delivered" label={copy.delivered} />} />,
     );
     const attachments = part(html, "message-row", "attachments");
-    expect(attachments.attrs["data-inline-meta"]).toBe("");
-    expect(attachments.children.map((child) => child.attrs["data-part"])).toEqual(["file", "attachment-meta"]);
+    expect(attachments.attrs["data-inline-meta"]).toBeUndefined();
+    expect(attachments.children.map((child) => child.attrs["data-part"])).toEqual(["file"]);
     expect(part(html, "message-row", "edited").parent?.attrs["data-part"]).toBe("paragraph");
+    expect(part(html, "message-row", "tick").parent?.attrs["data-part"]).toBe("row");
   });
 
   it("marks own, editing and highlighted rows, the edited marker, no tick while editing", () => {
