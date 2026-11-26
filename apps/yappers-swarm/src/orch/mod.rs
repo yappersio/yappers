@@ -437,7 +437,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 18] = [
     ("clock-skew", 53),
     ("mailbox-cross", 54),
     ("download-lifecycle", 55),
-    ("app-live", 56),
+    ("app-live", 58),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {

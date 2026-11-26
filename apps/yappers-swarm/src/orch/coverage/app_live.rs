@@ -1,4 +1,4 @@
-//! `--coverage app-live` (rank 56): Yapps realtime in group and Space text channels over the
+//! `--coverage app-live` (rank 58): Yapps realtime in group and Space text channels over the
 //! real network (`hub_app`'s `scoped_room::app_live`), the watch-together path.
 //!
 //! 1. A five-member group: the first member sends a Yapp, all five open it and join its live
