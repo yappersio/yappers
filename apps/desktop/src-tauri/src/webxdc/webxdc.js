@@ -10,6 +10,7 @@
   if (!initial) return;
 
   var encoder = new TextEncoder();
+  var HEARTBEAT_MS = 1000;
 
   function byteLength(value) {
     return encoder.encode(value).length;
@@ -588,9 +589,13 @@
     });
   }
 
-  function settleImportFiles(id, files) {
+  function settleImportFiles(id, files, error) {
     var entry = chatRequest(id);
     if (!entry) return;
+    if (typeof error === "string" && error.length > 0) {
+      entry.reject(new Error("webxdc.importFiles refused: " + error));
+      return;
+    }
     if (!Array.isArray(files)) {
       entry.resolve([]);
       return;
@@ -617,12 +622,32 @@
     sendToChat: sendToChat,
     importFiles: importFiles
   };
+  // The host's quota: once the stored updates are full, no new update (the app's own or a
+  // peer's) is saved on this device until checkpoints exist. Nothing stored is deleted.
+  var storageFull = false;
   api.yappers = Object.freeze({
     api: initial.api,
     context: initial.context,
     canWrite: Boolean(initial.canWrite),
-    ledger: Boolean(initial.ledger)
+    ledger: Boolean(initial.ledger),
+    get storageFull() {
+      return storageFull;
+    }
   });
+
+  try {
+    Object.defineProperty(window, "__webxdcStorageFull", {
+      configurable: false,
+      enumerable: false,
+      value: function () {
+        storageFull = true;
+      }
+    });
+  } catch (_) {
+    window.__webxdcStorageFull = function () {
+      storageFull = true;
+    };
+  }
 
   try {
     Object.defineProperty(window, "webxdc", {
@@ -673,6 +698,17 @@
     });
   } catch (_) {
     window.__webxdcSendToChatResult = settleChat;
+  }
+
+  // The host's watchdog: a beat a second while this page's main thread is free. A page stuck in
+  // a loop, or whose renderer is gone, stops beating, and the host closes it and tells the person.
+  // The timer is taken now, before the app's own code runs, so the app cannot replace it.
+  var beat = window.setInterval;
+  if (typeof beat === "function") {
+    post({ type: "heartbeat" });
+    beat.call(window, function () {
+      post({ type: "heartbeat" });
+    }, HEARTBEAT_MS);
   }
 
   try {

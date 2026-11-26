@@ -149,10 +149,13 @@ pub(crate) struct XdcSummary {
 pub(crate) struct ManifestMetadata {
     pub(crate) description: Option<String>,
     pub(crate) author: Option<String>,
+    /// Only an `https` URL with no credentials, whole (a cut URL would be another address).
     pub(crate) homepage: Option<String>,
     pub(crate) categories: Vec<String>,
     /// The bundle entry of the icon: the declared path when it exists, else
-    /// the root `icon.png` or `icon.jpg`.
+    /// the root `icon.png` or `icon.jpg`. It feeds the icon hash; the trust card
+    /// does not receive it.
+    #[serde(skip)]
     pub(crate) icon: Option<String>,
     pub(crate) l10n: BTreeMap<String, ManifestLocalized>,
 }
@@ -225,7 +228,7 @@ fn manifest_metadata(table: &toml::Table, entries: &BTreeMap<String, Vec<u8>>) -
         homepage: table
             .get("homepage")
             .and_then(toml::Value::as_str)
-            .and_then(|text| bounded_manifest_text(text, MAX_HOMEPAGE_BYTES, MAX_HOMEPAGE_BYTES)),
+            .and_then(https_homepage),
         categories: manifest_categories(table.get("categories")),
         icon: None,
         l10n: BTreeMap::new(),
@@ -297,6 +300,20 @@ fn safe_bundle_path(value: &str) -> Option<&str> {
         return None;
     }
     Some(value)
+}
+
+/// A homepage the trust card may show: `https`, a host, no credentials, within its bound and
+/// free of control characters. Anything else (`javascript:`, `file:`, a cut URL) is dropped.
+fn https_homepage(text: &str) -> Option<String> {
+    if text.len() > MAX_HOMEPAGE_BYTES || text.chars().any(char::is_control) {
+        return None;
+    }
+    let url = reqwest::Url::parse(text).ok()?;
+    (url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.to_string())
 }
 
 fn root_icon(entries: &BTreeMap<String, Vec<u8>>) -> Option<&'static str> {
@@ -1526,8 +1543,31 @@ name = "Schach"
         let author = metadata.author.unwrap();
         assert_eq!(author.chars().count(), MAX_AUTHOR_CHARS);
         assert!(author.len() <= MAX_AUTHOR_BYTES);
-        assert_eq!(metadata.homepage.unwrap().len(), MAX_HOMEPAGE_BYTES);
+        assert_eq!(metadata.homepage, None, "a cut URL is not a homepage");
         assert_eq!(metadata.categories, ["games"]);
+    }
+
+    #[test]
+    fn only_a_whole_https_homepage_is_kept() {
+        let homepage = |value: &str| {
+            metadata_of(&format!(
+                "name = \"Plain\"\n[yappers]\nhomepage = \"{value}\"\n"
+            ))
+            .homepage
+        };
+        assert_eq!(
+            homepage("https://yappers.io/yapps/chess").as_deref(),
+            Some("https://yappers.io/yapps/chess")
+        );
+        for refused in [
+            "javascript:alert(1)",
+            "file:///C:/Windows",
+            "http://example.com",
+            "https://user:pass@example.com/",
+            "not a url",
+        ] {
+            assert_eq!(homepage(refused), None, "{refused}");
+        }
     }
 
     #[test]
