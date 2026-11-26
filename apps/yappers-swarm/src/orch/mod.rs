@@ -542,14 +542,6 @@ fn validate_coverage(config: &Config, infra_off: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The relay-route probe needs a public network: loopback has no relays.
-fn relay_route_network_ok(config: &Config) -> Result<(), String> {
-    if config.coverage.contains(&56) && config.local_only() {
-        return Err("coverage rank 56 (relay-route) requires --network public".to_owned());
-    }
-    Ok(())
-}
-
 async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(command) = args.command.clone() {
         return match command {

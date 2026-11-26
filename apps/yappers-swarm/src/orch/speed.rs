@@ -532,6 +532,7 @@ fn launch_config(args: &SpeedArgs, env: Vec<(String, String)>, devices: &[String
         } else {
             std::collections::BTreeSet::new()
         },
+        hosts: super::hosts::Hosts::local(),
     }
 }
 

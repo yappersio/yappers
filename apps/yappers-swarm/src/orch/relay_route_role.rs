@@ -342,6 +342,7 @@ async fn start_bot(
                 .to_owned(),
         poll_ms: 1_000,
         relay_only: std::collections::BTreeSet::new(),
+        hosts: super::hosts::Hosts::local(),
     };
     let fleet = Fleet::new(launch, devices, sender)?;
     spawn_event_log(events);
