@@ -124,6 +124,9 @@ export function ScopedModerationLogView({ state, onRefresh, onNext, onVoid, name
           <p><span dir="auto" data-user-text={row.actorDisplayName === null ? undefined : ""}>
             {row.actorDisplayName ?? text.account}</span> · <Id value={row.actorAccountId} /></p>
           <p data-type="caption">{text.authorTime}: {formatDateTime(row.createdAtMs, localeTag)}</p>
+          {row.arrivedAfterRemoval && <p data-type="caption" data-scope="moderation-log" data-part="arrived-after-removal"
+            className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-arrived-after-removal"
+          >{messages.scopedSpaces.arrivedAfterRemoval}</p>}
           {row.reason !== null && <p data-type="caption">{text.reasons[row.reason]}</p>}
           <dl data-scope="moderation-log" data-part="targets" data-type="caption"
             className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-targets"

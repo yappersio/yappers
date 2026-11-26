@@ -59,6 +59,7 @@ function row(
     targetOperationId: null,
     roleId: null,
     voidable: false,
+    arrivedAfterRemoval: false,
   };
 }
 

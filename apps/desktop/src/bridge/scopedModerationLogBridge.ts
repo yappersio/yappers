@@ -36,6 +36,9 @@ export interface ModerationLogRow {
   roleId: string | null;
   /** The local account, the Space's owner, may void this loss (ADR 0066). */
   voidable: boolean;
+  /** This device first received the record after it already held a later
+   *  loss of its author's standing (ADR 0066 key custody); local only. */
+  arrivedAfterRemoval: boolean;
 }
 export interface ModerationLogPage extends ModerationLogBinding {
   capturedAtMs: number;
@@ -60,7 +63,7 @@ function binding(value: ModerationLogBinding) {
 function row(value: unknown): ModerationLogRow {
   const item = record(value, "Moderation row");
   exactKeys(item, ["operationId", "createdAtMs", "actorAccountId", "actorDisplayName", "action", "status",
-    "reason", "targetAccountId", "channelId", "targetOperationId", "roleId", "voidable"], "Moderation row");
+    "reason", "targetAccountId", "channelId", "targetOperationId", "roleId", "voidable", "arrivedAfterRemoval"], "Moderation row");
   assertScopedId(item.operationId, "Moderation operation");
   assertScopedId(item.actorAccountId, "Moderation actor");
   assertOptionalString(item.actorDisplayName, "Moderation actor name");
@@ -74,10 +77,11 @@ function row(value: unknown): ModerationLogRow {
   assertOptionalScopedId(item.targetOperationId, "Moderation target operation");
   assertOptionalScopedId(item.roleId, "Moderation role");
   assertBoolean(item.voidable, "Moderation voidable");
+  assertBoolean(item.arrivedAfterRemoval, "Moderation arrived after removal");
   return { operationId: item.operationId, createdAtMs: item.createdAtMs, actorAccountId: item.actorAccountId,
     actorDisplayName: item.actorDisplayName, action: item.action, status: item.status, reason: item.reason,
     targetAccountId: item.targetAccountId, channelId: item.channelId, targetOperationId: item.targetOperationId,
-    roleId: item.roleId, voidable: item.voidable };
+    roleId: item.roleId, voidable: item.voidable, arrivedAfterRemoval: item.arrivedAfterRemoval };
 }
 export function parseModerationLogPage(value: unknown, expected: ModerationLogBinding): ModerationLogPage {
   binding(expected);

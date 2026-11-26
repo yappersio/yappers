@@ -34,6 +34,8 @@ struct Row {
     target_operation_id: Option<String>,
     role_id: Option<String>,
     voidable: bool,
+    /// ADR 0066 key custody: the "arrived after removal" note.
+    arrived_after_removal: bool,
 }
 fn row(value: ScopedModerationLogRow) -> Row {
     Row {
@@ -49,6 +51,7 @@ fn row(value: ScopedModerationLogRow) -> Row {
         target_operation_id: value.target_operation_id.map(|id| encode_id(id.as_bytes())),
         role_id: value.role_id.map(|id| encode_id(id.as_bytes())),
         voidable: value.voidable,
+        arrived_after_removal: value.arrived_after_removal,
     }
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
