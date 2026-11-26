@@ -355,10 +355,19 @@ async fn an_expired_search_without_an_adoption_still_holds_backups_back() {
         ),
         Err(hub_store::BackupBuddyStoreError::NotDescendant)
     ));
-    assert!(matches!(
-        restored.adopt_account_backup(Some(&root(restored)), &empty[4]),
-        Err(crate::AccountBackupImportError::NoLineage)
-    ));
+    // C3: the person's own explicit import of that file still restores it, as a merge that
+    // only adds and leaves no adoption waiting.
+    let adopted = restored
+        .adopt_account_backup(Some(&root(restored)), &empty[4])
+        .unwrap();
+    assert_eq!(adopted.owner, owner_account);
+    assert!(
+        restored
+            .pending_account_backup_adoption()
+            .unwrap()
+            .is_none(),
+        "a merged partial file must not wait as an adoption"
+    );
     service.shutdown().await;
 }
 
