@@ -389,3 +389,34 @@ fn a_removed_devices_records_stay_linear_under_its_title_record() {
         "the removed device's records grew faster than 3x: {timings:?}"
     );
 }
+
+/// ADR 0066 section 7: a loss dated before its author's own previous record
+/// on its chain is refused, by the evaluator and the fold alike, though no
+/// causal parent it names is later than it.
+#[test]
+fn a_loss_dated_before_its_authors_previous_record_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 79, member_bits());
+    let (member, _) = join_both(&mut story);
+    story.builder.step = 2_000_000;
+    let late = story.invite(0, THIRD, vec![member]);
+    story.builder.step = 1;
+    let backdated = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+    evaluator.insert(story.inputs());
+    assert_eq!(verdict(&evaluator, late), GovernanceVerdict::Effective);
+    let refused = ScopedRejectReason::ClockBeforeParent;
+    assert_eq!(
+        verdict(&evaluator, backdated),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(refused))
+    );
+    let state = reduce_scoped_space(story.room(), story.history()).unwrap();
+    assert_eq!(state.rejection_reason(backdated), Some(&refused));
+    assert!(state.is_member(MEMBER), "the backdated kick took nothing");
+}

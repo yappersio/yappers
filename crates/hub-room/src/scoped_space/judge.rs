@@ -59,7 +59,7 @@ const fn loss_after_ms(loss_created_at_ms: u64) -> u64 {
 
 /// The time at or before which a grant signed at `grant_created_at_ms` does
 /// not reach, `None` when it reaches back to the start of time.
-const fn grant_before_ms(grant_created_at_ms: u64) -> Option<u64> {
+pub(crate) const fn grant_before_ms(grant_created_at_ms: u64) -> Option<u64> {
     grant_created_at_ms.checked_sub(ALLOWED_CLOCK_SKEW_MS + 1)
 }
 
@@ -239,8 +239,10 @@ impl ChainAnchors {
 /// Every latest-state time a position of `chain` is compared against (ADR
 /// 0066): for each loss reaching the lane ([`super::lane_losses`]) the time
 /// after which it refuses, and for each grant giving the lane permission or
-/// access the time at or before which it does not reach. The fold and the
-/// content index derive [`ChainAnchors::signed_after`] for exactly these.
+/// access, and each write that gave a reduction's bits back
+/// ([`super::lane_restores`]), the time at or before which it does not
+/// reach. The fold and the content index derive
+/// [`ChainAnchors::signed_after`] for exactly these.
 pub fn lane_time_thresholds<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet<u64> {
     let mut thresholds = BTreeSet::new();
     for loss_id in super::lane_losses(view, chain) {
@@ -251,6 +253,7 @@ pub fn lane_time_thresholds<G: GovernanceView>(view: &G, chain: &LaneChainId) ->
     let grants = view
         .incarnation_grants(chain.account_id, chain.membership)
         .map(|grant| grant.grant_operation_id)
+        .chain(super::lane_restores(view, chain))
         .collect::<Vec<_>>();
     let sources = view.access_sources(chain.channel_id, chain.account_id, chain.membership);
     for grant_id in grants
@@ -686,7 +689,7 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
         });
     }
     let everyone = view.everyone_permissions();
-    let bits = everyone.bits(&verdict);
+    let bits = everyone.bits(&verdict, &reaches);
     let (mut kept, mut reach, mut had) = (bits.kept, bits.reach, everyone.had);
     let mut kept_admin = false;
     let mut reach_admin = false;
@@ -697,7 +700,7 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
         if !reaches(grant.grant_operation_id) {
             continue;
         }
-        let bits = grant.bits(&verdict);
+        let bits = grant.bits(&verdict, &reaches);
         kept = kept.union(bits.kept);
         reach = reach.union(bits.reach);
         if grant.role_id.is_none() {
@@ -785,17 +788,21 @@ fn lane_holds<G: GovernanceView>(
         return view.owner_record().is_none_or(&source_held);
     }
     let verdict = |loss_id: RoomOperationId| record_verdict(view, anchors, position, loss_id);
+    let reaches =
+        |grant_id: RoomOperationId| grant_reaches_position(view, anchors, position, grant_id);
     for denial_id in view.incarnation_denials(chain.account_id, chain.membership) {
         if verdict(denial_id) == RecordVerdict::Cuts {
             return false;
         }
     }
-    if every_source && any(view.everyone_permissions().bits(&verdict).reach) {
+    if every_source && any(view.everyone_permissions().bits(&verdict, &reaches).reach) {
         return true;
     }
     view.incarnation_grants(chain.account_id, chain.membership)
         .filter(|grant| every_source || grant.role_id.is_some())
-        .any(|grant| source_held(grant.grant_operation_id) && any(grant.bits(&verdict).reach))
+        .any(|grant| {
+            source_held(grant.grant_operation_id) && any(grant.bits(&verdict, &reaches).reach)
+        })
 }
 
 /// Whether a content operation in `chain` holds access to the channel at its
@@ -1068,11 +1075,18 @@ pub struct GrantLosses {
 /// -- every bit for an unassignment, an Admin removal or a role deletion --
 /// and whether it is a mask reduction, whose record keeping an operation
 /// gives what it dropped back to that operation.
+///
+/// ADR 0066: a mask reduction whose bits a later write gives back is listed
+/// once per write that gave them back, as `restored_by`: the restore is a new
+/// grant of those bits, so it reaches only positions it would reach as a
+/// grant ([`grant_reaches_position`]), and a position signed in the gap
+/// between the reduction and the restore stays without them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrantLoss {
     pub revocation_id: RoomOperationId,
     pub bits: RoomPermissions,
     pub reduction: bool,
+    pub restored_by: Option<RoomOperationId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1084,16 +1098,70 @@ pub struct PermissionOverrideLayer {
     pub had_allow: RoomPermissions,
     pub losses: Vec<PermissionOverrideLoss>,
 }
+/// One override write that dropped allow bits or added deny bits, with the
+/// later write that undid them, if any (`restored_by`, as on [`GrantLoss`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PermissionOverrideLoss {
     pub revocation_id: RoomOperationId,
     pub dropped_allow: RoomPermissions,
     pub added_deny: RoomPermissions,
+    pub restored_by: Option<RoomOperationId>,
+}
+
+/// How a loss judges a position once its restore is read (ADR 0066): a
+/// loss that cuts the position keeps it after all when a later write gave
+/// its bits back and that restore reaches the position.
+fn restored_verdict(
+    verdict: RecordVerdict,
+    restored_by: Option<RoomOperationId>,
+    reaches: &impl Fn(RoomOperationId) -> bool,
+) -> RecordVerdict {
+    match verdict {
+        RecordVerdict::Cuts if restored_by.is_some_and(reaches) => RecordVerdict::Keeps,
+        verdict => verdict,
+    }
+}
+
+/// ADR 0066: the bits of `removed` split by the write that gave each back,
+/// `None` for those no write gave back. `later` lists the writes that had
+/// seen the reduction, each as (key, signed time, operation id, the bits it
+/// gives); `saw(a, b)` says whether `a` had seen `b`. A bit's restore is the
+/// earliest giver: one no other giver had seen before it, the least signed
+/// time and operation id among several. Sorted by key, `None` first.
+pub(crate) fn split_restored<K: Copy + Ord>(
+    removed: RoomPermissions,
+    later: &[(K, u64, RoomOperationId, RoomPermissions)],
+    saw: impl Fn(K, K) -> bool,
+) -> Vec<(Option<K>, RoomPermissions)> {
+    let mut split: BTreeMap<Option<K>, RoomPermissions> = BTreeMap::new();
+    for bit in 0..u64::BITS {
+        let flag = 1_u64 << bit;
+        if removed.bits() & flag == 0 {
+            continue;
+        }
+        let givers: Vec<_> = later
+            .iter()
+            .filter(|(_, _, _, gives)| gives.bits() & flag != 0)
+            .collect();
+        let restorer = givers
+            .iter()
+            .filter(|(key, ..)| {
+                !givers
+                    .iter()
+                    .any(|(other, ..)| other != key && saw(*key, *other))
+            })
+            .min_by_key(|(_, at, id, _)| (*at, *id))
+            .map(|(key, ..)| *key);
+        let entry = split.entry(restorer).or_insert(RoomPermissions::NONE);
+        *entry = entry.union(RoomPermissions::from_bits(flag));
+    }
+    split.into_iter().collect()
 }
 impl PermissionOverrideLayer {
     pub(crate) fn at(
         &self,
         verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+        reaches: &impl Fn(RoomOperationId) -> bool,
     ) -> (
         RoomPermissions,
         RoomPermissions,
@@ -1113,7 +1181,7 @@ impl PermissionOverrideLayer {
             RoomPermissions::NONE,
         );
         for loss in &self.losses {
-            match verdict(loss.revocation_id) {
+            match restored_verdict(verdict(loss.revocation_id), loss.restored_by, reaches) {
                 RecordVerdict::Keeps => {
                     restore_allow = restore_allow.union(loss.dropped_allow);
                     suspended_deny = suspended_deny.union(loss.added_deny);
@@ -1168,7 +1236,7 @@ fn apply_channel_overrides<G: GovernanceView>(
     if let Some(layer) =
         view.channel_permission_override(chain.channel_id, RoomPermissionOverrideTarget::Everyone)
     {
-        let (allow_kept, allow_reach, deny_kept, deny_reach) = layer.at(verdict);
+        let (allow_kept, allow_reach, deny_kept, deny_reach) = layer.at(verdict, reaches);
         if !kept_admin {
             *kept = kept.difference(deny_kept).union(allow_kept);
         }
@@ -1206,7 +1274,7 @@ fn apply_channel_overrides<G: GovernanceView>(
             chain.channel_id,
             RoomPermissionOverrideTarget::Role { role_id },
         ) {
-            let (ak, ar, dk, dr) = layer.at(verdict);
+            let (ak, ar, dk, dr) = layer.at(verdict, reaches);
             if role_kept {
                 allow_kept = allow_kept.union(ak);
                 deny_reach = deny_reach.union(dr);
@@ -1252,8 +1320,12 @@ impl GrantLosses {
         }
     }
 
-    pub(super) fn bits(&self, verdict: &impl Fn(RoomOperationId) -> RecordVerdict) -> GrantBits {
-        self.permission_layer().bits(verdict)
+    pub(super) fn bits(
+        &self,
+        verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+        reaches: &impl Fn(RoomOperationId) -> bool,
+    ) -> GrantBits {
+        self.permission_layer().bits(verdict, reaches)
     }
 }
 
@@ -1263,13 +1335,19 @@ impl PermissionLayer<'_> {
     /// operation takes its bits, one without a record in its channel leaves
     /// them only within reach, and a mask reduction whose record keeps the
     /// operation gives back what it dropped, where no other loss takes it.
-    pub(super) fn bits(&self, verdict: &impl Fn(RoomOperationId) -> RecordVerdict) -> GrantBits {
+    /// A reduction a later write undid cuts nothing from a position that
+    /// restore reaches (`reaches`, ADR 0066).
+    pub(super) fn bits(
+        &self,
+        verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+        reaches: &impl Fn(RoomOperationId) -> bool,
+    ) -> GrantBits {
         let mut cut = RoomPermissions::NONE;
         let mut missing = RoomPermissions::NONE;
         let mut restored = RoomPermissions::NONE;
         let mut restorable = RoomPermissions::NONE;
         for loss in self.losses {
-            match verdict(loss.revocation_id) {
+            match restored_verdict(verdict(loss.revocation_id), loss.restored_by, reaches) {
                 RecordVerdict::Keeps if loss.reduction => restored = restored.union(loss.bits),
                 RecordVerdict::Keeps => {}
                 RecordVerdict::Missing => {

@@ -2009,14 +2009,24 @@ fn newest_losses_are_the_maximal_losses_of_the_causal_past() {
 
 /// P-SPACE-CHECKPOINTS SC4b, r5: a loss's frontier in a stubbed graph answers
 /// a chain it never keeps through its causal past, so a loss behind a stub
-/// still dominates an older loss. Denials seed 15 holds a
+/// still dominates an older loss. A denials seed can hold a
 /// `ChannelAccessRevoked` whose only parent is a stub and whose past carries
 /// another chain; without that fallback the pruned peer kept both losses
-/// where the keeping peer kept only the newest.
+/// where the keeping peer kept only the newest. Every denials seed from 15
+/// on with a record to prune is checked.
 #[test]
 fn a_pruned_loss_frontier_keeps_the_same_newest_losses() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 15, true, false, false, false, false);
+    let pruned = (15..=45)
+        .filter(|seed| pruned_peer_keeps_the_newest_losses(&cast, *seed))
+        .count();
+    assert!(pruned > 0, "no seed pruned anything");
+}
+
+/// One seed of [`a_pruned_loss_frontier_keeps_the_same_newest_losses`]:
+/// `false` when it has nothing to prune.
+fn pruned_peer_keeps_the_newest_losses(cast: &[Author], seed: u64) -> bool {
+    let (room, history) = random_mixed_history(cast, seed, true, false, false, false, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let full = evaluate(&derivation.inputs);
@@ -2048,7 +2058,9 @@ fn a_pruned_loss_frontier_keeps_the_same_newest_losses() {
                     })
             })
             .collect();
-    assert!(!stubs.is_empty(), "the seed must prune something");
+    if stubs.is_empty() {
+        return false;
+    }
     let kept: Vec<GovernanceInput> = derivation
         .inputs
         .iter()
@@ -2069,10 +2081,11 @@ fn a_pruned_loss_frontier_keeps_the_same_newest_losses() {
         assert_eq!(
             pruned.newest_losses(id),
             full.newest_losses(id),
-            "the pruned peer carries another newest-loss list for {id:?}"
+            "seed {seed}: the pruned peer carries another newest-loss list for {id:?}"
         );
     }
-    assert!(compared > 0, "no record compared");
+    assert!(compared > 0, "seed {seed}: no record compared");
+    true
 }
 
 /// P-SPACE-CHECKPOINTS SC4b: a record pruned to its stub settles. An
@@ -4460,9 +4473,12 @@ fn a_backdated_lagging_kick_cannot_undo_a_settled_transfer() {
     let genesis = story.genesis;
     let invite_fourth = story.invite(0, FOURTH, vec![genesis]);
     let fourth = story.accept(5, invite_fourth, vec![invite_fourth]);
+    // Backdated, but not before FOURTH's own previous record (ADR 0066
+    // section 7 refuses that outright).
+    let after_fourth = story.builder.step;
     let (member, third) = join_both(&mut story);
     let transfer = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
-    story.builder.step = 0;
+    story.builder.step = after_fourth;
     let kick = story.deny(
         5,
         RoomScopedDenialKind::GRANT_REVOKED,

@@ -1161,6 +1161,41 @@ pub(super) fn maxima_for_test(
     maxima_of(graph, subject, versions)
 }
 
+/// One reduction a reader is judged against: the update, the bits it took,
+/// and the write that gave them back, if any (ADR 0066).
+type ReductionLoss = (NodeId, RoomPermissions, Option<NodeId>);
+
+/// ADR 0066: for versions in chain order, as (version, removed bits, bits it
+/// gives), the bits each version removed that a later one gives back, by the
+/// first later version to give each, as (version, restorer, bits), sorted.
+fn chain_regiven(
+    items: &[(NodeId, RoomPermissions, RoomPermissions)],
+) -> Vec<(NodeId, NodeId, RoomPermissions)> {
+    let mut first: [Option<NodeId>; 64] = [None; 64];
+    let mut regiven = Vec::new();
+    for (node, removed, gives) in items.iter().rev() {
+        let mut by: BTreeMap<NodeId, u64> = BTreeMap::new();
+        for (bit, giver) in first.iter().enumerate() {
+            if removed.bits() & (1 << bit) != 0
+                && let Some(giver) = giver
+            {
+                *by.entry(*giver).or_default() |= 1 << bit;
+            }
+        }
+        regiven.extend(
+            by.into_iter()
+                .map(|(giver, bits)| (*node, giver, RoomPermissions::from_bits(bits))),
+        );
+        for (bit, giver) in first.iter_mut().enumerate() {
+            if gives.bits() & (1 << bit) != 0 {
+                *giver = Some(*node);
+            }
+        }
+    }
+    regiven.sort_unstable();
+    regiven
+}
+
 /// The Everyone subject's effective versions and what a reader derives from
 /// them: the mask now, every bit ever given, each update's dropped bits and
 /// the losses they make, in bucket order.
@@ -1170,6 +1205,9 @@ struct EveryoneSnapshot {
     mask: RoomPermissions,
     had: RoomPermissions,
     dropped: BTreeMap<NodeId, RoomPermissions>,
+    /// ADR 0066: the bits a version dropped that a later one gave back, as
+    /// (version, restorer, bits).
+    regiven: Vec<(NodeId, NodeId, RoomPermissions)>,
     losses: Vec<crate::GrantLoss>,
     chain: Option<BTreeMap<NodeId, usize>>,
 }
@@ -1188,6 +1226,9 @@ struct RoleSnapshot {
     #[cfg(test)]
     dropped: BTreeMap<NodeId, RoomPermissions>,
     reductions: Vec<(NodeId, RoomPermissions)>,
+    /// ADR 0066: the bits an update dropped that a later write gave back,
+    /// as (update, restorer, bits), sorted.
+    regiven: Vec<(NodeId, NodeId, RoomPermissions)>,
     chain: Option<BTreeMap<NodeId, usize>>,
     /// The last effective version, in bucket order (round 12).
     last: Option<NodeId>,
@@ -1201,6 +1242,9 @@ struct OverrideSnapshot {
     deny: RoomPermissions,
     had_allow: RoomPermissions,
     dropped: BTreeMap<NodeId, (RoomPermissions, RoomPermissions)>,
+    /// ADR 0066: the allow bits a version dropped and the deny bits it added
+    /// that a later version undid, as (version, restorer, allow, deny).
+    regiven: Vec<(NodeId, NodeId, RoomPermissions, RoomPermissions)>,
     losses: Vec<crate::PermissionOverrideLoss>,
     chain: Option<BTreeMap<NodeId, usize>>,
     /// The one device chain every version was written on, when they share
@@ -1484,21 +1528,56 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let losses = versions
+        let regiven = match &chain {
+            Some(_) => chain_regiven(
+                &versions
+                    .iter()
+                    .map(|node| {
+                        (
+                            *node,
+                            self.everyone_removed_bits(*node),
+                            self.everyone_mask_of(*node),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            None => versions
+                .iter()
+                .flat_map(|node| {
+                    self.concurrent_regiven(
+                        SubjectId::Everyone,
+                        *node,
+                        self.everyone_removed_bits(*node),
+                        &versions,
+                        |other| self.everyone_mask_of(other),
+                    )
+                })
+                .collect(),
+        };
+        let regiven = self.canonical_regiven(regiven);
+        let mut losses = versions
             .iter()
             .filter_map(|node| {
                 dropped.get(node).map(|bits| crate::GrantLoss {
                     revocation_id: self.record(*node).id(),
                     bits: *bits,
                     reduction: true,
+                    restored_by: None,
                 })
             })
             .collect::<Vec<_>>();
+        losses.extend(regiven.iter().map(|(node, giver, bits)| crate::GrantLoss {
+            revocation_id: self.record(*node).id(),
+            bits: *bits,
+            reduction: true,
+            restored_by: Some(self.record(*giver).id()),
+        }));
         let snapshot = Arc::new(EveryoneSnapshot {
             versions,
             mask,
             had,
             dropped,
+            regiven,
             losses,
             chain,
         });
@@ -1649,6 +1728,148 @@ impl<'a> Ctx<'a> {
         self.everyone_snapshot().losses.clone()
     }
 
+    /// ADR 0066: the bits `node` removed that a later version of `subject`
+    /// among `versions` -- one that had seen it -- gives back, by the
+    /// earliest giver ([`crate::scoped_space::judge::split_restored`]), as
+    /// (version, restorer, bits). For a history that is no one chain.
+    fn concurrent_regiven(
+        &self,
+        subject: SubjectId,
+        node: NodeId,
+        removed: RoomPermissions,
+        versions: &[NodeId],
+        gives: impl Fn(NodeId) -> RoomPermissions,
+    ) -> Vec<(NodeId, NodeId, RoomPermissions)> {
+        if removed == RoomPermissions::NONE {
+            return Vec::new();
+        }
+        let later: Vec<(NodeId, u64, RoomOperationId, RoomPermissions)> = versions
+            .iter()
+            .copied()
+            .filter(|other| *other != node && self.dominates(*other, subject, node))
+            .map(|other| {
+                let record = self.record(other);
+                (
+                    other,
+                    record.body().created_at_ms,
+                    record.id(),
+                    gives(other),
+                )
+            })
+            .collect();
+        crate::scoped_space::judge::split_restored(removed, &later, |a, b| {
+            self.dominates(a, subject, b)
+        })
+        .into_iter()
+        .filter_map(|(giver, bits)| Some((node, giver?, bits)))
+        .collect()
+    }
+
+    /// ADR 0066: the allow bits each override version dropped and the deny
+    /// bits it added that a later version undid, by the earliest such
+    /// version, as (version, restorer, allow, deny), sorted. `removed` lists
+    /// each version's (version, dropped allow, added deny), in `versions`'
+    /// order, which is chain order when `chained`.
+    fn override_regiven(
+        &self,
+        subject: SubjectId,
+        versions: &[NodeId],
+        removed: &[(NodeId, RoomPermissions, RoomPermissions)],
+        chained: bool,
+    ) -> Vec<(NodeId, NodeId, RoomPermissions, RoomPermissions)> {
+        let gives_allow = |node: NodeId| {
+            override_pair(&self.record(node).action)
+                .map_or(RoomPermissions::NONE, |(_, allow, _)| allow)
+        };
+        let lifts_deny = |node: NodeId| {
+            override_pair(&self.record(node).action)
+                .map_or(RoomPermissions::NONE, |(_, _, deny)| {
+                    RoomPermissions::ALL_ASSIGNABLE.difference(deny)
+                })
+        };
+        let (allow, deny) = if chained {
+            (
+                chain_regiven(
+                    &removed
+                        .iter()
+                        .map(|(node, allow, _)| (*node, *allow, gives_allow(*node)))
+                        .collect::<Vec<_>>(),
+                ),
+                chain_regiven(
+                    &removed
+                        .iter()
+                        .map(|(node, _, deny)| (*node, *deny, lifts_deny(*node)))
+                        .collect::<Vec<_>>(),
+                ),
+            )
+        } else {
+            (
+                removed
+                    .iter()
+                    .flat_map(|(node, allow, _)| {
+                        self.concurrent_regiven(subject, *node, *allow, versions, gives_allow)
+                    })
+                    .collect(),
+                removed
+                    .iter()
+                    .flat_map(|(node, _, deny)| {
+                        self.concurrent_regiven(subject, *node, *deny, versions, lifts_deny)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut merged: BTreeMap<(NodeId, NodeId), (RoomPermissions, RoomPermissions)> =
+            BTreeMap::new();
+        for (node, giver, bits) in allow {
+            let entry = merged
+                .entry((node, giver))
+                .or_insert((RoomPermissions::NONE, RoomPermissions::NONE));
+            entry.0 = entry.0.union(bits);
+        }
+        for (node, giver, bits) in deny {
+            let entry = merged
+                .entry((node, giver))
+                .or_insert((RoomPermissions::NONE, RoomPermissions::NONE));
+            entry.1 = entry.1.union(bits);
+        }
+        let mut regiven: Vec<_> = merged
+            .into_iter()
+            .map(|((node, giver), (allow, deny))| (node, giver, allow, deny))
+            .collect();
+        regiven
+            .sort_by_key(|(node, giver, ..)| (self.record(*node).id(), self.record(*giver).id()));
+        regiven
+    }
+
+    /// `regiven` in an order every arrival order shares: by the version's
+    /// operation id, then the restorer's (node ids follow arrival).
+    fn canonical_regiven(
+        &self,
+        mut regiven: Vec<(NodeId, NodeId, RoomPermissions)>,
+    ) -> Vec<(NodeId, NodeId, RoomPermissions)> {
+        regiven.sort_by_key(|(node, giver, _)| (self.record(*node).id(), self.record(*giver).id()));
+        regiven
+    }
+
+    /// The losses `regiven` makes of the versions `keep` admits, each with
+    /// the version that undid it.
+    fn regiven_override_losses(
+        &self,
+        regiven: &[(NodeId, NodeId, RoomPermissions, RoomPermissions)],
+        keep: impl Fn(NodeId) -> bool,
+    ) -> Vec<crate::PermissionOverrideLoss> {
+        regiven
+            .iter()
+            .filter(|(node, ..)| keep(*node))
+            .map(|(node, giver, allow, deny)| crate::PermissionOverrideLoss {
+                revocation_id: self.record(*node).id(),
+                dropped_allow: *allow,
+                added_deny: *deny,
+                restored_by: Some(self.record(*giver).id()),
+            })
+            .collect()
+    }
+
     /// ADR 0061: the effective override records of one override subject, a
     /// channel's or a category's.
     pub(super) fn override_versions_of(&self, subject: SubjectId) -> Vec<NodeId> {
@@ -1737,7 +1958,8 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let losses = versions
+        let regiven = self.override_regiven(subject, &versions, &removed, chain.is_some());
+        let mut losses: Vec<crate::PermissionOverrideLoss> = versions
             .iter()
             .filter_map(|node| {
                 dropped.get(node).map(
@@ -1745,10 +1967,12 @@ impl<'a> Ctx<'a> {
                         revocation_id: self.record(*node).id(),
                         dropped_allow: *dropped_allow,
                         added_deny: *added_deny,
+                        restored_by: None,
                     },
                 )
             })
             .collect();
+        losses.extend(self.regiven_override_losses(&regiven, |_| true));
         let chain_ref = |node: NodeId| self.graph.chains[self.graph.nodes[node].chain].chain_ref;
         let single_chain = versions
             .first()
@@ -1770,6 +1994,7 @@ impl<'a> Ctx<'a> {
             deny,
             had_allow,
             dropped,
+            regiven,
             losses,
             chain,
             single_chain,
@@ -2129,6 +2354,7 @@ impl<'a> Ctx<'a> {
                             revocation_id: self.record(version).id(),
                             dropped_allow: *dropped_allow,
                             added_deny: *added_deny,
+                            restored_by: None,
                         },
                     )
             })
@@ -2153,7 +2379,8 @@ impl<'a> Ctx<'a> {
                 Kept::Cuts => crate::scoped_space::judge::RecordVerdict::Cuts,
             }
         };
-        let (allow_kept, _, deny_kept, _) = layer.at(&verdict);
+        // The as-of reading the suffix answer mirrors: dropped bits alone.
+        let (allow_kept, _, deny_kept, _) = layer.at(&verdict, &|_| false);
         (allow_kept, deny_kept)
     }
 
@@ -3246,6 +3473,7 @@ impl<'a> Ctx<'a> {
             assert_eq!(snapshot.maxima, folded.maxima, "role maxima");
             assert_eq!(snapshot.chain, folded.chain, "role chain");
             assert_eq!(snapshot.last, folded.last, "role last version");
+            assert_eq!(snapshot.regiven, folded.regiven, "role regiven");
         }
         self.cuts.memo.keep_role(self.graph, role, kept);
         self.cuts.memo.put(
@@ -3335,6 +3563,41 @@ impl<'a> Ctx<'a> {
             .filter(|node| matches!(self.record(**node).action, Action::RoleUpdated(_)))
             .filter_map(|node| dropped.get(node).map(|bits| (*node, *bits)))
             .collect();
+        let gives = |node: NodeId| {
+            if matches!(
+                self.record(node).action,
+                Action::RoleDefined(_) | Action::RoleUpdated(_)
+            ) {
+                self.mask_of(node)
+            } else {
+                RoomPermissions::NONE
+            }
+        };
+        let regiven = match &chain {
+            Some(_) => chain_regiven(
+                &versions
+                    .iter()
+                    .map(|node| (*node, self.removed_bits(*node), gives(*node)))
+                    .collect::<Vec<_>>(),
+            ),
+            None => {
+                let mut regiven: Vec<_> = writes
+                    .iter()
+                    .flat_map(|node| {
+                        self.concurrent_regiven(
+                            subject,
+                            *node,
+                            self.removed_bits(*node),
+                            &writes,
+                            gives,
+                        )
+                    })
+                    .collect();
+                regiven.sort_unstable();
+                regiven
+            }
+        };
+        let regiven = self.canonical_regiven(regiven);
         let last = versions.last().copied();
         let snapshot = Arc::new(RoleSnapshot {
             #[cfg(test)]
@@ -3347,6 +3610,7 @@ impl<'a> Ctx<'a> {
             #[cfg(test)]
             dropped,
             reductions,
+            regiven,
             chain,
             last,
         });
@@ -3480,6 +3744,24 @@ impl<'a> Ctx<'a> {
             .unwrap_or(RoomPermissions::NONE);
         snapshot.maxima = maxima;
         snapshot.had = snapshot.had.union(given_again);
+        // ADR 0066: a kept reduction's bits a new write gives back, and a
+        // new update's a later new write does, are given back by the first
+        // new write to give each; bits given back before keep their giver.
+        let mut items: Vec<(NodeId, RoomPermissions, RoomPermissions)> = snapshot
+            .reductions
+            .iter()
+            .map(|(update, bits)| (*update, *bits, RoomPermissions::NONE))
+            .collect();
+        items.extend(fresh.iter().map(|node| {
+            let gives = if is_write(*node) {
+                self.mask_of(*node)
+            } else {
+                RoomPermissions::NONE
+            };
+            (*node, self.removed_bits(*node), gives)
+        }));
+        snapshot.regiven.extend(chain_regiven(&items));
+        snapshot.regiven = self.canonical_regiven(std::mem::take(&mut snapshot.regiven));
         if snapshot
             .reductions
             .iter()
@@ -3717,9 +3999,22 @@ impl<'a> Ctx<'a> {
         seen.difference(action.permissions)
     }
 
-    /// Every reduction of `role` with bits to take, as (update, bits).
-    pub(super) fn reductions(&self, role: RoomOperationId) -> Vec<(NodeId, RoomPermissions)> {
-        self.role_snapshot(role).reductions.clone()
+    /// Every reduction of `role` with bits to take, as (update, bits,
+    /// restorer): `None` for bits no later write gave back, else the write
+    /// that did (ADR 0066).
+    pub(super) fn reductions(&self, role: RoomOperationId) -> Vec<ReductionLoss> {
+        let snapshot = self.role_snapshot(role);
+        snapshot
+            .reductions
+            .iter()
+            .map(|(update, bits)| (*update, *bits, None))
+            .chain(
+                snapshot
+                    .regiven
+                    .iter()
+                    .map(|(update, giver, bits)| (*update, *bits, Some(*giver))),
+            )
+            .collect()
     }
 
     /// The named versions' masks: intersected, and united.
@@ -3740,32 +4035,28 @@ impl<'a> Ctx<'a> {
         (mask, ever)
     }
 
-    /// The reductions of `role` none of `versions` had seen.
-    fn unseen_reductions(
-        &self,
-        role: RoomOperationId,
-        versions: &[NodeId],
-    ) -> Vec<(NodeId, RoomPermissions)> {
+    /// The reductions of `role` none of `versions` had seen, as
+    /// [`Self::reductions`] lists them.
+    fn unseen_reductions(&self, role: RoomOperationId, versions: &[NodeId]) -> Vec<ReductionLoss> {
         let snapshot = self.role_snapshot(role);
-        let unseen: Vec<(NodeId, RoomPermissions)> = snapshot
+        let reductions = self.reductions(role);
+        let unseen: Vec<ReductionLoss> = snapshot
             .chain
             .as_ref()
             .and_then(|positions| {
                 let start = chain_suffix_start(positions, versions)?;
                 Some(
-                    snapshot
-                        .reductions
+                    reductions
                         .iter()
-                        .filter(|(update, _)| positions.get(update).is_some_and(|at| *at >= start))
+                        .filter(|(update, ..)| positions.get(update).is_some_and(|at| *at >= start))
                         .copied()
                         .collect::<Vec<_>>(),
                 )
             })
             .unwrap_or_else(|| {
-                snapshot
-                    .reductions
+                reductions
                     .iter()
-                    .filter(|(update, _)| {
+                    .filter(|(update, ..)| {
                         !versions.iter().any(|version| {
                             version == update
                                 || self.dominates(*version, SubjectId::Role(role), *update)
@@ -3776,10 +4067,9 @@ impl<'a> Ctx<'a> {
             });
         #[cfg(test)]
         if rule_memo_cross_check() {
-            let oracle: Vec<(NodeId, RoomPermissions)> = snapshot
-                .reductions
+            let oracle: Vec<ReductionLoss> = reductions
                 .iter()
-                .filter(|(update, _)| {
+                .filter(|(update, ..)| {
                     !versions.iter().any(|version| {
                         version == update
                             || self.dominates(*version, SubjectId::Role(role), *update)
@@ -3803,8 +4093,10 @@ impl<'a> Ctx<'a> {
     ) -> RoomPermissions {
         self.unseen_reductions(role, versions)
             .into_iter()
-            .filter(|(update, _)| self.takes_at(node, at, *update))
-            .fold(RoomPermissions::NONE, |bits, (_, taken)| bits.union(taken))
+            .filter(|(update, _, giver)| giver.is_none() && self.takes_at(node, at, *update))
+            .fold(RoomPermissions::NONE, |bits, (_, taken, _)| {
+                bits.union(taken)
+            })
     }
 
     /// The subject a role assignment or Admin appointment writes.
@@ -3856,35 +4148,36 @@ impl<'a> Ctx<'a> {
     }
 
     /// Every loss of a role assignment or Admin appointment that stands at
-    /// it, as (loss, bits, reduction): its removals, its role's deletions,
-    /// and `reductions`, each unless the grant had seen it or it had seen a
-    /// denial ending the grant's incarnation (today's `ScopedLossIndex`).
+    /// it, as (loss, bits, reduction, restorer): its removals, its role's
+    /// deletions, and `reductions` (with the write that gave their bits back,
+    /// ADR 0066), each unless the grant had seen it or it had seen a denial
+    /// ending the grant's incarnation (today's `ScopedLossIndex`).
     pub(super) fn grant_losses(
         &self,
         grant: NodeId,
         role: Option<RoomOperationId>,
         account: AccountId,
         incarnation: NodeId,
-        reductions: Vec<(NodeId, RoomPermissions)>,
-    ) -> Vec<(NodeId, RoomPermissions, bool)> {
-        let mut losses: Vec<(NodeId, RoomPermissions, bool)> = self
+        reductions: Vec<ReductionLoss>,
+    ) -> Vec<(NodeId, RoomPermissions, bool, Option<NodeId>)> {
+        let mut losses: Vec<(NodeId, RoomPermissions, bool, Option<NodeId>)> = self
             .removals(grant)
             .into_iter()
-            .map(|removal| (removal, RoomPermissions::ALL_ASSIGNABLE, false))
+            .map(|removal| (removal, RoomPermissions::ALL_ASSIGNABLE, false, None))
             .collect();
         if let Some(role) = role {
             losses.extend(
                 self.deletions(role)
                     .into_iter()
-                    .map(|deletion| (deletion, RoomPermissions::ALL_ASSIGNABLE, false)),
+                    .map(|deletion| (deletion, RoomPermissions::ALL_ASSIGNABLE, false, None)),
             );
             losses.extend(
                 reductions
                     .into_iter()
-                    .map(|(update, bits)| (update, bits, true)),
+                    .map(|(update, bits, giver)| (update, bits, true, giver)),
             );
         }
-        losses.retain(|(loss, _, _)| {
+        losses.retain(|(loss, ..)| {
             !self.grant_saw(grant, *loss, role) && !self.saw_ending(*loss, account, incarnation)
         });
         losses
@@ -3993,11 +4286,7 @@ impl<'a> Ctx<'a> {
         &self,
         named: &Named,
         genesis: RoomPermissions,
-    ) -> (
-        RoomPermissions,
-        RoomPermissions,
-        Vec<(NodeId, RoomPermissions)>,
-    ) {
+    ) -> (RoomPermissions, RoomPermissions, Vec<ReductionLoss>) {
         let masks = named
             .everyone
             .iter()
@@ -4019,7 +4308,7 @@ impl<'a> Ctx<'a> {
     /// The Everyone losses `named` had not seen, with their bits, in bucket
     /// order. A chain's unseen versions are its suffix after the newest named
     /// one, so a reader past that cut costs one lookup (rules lane R1).
-    fn everyone_unseen(&self, named: &Named) -> Vec<(NodeId, RoomPermissions)> {
+    fn everyone_unseen(&self, named: &Named) -> Vec<ReductionLoss> {
         let snapshot = self.everyone_snapshot();
         let unseen: Vec<NodeId> = snapshot
             .chain
@@ -4047,13 +4336,24 @@ impl<'a> Ctx<'a> {
                     })
                     .collect()
             });
-        let losses: Vec<(NodeId, RoomPermissions)> = unseen
-            .into_iter()
-            .filter_map(|loss| snapshot.dropped.get(&loss).map(|dropped| (loss, *dropped)))
-            .collect();
+        let entries = |loss: NodeId| {
+            snapshot
+                .dropped
+                .get(&loss)
+                .map(|dropped| (loss, *dropped, None))
+                .into_iter()
+                .chain(
+                    snapshot
+                        .regiven
+                        .iter()
+                        .filter(move |(version, ..)| *version == loss)
+                        .map(|(version, giver, bits)| (*version, *bits, Some(*giver))),
+                )
+        };
+        let losses: Vec<ReductionLoss> = unseen.into_iter().flat_map(entries).collect();
         #[cfg(test)]
         if rule_memo_cross_check() {
-            let oracle: Vec<(NodeId, RoomPermissions)> = snapshot
+            let oracle: Vec<ReductionLoss> = snapshot
                 .versions
                 .iter()
                 .copied()
@@ -4062,7 +4362,7 @@ impl<'a> Ctx<'a> {
                         version == loss || self.dominates(*version, SubjectId::Everyone, *loss)
                     })
                 })
-                .filter_map(|loss| snapshot.dropped.get(&loss).map(|dropped| (loss, *dropped)))
+                .flat_map(entries)
                 .collect();
             assert_eq!(losses, oracle, "Everyone unseen losses");
         }
@@ -4074,8 +4374,8 @@ impl<'a> Ctx<'a> {
     fn everyone_taken_bits(&self, node: NodeId, at: NodeId, named: &Named) -> RoomPermissions {
         self.everyone_unseen(named)
             .into_iter()
-            .filter(|(loss, _)| self.takes_at(node, at, *loss))
-            .fold(RoomPermissions::NONE, |bits, (_, dropped)| {
+            .filter(|(loss, _, restorer)| restorer.is_none() && self.takes_at(node, at, *loss))
+            .fold(RoomPermissions::NONE, |bits, (_, dropped, _)| {
                 bits.union(dropped)
             })
     }
@@ -4139,21 +4439,25 @@ impl<'a> Ctx<'a> {
                     })
                     .collect()
             });
-        let losses = unseen
-            .into_iter()
+        let mut losses: Vec<crate::PermissionOverrideLoss> = unseen
+            .iter()
             .filter_map(|loss| {
                 snapshot
                     .dropped
-                    .get(&loss)
+                    .get(loss)
                     .map(
                         |(dropped_allow, added_deny)| crate::PermissionOverrideLoss {
-                            revocation_id: self.record(loss).id(),
+                            revocation_id: self.record(*loss).id(),
                             dropped_allow: *dropped_allow,
                             added_deny: *added_deny,
+                            restored_by: None,
                         },
                     )
             })
             .collect();
+        losses.extend(
+            self.regiven_override_losses(&snapshot.regiven, |version| unseen.contains(&version)),
+        );
         crate::PermissionOverrideLayer {
             active: true,
             allow: allow.unwrap_or(RoomPermissions::NONE),
@@ -4414,6 +4718,18 @@ impl<'a> Ctx<'a> {
                 self.record_kept(loss, channel, author, node)
             }
         };
+        // ADR 0066: a write that gave back what a reduction took is a new
+        // grant of those bits, reaching the record as a grant would.
+        let record_at = self.record(node).body().created_at_ms;
+        let restore_reaches = |giver: NodeId| {
+            crate::scoped_space::judge::grant_before_ms(self.record(giver).body().created_at_ms)
+                .is_none_or(|before| record_at > before)
+        };
+        let restored = |kept: Kept, giver: Option<NodeId>| match kept {
+            Kept::Cuts if giver.is_some_and(restore_reaches) => Kept::Keeps,
+            kept => kept,
+        };
+        let reaches = |id: RoomOperationId| self.lookup(id).is_some_and(restore_reaches);
         let (default, everyone_had, everyone_losses) = self.named_everyone(named, default);
         let mut had = everyone_had;
         for grant in &named.grants {
@@ -4446,8 +4762,8 @@ impl<'a> Ctx<'a> {
         let mut kept_admin = false;
         let mut reach_admin = false;
         let (mut kept, mut reach) = (default, default);
-        for (loss, bits) in everyone_losses {
-            match kept_by(loss) {
+        for (loss, bits, giver) in everyone_losses {
+            match restored(kept_by(loss), giver) {
                 Kept::Keeps => {}
                 Kept::Missing => kept = kept.difference(bits),
                 Kept::Cuts => {
@@ -4468,10 +4784,10 @@ impl<'a> Ctx<'a> {
                 ),
             };
             let (mut cut, mut missing) = (RoomPermissions::NONE, RoomPermissions::NONE);
-            for (loss, bits, _) in
+            for (loss, bits, _, giver) in
                 self.grant_losses(grant.node, grant.role, author, incarnation, reductions)
             {
-                match kept_by(loss) {
+                match restored(kept_by(loss), giver) {
                     Kept::Keeps => {}
                     Kept::Missing => missing = missing.union(bits),
                     Kept::Cuts => cut = cut.union(bits),
@@ -4496,7 +4812,7 @@ impl<'a> Ctx<'a> {
         // ADR 0061: as of the record, once per standing.
         let source = super::state::inherited_category_at(self, node, channel);
         let everyone = self.named_override_layer(channel, Target::Everyone, named, source);
-        let (ak, ar, dk, dr) = everyone.at(&verdict);
+        let (ak, ar, dk, dr) = everyone.at(&verdict, &reaches);
         if !kept_admin {
             kept = kept.difference(dk).union(ak);
         }
@@ -4513,17 +4829,17 @@ impl<'a> Ctx<'a> {
         for grant in &named.grants {
             let Some(role_id) = grant.role else { continue };
             let layer = self.named_override_layer(channel, Target::Role { role_id }, named, source);
-            let (ak, ar, dk, dr) = layer.at(&verdict);
+            let (ak, ar, dk, dr) = layer.at(&verdict, &reaches);
             had = had.union(layer.had_allow);
             let losses = self.grant_losses(grant.node, grant.role, author, incarnation, Vec::new());
             let role_kept = losses
                 .iter()
-                .filter(|(_, _, reduction)| !*reduction)
-                .all(|(loss, _, _)| matches!(kept_by(*loss), Kept::Keeps));
+                .filter(|(_, _, reduction, _)| !*reduction)
+                .all(|(loss, ..)| matches!(kept_by(*loss), Kept::Keeps));
             let role_reach = losses
                 .iter()
-                .filter(|(_, _, reduction)| !*reduction)
-                .all(|(loss, _, _)| !matches!(kept_by(*loss), Kept::Cuts));
+                .filter(|(_, _, reduction, _)| !*reduction)
+                .all(|(loss, ..)| !matches!(kept_by(*loss), Kept::Cuts));
             if role_kept {
                 role_ak = role_ak.union(ak);
                 role_dr = role_dr.union(dr);
@@ -4574,7 +4890,7 @@ impl<'a> Ctx<'a> {
         let losses_of = |grant: &NamedGrant| -> Vec<NodeId> {
             self.grant_losses(grant.node, grant.role, author, incarnation, Vec::new())
                 .into_iter()
-                .map(|(loss, _, _)| loss)
+                .map(|(loss, ..)| loss)
                 .collect()
         };
         for grant in &named.grants {
@@ -4769,6 +5085,24 @@ impl<'a> Ctx<'a> {
                 };
                 signed_at.is_some_and(|signed_at| signed_at > floor)
             })
+        {
+            return Some(reject(ScopedRejectReason::ClockBeforeParent));
+        }
+        // ADR 0066 section 7: a loss is never dated before its author's own
+        // previous record on its chain, so it cannot reach back past what
+        // that chain already signed. Honest authoring never does
+        // (`chain_stamp`).
+        if subject::is_loss(&record.action)
+            && let Some(previous) = record.body().previous_operation_id
+            && let Some(signed_at) = match self.lookup(previous) {
+                Some(previous) => Some(self.record(previous).body().created_at_ms),
+                None => self
+                    .graph
+                    .stubs
+                    .get(&previous)
+                    .map(|stub| stub.created_at_ms),
+            }
+            && signed_at > record.body().created_at_ms
         {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));
         }

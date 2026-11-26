@@ -173,6 +173,7 @@ mod tests {
             revocation_id: LOSS,
             bits: RoomPermissions::SEND_MESSAGE,
             reduction: true,
+            restored_by: None,
         }];
         view.times.insert(LOSS, loss_at);
         (view, chain(membership))
@@ -292,6 +293,7 @@ mod tests {
                     revocation_id: removal,
                     bits: RoomPermissions::SEND_MESSAGE,
                     reduction: false,
+                    restored_by: None,
                 }],
             ),
             grant(second, Vec::new()),
@@ -320,6 +322,80 @@ mod tests {
         assert!(
             sends(&judged_at(&view, chain, 5 * day)),
             "after the re-grant"
+        );
+    }
+
+    /// An Everyone mask that dropped `send_message` and gave it back later:
+    /// the restore is a new grant of the bit, so a post signed in the gap
+    /// stays refused, and the restore's time is one more threshold a chain
+    /// is compared against.
+    #[test]
+    fn a_mask_restore_starts_a_new_interval() {
+        let membership = RoomOperationId::from_bytes([31; 32]);
+        let restore = RoomOperationId::from_bytes([32; 32]);
+        let mut view = MembershipView::new(membership, member_mask());
+        view.losses = vec![GrantLoss {
+            revocation_id: LOSS,
+            bits: RoomPermissions::SEND_MESSAGE,
+            reduction: true,
+            restored_by: Some(restore),
+        }];
+        let day = 86_400_000;
+        view.times.insert(LOSS, 2 * day);
+        view.times.insert(restore, 4 * day);
+        let chain = chain(membership);
+        assert!(sends(&judged_at(&view, chain, day)), "before the reduction");
+        assert!(
+            !sends(&judged_at(&view, chain, 3 * day)),
+            "in the gap: the restore does not reach back"
+        );
+        assert!(
+            sends(&judged_at(&view, chain, 4 * day - ALLOWED_CLOCK_SKEW_MS)),
+            "the restore reaches the clock skew back"
+        );
+        assert!(
+            sends(&judged_at(&view, chain, 5 * day)),
+            "after the restore"
+        );
+        assert_eq!(
+            lane_time_thresholds(&view, &chain)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![
+                2 * day + ALLOWED_CLOCK_SKEW_MS,
+                4 * day - ALLOWED_CLOCK_SKEW_MS - 1
+            ]
+        );
+    }
+
+    /// The earliest write giving a bit back restores it; a bit nobody gave
+    /// back stays lost.
+    #[test]
+    fn split_restored_picks_the_earliest_giver_per_bit() {
+        use super::super::judge::split_restored;
+        let (early, late) = (
+            RoomOperationId::from_bytes([41; 32]),
+            RoomOperationId::from_bytes([42; 32]),
+        );
+        let removed = RoomPermissions::SEND_MESSAGE
+            .union(RoomPermissions::ATTACH_FILES)
+            .union(RoomPermissions::VIEW_CHANNEL);
+        let later = [
+            (
+                2_u8,
+                200,
+                late,
+                RoomPermissions::SEND_MESSAGE.union(RoomPermissions::ATTACH_FILES),
+            ),
+            (1_u8, 100, early, RoomPermissions::SEND_MESSAGE),
+        ];
+        assert_eq!(
+            split_restored(removed, &later, |a, b| a > b),
+            vec![
+                (None, RoomPermissions::VIEW_CHANNEL),
+                (Some(1), RoomPermissions::SEND_MESSAGE),
+                (Some(2), RoomPermissions::ATTACH_FILES),
+            ]
         );
     }
 

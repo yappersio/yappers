@@ -52,6 +52,7 @@ pub fn content_fingerprint<G: GovernanceView>(
             let mut entry = loss(grant_loss.revocation_id);
             entry.extend(mask_bytes(grant_loss.bits));
             entry.push(u8::from(grant_loss.reduction));
+            push_id(&mut entry, grant_loss.restored_by);
             entry
         }),
     );
@@ -87,6 +88,7 @@ pub fn content_fingerprint<G: GovernanceView>(
                     let mut entry = loss(override_loss.revocation_id);
                     entry.extend(mask_bytes(override_loss.dropped_allow));
                     entry.extend(mask_bytes(override_loss.added_deny));
+                    push_id(&mut entry, override_loss.restored_by);
                     entry
                 }),
             );
@@ -112,6 +114,7 @@ pub fn content_fingerprint<G: GovernanceView>(
                     let mut entry = loss(grant_loss.revocation_id);
                     entry.extend(mask_bytes(grant_loss.bits));
                     entry.push(u8::from(grant_loss.reduction));
+                    push_id(&mut entry, grant_loss.restored_by);
                     entry
                 });
                 push_set(&mut entry, losses);

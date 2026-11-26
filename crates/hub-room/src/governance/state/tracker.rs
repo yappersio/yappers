@@ -942,7 +942,7 @@ impl Book {
             });
         let graph = ctx.graph();
         let mut losses = BTreeSet::new();
-        for (loss, bits) in ctx.reductions(role_id) {
+        for (loss, bits, _) in ctx.reductions(role_id) {
             if ctx.loss_reaches_channels(Some(role_id), bits, |_| access_named) {
                 losses.insert(graph.nodes[loss].id());
             }
@@ -1845,7 +1845,7 @@ impl Book {
                     _ => continue,
                 };
                 let reductions = role.map(|role| ctx.reductions(role)).unwrap_or_default();
-                for (loss, bits, _) in
+                for (loss, bits, ..) in
                     ctx.grant_losses(grant, role, account, *incarnation, reductions)
                 {
                     let access_named = |role| self.access_roles.contains_key(&role);
@@ -2532,10 +2532,11 @@ fn grants_of(
         let losses = ctx
             .grant_losses(grant, role_id, account, incarnation, reductions)
             .into_iter()
-            .map(|(loss, bits, reduction)| GrantLoss {
+            .map(|(loss, bits, reduction, giver)| GrantLoss {
                 revocation_id: graph.nodes[loss].id(),
                 bits,
                 reduction,
+                restored_by: giver.map(|giver| graph.nodes[giver].id()),
             })
             .collect();
         grants.push(GrantLosses {
@@ -2577,6 +2578,7 @@ fn lost_ownerships(
                     revocation_id: graph.nodes[*taker].id(),
                     bits: RoomPermissions::ALL_ASSIGNABLE,
                     reduction: false,
+                    restored_by: None,
                 })
                 .collect(),
         });

@@ -91,7 +91,7 @@ pub use judge::{
 };
 pub use profile::{
     LaneChainOperations, LaneForks, LaneProfile, LaneSegment, LaneVerdict, lane_losses,
-    lane_profile,
+    lane_profile, lane_restores,
 };
 
 /// The Space's immutable founding facts: its founder -- its first owner,

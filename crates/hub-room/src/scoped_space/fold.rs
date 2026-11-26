@@ -836,22 +836,44 @@ fn everyone_layer(
         .fold(genesis, |mask, write| mask.union(write.allow));
     let losses = writes
         .iter()
-        .filter_map(|(id, write)| {
-            let restored = writes
-                .iter()
-                .filter(|(other_id, other)| *other_id != id && other.place.has_seen(&write.place))
-                .fold(RoomPermissions::NONE, |mask, (_, other)| {
-                    mask.union(other.allow)
-                });
-            let bits = write.removed_allow.difference(restored);
-            (bits != RoomPermissions::NONE).then_some(GrantLoss {
+        .flat_map(|(id, write)| {
+            let later = later_writes(writes, *id, |other| other.allow);
+            super::judge::split_restored(write.removed_allow, &later, |a, b| {
+                writes[&a].place.has_seen(&writes[&b].place)
+            })
+            .into_iter()
+            .map(|(restored_by, bits)| GrantLoss {
                 revocation_id: *id,
                 bits,
                 reduction: true,
+                restored_by,
             })
         })
         .collect();
     (standing, had, losses)
+}
+
+/// The writes among `writes` that had seen `id`'s, as
+/// [`super::judge::split_restored`] reads them, with the bits `gives` says
+/// each gives (ADR 0066).
+fn later_writes(
+    writes: &BTreeMap<RoomOperationId, ScopedPermissionWrite>,
+    id: RoomOperationId,
+    gives: impl Fn(&ScopedPermissionWrite) -> RoomPermissions,
+) -> Vec<(RoomOperationId, u64, RoomOperationId, RoomPermissions)> {
+    let place = &writes[&id].place;
+    writes
+        .iter()
+        .filter(|(other_id, other)| **other_id != id && other.place.has_seen(place))
+        .map(|(other_id, other)| {
+            (
+                *other_id,
+                other.place.created_at_ms,
+                *other_id,
+                gives(other),
+            )
+        })
+        .collect()
 }
 
 fn override_layer(
@@ -861,22 +883,39 @@ fn override_layer(
     let had_allow = writes
         .values()
         .fold(RoomPermissions::NONE, |mask, write| mask.union(write.allow));
+    let saw = |a: RoomOperationId, b: RoomOperationId| writes[&a].place.has_seen(&writes[&b].place);
     let losses = writes
         .iter()
-        .filter_map(|(id, write)| {
-            let (mut dropped_allow, mut added_deny) = (write.removed_allow, write.added_deny);
-            for (_, later) in writes
-                .iter()
-                .filter(|(other_id, other)| *other_id != id && other.place.has_seen(&write.place))
+        .flat_map(|(id, write)| {
+            let mut split: BTreeMap<Option<RoomOperationId>, (RoomPermissions, RoomPermissions)> =
+                BTreeMap::new();
+            let allow = later_writes(writes, *id, |later| later.allow);
+            for (restored_by, bits) in
+                super::judge::split_restored(write.removed_allow, &allow, saw)
             {
-                dropped_allow = dropped_allow.difference(later.allow);
-                added_deny = added_deny.intersection(later.deny);
+                let entry = split
+                    .entry(restored_by)
+                    .or_insert((RoomPermissions::NONE, RoomPermissions::NONE));
+                entry.0 = entry.0.union(bits);
             }
-            (dropped_allow != RoomPermissions::NONE || added_deny != RoomPermissions::NONE)
-                .then_some(super::judge::PermissionOverrideLoss {
-                    revocation_id: *id,
-                    dropped_allow,
-                    added_deny,
+            let deny = later_writes(writes, *id, |later| {
+                RoomPermissions::ALL_ASSIGNABLE.difference(later.deny)
+            });
+            for (restored_by, bits) in super::judge::split_restored(write.added_deny, &deny, saw) {
+                let entry = split
+                    .entry(restored_by)
+                    .or_insert((RoomPermissions::NONE, RoomPermissions::NONE));
+                entry.1 = entry.1.union(bits);
+            }
+            split
+                .into_iter()
+                .map(|(restored_by, (dropped_allow, added_deny))| {
+                    super::judge::PermissionOverrideLoss {
+                        revocation_id: *id,
+                        dropped_allow,
+                        added_deny,
+                        restored_by,
+                    }
                 })
         })
         .collect();
@@ -3171,6 +3210,17 @@ fn authorize_governance(
         Ok(decoded) => decoded,
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
+    // ADR 0066 section 7: a loss is never dated before its author's own
+    // previous record on its chain.
+    let body = &operation.unsigned.id_body;
+    if crate::governance::subject::is_loss(&decoded)
+        && body
+            .previous_operation_id
+            .and_then(|previous| state.admitted.get(&previous))
+            .is_some_and(|previous| previous.unsigned.id_body.created_at_ms > body.created_at_ms)
+    {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ClockBeforeParent);
+    }
     if let Some(genesis) = &state.genesis
         && let Some(restriction) = genesis.identity.group_restriction(operation, &decoded)
     {
@@ -5915,10 +5965,12 @@ struct RoleLosses {
 }
 
 /// One update of a role that dropped bits of the mask it had seen, and the
-/// ones of them no later write of the role gives again.
+/// ones of them no later write of the role gives again (`restored_by`
+/// `None`) or that one write gave back first (ADR 0066).
 struct RoleReduction {
     update_id: RoomOperationId,
     bits: RoomPermissions,
+    restored_by: Option<RoomOperationId>,
     place: ScopedSpacePlace,
 }
 
@@ -5929,21 +5981,32 @@ impl RoleLosses {
             .iter()
             .map(|(operation_id, write)| (*operation_id, write))
             .collect();
+        let by_id: BTreeMap<RoomOperationId, &ScopedRoleWrite> = writes.iter().copied().collect();
         let reductions = writes
             .iter()
-            .filter_map(|(update_id, update)| {
-                let given_again = writes
+            .flat_map(|(update_id, update)| {
+                let later: Vec<_> = writes
                     .iter()
                     .filter(|(other_id, other)| {
                         other_id != update_id && other.place.has_seen(&update.place)
                     })
-                    .fold(RoomPermissions::NONE, |mask, (_, other)| {
-                        mask.union(other.permissions)
-                    });
-                let bits = update.removed.difference(given_again);
-                (bits != RoomPermissions::NONE).then(|| RoleReduction {
+                    .map(|(other_id, other)| {
+                        (
+                            *other_id,
+                            other.place.created_at_ms,
+                            *other_id,
+                            other.permissions,
+                        )
+                    })
+                    .collect();
+                super::judge::split_restored(update.removed, &later, |a, b| {
+                    by_id[&a].place.has_seen(&by_id[&b].place)
+                })
+                .into_iter()
+                .map(|(restored_by, bits)| RoleReduction {
                     update_id: *update_id,
                     bits,
+                    restored_by,
                     place: update.place.clone(),
                 })
             })
@@ -6067,6 +6130,7 @@ impl ScopedLossIndex {
                         revocation_id: *removal_id,
                         bits: RoomPermissions::ALL_ASSIGNABLE,
                         reduction: false,
+                        restored_by: None,
                     });
                 }
             }
@@ -6085,6 +6149,7 @@ impl ScopedLossIndex {
                                 revocation_id: *deletion_id,
                                 bits: RoomPermissions::ALL_ASSIGNABLE,
                                 reduction: false,
+                                restored_by: None,
                             });
                         }
                     }
@@ -6094,6 +6159,7 @@ impl ScopedLossIndex {
                                 revocation_id: reduction.update_id,
                                 bits: reduction.bits,
                                 reduction: true,
+                                restored_by: reduction.restored_by,
                             });
                         }
                     }
@@ -6134,6 +6200,7 @@ impl ScopedLossIndex {
                         revocation_id: taker.record,
                         bits: RoomPermissions::ALL_ASSIGNABLE,
                         reduction: false,
+                        restored_by: None,
                     }],
                 },
             );
@@ -6575,8 +6642,18 @@ fn channel_standing(
         return lost();
     }
     let member = held.values().any(|sure| *sure);
+    // ADR 0066: a write that gave back what a reduction took reaches this
+    // record as a grant would, by its signed time.
+    let reaches = |restore_id: RoomOperationId| {
+        state
+            .record_created_at(restore_id)
+            .is_some_and(|created_at_ms| {
+                super::judge::grant_before_ms(created_at_ms)
+                    .is_none_or(|before| position.created_at_ms > before)
+            })
+    };
     let everyone = state.everyone_permissions();
-    let bits = everyone.bits(&verdict);
+    let bits = everyone.bits(&verdict, &reaches);
     let (mut kept, mut reach, mut had) = (bits.kept, bits.reach, everyone.had);
     let owned = state
         .enforced_owner()
@@ -6592,7 +6669,7 @@ fn channel_standing(
         let Some(sure) = held.get(&grant.membership_operation_id) else {
             continue;
         };
-        let bits = grant.bits(&verdict);
+        let bits = grant.bits(&verdict, &reaches);
         if *sure {
             kept = kept.union(bits.kept);
         }
@@ -6606,7 +6683,7 @@ fn channel_standing(
     if let Some(layer) =
         state.channel_permission_override(channel_id, RoomPermissionOverrideTarget::Everyone)
     {
-        let (ak, ar, dk, dr) = layer.at(&verdict);
+        let (ak, ar, dk, dr) = layer.at(&verdict, &reaches);
         if !kept_admin {
             kept = kept.difference(dk).union(ak);
         }
@@ -6642,7 +6719,7 @@ fn channel_standing(
         if let Some(layer) = state
             .channel_permission_override(channel_id, RoomPermissionOverrideTarget::Role { role_id })
         {
-            let (a, b, c, d) = layer.at(&verdict);
+            let (a, b, c, d) = layer.at(&verdict, &reaches);
             if role_kept {
                 ak = ak.union(a);
                 dr = dr.union(d);

@@ -142,6 +142,34 @@ pub fn lane_losses<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet
     losses
 }
 
+/// Every write that gave back bits a loss reaching `chain` had taken (ADR
+/// 0066): each is a new grant of those bits, compared by its signed time.
+pub fn lane_restores<G: GovernanceView>(
+    view: &G,
+    chain: &LaneChainId,
+) -> BTreeSet<RoomOperationId> {
+    let mut restores: BTreeSet<RoomOperationId> = view
+        .everyone_permissions()
+        .losses
+        .iter()
+        .filter_map(|loss| loss.restored_by)
+        .collect();
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let mut targets = BTreeSet::from([Target::Everyone]);
+    for grant in view.incarnation_grants(chain.account_id, chain.membership) {
+        restores.extend(grant.losses.iter().filter_map(|loss| loss.restored_by));
+        if let Some(role_id) = grant.role_id {
+            targets.insert(Target::Role { role_id });
+        }
+    }
+    for target in targets {
+        if let Some(layer) = view.channel_permission_override(chain.channel_id, target) {
+            restores.extend(layer.losses.iter().filter_map(|loss| loss.restored_by));
+        }
+    }
+    restores
+}
+
 /// The stored operations of one writer lane chain by position (ADR 0055
 /// plan slice S46b), which is all a fork verdict reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -533,6 +533,13 @@ struct ModelMessage {
     identity: RoomScopedMessageIdBody,
 }
 
+thread_local! {
+    /// How many milliseconds one history clock tick is: 1 by default, so
+    /// every history spans less than the loss window; a test that wants
+    /// content on both sides of a loss's window (ADR 0066) widens it.
+    static TICK_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
 /// Authors one random history on what the reducer admits of it (ADR 0055
 /// plan slice S34a): every step starts from a fold of the history built so
 /// far ([`HistoryBuilder::settle`]), and every operation it signs is applied
@@ -592,7 +599,7 @@ impl HistoryBuilder<'_> {
     /// Never earlier than anything a step can depend on, and shared by two
     /// consecutive steps, so equal `created_at_ms` ties occur.
     fn clock(&self) -> u64 {
-        1_000 + self.step as u64 / 2
+        1_000 + self.step as u64 / 2 * TICK_MS.with(std::cell::Cell::get)
     }
 
     fn devices_of(&self, account: AccountId) -> Vec<usize> {
@@ -2766,7 +2773,14 @@ fn profile_equals_per_op_judgment() {
     let cast = cast();
     let mut saw_split_profile = false;
     let mut saw_effective_content = false;
-    for seed in 1..=DEVICE_SEEDS {
+    // ADR 0066: a profile splits where a chain's positions fall on both
+    // sides of a loss's window, so the second pass spaces the steps a
+    // minute apart.
+    for (tick_ms, seed) in [1, 60_000]
+        .into_iter()
+        .flat_map(|tick_ms| (1..=DEVICE_SEEDS).map(move |seed| (tick_ms, seed)))
+    {
+        TICK_MS.with(|tick| tick.set(tick_ms));
         let (room, history) = random_mixed_history(&cast, seed, true, true, true, false, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         saw_split_profile |= assert_profile_equals_per_op_judgment(&state, &state, &history, seed);
@@ -2791,6 +2805,7 @@ fn profile_equals_per_op_judgment() {
             );
         }
     }
+    TICK_MS.with(|tick| tick.set(1));
     assert!(saw_split_profile, "no seed split a lane profile");
     assert!(
         saw_effective_content,

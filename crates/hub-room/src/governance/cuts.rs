@@ -923,13 +923,10 @@ impl Cuts {
 
 /// Why a loss that `cutter` suppresses has no effect: what `cutter` takes.
 fn reason(graph: &Graph, cutter: NodeId) -> ScopedRejectReason {
-    let taken = |action: &Action| match action {
+    match &graph.nodes[cutter].action {
         Action::Denial(_) => ScopedRejectReason::AfterDenialCutoff,
         Action::ChannelAccessRevoked(_) => ScopedRejectReason::ChannelAccessRevoked,
         _ => ScopedRejectReason::PermissionRevoked,
-    };
-    match &graph.nodes[cutter].action {
-        action => taken(action),
     }
 }
 

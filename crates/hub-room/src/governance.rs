@@ -333,7 +333,7 @@ mod sharded;
 mod state;
 mod store;
 mod stub;
-mod subject;
+pub(crate) mod subject;
 mod view;
 
 pub use author::{GovernanceDraft, GovernanceDraftError, acceptance_header};
