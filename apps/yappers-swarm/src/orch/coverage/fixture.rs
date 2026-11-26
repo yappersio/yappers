@@ -33,11 +33,16 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         if base.activity_ms > 150_000 { 12 } else { 10 }
     } else if rank == 35 {
         5
+    } else if rank == 58 {
+        // A five-member group, then a Space of every account: its live devices, one viewer
+        // and one hostile sender (`HUB_SWARM_APP_LIVE_ACCOUNTS`, default 14).
+        super::app_live::fixture_accounts()
     } else if rank == 41 {
         // The Space owner, the bot hosting the seeder, the seeding account, the late member
         // and the member the owner kicks while the account seeds.
         5
-    } else if rank == 38 {
+    } else if rank == 38 || rank == 59 {
+        // 59: the owner, the member, the mirror and the fresh joiner.
         4
     } else if rank == 48 {
         // The owner, the member it bans, the member it kicks and the outsider.
@@ -65,6 +70,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         || rank == 31
         || rank == 42
         || rank == 43
+        || rank == 60
         || (rank == 7 && base.activity_ms > 150_000)
     {
         3
@@ -268,6 +274,7 @@ mod isolation_tests {
             .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43])
             .chain(44..=48)
             .chain(50..=56)
+            .chain([58, 59, 60])
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
@@ -417,6 +424,10 @@ mod isolation_tests {
         assert_eq!(friendships(55), 2);
         assert_eq!(devices(56), [1, 1]);
         assert_eq!(friendships(56), 1);
+        assert_eq!(devices(59), [1, 1, 1, 1]);
+        assert_eq!(friendships(59), 3);
+        assert_eq!(devices(60), [1, 1, 1]);
+        assert_eq!(friendships(60), 2);
         for rank in 44..=48 {
             let plan = fixture_plan(&base, rank);
             assert!(

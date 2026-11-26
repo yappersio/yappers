@@ -80,11 +80,13 @@ pub(crate) fn ensure(
             Err(error) if tables::unknown(&error) => continue,
             Err(error) => return Err(error),
         };
-        if !row.holder_evidence || !quota::resident_scopes(&row)?.contains(&scope) {
+        let mut row = row;
+        if !quota::resident_scopes(&row)?.contains(&scope)
+            || !data::release_copy_tx(tx, &mut row, data::Release::Evict)?
+        {
             tables::remove(tx, schema::EVICTABLE, &key)?;
             continue;
         }
-        data::terminalize_copy_tx(tx, &row, false)?;
         budget.victims += 1;
         if quota::fits(&data::scope_usage(tx, scope)?, max_items, max_bytes, charge) {
             return Ok(());

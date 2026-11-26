@@ -29,11 +29,13 @@ pub const REPLY_OVERHEAD_BYTES: usize = 256;
 
 // abuse-and-capacity.md progress checks remain frequent within the fixed deadline.
 const PROGRESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+// Bodies are copied through a small scratch block so a declared length, or a
+// header-only frame, reserves no body bytes and allocates no body-sized buffer.
+const READ_CHUNK_BYTES: usize = 4 * 1024;
 
 mod receive_budget;
 pub use receive_budget::{
-    CONNECTION_RECEIVE_BYTES, RECEIVE_CHUNK_BYTES, ReceiveBudget, ReceivePermit,
-    SOURCE_RECEIVE_BYTES,
+    CONNECTION_RECEIVE_BYTES, ReceiveBudget, ReceivePermit, SOURCE_RECEIVE_BYTES,
 };
 
 /// Decoded envelope and semantic status together with its live byte reservation.
@@ -142,34 +144,26 @@ pub(super) async fn read_frame_limited_or_end<R: AsyncRead + Unpin + Send + ?Siz
     if received_bytes > maximum {
         return Err(ClientError::UnexpectedReply);
     }
-    let initial = length.min(RECEIVE_CHUNK_BYTES);
-    let mut permit = budget.reserve(
-        initial
-            .checked_add(FRAME_HEADER_LEN)
-            .ok_or(ClientError::Capacity)?,
-    )?;
+    // The header alone is admitted. Body reservations and allocations grow only
+    // with bytes that actually arrived, so a stalled declared length costs 16 B.
+    let mut permit = budget.reserve(FRAME_HEADER_LEN)?;
     let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(initial)
-        .map_err(|_| ClientError::Capacity)?;
-    bytes.resize(initial, 0);
+    let mut scratch = [0_u8; READ_CHUNK_BYTES];
     let mut read = 0;
     let mut tick = started + PROGRESS_GRACE;
     while read < length {
-        if read == bytes.len() {
-            let grow = (length - read).min(RECEIVE_CHUNK_BYTES);
-            permit.grow(budget, grow)?;
-            bytes
-                .try_reserve_exact(grow)
-                .map_err(|_| ClientError::Capacity)?;
-            bytes.resize(read.checked_add(grow).ok_or(ClientError::Capacity)?, 0);
-        }
-        let remaining = bytes.get_mut(read..).ok_or(ClientError::Capacity)?;
+        let wanted = (length - read).min(READ_CHUNK_BYTES);
+        let remaining = scratch.get_mut(..wanted).ok_or(ClientError::Capacity)?;
         tokio::select! {
             result = reader.read(remaining) => {
                 let count = result?;
                 if count == 0 { return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()); }
-                read += count;
+                permit.grow(budget, count)?;
+                bytes.try_reserve(count).map_err(|_| ClientError::Capacity)?;
+                bytes.extend_from_slice(
+                    scratch.get(..count).ok_or(ClientError::Capacity)?,
+                );
+                read = read.checked_add(count).ok_or(ClientError::Capacity)?;
             }
             _ = sleep_until(deadline) => return Err(ClientError::Timeout),
             _ = sleep_until(tick), if length >= MINIMUM_BYTES_PER_SECOND => {

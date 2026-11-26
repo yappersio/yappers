@@ -1834,6 +1834,9 @@ fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
     }
     // A mini app's live session rides a participation too (note 33, S7r4).
     super::app_realtime::end_on_lost_standing(app, room_id, &state);
+    // So does a Yapp's live session in a text channel the account no longer
+    // reads.
+    super::app_live::end_on_lost_standing(app, room_id, &state);
 }
 
 /// Whether admitting `operation` may change anyone's voice standing: a

@@ -138,6 +138,107 @@ fn owner_record_get_advances_activity_only_when_the_utc_day_changes() {
     );
 }
 
+/// A public authority-read capability is byte-bounded per grant and endpoint;
+/// repeating the same snapshot pages cannot force unbounded egress.
+#[test]
+fn public_authority_reads_are_bounded_per_grant_and_endpoint() {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        codec::{CanonicalBytes, encode_canonical_body},
+        mailbox::{
+            grants::{AuthorityReadGrant, GrantKind, GrantState, GrantUpdate},
+            provisioning::Plan,
+            requests::{GrantBatch, RecordReadProof},
+        },
+        wire::Ed25519Signature,
+    };
+    let mut plan = Plan::DEFAULT_CERTIFICATE;
+    plan.authority_budget_bytes = 8192;
+    let fixture = Fixture::with_plan(2, plan);
+    publish(
+        &fixture,
+        &publication(
+            &fixture,
+            RecordKind::ACCOUNT_AUTHORITY,
+            1,
+            1,
+            None,
+            &[vec![1; 512]],
+        ),
+    );
+    let id =
+        hub_crypto::mailbox::authority_read_id(fixture.allocation, fixture.writer.public_key())
+            .unwrap();
+    let grant = AuthorityReadGrant {
+        id,
+        read_key: fixture.writer.public_key().into_bytes(),
+        revision: 1,
+        state: GrantState::ACTIVE,
+        ext: Default::default(),
+    };
+    fixture
+        .store
+        .grant_batch(
+            &fixture.actors[1],
+            &fixture.context(1, 75),
+            &GrantBatch {
+                grants: BoundedVec::new(vec![
+                    CanonicalBytes::from_value(&GrantUpdate {
+                        kind: GrantKind::AUTHORITY_READ,
+                        id,
+                        payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+                        ext:
+                            hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new(
+                                fixture.writer.public_key().into_bytes(),
+                            ),
+                    })
+                    .unwrap(),
+                ])
+                .unwrap(),
+                ext: Default::default(),
+            },
+            fixture.clock,
+        )
+        .unwrap()
+        .into_outcome();
+    let context = fixture.context(1, 76);
+    let request = fixture
+        .writer
+        .sign_record_get(
+            id,
+            RecordGet {
+                kind: RecordKind::ACCOUNT_AUTHORITY,
+                record_id: None,
+                page_index: 0,
+                read_proof: Some(
+                    CanonicalBytes::from_value(&RecordReadProof {
+                        grant_id: id,
+                        signature: Ed25519Signature::from_bytes([0; 64]),
+                        ext: Default::default(),
+                    })
+                    .unwrap(),
+                ),
+                ext: Default::default(),
+            },
+            &context.exporter,
+            &context.request_id,
+        )
+        .unwrap();
+    for _ in 0..32 {
+        let reply = fixture
+            .store
+            .record_get(fixture.clock, None, &context, &request)
+            .unwrap();
+        assert_eq!(reply.page.as_slice(), &[1; 512]);
+    }
+    assert!(matches!(
+        fixture
+            .store
+            .record_get(fixture.clock, None, &context, &request),
+        Err(crate::StoreError::RetryLater)
+    ));
+}
+
 #[test]
 fn authority_read_grant_does_not_touch_an_unrelated_supplied_actor() {
     use hub_core::{

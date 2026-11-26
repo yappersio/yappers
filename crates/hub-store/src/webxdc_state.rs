@@ -276,6 +276,10 @@ pub struct WebxdcUpdate {
     /// The causal predecessors the author claimed and this device verified.
     pub seen: Vec<WebxdcSeen>,
     pub received_at_ms: u64,
+    /// The author's signed time (Yapps lane 2): a friend's packet or lane time, or this
+    /// device's clock for its own update. The DM history log carries it, so a copy is paced
+    /// and block-checked on what the author signed.
+    pub signed_at_ms: u64,
 }
 
 impl WebxdcUpdate {
@@ -986,6 +990,7 @@ struct SealedUpdateRow {
     author_device: DeviceId,
     author_serial: u64,
     received_at_ms: u64,
+    signed_at_ms: u64,
     sealed: Vec<u8>,
 }
 
@@ -1017,6 +1022,7 @@ fn encode_update(
         author_device: update.author_device,
         author_serial: update.author_serial,
         received_at_ms: update.received_at_ms,
+        signed_at_ms: update.signed_at_ms,
         sealed,
     })
     .map_err(|_| WebxdcStateError::Corrupt("update row could not be encoded"))?;
@@ -1057,6 +1063,7 @@ pub(crate) fn decode_update(
         summary: content.summary,
         seen: content.seen,
         received_at_ms: stored.received_at_ms,
+        signed_at_ms: stored.signed_at_ms,
     };
     update.validate()?;
     Ok(update)
@@ -1531,32 +1538,21 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(())
     }
 
-    /// Apply one update copied from this account's own device (the DM history
-    /// log or the sibling mailbox carrier). The author account is the local
-    /// account; the author device is the sibling that served it.
-    pub fn apply_sibling_update(
+    /// Apply one update a DM history entry copied (a sibling's log, the sibling mailbox
+    /// carrier, or a friend's history share), with its original author, device and signed
+    /// time (Yapps lane 2). The caller checked the author is this account or the
+    /// conversation's peer; a peer's update is paced on its signed time, dropped when this
+    /// account blocked the peer at that time, and deduped on the original author device and
+    /// sequence, whoever served it.
+    pub fn apply_copied_update(
         &self,
         key: &hub_crypto::WebxdcStorageKey,
         account: AccountId,
-        update: &hub_core::webxdc::DirectMessageAppUpdate,
-        author_device: DeviceId,
+        entry: &hub_core::dm_history::DmHistoryAppUpdate,
         admitted_at_ms: u64,
     ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
         let write = crate::durable_write(&self.store.database())?;
-        let outcome = append_update_in_write(
-            &write,
-            key,
-            account,
-            &update.instance,
-            account,
-            author_device,
-            update.serial,
-            update.payload.as_slice().to_vec(),
-            update.summary.as_str().to_owned(),
-            update.seen.as_slice().to_vec(),
-            admitted_at_ms,
-            None,
-        )?;
+        let outcome = apply_copied_update_in_write(&write, key, account, entry, admitted_at_ms)?;
         write.commit()?;
         Ok(outcome)
     }
@@ -2026,6 +2022,47 @@ pub(crate) fn receive_friend_update_in_write(
     )
 }
 
+/// [`WebxdcStateRepository::apply_copied_update`] inside `write`.
+pub(crate) fn apply_copied_update_in_write(
+    write: &redb::WriteTransaction,
+    key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    entry: &hub_core::dm_history::DmHistoryAppUpdate,
+    admitted_at_ms: u64,
+) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
+    let update = entry
+        .update()
+        .map_err(|_| WebxdcStateError::InvalidUpdate)?;
+    update
+        .validate_shape()
+        .map_err(|_| WebxdcStateError::InvalidUpdate)?;
+    if entry.author_account != account
+        && crate::account_blocks::sent_while_blocked_in_write(
+            write,
+            account,
+            entry.author_account,
+            entry.signed_at_ms,
+        )?
+    {
+        // Dropped at the original receipt too: no row, here as there.
+        return Ok(WebxdcUpdateOutcome::UnknownInstance);
+    }
+    append_update_in_write(
+        write,
+        key,
+        account,
+        &update.instance,
+        entry.author_account,
+        entry.author_device,
+        update.serial,
+        update.payload.as_slice().to_vec(),
+        update.summary.as_str().to_owned(),
+        update.seen.as_slice().to_vec(),
+        admitted_at_ms,
+        Some(entry.signed_at_ms),
+    )
+}
+
 /// Accept one verified update inside `write`. See [`WebxdcStateRepository::append_update`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_update_in_write(
@@ -2136,6 +2173,7 @@ pub(crate) fn append_update_in_write(
         summary,
         seen,
         received_at_ms,
+        signed_at_ms: signed_at_ms.unwrap_or(received_at_ms),
     };
     let row = encode_update(&update, seal_key, account, instance)?;
     let dedupe_key = author_key(
@@ -2232,6 +2270,20 @@ pub(crate) fn append_update_in_write(
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
+    // Yapps lane 2 (review 5.6): every stored DM update, whichever side wrote it and however
+    // it came (authored, received, replayed from waiting, copied from a sibling or a share),
+    // gets its DM history row in this same write, so any device of the account serves both
+    // sides to a later one.
+    if let Some(peer) = record.dm_peer() {
+        crate::message_archive::append_app_update_log_in_write(
+            write,
+            account,
+            peer,
+            *instance,
+            local_serial,
+        )
+        .map_err(|_| WebxdcStateError::Corrupt("the update's history row could not be written"))?;
+    }
     Ok(WebxdcUpdateOutcome::Inserted {
         serial: local_serial,
     })
@@ -3488,7 +3540,237 @@ mod tests {
             panic!("the page names the app update");
         };
         let opened = update.open(test_device()).unwrap();
-        assert_eq!(opened.payload.as_slice(), br#"{"n":1}"#);
-        assert_eq!(opened.summary.as_str(), "vote");
+        assert_eq!(opened.author_account, ACCOUNT);
+        let body = opened.update().unwrap();
+        assert_eq!(body.payload.as_slice(), br#"{"n":1}"#);
+        assert_eq!(body.summary.as_str(), "vote");
+    }
+
+    /// The DM history app-update entries of `store`'s log, opened.
+    fn history_updates(store: &Store) -> Vec<hub_core::dm_history::DmHistoryAppUpdate> {
+        store
+            .message_archive()
+            .history_page(ACCOUNT, 0, 64, 1_048_576)
+            .unwrap()
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                crate::MessageArchiveHistoryEntry::AppUpdate { update, .. } => {
+                    Some(update.open(test_device()).unwrap())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The peer's update `serial` as its friend packet would bring it.
+    fn receive_peer(
+        store: &Store,
+        serial: u64,
+        payload: &str,
+        signed_at_ms: u64,
+    ) -> WebxdcUpdateOutcome {
+        store
+            .webxdc_state()
+            .append_update(
+                test_key(),
+                ACCOUNT,
+                &INSTANCE,
+                PEER,
+                OTHER_DEVICE,
+                serial,
+                payload.as_bytes().to_vec(),
+                String::new(),
+                Vec::new(),
+                signed_at_ms,
+                Some(signed_at_ms),
+            )
+            .unwrap()
+    }
+
+    fn copied(
+        author: AccountId,
+        device: DeviceId,
+        serial: u64,
+        payload: &str,
+        signed_at_ms: u64,
+    ) -> hub_core::dm_history::DmHistoryAppUpdate {
+        let body = hub_core::webxdc::DirectMessageAppUpdate {
+            version: hub_core::wire::WireVersion::new(),
+            instance: *INSTANCE,
+            serial,
+            payload: hub_core::bounded::BoundedBytes::new(payload.as_bytes().to_vec()).unwrap(),
+            summary: hub_core::bounded::BoundedString::new(String::new()).unwrap(),
+            seen: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        };
+        hub_core::dm_history::DmHistoryAppUpdate::new(author, device, signed_at_ms, &body).unwrap()
+    }
+
+    /// Yapps lane 2 (review 5.6): an update received from the peer gets its DM history row
+    /// in the write that stores it, with the peer as its author and its signed time.
+    #[test]
+    fn a_received_app_update_gets_a_history_row_in_its_receipts_write() {
+        let (store, _temp) = open();
+        assert!(matches!(
+            receive_peer(&store, 1, r#"{"move":"e4"}"#, 2_000),
+            WebxdcUpdateOutcome::Inserted { .. }
+        ));
+        let rows = history_updates(&store);
+        assert_eq!(rows.len(), 1, "the received update has its history row");
+        assert_eq!(rows[0].author_account, PEER);
+        assert_eq!(rows[0].author_device, OTHER_DEVICE);
+        assert_eq!(rows[0].signed_at_ms, 2_000);
+        assert_eq!(
+            rows[0].update().unwrap().payload.as_slice(),
+            br#"{"move":"e4"}"#
+        );
+    }
+
+    /// A later paired device gets both sides: 40 alternating updates, 20 by this account and
+    /// 20 by the peer, served from one device's log and applied on a fresh one, keep their
+    /// original authors.
+    #[test]
+    fn a_later_paired_device_gets_both_sides_of_a_dm_app() {
+        let (first, _first_temp) = open();
+        for n in 0..20_u64 {
+            let at = 1_000 + n * 4_000;
+            let crate::WebxdcAuthorOutcome::Authored { .. } = first
+                .message_archive()
+                .author_app_update(
+                    ACCOUNT,
+                    PEER,
+                    &INSTANCE,
+                    DEVICE,
+                    test_key(),
+                    format!(r#"{{"mine":{n}}}"#).into_bytes(),
+                    String::new(),
+                    Vec::new(),
+                    at,
+                )
+                .unwrap()
+            else {
+                panic!("own update {n} is authored");
+            };
+            assert!(matches!(
+                receive_peer(&first, n + 1, &format!(r#"{{"theirs":{n}}}"#), at + 2_000),
+                WebxdcUpdateOutcome::Inserted { .. }
+            ));
+        }
+        let rows = history_updates(&first);
+        assert_eq!(rows.len(), 40);
+        let (fresh, _fresh_temp) = open();
+        for row in &rows {
+            assert!(matches!(
+                fresh
+                    .webxdc_state()
+                    .apply_copied_update(test_key(), ACCOUNT, row, 200_000)
+                    .unwrap(),
+                WebxdcUpdateOutcome::Inserted { .. }
+            ));
+        }
+        let held = fresh
+            .webxdc_state()
+            .updates(test_key(), ACCOUNT, &INSTANCE, 0, 100)
+            .unwrap();
+        assert_eq!(held.len(), 40);
+        assert_eq!(
+            held.iter()
+                .filter(|update| update.author_account == PEER)
+                .count(),
+            20,
+            "the peer's updates keep the peer as author"
+        );
+        assert_eq!(
+            held.iter()
+                .filter(|update| update.author_account == ACCOUNT && update.author_device == DEVICE)
+                .count(),
+            20,
+            "this account's keep their original device"
+        );
+        // The fresh device serves both sides on in turn.
+        assert_eq!(history_updates(&fresh).len(), 40);
+    }
+
+    /// The same peer update from the mailbox and from a sibling's copy is one row: copies
+    /// dedupe on the original author device and sequence, whoever served them.
+    #[test]
+    fn the_same_update_from_the_mailbox_and_from_a_sibling_is_one_row() {
+        let (store, _temp) = open();
+        receive_peer(&store, 1, r#"{"a":1}"#, 2_000);
+        assert_eq!(
+            store
+                .webxdc_state()
+                .apply_copied_update(
+                    test_key(),
+                    ACCOUNT,
+                    &copied(PEER, OTHER_DEVICE, 1, r#"{"a":1}"#, 2_000),
+                    3_000,
+                )
+                .unwrap(),
+            WebxdcUpdateOutcome::Duplicate
+        );
+        assert_eq!(history_updates(&store).len(), 1);
+    }
+
+    /// A copied peer update is paced on its signed time, as its packet would have been.
+    #[test]
+    fn a_copied_peer_update_past_the_pace_is_refused() {
+        let (store, _temp) = open();
+        let far = hub_core::webxdc::webxdc_paced_sequences(2, 1) + 1;
+        assert_eq!(
+            store
+                .webxdc_state()
+                .apply_copied_update(
+                    test_key(),
+                    ACCOUNT,
+                    &copied(PEER, OTHER_DEVICE, far, r#"{"a":1}"#, 2),
+                    3_000,
+                )
+                .unwrap(),
+            WebxdcUpdateOutcome::TooFast
+        );
+        assert!(history_updates(&store).is_empty());
+    }
+
+    /// A copied update by a third account is not this conversation's.
+    #[test]
+    fn a_copied_update_by_a_third_account_is_refused() {
+        let (store, _temp) = open();
+        let stranger = AccountId::from_bytes([0x55; 32]);
+        assert!(matches!(
+            store.webxdc_state().apply_copied_update(
+                test_key(),
+                ACCOUNT,
+                &copied(stranger, OTHER_DEVICE, 1, r#"{"a":1}"#, 2_000),
+                3_000,
+            ),
+            Err(WebxdcStateError::AuthorNotInConversation)
+        ));
+    }
+
+    /// A removed app takes no copied update.
+    #[test]
+    fn a_removed_app_takes_no_copied_update() {
+        let (store, _temp) = open();
+        assert!(
+            store
+                .webxdc_state()
+                .remove_instance(ACCOUNT, &INSTANCE)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .webxdc_state()
+                .apply_copied_update(
+                    test_key(),
+                    ACCOUNT,
+                    &copied(PEER, OTHER_DEVICE, 1, r#"{"a":1}"#, 2_000),
+                    3_000,
+                )
+                .unwrap(),
+            WebxdcUpdateOutcome::UnknownInstance
+        );
+        assert!(history_updates(&store).is_empty());
     }
 }

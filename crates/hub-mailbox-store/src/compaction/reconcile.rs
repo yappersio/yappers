@@ -37,6 +37,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
     let mut bodies = 0_u64;
     let mut control = 0_u64;
     let mut record_bytes = 0_u64;
+    let mut record_allocations = 0_u64;
     let mut steady = 0_u64;
     walk(&tx, schema::ALLOCATIONS, b"", |key, bytes| {
         let allocation =
@@ -76,6 +77,11 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         records::verify(&tx, allocation, &usage)?;
         add(&mut control, usage.control_bytes)?;
         add(&mut record_bytes, usage.record_bytes)?;
+        if usage.record_bytes > 0 {
+            record_allocations = record_allocations
+                .checked_add(1)
+                .ok_or(StoreError::Integrity)?;
+        }
         add(&mut steady, usage.record_steady_bytes)
     })?;
     let mut observed_bodies = 0;
@@ -158,6 +164,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
     copies::verify_indexes(&tx)?;
     grants::verify_indexes(&tx)?;
     records::verify_indexes(&tx)?;
+    crate::pools::verify_index(&tx)?;
     // The store-wide request reserve equals every allocation's own charge.
     if crate::pools::total(&tx)? != crate::pools::sum_usage(&tx)? {
         return Err(StoreError::Integrity);
@@ -166,6 +173,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
     if u64::from(global.allocations) != allocations
         || global.control_bytes != control
         || global.record_bytes != record_bytes
+        || u64::from(global.record_allocations) != record_allocations
         || global.record_steady_bytes != steady
         || global.resident_body_bytes != resident_body_bytes
         || global.terminal_entries != terminals

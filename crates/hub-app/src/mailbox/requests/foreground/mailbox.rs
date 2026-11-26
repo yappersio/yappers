@@ -21,7 +21,7 @@ impl HubApp {
             .message_clock()
             .now_ms(hub_core::time::unix_now_ms_saturating());
         let claimed = self
-            .claim_mailbox_control(resources, opportunity, endpoint, device, now)
+            .claim_mailbox_control(resources, opportunity, endpoint, Arc::clone(&device), now)
             .await?;
         let mut report = ControlCompletion {
             pending: claimed.more,

@@ -1589,7 +1589,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::PollMessageNotEditable { .. } => ScopedErrorKind::PollMessageNotEditable,
         E::Pending { .. } => ScopedErrorKind::Busy,
         E::Rejected(_)
-        | E::InvalidVoiceChatTarget
+        | E::InvalidChannelChatTarget
         | E::NotInVoiceChannel
         | E::AccountBanned { .. }
         | E::RoleAlreadyAssigned { .. }

@@ -1133,6 +1133,32 @@ async fn open_impl(
     result
 }
 
+/// What My Yapps keeps of a bundle: its identity (BLAKE3, lowercase hex), its name (the
+/// manifest's, else the file name) and what it says about itself.
+pub(crate) struct YappSummary {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) author: Option<String>,
+}
+
+/// Check `bytes` as a Yapp bundle (the archive and manifest rules every open applies) and
+/// summarise it.
+pub(crate) fn yapp_summary(file_name: &str, bytes: &[u8]) -> Result<YappSummary, CommandError> {
+    let summary = archive::XdcArchive::summary(bytes)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let stem = file_name.strip_suffix(".xdc").unwrap_or(file_name);
+    Ok(YappSummary {
+        id: data_encoding::HEXLOWER.encode(&summary.bundle_hash),
+        name: summary
+            .manifest_name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| stem.to_owned()),
+        description: summary.metadata.description,
+        author: summary.metadata.author,
+    })
+}
+
 /// The main window event when the open Yapp stopped responding (a loop, a crash, its renderer
 /// gone): the host already closed it and let go of what it waited on; the pane offers Reload.
 pub(crate) const UNRESPONSIVE_EVENT: &str = "webxdc-unresponsive";

@@ -10,6 +10,9 @@
 mod fetch;
 mod format;
 mod key;
+mod link;
+
+pub(crate) use link::LinkedYapp;
 
 use std::sync::{Mutex, OnceLock};
 
@@ -20,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::account_host::Active;
 use crate::commands::CommandError;
 
-use self::format::{CatalogApp, CatalogAppView, CatalogError, Localized};
+use self::format::{CatalogApp, CatalogAppView, CatalogError};
 
 /// The verified list returned to the renderer.
 #[derive(Debug, Serialize)]
@@ -37,25 +40,6 @@ pub(crate) struct WebxdcCatalog {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CatalogFetchRequest {
     acknowledge_ip: bool,
-}
-
-/// The download request names only a signed app id, never a URL or hash.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CatalogDownloadRequest {
-    app_id: String,
-}
-
-/// The verified `.xdc`, ready for `webxdc_open`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WebxdcCatalogBundle {
-    id: String,
-    name: Localized,
-    version: String,
-    sha256: String,
-    size: u64,
-    bytes: Vec<u8>,
 }
 
 struct FetchedCatalog {
@@ -155,13 +139,12 @@ pub(crate) async fn webxdc_catalog_fetch(
     Ok(view)
 }
 
-/// Download one app from the signed entry and verify its exact size and SHA-256
-/// before returning any bytes.
-#[tauri::command]
-pub(crate) async fn webxdc_catalog_download(
-    state: Active,
-    request: CatalogDownloadRequest,
-) -> Result<WebxdcCatalogBundle, CommandError> {
+/// My Yapps: download one app of the catalog this account fetched, verified against its signed
+/// entry. Answers the app id, version and bytes.
+pub(crate) async fn download_catalog_app(
+    state: &crate::state::DesktopState,
+    app_id: &str,
+) -> Result<(String, String, Vec<u8>), CommandError> {
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("account_no_open"))?;
@@ -169,22 +152,35 @@ pub(crate) async fn webxdc_catalog_download(
         return Err(command_error(CatalogError::PrivacyRequired));
     }
     let app = session()
-        .stored_app(account, &request.app_id)
+        .stored_app(account, app_id)
         .map_err(command_error)?;
     check_downloadable(&app).map_err(command_error)?;
     let bytes = fetch::download_app(&app).await.map_err(command_error)?;
-    Ok(WebxdcCatalogBundle {
-        id: app.id,
-        name: app.name,
-        version: app.version,
-        sha256: app.sha256,
-        size: app.size,
-        bytes,
-    })
+    Ok((app.id, app.version, bytes))
+}
+
+/// The add link's source (`yappers://yapps/add?src=`): refused before any request unless it is
+/// a yappers.io update document or bundle, and only after this account answered the IP notice.
+pub(crate) async fn fetch_link(
+    state: &crate::state::DesktopState,
+    src: &str,
+    acknowledge_ip: bool,
+) -> Result<LinkedYapp, CommandError> {
+    link::link_kind(src).map_err(|_| CommandError::from_code("webxdc_link_invalid"))?;
+    let confirmed = if acknowledge_ip {
+        state.confirm_webxdc_catalog_ip()
+    } else {
+        state.webxdc_catalog_ip_confirmed()
+    };
+    if !confirmed {
+        return Err(command_error(CatalogError::PrivacyRequired));
+    }
+    link::fetch_link(src).await.map_err(command_error)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::format::Localized;
     use super::*;
 
     fn account(seed: u8) -> AccountId {

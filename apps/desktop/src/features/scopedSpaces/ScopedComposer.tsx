@@ -1,6 +1,7 @@
-import { ArrowUp, Blocks, CirclePlus, Paperclip, Plus } from "lucide-react";
+import { ArrowUp, CirclePlus, Paperclip, Plus } from "lucide-react";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
-import { openWebxdcAdd, useWebxdcStore } from "../webxdc/webxdcStore";
+import { useWebxdcStore } from "../webxdc/webxdcStore";
+import { YappsButton } from "../webxdc/YappsButton";
 import {
   drainWebxdcDraft,
   mergeWebxdcDraftText,
@@ -891,12 +892,6 @@ export function ScopedComposer({
           )
         }
         onAttach={editing !== null || !canAttach ? undefined : () => void pickAttachments()}
-        attachExtras={appsAllowed ? [{
-          id: "attach-app",
-          label: messages.webxdc.addApp,
-          icon: <Blocks aria-hidden="true" />,
-          onSelect: () => openWebxdcAdd({ kind: "channel", roomId: spaceId, channelId, name: channelName }),
-        }] : undefined}
         onCreatePoll={canPoll && editing === null && selection === null ? () => setPollOpen(true) : undefined}
         createPollLabel={text.pollCreate}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
@@ -937,8 +932,11 @@ export function ScopedComposer({
         inputRef={mergedInput}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
-        trailing={<ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
-          space={{ spaceId, canManageExpressions, canManageChannels }} />}
+        trailing={<>
+          {appsAllowed && <YappsButton chat={{ kind: "channel", roomId: spaceId, channelId, name: channelName }} />}
+          <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
+            space={{ spaceId, canManageExpressions, canManageChannels }} />
+        </>}
         onPaste={onPaste}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}
@@ -949,8 +947,8 @@ export function ScopedComposer({
           sending: text.sending,
           sent: text.sent,
           retry: text.retry,
-          attach: appsAllowed ? messages.webxdc.addMenu : text.attachFiles,
-          attachFiles: messages.webxdc.addFiles,
+          attach: text.attachFiles,
+          attachFiles: text.attachFiles,
           counter: (count, max) => text.counter(numbers.format(count), numbers.format(max)),
         }}
       />

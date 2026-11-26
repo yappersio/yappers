@@ -76,9 +76,7 @@ impl Stores {
                         .map_err(|e| e.to_string())?,
                 );
             }
-            let values: Vec<serde_json::Value> =
-                serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
+            let values = super::catalog_values(&path)?;
             sources.extend(values);
             services.push(Some(service));
         }
@@ -86,7 +84,8 @@ impl Stores {
         // The third store is available for an explicit switch, not initial signup.
         std::fs::write(
             &catalog,
-            serde_json::to_vec(&sources[..2]).map_err(|e| e.to_string())?,
+            serde_json::to_vec(&serde_json::json!({ "version": 1, "value": &sources[..2] }))
+                .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         let env = vec![

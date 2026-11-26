@@ -9,7 +9,7 @@ use hub_core::{
     wire::Ed25519PublicKey,
 };
 
-use crate::{PermanentCode, push::push_wake_batch_signing_message};
+use crate::{CodeSubject, PermanentCode, push::push_wake_batch_signing_message};
 
 use super::{
     scalar,
@@ -93,7 +93,11 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         "HOUSE_PREIMAGE_ROOT_GOVERNANCE",
         signature_preimage(SignatureDomain::RootGovernance, b"body").expect("house preimage"),
     ));
-    let code = PermanentCode::bind(&Ed25519PublicKey::from_bytes([3; 32]), &[4; 16]);
+    let code = PermanentCode::bind(
+        &Ed25519PublicKey::from_bytes([3; 32]),
+        &[4; 16],
+        CodeSubject::None,
+    );
     vectors.push(("PERMANENT_CODE_TEXT", code.encode().into_bytes()));
     vectors.push((
         "PUSH_WAKE_BATCH_SIGNING_MESSAGE",

@@ -398,6 +398,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ServerLinkRelayUnreachable { .. } => "server_link_relay_unreachable",
             DesktopStateError::RelayUnreachable { .. } => "relay_unreachable",
             DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
+            DesktopStateError::ReceiptSettingsUnavailable => "receipt_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
             DesktopStateError::SoundboardRateLimited { .. } => "soundboard_rate_limited",
             DesktopStateError::DmCall(kind) => kind.code(),

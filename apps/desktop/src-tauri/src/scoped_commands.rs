@@ -7,7 +7,9 @@
 use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::ScopedSpacesDashboardResponse;
-use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
+use crate::state::{
+    PresenceSettings, ReceiptSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
+};
 use crate::state::{
     ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
@@ -474,6 +476,24 @@ pub async fn set_presence_settings(
             share_status,
             typing_indicators,
         })
+        .await
+        .map_err(Into::into)
+}
+
+/// This account's delivery and read receipt choice.
+#[tauri::command]
+pub async fn get_receipt_settings(state: Active) -> Result<ReceiptSettings, CommandError> {
+    state.receipt_settings().map_err(Into::into)
+}
+
+/// Persists this account's receipt choice; owed work rechecks it before every send.
+#[tauri::command]
+pub async fn set_receipt_settings(
+    read_receipts: bool,
+    state: Active,
+) -> Result<ReceiptSettings, CommandError> {
+    state
+        .set_receipt_settings(ReceiptSettings { read_receipts })
         .await
         .map_err(Into::into)
 }

@@ -260,8 +260,13 @@ fn validate(
     local: IrohEndpointId,
     remote: IrohEndpointId,
 ) -> Result<(), RecoveryReadError> {
-    hub_crypto::verify_friend_recovery_read(request, local, remote)
-        .map_err(|_| RecoveryReadError::InvalidHistory)?;
+    hub_crypto::verify_friend_recovery_read(
+        request,
+        local,
+        remote,
+        hub_core::time::unix_now_ms_saturating(),
+    )
+    .map_err(|_| RecoveryReadError::InvalidHistory)?;
     let frame = frame(
         FriendRecoveryKind::READ,
         request.unsigned.request_id,

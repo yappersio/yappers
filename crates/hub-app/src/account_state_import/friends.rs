@@ -100,6 +100,10 @@ impl HubApp {
                         limit: 512,
                         ext: hub_core::friend_recovery::RecoveryReadExt {
                             friend_discovery: Some(true),
+                            expires_at_ms: Some(
+                                hub_core::time::unix_now_ms_saturating()
+                                    + hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS,
+                            ),
                             ..Default::default()
                         },
                     };

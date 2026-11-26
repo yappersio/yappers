@@ -4,6 +4,8 @@
 // holder sets the room's app, updates it keeping its data, or replaces it starting fresh (asked
 // first); in a ledger room nothing starts over, so Replace is not offered.
 
+import { useEffect, type ReactNode } from "react";
+
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -14,6 +16,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { WebxdcAppIcon } from "./WebxdcCard";
+import { chatLayoutKey, setAppRoomHasChat } from "./webxdcLayout";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import {
   appRoomInstance,
@@ -44,6 +47,7 @@ export function WebxdcAppRoom({
   selfName,
   nameOf,
   version,
+  chat: chatView,
 }: {
   roomId: string;
   channelId: string;
@@ -53,6 +57,8 @@ export function WebxdcAppRoom({
   nameOf(accountId: string): string;
   /** Moves whenever the channel's state does, so the room reads its pin again. */
   version: unknown;
+  /** The room's own chat (#214), shown beside the running Yapp; `null` while it is off. */
+  chat: ReactNode | null;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.webxdc;
@@ -61,6 +67,11 @@ export function WebxdcAppRoom({
   const available = useWebxdcStore((state) => state.available);
   const runner = useWebxdcStore((state) => state.runner);
   const chat: WebxdcChat = { kind: "room", roomId, channelId, name: channelName };
+  // The pane offers the chat strip only while the room has a chat.
+  const hasChat = chatView !== null;
+  useEffect(() => {
+    setAppRoomHasChat(chatLayoutKey(chat), hasChat);
+  }, [chat.roomId, chat.channelId, hasChat]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (room === undefined) {
     return <section {...scope("root")}><HubLoading size="panel" label={messages.common.loading} /></section>;
@@ -114,6 +125,20 @@ export function WebxdcAppRoom({
       tone: "danger",
     });
     if (result.status === "confirmed") install(false, true);
+  }
+
+  // While the Yapp runs, the room's page is its chat: beside the pane, or as the strip of a
+  // focused Yapp. With the chat off there is only the Yapp, and the page says so.
+  if (running) {
+    return (
+      <section {...scope("root")} data-state="running">
+        {chatView ?? (
+          <HubEmptyState art={<WebxdcAppIcon />} size="panel" title={pin.name} description={text.roomChatOff}
+            actions={<HubButton variant="secondary" onClick={() => void closeWebxdcRunner()}>{text.cardClose}</HubButton>}
+          />
+        )}
+      </section>
+    );
   }
 
   return (

@@ -158,6 +158,7 @@
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use hub_core::{
+    ids::{AccountId, RoomId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DISPLAY_NAME_BYTES},
     request_work::{SHORT_TICKET_EXTENSION_BYTES, ShortTicketExt, is_published_work_bits},
     wire::{Ed25519PublicKey, Ed25519Signature},
@@ -216,6 +217,62 @@ pub use permanent::PermanentCode;
 /// A code secret: drawn at random for each code (see the module doc).
 pub type ShortCodeSecret = [u8; SHORT_CODE_SECRET_BYTES];
 
+/// What a code stands for and is cryptographically bound to: a friend code names
+/// an account, a Space code names a Space, and a pairing code names neither.
+/// A publisher seed alone cannot rebind a live code to another subject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CodeSubject {
+    /// A pairing code, which stands for a one-off pairing transcript.
+    None,
+    /// A friend code: the account whose invite it stands for.
+    Account(AccountId),
+    /// A Space code: the Space whose invite or join link it stands for.
+    Room(RoomId),
+}
+
+impl CodeSubject {
+    /// The subject's exact byte width, its kind byte first.
+    pub const BYTES: usize = 33;
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Account(_) => 1,
+            Self::Room(_) => 2,
+        }
+    }
+
+    /// The subject's exact byte form, its kind byte first.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0_u8; Self::BYTES];
+        bytes[0] = self.tag();
+        let id = match self {
+            Self::None => return bytes,
+            Self::Account(account) => account.into_bytes(),
+            Self::Room(room) => room.into_bytes(),
+        };
+        bytes[1..].copy_from_slice(&id);
+        bytes
+    }
+
+    /// Reads a subject's exact byte form; `None` for another layout.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::BYTES {
+            return None;
+        }
+        let mut id = [0_u8; 32];
+        id.copy_from_slice(&bytes[1..]);
+        match bytes[0] {
+            0 if id == [0; 32] => Some(Self::None),
+            1 => Some(Self::Account(AccountId::from_bytes(id))),
+            2 => Some(Self::Room(RoomId::from_bytes(id))),
+            _ => None,
+        }
+    }
+}
+
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v1.sign";
@@ -244,10 +301,16 @@ const TAG_BYTES: usize = 16;
 const SEAL_OVERHEAD: usize = NONCE_BYTES + TAG_BYTES;
 const PUBLIC_KEY_BYTES: usize = 32;
 const SIGNATURE_BYTES: usize = 64;
-/// Version, kind, expiry, publisher key, code secret, signature and the
-/// label's length.
-const HEADER_BYTES: usize =
-    1 + 1 + 8 + PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES + SIGNATURE_BYTES + 1;
+/// Version, kind, expiry, subject, publisher key, code secret, signature and
+/// the label's length.
+const HEADER_BYTES: usize = 1
+    + 1
+    + 8
+    + CodeSubject::BYTES
+    + PUBLIC_KEY_BYTES
+    + SHORT_CODE_SECRET_BYTES
+    + SIGNATURE_BYTES
+    + 1;
 
 /// What a sealed ticket is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -382,13 +445,15 @@ pub struct ShortCode {
 
 impl ShortCode {
     /// The code `publisher` makes with `secret` for a ticket expiring at
-    /// `expires_at_ms`: the fingerprint the module doc describes.
+    /// `expires_at_ms` and standing for `subject`: the fingerprint the module
+    /// doc describes.
     pub fn bind(
         publisher: &Ed25519PublicKey,
         secret: &ShortCodeSecret,
         expires_at_ms: u64,
+        subject: CodeSubject,
     ) -> Result<Self, ShortCodeError> {
-        let tag = binding_tag(publisher, secret, expires_at_ms)?;
+        let tag = binding_tag(publisher, secret, expires_at_ms, subject)?;
         let mut leading = [0_u8; 8];
         leading.copy_from_slice(&tag[..8]);
         let value = u64::from_be_bytes(leading);
@@ -490,6 +555,8 @@ pub struct ShortTicket<'a> {
 pub struct OpenedShortTicket {
     pub kind: ShortTicketKind,
     pub ticket: Vec<u8>,
+    /// The account or Space the code for this ticket was bound to.
+    pub subject: CodeSubject,
     /// The publisher's display name, as it signed it.
     pub label: Option<String>,
     /// When the code stops standing for the ticket, if ever.
@@ -532,17 +599,20 @@ pub fn seal_short_ticket(
     code: &ShortCode,
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
+    subject: CodeSubject,
     ticket: &ShortTicket<'_>,
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, ShortCodeError> {
-    if ticket.expires_at_ms.is_none() {
-        return Err(ShortCodeError::Malformed);
+    let expires_at_ms = ticket.expires_at_ms.ok_or(ShortCodeError::Malformed)?;
+    if ShortCode::bind(&publisher.public_key(), secret, expires_at_ms, subject)? != *code {
+        return Err(ShortCodeError::Unbound);
     }
     seal(
         CodeForm::Short,
         &code.seal_key(),
         secret,
         publisher,
+        subject,
         ticket,
         entropy,
     )
@@ -557,11 +627,12 @@ pub fn seal_permanent_ticket(
     code: &PermanentCode,
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
+    subject: CodeSubject,
     ticket: &ShortTicket<'_>,
     now_ms: u64,
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, ShortCodeError> {
-    if PermanentCode::bind(&publisher.public_key(), secret) != *code {
+    if PermanentCode::bind(&publisher.public_key(), secret, subject) != *code {
         return Err(ShortCodeError::Unbound);
     }
     let latest = now_ms.saturating_add(LOOKUP_TICKET_LIFETIME_MS);
@@ -576,6 +647,7 @@ pub fn seal_permanent_ticket(
         &code.seal_key(),
         secret,
         publisher,
+        subject,
         ticket,
         entropy,
     )
@@ -586,6 +658,7 @@ fn seal(
     seal_key: &[u8; 32],
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
+    subject: CodeSubject,
     ticket: &ShortTicket<'_>,
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, ShortCodeError> {
@@ -610,6 +683,7 @@ fn seal(
     let body = SignedBody {
         kind: ticket.kind,
         expires_at_ms: ticket.expires_at_ms,
+        subject,
         publisher: publisher.public_key(),
         secret: *secret,
         label,
@@ -627,6 +701,7 @@ fn seal(
     plaintext.push(BODY_VERSION);
     plaintext.push(body.kind.code());
     plaintext.extend_from_slice(&body.expires_at_ms.unwrap_or(0).to_be_bytes());
+    plaintext.extend_from_slice(&body.subject.to_bytes());
     plaintext.extend_from_slice(body.publisher.as_bytes());
     plaintext.extend_from_slice(&body.secret);
     plaintext.extend_from_slice(signature.as_bytes());
@@ -684,7 +759,12 @@ pub fn open_short_ticket(
         .saturating_add(SHORT_CODE_MAX_LIFETIME_MS)
         .saturating_add(ALLOWED_CLOCK_SKEW_MS);
     if expires_at_ms > latest
-        || ShortCode::bind(&opened.publisher, &opened.secret, expires_at_ms)? != *code
+        || ShortCode::bind(
+            &opened.publisher,
+            &opened.secret,
+            expires_at_ms,
+            opened.ticket.subject,
+        )? != *code
     {
         return Err(ShortCodeError::Unbound);
     }
@@ -705,7 +785,7 @@ pub fn open_permanent_ticket(
     now_ms: u64,
 ) -> Result<OpenedShortTicket, ShortCodeError> {
     let opened = open(CodeForm::Permanent, &code.seal_key(), chunks)?;
-    if PermanentCode::bind(&opened.publisher, &opened.secret) != *code {
+    if PermanentCode::bind(&opened.publisher, &opened.secret, opened.ticket.subject) != *code {
         return Err(ShortCodeError::Unbound);
     }
     let expiry = opened.ticket.expires_at_ms.ok_or(ShortCodeError::Unbound)?;
@@ -728,6 +808,7 @@ pub fn seal_retirement(
     code: &PermanentCode,
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
+    subject: CodeSubject,
     now_ms: u64,
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, ShortCodeError> {
@@ -735,6 +816,7 @@ pub fn seal_retirement(
         code,
         secret,
         publisher,
+        subject,
         &ShortTicket {
             kind: ShortTicketKind::Retired,
             ticket: RETIRED_TICKET,
@@ -751,6 +833,7 @@ pub fn seal_retirement(
 struct SignedBody<'a> {
     kind: ShortTicketKind,
     expires_at_ms: Option<u64>,
+    subject: CodeSubject,
     publisher: Ed25519PublicKey,
     secret: ShortCodeSecret,
     label: &'a str,
@@ -772,6 +855,7 @@ impl SignedBody<'_> {
         message.push(form.code());
         message.push(self.kind.code());
         message.extend_from_slice(&self.expires_at_ms.unwrap_or(0).to_be_bytes());
+        message.extend_from_slice(&self.subject.to_bytes());
         message.extend_from_slice(self.publisher.as_bytes());
         message.extend_from_slice(&self.secret);
         // A valid label is at most `SHORT_CODE_LABEL_BYTES`, so its length
@@ -839,6 +923,13 @@ fn open(
     let mut expiry = [0_u8; 8];
     expiry.copy_from_slice(&plaintext[offset..offset + 8]);
     offset += 8;
+    let subject = CodeSubject::from_bytes(
+        plaintext
+            .get(offset..offset + CodeSubject::BYTES)
+            .ok_or(ShortCodeError::Unreadable)?,
+    )
+    .ok_or(ShortCodeError::Unreadable)?;
+    offset += CodeSubject::BYTES;
     let mut publisher = [0_u8; PUBLIC_KEY_BYTES];
     publisher.copy_from_slice(&plaintext[offset..offset + PUBLIC_KEY_BYTES]);
     offset += PUBLIC_KEY_BYTES;
@@ -866,6 +957,7 @@ fn open(
     let body = SignedBody {
         kind,
         expires_at_ms: Some(u64::from_be_bytes(expiry)).filter(|expiry| *expiry != 0),
+        subject,
         publisher: Ed25519PublicKey::from_bytes(publisher),
         secret,
         label,
@@ -882,6 +974,7 @@ fn open(
         ticket: OpenedShortTicket {
             kind,
             ticket: body.ticket.to_vec(),
+            subject: body.subject,
             label: Some(label.to_owned()).filter(|label| !label.is_empty()),
             expires_at_ms: body.expires_at_ms,
             friend_request_work_bits: ext.friend_request_work_bits.unwrap_or(0),
@@ -1042,11 +1135,12 @@ fn record_root(chars: &[u8; SHORT_CODE_CHARS]) -> Result<Zeroizing<[u8; 32]>, Sh
 }
 
 /// The binding of a short code (see the module doc): Argon2id over the
-/// publisher key and the secret, salted with the expiry day.
+/// publisher key, the secret and the subject, salted with the expiry day.
 fn binding_tag(
     publisher: &Ed25519PublicKey,
     secret: &ShortCodeSecret,
     expires_at_ms: u64,
+    subject: CodeSubject,
 ) -> Result<[u8; 32], ShortCodeError> {
     let params = Params::new(BINDING_MEMORY_KIB, BINDING_PASSES, 1, Some(32))
         .map_err(|_| ShortCodeError::BindingUnavailable)?;
@@ -1057,9 +1151,11 @@ fn binding_tag(
         .try_reserve_exact(block_count)
         .map_err(|_| ShortCodeError::BindingUnavailable)?;
     blocks.resize(block_count, Block::default());
-    let mut password = Zeroizing::new([0_u8; PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES]);
+    let mut password =
+        Zeroizing::new([0_u8; PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES + CodeSubject::BYTES]);
     password[..PUBLIC_KEY_BYTES].copy_from_slice(publisher.as_bytes());
-    password[PUBLIC_KEY_BYTES..].copy_from_slice(secret);
+    password[PUBLIC_KEY_BYTES..PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES].copy_from_slice(secret);
+    password[PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES..].copy_from_slice(&subject.to_bytes());
     let mut salt = [0_u8; 16];
     salt[..8].copy_from_slice(BINDING_SALT_PREFIX);
     salt[8..].copy_from_slice(&(expires_at_ms / DAY_MS).to_be_bytes());

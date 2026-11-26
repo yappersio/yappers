@@ -230,6 +230,13 @@ export const settingsMessages = {
   resetAppearanceConfirmAction: "Réinitialiser",
   appearanceSaveError: "Impossible d'enregistrer l'apparence sur cet appareil.",
   privacyTitle: "Identité et confidentialité",
+  receiptsTitle: "Accusés de réception",
+  receiptsDescription: "Comment tes contacts savent ce que tu as reçu et lu.",
+  readReceipts: "Accusés de lecture",
+  readReceiptsDescription:
+    "Montre quand tu as lu des messages. Désactivé, tu n'envoies ni ne vois d'accusés de lecture.",
+  receiptsLoadFailed: "Ce réglage n'a pas pu être chargé.",
+  receiptsSaveFailed: "Ce changement n'a pas été enregistré. Réessaie.",
 
   contributionTitle: "Partage de fichiers",
   contributionDescription: "La part des fichiers des autres que cet appareil garde et partage.",

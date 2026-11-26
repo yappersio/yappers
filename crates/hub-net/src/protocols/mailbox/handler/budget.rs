@@ -12,6 +12,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub(super) const RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const CONNECTION_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const SOURCE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// One authenticated allocation's fair share across all of its connections, so
+/// a self-created account cannot fill the shared allowance from several sources.
+pub(super) const ACCOUNT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
@@ -22,8 +25,9 @@ enum Source {
 struct Counts {
     total: usize,
     sources: BTreeMap<Source, usize>,
+    accounts: BTreeMap<[u8; 32], usize>,
 }
-/// Shared global and authenticated-transport-source byte counters.
+/// Shared global, transport-source and authenticated-allocation byte counters.
 #[derive(Clone, Default)]
 pub(super) struct ResponseBudget(Arc<Mutex<Counts>>);
 impl ResponseBudget {
@@ -51,7 +55,11 @@ pub(super) struct ConnectionBudget {
     local: Arc<Semaphore>,
 }
 impl ConnectionBudget {
-    pub(super) fn reserve(&self, bytes: usize) -> Result<ResponsePermit, ClientError> {
+    pub(super) fn reserve(
+        &self,
+        bytes: usize,
+        account: Option<[u8; 32]>,
+    ) -> Result<ResponsePermit, ClientError> {
         let amount = u32::try_from(bytes).map_err(|_| ClientError::Capacity)?;
         let local = Arc::clone(&self.local)
             .try_acquire_many_owned(amount)
@@ -68,14 +76,31 @@ impl ConnectionBudget {
             .unwrap_or(0)
             .checked_add(bytes)
             .ok_or(ClientError::Capacity)?;
-        if total > RESPONSE_BYTES || source > SOURCE_RESPONSE_BYTES {
+        let scoped = match account {
+            Some(account) => counts
+                .accounts
+                .get(&account)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(bytes)
+                .ok_or(ClientError::Capacity)?,
+            None => 0,
+        };
+        if total > RESPONSE_BYTES
+            || source > SOURCE_RESPONSE_BYTES
+            || account.is_some_and(|_| scoped > ACCOUNT_RESPONSE_BYTES)
+        {
             return Err(ClientError::Capacity);
         }
         counts.total = total;
         counts.sources.insert(self.source, source);
+        if let Some(account) = account {
+            counts.accounts.insert(account, scoped);
+        }
         Ok(ResponsePermit {
             budget: self.budget.clone(),
             source: self.source,
+            account,
             bytes,
             _local: local,
         })
@@ -85,6 +110,7 @@ impl ConnectionBudget {
 pub(super) struct ResponsePermit {
     budget: ResponseBudget,
     source: Source,
+    account: Option<[u8; 32]>,
     bytes: usize,
     _local: OwnedSemaphorePermit,
 }
@@ -96,6 +122,14 @@ impl Drop for ResponsePermit {
                 *source = source.saturating_sub(self.bytes);
                 if *source == 0 {
                     counts.sources.remove(&self.source);
+                }
+            }
+            if let Some(account) = self.account
+                && let Some(scoped) = counts.accounts.get_mut(&account)
+            {
+                *scoped = scoped.saturating_sub(self.bytes);
+                if *scoped == 0 {
+                    counts.accounts.remove(&account);
                 }
             }
         }
@@ -115,8 +149,8 @@ mod tests {
             local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
         };
         let first = make(Source::Endpoint([1; 32]));
-        let held = first.reserve(CONNECTION_RESPONSE_BYTES).unwrap();
-        assert!(first.reserve(1).is_err());
+        let held = first.reserve(CONNECTION_RESPONSE_BYTES, None).unwrap();
+        assert!(first.reserve(1, None).is_err());
         assert_eq!(
             budget.available_bytes(),
             RESPONSE_BYTES - CONNECTION_RESPONSE_BYTES
@@ -125,27 +159,29 @@ mod tests {
         for _ in 0..3 {
             source.push(
                 make(first.source)
-                    .reserve(CONNECTION_RESPONSE_BYTES)
+                    .reserve(CONNECTION_RESPONSE_BYTES, None)
                     .unwrap(),
             );
         }
-        assert!(make(first.source).reserve(1).is_err());
+        assert!(make(first.source).reserve(1, None).is_err());
         let mut total = Vec::new();
         for endpoint in 2..5 {
             for _ in 0..4 {
                 total.push(
                     make(Source::Endpoint([endpoint; 32]))
-                        .reserve(CONNECTION_RESPONSE_BYTES)
+                        .reserve(CONNECTION_RESPONSE_BYTES, None)
                         .unwrap(),
                 );
             }
         }
         assert_eq!(budget.available_bytes(), 0);
-        assert!(make(Source::Endpoint([5; 32])).reserve(1).is_err());
+        assert!(make(Source::Endpoint([5; 32])).reserve(1, None).is_err());
         drop(source);
         drop(total);
         assert_eq!(budget.available_bytes(), RESPONSE_BYTES);
-        assert!(budget.0.lock().unwrap().sources.is_empty());
+        let counts = budget.0.lock().unwrap();
+        assert!(counts.sources.is_empty());
+        assert!(counts.accounts.is_empty());
     }
     #[test]
     fn direct_source_is_shared_across_distinct_endpoint_connections() {
@@ -161,10 +197,44 @@ mod tests {
         let held = connections
             .iter()
             .take(4)
-            .map(|c| c.reserve(CONNECTION_RESPONSE_BYTES).unwrap())
+            .map(|c| c.reserve(CONNECTION_RESPONSE_BYTES, None).unwrap())
             .collect::<Vec<_>>();
-        assert!(connections.last().unwrap().reserve(1).is_err());
+        assert!(connections.last().unwrap().reserve(1, None).is_err());
         drop(held);
-        assert!(connections.last().unwrap().reserve(1).is_ok());
+        assert!(connections.last().unwrap().reserve(1, None).is_ok());
+    }
+    #[test]
+    fn one_account_across_sources_keeps_its_fair_share() {
+        let budget = ResponseBudget::default();
+        let account = [7; 32];
+        let make = |source| ConnectionBudget {
+            budget: budget.clone(),
+            source,
+            local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+        };
+        let mut held = Vec::new();
+        for endpoint in 1..=4 {
+            held.push(
+                make(Source::Endpoint([endpoint; 32]))
+                    .reserve(CONNECTION_RESPONSE_BYTES / 2, Some(account))
+                    .unwrap(),
+            );
+        }
+        assert!(matches!(
+            make(Source::Endpoint([9; 32])).reserve(1, Some(account)),
+            Err(ClientError::Capacity)
+        ));
+        assert_eq!(
+            budget.available_bytes(),
+            RESPONSE_BYTES - ACCOUNT_RESPONSE_BYTES
+        );
+        let healthy = make(Source::Endpoint([10; 32]))
+            .reserve(1024 * 1024, Some([8; 32]))
+            .unwrap();
+        drop(healthy);
+        drop(held);
+        let counts = budget.0.lock().unwrap();
+        assert!(counts.accounts.is_empty());
+        assert!(counts.sources.is_empty());
     }
 }

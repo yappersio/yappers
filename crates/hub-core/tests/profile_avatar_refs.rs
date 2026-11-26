@@ -121,6 +121,37 @@ fn card_revision_is_nonzero_and_exact_in_the_webview() {
     }
 }
 
+#[test]
+fn a_profile_name_cannot_hide_a_bidi_override_or_control() {
+    let card = |name: &str| ProfileCardUnsigned {
+        display_name: ProfileDisplayName::new(name.to_owned()).unwrap(),
+        ..unsigned_card()
+    };
+    for invalid in [
+        "",
+        "Ada\nLovelace",
+        "Ada\u{202E}Lovelace",
+        "Ada\u{2066}Lovelace",
+    ] {
+        assert_eq!(
+            card(invalid).validate_shape(),
+            Err(ProfileCardShapeError::InvalidDisplayName),
+            "{invalid:?}"
+        );
+        assert!(encode_canonical_body(&card(invalid)).is_err());
+        assert_eq!(
+            ProfileCard {
+                version: WireVersion::new(),
+                device_signature: Ed25519Signature::from_bytes([5; 64]),
+                unsigned: card(invalid),
+            }
+            .validate_shape(),
+            Err(ProfileCardShapeError::InvalidDisplayName)
+        );
+    }
+    assert_eq!(card("Ada Lovelace").validate_shape(), Ok(()));
+}
+
 /// A profile card carries no photo bytes, only its reference: a maximal card's core is exactly the
 /// bound less its extension region.
 #[test]

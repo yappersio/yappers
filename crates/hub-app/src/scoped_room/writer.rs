@@ -52,14 +52,21 @@
 //!   driver announces instead, until its pushes have all been written. A
 //!   graft's answer is taken while it is congested, up to
 //!   [`LIVE_QUEUE_CAP_BYTES`].
+//! - **Realtime** ([`WriterQueue::enqueue_realtime`]): the frames of a
+//!   Yapp's live session (`super::app_live`). Best-effort by design: one
+//!   still waiting past [`REALTIME_DEADLINE`] is dropped as the writer
+//!   reaches it, and past [`REALTIME_QUEUE_CAP_BYTES`] a further one is
+//!   refused. A frame larger than [`REALTIME_LARGE_FRAME_BYTES`] is taken
+//!   only while fewer than [`REALTIME_LARGE_IN_FLIGHT`] realtime frames are
+//!   in flight. A slow peer drops realtime frames; it never backs up sync.
 //! - **C3 ephemeral** ([`WriterQueue::enqueue_live`]): presence, its gossip
 //!   tree's frames, viewing notices and typing. A newer presence state or
 //!   typing signal of the same device replaces the queued one; past
 //!   [`EPHEMERAL_QUEUE_BUDGET_BYTES`] the oldest are dropped. They are the
 //!   first thing shed.
 //!
-//! The writer takes C0 first, then C1 repair, then C2, then C1 bulk, then C3
-//! -- except that every [`BULK_SHARE`]th frame goes to bulk while bulk
+//! The writer takes C0 first, then realtime, then C1 repair, then C2, then
+//! C1 bulk, then C3 -- except that every [`BULK_SHARE`]th frame goes to bulk while bulk
 //! waits, so a catch-up always moves. Frames of one class keep their order.
 //!
 //! ## Closing
@@ -181,6 +188,20 @@ const EPHEMERAL_QUEUE_BUDGET_BYTES: usize = 128 * 1024;
 /// the peer most likely has the operation from another neighbour.
 const FORWARDED_PUSH_DEADLINE: Duration = Duration::from_secs(1);
 
+/// How long a realtime frame may wait for the writer before it is dropped:
+/// a play, pause or seek older than this is worse than none.
+const REALTIME_DEADLINE: Duration = Duration::from_secs(1);
+
+/// The most realtime bytes a queue holds: a full burst of two senders.
+const REALTIME_QUEUE_CAP_BYTES: usize = 256 * 1024;
+
+/// A realtime frame larger than this goes only to a peer with fewer than
+/// [`REALTIME_LARGE_IN_FLIGHT`] realtime frames in flight.
+pub(super) const REALTIME_LARGE_FRAME_BYTES: usize = 16 * 1024;
+
+/// See [`REALTIME_LARGE_FRAME_BYTES`].
+const REALTIME_LARGE_IN_FLIGHT: usize = 2;
+
 /// How long a push of this device's own operations, or a graft's answer,
 /// may wait (rust-libp2p's publish deadline).
 const OWN_PUSH_DEADLINE: Duration = Duration::from_secs(5);
@@ -196,6 +217,7 @@ pub(super) const SCOPED_SYNC_WRITE_STALL_LIMIT: Duration = Duration::from_secs(3
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FrameClass {
     Control,
+    Realtime,
     Repair,
     Live,
     Bulk,
@@ -203,11 +225,12 @@ enum FrameClass {
 }
 
 /// How many classes there are.
-const CLASSES: usize = 5;
+const CLASSES: usize = 6;
 
 /// Every class, in the order the writer takes them (module doc "Classes").
 const TAKE_ORDER: [FrameClass; CLASSES] = [
     FrameClass::Control,
+    FrameClass::Realtime,
     FrameClass::Repair,
     FrameClass::Live,
     FrameClass::Bulk,
@@ -222,6 +245,7 @@ impl FrameClass {
             Self::Live => 2,
             Self::Bulk => 3,
             Self::Ephemeral => 4,
+            Self::Realtime => 5,
         }
     }
 }
@@ -320,7 +344,7 @@ impl QueuedFrame {
         let encoded_len = encode_canonical_body(&frame)?.len();
         let key = match class {
             FrameClass::Control | FrameClass::Ephemeral => FrameKey::of(&frame),
-            FrameClass::Repair | FrameClass::Live | FrameClass::Bulk => None,
+            FrameClass::Repair | FrameClass::Live | FrameClass::Bulk | FrameClass::Realtime => None,
         };
         Ok(Self {
             frame,
@@ -419,6 +443,14 @@ impl QueueState {
                     return true;
                 }
             }
+            FrameClass::Realtime => {
+                if self.outstanding[index] + queued.encoded_len > REALTIME_QUEUE_CAP_BYTES
+                    || (queued.encoded_len > REALTIME_LARGE_FRAME_BYTES
+                        && self.realtime_in_flight() >= REALTIME_LARGE_IN_FLIGHT)
+                {
+                    return false;
+                }
+            }
         }
         self.outstanding[index] += queued.encoded_len;
         self.queues[index].push_back(queued);
@@ -459,6 +491,17 @@ impl QueueState {
         self.outstanding[index] += merged.encoded_len;
         *waiting = merged;
         true
+    }
+
+    /// Realtime frames queued or being written: those waiting, and one more
+    /// while the writer holds bytes of the class none of them account for.
+    fn realtime_in_flight(&self) -> usize {
+        let index = FrameClass::Realtime.index();
+        let waiting: usize = self.queues[index]
+            .iter()
+            .map(|queued| queued.encoded_len)
+            .sum();
+        self.queues[index].len() + usize::from(self.outstanding[index] > waiting)
     }
 
     /// Drops the oldest C3 frames while C3 is past its budget, the newest
@@ -561,7 +604,12 @@ impl QueueState {
             return;
         }
         self.closing = true;
-        for class in [FrameClass::Live, FrameClass::Bulk, FrameClass::Ephemeral] {
+        for class in [
+            FrameClass::Realtime,
+            FrameClass::Live,
+            FrameClass::Bulk,
+            FrameClass::Ephemeral,
+        ] {
             self.queues[class.index()].clear();
             self.outstanding[class.index()] = 0;
         }
@@ -743,6 +791,10 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
         | RoomScopedFrameKind::KeyWanted { topic, .. }
         | RoomScopedFrameKind::TopicPullEnd { topic, .. } => topics.contains(topic),
         RoomScopedFrameKind::TopicPull(pull) => topics.contains(&pull.topic),
+        RoomScopedFrameKind::AppLiveData(data) => derive_room_scope_id(
+            &super::authoring::channel_scope(data.unsigned.room_id, data.unsigned.channel_id),
+        )
+        .is_ok_and(|topic| topics.contains(&topic)),
         RoomScopedFrameKind::HistoryPull(pull) => topics.contains(&pull.topic),
         RoomScopedFrameKind::HistoryPage(page) => topics.contains(&page.topic),
         _ => false,
@@ -1276,6 +1328,16 @@ impl WriterQueue {
             _ => FrameClass::Ephemeral,
         };
         let queued = QueuedFrame::new(frame, class)?;
+        Ok(self.shared().admit(queued, false))
+    }
+
+    /// Queues a realtime frame of a Yapp's live session (module doc
+    /// "Classes"), to be dropped unsent past [`REALTIME_DEADLINE`]. `false`
+    /// when it was refused: past the class's cap, or a large frame while the
+    /// peer has realtime frames in flight.
+    pub(super) fn enqueue_realtime(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
+        let mut queued = QueuedFrame::new(frame, FrameClass::Realtime)?;
+        queued.expires_at = Some(Instant::now() + REALTIME_DEADLINE);
         Ok(self.shared().admit(queued, false))
     }
 

@@ -391,7 +391,7 @@ impl AccountNetworkRuntime {
             .await);
         }
         if mode != EndpointMode::LocalOnly {
-            config.relays = crate::scoped_room::space_relay_choice(&app, &config.relays, mode)
+            config.relays = crate::scoped_room::space_relay_choice(&app, &config.relays)
                 .unwrap_or_else(|error| {
                     tracing::warn!(?error, "Space relay selection unavailable at startup");
                     config.relays.configured()

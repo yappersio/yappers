@@ -21,6 +21,7 @@ fn main() {
         .expect("desktop build requires repository root");
     emit_git_reruns(&repo_root);
     emit_executable_input_reruns(&repo_root, &manifest_dir);
+    emit_bundled_yapps(&manifest_dir);
     println!("cargo:rerun-if-env-changed=PROFILE");
     for feature in [
         "CARGO_FEATURE_DEFAULT",
@@ -376,4 +377,38 @@ fn emit_git_reruns(repo_root: &Path) {
             );
         }
     }
+}
+
+/// The official Yapps shipped inside the app: every `.xdc` in `yapps/`, listed at build time, so
+/// adding a sample is a data change (`src/my_yapps/bundled.rs` includes the generated list).
+fn emit_bundled_yapps(manifest_dir: &Path) {
+    let directory = manifest_dir.join("yapps");
+    println!("cargo:rerun-if-changed={}", directory.display());
+    let mut files = fs::read_dir(&directory)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "xdc"))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let mut source = String::from("pub(crate) const BUNDLED_YAPPS: &[(&str, &[u8])] = &[\n");
+    for path in files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a bundled Yapp file name is UTF-8");
+        writeln!(
+            source,
+            "    ({name:?}, include_bytes!({:?})),",
+            path.display().to_string()
+        )
+        .expect("writing to a string");
+    }
+    source.push_str("];\n");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out.join("bundled_yapps.rs"), source).expect("write the bundled Yapps list");
 }

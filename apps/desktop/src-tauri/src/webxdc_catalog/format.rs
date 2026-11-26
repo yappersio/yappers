@@ -268,7 +268,7 @@ fn validate_app(app: &CatalogApp) -> Result<(), CatalogError> {
     Ok(())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_ID_BYTES {
         return false;
@@ -328,7 +328,7 @@ fn valid_language(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
 
-fn valid_version(value: &str) -> bool {
+pub(crate) fn valid_version(value: &str) -> bool {
     if value.len() > MAX_VERSION_BYTES || value.chars().any(char::is_control) {
         return false;
     }
@@ -352,7 +352,7 @@ fn valid_version(value: &str) -> bool {
         })
 }
 
-fn valid_sha256(value: &str) -> bool {
+pub(crate) fn valid_sha256(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
