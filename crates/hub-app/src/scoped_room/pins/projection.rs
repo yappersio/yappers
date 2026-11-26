@@ -249,8 +249,14 @@ impl ScopedRoomUseCases {
                                 .or_default()
                                 .insert(chain);
                         }
+                        // ADR 0066 section 7: a pin dated before the message
+                        // it pins, beyond the clock skew, shows nothing.
                         if message.deleted
                             || !history.shows(message.create.unsigned.id_body.created_at_ms)
+                            || hub_core::channel_publication::dated_before_target(
+                                position.0,
+                                &message.create,
+                            )
                         {
                             return Ok(());
                         }

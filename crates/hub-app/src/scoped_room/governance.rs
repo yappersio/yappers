@@ -1521,6 +1521,24 @@ fn sign_with_pending(
     // ADR 0062 H4: never dated before what it names, whatever this clock says.
     let stamp = authoring::chain_stamp(app.store(), scope, &causal_parents, batch, now_ms)?;
     let stamp = authoring::previous_stamp(app.store(), scope, previous, batch, stamp)?;
+    // Review G2: a loss is never dated before what it names, beyond the
+    // slack, which every member refuses.
+    let stamp = if has_frontier(&action) {
+        let anchor: Vec<RoomOperationId> = control
+            .ext
+            .anchor
+            .as_ref()
+            .map(|anchor| anchor.space.as_slice().to_vec())
+            .unwrap_or_default();
+        governance
+            .evaluator
+            .named_signed_at(&header, &action, &anchor)
+            .map_or(stamp, |named| {
+                stamp.max(named.saturating_sub(FUTURE_DATED_MS))
+            })
+    } else {
+        stamp
+    };
     let mut id_body = RoomScopedOperationIdBody {
         ext: Default::default(),
         version: WireVersion::new(),

@@ -74,6 +74,14 @@ pub(crate) fn text_of_bytes(prefix: &str, bytes: usize) -> String {
 }
 
 /// Drives the permission worker and its trailing admission pass in synchronous fixtures.
+thread_local! {
+    /// Test-only: authoring skips its own content check, as a modified
+    /// client would, so a test can sign what an honest device refuses and
+    /// prove every member refuses it too.
+    pub(crate) static SKIP_AUTHORING_CHECK: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 pub(super) fn finish_deferred_index(app: &Arc<HubApp>, room: RoomId) {
     let lock = app.scoped_rooms().room_owner(room).unwrap();
     for _ in 0..128 {

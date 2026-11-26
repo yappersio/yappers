@@ -4752,7 +4752,13 @@ impl ScopedRoomUseCases {
             operation_id,
             id_body,
         })?;
-        index::require_content(&self.app, room_id, &signed)?;
+        #[cfg(test)]
+        let checked = !test_support::SKIP_AUTHORING_CHECK.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let checked = true;
+        if checked {
+            index::require_content(&self.app, room_id, &signed)?;
+        }
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);

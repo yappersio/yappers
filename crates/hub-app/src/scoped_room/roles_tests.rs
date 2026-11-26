@@ -3242,6 +3242,78 @@ fn a_mask_restore_starts_a_new_interval_in_every_arrival_order() {
     }
 }
 
+/// Review G1(a): a demoted moderator's stale device dates a tombstone before
+/// its demotion to delete a message written after it. A tombstone is never
+/// dated before the message it deletes, so every member refuses it, in every
+/// arrival order, and the message stays.
+#[test]
+fn a_late_tombstone_dated_before_its_target_is_refused_in_every_arrival_order() {
+    let owner = TestAccount::create("late-tomb-owner");
+    let bob = TestAccount::create("late-tomb-bob");
+    let early = TestAccount::create("late-tomb-early");
+    let late = TestAccount::create("late-tomb-late");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob, &early, &late], 1_000);
+    let role = make_role_holder(
+        &owner,
+        &bob,
+        &[&bob, &early, &late],
+        room_id,
+        "Moderators",
+        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        1_400,
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .unassign_role(owner.device(), room_id, role, bob_account, 2_000)
+        .expect("demote bob");
+    // Written long after the demotion; bob's stale device never saw it.
+    send(&owner, room_id, general, "after the demotion", 600_000);
+    let owner_lane = lane_of(&owner, room_id, general, owner.account_id());
+    import_scope(&owner, &bob, room_id, owner_lane);
+    let target = creates_of(&owner, owner_lane)[0];
+    let rooms = bob.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+        .unwrap();
+    super::test_support::finish_deferred_index(&bob.app, room_id);
+    while !rooms
+        .run_decrypt_chunk(bob.device(), room_id)
+        .expect("run a worker transaction")
+        .emptied
+    {}
+    // A modified client: it signs what an honest device refuses.
+    super::test_support::SKIP_AUTHORING_CHECK.with(|skip| skip.set(true));
+    let tombstone = rooms
+        .delete_message(bob.device(), room_id, general, target, 1_900)
+        .expect("the stale device signs a backdated delete");
+    super::test_support::SKIP_AUTHORING_CHECK.with(|skip| skip.set(false));
+    let lane = lane_of(&bob, room_id, general, bob_account);
+    // `owner` holds everything and takes the lane last; `early` takes the
+    // lane before the governance; `late` the governance first.
+    import_scope(&bob, &early, room_id, lane);
+    import_space(&owner, &early, room_id);
+    import_scope(&owner, &early, room_id, owner_lane);
+    import_space(&owner, &late, room_id);
+    import_scope(&owner, &late, room_id, owner_lane);
+    import_scope(&bob, &late, room_id, lane);
+    import_scope(&bob, &owner, room_id, lane);
+    for holder in [&owner, &early, &late] {
+        assert_eq!(
+            tombstones(holder, room_id, target),
+            Some(0),
+            "the backdated delete took effect"
+        );
+    }
+    assert_same_everywhere(
+        &[&owner, &early, &late],
+        room_id,
+        &[target, tombstone],
+        "late tombstone",
+    );
+}
+
 /// A loss takes only the bits it took: after an Everyone reduction that
 /// drops `attach_files`, a member's later text post still stands.
 #[test]
