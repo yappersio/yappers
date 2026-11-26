@@ -87,8 +87,10 @@ pub(super) fn run_check(
             .as_slice()
             .iter()
             .filter(|contact| {
+                // The inbound request may be hidden behind a newer outgoing display row; the
+                // validated view still counts it, so its crossing is settled too.
                 contact.state == ContactState::PENDING
-                    && contact.is_pending_inbound()
+                    && view.has_pending_inbound(contact.peer_account)
                     && after.is_none_or(|after| contact.peer_account > after)
             })
             .map(|contact| contact.peer_account)

@@ -90,22 +90,31 @@ describe("a button's icon slot", () => {
   });
 });
 
-describe("the add tile (owner 2026-11-25)", () => {
-  it("stacks create and join in one dock slot, never in two", () => {
-    const slot = rules(DOCK_ACTIONS, "[data-has-spaces] .hub-part-actions").join(" ");
-    expect(slot).toContain('grid-template-areas: "add"');
-    expect(rules(DOCK_ACTIONS, ".hub-part-actions > .hub-part-entry:is").join(" ")).toContain("grid-area: add");
-    // The old fold moved Join out of a second reserved cell.
-    expect(DOCK_ACTIONS).not.toContain("--hub-dock-action-dx");
+describe("the add tile (owner 2026-11-26)", () => {
+  it("is one quiet + slot with Spaces, never a split pair", () => {
+    expect(DOCK_ACTIONS).not.toContain("data-actions-open");
+    expect(DOCK_ACTIONS).not.toContain("--hub-dock-add");
+    expect(DOCK_ACTIONS).not.toContain("inset-block: 0 50%");
+    expect(DOCK_ACTIONS).toContain('[data-has-spaces] [data-kind="create"]');
+    // The add tile shows the glyph alone; Relay's word and Pixel's sign go with the split.
+    expect(rules(DOCK_ACTIONS, '[data-has-spaces] [data-kind="create"] [data-part="label"]').join(" "))
+      .toContain("display: none");
+    expect(rules(DOCK_ACTIONS, '[data-has-spaces] [data-kind="create"] .hub-part-action-label').join(" "))
+      .toContain("display: none");
   });
 
-  it("splits that slot into New on top and Join below, at the size it measured at rest", () => {
-    expect(rules(DOCK_ACTIONS, '[data-actions-open] [data-part="entry"]:is').join(" ")).toContain(
-      "block-size: var(--hub-dock-add-block, auto)",
-    );
-    expect(rules(DOCK_ACTIONS, '[data-actions-open] [data-kind="create"] [data-switcher-item]').join(" "))
-      .toContain("inset-block: 0 50%");
-    expect(rules(DOCK_ACTIONS, '[data-actions-open] [data-kind="join"] [data-switcher-item]').join(" "))
-      .toContain("inset-block: 50% 0");
+  it("draws the dialog's two cards side by side in each look's own material", () => {
+    expect(rules(DOCK_ACTIONS, ".hub-dock-add-choices").join(" "))
+      .toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    expect(rules(DOCK_ACTIONS, ".hub-dock-add-choice").join(" "))
+      .toContain("border: var(--hub-line-width) solid var(--hub-line-default)");
+    expect(rules(DOCK_ACTIONS, ".hub-dock-add-choice:hover").join(" "))
+      .toContain("border-color: var(--hub-accent)");
+    expect(rules(DOCK_ACTIONS, ".hub-exp-relay .hub-dock-add-choice::before").join(" "))
+      .toContain("clip-path: var(--hub-cut-ring)");
+    expect(rules(DOCK_ACTIONS, ".hub-exp-pixel .hub-dock-add-choice").join(" "))
+      .toContain("border-width: var(--hub-px)");
+    expect(rules(DOCK_ACTIONS, ".hub-exp-terminal .hub-dock-add-choice-title").join(" "))
+      .toContain("font: var(--hub-type-meta)");
   });
 });
