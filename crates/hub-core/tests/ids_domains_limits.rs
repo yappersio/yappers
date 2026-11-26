@@ -324,6 +324,7 @@ fn signature_domain_registry_is_exact() {
         SignatureDomain::SpaceWakeRegistration,
         SignatureDomain::SpaceReport,
         SignatureDomain::SpaceReportStatus,
+        SignatureDomain::StickerPackManifest,
     );
     let table = [
         (
@@ -655,6 +656,11 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::SpaceReportStatus,
             b"hub.space-report-status-signature.v1".as_slice(),
             MessageType::RoomScoped,
+        ),
+        (
+            SignatureDomain::StickerPackManifest,
+            b"hub.sticker-pack-manifest-signature.v1".as_slice(),
+            MessageType::Content,
         ),
     ];
     assert_eq!(
@@ -1178,6 +1184,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::SpaceWakeRegistration,
         SignatureDomain::SpaceReport,
         SignatureDomain::SpaceReportStatus,
+        SignatureDomain::StickerPackManifest,
     );
     let aad = every_domain!(AadDomain:
         AadDomain::ChannelObjectKeyGrant,
