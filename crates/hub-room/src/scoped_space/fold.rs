@@ -3579,7 +3579,32 @@ fn authorize_governance(
                     && validate_device_past_fixed_context(other).is_ok()
             });
             if author_removed {
-                ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceRevoked)
+                return ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceRevoked);
+            }
+            // Space red team #2: the evaluator's per-device bound, over the causal past.
+            let Ok(DecodedRoomScopedControlAction::DevicePastFixed(own)) =
+                decode_room_scoped_control_action(operation)
+            else {
+                return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDevicePastFix);
+            };
+            let subject = (own.subject_account_id, own.device_id, own.device_generation);
+            let past = causal_past(state, operation);
+            let lower = state
+                .admitted
+                .values()
+                .filter(|other| {
+                    past.contains(&other.unsigned.operation_id)
+                        && matches!(
+                            decode_room_scoped_control_action(other),
+                            Ok(DecodedRoomScopedControlAction::DevicePastFixed(fix))
+                                if (fix.subject_account_id, fix.device_id, fix.device_generation)
+                                    == subject
+                        )
+                        && validate_device_past_fixed_context(other).is_ok()
+                })
+                .count();
+            if lower >= hub_core::limits::ROOM_DEVICE_PAST_FIXES_PER_DEVICE {
+                ScopedAuthorization::NoEffect(ScopedRejectReason::DevicePastFixesFull)
             } else {
                 ScopedAuthorization::Admit
             }
@@ -3758,8 +3783,15 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::MemberPurged(action) => {
             authorize_member_purged(state, operation, &action)
         }
-        DecodedRoomScopedControlAction::ContentPruned(_) => {
-            authorize_content_pruned(state, operation)
+        DecodedRoomScopedControlAction::ContentPruned(action) => {
+            if !crate::content_moderation::prune_cutoff_allowed(
+                action.before_ms,
+                operation.unsigned.id_body.created_at_ms,
+            ) {
+                ScopedAuthorization::Reject(ScopedRejectReason::PruneCutoffAfterSigning)
+            } else {
+                authorize_content_pruned(state, operation)
+            }
         }
         DecodedRoomScopedControlAction::ChannelSlowModeSet(_) => authorize_channel_setting(
             state,

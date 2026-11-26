@@ -710,6 +710,13 @@ pub enum ScopedRejectReason {
     /// `delete_others_messages` in its channel.
     #[error("issuer lacks manage_channels or delete_others_messages permission for a prune")]
     PrunePermissionDenied,
+    /// Space red team (data loss #2): a prune's cutoff may not be later than its own signed
+    /// time plus the allowed clock skew, so no prune covers the channel's future.
+    #[error("prune cutoff is later than the prune itself")]
+    PruneCutoffAfterSigning,
+    /// Space red team #2: the removed device already has the most fixes that count.
+    #[error("the removed device already has the most fixes that count")]
+    DevicePastFixesFull,
     #[error("issuer lacks manage_channels permission for slow mode")]
     SlowModePermissionDenied,
     #[error("issuer lacks install_app permission for an app-room pin")]

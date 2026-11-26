@@ -4903,11 +4903,35 @@ impl<'a> Ctx<'a> {
 
     /// ADR 0062 R3: a sibling's fix of a removed device's past. It needs no
     /// standing; one by the removed device itself is invalid.
-    fn device_past_fixed(&self, node: NodeId) -> GovernanceVerdict {
+    fn device_past_fixed(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         if validate_device_past_fixed_context(&self.record(node).operation).is_err() {
-            return reject(ScopedRejectReason::InvalidDevicePastFix);
+            return Ok(reject(ScopedRejectReason::InvalidDevicePastFix));
         }
-        GovernanceVerdict::Effective
+        // Space red team #2: a fix that already has `ROOM_DEVICE_PAST_FIXES_PER_DEVICE` fixes of
+        // the same device in its causal past has no effect. An author device's own records are
+        // causally ordered, so each author device adds at most that many, and a removed device
+        // never authors: no member grows the state without bound. The fold applies the same
+        // rule; the causal past of a present record never changes, so no arrival re-judges it.
+        let Action::DevicePastFixed(fix) = &self.record(node).action else {
+            return Ok(reject(ScopedRejectReason::InvalidDevicePastFix));
+        };
+        let subject =
+            SubjectId::DevicePast(fix.subject_account_id, fix.device_id, fix.device_generation);
+        let earlier = self
+            .graph
+            .bucket(Watch::Subject(subject))
+            .iter()
+            .filter(|other| {
+                **other != node
+                    && matches!(self.record(**other).action, Action::DevicePastFixed(_))
+                    && validate_device_past_fixed_context(&self.record(**other).operation).is_ok()
+                    && self.graph.reaches(node, **other)
+            })
+            .count();
+        if earlier >= hub_core::limits::ROOM_DEVICE_PAST_FIXES_PER_DEVICE {
+            return Ok(no_effect(ScopedRejectReason::DevicePastFixesFull));
+        }
+        Ok(GovernanceVerdict::Effective)
     }
 
     /// How the fixes of a removed author device's past judge a record that
@@ -5408,7 +5432,7 @@ impl<'a> Ctx<'a> {
             ),
             Action::MessageApproved(_) => self.message_approved(node),
             Action::MemberPurged(purge) => self.purged(node, purge.subject_account_id),
-            Action::DevicePastFixed(_) => Ok(self.device_past_fixed(node)),
+            Action::DevicePastFixed(_) => self.device_past_fixed(node),
             Action::ContentPruned(_) => self.pruned(node),
             Action::ChannelSlowModeSet(_) => {
                 self.channel_setting(node, Reason::SlowModePermissionDenied)
@@ -7350,6 +7374,16 @@ impl<'a> Ctx<'a> {
         let Some(channel) = self.record(node).channel() else {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
         };
+        // Space red team (data loss #2): a cutoff past the prune's own signed time and the
+        // allowed skew would cover the channel's future; every member refuses it alike.
+        if let Action::ContentPruned(action) = &self.record(node).action
+            && !crate::content_moderation::prune_cutoff_allowed(
+                action.before_ms,
+                self.record(node).body().created_at_ms,
+            )
+        {
+            return Ok(reject(ScopedRejectReason::PruneCutoffAfterSigning));
+        }
         self.channel_exists(channel)?;
         self.require_channel(
             node,

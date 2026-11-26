@@ -12323,6 +12323,58 @@ fn moderation_records_need_their_permissions() {
     assert!(moderation.purges_of(THIRD).is_empty());
 }
 
+/// Space red team (data loss #2): a prune whose cutoff lies past its own signed time and the
+/// allowed skew is refused by the evaluator and the fold alike, so no moderator can hide a
+/// channel's future; one within the skew is effective but covers nothing signed after it.
+#[test]
+fn a_prune_cutoff_past_its_own_signed_time_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 453, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    story.tick();
+    let prune = |before_ms: u64| {
+        RoomScopedControlAction::content_pruned(&RoomContentPrunedAction {
+            version: WireVersion::new(),
+            before_ms,
+            kept: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    let forever = story.channel_record(0, channel, &prune(u64::MAX), vec![creation]);
+    story.tick();
+    let signed_at = story.builder.clock();
+    // The owner's other device, so its chain does not rest on the refused record.
+    let skewed = story.channel_record(
+        1,
+        channel,
+        &prune(signed_at + hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
+        vec![creation],
+    );
+    let evaluator = assert_order_independent(&story, 453);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        forever,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::PruneCutoffAfterSigning,
+        )),
+    );
+    assert_verdict_matches_fold(&evaluator, &state, skewed, GovernanceVerdict::Effective);
+    let governance = evaluator.state();
+    let floor = governance
+        .moderation()
+        .prune_floor(channel)
+        .expect("the skewed prune is effective");
+    assert!(
+        floor <= signed_at,
+        "a prune never covers content signed after it: floor {floor}, signed {signed_at}"
+    );
+    let _ = (member, third);
+}
+
 /// P-MODERATION-SCALE section 6: an incarnation joins at the later of its
 /// acceptance's and its invite's signed times, the issuer's time a joiner
 /// cannot move; the founder's genesis has no join time.
