@@ -729,6 +729,16 @@ impl DesktopState {
             .map_err(|_| WebxdcHostError::StateUnavailable)
     }
 
+    /// The card's summary line of `record` ([`hub_app::webxdc::WebxdcUseCases::latest_summary`]):
+    /// none from a blocked author.
+    pub(crate) fn webxdc_latest_summary(
+        &self,
+        key: &WebxdcStorageKey,
+        record: &WebxdcInstance,
+    ) -> Option<String> {
+        self.app.webxdc().latest_summary(key, record).ok().flatten()
+    }
+
     /// This device's mini app sealing key (review H4): derived from the device
     /// bundle unlocked for this call, never held process-wide.
     pub(crate) async fn webxdc_device_key(&self) -> Result<WebxdcStorageKey, WebxdcHostError> {
