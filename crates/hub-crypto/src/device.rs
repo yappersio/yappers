@@ -422,6 +422,23 @@ impl DeviceKeyBundle {
         sign(&self.signing_key.0, unsigned)
     }
 
+    /// Signs its account's public sticker pack manifest as this device; the
+    /// manifest must be well formed and name this device and generation.
+    pub fn sign_sticker_pack_manifest(
+        &self,
+        unsigned: hub_core::sticker_pack::StickerPackManifestUnsigned,
+    ) -> Result<hub_core::sticker_pack::StickerPackManifest, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.author_device_id != self.device_id
+            || unsigned.author_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
     /// Signs a voice state as its participant device (plan milestone M12);
     /// the state must be well formed and name this device and generation.
     pub fn sign_voice_state(

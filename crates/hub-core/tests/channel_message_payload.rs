@@ -257,6 +257,7 @@ fn sticker() -> StickerMarker {
         height: 160,
         sticker_id: [7; 32],
         pack_item: Some(RoomOperationId::from_bytes([8; 32])),
+        ext: Default::default(),
     }
 }
 

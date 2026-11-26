@@ -599,6 +599,7 @@ pub(super) fn personal_marker(
         height,
         sticker_id: *blake3::hash(bytes).as_bytes(),
         pack_item: None,
+        ext: Default::default(),
     })
 }
 

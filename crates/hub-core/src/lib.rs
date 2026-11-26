@@ -133,6 +133,7 @@ pub mod space_recovery;
 pub mod space_wake;
 pub mod sparse_merkle;
 pub mod sticker;
+pub mod sticker_pack;
 pub mod sync;
 pub mod time;
 pub mod typing_signal;
