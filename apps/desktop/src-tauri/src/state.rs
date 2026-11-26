@@ -362,6 +362,7 @@ mod scoped_word_filter;
 mod screen_share;
 pub(crate) mod settings_file;
 mod webxdc_catalog;
+mod webxdc_realtime_live;
 use webxdc_catalog::DesktopWebxdcCatalog;
 pub(crate) mod webxdc;
 use push_settings::DesktopPushSettings;
