@@ -125,7 +125,7 @@ pub(crate) fn install_registry(app: &hub_app::HubApp) {
 }
 
 /// The release gate's read-only view of the persisted rows. Nothing here exposes a key or a
-/// value: the full and user-data fingerprints, their counts, and the synthetic migration marker.
+/// value: the full and user-data fingerprints and their counts.
 #[cfg(feature = "runtime-e2e")]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,7 +139,6 @@ pub(crate) struct RuntimeE2eStoreFingerprint {
     data_digest: String,
     data_table_names: Vec<String>,
     operational_table_names: Vec<String>,
-    migration_marker: Option<u64>,
     table_digests: std::collections::BTreeMap<String, String>,
 }
 
@@ -169,9 +168,6 @@ pub(crate) fn runtime_e2e_store_fingerprint(
             .map_err(|_| unavailable())?,
         operational_table_names: store
             .persisted_operational_table_names()
-            .map_err(|_| unavailable())?,
-        migration_marker: store
-            .diagnostic_meta_u64(hub_store::UPDATER_GATE_MIGRATION_KEY)
             .map_err(|_| unavailable())?,
         table_digests: store.persisted_table_digests().map_err(|_| unavailable())?,
     })

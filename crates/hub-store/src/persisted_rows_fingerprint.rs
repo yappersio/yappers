@@ -238,6 +238,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_instances",
     "webxdc_instance_messages",
     "webxdc_updates",
+    "webxdc_update_usage",
     "webxdc_update_authors",
     "webxdc_update_cursors",
     "webxdc_recent_authors",
@@ -407,6 +408,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "webxdc_opened_app_rooms",
     "webxdc_pending_updates",
     "webxdc_recent_authors",
+    "webxdc_update_usage",
 ];
 /// Every table this schema holds that is the user's data. The release gate compares
 /// all of them across an update; a new schema table must be added here or to
@@ -825,7 +827,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            245 + crate::mailbox::schema::TABLES.len()
+            247 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
@@ -866,7 +868,6 @@ mod tests {
     }
     #[test]
     fn the_data_fingerprint_skips_operational_tables() {
-        use crate::schema_init::UPDATER_GATE_MIGRATION_KEY;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let before = store.persisted_data_fingerprint().unwrap();
@@ -874,7 +875,7 @@ mod tests {
         write
             .open_table(schema::META)
             .unwrap()
-            .insert(UPDATER_GATE_MIGRATION_KEY, 1)
+            .insert("test-marker", 1)
             .unwrap();
         write
             .open_table(schema::INBOX)

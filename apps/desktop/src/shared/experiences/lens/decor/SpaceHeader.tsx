@@ -70,7 +70,7 @@ export function SpaceHeader({ space, status, facts, onRetry }: SpaceHeaderProps)
       <p data-scope="space-header" data-part="status" data-type="meta" data-state={status} role="status" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-status">
         {status === "refreshing" ? text.refreshing : status === "error" ? text.failed : ""}
         {status === "error" && onRetry !== undefined && (
-          <HubButton variant="quiet" size="xs" onClick={onRetry}>
+          <HubButton variant="ghost" size="xs" onClick={onRetry}>
             {shellText.retry}
           </HubButton>
         )}

@@ -59,7 +59,7 @@ export function RecoveryWordsRow({ accountId }: { accountId: string }) {
   if (!available) return null;
   return <>
     <SettingsRow label={text.showWords}>
-      <HubButton type="button" busy={busy} onClick={() => void reveal()}>{text.showWords}</HubButton>
+      <HubButton type="button" state={Boolean(busy) ? "busy" : "idle"} onClick={() => void reveal()}>{text.showWords}</HubButton>
     </SettingsRow>
     {words !== null && <RecoveryWordsModal words={words} onClose={() => setWords(null)} />}
   </>;

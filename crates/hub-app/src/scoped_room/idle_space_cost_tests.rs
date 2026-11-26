@@ -41,7 +41,7 @@
 //! they say:
 //!
 //! ```text
-//! HUB_UPDATER_GATE_FIXTURE=1 cargo test --release -p hub-app --lib -- \
+//! cargo test --release -p hub-app --lib -- \
 //!   --ignored --exact --nocapture --test-threads 2 \
 //!   scoped_room::idle_space_cost_tests::idle_spaces_cost
 //! ```

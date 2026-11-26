@@ -1,8 +1,8 @@
 //! The signed mini app catalog (lane `webxdc-apps`, S9). The renderer asks for
-//! the catalog only on a person's action; the host verifies one pinned Ed25519
-//! key, every bound and every URL before it returns anything, and a chosen
-//! `.xdc` is downloaded and hash-checked from the signed entry, never from a
-//! renderer-supplied URL.
+//! the catalog only on a person's action; the host verifies the signature
+//! under either pinned Ed25519 key (main or backup), every bound and every URL
+//! before it returns anything, and a chosen `.xdc` is downloaded and
+//! hash-checked from the signed entry, never from a renderer-supplied URL.
 //!
 //! This module owns no mini app runner code: verified bytes go to the existing
 //! `webxdc_open` command, and the S2 archive guards still apply there.
@@ -32,7 +32,7 @@ pub(crate) struct WebxdcCatalog {
 }
 
 /// The fetch request. `acknowledgeIp` is the renderer's record that the person
-/// saw the GitHub IP notice; the host remembers it for the app session.
+/// saw the IP notice; the host remembers it for the account.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CatalogFetchRequest {
@@ -131,7 +131,7 @@ pub(crate) async fn webxdc_catalog_fetch(
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("account_no_open"))?;
-    if key::pinned_key().is_none() {
+    if key::pinned_keys().is_empty() {
         return Err(command_error(CatalogError::NotConfigured));
     }
     let confirmed = if request.acknowledge_ip {
@@ -139,10 +139,13 @@ pub(crate) async fn webxdc_catalog_fetch(
     } else {
         state.webxdc_catalog_ip_confirmed()
     };
+    let min_generation = state.webxdc_catalog_generation();
     let pending = session()
-        .with_confirmation(confirmed, fetch::fetch_catalog)
+        .with_confirmation(confirmed, || fetch::fetch_catalog(min_generation))
         .map_err(command_error)?;
-    let (apps, catalog_sha256, key_fingerprint) = pending.await.map_err(command_error)?;
+    let (verified, catalog_sha256, key_fingerprint) = pending.await.map_err(command_error)?;
+    state.accept_webxdc_catalog_generation(verified.generation);
+    let apps = verified.apps;
     let view = WebxdcCatalog {
         apps: apps.iter().map(CatalogAppView::from).collect(),
         catalog_sha256,
@@ -199,13 +202,13 @@ mod tests {
                 ("en".to_owned(), "A shared list.".to_owned()),
                 ("tr".to_owned(), "Ortak bir liste.".to_owned()),
             ])),
-            icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icon.png".to_owned(),
+            icon: "https://yappers.io/yapps/icons/checklist.png".to_owned(),
             version: "1.0.0".to_owned(),
-            url: "https://github.com/yappers/yappers-apps/releases/download/v1/a.xdc".to_owned(),
+            url: "https://yappers.io/yapps/a.xdc".to_owned(),
             sha256: "a".repeat(64),
             size: 1,
             licence: "MIT".to_owned(),
-            source: "https://github.com/yappers/yappers-apps".to_owned(),
+            source: "https://github.com/yappersio/yappers-official-yapps".to_owned(),
             min_api: 1,
         }
     }

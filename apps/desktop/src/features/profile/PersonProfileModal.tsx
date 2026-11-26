@@ -179,7 +179,7 @@ export function usePersonProfileActions({
           {text.askForFriendCode}
         </HubButton>
       ) : (
-        <HubButton variant="primary" icon={<UserPlus aria-hidden="true" />} busy={add.sending}
+        <HubButton variant="primary" icon={<UserPlus aria-hidden="true" />} state={Boolean(add.sending) ? "busy" : "idle"}
           onClick={add.send}>
           {messages.scopedSpaces.memberAddFriend}
         </HubButton>

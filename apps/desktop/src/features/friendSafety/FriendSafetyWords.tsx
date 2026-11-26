@@ -185,7 +185,7 @@ export function FriendSafetyWordsContent({
               data-friend-safety-mismatch="" onClick={onMismatch}>
               {text.mismatch}
             </HubButton>
-            <HubButton type="button" variant="primary" size="sm" busy={busy}
+            <HubButton type="button" variant="primary" size="sm" state={Boolean(busy) ? "busy" : "idle"}
               data-friend-safety-match="" onClick={onMatch}>
               {text.match}
             </HubButton>
@@ -292,7 +292,7 @@ export function FriendSafetyEntry({
     >
       <HubButton
         type="button"
-        variant="quiet"
+        variant="ghost"
         size="sm"
         icon={<ShieldCheck aria-hidden="true" size={16} />}
         data-friend-safety-verify=""

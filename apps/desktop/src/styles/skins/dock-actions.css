@@ -1,32 +1,72 @@
-/* The action pair is one button that splits (0.0.1 test #116). It reserves its final footprint;
- * at rest the inverse transform folds Join onto Create, so one "+" shows, and hovering or
- * focusing the pair (useDockActions) unfolds it. Only transform and opacity animate, so no
- * neighbour ever shifts. */
-.hub-scope-switcher.hub-part-root {
-  --hub-dock-action-dx: -48px;
-  --hub-dock-action-dy: 0px;
+/* The add tile (owner 2026-11-25): with Spaces in the dock, Create and Join share ONE slot. At
+ * rest it shows "+"; hovering, focusing or tapping it (useDockActions) splits the same box into
+ * two halves, New on top and Join below, each a button of its own. The slot keeps the size it
+ * measured at rest (--hub-dock-add-*), so neither the slot count nor the list ever shifts. With no
+ * Space yet, New and Join are two whole dock items (the rules below the empty dock's). Pixel and
+ * Horizon place their entries themselves and stack the two on one spot (their SpaceSwitcher). */
+:root:not(.hub-exp-pixel) .hub-scope-switcher.hub-part-root[data-has-spaces] .hub-part-actions {
+  display: grid;
+  grid-template-areas: "add";
 }
-.hub-scope-switcher.hub-part-root
+:root:not(.hub-exp-pixel) .hub-scope-switcher.hub-part-root[data-has-spaces]
+  .hub-part-actions > .hub-part-entry:is([data-kind="create"], [data-kind="join"]) {
+  grid-area: add;
+  position: relative;
+}
+.hub-scope-switcher.hub-part-root[data-has-spaces]
   [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
   [data-switcher-item] {
   background: transparent;
   box-shadow: none;
-  transition:
-    transform 180ms var(--hub-ease-standard),
-    opacity 180ms var(--hub-ease-standard);
+  transition: opacity 180ms var(--hub-ease-standard);
 }
 .hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-open])
   [data-kind="create"]
   [data-switcher-item] {
   opacity: 0.55;
 }
-.hub-scope-switcher.hub-part-root:not([data-actions-open])
+.hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-open])
   [data-kind="join"]
   [data-switcher-item] {
   opacity: 0;
-  transform: translate(round(nearest, var(--hub-dock-action-dx), 1px),
-    round(nearest, var(--hub-dock-action-dy), 1px));
   pointer-events: none;
+}
+/* Split: each entry keeps the whole slot, and its button takes its half of it. */
+.hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
+  [data-part="entry"]:is([data-kind="create"], [data-kind="join"]) {
+  inline-size: var(--hub-dock-add-inline, auto);
+  block-size: var(--hub-dock-add-block, auto);
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
+  [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
+  [data-switcher-item] {
+  position: absolute;
+  inset-inline: 0;
+  inline-size: auto;
+  block-size: auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
+  overflow: hidden;
+}
+.hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
+  [data-kind="create"] [data-switcher-item] {
+  inset-block: 0 50%;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+.hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
+  [data-kind="join"] [data-switcher-item] {
+  inset-block: 50% 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+/* Pixel's halves are two signs, one over the other: the crane, the door and "+" give way. */
+.hub-exp-pixel .hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
+  [data-part="actions"] :is(.hub-part-thumb-frame, [data-dock-plus]) {
+  display: none;
 }
 /* No Space yet: no places to scroll, and "+" is where a new person starts, so it wears the
  * look's accent: its colour, its edge and a light tint. */

@@ -97,7 +97,7 @@ export function PanicPromptView({
               type="submit"
               variant="danger"
               size="lg"
-              busy={pending}
+              state={Boolean(pending) ? "busy" : "idle"}
               disabled={!canSubmit}
               icon={<Eraser aria-hidden="true" size={18} />}
             >

@@ -6,7 +6,7 @@ describe("parseAppearance", () => {
   it("accepts the defaults and a fully changed document", () => {
     expect(parseAppearance(structuredClone(DEFAULT_APPEARANCE))).toEqual(DEFAULT_APPEARANCE);
     const changed = {
-      version: 5,
+      version: 1,
       selection: { kind: "fixed", look: "pixel-dark" },
       schemePreference: "dark",
       material: "solid",
@@ -33,9 +33,9 @@ describe("parseAppearance", () => {
     ["an unknown look", { ...DEFAULT_APPEARANCE, selection: { kind: "fixed", look: "sky-dusk" } }],
     ["an unknown selection kind", { ...DEFAULT_APPEARANCE, selection: { kind: "timed", look: "sky-light" } }],
     ["a selection with extra keys", { ...DEFAULT_APPEARANCE, selection: { kind: "fixed", look: "sky-light", night: "night-dark" } }],
-    ["a version 1 document", { ...DEFAULT_APPEARANCE, version: 1 }],
-    ["a version 3 document", { ...DEFAULT_APPEARANCE, version: 3 }],
-    ["a version 4 document", { ...DEFAULT_APPEARANCE, version: 4 }],
+        ["a version 0 document", { ...DEFAULT_APPEARANCE, version: 0 }],
+    ["a version 2 document", { ...DEFAULT_APPEARANCE, version: 2 }],
+    ["a version 99 document", { ...DEFAULT_APPEARANCE, version: 99 }],
     ["a wrong enum", { ...DEFAULT_APPEARANCE, material: "clear" }],
     ["a legacy relayLabels key", { ...DEFAULT_APPEARANCE, relayLabels: "on" }],
     ["a legacy terminalColors key", { ...DEFAULT_APPEARANCE, terminalColors: { ink: "#000000", paper: "#ffffff" } }],

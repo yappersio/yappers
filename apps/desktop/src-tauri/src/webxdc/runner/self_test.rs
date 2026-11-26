@@ -36,7 +36,7 @@ const CAPABILITIES: [&str; 5] = [
 /// How long the page may take to report before the test fails closed.
 const REPORT_TIMEOUT: Duration = Duration::from_secs(15);
 
-pub(super) const FAILED_REASON: &str = "Mini apps are off until Yappers restarts: the web view's built-in check found WebRTC, \
+pub(super) const FAILED_REASON: &str = "Yapps are off until Yappers restarts: the web view's built-in check found WebRTC, \
      camera/microphone access or network hints reachable (or could not finish), so no app may open.";
 
 /// The process-wide verdict: set once, by the first open.

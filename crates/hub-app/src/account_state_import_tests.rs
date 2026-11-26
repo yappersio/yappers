@@ -891,9 +891,9 @@ fn unsupported_or_unverified_restore_files_never_replace_a_valid_newest_copy() {
     );
 }
 
-/// V5 uses the production backup record-ingress path, not a mock verifier.
+/// The production backup record-ingress path, not a mock verifier.
 #[test]
-fn v5_stored_rebuild_trusts_corruption_but_record_ingress_rejects_without_writes() {
+fn stored_rebuild_trusts_corruption_but_record_ingress_rejects_without_writes() {
     let dir = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(dir.path())).unwrap();
     let password = VaultPassword::new("w3-ingress-boundary");

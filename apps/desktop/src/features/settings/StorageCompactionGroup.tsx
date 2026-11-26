@@ -87,7 +87,7 @@ export function StorageCompactionView({
           <HubButton
             size="sm"
             variant="secondary"
-            busy={busy}
+            state={Boolean(busy) ? "busy" : "idle"}
             disabled={busy || errorCode === null}
             onClick={onRetry}
           >
@@ -97,12 +97,12 @@ export function StorageCompactionView({
           mobile ? (
             <HubButton size="sm" variant="secondary" disabled>{text.storageRequested}</HubButton>
           ) : (
-            <HubButton size="sm" variant="secondary" busy={busy} onClick={onRestart}>
+            <HubButton size="sm" variant="secondary" state={Boolean(busy) ? "busy" : "idle"} onClick={onRestart}>
               {text.storageRestartNow}
             </HubButton>
           )
         ) : (
-          <HubButton size="sm" variant="secondary" busy={busy} onClick={onRequest}>
+          <HubButton size="sm" variant="secondary" state={Boolean(busy) ? "busy" : "idle"} onClick={onRequest}>
             {text.storageFreeUp}
           </HubButton>
         )}

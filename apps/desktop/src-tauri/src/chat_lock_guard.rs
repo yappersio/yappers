@@ -306,7 +306,7 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     ),
     (
         "webxdc_instances",
-        "mini app names and counters only; no chat message is read.",
+        "Yapp names and counters only; no chat message is read.",
     ),
     (
         "discard_space_attachment_selection",

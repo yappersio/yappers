@@ -40,11 +40,6 @@ interface TimelineItemProps<G> {
   onArrivalEnd(key: string, token: number): void;
   register(key: string, element: HTMLLIElement | null): void;
   holdPosition(element: HTMLElement): void;
-  /**
-   * The group holds the reader's top row: drawn for real even when it was just mounted (an older
-   * page re-keys the group it joins), so the anchoring snapshot finds the row where it really is.
-   */
-  anchored?: boolean;
 }
 
 export const TimelineItem = memo(function TimelineItem<G>({
@@ -62,7 +57,6 @@ export const TimelineItem = memo(function TimelineItem<G>({
   onArrivalEnd,
   register,
   holdPosition,
-  anchored = false,
 }: TimelineItemProps<G>) {
   const ref = useCallback((element: HTMLLIElement | null) => register(itemKey, element), [register, itemKey]);
   return (
@@ -73,7 +67,6 @@ export const TimelineItem = memo(function TimelineItem<G>({
       data-key={itemKey}
       data-index={index}
       data-arrival={arriving ?? undefined}
-      data-anchored={anchored ? "" : undefined}
       onAnimationEnd={
         arriving === null
           ? undefined

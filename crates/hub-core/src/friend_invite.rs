@@ -26,7 +26,7 @@ pub const FRIEND_INVITE_BINARY_BYTES: usize = 1 + FRIEND_INVITE_PAYLOAD_BYTES + 
 /// Maximum complete ASCII representation; it need not fit one QR code.
 pub const FRIEND_INVITE_VISIBLE_CHARS: usize =
     FRIEND_INVITE_PREFIX.len() + (FRIEND_INVITE_BINARY_BYTES * 4).div_ceil(3);
-const CHECKSUM_CONTEXT: &str = "hub.friend-invite-checksum.v2";
+const CHECKSUM_CONTEXT: &str = "hub.friend-invite-checksum.v1";
 
 /// Exact current discovery value wrapped for sharing; contains public invitation access.
 ///

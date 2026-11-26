@@ -444,6 +444,45 @@ pub(crate) async fn webxdc_instance(
         .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WebxdcManifestRequest {
+    pub(crate) instance: String,
+    pub(crate) expected_bundle_hash: String,
+}
+
+/// The self-description inside a Yapp's manifest, for the trust card. The
+/// bundle is read and hash-checked through the same path an open takes, so the
+/// card describes the bytes this device would actually run.
+#[tauri::command]
+pub(crate) async fn webxdc_manifest(
+    state: Active,
+    request: WebxdcManifestRequest,
+) -> Result<archive::ManifestMetadata, CommandError> {
+    let expected = parse_bundle_hash(&request.expected_bundle_hash)?;
+    let prepared = state
+        .webxdc_storage_open(&request.instance, Some(expected))
+        .await
+        .map_err(|error| match error {
+            crate::state::webxdc::WebxdcHostError::BundleUnavailable => {
+                CommandError::from_code("webxdc_bundle_missing")
+            }
+            crate::state::webxdc::WebxdcHostError::BundleMismatch => {
+                CommandError::from_code("webxdc_bundle_mismatch")
+            }
+            crate::state::webxdc::WebxdcHostError::BundleChanged => {
+                CommandError::from_code("webxdc_bundle_changed")
+            }
+            crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
+                CommandError::from_code("webxdc_instance_missing")
+            }
+            _ => CommandError::from_code("webxdc_storage_unavailable"),
+        })?;
+    archive::XdcArchive::summary(&prepared.bundle)
+        .map(|summary| summary.metadata)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))
+}
+
 /// Webxdc S5: one group or Space text channel message's mini app, as its card shows it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1083,10 +1122,157 @@ async fn open_impl(
         return Err(CommandError::from_code("account_switching"));
     }
     let _ = state;
-    if let Err(error) = &result {
-        tracing::warn!(?error, "mini app view could not be opened");
+    match &result {
+        Ok(status) => {
+            if let Some(instance) = status.instance.clone() {
+                watch_open_view(app, instance);
+            }
+        }
+        Err(error) => tracing::warn!(?error, "mini app view could not be opened"),
     }
     result
+}
+
+/// The main window event when the open Yapp stopped responding (a loop, a crash, its renderer
+/// gone): the host already closed it and let go of what it waited on; the pane offers Reload.
+pub(crate) const UNRESPONSIVE_EVENT: &str = "webxdc-unresponsive";
+
+/// The payload of the unresponsive and storage-full events: the instance they name.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnresponsiveEvent {
+    instance: String,
+}
+
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Watch the view just opened for `instance` until it closes. The Yapp runs in its own engine
+/// process on desktop; this watchdog runs on the account's runtime, never on the UI thread or in
+/// the Yapp's renderer, so a stuck Yapp cannot stop it.
+fn watch_open_view(app: &AppHandle, instance: String) {
+    let Some(runtime) = crate::account_host::current_runtime(app) else {
+        return;
+    };
+    let app = app.clone();
+    runtime.spawn("webxdc-watchdog", async move {
+        let mut full_told = false;
+        loop {
+            tokio::time::sleep(WATCH_EVERY).await;
+            let Some(watch) = status_slot().runner.watch(&instance) else {
+                return;
+            };
+            if !full_told {
+                full_told = tell_if_full(&app, &instance).await;
+            }
+            if !runner::unresponsive(&watch, std::time::Instant::now()) {
+                continue;
+            }
+            tracing::warn!(
+                renderer_gone = watch.renderer_gone,
+                "a Yapp stopped responding and was closed"
+            );
+            status_slot().runner.abandon_pending();
+            // Only the view of this instance is closed; one opened meanwhile is left alone.
+            if status_slot().runner.watch(&instance).is_some() {
+                let _ = status_slot().runner.close(&app).await;
+            }
+            if let Some(state) = crate::account_host::current(&app) {
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
+                    UNRESPONSIVE_EVENT,
+                    UnresponsiveEvent { instance },
+                );
+            }
+            return;
+        }
+    });
+}
+
+/// The main window event when the open Yapp's stored updates reached their quota: new updates,
+/// from anyone, are no longer saved on this device (nothing stored is deleted).
+pub(crate) const STORAGE_FULL_EVENT: &str = "webxdc-storage-full";
+
+/// Tell the pane and the app once that the instance is full. Answers whether it was told.
+async fn tell_if_full(app: &AppHandle, instance: &str) -> bool {
+    let Some(state) = crate::account_host::current(app) else {
+        return false;
+    };
+    let Some(account) = state.event_account_id() else {
+        return false;
+    };
+    if !state.webxdc_storage_full(account, instance) {
+        return false;
+    }
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        STORAGE_FULL_EVENT,
+        UnresponsiveEvent {
+            instance: instance.to_owned(),
+        },
+    );
+    let _ = runner::evaluate_in_view(
+        app,
+        instance.to_owned(),
+        "window.__webxdcStorageFull && window.__webxdcStorageFull();".to_owned(),
+    )
+    .await;
+    true
+}
+
+/// One file a person picked on a phone for the open Yapp's `importFiles`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WebxdcImportFile {
+    name: String,
+    /// The file's bytes, base64.
+    data: String,
+}
+
+/// The main window's answer to a phone `importFiles` request: the picked files, or none when
+/// the person cancelled. Only the one open request of the open instance is answered, once.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WebxdcImportAnswerRequest {
+    instance: String,
+    id: String,
+    files: Vec<WebxdcImportFile>,
+}
+
+#[tauri::command]
+pub(crate) async fn webxdc_import_answer(
+    app: AppHandle,
+    request: WebxdcImportAnswerRequest,
+) -> Result<(), CommandError> {
+    validate_instance(&request.instance)?;
+    if !status_slot()
+        .runner
+        .take_import(&request.instance, &request.id)
+    {
+        return Err(CommandError::from_code("webxdc_not_open"));
+    }
+    let decoded = request
+        .files
+        .into_iter()
+        .map(|file| {
+            data_encoding::BASE64
+                .decode(file.data.as_bytes())
+                .map(|bytes| (file.name, bytes))
+        })
+        .collect::<Result<Vec<_>, _>>();
+    let checked = match decoded {
+        Ok(files) => bridge::checked_import(files),
+        Err(_) => Err("webxdc_import_invalid"),
+    };
+    let answer = match &checked {
+        Ok(files) => Ok(files.as_slice()),
+        Err(code) => Err(*code),
+    };
+    let script = bridge::import_answer_script(&request.id, answer);
+    runner::evaluate_in_view(&app, request.instance, script)
+        .await
+        .map_err(|_| CommandError::from_code("webxdc_not_open"))
 }
 
 #[cfg(feature = "runtime-e2e")]

@@ -353,7 +353,7 @@ export function OverlaysSection() {
         <Cell title={copy.contextMenu}>
           <HubMenu
             label={messages.common.textEditing.menuLabel}
-            trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }}
+            trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "sm" }}
             portal={false}
             defaultOpen
             items={[
@@ -415,9 +415,7 @@ export function OverlaysSection() {
         <Cell title={copy.tooltip}>
           <div style={{ ...row, paddingTop: "var(--hub-space-10)", gap: "var(--hub-space-8)" }}>
             <HubTooltip content={copy.search} shortcut={["Ctrl", "K"]} portal={false} defaultOpen>
-              <HubIconButton type="button" label={copy.search}>
-                <Search size={18} />
-              </HubIconButton>
+              <HubIconButton type="button" label={copy.search} icon={<Search size={18} />} />
             </HubTooltip>
           </div>
           <HubTooltip kind="description" content={copy.searchDescription} portal={false} defaultOpen>
@@ -434,7 +432,7 @@ export function OverlaysSection() {
             trigger={{ render: (props) => <button {...props} aria-label={copy.invite}><UserPlus size={16} /></button> }}
             renderContent={() => <code data-selectable="">{copy.inviteLink}</code>}
             footer={
-              <HubButton type="button" variant="primary" size="compact">
+              <HubButton type="button" variant="primary" size="sm">
                 {copy.copyLink}
               </HubButton>
             }
@@ -696,9 +694,7 @@ function LiveControls({ copy }: { copy: Copy }) {
           />
         </div>
         <HubTooltip content={copy.search} shortcut={["Ctrl", "K"]}>
-          <HubIconButton type="button" label={copy.search}>
-            <Search size={18} />
-          </HubIconButton>
+          <HubIconButton type="button" label={copy.search} icon={<Search size={18} />} />
         </HubTooltip>
         <HubPopover
           label={copy.invite}

@@ -180,7 +180,7 @@ describe("ScopedCreateChannelFields", () => {
     const html = renderFields();
     expect(countRole(html, "radio")).toBe(4);
     expect(byRole(html, "radio", "Announcement channel")).not.toBeNull();
-    expect(describedBy(html, "radio", "App room")).toBe("One mini app for everyone here");
+    expect(describedBy(html, "radio", "App room")).toBe("One Yapp for everyone here");
   });
 
   it("shows the type, name and private choices made", () => {

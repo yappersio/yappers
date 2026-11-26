@@ -198,7 +198,7 @@ function AccountCode({ accountId }: { accountId: string }) {
     >
       <HubButton
         type="button"
-        variant="quiet"
+        variant="ghost"
         size="xs"
         className="hub-account-code"
         data-account-code=""

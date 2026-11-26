@@ -1922,7 +1922,7 @@ fn space_join_policy_set_kind_code_is_sixteen() {
 }
 
 // ADR 0055 plan slice S46a (decision 95): sealed epoch keys travel in the
-// sealer's writer lane (`KEYS_SEALED_V2`, see `room_scoped_writer.rs`), and
+// sealer's writer lane (`KEYS_SEALED`, see `room_scoped_writer.rs`), and
 // the control code that carried them before is reserved.
 
 #[test]

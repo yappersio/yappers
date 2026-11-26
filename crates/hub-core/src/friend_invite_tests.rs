@@ -126,7 +126,7 @@ fn current_discovery_roundtrips_and_preserves_nested_signature_bytes() {
 #[test]
 fn checksum_domain_retains_its_independent_known_value() {
     // Generated independently using Python blake3's derive_key_context mode.
-    assert_eq!(checksum(&[1, 2, 3, 4]), [0xce, 0xf0, 0xf8, 0xfe]);
+    assert_eq!(checksum(&[1, 2, 3, 4]), [0x28, 0xde, 0xf2, 0xdc]);
 }
 
 #[test]

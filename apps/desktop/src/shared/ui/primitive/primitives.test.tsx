@@ -54,15 +54,13 @@ describe("HubButton", () => {
   });
 
   it("maps the quiet variant to the ghost anatomy while keeping the prop value working", () => {
-    const html = renderToStaticMarkup(<HubButton variant="quiet">Kapat</HubButton>);
+    const html = renderToStaticMarkup(<HubButton variant="ghost">Kapat</HubButton>);
     expect(byRole(html, "button", "Kapat")?.attrs["data-variant"]).toBe("ghost");
   });
 
   it("HubIconButton requires and renders its label as the accessible name", () => {
     const html = renderToStaticMarkup(
-      <HubIconButton label="Kapat" pressed>
-        <span />
-      </HubIconButton>,
+      <HubIconButton label="Kapat" pressed icon={<span />} />,
     );
     expect(byRole(html, "button", "Kapat")).not.toBeNull();
     expect(isPressed(html, "Kapat")).toBe(true);
@@ -388,11 +386,6 @@ describe("HubAvatar", () => {
     expect(html).toContain('aria-hidden="true"');
   });
 
-  it("still honours the legacy label/fallback props", () => {
-    const html = renderToStaticMarkup(<HubAvatar label="Ada profile" fallback="Ada" />);
-    expect(byRole(html, "img", "Ada profile")).not.toBeNull();
-  });
-
   it("keeps its root scope and part when a caller passes its own", () => {
     // A lost root scope left the ring's containing block to the row, so the ring covered the
     // People row and took the Accept button's clicks (multi-client test, 2026-09-27).
@@ -506,7 +499,7 @@ describe("HubButton label stack and indicator (Y1, Y2, Y3, V1, V2, V12)", () => 
       expect(hasPart(html, "button", "icon")).toBe(false);
       const root = byRole(html, "button", "Kaydet")!;
       expect(root.attrs.class.split(/\s+/u).sort()).toEqual([
-        "hub-button", "hub-button-default", "hub-button-secondary",
+        "hub-button",
         "hub-has-part", "hub-has-scope", "hub-part-root", "hub-scope-button",
       ]);
       const stack = root.children.find((child) => child.attrs["data-scope"] === "button" && child.attrs["data-part"] === "label-stack")!;
@@ -546,7 +539,7 @@ describe("HubButton label stack and indicator (Y1, Y2, Y3, V1, V2, V12)", () => 
   });
 
   it("busy uses aria-disabled and aria-busy, never native disabled, so focus stays", () => {
-    const html = renderToStaticMarkup(<HubButton busy>Kaydet</HubButton>);
+    const html = renderToStaticMarkup(<HubButton state="busy">Kaydet</HubButton>);
     const button = byRole(html, "button", "Kaydet");
     expect(button?.attrs).toMatchObject({ "aria-busy": "true", "aria-disabled": "true" });
     expect(button?.attrs.disabled).toBeUndefined();
@@ -619,7 +612,7 @@ describe("HubField reservation and wiring (Y8, Y9, Y13, Y14, V3, V5)", () => {
 
   it("still wires a legacy raw input child, which the compatibility rule styles", () => {
     const html = renderToStaticMarkup(
-      <HubField label="Alan adı" hint="Ham giriş.">
+      <HubField label="Alan adı" description="Ham giriş.">
         <input defaultValue="Tokyo" />
       </HubField>,
     );
@@ -813,18 +806,17 @@ describe("reserved geometry and legacy sizes (V4, V14, V16, V17, V18)", () => {
     expect(hasPart(html, "status", "label-active")).toBe(true);
   });
 
-  it("legacy skeleton shapes and widths carry their geometry hooks", () => {
-    const html = renderToStaticMarkup(<HubSkeleton shape="panel" width="medium" />);
+  it("skeleton shapes and widths carry their geometry hooks", () => {
+    const html = renderToStaticMarkup(<HubSkeleton shape="rect" width="medium" />);
     expect(partAttrs(html, "skeleton", "item")[0]).toMatchObject({
       "data-shape": "rect",
-      "data-legacy-shape": "panel",
       "data-width": "medium",
     });
   });
 
-  it("legacy avatar sizes keep their own boxes through data-legacy-size", () => {
-    const html = renderToStaticMarkup(<HubAvatar name="Ada" size="compact" />);
-    expect(byRole(html, "img", "Ada")?.attrs["data-legacy-size"]).toBe("compact");
+  it("avatar sizes carry their design-system box", () => {
+    const html = renderToStaticMarkup(<HubAvatar name="Ada" size="lg" />);
+    expect(byRole(html, "img", "Ada")?.attrs["data-size"]).toBe("lg");
   });
 
   it("every choice card renders its tag slot, filled or empty", () => {

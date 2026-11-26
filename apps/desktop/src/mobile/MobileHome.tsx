@@ -106,7 +106,7 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
       {backend.contentStorageDegraded && <Link to={buildSettingsRoute("contribution")} state={state}>{copy.storage}</Link>}
       {backend.network.state === "error" && <Link to={productRoutePaths.activity} state={state}>{copy.network}</Link>}
       {refreshState.kind === "error" && <div><p role="alert">{messages.home.refreshFailed(refreshState.code)}</p><p className="mobile-home-caption">{messages.home.refreshFailedDetail}</p>
-        <HubButton type="button" variant="secondary" busy={retrying} onClick={() => { if (retrying) return; setRetrying(true); void snapshot.refresh().catch(() => undefined).finally(() => setRetrying(false)); }}>{copy.retry}</HubButton></div>}
+        <HubButton type="button" variant="secondary" state={Boolean(retrying) ? "busy" : "idle"} onClick={() => { if (retrying) return; setRetrying(true); void snapshot.refresh().catch(() => undefined).finally(() => setRetrying(false)); }}>{copy.retry}</HubButton></div>}
     </section>}
     {refreshState.kind === "refreshing" && <p className="mobile-home-caption" role="status">{copy.checking}</p>}
     <MobileHomeRecentMessages accountId={accountId} contacts={contacts} />

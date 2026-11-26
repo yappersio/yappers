@@ -177,7 +177,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       {errorCode !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
           <span>{text.error(errorCode)}</span>
-          <HubButton type="button" variant="secondary" size="sm" busy={loading}
+          <HubButton type="button" variant="secondary" size="sm" state={Boolean(loading) ? "busy" : "idle"}
             disabled={loading} busyLabel={messages.common.loading}
             onClick={(event) => { retryFocus(event.currentTarget); void loadCurrent(true); }}>
             {messages.common.retry}

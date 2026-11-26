@@ -355,7 +355,7 @@ export function ScopedWordFilterEditorView({
           type="button"
           variant="primary"
           size="sm"
-          busy={state.saving}
+          state={Boolean(state.saving) ? "busy" : "idle"}
           disabled={!editorCanSave(state)}
           onClick={onSave}
         >

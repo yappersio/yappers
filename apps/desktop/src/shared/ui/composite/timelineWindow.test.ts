@@ -12,6 +12,7 @@ import {
   groupIndexOf,
   heightScope,
   jumpPlan,
+  measuredHeight,
   mountedIndexes,
   pruneSettled,
   resolveAnchorIndex,
@@ -104,16 +105,20 @@ describe("shouldLoadOlder", () => {
     expect(shouldLoadOlder({ hasOlder: true, status: "error", scrollTop: 0, clientHeight: 600 })).toBe(false);
     expect(shouldLoadOlder({ hasOlder: false, status: "idle", scrollTop: 0, clientHeight: 600 })).toBe(false);
   });
+});
 
-  it("decides on measured heights only: groups still at their placeholder height wait", () => {
-    // A conversation just opened: every group stands at 96 px, so the content looks one viewport
-    // short however long it is. Nothing loads until the groups are drawn.
-    const opened = { hasOlder: true, status: "idle" as const, scrollTop: 0, clientHeight: 600 };
-    expect(shouldLoadOlder({ ...opened, placeholders: 3 })).toBe(false);
-    // Drawn, the same groups fill the viewport and more: still nothing to load.
-    expect(shouldLoadOlder({ ...opened, scrollTop: 3_400, placeholders: 0 })).toBe(false);
-    // Drawn and short (a new conversation): the next older page fills it.
-    expect(shouldLoadOlder({ ...opened, scrollTop: 200, placeholders: 0 })).toBe(true);
+describe("measuredHeight", () => {
+  it("records a drawn group's height", () => {
+    expect(measuredHeight(212.5, 600)).toBe(212.5);
+  });
+
+  it("keeps the previous height while the timeline is hidden (another Space shown)", () => {
+    // Activity's display: none measures every group at 0, and the viewport at 0 too.
+    expect(measuredHeight(0, 0)).toBeNull();
+    expect(measuredHeight(140, 0)).toBeNull();
+    expect(measuredHeight(0, 600)).toBeNull();
+    expect(measuredHeight(undefined, 600)).toBeNull();
+    expect(measuredHeight(Number.NaN, 600)).toBeNull();
   });
 });
 

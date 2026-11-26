@@ -10,6 +10,7 @@
   if (!initial) return;
 
   var encoder = new TextEncoder();
+  var HEARTBEAT_MS = 1000;
 
   function byteLength(value) {
     return encoder.encode(value).length;
@@ -377,6 +378,239 @@
     } catch (_) {}
   }
 
+  // Standard webxdc `sendToChat` and `importFiles`: local host requests with
+  // one Promise each. Nothing here names a network origin or a file path; the
+  // host stages the draft and returns only the files the person picked.
+  var MAX_CHAT_TEXT_BYTES = 16000;
+  var MAX_CHAT_FILE_BYTES = 32 * 1024 * 1024;
+  var MAX_CHAT_FILE_NAME_BYTES = 255;
+  var CHAT_FILE_PIECE_BYTES = 64 * 1024;
+  var MAX_IMPORT_FILES = 8;
+  var MAX_IMPORT_FILTERS = 32;
+  var pendingChat = Object.create(null);
+
+  function requestId() {
+    var bytes = new Uint8Array(16);
+    if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (var index = 0; index < bytes.length; index += 1) {
+        bytes[index] = Math.floor(Math.random() * 256);
+      }
+    }
+    var id = "";
+    for (var position = 0; position < bytes.length; position += 1) {
+      id += (bytes[position] + 0x100).toString(16).slice(1);
+    }
+    return id;
+  }
+
+  function hasForbiddenControl(text) {
+    for (var index = 0; index < text.length; index += 1) {
+      var code = text.charCodeAt(index);
+      if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return true;
+      if (code === 0x7f) return true;
+    }
+    return false;
+  }
+
+  function chatRequest(id) {
+    var entry = pendingChat[id];
+    if (!entry) return null;
+    delete pendingChat[id];
+    return entry;
+  }
+
+  function settleChat(id, error) {
+    var entry = chatRequest(id);
+    if (!entry) return;
+    if (typeof error === "string" && error.length > 0) {
+      entry.reject(new Error("webxdc.sendToChat refused: " + error));
+    } else {
+      entry.resolve();
+    }
+  }
+
+  function sendToChat(message) {
+    var text = "";
+    var file = null;
+    if (message && typeof message === "object") {
+      if (typeof message.text === "string") text = message.text;
+      else if (message.text !== undefined) {
+        return Promise.reject(new TypeError("webxdc.sendToChat text must be a string"));
+      }
+      file = message.file === undefined ? null : message.file;
+    } else {
+      return Promise.reject(new TypeError("webxdc.sendToChat needs a message object"));
+    }
+    if (byteLength(text) > MAX_CHAT_TEXT_BYTES || hasForbiddenControl(text)) {
+      return Promise.reject(new Error("webxdc.sendToChat text exceeds its limit"));
+    }
+    if (file === null) {
+      if (text.length === 0) {
+        return Promise.reject(new TypeError("webxdc.sendToChat needs text or a file"));
+      }
+      var onlyId = requestId();
+      return new Promise(function (resolve, reject) {
+        pendingChat[onlyId] = { resolve: resolve, reject: reject };
+        try {
+          post({ type: "send-to-chat", id: onlyId, text: text });
+        } catch (error) {
+          delete pendingChat[onlyId];
+          reject(error);
+        }
+      });
+    }
+    if (typeof file !== "object" || file === null) {
+      return Promise.reject(new TypeError("webxdc.sendToChat file must be an object"));
+    }
+    if (
+      typeof file.name !== "string" ||
+      file.name.length === 0 ||
+      byteLength(file.name) > MAX_CHAT_FILE_NAME_BYTES ||
+      hasForbiddenControl(file.name)
+    ) {
+      return Promise.reject(new TypeError("webxdc.sendToChat file.name is invalid"));
+    }
+    var hasBlob = file.blob !== undefined;
+    var hasBase64 = file.base64 !== undefined;
+    var hasPlainText = file.plainText !== undefined;
+    if (Number(hasBlob) + Number(hasBase64) + Number(hasPlainText) !== 1) {
+      return Promise.reject(
+        new TypeError("webxdc.sendToChat file needs exactly one of blob, base64 or plainText")
+      );
+    }
+    var bytes;
+    try {
+      if (hasPlainText) {
+        if (typeof file.plainText !== "string") throw new TypeError("plainText must be a string");
+        bytes = encoder.encode(file.plainText);
+      } else if (hasBase64) {
+        if (typeof file.base64 !== "string") throw new TypeError("base64 must be a string");
+        bytes = fromBase64(file.base64);
+      } else {
+        if (typeof Blob === "undefined" || !(file.blob instanceof Blob)) {
+          throw new TypeError("blob must be a Blob");
+        }
+        return file.blob.arrayBuffer().then(function (buffer) {
+          return startChatFile(file.name, new Uint8Array(buffer), text);
+        });
+      }
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (bytes.length > MAX_CHAT_FILE_BYTES) {
+      return Promise.reject(new Error("webxdc.sendToChat file is too large"));
+    }
+    return startChatFile(file.name, bytes, text);
+  }
+
+  function startChatFile(name, bytes, text) {
+    if (bytes.length > MAX_CHAT_FILE_BYTES) {
+      return Promise.reject(new Error("webxdc.sendToChat file is too large"));
+    }
+    var id = requestId();
+    return new Promise(function (resolve, reject) {
+      pendingChat[id] = { resolve: resolve, reject: reject };
+      try {
+        if (bytes.length === 0) {
+          post({
+            type: "send-to-chat",
+            id: id,
+            text: text,
+            name: name,
+            size: 0,
+            data: ""
+          });
+          return;
+        }
+        for (var offset = 0; offset < bytes.length; offset += CHAT_FILE_PIECE_BYTES) {
+          var piece = bytes.subarray(offset, offset + CHAT_FILE_PIECE_BYTES);
+          post({
+            type: "send-to-chat",
+            id: id,
+            text: offset === 0 ? text : "",
+            name: name,
+            size: bytes.length,
+            data: toBase64(piece)
+          });
+        }
+      } catch (error) {
+        delete pendingChat[id];
+        reject(error);
+      }
+    });
+  }
+
+  function importFiles(filter) {
+    if (typeof navigator !== "undefined" && navigator.userActivation &&
+        navigator.userActivation.isActive === false) {
+      return Promise.reject(new Error("webxdc.importFiles needs a user gesture"));
+    }
+    var named = filter === undefined ? {} : filter;
+    if (typeof named !== "object" || named === null) {
+      return Promise.reject(new TypeError("webxdc.importFiles filter must be an object"));
+    }
+    var mimeTypes = named.mimeTypes === undefined ? [] : named.mimeTypes;
+    var extensions = named.extensions === undefined ? [] : named.extensions;
+    if (!Array.isArray(mimeTypes) || !Array.isArray(extensions)) {
+      return Promise.reject(new TypeError("webxdc.importFiles filters must be arrays"));
+    }
+    if (mimeTypes.length > MAX_IMPORT_FILTERS || extensions.length > MAX_IMPORT_FILTERS) {
+      return Promise.reject(new Error("webxdc.importFiles filter is too long"));
+    }
+    for (var index = 0; index < extensions.length; index += 1) {
+      if (typeof extensions[index] !== "string" || !/^\.[A-Za-z0-9]+$/.test(extensions[index])) {
+        return Promise.reject(new TypeError("webxdc.importFiles extension is invalid"));
+      }
+    }
+    for (var mime = 0; mime < mimeTypes.length; mime += 1) {
+      if (typeof mimeTypes[mime] !== "string" ||
+          !/^[A-Za-z0-9.+*-]+\/[A-Za-z0-9.+*-]+$/.test(mimeTypes[mime])) {
+        return Promise.reject(new TypeError("webxdc.importFiles mime type is invalid"));
+      }
+    }
+    var multiple = named.multiple === true;
+    var id = requestId();
+    return new Promise(function (resolve, reject) {
+      pendingChat[id] = { resolve: resolve, reject: reject, files: true };
+      try {
+        post({
+          type: "import-files",
+          id: id,
+          mimeTypes: mimeTypes,
+          extensions: extensions,
+          multiple: multiple
+        });
+      } catch (error) {
+        delete pendingChat[id];
+        reject(error);
+      }
+    });
+  }
+
+  function settleImportFiles(id, files, error) {
+    var entry = chatRequest(id);
+    if (!entry) return;
+    if (typeof error === "string" && error.length > 0) {
+      entry.reject(new Error("webxdc.importFiles refused: " + error));
+      return;
+    }
+    if (!Array.isArray(files)) {
+      entry.resolve([]);
+      return;
+    }
+    var picked = [];
+    for (var index = 0; index < files.length && picked.length < MAX_IMPORT_FILES; index += 1) {
+      var file = files[index];
+      if (!file || typeof file.name !== "string" || typeof file.data !== "string") continue;
+      try {
+        picked.push(new File([fromBase64(file.data)], file.name));
+      } catch (_) {}
+    }
+    entry.resolve(picked);
+  }
+
   var api = {
     selfAddr: initial.selfAddr,
     selfName: initial.selfName,
@@ -384,14 +618,36 @@
     setUpdateListener: setUpdateListener,
     sendUpdateInterval: 1000,
     sendUpdateMaxSize: 16000,
-    joinRealtimeChannel: joinRealtimeChannel
+    joinRealtimeChannel: joinRealtimeChannel,
+    sendToChat: sendToChat,
+    importFiles: importFiles
   };
+  // The host's quota: once the stored updates are full, no new update (the app's own or a
+  // peer's) is saved on this device until checkpoints exist. Nothing stored is deleted.
+  var storageFull = false;
   api.yappers = Object.freeze({
     api: initial.api,
     context: initial.context,
     canWrite: Boolean(initial.canWrite),
-    ledger: Boolean(initial.ledger)
+    ledger: Boolean(initial.ledger),
+    get storageFull() {
+      return storageFull;
+    }
   });
+
+  try {
+    Object.defineProperty(window, "__webxdcStorageFull", {
+      configurable: false,
+      enumerable: false,
+      value: function () {
+        storageFull = true;
+      }
+    });
+  } catch (_) {
+    window.__webxdcStorageFull = function () {
+      storageFull = true;
+    };
+  }
 
   try {
     Object.defineProperty(window, "webxdc", {
@@ -432,5 +688,36 @@
     });
   } catch (_) {
     window.__webxdcReceiveUpdate = receiveUpdate;
+  }
+
+  try {
+    Object.defineProperty(window, "__webxdcSendToChatResult", {
+      configurable: false,
+      enumerable: false,
+      value: settleChat
+    });
+  } catch (_) {
+    window.__webxdcSendToChatResult = settleChat;
+  }
+
+  // The host's watchdog: a beat a second while this page's main thread is free. A page stuck in
+  // a loop, or whose renderer is gone, stops beating, and the host closes it and tells the person.
+  // The timer is taken now, before the app's own code runs, so the app cannot replace it.
+  var beat = window.setInterval;
+  if (typeof beat === "function") {
+    post({ type: "heartbeat" });
+    beat.call(window, function () {
+      post({ type: "heartbeat" });
+    }, HEARTBEAT_MS);
+  }
+
+  try {
+    Object.defineProperty(window, "__webxdcImportFilesResult", {
+      configurable: false,
+      enumerable: false,
+      value: settleImportFiles
+    });
+  } catch (_) {
+    window.__webxdcImportFilesResult = settleImportFiles;
   }
 })();

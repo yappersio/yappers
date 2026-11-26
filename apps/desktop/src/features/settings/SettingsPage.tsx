@@ -146,11 +146,11 @@ export function SettingsSaveBar({
         </p>
       )}
       {dirty && (
-        <HubButton type="button" variant="quiet" disabled={busy} onClick={onDiscard}>
+        <HubButton type="button" variant="ghost" disabled={busy} onClick={onDiscard}>
           {messages.settings.discardChanges}
         </HubButton>
       )}
-      <HubButton variant="primary" type="submit" busy={busy} disabled={!canSave} icon={icon}>
+      <HubButton variant="primary" type="submit" state={Boolean(busy) ? "busy" : "idle"} disabled={!canSave} icon={icon}>
         {label}
       </HubButton>
     </footer>

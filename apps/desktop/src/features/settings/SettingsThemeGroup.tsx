@@ -152,7 +152,7 @@ export function SettingsThemeGroup({ beforePreview }: { beforePreview?: () => Pr
               {theme.export}
             </HubButton>
             {installed !== null && preview === null && (
-              <HubButton type="button" size="sm" variant="quiet" icon={<Trash2 aria-hidden="true" size={15} />}
+              <HubButton type="button" size="sm" variant="ghost" icon={<Trash2 aria-hidden="true" size={15} />}
                 onClick={() => void removeTheme()}>
                 {theme.remove}
               </HubButton>

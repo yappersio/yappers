@@ -58,7 +58,7 @@ export function HomeSpacesNotice({ accountId, errorCode, failed, onRetryFocus }:
     <div data-scope="home-nav" data-part="note" data-type="caption"
       className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-note">
       <p role="status">{messages.scopedSpaces.errorMessage(errorCode)}</p>
-      <HubButton variant="quiet" size="compact" busy={busy} disabled={busy}
+      <HubButton variant="ghost" size="sm" state={Boolean(busy) ? "busy" : "idle"} disabled={busy}
         onClick={(event) => { onRetryFocus(event.currentTarget); void retry(); }}>
         {messages.common.retry}
       </HubButton>

@@ -156,7 +156,7 @@ export function InviteCodeView({
             </HubButton>
             <HubButton
               type="button"
-              variant="quiet"
+              variant="ghost"
               size="sm"
               icon={<XCircle aria-hidden="true" size={14} />}
               onClick={onRevoke}

@@ -23,8 +23,8 @@ use hub_core::{
 use super::{ScopedChainCutoffs, judge::GovernanceView};
 
 /// A mask as content judging reads it: only the bits this build knows grant
-/// (P-FORWARD-COMPAT D8). Version 3 uses a wide representation for bit16
-/// and seven content needs; derived App index version3 rebuilds older rows.
+/// (P-FORWARD-COMPAT D8), using a wide representation for bit16 and seven
+/// content needs.
 fn mask_bytes(mask: RoomPermissions) -> [u8; 8] {
     (mask.bits() & RoomPermissions::ALL_ASSIGNABLE.bits()).to_be_bytes()
 }
@@ -43,7 +43,7 @@ pub fn content_fingerprint<G: GovernanceView>(
         entry
     };
     let owned = view.owner().filter(|(owner, _)| *owner == account_id);
-    let mut inputs = b"room-content-permissions-v3\0".to_vec();
+    let mut inputs = b"room-content-permissions-v1\0".to_vec();
     inputs.push(u8::from(owned.is_some()));
     if let Some((_, membership)) = owned {
         inputs.extend(membership.as_bytes());

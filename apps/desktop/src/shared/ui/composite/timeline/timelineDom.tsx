@@ -4,7 +4,6 @@
 
 import { Component, type ReactNode, type RefObject } from "react";
 
-import { isRendered } from "../../../browser/isRendered";
 import type { ScrollMetrics, StickState } from "../stickToBottom";
 import { centredTop, firstIndexBelow, jumpPlan, type ReaderAnchor } from "../timelineWindow";
 
@@ -35,27 +34,6 @@ export function isNavigationKey(event: KeyboardEvent): boolean {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return true;
   return !(target.isContentEditable || target.closest("input, textarea, select") !== null);
-}
-
-/**
- * The groups from the top of the list down to the viewport's bottom edge that still stand at
- * their `content-visibility` placeholder height: skipped by the browser, and never `drawn`
- * (a group drawn once keeps its height while skipped). Their real height is not known yet.
- */
-export function placeholdersAbove(
-  viewport: HTMLElement,
-  list: HTMLElement,
-  drawn: (item: Element) => boolean,
-): number {
-  const bottom = viewport.getBoundingClientRect().bottom;
-  let count = 0;
-  for (const item of list.querySelectorAll<HTMLElement>(ITEM_SELECTOR)) {
-    if (item.getBoundingClientRect().top >= bottom) break;
-    const first = item.firstElementChild;
-    const shown = first === null || isRendered(first, { contentVisibilityAuto: true });
-    if (!shown && !drawn(item)) count += 1;
-  }
-  return count;
 }
 
 /** The last row inside one group's list item. */

@@ -2,6 +2,8 @@
 //! a child of the main window with its own data directory, a dead loopback
 //! proxy, no implicit loopback bypass, no DNS and no non-proxied WebRTC UDP.
 
+use std::sync::{Arc, Mutex};
+
 use tauri::{AppHandle, Manager};
 use wry::{WebContext, WebView, WebViewBuilderExtWindows};
 
@@ -36,12 +38,14 @@ pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, S
         ViewIpc::App(_) => view_cdp_port(),
         ViewIpc::SelfTest(_) => None,
     };
+    let renderer_host = Arc::clone(&host);
     let builder = super::webview_builder(bounds, &host, ipc, &archive, &mut context)
         .with_url(&view_url)
         .with_additional_browser_args(browser_arguments(proxy_port, cdp_port));
     let view = builder
         .build_as_child(&window)
         .map_err(|error| format!("the mini app view could not be built: {error}"))?;
+    watch_renderer(&view, renderer_host);
     let native_visible = native_visible(&view).unwrap_or(false);
     let in_private = in_private_mode(&view);
     Ok(OpenView {
@@ -54,6 +58,22 @@ pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, S
         in_private,
         content_rules: None,
     })
+}
+
+/// WebView2 reports a renderer that crashed, was killed or hangs (its own unresponsive detection)
+/// as a process failure. The view runs in its own engine process, so only this Yapp is affected;
+/// the watchdog closes it and tells the person.
+fn watch_renderer(view: &WebView, host: Arc<Mutex<super::HostState>>) {
+    use webview2_com::ProcessFailedEventHandler;
+    use wry::WebViewExtWindows;
+    let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, _args| {
+        super::super::mark_renderer_gone(&host);
+        Ok(())
+    }));
+    let mut token = 0_i64;
+    if let Err(error) = unsafe { view.webview().add_ProcessFailed(&handler, &mut token) } {
+        tracing::warn!(%error, "the Yapp view's process failure event could not be watched");
+    }
 }
 
 pub(super) fn native_visible(view: &WebView) -> Option<bool> {

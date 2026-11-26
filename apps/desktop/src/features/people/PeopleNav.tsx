@@ -73,7 +73,7 @@ export function PeopleNav({
             {text.title}
           </h2>
           <HubIconButton
-            size="compact"
+            size="sm"
             label={text.addFriend}
             icon={<Plus aria-hidden="true" />}
             disabled={profile === null}
@@ -171,7 +171,7 @@ export function PeopleNav({
             ) : (
               <HubButton
                 type="button"
-                variant="quiet"
+                variant="ghost"
                 size="sm"
                 icon={<QrCode aria-hidden="true" size={14} />}
                 data-focus-origin="friend-code-qr-trigger"

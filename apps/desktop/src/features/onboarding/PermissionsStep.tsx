@@ -97,7 +97,7 @@ export function PermissionRow({ icon, name, hint, grant, permission, onGrant }: 
     <span>{hint}</span>
     <div className="onboarding-permission-control">
       {grant === "granted" ? <span className="onboarding-permission-granted"><Check aria-hidden="true" />{copy.permissionAllowed}</span>
-        : grant === "ask" ? <HubButton size="sm" busy={busy} disabled={busy} onClick={() => void ask()} aria-label={`${copy.permissionAllow}: ${name}`}>{copy.permissionAllow}</HubButton>
+        : grant === "ask" ? <HubButton size="sm" state={Boolean(busy) ? "busy" : "idle"} disabled={busy} onClick={() => void ask()} aria-label={`${copy.permissionAllow}: ${name}`}>{copy.permissionAllow}</HubButton>
         : grant === "settings" ? <HubButton size="sm" onClick={permission.openSettings} aria-label={`${copy.permissionOpenSettings}: ${name}`}>{copy.permissionOpenSettings}</HubButton>
         : null}
     </div>

@@ -269,7 +269,7 @@ export function ScopedReports({ spaceId, permissions }: {
                       {text.resolve}
                     </HubButton>
                     {row.canOpenMessage && permissions.includes("delete_others_messages") && (
-                      <HubButton variant="quiet" size="sm" onClick={() => void remove(row)}>
+                      <HubButton variant="ghost" size="sm" onClick={() => void remove(row)}>
                         {messages.scopedSpaces.deleteMessage}
                       </HubButton>
                     )}
@@ -279,7 +279,7 @@ export function ScopedReports({ spaceId, permissions }: {
                       { kind: "ban", allowed: permissions.includes("ban"),
                         label: messages.scopedSpaces.banMember, notice: text.memberBanned },
                     ] as const).filter((action) => action.allowed).map((action) => (
-                      <HubButton key={action.kind} variant="quiet" size="sm" onClick={() =>
+                      <HubButton key={action.kind} variant="ghost" size="sm" onClick={() =>
                         moderate({ kind: action.kind, accountId: row.targetAccount! },
                           targetName(row.targetAccount), () => toast.show({
                             tone: "info", title: action.notice,

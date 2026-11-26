@@ -252,7 +252,7 @@ pub use attachment_selections::{
 mod composer_attachments;
 pub(crate) use composer_attachments::PASTED_PIECE_MAX_BYTES;
 pub use composer_attachments::{
-    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, PastedTarget, pasted_header,
+    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, PastedPiece, PastedTarget, pasted_header,
 };
 mod connected_peers;
 mod device;
@@ -5044,6 +5044,7 @@ pub(super) fn map_webxdc_error(error: hub_app::webxdc::WebxdcError) -> DesktopSt
         WebxdcError::BundleUnavailable | WebxdcError::Attachment(_) => "webxdc_bundle_missing",
         WebxdcError::InstanceMessageMissing => "webxdc_instance_missing",
         WebxdcError::TooFast { .. } => "webxdc_too_fast",
+        WebxdcError::Full => "webxdc_storage_full",
         WebxdcError::Store(_) | WebxdcError::Archive(_) => "webxdc_unavailable",
     })
 }

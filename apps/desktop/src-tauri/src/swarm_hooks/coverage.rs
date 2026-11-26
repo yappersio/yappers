@@ -182,6 +182,7 @@ fn webxdc_error(error: WebxdcHostError) -> String {
         WebxdcHostError::BundleUnavailable => "webxdc_bundle_missing",
         WebxdcHostError::BundleMismatch => "webxdc_bundle_mismatch",
         WebxdcHostError::BundleChanged => "webxdc_bundle_changed",
+        WebxdcHostError::NoChat => "webxdc_draft_no_chat",
         WebxdcHostError::BundleTooLarge => "webxdc_bundle_too_large",
         WebxdcHostError::InstanceUnavailable => "webxdc_instance_missing",
         WebxdcHostError::DeviceUnavailable => "device_unlock_required",

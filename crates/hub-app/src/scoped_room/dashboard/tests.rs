@@ -224,7 +224,7 @@ fn latest_activity_seeks_past_more_than_a_hundred_deleted_creates() {
 }
 
 #[test]
-fn activity_is_backfilled_during_the_bounded_v9_index_upgrade() {
+fn activity_is_backfilled_during_the_bounded_index_upgrade() {
     with_account(|app, device| {
         let rooms = app.scoped_rooms();
         let room = rooms.create_space(device, "upgrade", 1000).unwrap().room_id;
