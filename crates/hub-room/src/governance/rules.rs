@@ -5550,6 +5550,31 @@ impl<'a> Ctx<'a> {
             RoomPermissions::MANAGE_CHANNELS,
             ScopedRejectReason::ChannelCreatePermissionDenied,
         )?;
+        // Space red team #3: an author device's channel creations have effect up to
+        // `ROOM_CHANNEL_CREATIONS_PER_DEVICE`, the lowest operation ids among every creation of
+        // the device, whatever their own verdicts; a lower-id one arriving later re-judges this
+        // one through the watch. The fold counts the same set.
+        if created == GovernanceVerdict::Effective {
+            let chain = &self.graph.chains[record.chain];
+            let own_id = record.id();
+            let creations = self.bucket(Watch::ChannelCreationsBy(
+                chain.account,
+                chain.device,
+                chain.generation,
+            ));
+            // Within the bound no creation is ranked: an honest device never scans.
+            let lower = if creations.len() <= hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE {
+                0
+            } else {
+                creations
+                    .iter()
+                    .filter(|other| **other != node && self.record(**other).id() < own_id)
+                    .count()
+            };
+            if lower >= hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE {
+                return Ok(no_effect(ScopedRejectReason::ChannelCreationsFull));
+            }
+        }
         let marks_expressions = matches!(
             &record.action,
             Action::ChannelCreated(action) if crate::scoped_space::marks_expressions_channel(action)

@@ -714,6 +714,9 @@ pub enum ScopedRejectReason {
     /// time plus the allowed clock skew, so no prune covers the channel's future.
     #[error("prune cutoff is later than the prune itself")]
     PruneCutoffAfterSigning,
+    /// Space red team #3: the author device already created the most channels that count.
+    #[error("the author device already created the most channels that count")]
+    ChannelCreationsFull,
     /// Space red team #2: the removed device already has the most fixes that count.
     #[error("the removed device already has the most fixes that count")]
     DevicePastFixesFull,

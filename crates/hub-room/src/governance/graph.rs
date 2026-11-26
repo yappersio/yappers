@@ -75,6 +75,9 @@ pub(super) enum Watch {
     /// close) of one device chain, so a removed device's record reads only
     /// its own chain's title records (opus-governance M2).
     ChainTitles(ChainRef),
+    /// Every channel creation by one author device (account, device, generation): what a
+    /// creation's per-device bound reads (Space red team #3).
+    ChannelCreationsBy(AccountId, DeviceId, u32),
     /// The Space's ownership chain the rules memo keeps (round 9): a
     /// notification only, with no bucket; the evaluator wakes its readers
     /// when the kept chain is dropped.
@@ -3146,6 +3149,17 @@ impl Graph {
             let subject = SubjectId::of(&write.subject);
             touched.push(Watch::Subject(subject));
             touched.extend(subject.families());
+        }
+        if matches!(
+            record.action,
+            DecodedRoomScopedControlAction::ChannelCreated(_)
+        ) {
+            let chain = &self.chains[record.chain];
+            touched.push(Watch::ChannelCreationsBy(
+                chain.account,
+                chain.device,
+                chain.generation,
+            ));
         }
         if matches!(
             record.action,

@@ -12323,6 +12323,41 @@ fn moderation_records_need_their_permissions() {
     assert!(moderation.purges_of(THIRD).is_empty());
 }
 
+/// Space red team #3: one author device's channel creations have effect up to
+/// `ROOM_CHANNEL_CREATIONS_PER_DEVICE`, the lowest operation ids; one more has no effect, so a
+/// `MANAGE_CHANNELS` holder cannot force every member's per-channel key cost without bound.
+/// The fold agrees on every verdict.
+#[test]
+fn channel_creations_past_the_per_device_bound_have_no_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 454, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut created: Vec<RoomOperationId> = (0
+        ..=hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
+        .map(|_| story.create_channel(0).1)
+        .collect();
+    created.sort_unstable();
+    let evaluator = evaluate(&story.inputs());
+    let state = fold(&story);
+    let (kept, over) = created.split_at(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE);
+    for creation in [kept[0], kept[kept.len() - 1]] {
+        assert_verdict_matches_fold(&evaluator, &state, creation, GovernanceVerdict::Effective);
+    }
+    for creation in over {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            *creation,
+            no_effect(ScopedRejectReason::ChannelCreationsFull),
+        );
+    }
+    // Another device of the same account has a bound of its own.
+    let (_, other) = story.create_channel(1);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, other), GovernanceVerdict::Effective);
+    let _ = (member, third);
+}
+
 /// Space red team (data loss #2): a prune whose cutoff lies past its own signed time and the
 /// allowed skew is refused by the evaluator and the fold alike, so no moderator can hide a
 /// channel's future; one within the skew is effective but covers nothing signed after it.
