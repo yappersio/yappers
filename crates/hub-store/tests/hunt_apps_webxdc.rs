@@ -3,10 +3,10 @@
 
 use hub_core::{
     ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
-    webxdc::{WebxdcInstanceId, WebxdcSalt, dm_instance_id},
+    webxdc::{WEBXDC_UPDATES_PER_INSTANCE, WebxdcInstanceId, WebxdcSalt, dm_instance_id},
 };
 use hub_store::{Store, WebxdcBundleRef, WebxdcInstance, WebxdcPlace, WebxdcUpdateOutcome};
-use redb::{ReadableTable, TableDefinition};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 const ACCOUNT: AccountId = AccountId::from_bytes([7; 32]);
 const PEER: AccountId = AccountId::from_bytes([8; 32]);
@@ -347,4 +347,34 @@ fn an_app_name_and_summary_never_keep_a_bidi_override() {
         .updates(key(), ACCOUNT, &named.instance, 0, 10)
         .unwrap();
     assert_eq!(updates[0].summary, "won by PEER");
+}
+
+/// The update log is bounded per instance: an author that keeps sending at its pace never
+/// grows the table past the retention bound, and the newest rows stay.
+#[test]
+fn one_instance_keeps_only_its_newest_updates() {
+    let (store, temp) = open_with(&[SALT]);
+    let instance = instance(&SALT);
+    let total = WEBXDC_UPDATES_PER_INSTANCE + 5;
+    for sequence in 1..=total {
+        let signed = CREATED_AT_MS + sequence * 1_000;
+        assert!(matches!(
+            friend_update(&store, instance, sequence, signed, signed),
+            WebxdcUpdateOutcome::Inserted { .. }
+        ));
+    }
+    drop(store);
+    let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+    let read = database.begin_read().unwrap();
+    let updates = read.open_table(UPDATES).unwrap();
+    let rows: Vec<Vec<u8>> = updates
+        .iter()
+        .unwrap()
+        .map(|row| row.unwrap().0.value().to_vec())
+        .collect();
+    assert_eq!(rows.len() as u64, WEBXDC_UPDATES_PER_INSTANCE);
+    // The first five admitted serials were the ones dropped.
+    let prefix = instance_key(&instance);
+    let first_serial = u64::from_be_bytes(rows[0][prefix.len()..].try_into().unwrap());
+    assert_eq!(first_serial, 6);
 }

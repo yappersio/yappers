@@ -19,6 +19,8 @@ pub use account_state_export::{
 };
 mod account_backup_buddies;
 pub use account_backup_buddies::{BackupBuddiesStatus, BackupBuddy, BackupBuddyError};
+#[cfg(feature = "swarm-hooks")]
+pub use account_backup_buddies::{backup_trust_refusals, reset_backup_trust_refusals};
 mod account_state_import;
 pub use account_state_import::{
     AccountBackupAdoption, AccountBackupImportError, AccountBackupMergePreview,

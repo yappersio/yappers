@@ -50,6 +50,24 @@ pub const SKIP_NEWCOMER_FRIEND_REQUEST: u8 = 1 << 2;
 pub const ALL: u8 = SKIP_PACING | SKIP_NEWCOMER_CONTENT | SKIP_NEWCOMER_FRIEND_REQUEST;
 
 static MODIFIED_CLIENT: AtomicU8 = AtomicU8::new(0);
+/// A mirror role the next harness-created join link names (see
+/// `scoped_room::join_link`'s creator); none until a bot sets one.
+static JOIN_LINK_MIRROR_ROLE: Mutex<Option<hub_core::ids::RoomOperationId>> = Mutex::new(None);
+
+/// Test-only: the mirror role the next join link this process creates names.
+/// A bot sets it, creates the link, then clears it; product links never name
+/// one.
+pub fn set_join_link_mirror_role(role: Option<hub_core::ids::RoomOperationId>) {
+    *JOIN_LINK_MIRROR_ROLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = role;
+}
+
+pub(crate) fn join_link_mirror_role() -> Option<hub_core::ids::RoomOperationId> {
+    *JOIN_LINK_MIRROR_ROLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Sets the client-side refusals this process skips, as a bit set of the
 /// constants above (0 restores an honest client).

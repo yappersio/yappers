@@ -13,8 +13,10 @@ mod app_room;
 mod ban_invites;
 mod calls;
 mod catch_up;
+mod clock_skew;
 mod device_remove;
 mod dm_history;
+mod download_lifecycle;
 mod enrollment;
 mod expressions;
 mod fixture;
@@ -24,7 +26,9 @@ mod groups;
 mod hidden;
 mod history;
 mod join_usable;
+mod link_v5;
 mod mailbox;
+mod mailbox_cross;
 mod mailbox_switch;
 mod messages;
 mod multi_device;
@@ -38,10 +42,12 @@ mod recover;
 mod relationships;
 mod relay;
 mod restore;
+mod safety_words;
 mod seeder;
 mod soundboard;
 mod spaces;
 mod webxdc_lane;
+mod yapp_gate;
 
 pub(super) async fn call(
     exec: &Exec,
@@ -165,7 +171,7 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48]
+                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48 | 50..=55]
             ) {
                 180
             } else {
@@ -221,7 +227,8 @@ pub async fn run(
             });
             continue;
         }
-        let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30 | 31) {
+        let external_mailbox = *rank == 54 && exec.config.network.mailbox.starts_with("file:");
+        let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30 | 31 | 54) && !external_mailbox {
             if exec.config.network.mailbox != "local" {
                 findings.push(Finding {
                     category: format!("coverage_rank_{rank}"),
@@ -283,10 +290,20 @@ pub async fn run(
             Ok::<(), String>(())
         }
         .await;
+        let external_env = if external_mailbox {
+            std::env::var("HUB_SWARM_HINTS")
+                .ok()
+                .map(|hints| vec![("HUB_SWARM_HINTS".to_owned(), hints)])
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let isolated = fixture(
             exec,
             *rank,
-            stores.as_ref().map_or(&[], |s| s.env.as_slice()),
+            stores
+                .as_ref()
+                .map_or(external_env.as_slice(), |s| s.env.as_slice()),
         )
         .await;
         let result = match &isolated {
@@ -444,6 +461,12 @@ coverage_ranks! {
     47 => account_switch::account_switch(exec).await,
     48 => ban_invites::ban_invites(exec).await,
     49 => soundboard::run(exec).await,
+    50 => yapp_gate::run(exec).await,
+    51 => safety_words::run(exec).await,
+    52 => link_v5::run(exec).await,
+    53 => clock_skew::run(exec).await,
+    54 => mailbox_cross::run(exec, stores).await,
+    55 => download_lifecycle::run(exec).await,
 }
 
 #[cfg(test)]

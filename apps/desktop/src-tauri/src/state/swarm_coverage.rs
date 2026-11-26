@@ -522,6 +522,83 @@ pub async fn backdated_record(
     }))
 }
 
+/// Coverage only: the evaluator's view of one join link, including the
+/// critical mirror-role field the intake refuses.
+pub fn join_link_state(
+    state: &DesktopState,
+    space: &str,
+    link_operation_id: &str,
+    now_ms: u64,
+) -> Result<serde_json::Value, String> {
+    let room =
+        super::scoped_spaces::parse_scoped_room_id(space).map_err(|error| format!("{error:?}"))?;
+    let link = super::scoped_spaces::parse_scoped_operation_id(link_operation_id)
+        .map_err(|error| format!("{error:?}"))?;
+    state
+        .app
+        .scoped_rooms()
+        .swarm_join_link_state(room, link, now_ms)
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// Coverage only: removes one downloaded file's local custody exactly as the
+/// Downloads window's Remove does, capturing the active device binding here.
+pub async fn remove_download(
+    state: &DesktopState,
+    target: serde_json::Value,
+    expected: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    // The bot sends `{ "dm": [peer, delivery, content] }` or
+    // `{ "space": [space, channel, create, origin] }`, all hex ids.
+    let (space, parts) = match target.get("space").and_then(serde_json::Value::as_array) {
+        Some(parts) => (true, parts),
+        None => (
+            false,
+            target
+                .get("dm")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| "download target shape".to_owned())?,
+        ),
+    };
+    let part = |index: usize| {
+        parts
+            .get(index)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "download target shape".to_owned())
+    };
+    let target = if space {
+        hub_app::downloads::DownloadTarget::Space(
+            super::scoped_spaces::parse_scoped_room_id(part(0)?)
+                .map_err(|error| format!("{error:?}"))?,
+            super::scoped_spaces::parse_scoped_channel_id(part(1)?)
+                .map_err(|error| format!("{error:?}"))?,
+            super::scoped_spaces::parse_scoped_operation_id(part(2)?)
+                .map_err(|error| format!("{error:?}"))?,
+            super::scoped_spaces::parse_scoped_operation_id(part(3)?)
+                .map_err(|error| format!("{error:?}"))?,
+        )
+    } else {
+        hub_app::downloads::DownloadTarget::Dm(
+            super::parse_account_id(part(0)?).map_err(|error| format!("{error:?}"))?,
+            super::parse_delivery_id(part(1)?).map_err(|error| format!("{error:?}"))?,
+            super::dm_attachments::parse_content_id(part(2)?)
+                .map_err(|error| format!("{error:?}"))?,
+        )
+    };
+    let expected: super::attachment_safety::ReceivedAttachmentExpectedMetadata =
+        serde_json::from_value(expected).map_err(|error| error.to_string())?;
+    let context = state
+        .capture_network_operation_context(super::DesktopStateError::StateUnavailable)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    let binding = super::LocalDeviceBinding::from_context(context);
+    state
+        .remove_download(binding, target, expected)
+        .await
+        .map_err(str::to_owned)?;
+    Ok(serde_json::json!({"removed": true}))
+}
+
 /// ADR 0062 round 3: admits `operations` (hex canonical bytes, from `backdated_record`) into
 /// `space` as if a session peer had relayed them.
 pub fn relay_operations(

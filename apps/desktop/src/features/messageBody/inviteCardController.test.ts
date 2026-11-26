@@ -54,8 +54,6 @@ function setup(cached: ScopedJoinPreview | null = null) {
   return { controller, previews, loads, openSpace, prefillJoin };
 }
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 describe("what a press does once a fresh look has answered", () => {
   const cases: [InviteAnswer, "join" | "open" | "retry" | "load", string][] = [
     [preview("open"), "join", "prefillJoin"],
@@ -88,15 +86,13 @@ describe("what a press does once a fresh look has answered", () => {
   });
 });
 
-describe("a card that is about to be seen", () => {
-  it("asks once and shows the answer", async () => {
+describe("a card that is on screen", () => {
+  it("never asks for a preview merely because the row is shown", () => {
     const { controller, previews, loads } = setup();
     expect(controller.store.getState()).toEqual({ answer: null, busy: false });
     controller.watch();
-    loads[0]!.pending.resolve(preview("open"));
-    await flush();
-    expect(previews.load).toHaveBeenCalledTimes(1);
-    expect(controller.store.getState().answer).toMatchObject({ status: "open" });
+    expect(loads).toHaveLength(0);
+    expect(previews.load).not.toHaveBeenCalled();
   });
 
   it("starts from the answer the cache still holds", () => {
@@ -104,33 +100,14 @@ describe("a card that is about to be seen", () => {
     expect(controller.store.getState().answer).toMatchObject({ status: "expired" });
   });
 
-  it("says the look failed when the lookup itself is refused", async () => {
-    const { controller, loads } = setup();
-    controller.watch();
-    loads[0]!.pending.reject({ code: "account_not_ready" });
-    await flush();
-    expect(controller.store.getState().answer).toBe("failed");
-  });
-
   it("drops an answer that arrives after the card left the screen", async () => {
     const { controller, loads } = setup();
     const stop = controller.watch();
+    const press = controller.press("load");
     stop();
     loads[0]!.pending.resolve(preview("open"));
-    await flush();
+    await press;
     expect(controller.store.getState().answer).toBeNull();
-  });
-
-  it("takes the answer of the newest watching when the card came back", async () => {
-    const { controller, loads } = setup();
-    const first = controller.watch();
-    first();
-    controller.watch();
-    loads[0]!.pending.resolve(preview("expired"));
-    loads[1]!.pending.resolve(preview("open"));
-    await flush();
-    // The older watching's answer is dropped; the newer one's stands.
-    expect(controller.store.getState().answer).toMatchObject({ status: "open" });
   });
 });
 
@@ -215,8 +192,8 @@ describe("pressing the button", () => {
     expect(controller.store.getState().busy).toBe(true);
     const second = controller.press("join");
     await second;
-    expect(previews.load).toHaveBeenCalledTimes(2);
-    loads[1]!.pending.resolve(preview("open"));
+    expect(previews.load).toHaveBeenCalledTimes(1);
+    loads[0]!.pending.resolve(preview("open"));
     await first;
     expect(prefillJoin).toHaveBeenCalledTimes(1);
     expect(controller.store.getState().busy).toBe(false);
@@ -227,7 +204,7 @@ describe("pressing the button", () => {
     const stop = controller.watch();
     const press = controller.press("join");
     stop();
-    loads[1]!.pending.resolve(preview("alreadyMember"));
+    loads[0]!.pending.resolve(preview("alreadyMember"));
     await press;
     expect(prefillJoin).not.toHaveBeenCalled();
     expect(openSpace).not.toHaveBeenCalled();
@@ -238,15 +215,6 @@ describe("pressing the button", () => {
     const { controller, previews } = setup(preview("open"));
     await controller.press("join");
     expect(previews.load).not.toHaveBeenCalled();
-  });
-
-  it("an earlier watch cannot replace the fresh verdict from a press", async () => {
-    const { controller, loads } = setup(preview("open"));
-    controller.watch();
-    const press = controller.press("join");
-    loads[1]!.pending.resolve(preview("revoked")); await press;
-    loads[0]!.pending.resolve(preview("open")); await Promise.resolve();
-    expect(controller.store.getState().answer).toMatchObject({ status: "revoked" });
   });
 
   it("checks session ownership before acting on an answer", async () => {

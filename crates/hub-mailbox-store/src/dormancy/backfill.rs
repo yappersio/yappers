@@ -63,6 +63,7 @@ pub(crate) fn backfill_slot_tx(
             && copy.pending_bitmap & bit == 0
         {
             copy.pending_bitmap |= bit;
+            copy.retained_for_backfill = false;
             data::update_slot_counts(tx, allocation, bit, sequence, true)?;
             tables::put(tx, schema::COPY_META, id.as_bytes(), &copy)?;
         }
