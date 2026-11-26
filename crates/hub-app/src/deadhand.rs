@@ -1545,7 +1545,7 @@ const OLD_MOBILE_ROOT_FILES: &[&str] = &[
     "voice-peer-volumes.json",
     "screen-share-settings.json",
     "mailbox-settings.json",
-    "short-codes.v3",
+    "short-codes.v1",
     "deadhand.bin",
     "deadhand.activity",
     "deadhand.armed",

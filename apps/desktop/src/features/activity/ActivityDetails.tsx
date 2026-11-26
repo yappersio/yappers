@@ -256,7 +256,7 @@ export function ActivityDetails({
         </HubCallout>
       </div>
       {(issue.retryAvailable || issue.cancelAvailable) && <div className="activity-details-actions">
-        {issue.retryAvailable && <HubButton type="button" busy={pending} disabled={pending}
+        {issue.retryAvailable && <HubButton type="button" state={Boolean(pending) ? "busy" : "idle"} disabled={pending}
           icon={<RefreshCw aria-hidden="true" size={15} />} onClick={() => void retry()}>
           {messages.activity.retry}
         </HubButton>}

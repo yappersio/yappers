@@ -55,7 +55,7 @@ export function LockedChatGate({ chat, name }: { chat: ChatKey; name: string }) 
       <LockKeyhole className="locked-chat-gate-mark" aria-hidden="true" size={40} />
       <h2 className="locked-chat-gate-name" dir="auto">{name}</h2>
       <p className="locked-chat-gate-line">{copy.refused}</p>
-      <HubButton variant="primary" busy={busy} onClick={() => void open(false)}>{copy.passwordAction}</HubButton>
+      <HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} onClick={() => void open(false)}>{copy.passwordAction}</HubButton>
       <HubStatusDialog open={passwordOpen} onClose={() => { setPasswordOpen(false); setPassword(""); }}
         title={copy.gateTitle} closeLabel={copy.close} busy={busy}
         step={<>
@@ -66,7 +66,7 @@ export function LockedChatGate({ chat, name }: { chat: ChatKey; name: string }) 
               onKeyDown={(event) => { if (event.key === "Enter") void open(true); }} />
           </HubField>
         </>}
-        footer={<HubButton variant="primary" busy={busy} onClick={() => void open(true)}>{copy.passwordAction}</HubButton>} />
+        footer={<HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} onClick={() => void open(true)}>{copy.passwordAction}</HubButton>} />
     </section>
   );
 }

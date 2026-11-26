@@ -128,7 +128,7 @@ function DashboardSpaceNavRow({ accountId, space, mirrored }: {
       }
 })}>
       <HubListRow icon={<ScopedSpaceAvatar spaceId={space.spaceId} name={space.name}
-        avatar={space.avatar} size="compact" />}
+        avatar={space.avatar} size="lg" />}
         label={<span data-user-text="">{space.name}</span>}
         meta={<><span>{online}</span><SpaceMirrorBadge mirrored={mirrored} /></>}
         end={<ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount}

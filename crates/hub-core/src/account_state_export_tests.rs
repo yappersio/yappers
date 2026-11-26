@@ -384,17 +384,17 @@ fn rendered_vector() -> String {
 }
 
 #[test]
-fn account_export_v3_golden() {
-    assert_eq!(ACCOUNT_STATE_EXPORT_SCHEMA, 3);
+fn account_export_v1_golden() {
+    assert_eq!(ACCOUNT_STATE_EXPORT_SCHEMA, 1);
     assert_eq!(
         rendered_vector(),
-        include_str!("../../../testdata/wire-v1/account-state-export-v3.hex")
+        include_str!("../../../testdata/wire-v1/account-state-export-v1.hex")
     );
 }
 
 #[test]
 #[ignore = "manual account export vector regeneration"]
-fn print_account_export_v3_vector() {
+fn print_account_export_v1_vector() {
     std::fs::write(
         std::env::var_os("HUB_GOLDEN_OUTPUT").unwrap(),
         rendered_vector(),

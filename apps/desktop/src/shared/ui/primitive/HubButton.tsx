@@ -39,9 +39,8 @@ export function pressButton(
   onClick?.(event);
 }
 
-export type HubButtonVariant = "primary" | "secondary" | "ghost" | "quiet" | "danger" | "link";
-/** "compact"/"default"/"large" are the pre-rebuild names, kept as aliases of "sm"/"md"/"lg". */
-export type HubButtonSize = "xs" | "sm" | "md" | "lg" | "compact" | "default" | "large";
+export type HubButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "link";
+export type HubButtonSize = "xs" | "sm" | "md" | "lg";
 export type HubButtonState = "idle" | "busy" | "done" | "failed";
 
 export interface HubButtonShortcut {
@@ -54,10 +53,8 @@ export interface HubButtonShortcut {
 export interface HubButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
   variant?: HubButtonVariant;
   size?: HubButtonSize;
-  /** The full lifecycle state (design-system 6.7). Omitted: derived from the legacy `busy` prop. */
+  /** The full lifecycle state (design-system 6.7). */
   state?: HubButtonState;
-  /** Legacy: equivalent to `state="busy"` when `state` is not given. */
-  busy?: boolean;
   icon?: ReactNode;
   /** Shown in the label stack while `state === "busy"`; the idle label stays reserved beneath it. */
   busyLabel?: ReactNode;
@@ -76,9 +73,8 @@ export interface HubButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElem
 export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function HubButton(
   {
     variant = "secondary",
-    size = "default",
-    state,
-    busy = false,
+    size = "md",
+    state = "idle",
     icon,
     busyLabel,
     doneLabel,
@@ -95,7 +91,7 @@ export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function 
   },
   ref,
 ) {
-  const effectiveState: HubButtonState = state ?? (busy ? "busy" : "idle");
+  const effectiveState = state;
   const showBusyIndicator = useDelayedBusyIndicator(effectiveState);
   const blocked = effectiveState === "busy" || disabled === true;
 
@@ -144,19 +140,14 @@ export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function 
         "type": "button",
         "className": [
         "hub-button",
-        // Legacy classnames, kept alongside the new anatomy hooks so a
-        // feature stylesheet still unmigrated from hub.legacy (design-system
-        // 2.5) keeps whatever positioning it layered on top of them.
-        `hub-button-${variant}`,
-        `hub-button-${size}`,
         className,
       ]
         .filter(Boolean)
         .join(" "),
         "data-scope": "button",
         "data-part": "root",
-        "data-variant": variant === "quiet" ? "ghost" : variant,
-        "data-size": normalizeButtonSize(size),
+        "data-variant": variant,
+        "data-size": size,
         "data-state": effectiveState,
         "data-pressed": pressed === true ? "" : undefined,
         "data-indicator": overlay ? "" : undefined,
@@ -232,13 +223,6 @@ export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function 
 
 type ButtonLabelPart = "label" | "busy-label" | "done-label";
 
-function normalizeButtonSize(size: HubButtonSize): "sm" | "md" | "lg" | "xs" {
-  if (size === "compact") return "sm";
-  if (size === "default") return "md";
-  if (size === "large") return "lg";
-  return size;
-}
-
 /** `true` from 120ms after entering "busy" until at least 400ms have passed since it first showed. */
 function useDelayedBusyIndicator(state: HubButtonState): boolean {
   const [visible, setVisible] = useState(false);
@@ -275,13 +259,10 @@ export interface HubIconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButton
   iconAlt?: ReactNode;
   pressed?: boolean;
   tone?: "neutral" | "danger";
-  /** "compact"/"default" are the pre-rebuild names, kept as aliases of "sm"/"md". */
-  size?: "xs" | "sm" | "md" | "lg" | "compact" | "default";
+  size?: "xs" | "sm" | "md" | "lg";
   shortcut?: HubButtonShortcut;
   /** An absolutely positioned badge; never affects the button's own size. */
   badge?: ReactNode;
-  /** Legacy: the icon, when `icon` is not given (kept so existing `<HubIconButton>{glyph}</HubIconButton>` calls still work). */
-  children?: ReactNode;
 }
 
 /**
@@ -296,11 +277,10 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
     iconAlt,
     pressed,
     tone = "neutral",
-    size = "default",
+    size = "md",
     shortcut,
     badge,
     className,
-    children,
     disabled,
     onClick,
     onKeyDown,
@@ -324,10 +304,10 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
     <HubTooltip content={label} shortcut={shortcut?.keys}>
       <button ref={ref} {...anatomyProps("button", {
         "type": "button",
-        "className": ["hub-icon-button", `hub-icon-button-${size}`, className].filter(Boolean).join(" "),
+        "className": ["hub-icon-button", className].filter(Boolean).join(" "),
         "data-scope": "icon-button",
         "data-part": "root",
-        "data-size": normalizeIconButtonSize(size),
+        "data-size": size,
         "data-tone": tone,
         "data-pressed": pressed === true ? "" : undefined,
         "aria-pressed": pressed,
@@ -343,7 +323,7 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
         "data-part": "icon",
         "aria-hidden": "true",
       })} >
-          {icon ?? children}
+          {icon}
         </span>
         {iconAlt !== undefined && (
           <span {...anatomyProps("span", {
@@ -367,9 +347,3 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
     </HubTooltip>
   );
 });
-
-function normalizeIconButtonSize(size: NonNullable<HubIconButtonProps["size"]>): "xs" | "sm" | "md" | "lg" {
-  if (size === "compact") return "sm";
-  if (size === "default") return "md";
-  return size;
-}

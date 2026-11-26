@@ -194,7 +194,7 @@ export function SoundboardPanel({ access, mobile, onManage }: {
           <HubButton size="sm" variant="link" onClick={onManage}>{text.manage}</HubButton>
         )}
         <HubMenu label={text.more}
-          trigger={{ kind: "icon", icon: <MoreHorizontal size={16} aria-hidden="true" />, size: "compact" }}
+          trigger={{ kind: "icon", icon: <MoreHorizontal size={16} aria-hidden="true" />, size: "sm" }}
           items={[{ id: "credits", label: text.credits, icon: <Info size={15} aria-hidden="true" />,
             onSelect: () => setCredits(true) }]} />
       </div>

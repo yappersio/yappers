@@ -122,7 +122,7 @@ export function SettingsNotificationsView({
         />
         <SettingsRow label={text.testSound}>
           <HubButton
-            size="compact"
+            size="sm"
             disabled={!preferences.sounds || preferences.volume === 0}
             onClick={() => onPlay(preferences.volume)}
           >

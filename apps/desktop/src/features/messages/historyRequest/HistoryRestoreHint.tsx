@@ -83,7 +83,7 @@ export function HistoryRestoreHint({
       </p>
       <HubButton
         type="button"
-        variant="quiet"
+        variant="ghost"
         size="sm"
         onClick={() => {
           rememberDismissed(key);
@@ -95,7 +95,7 @@ export function HistoryRestoreHint({
       </HubButton>
       <HubButton
         type="button"
-        variant="quiet"
+        variant="ghost"
         size="sm"
         aria-label={text.dismiss}
         onClick={() => {

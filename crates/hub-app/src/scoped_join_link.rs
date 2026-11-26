@@ -16,7 +16,7 @@
 //! unexpired, a use left. The seed never enters a record or a log: buffers
 //! holding it are zeroizing, and `Debug` shows the key's public half only.
 //!
-//! Layout, before `BASE64URL_NOPAD` (version 5): a version byte, `room_id`,
+//! Layout, before `BASE64URL_NOPAD`: a version byte, `room_id`,
 //! the link's creation operation id and the link key's seed (fixed width),
 //! the link device's [`ScopedEndpointHint`] in that type's own encoding --
 //! its endpoint id plus the relay URLs it can be dialed at (ADR 0055 plan
@@ -24,9 +24,8 @@
 //! the optional Space-name display hint
 //! that device signed ([`ScopedLinkDisplayHint`], verified against the
 //! endpoint id as the link parses), a length-prefixed link extension region,
-//! and a trailing checksum over everything before it. Version 5 carries the
-//! extension region; version 4, which ended after the display hint, and every
-//! earlier version are refused as unsupported. The hints' lists and name make the encoded
+//! and a trailing checksum over everything before it. The hints' lists and
+//! name make the encoded
 //! length variable, bounded by [`SCOPED_JOIN_LINK_VISIBLE_CHARS`]; `parse`
 //! still bounds its input first, the same defensive posture every other link
 //! parser in this codebase takes against attacker-supplied text. The
@@ -57,9 +56,7 @@ use crate::{
 };
 
 pub const SCOPED_JOIN_LINK_PREFIX: &str = "yapjoin1:";
-/// Version 5 added the length-prefixed extension region after the display
-/// hint. A version 4 link is refused as unsupported.
-const SCOPED_JOIN_LINK_VERSION: u8 = 5;
+const SCOPED_JOIN_LINK_VERSION: u8 = 1;
 const CHECKSUM_BYTES: usize = 4;
 const CHECKSUM_CONTEXT: &str = "hub.scoped-join-link-checksum.v1";
 const SEED_BYTES: usize = 32;

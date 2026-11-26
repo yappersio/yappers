@@ -30,7 +30,7 @@ export function SettingsExportLogs() {
 
   return <SettingsGroup>
     <SettingsRow label={text.exportLogs} description={text.exportLogsDescription}>
-      <HubButton busy={busy} onClick={() => void exportLogs()}>{text.exportLogsAction}</HubButton>
+      <HubButton state={Boolean(busy) ? "busy" : "idle"} onClick={() => void exportLogs()}>{text.exportLogsAction}</HubButton>
     </SettingsRow>
   </SettingsGroup>;
 }

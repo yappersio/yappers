@@ -99,7 +99,7 @@ function VoiceBody({ accountId, spaceId, channelId, canStream }: { accountId: st
       <HubIconButton size="sm" label={text.deafen} pressed={view.voice.channel.deafened} disabled={view.pending !== null} icon={view.voice.channel.deafened ? <HeadphoneOff size={16} /> : <Headphones size={16} />} onClick={() => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "deafen")} />
       {canStream && <ShareScreenIconButton part="workspace-share" canShare={view.pending === null} description={messages.screenShare.goLiveHere} />}
       <HubIconButton size="sm" label={text.leaveShort} disabled={view.pending !== null} icon={<PhoneOff size={16} />} onClick={() => void leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore)} />
-    </div> : <HubButton disabled={view.pending !== null} busy={view.joining} onClick={() => void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId)}>{text.joinVoice}</HubButton>}
+    </div> : <HubButton disabled={view.pending !== null} state={Boolean(view.joining) ? "busy" : "idle"} onClick={() => void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId)}>{text.joinVoice}</HubButton>}
   </div>;
 }
 

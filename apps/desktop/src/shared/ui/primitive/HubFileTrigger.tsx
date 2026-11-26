@@ -63,7 +63,7 @@ export function HubFileTrigger({
 
   return (
     <span className={anatomyClass("file-trigger", "root", ["hub-file-trigger", className].filter(Boolean).join(" "))} data-scope="file-trigger" data-part="root">
-      <HubButton variant={variant} size={size} icon={icon} disabled={disabled} busy={busy || picking} onClick={handleClick}>
+      <HubButton variant={variant} size={size} icon={icon} disabled={disabled} state={Boolean(busy || picking) ? "busy" : "idle"} onClick={handleClick}>
         {label}
       </HubButton>
       {onFiles !== undefined && (

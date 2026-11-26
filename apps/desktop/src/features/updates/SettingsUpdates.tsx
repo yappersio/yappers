@@ -17,8 +17,8 @@ export function SettingsUpdates() {
   return <SettingsGroup title={text.about} description={play ? text.managedByPlay : undefined}>
     <SettingsRow label={text.current} description={<span data-update-current>{state.current || "—"}</span>}>
       {play
-        ? <HubButton variant="secondary" size="compact" onClick={() => void openPlayStore()}>{text.openPlay}</HubButton>
-        : <HubButton variant="secondary" size="compact" disabled={busy} onClick={() => void checkForUpdates(true)}>{state.phase === "checking" ? text.checking : text.check}</HubButton>}
+        ? <HubButton variant="secondary" size="sm" onClick={() => void openPlayStore()}>{text.openPlay}</HubButton>
+        : <HubButton variant="secondary" size="sm" disabled={busy} onClick={() => void checkForUpdates(true)}>{state.phase === "checking" ? text.checking : text.check}</HubButton>}
     </SettingsRow>
     {!play && <>
     {state.status === "latest" && <p role="status">{text.latest}</p>}

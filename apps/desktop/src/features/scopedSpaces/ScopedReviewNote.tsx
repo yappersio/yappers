@@ -89,7 +89,7 @@ export function ScopedReviewNoteView({
             type="button"
             variant="primary"
             size="xs"
-            busy={approving}
+            state={Boolean(approving) ? "busy" : "idle"}
             disabled={approving}
             onClick={onApprove}
           >

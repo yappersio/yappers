@@ -129,7 +129,7 @@ export function HubFormDialog({
             type="submit"
             form={formId}
             variant={submitTone}
-            busy={working}
+            state={Boolean(working) ? "busy" : "idle"}
             disabled={submitDisabled}
           >
             {submitLabel}

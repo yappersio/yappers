@@ -3214,9 +3214,7 @@ dependencies = [
  "blake3",
  "hub-core",
  "hub-crypto",
- "postcard",
  "redb",
- "serde",
  "tempfile",
  "thiserror 2.0.18",
 ]

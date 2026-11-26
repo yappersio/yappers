@@ -362,7 +362,7 @@ fn prepared_same_account_manifest_adoption_digest(
     prepared: &PreparedSameAccountManifestAdoption,
 ) -> Result<[u8; 32], SameAccountManifestAdoptionError> {
     let mut hasher =
-        blake3::Hasher::new_derive_key("hub.prepared-same-account-manifest-adoption.v2");
+        blake3::Hasher::new_derive_key("hub.prepared-same-account-manifest-adoption.v1");
     digest_part(&mut hasher, &encode_canonical_body(&prepared.request)?);
     digest_part(
         &mut hasher,

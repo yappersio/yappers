@@ -61,20 +61,20 @@ export function ActivitySidebar({
           </div>
           <div className="activity-sidebar-header-actions">
             <HubIconButton
-              size="compact"
+              size="sm"
               label={messages.activity.help}
               data-focus-origin="inspector-help-trigger"
               onClick={onHelp}
               icon={<CircleHelp aria-hidden="true" size={18} />}
             />
             <HubIconButton
-              size="compact"
+              size="sm"
               label={messages.activity.showAll}
               onClick={onViewAll}
               icon={<History aria-hidden="true" size={18} />}
             />
             <HubIconButton
-              size="compact"
+              size="sm"
               label={messages.activity.closeActivity}
               onClick={onClose}
               autoFocus
@@ -130,7 +130,7 @@ function ActivitySidebarBody({
       {shown && (
         <HubSkeletonGroup label={messages.common.loading}>
           <div className="activity-skeleton-row">
-            <HubSkeleton shape="avatar" />
+            <HubSkeleton shape="circle" />
             <span className="activity-skeleton-copy" aria-hidden="true">
               <HubSkeleton shape="line" width="medium" />
               <HubSkeleton shape="line" width="long" />
@@ -142,7 +142,7 @@ function ActivitySidebarBody({
         <div className="activity-sidebar-error" role="alert">
           <AlertIcon aria-hidden="true" size={17} />
           <span>{messages.activity.error(errorCode)}</span>
-          <HubButton type="button" variant="quiet" size="compact" onClick={onRetryLoad}>
+          <HubButton type="button" variant="ghost" size="sm" onClick={onRetryLoad}>
             {messages.common.retry}
           </HubButton>
         </div>

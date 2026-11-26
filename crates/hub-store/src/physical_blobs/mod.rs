@@ -10,7 +10,6 @@ pub(crate) use codec::PHYSICAL_ROWS_READ;
 pub(crate) mod gc;
 mod model;
 pub(crate) mod owner_locator_index;
-pub use owner_locator_index::{OwnerLocatorIndexPhase, OwnerLocatorIndexProgress};
 mod repository;
 pub(crate) mod transaction;
 

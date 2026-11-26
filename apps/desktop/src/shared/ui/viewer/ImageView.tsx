@@ -378,7 +378,7 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false, onDismi
           onClick={fit}
         />
         <HubButton
-          variant="quiet"
+          variant="ghost"
           size="xs"
           disabled={!loaded}
           aria-label={`${text.actualSize} (1:1)`}

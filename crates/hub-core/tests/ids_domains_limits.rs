@@ -683,7 +683,7 @@ fn aad_domain_registry_is_exact() {
         AadDomain::ContentChunk,
         AadDomain::MediaKeyGrant,
         AadDomain::MediaFrame,
-        AadDomain::ChannelKeyGrantV2,
+        AadDomain::ChannelKeyGrant,
     );
     let table = [
         (
@@ -722,8 +722,8 @@ fn aad_domain_registry_is_exact() {
             MessageType::LiveAudio,
         ),
         (
-            AadDomain::ChannelKeyGrantV2,
-            b"hub.channel-key-grant-v2-aad.v1".as_slice(),
+            AadDomain::ChannelKeyGrant,
+            b"hub.channel-key-grant-aad.v1".as_slice(),
             MessageType::RoomSync,
         ),
     ];
@@ -794,16 +794,16 @@ fn aad_domains_are_closed_transcripts() {
         b"hub.content-chunk-aad.v1"
     );
     assert_ne!(
-        aad_transcript(AadDomain::ChannelKeyGrantV2, b"same-body").unwrap(),
+        aad_transcript(AadDomain::ChannelKeyGrant, b"same-body").unwrap(),
         aad_transcript(AadDomain::ChannelObjectKeyGrant, b"same-body").unwrap()
     );
     assert_eq!(
-        AadDomain::ChannelKeyGrantV2.message_type(),
+        AadDomain::ChannelKeyGrant.message_type(),
         MessageType::RoomSync
     );
     assert_eq!(
-        AadDomain::ChannelKeyGrantV2.as_bytes(),
-        b"hub.channel-key-grant-v2-aad.v1"
+        AadDomain::ChannelKeyGrant.as_bytes(),
+        b"hub.channel-key-grant-aad.v1"
     );
     assert_eq!(
         AadDomain::MediaKeyGrant.message_type(),
@@ -1187,7 +1187,7 @@ fn reserved_domains_are_never_reused() {
         AadDomain::ContentChunk,
         AadDomain::MediaKeyGrant,
         AadDomain::MediaFrame,
-        AadDomain::ChannelKeyGrantV2,
+        AadDomain::ChannelKeyGrant,
     );
     let identifier = every_domain!(IdentifierDomain:
         IdentifierDomain::RoomScopedWriterSegment,

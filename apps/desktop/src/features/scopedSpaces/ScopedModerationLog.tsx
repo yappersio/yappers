@@ -76,7 +76,7 @@ export function ScopedModerationLogView({ state, onRefresh, onNext, names = NO_N
       {state.phase === "loading" ? text.loading : state.phase === "unavailable" ? text.unavailable :
         state.phase === "error" ? text.failed : page === null ? "" : text.count(page.rows.length)}
     </p>
-    {state.phase === "loading" && <HubSkeleton shape="panel" />}
+    {state.phase === "loading" && <HubSkeleton shape="rect" />}
     {state.phase === "error" && <HubEmptyState kind="error" description={messages.scopedSpaces.errorMessage(state.errorCode)}
       actions={<HubButton size="sm" variant="secondary" onClick={onRefresh}>{messages.scopedSpaces.retry}</HubButton>} />}
     {page !== null && <>

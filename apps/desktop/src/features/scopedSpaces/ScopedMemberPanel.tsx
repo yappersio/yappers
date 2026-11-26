@@ -338,7 +338,7 @@ export function ScopedMemberPanel({
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
       notice={<><ScopedJoinRequestsNotice spaceId={spaceId} />{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}
         {relation.failure && <HubCallout tone="danger" title={messages.shortCodes.memberRequestFailed(relation.failure.name)}
-          actions={<HubButton variant="quiet" onClick={relation.dismissFailure}>{messages.shortCodes.dismiss}</HubButton>}>
+          actions={<HubButton variant="ghost" onClick={relation.dismissFailure}>{messages.shortCodes.dismiss}</HubButton>}>
           {messages.people.error(relation.failure.errorCode)}</HubCallout>}</>}
       after={<>{!query.trim() && members.length === 1 && <p className="mobile-members-alone">{admin.onlyYou}</p>}
         {searching && search.hasMore && <HubButton disabled={search.loading} onClick={search.more}>{text.searchShowMore}</HubButton>}</>} />
@@ -431,7 +431,7 @@ export function ScopedMemberPanel({
             icon={<TriangleAlert size={16} />}
             title={messages.shortCodes.memberRequestFailed(relation.failure.name)}
             actions={
-              <HubButton type="button" variant="quiet" size="sm" onClick={relation.dismissFailure}>
+              <HubButton type="button" variant="ghost" size="sm" onClick={relation.dismissFailure}>
                 {messages.shortCodes.dismiss}
               </HubButton>
             }

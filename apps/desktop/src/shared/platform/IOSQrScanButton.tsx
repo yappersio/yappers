@@ -58,7 +58,7 @@ export function IOSQrScanButton({ kind, targetKey, disabled = false, onValue, au
     }
   }
   return <div>
-    <HubButton type="button" variant={primary ? "primary" : "secondary"} data-qr-primary={primary ? "" : undefined} icon={<QrCode size={18} aria-hidden="true" />} busy={busy} disabled={disabled} onClick={() => void scan()}>{text.scanQr}</HubButton>
+    <HubButton type="button" variant={primary ? "primary" : "secondary"} data-qr-primary={primary ? "" : undefined} icon={<QrCode size={18} aria-hidden="true" />} state={Boolean(busy) ? "busy" : "idle"} disabled={disabled} onClick={() => void scan()}>{text.scanQr}</HubButton>
     {error !== null && <p role="alert" data-type="caption">{error}</p>}
   </div>;
 }

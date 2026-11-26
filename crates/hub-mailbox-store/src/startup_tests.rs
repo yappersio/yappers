@@ -1,4 +1,4 @@
-//! Release-format startup and ladder, lost-image replay and stopped byte-preserving compaction.
+//! Current-format startup, lost-image replay and stopped byte-preserving compaction.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -7,13 +7,9 @@ use crate::{
 };
 use hub_core::{
     codec::{CanonicalBytes, CanonicalWireError, encode_canonical_body},
-    mailbox::{
-        copy::Wake, inbox::AckDisposition, ops::FrameKind, provisioning::Plan,
-        requests::ControlMutation, storage_types::counters::GlobalUsage,
-    },
+    mailbox::{ops::FrameKind, provisioning::Plan, requests::ControlMutation},
     wire::Ed25519Signature,
 };
-use redb::ReadableDatabase;
 
 #[test]
 fn ordinary_restart_keeps_identity_and_stopped_compaction_keeps_future_bytes() {
@@ -217,137 +213,82 @@ fn set_format(path: &std::path::Path, format: u32) {
     tx.commit().unwrap();
 }
 
-#[derive(serde::Serialize)]
-struct LegacyUsageV1 {
-    terminal_entries: u64,
-    terminal_bytes: u64,
-    record_bytes: u64,
-    record_steady_bytes: u64,
-    control_bytes: u64,
-    allocations: u32,
-}
-
-fn set_legacy_usage(path: &std::path::Path, usage: &GlobalUsage) {
-    let bytes = postcard::to_allocvec(&LegacyUsageV1 {
-        terminal_entries: usage.terminal_entries,
-        terminal_bytes: usage.terminal_bytes,
-        record_bytes: usage.record_bytes,
-        record_steady_bytes: usage.record_steady_bytes,
-        control_bytes: usage.control_bytes,
-        allocations: usage.allocations,
-    })
-    .unwrap();
+fn remove_format_marker(path: &std::path::Path) {
     let db = redb::Database::create(path).unwrap();
     let tx = db.begin_write().unwrap();
     {
         let mut meta = tx.open_table(schema::META).unwrap();
-        meta.insert(b"usage".as_slice(), bytes.as_slice()).unwrap();
+        meta.remove(b"format".as_slice()).unwrap();
     }
     tx.commit().unwrap();
 }
 
 #[test]
-fn format_one_usage_row_backfills_resident_body_bytes() {
-    let mut fixture = Fixture::new(2);
-    let request = crate::put::tests::copy_request(&fixture, 51, Wake::NONE);
-    crate::put::tests::submit(&fixture, &request);
-    let usage = fixture.store.read(counters::global).unwrap();
-    let expected = fixture.store.statistics().unwrap().resident_bytes;
-    assert!(expected > 0);
+fn older_format_store_is_refused_with_start_fresh_error_and_preserved() {
+    let fixture = Fixture::new(1);
     let message = fixture.message_path();
     let ledger = fixture.ledger_path();
     let config = fixture.store.config().clone();
-    let clock = fixture.clock;
     drop(fixture.store);
 
-    set_legacy_usage(&message, &usage);
-    set_format(&message, 1);
-    set_format(&ledger, 1);
-
-    fixture.store = Store::open(message, ledger, config, clock, [94; 16]).unwrap();
-    assert_eq!(stored_format(&fixture.store, false), CURRENT_FORMAT);
-    assert_eq!(fixture.store.statistics().unwrap().resident_bytes, expected);
-    crate::put::tests::ack(&fixture, 0, 51, AckDisposition::STORED);
-    crate::put::tests::ack(&fixture, 1, 51, AckDisposition::STORED);
-    assert_eq!(fixture.store.statistics().unwrap().resident_bytes, 0);
-}
-
-fn stored_format(store: &Store, ledger: bool) -> u32 {
-    let read = if ledger {
-        store.ledger.begin_read().unwrap()
-    } else {
-        store.db.begin_read().unwrap()
-    };
-    let bytes = tables::raw_get(&read, schema::META, b"format")
-        .unwrap()
+    set_format(&message, 0);
+    let closed_message = std::fs::read(&message).unwrap();
+    let closed_ledger = std::fs::read(&ledger).unwrap();
+    let error = Store::open(&message, &ledger, config, fixture.clock, [91; 16])
+        .err()
         .unwrap();
-    u32::from_be_bytes(bytes.as_slice().try_into().unwrap())
+    assert!(matches!(
+        error,
+        StoreError::UnsupportedFormat {
+            found: 0,
+            current: CURRENT_FORMAT
+        }
+    ));
+    let text = error.to_string();
+    assert!(
+        text.contains("is older than this server supports"),
+        "{text}"
+    );
+    assert!(
+        text.contains("start with an empty data directory"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read(&message).unwrap(),
+        closed_message,
+        "refused older-format startup changed the closed message image"
+    );
+    assert_eq!(
+        std::fs::read(&ledger).unwrap(),
+        closed_ledger,
+        "refused older-format startup changed the closed ledger"
+    );
 }
 
 #[test]
-fn previous_format_store_creates_missing_table_and_preserves_queued_mail_and_slots() {
-    let fixture = Fixture::new(2);
-    let request = crate::put::tests::copy_request(&fixture, 41, Wake::NONE);
-    crate::put::tests::submit(&fixture, &request);
+fn unknown_format_marker_is_refused_with_start_fresh_error_and_preserved() {
+    let fixture = Fixture::new(1);
     let message = fixture.message_path();
     let ledger = fixture.ledger_path();
     let config = fixture.store.config().clone();
-    let clock = fixture.clock;
-    let allocation = fixture.allocation;
-    let slots = fixture.slots.clone();
-    let usage = fixture.store.read(counters::global).unwrap();
-    let queued = fixture
-        .store
-        .read(|tx| tables::raw_get(tx, schema::COPY_BODIES, &[41; 32]))
-        .unwrap()
-        .unwrap();
-    let slot_rows = slots
-        .iter()
-        .map(|slot| {
-            fixture
-                .store
-                .read(|tx| tables::raw_get(tx, schema::SLOTS, &schema::slot_key(allocation, *slot)))
-                .unwrap()
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
     drop(fixture.store);
 
-    set_legacy_usage(&message, &usage);
-    set_format(&message, 0);
-    set_format(&ledger, 0);
-    let db = redb::Database::create(&message).unwrap();
-    let tx = db.begin_write().unwrap();
-    assert!(tx.delete_table(schema::RECORD_RETIRED).unwrap());
-    tx.commit().unwrap();
-    drop(db);
-
-    let store = Store::open(&message, &ledger, config, clock, [91; 16]).unwrap();
-    assert_eq!(stored_format(&store, false), CURRENT_FORMAT);
-    assert_eq!(stored_format(&store, true), CURRENT_FORMAT);
-    assert!(
-        store
-            .read(|tx| tables::raw_get(tx, schema::RECORD_RETIRED, b"absent"))
-            .unwrap()
-            .is_none(),
-        "the ladder must create the missing table"
-    );
-    store
-        .read(|tx| {
-            assert_eq!(
-                tables::raw_get(tx, schema::COPY_BODIES, &[41; 32])?,
-                Some(queued.clone())
-            );
-            for (slot, row) in slots.iter().zip(&slot_rows) {
-                assert_eq!(
-                    tables::raw_get(tx, schema::SLOTS, &schema::slot_key(allocation, *slot))?,
-                    Some(row.clone())
-                );
-            }
-            Ok(())
-        })
+    remove_format_marker(&message);
+    let closed_message = std::fs::read(&message).unwrap();
+    let error = Store::open(&message, &ledger, config, fixture.clock, [92; 16])
+        .err()
         .unwrap();
-    assert_eq!(store.statistics().unwrap().resident_items, 1);
+    assert!(matches!(error, StoreError::Format));
+    let text = error.to_string();
+    assert!(
+        text.contains("start with an empty data directory"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read(&message).unwrap(),
+        closed_message,
+        "refused unknown-format startup changed the closed message image"
+    );
 }
 
 #[test]

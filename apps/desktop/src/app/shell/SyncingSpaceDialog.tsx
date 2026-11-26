@@ -188,7 +188,7 @@ export function SyncingSpaceActions({ entry, name, onLeft }: {
         onClick={() => void actions.leave(entry.spaceId, name).then((left) => { if (left) onLeft?.(); })}>
         {messages.shell.switcher.leaveSpace}
       </HubButton>
-      <HubButton type="button" variant="primary" size="sm" icon={<RotateCcw />} busy={retrying}
+      <HubButton type="button" variant="primary" size="sm" icon={<RotateCcw />} state={Boolean(retrying) ? "busy" : "idle"}
         disabled={entry.state === "connecting"} onClick={() => void retry()}>
         {messages.shell.syncingSpace.retry}
       </HubButton>

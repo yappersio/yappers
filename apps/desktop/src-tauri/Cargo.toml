@@ -24,9 +24,6 @@ swarm-hooks = ["hub-app/swarm-hooks"]
 # mimalloc as the global allocator (main.rs, and lib.rs on mobile), tuned to hand freed memory
 # back to the OS at once (`tune_mimalloc`); off unless a build asks for it, for the memory A/B.
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
-# The release gate's N+1 fixture only: a synthetic next store schema and migration step. Never
-# enable it for a release build; build.rs refuses it without HUB_UPDATER_GATE_FIXTURE=1.
-updater-gate-fixture = ["hub-store/updater-gate-fixture"]
 
 [build-dependencies]
 cc = "=1.2.66"

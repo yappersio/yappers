@@ -165,7 +165,7 @@ export function BackupVerify({
           type="submit"
           variant="primary"
           size="lg"
-          busy={submitting}
+          state={Boolean(submitting) ? "busy" : "idle"}
           disabled={answers.some((answer) => answer.trim().length === 0)}
         >
           {copy.continue}

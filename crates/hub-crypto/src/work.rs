@@ -31,7 +31,7 @@ use hub_core::{
 
 use crate::EntropySource;
 
-const FRIEND_REQUEST_CONTEXT: &str = "hub.friend-request-work.v2";
+const FRIEND_REQUEST_CONTEXT: &str = "hub.friend-request-work.v1";
 /// A friend request's work names the UTC day, in these, its request was made on.
 const WORK_DAY_MS: u64 = 86_400_000;
 const MAILBOX_WORK_CONTEXT: &str = "hub.mailbox.work-challenge.v1";

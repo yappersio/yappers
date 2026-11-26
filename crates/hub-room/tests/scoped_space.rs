@@ -64,7 +64,7 @@ use hub_core::{
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
     room_scoped_writer::{
-        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterKeysSealedV2Action,
+        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterKeysSealedAction,
         RoomScopedWriterOpenedAction, RoomScopedWriterOpenedExtensions,
     },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
@@ -986,7 +986,7 @@ fn sealed_group(
     }
 }
 
-/// A writer-lane `KEYS_SEALED_V2` (P-KEY-BUNDLE D4) carrying `groups` of
+/// A writer-lane `KEYS_SEALED` (P-KEY-BUNDLE D4) carrying `groups` of
 /// `epoch_id`, in `author_account`'s lane of `channel` under its incarnation
 /// `membership`, at `author_seq` after `previous` in that lane.
 #[allow(clippy::too_many_arguments)]
@@ -1003,9 +1003,9 @@ fn keys_sealed_operation(
     previous: Option<RoomOperationId>,
     created_at_ms: u64,
 ) -> SignedRoomScopedOperation {
-    let action = RoomScopedWriterKeysSealedV2Action {
+    let action = RoomScopedWriterKeysSealedAction {
         version: WireVersion::new(),
-        kind: RoomScopedWriterActionKind::KEYS_SEALED_V2,
+        kind: RoomScopedWriterActionKind::KEYS_SEALED,
         epoch_id,
         groups: BoundedVec::new(groups).unwrap(),
         ext: Default::default(),

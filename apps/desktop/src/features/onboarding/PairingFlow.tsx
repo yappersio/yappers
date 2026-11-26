@@ -62,7 +62,7 @@ export function PairingFlow({
   const cancel = (busy: boolean) => (
     <HubButton
       icon={<CloseIcon aria-hidden="true" size={18} />}
-      busy={busy}
+      state={Boolean(busy) ? "busy" : "idle"}
       disabled={pending}
       onClick={onCancel}
     >
@@ -81,7 +81,7 @@ export function PairingFlow({
           cancel={cancel(pending)}
           onStartFromCode={onStartFromCode}
           onNewCode={onRetry}
-          refresh={<HubButton disabled={pending} busy={pending} onClick={onRetry}>{copy.refreshPairing}</HubButton>}
+          refresh={<HubButton disabled={pending} state={Boolean(pending) ? "busy" : "idle"} onClick={onRetry}>{copy.refreshPairing}</HubButton>}
         />
       );
     case "comparing":
@@ -170,7 +170,7 @@ export function PairingFlow({
           actions={
             <>
               {pairing.bootstrap_pending ? (
-                <HubButton disabled={pending} busy={pending} onClick={onCancel}>
+                <HubButton disabled={pending} state={Boolean(pending) ? "busy" : "idle"} onClick={onCancel}>
                   {copy.pairingReturnToSetup}
                 </HubButton>
               ) : cancel(false)}
@@ -178,7 +178,7 @@ export function PairingFlow({
                 variant="primary"
                 size="lg"
                 icon={<RefreshCw aria-hidden="true" size={18} />}
-                busy={pending}
+                state={Boolean(pending) ? "busy" : "idle"}
                 onClick={onResume}
               >
                 {copy.resume}
@@ -194,7 +194,7 @@ export function PairingFlow({
           detail={copy.pairingDiscardDetail}
           error={error}
           actions={
-            <HubButton variant="danger" size="lg" busy={pending} onClick={onCancel}>
+            <HubButton variant="danger" size="lg" state={Boolean(pending) ? "busy" : "idle"} onClick={onCancel}>
               {pairing.discard_started ? copy.retryPairingDiscard : copy.discardPairing}
             </HubButton>
           }
@@ -213,7 +213,7 @@ export function PairingFlow({
                 variant="primary"
                 size="lg"
                 icon={<RefreshCw aria-hidden="true" size={18} />}
-                busy={pending}
+                state={Boolean(pending) ? "busy" : "idle"}
                 onClick={onRetry}
               >
                 {copy.retry}
@@ -290,7 +290,7 @@ function WaitingPairing({
         onOpenChange={setOtherCodeOpen}
         trigger={copy.enterOtherCode}
       >
-        <HubField label={copy.enterOtherCode} hint={copy.enterOtherCodeHint}>
+        <HubField label={copy.enterOtherCode} description={copy.enterOtherCodeHint}>
           <HubTextArea
             value={otherCode}
             rowsMin={2}
