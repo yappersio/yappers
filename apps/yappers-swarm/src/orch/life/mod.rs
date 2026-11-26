@@ -98,6 +98,9 @@ impl Life {
 
     /// Runs every planned action at its time and the oracle's checkpoints.
     pub async fn run(self: Arc<Self>, exec: Arc<Exec>) {
+        // Multi-host: every bot timestamp below is compared on this machine's
+        // clock, not the bot's own. Offsets are measured before this starts.
+        self.lock().clock_offsets = exec.fleet.device_clock_offsets();
         exec.activity_started().await;
         self.seed(&exec);
         Self::progress(
@@ -553,11 +556,8 @@ impl Life {
     /// its `Fleet::device_clock_offsets()` should fill `clock_offsets` here
     /// before the life comparisons. On master the map is empty (one host, 0).
     fn local_ms(&self, device: Option<&str>, at: u64) -> u64 {
-        let offset = device
-            .and_then(|device| self.lock().clock_offsets.get(device).copied())
-            .unwrap_or(0);
-        let local = i128::from(at) - i128::from(offset);
-        u64::try_from(local.max(0)).unwrap_or(u64::MAX)
+        let offsets = self.lock().clock_offsets.clone();
+        local_ms_with(&offsets, device, at)
     }
 
     fn account_of(&self, device: &str) -> String {
@@ -3966,12 +3966,29 @@ pub fn link_in_text(text: &str) -> Option<&str> {
     None
 }
 
+fn local_ms_with(offsets: &BTreeMap<String, i64>, device: Option<&str>, at: u64) -> u64 {
+    let offset = device
+        .and_then(|device| offsets.get(device).copied())
+        .unwrap_or(0);
+    let local = i128::from(at) - i128::from(offset);
+    u64::try_from(local.max(0)).unwrap_or(u64::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         MessageRecord, classify_life_result, group_admin_role, invite_redeemed, link_in_text,
-        selected_channel, share_message_kind,
+        local_ms_with, selected_channel, share_message_kind,
     };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn cross_host_life_timestamp_uses_the_offset() {
+        let offsets = BTreeMap::from([("mac-d1".to_owned(), 90_000)]);
+        assert_eq!(local_ms_with(&offsets, Some("mac-d1"), 190_000), 100_000);
+        assert_eq!(local_ms_with(&offsets, Some("linux-d1"), 100_000), 100_000);
+        assert_eq!(local_ms_with(&offsets, None, 100_000), 100_000);
+    }
 
     #[test]
     fn a_failed_dm_between_accepted_friends_is_a_finding() {

@@ -41,6 +41,7 @@ mod push;
 mod recover;
 mod relationships;
 mod relay;
+mod relay_route;
 mod restore;
 mod safety_words;
 mod seeder;
@@ -171,7 +172,7 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48 | 50..=55]
+                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48 | 50..=56]
             ) {
                 180
             } else {
@@ -467,6 +468,7 @@ coverage_ranks! {
     53 => clock_skew::run(exec).await,
     54 => mailbox_cross::run(exec, stores).await,
     55 => download_lifecycle::run(exec).await,
+    56 => relay_route::run(exec).await,
 }
 
 #[cfg(test)]

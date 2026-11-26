@@ -432,7 +432,7 @@ struct Outcome {
 }
 
 /// The coverage probes that also answer to a name; every probe stays reachable by number.
-const NAMED_COVERAGE_RANKS: [(&str, u8); 17] = [
+const NAMED_COVERAGE_RANKS: [(&str, u8); 18] = [
     ("join-usable", 39),
     ("polls", 40),
     ("seeder", 41),
@@ -450,6 +450,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 17] = [
     ("clock-skew", 53),
     ("mailbox-cross", 54),
     ("download-lifecycle", 55),
+    ("relay-route", 56),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
@@ -459,6 +460,32 @@ fn coverage_rank(value: &str) -> Result<u8, String> {
     value
         .parse()
         .map_err(|_| format!("unknown coverage rank {value}"))
+}
+
+/// Scenario steps that read local stores or live local logs and therefore
+/// cannot run on a real remote host. Life mode is not one of them.
+fn remote_unsupported(args: &SwarmArgs, config: &Config) -> Option<&'static str> {
+    if args.cross_version.is_some() {
+        Some("the cross-version suite")
+    } else if args.infra_off {
+        Some("the infra-off gate")
+    } else if config.bloat.enabled {
+        Some("the bloat scenario")
+    } else if !config.coverage.is_empty() {
+        Some("the coverage probes")
+    } else if config.mirror.enabled {
+        Some("the mirror step (set \"mirror\": {\"enabled\": false})")
+    } else {
+        None
+    }
+}
+
+/// The relay-route probe (rank 56) needs public relays: loopback has none.
+fn relay_route_network_ok(config: &Config) -> Result<(), String> {
+    if config.coverage.contains(&56) && config.local_only() {
+        return Err("coverage rank 56 (relay-route) requires --network public".to_owned());
+    }
+    Ok(())
 }
 
 /// Whether this plan's coverage ranks may run. The accepted ranks are the probes
@@ -574,6 +601,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(pkarr) = &args.pkarr {
         config.network.pkarr.clone_from(pkarr);
     }
+    if let Err(error) = relay_route_network_ok(&config) {
+        eprintln!("yappers-swarm: {error}");
+        return ExitCode::from(2);
+    }
     if bloat_preset && let Err(error) = apply_bloat_flags(&args, &mut config) {
         eprintln!("yappers-swarm: {error}");
         return ExitCode::from(2);
@@ -596,26 +627,14 @@ async fn run(args: SwarmArgs) -> ExitCode {
         eprintln!("yappers-swarm: {error}");
         return ExitCode::from(2);
     }
-    if hosts.remote() && !args.plan_only {
-        let unsupported = if args.cross_version.is_some() {
-            Some("the cross-version suite")
-        } else if args.infra_off {
-            Some("the infra-off gate")
-        } else if config.bloat.enabled {
-            Some("the bloat scenario")
-        } else if !config.coverage.is_empty() {
-            Some("the coverage probes")
-        } else if config.mirror.enabled {
-            Some("the mirror step (set \"mirror\": {\"enabled\": false})")
-        } else {
-            None
-        };
-        if let Some(what) = unsupported {
-            eprintln!(
-                "yappers-swarm: {what} cannot run across real remote hosts; run it without --hosts"
-            );
-            return ExitCode::from(2);
-        }
+    if hosts.remote()
+        && !args.plan_only
+        && let Some(what) = remote_unsupported(&args, &config)
+    {
+        eprintln!(
+            "yappers-swarm: {what} cannot run across real remote hosts; run it without --hosts"
+        );
+        return ExitCode::from(2);
     }
     let expected_commit = args
         .build_commit
@@ -2301,11 +2320,22 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
 mod tests {
     use clap::Parser;
 
-    use super::{SwarmArgs, bloat_preset_config, parse_bot_exe_map, validate_coverage};
+    use super::{
+        SwarmArgs, bloat_preset_config, parse_bot_exe_map, remote_unsupported, validate_coverage,
+    };
     use crate::config::Config;
 
     fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
         SwarmArgs::try_parse_from(std::iter::once("yappers-swarm").chain(flags.iter().copied()))
+    }
+
+    #[test]
+    fn life_mode_can_run_on_hosts() {
+        let args = parse(&["--life"]).unwrap();
+        assert_eq!(remote_unsupported(&args, &Config::life()), None);
+        let mut mirror = Config::smoke();
+        mirror.mirror.enabled = true;
+        assert!(remote_unsupported(&args, &mirror).is_some());
     }
 
     #[test]
