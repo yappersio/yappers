@@ -452,9 +452,10 @@ async fn pull_device(
     }
 }
 
-/// Whether `next` is strictly below `after` in the descending page order.
+/// Whether `next` moves strictly past `after`: an older message, or further into the same
+/// app's updates ([`DmHistoryShareCursor::moves_past`]).
 fn cursor_below(next: DmHistoryShareCursor, after: DmHistoryShareCursor) -> bool {
-    (next.created_at_ms, next.seq) < (after.created_at_ms, after.seq)
+    next.moves_past(after)
 }
 
 /// The cursor a WANT starts from: the stored one on the same device, or one millisecond's rows
@@ -470,6 +471,7 @@ fn resume_cursor(
             DmHistoryShareCursor {
                 created_at_ms: cursor.created_at_ms,
                 seq: u64::MAX,
+                app: None,
             }
         }
     })
