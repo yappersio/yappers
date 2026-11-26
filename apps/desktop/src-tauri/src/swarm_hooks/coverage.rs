@@ -23,6 +23,21 @@ pub fn set_clock_offset(offset_ms: i64) {
     hub_core::time::set_swarm_clock_offset_ms(offset_ms);
 }
 
+/// ADR 0066 coverage: signs this bot's next records at `at_ms` -- the clock
+/// offset that makes its clock read `at_ms` now -- or, for `None`, on its
+/// own clock again. A stale device's backdated record is what a probe needs
+/// it for; the product never reaches it.
+pub fn sign_at(at_ms: Option<u64>) {
+    let offset = at_ms.map_or(0, |at_ms| {
+        // The system clock itself, not one the current offset moved.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as i128);
+        i64::try_from(i128::from(at_ms) - now).unwrap_or(0)
+    });
+    hub_core::time::set_swarm_clock_offset_ms(offset);
+}
+
 /// Slows every blob download by `delay_ms` per `step_bytes` received.
 pub fn set_attachment_throttle(step_bytes: u64, delay_ms: u64) {
     hub_net::swarm_hooks::set_attachment_throttle(step_bytes, delay_ms);

@@ -15,6 +15,7 @@ use std::{
 use hub_desktop_lib::swarm_hooks::{
     self, DmAttachmentSelectionRef, ReceivedAttachmentExpectedMetadata,
     ReceivedAttachmentFetchPurpose, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
+    ScopedChannelGranteeInput,
 };
 use serde_json::{Value, json};
 
@@ -738,10 +739,20 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         )
         .await
         .map_err(|e| CmdError::new("backdated", e)),
-        "relay_ops" => {
-            swarm_hooks::relay_operations(&bot.state, a.str("spaceId")?, a.strings("operations"))
-                .map_err(|e| CmdError::new("relay_ops", e))
-        }
+        "relay_ops" => swarm_hooks::relay_operations(
+            &bot.state,
+            a.str("spaceId")?,
+            a.strings("operations"),
+            a.strings("objects"),
+        )
+        .map_err(|e| CmdError::new("relay_ops", e)),
+        "export_channel_records" => swarm_hooks::export_channel_records(
+            &bot.state,
+            a.str("spaceId")?,
+            a.str("channelId")?,
+            a.strings("operations"),
+        )
+        .map_err(|e| CmdError::new("export_channel_records", e)),
         "enable_admin" => {
             bot.state.enable_device_admin(a.str("words")?, None).await?;
             Ok(json!({}))
@@ -913,6 +924,32 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             );
             Ok(json!({"offsetMs": a.0.get("offsetMs").and_then(Value::as_i64).unwrap_or(0)}))
         }
+        // ADR 0066 coverage (rank 57): the stale device's backdated records.
+        "sign_at" => {
+            let at_ms = a.0.get("atMs").and_then(Value::as_u64);
+            swarm_hooks::coverage::sign_at(at_ms);
+            Ok(json!({ "atMs": at_ms }))
+        }
+        "create_private_channel" => create_private_channel(bot, &a).await,
+        "grant_channel_access" => Ok(to_json(
+            &bot.state
+                .scoped_grant_channel_access(
+                    a.str("spaceId")?,
+                    a.str("channelId")?,
+                    ScopedChannelGranteeInput::Member {
+                        account_id: a.str("accountId")?,
+                        membership_operation_id: a.str("membershipOperationId")?,
+                    },
+                    "read_write".to_owned(),
+                    None,
+                )
+                .await?,
+        )?),
+        "moderation_log" => Ok(to_json(
+            &bot.state
+                .scoped_moderation_log(a.str("spaceId")?, None)
+                .await?,
+        )?),
         "attachment_throttle" => {
             let step = a.u64_or("stepBytes", 0);
             let delay = a.u64_or("delayMs", 0);
@@ -1816,6 +1853,40 @@ async fn redeem_join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("linkText")?,
                 a.opt_str("displayName"),
                 a.opt_str("note"),
+            )
+            .await?,
+    )
+}
+
+/// A private text channel whose access list is the creator plus each member
+/// `{accountId, membershipOperationId}` of `members`, as the channel dialog
+/// creates one (rank 57).
+async fn create_private_channel(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let grantees =
+        a.0.get("members")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|member| {
+                let text = |key: &str| {
+                    member[key]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| CmdError::bad_args(format!("member missing `{key}`")))
+                };
+                Ok(ScopedChannelGranteeInput::Member {
+                    account_id: text("accountId")?,
+                    membership_operation_id: text("membershipOperationId")?,
+                })
+            })
+            .collect::<Result<Vec<_>, CmdError>>()?;
+    to_json(
+        &bot.state
+            .scoped_create_channel(
+                a.str("spaceId")?,
+                a.str("name")?,
+                ScopedChannelAccessChoice::Private { grantees },
+                None,
             )
             .await?,
     )

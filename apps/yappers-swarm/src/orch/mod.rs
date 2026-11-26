@@ -308,7 +308,24 @@ pub fn main_entry() -> ExitCode {
             }
         }
     } else {
-        runtime.block_on(run(args))
+        // The run's future, every phase and probe nested in it, outgrows the
+        // main thread's 1 MiB stack in a debug build on Windows; it runs on a
+        // thread with room, as the bot workers do.
+        let (code, back) = match std::thread::Builder::new()
+            .name("swarm-run".to_owned())
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || (runtime.block_on(run(args)), runtime))
+            .map(std::thread::JoinHandle::join)
+        {
+            Ok(Ok(done)) => done,
+            Ok(Err(_)) => return ExitCode::from(101),
+            Err(error) => {
+                eprintln!("yappers-swarm: run thread: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        back.shutdown_timeout(Duration::from_secs(5));
+        return code;
     };
     runtime.shutdown_timeout(Duration::from_secs(5));
     code

@@ -599,20 +599,48 @@ pub async fn remove_download(
     Ok(serde_json::json!({"removed": true}))
 }
 
-/// ADR 0062 round 3: admits `operations` (hex canonical bytes, from `backdated_record`) into
-/// `space` as if a session peer had relayed them.
+/// ADR 0062 round 3: admits `operations` (hex canonical bytes, from `backdated_record` or
+/// `export_channel_records`) into `space` as if a session peer had relayed them, with the
+/// channel `objects` the messages among them need.
 pub fn relay_operations(
     state: &DesktopState,
     space: String,
     operations: Vec<String>,
+    objects: Vec<String>,
 ) -> Result<serde_json::Value, String> {
     let room =
         super::scoped_spaces::parse_scoped_room_id(&space).map_err(|_| "invalid Space ID")?;
     state
         .app
         .scoped_rooms()
-        .swarm_relay_operations(room, &operations)
+        .swarm_relay_operations(room, &operations, &objects)
         .map_err(|e| format!("{e:?}"))
+}
+
+/// ADR 0066 coverage (rank 57): this device's records `operations` (hex ids) in `channel`'s
+/// channel scope or its own writer lane there, with their channel objects, for another device
+/// to relay ([`relay_operations`]).
+pub fn export_channel_records(
+    state: &DesktopState,
+    space: String,
+    channel: String,
+    operations: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let room =
+        super::scoped_spaces::parse_scoped_room_id(&space).map_err(|_| "invalid Space ID")?;
+    let channel = super::scoped_spaces::parse_scoped_channel_id(&channel)
+        .map_err(|_| "invalid channel ID")?;
+    let ids = operations
+        .iter()
+        .map(|id| super::scoped_spaces::parse_scoped_operation_id(id))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "invalid operation ID")?;
+    let (operations, objects) = state
+        .app
+        .scoped_rooms()
+        .swarm_export_channel_records(room, channel, &ids)
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(serde_json::json!({ "operations": operations, "objects": objects }))
 }
 
 #[cfg(test)]

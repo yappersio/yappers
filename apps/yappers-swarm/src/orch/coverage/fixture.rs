@@ -62,10 +62,11 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         // A, B and C, and eight listeners that tip the call past the mesh
         // (`VOICE_MESH_MAX` = 10) for the forwarder repeat.
         11
-    } else if matches!(rank, 32 | 34 | 57) {
+    } else if matches!(rank, 32 | 34) {
         3
-    } else if rank == 61 {
-        // Three writers and the late joiner.
+    } else if matches!(rank, 57 | 61) {
+        // 57: the owner, the moderator (two devices), the third account and
+        // the accomplice. 61: three writers and the late joiner.
         4
     } else if rank == 19 && base.activity_ms > 150_000 {
         4

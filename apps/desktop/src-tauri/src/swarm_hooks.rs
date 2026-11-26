@@ -86,8 +86,9 @@ pub use crate::state::{
     AppSnapshot, DesktopShutdownOutcome, DesktopState, DesktopStateError, DmAttachmentSelectionRef,
     DmExportAttachmentResponse, FriendRequestSourcesDto, GifInput, ProfileAvatarInput,
     ProfileBannerInput, RelaySetting, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
-    ScopedExportAttachmentResponse, ScopedPermissionTargetInput, ScopedWordFilterEntryInput,
-    ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings, StickerSendInput,
+    ScopedChannelGranteeInput, ScopedExportAttachmentResponse, ScopedPermissionTargetInput,
+    ScopedWordFilterEntryInput, ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings,
+    StickerSendInput,
 };
 
 use crate::invalidation::{
@@ -872,7 +873,7 @@ pub use crate::state::swarm_coverage::receipt_preference;
 
 pub use crate::state::ConnectionPrivacy;
 pub use crate::state::swarm_coverage::{
-    backdated_record, directory_left_fixture, relay_operations,
+    backdated_record, directory_left_fixture, export_channel_records, relay_operations,
 };
 pub use crate::state::swarm_coverage::{
     create_closed_account, effective_space_relays, ensure_space_session, history_evidence,
