@@ -2041,12 +2041,152 @@ fn retention_cursor(store: &Store) -> Vec<u8> {
 }
 
 #[test]
-fn receipt_retention_progress_survives_reopen() {
+fn delivery_sweep_reads_replay_bindings_before_dropping_and_resumes_across_turns() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    let mut cursor = vec![6_u8];
-    cursor.extend_from_slice(&[9; 17]);
+    let fixture = Fixture::new();
+    let packets = (1..=5)
+        .map(|sequence| fixture.packet(sequence, sequence as u8, 0))
+        .collect::<Vec<_>>();
+    for packet in &packets {
+        fixture.receive(&store, packet);
+    }
+    // The newest binding's delivery loses its receipt count, and an orphan delivery row of
+    // the same sender appears that no binding names.
+    let named = packets[4].envelope().delivery_id;
+    let orphan = DeliveryId::from_bytes([200; 16]);
     let write = store.database().begin_write().unwrap();
+    {
+        let mut inbox = write.open_table(schema::INBOX).unwrap();
+        let binding = inbox
+            .get(delivery_key(named).as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        inbox
+            .insert(delivery_key(orphan).as_slice(), binding.as_slice())
+            .unwrap();
+        let mut retention = write.open_table(schema::INBOX_RETENTION).unwrap();
+        let count = [&[b'd'][..], named.as_bytes().as_slice()].concat();
+        assert!(retention.remove(count.as_slice()).unwrap().is_some());
+        retention
+            .insert(b"cursor".as_slice(), [4_u8].as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+    let mut paused = false;
+    for turn in 0.. {
+        assert!(turn < 256, "the delivery sweep did not finish");
+        let write = store.database().begin_write().unwrap();
+        super::retention::maintain_in_write(&write, 2).unwrap();
+        write.commit().unwrap();
+        let cursor = retention_cursor(&store);
+        if cursor == [5] {
+            break;
+        }
+        assert_eq!(cursor[0], 4);
+        paused |= cursor.len() == 1 + 17 + super::repository::REPLAY_BINDING_KEY_BYTES;
+    }
+    assert!(
+        paused,
+        "one sender's bindings are read across several turns"
+    );
+    let read = store.database().begin_read().unwrap();
+    let inbox = read.open_table(schema::INBOX).unwrap();
+    assert!(inbox.get(delivery_key(named).as_slice()).unwrap().is_some());
+    assert!(
+        inbox
+            .get(delivery_key(orphan).as_slice())
+            .unwrap()
+            .is_none()
+    );
+    for packet in &packets {
+        let delivery = packet.envelope().delivery_id;
+        assert!(
+            inbox
+                .get(delivery_key(delivery).as_slice())
+                .unwrap()
+                .is_some()
+        );
+    }
+    drop(inbox);
+    drop(read);
+    super::audit_inbox(&store.database()).unwrap();
+}
+
+/// A reset receipt-retention cache (a detected inconsistency in a current store) is rebuilt
+/// from its source rows to exactly the cache it replaced, and no delivery row is dropped.
+#[test]
+fn a_reset_retention_cache_is_rebuilt_from_its_source_rows() {
+    fn cache_rows(store: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let read = store.database().begin_read().unwrap();
+        read.open_table(schema::INBOX_RETENTION)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|row| {
+                let (key, value) = row.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .filter(|(key, _)| key.as_slice() != b"cursor")
+            .collect()
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let packets = (1..=5)
+        .map(|sequence| fixture.packet(sequence, sequence as u8, 0))
+        .collect::<Vec<_>>();
+    for packet in &packets {
+        fixture.receive(&store, packet);
+    }
+    assert_eq!(retention_cursor(&store), [5]);
+    let before = cache_rows(&store);
+    assert!(before.len() > 1, "the fixture fills the cache");
+
+    let write = store.database().begin_write().unwrap();
+    super::retention::reset_cache_for_test(&write);
+    write.commit().unwrap();
+    for turn in 0.. {
+        assert!(turn < 256, "the rebuild did not finish");
+        let write = store.database().begin_write().unwrap();
+        super::retention::maintain_in_write(&write, 2).unwrap();
+        write.commit().unwrap();
+        if retention_cursor(&store) == [5] {
+            break;
+        }
+    }
+
+    assert_eq!(cache_rows(&store), before);
+    let read = store.database().begin_read().unwrap();
+    let inbox = read.open_table(schema::INBOX).unwrap();
+    for packet in &packets {
+        let delivery = packet.envelope().delivery_id;
+        assert!(
+            inbox
+                .get(delivery_key(delivery).as_slice())
+                .unwrap()
+                .is_some()
+        );
+    }
+    drop(inbox);
+    drop(read);
+    super::audit_inbox(&store.database()).unwrap();
+}
+
+#[test]
+fn receipt_retention_progress_survives_reopen_with_publication_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut cursor = vec![1_u8];
+    cursor.extend_from_slice(&[9; 64]);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::RELATIONSHIP_PUBLICATION)
+        .unwrap()
+        .insert([3_u8; 64].as_slice(), b"publication".as_slice())
+        .unwrap();
     write
         .open_table(schema::INBOX_RETENTION)
         .unwrap()
