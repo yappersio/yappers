@@ -142,6 +142,7 @@ async fn pinned_stores_work_unchanged_and_blocked_ones_are_refused() {
                 },
             ),
         ],
+        false,
     ));
     let fixture = |signer| Fixture {
         gateway: Arc::clone(&gateway),

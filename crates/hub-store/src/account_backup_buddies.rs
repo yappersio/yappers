@@ -293,6 +293,11 @@ impl BackupBuddyRepository<'_> {
         };
         let write = crate::durable_write(&self.store.database())?;
         if owner != local {
+            if unsigned.ext.restored_without_lineage.is_some() {
+                // A restored device that adopted nothing sealed a partial baseline. No buddy
+                // takes it, even with no older copy held.
+                return Err(BackupBuddyStoreError::NotDescendant);
+            }
             let trust = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
             let standing = BackupTrustStanding {
                 own: read_trust(&trust, &trust_key(local, owner))?,

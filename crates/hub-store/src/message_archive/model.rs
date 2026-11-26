@@ -6,9 +6,15 @@ use hub_crypto::{DeviceKeyBundle, LocalMessageBinding, LocalMessageDirection, Se
 
 use crate::{Store, StoreError};
 
-/// The most messages one archive page or account scan returns. The archive itself keeps every
-/// DM (R-STORE-1): it has no age, count or byte limit and never evicts.
+/// The most messages one archive page or account scan returns. The archive keeps every message
+/// until the reader removes it; there is no lifetime byte or count bound.
 pub const MAX_MESSAGE_ARCHIVE_PAGE: usize = 100;
+
+/// What automatic DM attachment downloads may retain for one sender: the ciphertext their
+/// archived files declare. Past it every new file waits for the reader's Download; explicit
+/// downloads are never capped. This is not an archive bound: the file itself is stored only when
+/// downloaded.
+pub const MAX_AUTOMATIC_DM_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 /// What an archived DM's sealed body holds (test round 1, T29h): the whole
 /// canonical plaintext of its content type, extension region included, opened
 /// with `hub_crypto::open_local_message_body`.
@@ -536,6 +542,8 @@ pub struct MessageArchiveUsage {
     pub total_encoded_bytes: u64,
     pub conversation_messages: u64,
     pub conversation_encoded_bytes: u64,
+    /// Ciphertext the peer's archived files declare; the automatic-download budget reads it.
+    pub conversation_incoming_attachment_bytes: u64,
 }
 
 pub struct MessageArchiveRepository<'store> {
@@ -563,6 +571,9 @@ pub(super) struct RecordMetadata {
 pub(super) struct ConversationUsage {
     pub records: u64,
     pub bytes: u64,
+    /// Ciphertext the peer's archived files declare. Advisory for the automatic-download budget;
+    /// it is never added to [`Self::bytes`].
+    pub incoming_attachment_bytes: u64,
 }
 
 impl ConversationUsage {
@@ -594,6 +605,34 @@ impl ConversationUsage {
             .checked_add(bytes)
             .ok_or(MessageArchiveStoreError::Corrupt(
                 "conversation usage overflow",
+            ))?;
+        Ok(())
+    }
+
+    /// Adds the ciphertext one incoming message's files declare.
+    pub fn add_incoming_attachments(
+        &mut self,
+        attachment_bytes: u64,
+    ) -> Result<(), MessageArchiveStoreError> {
+        self.incoming_attachment_bytes = self
+            .incoming_attachment_bytes
+            .checked_add(attachment_bytes)
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage overflow",
+            ))?;
+        Ok(())
+    }
+
+    /// Removes the ciphertext one removed incoming message's files declared.
+    pub fn remove_incoming_attachments(
+        &mut self,
+        attachment_bytes: u64,
+    ) -> Result<(), MessageArchiveStoreError> {
+        self.incoming_attachment_bytes = self
+            .incoming_attachment_bytes
+            .checked_sub(attachment_bytes)
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage underflow",
             ))?;
         Ok(())
     }

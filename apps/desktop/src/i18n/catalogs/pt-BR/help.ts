@@ -244,8 +244,8 @@ export const helpMessages = {
           a: "Um Space espelhado mantém arquivos de até 25 GB por padrão; você pode definir 1 GB ou mais, ou ilimitado. Um dispositivo pode espelhar até 256 Spaces, e somente enquanto o Yappers está em execução.",
         },
         spaceCap: {
-          q: "Se você atingir o limite de Spaces",
-          a: "Uma conta pode estar em 200 Spaces por vez. Saia de um antes de entrar ou criar outro.",
+          q: "Se você atingir o limite do diretório de Spaces",
+          a: "O diretório de Spaces de uma conta comporta até 1.024 Spaces por vez. Quando ele está cheio, criar outro ou entrar em um é recusado; saia de um Space primeiro. Os Spaces que você não abre há algum tempo dormem em segundo plano e quase não custam nada.",
         },
       },
     },

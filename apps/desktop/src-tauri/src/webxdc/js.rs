@@ -83,6 +83,8 @@ pub(crate) fn prelude(initial: &InitialData) -> String {
   deny('RTCPeerConnection', window);
   deny('webkitRTCPeerConnection', window);
   deny('RTCDataChannel', window);
+  deny('Worker', window);
+  deny('SharedWorker', window);
   deny('WebSocket', window);
   deny('webkitWebSocket', window);
   deny('WebTransport', window);
@@ -157,6 +159,8 @@ mod tests {
             "RTCPeerConnection",
             "webkitRTCPeerConnection",
             "RTCDataChannel",
+            "Worker",
+            "SharedWorker",
             "mediaDevices",
             "getUserMedia",
             "webkitGetUserMedia",

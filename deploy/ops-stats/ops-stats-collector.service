@@ -1,0 +1,37 @@
+[Unit]
+Description=Yappers local aggregate stats collector
+After=network-online.target iroh-relay.service hub-mailbox.service hub-push-gateway.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ops-stats
+Group=ops-stats
+UMask=0077
+StateDirectory=ops-stats
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/ops-stats-collector run --config /etc/ops-stats/config.toml
+Restart=on-failure
+RestartSec=10s
+KillSignal=SIGINT
+TimeoutStopSec=15s
+
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

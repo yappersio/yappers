@@ -244,8 +244,8 @@ export const helpMessages = {
           a: "A mirrored Space keeps files up to 25 GB by default; you can set 1 GB or more, or unlimited. One device can mirror up to 256 Spaces, and only while Yappers is running.",
         },
         spaceCap: {
-          q: "If you reach the Space limit",
-          a: "An account can be in 200 Spaces at once. Leave one before joining or creating another.",
+          q: "If you reach the Space directory limit",
+          a: "An account's Space directory holds up to 1,024 Spaces at once. When it is full, creating or joining another is refused; leave a Space first. Spaces you have not opened in a while sleep in the background and cost almost nothing.",
         },
       },
     },

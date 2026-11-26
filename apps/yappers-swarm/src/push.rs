@@ -86,6 +86,7 @@ impl RecordingGateway {
             recorder.clone(),
             limits,
             mailboxes,
+            false,
         ));
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, hub_push_gateway::router(gateway)).await;

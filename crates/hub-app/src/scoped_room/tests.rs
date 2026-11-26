@@ -227,8 +227,12 @@ fn setup_space_membership(owner: &TestAccount, member: &TestAccount, base_ms: u6
 /// a signed acceptance is neither occupancy nor a durable reservation.
 #[test]
 fn local_space_cap_survives_restart_and_ingress_above_cap_without_exempting_left_rooms() {
+    // The product limit is the account directory bound (1,024). This test exercises the same
+    // admission at four Spaces, so it stays cheap and does not build the real directory.
+    const LIMIT: usize = 4;
     let owner = TestAccount::create("cap2-owner");
     let mut member = TestAccount::create("cap2-member");
+    member.app.set_space_limit_for_test(Some(LIMIT));
     let joined = setup_space_membership(&owner, &member, 1_000);
     let extra = owner
         .app
@@ -272,7 +276,7 @@ fn local_space_cap_survives_restart_and_ingress_above_cap_without_exempting_left
             .unwrap()
             .is_member(member.account_id())
     );
-    for index in 1..crate::SPACE_SOFT_CAP {
+    for index in 1..LIMIT {
         member
             .app
             .scoped_rooms()
@@ -284,9 +288,7 @@ fn local_space_cap_survives_restart_and_ingress_above_cap_without_exempting_left
             .app
             .scoped_rooms()
             .create_space(member.device(), "Over cap", 4_000),
-        Err(ScopedRoomError::SpaceLimitReached {
-            limit: crate::SPACE_SOFT_CAP
-        })
+        Err(ScopedRoomError::SpaceLimitReached { limit: LIMIT })
     ));
     // Existing LIVE targets are exempt; sign-only never reserved this new target.
     member.app.check_space_action(joined).unwrap();
@@ -307,6 +309,7 @@ fn local_space_cap_survives_restart_and_ingress_above_cap_without_exempting_left
             .is_member(member.account_id())
     );
     member = member.restart(5_000);
+    member.app.set_space_limit_for_test(Some(LIMIT));
     member.app.check_space_action(extra.room_id).unwrap();
     assert!(matches!(
         member

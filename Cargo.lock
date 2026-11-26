@@ -3132,6 +3132,7 @@ dependencies = [
  "mimalloc",
  "minisign-verify",
  "ndk-context",
+ "notify-rust",
  "objc2",
  "objc2-core-audio-types",
  "objc2-core-foundation",
@@ -3179,6 +3180,7 @@ dependencies = [
 name = "hub-mailbox"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "blake3",
  "clap",
  "data-encoding",
@@ -3188,12 +3190,14 @@ dependencies = [
  "hub-crypto",
  "hub-mailbox-store",
  "hub-net",
+ "hub-ops-stats",
  "hub-store",
  "hub-viewbase",
  "iroh",
  "libc",
  "redb",
  "reqwest",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -3210,7 +3214,9 @@ dependencies = [
  "blake3",
  "hub-core",
  "hub-crypto",
+ "postcard",
  "redb",
+ "serde",
  "tempfile",
  "thiserror 2.0.18",
 ]
@@ -3248,6 +3254,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-ops-stats"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hub-push-gateway"
 version = "0.1.0"
 dependencies = [
@@ -3258,6 +3274,7 @@ dependencies = [
  "ed25519-dalek",
  "hub-core",
  "hub-crypto",
+ "hub-ops-stats",
  "reqwest",
  "ring",
  "rustls",
@@ -5488,6 +5505,24 @@ name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
+
+[[package]]
+name = "ops-stats-collector"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hub-ops-stats",
+ "libc",
+ "redb",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "toml 1.1.2+spec-1.1.0",
+ "url",
+]
 
 [[package]]
 name = "option-ext"

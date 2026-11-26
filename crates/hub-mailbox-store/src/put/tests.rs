@@ -107,6 +107,50 @@ pub(crate) fn meta(f: &Fixture, id: u8) -> Option<CopyMetaRow> {
 }
 
 #[test]
+fn statistics_bytes_come_from_the_committed_counter() {
+    let f = Fixture::new(2);
+    let request = copy_request(&f, 13, Wake::NONE);
+    submit(&f, &request);
+    let stats = f.store.statistics().unwrap();
+    let usage = f.store.read(counters::global).unwrap();
+    assert!(stats.resident_bytes > 0);
+    assert_eq!(stats.resident_bytes, usage.resident_body_bytes);
+    ack(&f, 0, 13, AckDisposition::STORED);
+    ack(&f, 1, 13, AckDisposition::STORED);
+    let stats = f.store.statistics().unwrap();
+    assert_eq!(stats.resident_bytes, 0);
+    assert_eq!(
+        f.store.read(counters::global).unwrap().resident_body_bytes,
+        0
+    );
+}
+
+/// The last ACK is often an active sibling saying NOT_ADDRESSED for a copy addressed to a
+/// dormant slot. Without any STORED holder evidence the only body must stay for backfill.
+#[test]
+fn a_last_not_addressed_ack_keeps_the_only_copy_for_a_dormant_slot() {
+    let f = Fixture::new(2);
+    submit(&f, &copy_request(&f, 14, Wake::NONE));
+    ack(&f, 0, 14, AckDisposition::NOT_ADDRESSED);
+    ack(&f, 1, 14, AckDisposition::NOT_ADDRESSED);
+    let row = meta(&f, 14).unwrap();
+    assert_eq!(row.pending_bitmap, 0);
+    assert!(row.retained_for_backfill);
+    assert!(!row.holder_evidence);
+    f.store
+        .read(|tx| {
+            assert!(tables::raw_get(tx, schema::COPY_BODIES, &[14; 32])?.is_some());
+            assert_eq!(
+                crate::order::rows(tx, f.allocation, 0, 8, data::TURN_BYTES)?.len(),
+                1,
+                "the dormant slot lost its ORDER row"
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn ack_is_slot_isolated_and_retained_identity_is_uniform() {
     let f = Fixture::new(2);
     let original = copy_request(&f, 11, Wake::NONE);

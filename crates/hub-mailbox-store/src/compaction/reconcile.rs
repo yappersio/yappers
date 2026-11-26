@@ -79,6 +79,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         add(&mut steady, usage.record_steady_bytes)
     })?;
     let mut observed_bodies = 0;
+    let mut resident_body_bytes = 0_u64;
     walk(&tx, schema::COPY_META, b"", |key, bytes| {
         let row: hub_core::mailbox::storage_types::data_rows::CopyMetaRow = decode(bytes)?;
         if row.header.decode()?.copy_id.as_bytes() != key {
@@ -87,6 +88,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         if tables::raw_get(&tx, schema::ALLOCATIONS, row.allocation.as_bytes())?.is_none() {
             return Err(StoreError::Integrity);
         }
+        add(&mut resident_body_bytes, row.charged_bytes)?;
         add(&mut observed_bodies, 1)
     })?;
     if observed_bodies != bodies {
@@ -165,6 +167,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         || global.control_bytes != control
         || global.record_bytes != record_bytes
         || global.record_steady_bytes != steady
+        || global.resident_body_bytes != resident_body_bytes
         || global.terminal_entries != terminals
         || global.terminal_bytes
             != terminals

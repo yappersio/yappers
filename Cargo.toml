@@ -4,6 +4,7 @@ members = [
     "apps/dev-cli",
     "apps/hub-mailbox",
     "apps/hub-push-gateway",
+    "apps/ops-stats-collector",
     "apps/yappers-swarm",
     "crates/hub-app",
     "crates/hub-audio",
@@ -12,6 +13,7 @@ members = [
     "crates/hub-crypto",
     "crates/hub-mailbox-store",
     "crates/hub-net",
+    "crates/hub-ops-stats",
     "crates/hub-room",
     "crates/hub-scale-lab",
     "crates/hub-store",
@@ -87,6 +89,7 @@ hub-core = { path = "crates/hub-core" }
 hub-crypto = { path = "crates/hub-crypto" }
 hub-mailbox-store = { path = "crates/hub-mailbox-store" }
 hub-net = { path = "crates/hub-net" }
+hub-ops-stats = { path = "crates/hub-ops-stats" }
 hub-room = { path = "crates/hub-room" }
 hub-store = { path = "crates/hub-store" }
 hub-viewbase = { path = "crates/hub-viewbase" }

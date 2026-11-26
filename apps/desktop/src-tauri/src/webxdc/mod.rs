@@ -1034,6 +1034,41 @@ fn validate_self_name(name: &str) -> Result<(), CommandError> {
     }
 }
 
+/// Harness only: the manifest name, icon hash and plaintext hash a probe's
+/// send carries, from the same reader.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) type ProbeBundleSummary = (String, Option<[u8; 32]>, [u8; 32]);
+
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn probe_summary(bundle: &[u8]) -> Result<ProbeBundleSummary, String> {
+    let summary =
+        archive::XdcArchive::summary(bundle).map_err(|_| "webxdc_invalid_bundle".to_owned())?;
+    Ok((
+        clip_manifest_name(summary.manifest_name.unwrap_or_default()),
+        summary.icon_hash,
+        summary.bundle_hash,
+    ))
+}
+
+/// Harness only: run the bundle reader every open runs, so a probe sees the
+/// same `webxdc_needs_newer_app` refusal without a webview.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn probe_verify_bundle(bundle: &[u8]) -> Result<(), &'static str> {
+    let initial = js::InitialData::new(
+        String::new(),
+        String::new(),
+        "dm".to_owned(),
+        false,
+        false,
+        Default::default(),
+    );
+    match archive::XdcArchive::load(bundle, initial) {
+        Ok(_) => Ok(()),
+        Err(archive::XdcError::NeedsNewerApp) => Err("webxdc_needs_newer_app"),
+        Err(_) => Err("webxdc_invalid_bundle"),
+    }
+}
+
 /// The plaintext app hash the gate trusted, as 64 lowercase hex characters.
 fn parse_bundle_hash(value: &str) -> Result<[u8; 32], CommandError> {
     if value.len() != 64

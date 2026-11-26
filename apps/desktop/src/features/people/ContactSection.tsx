@@ -421,6 +421,7 @@ export function ContactSection({
         "data-part": "about",
         "data-type": "caption",
         "dir": "auto",
+        "data-user-text": "",
       })} >
               {contact.state === "accepted" ? `${shown.label}${contact.profile.about.length > 0 ? ` · ${contact.profile.about}` : ""}` : contact.profile.about}
             </span>

@@ -76,7 +76,7 @@ use crate::{
 };
 
 pub const SCOPED_INVITE_LINK_PREFIX: &str = "yapinvite1:";
-const SCOPED_INVITE_LINK_VERSION: u8 = 3;
+const SCOPED_INVITE_LINK_VERSION: u8 = 4;
 const CHECKSUM_BYTES: usize = 4;
 const CHECKSUM_CONTEXT: &str = "hub.scoped-invite-link-checksum.v1";
 /// Every byte of the binary form but the hints and the operation: the
@@ -804,10 +804,11 @@ mod tests {
         );
         binary[corrupt_index] ^= 1;
 
-        // An unsupported version -- the hintless version 2 layout included --
-        // is rejected before the checksum is even consulted, so it does not
-        // need recomputing here.
-        binary[0] = SCOPED_INVITE_LINK_VERSION - 1;
+        // An unsupported version -- the hintless version 2 layout included, and
+        // version 3 before the extension region was versioned -- is rejected
+        // before the checksum is even consulted, so it does not need
+        // recomputing here.
+        binary[0] = 3;
         let bad_version = format!(
             "{SCOPED_INVITE_LINK_PREFIX}{}",
             BASE64URL_NOPAD.encode(&binary)

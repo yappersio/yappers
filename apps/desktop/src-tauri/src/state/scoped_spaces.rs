@@ -292,6 +292,10 @@ pub struct ScopedSpaceListResponse {
     /// ADR 0055 plan slice S37f: every Space the account's directory lists
     /// that this device is still fetching.
     syncing: Vec<ScopedSyncingSpaceDto>,
+    /// Live Spaces past the account's 1,024-entry directory bound that the
+    /// list cannot show. Local admission refuses at the bound; this only
+    /// appears when another device of the account pushed past it.
+    directory_overflow: usize,
 }
 
 /// 0.0.1 test #185: what leaving a Space this device is still fetching did
@@ -1796,6 +1800,7 @@ impl DesktopState {
             )
         });
         let spaces = spaces?;
+        let directory_overflow = rooms.space_directory_overflow().unwrap_or(0);
         let now = now_ms()?;
         let fetching: Vec<RoomId> = syncing.iter().map(|space| space.room_id).collect();
         let facts = self.syncing_spaces.observe(
@@ -1813,6 +1818,7 @@ impl DesktopState {
                 .zip(facts)
                 .map(|(space, facts)| scoped_syncing_space_dto(space, facts, now))
                 .collect(),
+            directory_overflow,
         })
     }
 

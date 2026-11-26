@@ -56,6 +56,7 @@ import {
   type ScopedAuthorNaming,
 } from "./scopedTimelineAdapter";
 import { MessageInfoDialog } from "../messages/MessageInfoDialog";
+import { selectedMessageText, withSelectedTextCopy } from "../messages/messageSelectionMenu";
 import { mobileMenuRowOrigin, MobileEmojiSheet, type MobileSheetOrigin } from "../../mobile/MobileEmojiSheet";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
@@ -137,7 +138,12 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   const text = messages.scopedSpaces;
   const composerText = messages.composer;
   const confirm = useConfirm();
-  const [menu, setMenu] = useState<{ position: ContextMenuPosition; anchor: HTMLElement | null } | null>(null);
+  const [menu, setMenu] = useState<{
+    position: ContextMenuPosition;
+    anchor: HTMLElement | null;
+    /** The text selected in the row when the menu opened; null for a menu opened without one. */
+    selectedText: string | null;
+  } | null>(null);
   const pending = useScopedPendingStatus(pendingId);
   const own = message.authorAccountId === localAccountId;
   const staff = useReportStaff(spaceId);
@@ -330,13 +336,17 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     [channelId, channelName, confirm, message.messageId, runDelete, spaceId, text],
   );
 
-  const copyText = useCallback(() => {
-    if (message.content.kind !== "available" || message.content.text === null) return;
-    void navigator.clipboard.writeText(message.content.text).then(
+  const copyToClipboard = useCallback((value: string) => {
+    void navigator.clipboard.writeText(value).then(
       () => announceMessage(text.copied),
       () => toast.show({ tone: "danger", title: text.copyFailed }),
     );
-  }, [message.content, text]);
+  }, [text]);
+
+  const copyText = useCallback(() => {
+    if (message.content.kind !== "available" || message.content.text === null) return;
+    copyToClipboard(message.content.text);
+  }, [copyToClipboard, message.content]);
 
   const toolbarItems: HubToolbarItem[] = [];
   if (reactable) {
@@ -564,11 +574,20 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   );
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
-    if (menuItems.length === 0 || hasTextSelection()) return;
+    const selectedText = selectedMessageText(
+      event.currentTarget,
+      event.target,
+      window.getSelection(),
+    );
+    if (menuItems.length === 0 && selectedText === null) return;
     event.preventDefault();
     rowRef.current = event.currentTarget;
-    event.currentTarget.focus({ preventScroll: true });
-    setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
+    if (selectedText === null) event.currentTarget.focus({ preventScroll: true });
+    setMenu({
+      position: { x: event.clientX, y: event.clientY },
+      anchor: null,
+      selectedText,
+    });
   }
 
   function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
@@ -584,7 +603,11 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     event.preventDefault();
     rowRef.current = event.currentTarget;
     const rect = event.currentTarget.getBoundingClientRect();
-    setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
+    setMenu({
+      position: { x: rect.left, y: rect.bottom },
+      anchor: event.currentTarget,
+      selectedText: null,
+    });
   }
 
   return (
@@ -653,7 +676,13 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       {menu !== null && (
         <HubContextMenuLayer
           label={text.messageActions}
-          items={menuItems}
+          items={withSelectedTextCopy(
+            menuItems,
+            menu.selectedText,
+            messages.common.textEditing.copy,
+            copyToClipboard,
+            <Copy aria-hidden="true" />,
+          )}
           position={menu.position}
           anchor={menu.anchor}
           onClose={() => setMenu(null)}
@@ -726,11 +755,6 @@ export function pendingMessageRow(
       }
     />
   );
-}
-
-function hasTextSelection(): boolean {
-  const selection = window.getSelection();
-  return selection !== null && !selection.isCollapsed && selection.toString().trim().length > 0;
 }
 
 type SpacesText = ReturnType<typeof useI18n>["messages"]["scopedSpaces"];

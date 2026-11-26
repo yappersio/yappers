@@ -244,8 +244,8 @@ export const helpMessages = {
           a: "Un Space espejado guarda archivos de hasta 25 GB por defecto; puedes poner 1 GB o más, o ilimitado. Un dispositivo puede hacer de espejo de hasta 256 Spaces, y solo mientras Yappers está en marcha.",
         },
         spaceCap: {
-          q: "Si llegas al límite de Spaces",
-          a: "Una cuenta puede estar en 200 Spaces a la vez. Sal de uno antes de unirte o crear otro.",
+          q: "Si llegas al límite del directorio de Spaces",
+          a: "El directorio de Spaces de una cuenta admite hasta 1.024 Spaces a la vez. Cuando está lleno, se rechaza crear otro o unirse a uno; sal de un Space primero. Los Spaces que no has abierto en un tiempo duermen en segundo plano y apenas consumen recursos.",
         },
       },
     },

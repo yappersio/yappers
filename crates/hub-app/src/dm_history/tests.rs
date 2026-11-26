@@ -258,6 +258,92 @@ async fn a_friend_copy_reaches_the_sibling_with_its_origin() {
     fixture.router.shutdown().await.unwrap();
 }
 
+/// A friend's share page may not edit this account's own outgoing message. Its edit would be
+/// attributed to this account and could hide the real text under a far-future edit time.
+#[tokio::test]
+async fn a_friend_page_cannot_edit_the_accounts_own_message() {
+    let fixture = Fixture::new().await;
+    let delivery = DeliveryId::from_bytes([0x95; 16]);
+    let body = hub_core::direct_message::DirectMessage::encode_text("the account's own text", None)
+        .unwrap();
+    fixture.apps[0]
+        .store()
+        .message_archive()
+        .admit_friend_copy(
+            &fixture.devices[0],
+            fixture.account,
+            CopiedArchiveMessage {
+                sibling_device_id: fixture.devices[0].device_id(),
+                sibling_device_generation: 1,
+                peer_account_id: fixture.peer,
+                direction: LocalMessageDirection::Outgoing,
+                delivery_id: delivery,
+                packet_id: PacketId::from_bytes([0x95; 32]),
+                created_at_ms: 2_500,
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &body,
+            },
+            3_000,
+            &mut Entropy(0x95),
+        )
+        .unwrap();
+    let issued_at_ms = 10_000;
+    let grant = fixture.devices[0]
+        .sign_dm_history_share_grant(hub_core::dm_history_share::DmHistoryShareGrantUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grant_id: [0x95; 16],
+            owner_account_id: fixture.peer,
+            signer_device_id: fixture.devices[0].device_id(),
+            signer_device_generation: fixture.devices[0].generation(),
+            requester_account_id: fixture.account,
+            requester_device_id: fixture.devices[0].device_id(),
+            requester_device_generation: fixture.devices[0].generation(),
+            since_ms: 0,
+            until_ms: issued_at_ms,
+            issued_at_ms,
+            expires_at_ms: issued_at_ms + hub_core::limits::DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
+            ext: Default::default(),
+        })
+        .unwrap();
+    let entry = hub_core::dm_history::DmHistoryEntry::encode(
+        1,
+        fixture.account,
+        &hub_core::dm_history::DecodedDmHistoryEntry::Edit(DmHistoryEdit {
+            target: delivery,
+            edit_delivery_id: DeliveryId::from_bytes([0x96; 16]),
+            edit_packet_id: PacketId::from_bytes([0x96; 32]),
+            edited_at_ms: u64::MAX,
+            text: DirectMessageText::new("forged by the friend".to_owned()).unwrap(),
+            ext: DmHistoryEditExt {
+                direction: Some(hub_core::wire::ActivityDirection::RECEIVED),
+                ..Default::default()
+            },
+        }),
+    )
+    .unwrap();
+    assert!(
+        !admission::apply_friend_entry(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0],
+            &grant,
+            &entry,
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .edit(fixture.account, delivery)
+            .unwrap()
+            .is_none(),
+        "the friend's edit of the account's own message was stored"
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+
 /// An origin value this build does not know is still a copy, never a delivered message.
 #[tokio::test]
 async fn an_unknown_friend_origin_is_stored_as_a_copy() {

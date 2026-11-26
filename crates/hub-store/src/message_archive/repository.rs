@@ -656,6 +656,7 @@ impl MessageArchiveRepository<'_> {
                 .records
                 .saturating_sub(cleared.remaining_records),
             conversation_encoded_bytes: conversation.bytes.saturating_sub(cleared.remaining_bytes),
+            conversation_incoming_attachment_bytes: conversation.incoming_attachment_bytes,
         })
     }
 

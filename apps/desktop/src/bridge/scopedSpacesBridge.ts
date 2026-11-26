@@ -144,6 +144,8 @@ export interface ScopedSyncingSpace {
 export interface ScopedSpaceListResponse {
   spaces: ScopedSpaceSummary[];
   syncing: ScopedSyncingSpace[];
+  /** Live Spaces past the account's 1,024-entry directory bound that the list cannot show. */
+  directoryOverflow?: number;
 }
 
 export interface ScopedCreateSpaceResponse {
@@ -331,10 +333,11 @@ function parseScopedSyncingSpace(value: unknown): ScopedSyncingSpace {
 
 function parseScopedSpaceListResponse(value: unknown): ScopedSpaceListResponse {
   const response = record(value, "Scoped space list response");
-  exactKeys(response, ["spaces", "syncing"], "Scoped space list response");
+  exactKeys(response, ["spaces", "syncing", "directoryOverflow"], "Scoped space list response");
   const spaces = array(response.spaces, "Scoped space list spaces").map(parseScopedSpaceSummary);
   const syncing = array(response.syncing, "Scoped space list syncing").map(parseScopedSyncingSpace);
-  return { spaces, syncing };
+  assertSafeCount(response.directoryOverflow, "Scoped space list directoryOverflow");
+  return { spaces, syncing, directoryOverflow: response.directoryOverflow };
 }
 
 /** The `{code}` a failed channel command would have answered with, or `null` while none failed. */

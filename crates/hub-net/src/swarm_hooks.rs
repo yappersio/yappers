@@ -60,6 +60,25 @@ static REFUSED_CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 static DUPLICATED: AtomicU64 = AtomicU64::new(0);
 static DELAYED: AtomicU64 = AtomicU64::new(0);
 static PKARR_RELAYS: Mutex<Option<Vec<Url>>> = Mutex::new(None);
+/// Test-only attachment download pacing: one delay per `step_bytes` received.
+static ATTACHMENT_THROTTLE_STEP_BYTES: AtomicU64 = AtomicU64::new(0);
+static ATTACHMENT_THROTTLE_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Test-only: slow every Space or DM blob download by `delay_ms` per
+/// `step_bytes` received, so a probe can act while a 64 MiB file is in
+/// flight. `step_bytes` zero turns it off.
+pub fn set_attachment_throttle(step_bytes: u64, delay_ms: u64) {
+    ATTACHMENT_THROTTLE_STEP_BYTES.store(step_bytes, Ordering::Release);
+    ATTACHMENT_THROTTLE_DELAY_MS.store(delay_ms, Ordering::Release);
+}
+
+/// The configured `(step_bytes, delay)` when a download should be paced.
+#[must_use]
+pub fn attachment_throttle() -> Option<(u64, u64)> {
+    let step = ATTACHMENT_THROTTLE_STEP_BYTES.load(Ordering::Acquire);
+    let delay = ATTACHMENT_THROTTLE_DELAY_MS.load(Ordering::Acquire);
+    (step > 0 && delay > 0).then_some((step, delay))
+}
 
 /// The environment variable a bot's pkarr relays come from: their URLs,
 /// separated by commas, in place of the bundled ones.
