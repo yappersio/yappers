@@ -245,11 +245,13 @@ describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
     );
     const row = part(html, "message-row", "row");
     expect(row.children.map((child) => child.attrs["data-part"])).toEqual(["gutter", "main", "tick"]);
-    const tick = part(html, "message-row", "tick");
     expect(byRole(html, "img", copy.delivered)).not.toBeNull();
-    const ancestors: Array<MarkupNode | null> = [];
-    for (let node = part(html, "delivery-tick", "root").parent; node !== null; node = node.parent) ancestors.push(node);
-    expect(ancestors).toContain(tick);
+    const ancestorParts: Array<string | undefined> = [];
+    for (let node = part(html, "delivery-tick", "root").parent; node !== null; node = node.parent) {
+      ancestorParts.push(node.attrs["data-part"]);
+    }
+    expect(ancestorParts[0]).toBe("tick");
+    expect(ancestorParts).not.toContain("main");
     expect(part(html, "message-row", "main").children.map((child) => child.attrs["data-part"])).toEqual(["body"]);
     expect(hasPart(html, "message-row", "meta")).toBe(false);
   });
