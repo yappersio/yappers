@@ -135,6 +135,33 @@ impl DesktopState {
         // Review M10: never the file name, which can carry a capture time
         // or a place; the person names the sticker in the manager.
         let sticker = import_sticker(&bytes, "").map_err(sticker_import_error)?;
+        self.store_sticker(&sticker)
+    }
+
+    /// Stores one sticker of a pack bundled with the app, so it sends like a
+    /// personal sticker: `bytes` must already be a canonical sticker (the
+    /// import pipeline gives them back unchanged), so what the picker shows
+    /// is exactly what is sent. Blocking: a command runs it off the executor.
+    pub fn expressions_store_builtin(
+        &self,
+        bytes: &[u8],
+    ) -> Result<ExpressionsStickerDto, DesktopStateError> {
+        if bytes.is_empty() || bytes.len() as u64 > STICKER_MAX_BYTES {
+            return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerTooLarge));
+        }
+        let sticker = import_sticker(bytes, "").map_err(sticker_import_error)?;
+        if sticker.bytes != bytes {
+            return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerInvalid));
+        }
+        self.store_sticker(&sticker)
+    }
+
+    /// Writes one canonical sticker to this account's sticker directory,
+    /// once per identity.
+    fn store_sticker(
+        &self,
+        sticker: &hub_app::ImportedSticker,
+    ) -> Result<ExpressionsStickerDto, DesktopStateError> {
         let root = self.sticker_root();
         std::fs::create_dir_all(&root)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
@@ -605,6 +632,46 @@ mod tests {
         std::fs::write(&source, PNG).unwrap();
         let imported = state.expressions_import(&source).unwrap();
         assert_eq!(imported.title, "");
+    }
+
+    /// Every sticker of every pack bundled with the app is already a
+    /// canonical sticker, so it is stored and sent exactly as the picker
+    /// shows it; a non-canonical file is refused rather than rewritten.
+    #[test]
+    fn every_bundled_sticker_is_canonical_and_stores_as_it_is() {
+        let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/assets/stickers");
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        let mut seen = 0;
+        for pack in std::fs::read_dir(&packs).unwrap() {
+            for file in std::fs::read_dir(pack.unwrap().path()).unwrap() {
+                let path = file.unwrap().path();
+                if path.extension().and_then(|value| value.to_str()) != Some("webp") {
+                    continue;
+                }
+                let bytes = std::fs::read(&path).unwrap();
+                let stored = state
+                    .expressions_store_builtin(&bytes)
+                    .unwrap_or_else(|error| {
+                        panic!("{} is not canonical: {error:?}", path.display())
+                    });
+                assert_eq!(
+                    stored.sticker_id,
+                    crate::state::encode_id(blake3::hash(&bytes).as_bytes())
+                );
+                assert_eq!(
+                    state.expressions_sticker_bytes(&stored.sticker_id).unwrap(),
+                    bytes
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 0, "no bundled stickers under {}", packs.display());
+        let mut metadata = std::fs::read(packs.join("yappers-test/bounce.webp")).unwrap();
+        metadata.extend_from_slice(b"EXIF\x04\0\0\0meta");
+        let riff = u32::try_from(metadata.len() - 8).unwrap();
+        metadata[4..8].copy_from_slice(&riff.to_le_bytes());
+        assert!(state.expressions_store_builtin(&metadata).is_err());
     }
 
     #[test]

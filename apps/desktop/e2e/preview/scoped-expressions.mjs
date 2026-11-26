@@ -71,6 +71,13 @@ export function expressionsHandlers(context) {
       height: 96,
       encodedBytes: 12_288,
     }),
+    expressions_store_builtin: (args) => ({
+      stickerId: PERSONAL_ID,
+      title: "",
+      width: 160,
+      height: 160,
+      encodedBytes: Array.isArray(args.bytes) ? args.bytes.length : 0,
+    }),
     expressions_delete: () => null,
     expressions_sticker_bytes: () => stickerBytes(),
     scoped_send_sticker: (args) => {

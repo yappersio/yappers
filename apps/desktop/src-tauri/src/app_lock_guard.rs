@@ -269,6 +269,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "expressions_delete",
     "expressions_import",
     "expressions_sticker_bytes",
+    "expressions_store_builtin",
     "fetch_link_image",
     "fetch_link_media",
     "fetch_link_metadata",

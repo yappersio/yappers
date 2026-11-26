@@ -855,6 +855,7 @@ pub fn run() {
             scoped_expressions_commands::scoped_giphy_rating,
             scoped_expressions_commands::scoped_giphy_rating_set,
             scoped_expressions_commands::expressions_import,
+            scoped_expressions_commands::expressions_store_builtin,
             scoped_expressions_commands::expressions_delete,
             scoped_expressions_commands::expressions_sticker_bytes,
             scoped_commands::scoped_edit_message,

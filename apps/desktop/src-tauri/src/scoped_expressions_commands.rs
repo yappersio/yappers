@@ -63,6 +63,23 @@ pub async fn expressions_import(
     }
 }
 
+/// Stores one sticker of a pack bundled with the app so it sends like a
+/// personal sticker; `bytes` must already be canonical.
+#[tauri::command]
+pub async fn expressions_store_builtin(
+    bytes: Vec<u8>,
+    state: Active,
+) -> Result<ExpressionsStickerDto, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || state.expressions_store_builtin(&bytes))
+        .await
+        .map_err(|_| {
+            CommandError::from(crate::state::DesktopStateError::Scoped(
+                crate::state::ScopedErrorKind::ExpressionsUnavailable,
+            ))
+        })?
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn expressions_delete(sticker_id: String, state: Active) -> Result<(), CommandError> {
     state.expressions_delete(&sticker_id).map_err(Into::into)
