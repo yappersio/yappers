@@ -56,9 +56,17 @@ export function subscribeWebxdcDrafts(listener: () => void): () => void {
   };
 }
 
-/** The app's text after what the reader already typed, as one draft. */
+/** A composer holds at most this much Yapp-supplied draft text in all (one app draft's bound). */
+export const MAX_WEBXDC_DRAFT_TEXT = 16_000;
+
+/**
+ * The app's text after what the reader already typed, as one draft. A draft that would take the
+ * composer past `MAX_WEBXDC_DRAFT_TEXT` is dropped whole: a looping Yapp cannot bury the reader's
+ * own text, and what the reader typed is never cut.
+ */
 export function mergeWebxdcDraftText(current: string, added: string): string {
   if (added.length === 0) return current;
-  if (current.length === 0) return added;
+  if (current.length === 0) return added.length > MAX_WEBXDC_DRAFT_TEXT ? current : added;
+  if (current.length + 1 + added.length > MAX_WEBXDC_DRAFT_TEXT) return current;
   return `${current}\n${added}`;
 }

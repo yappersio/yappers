@@ -205,6 +205,70 @@
   border-block-end: 1px solid var(--hub-border-subtle);
 }
 
+/* Host notices about the app (its storage is full, it asks a phone for files): host copy on the
+ * host's surface, one line each, with the controls at the end. */
+.hub-scope-webxdc-pane:is(.hub-part-notice, .hub-part-import) {
+  margin: 0;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  color: var(--hub-text-secondary);
+  border-block-end: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-webxdc-pane.hub-part-import {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-webxdc-pane.hub-part-import > span {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A Yapp that stopped responding: one line, then Close and Reload. */
+.hub-scope-webxdc-pane.hub-part-stopped {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-4);
+}
+
+.hub-scope-webxdc-pane.hub-part-stopped > p {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: center;
+}
+
+/* The trust card's "The Yapp says" block: the Yapp's own words, quoted on a sunken surface with
+ * an edge, never in the host's type or place. */
+.hub-scope-webxdc-gate.hub-part-self {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: var(--hub-space-3);
+  border: 1px dashed var(--hub-border-subtle);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-content-muted);
+}
+
+.hub-scope-webxdc-gate.hub-part-self-label {
+  color: var(--hub-text-muted);
+}
+
+.hub-scope-webxdc-gate.hub-part-self > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-webxdc-gate.hub-part-self-fact {
+  color: var(--hub-text-secondary);
+}
+
 .hub-scope-webxdc-pane.hub-part-view {
   position: relative;
   display: grid;
@@ -473,14 +537,6 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: var(--hub-space-3);
-}
-
-.hub-scope-webxdc-gate.hub-part-app-titles {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hub-space-2);
-  min-inline-size: 0;
 }
 
 .hub-scope-webxdc-gate.hub-part-app-name {

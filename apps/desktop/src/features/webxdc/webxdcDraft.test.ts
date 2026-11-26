@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   drainWebxdcDraft,
+  MAX_WEBXDC_DRAFT_TEXT,
   mergeWebxdcDraftText,
   peekWebxdcDraft,
   receiveWebxdcDraft,
@@ -37,6 +38,16 @@ describe("a Yapp's sendToChat draft", () => {
     expect(mergeWebxdcDraftText("", "From the app")).toBe("From the app");
     expect(mergeWebxdcDraftText("Mine", "From the app")).toBe("Mine\nFrom the app");
     expect(mergeWebxdcDraftText("Mine", "")).toBe("Mine");
+  });
+
+  it("a draft flood is coalesced or rate limited", () => {
+    // The host paces sendToChat; whatever still arrives never grows the composer past its bound,
+    // and the reader's own text is never cut.
+    let draft = "Mine";
+    for (let index = 0; index < 1_000; index += 1) draft = mergeWebxdcDraftText(draft, "x".repeat(4_000));
+    expect(draft.length).toBeLessThanOrEqual(MAX_WEBXDC_DRAFT_TEXT);
+    expect(draft.startsWith("Mine\n")).toBe(true);
+    expect(mergeWebxdcDraftText("Mine", "y".repeat(MAX_WEBXDC_DRAFT_TEXT))).toBe("Mine");
   });
 
   it("leaves other conversations' drafts alone", () => {

@@ -174,3 +174,45 @@ describe("webxdc update delivery (snapshot plus tail)", () => {
     expect(seen.map((update) => update.serial)).toEqual([1, 2]);
   });
 });
+
+describe("the host watchdog's heartbeat", () => {
+  it("beats at once and then every second, on a timer taken before the app's code runs", () => {
+    const posted: unknown[] = [];
+    const timers: Array<() => void> = [];
+    const window = {
+      __WEBXDC_INITIAL__: {
+        selfAddr: "a".repeat(64), selfName: "me", context: "dm", canWrite: true, local: {},
+        storageQuotaBytes: 5 * 1024 * 1024,
+      },
+      ipc: { postMessage: (text: string) => posted.push(JSON.parse(text)) },
+      setInterval: (callback: () => void, ms: number) => {
+        expect(ms).toBe(1000);
+        timers.push(callback);
+        return 1;
+      },
+    };
+    new Function("window", source)(window);
+    expect(posted).toEqual([{ type: "heartbeat" }]);
+    // The app replacing the timer afterwards changes nothing: the host already holds its own.
+    (window as { setInterval: unknown }).setInterval = () => 0;
+    timers[0]!();
+    expect(posted).toEqual([{ type: "heartbeat" }, { type: "heartbeat" }]);
+  });
+
+  it("tells the app when its stored updates are full", () => {
+    const { page } = load();
+    const yappers = (page.webxdc as unknown as { yappers: { storageFull: boolean } }).yappers;
+    expect(yappers.storageFull).toBe(false);
+    (page as unknown as { __webxdcStorageFull: () => void }).__webxdcStorageFull();
+    expect(yappers.storageFull).toBe(true);
+  });
+
+  it("rejects importFiles with the host's refusal instead of an empty pick", async () => {
+    const { page, posted } = load();
+    const picked = page.webxdc.importFiles({ extensions: [".ics"] });
+    const request = posted.at(-1) as { id: string };
+    (page as unknown as { __webxdcImportFilesResult: (id: string, files: unknown, error: string) => void })
+      .__webxdcImportFilesResult(request.id, [], "webxdc_rate_limited");
+    await expect(picked).rejects.toThrow("webxdc_rate_limited");
+  });
+});

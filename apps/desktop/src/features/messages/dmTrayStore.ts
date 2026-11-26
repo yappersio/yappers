@@ -98,7 +98,8 @@ export interface DmTrayController {
   remove(target: DmTrayTarget, index: number): Promise<void>;
   clear(target: DmTrayTarget): Promise<void>;
   /** Takes a selection the host already staged for this conversation (a Yapp's `sendToChat`). */
-  adoptExternal(target: DmTrayTarget, selection: SpaceAttachmentSelection): void;
+  /** Takes a Yapp's staged file only into an empty, idle tray; answers whether it was taken. */
+  adoptExternal(target: DmTrayTarget, selection: SpaceAttachmentSelection): boolean;
   /**
    * Takes the files for a send: the tray empties, and the backend's selection is left for the
    * send to consume (a failed send keeps it for a retry).
@@ -206,12 +207,15 @@ export function createDmTray(dependencies: DmTrayDependencies): DmTrayController
     adoptExternal(target, selection) {
       const key = dmTrayKey(target);
       const held = trayOf(key);
-      if (held.selection !== null && held.selection.selectionToken !== selection.selectionToken) {
-        void dependencies
-          .discard(target.peerAccountId, held.selection.selectionToken)
-          .catch(() => undefined);
+      // MEDIUM-2: a Yapp's file never replaces what the reader picked, and never lands on a tray
+      // with work in flight (a send, a clear). The Yapp's selection is let go instead.
+      if (held.selection?.selectionToken === selection.selectionToken) return true;
+      if (held.selection !== null || held.work !== null) {
+        void dependencies.discard(target.peerAccountId, selection.selectionToken).catch(() => undefined);
+        return false;
       }
       put(key, { ...held, selection, errorCode: null });
+      return true;
     },
     clear(target) {
       const held = trayOf(dmTrayKey(target)).selection;

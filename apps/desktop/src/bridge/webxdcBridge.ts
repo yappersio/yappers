@@ -72,13 +72,13 @@ export interface WebxdcManifestLocalized {
 export interface WebxdcManifest {
   description: string | null;
   author: string | null;
+  /** An `https` address the host checked whole; shown as text, never opened by the card. */
   homepage: string | null;
   categories: string[];
-  icon: string | null;
   l10n: Readonly<Record<string, WebxdcManifestLocalized>>;
 }
 
-const MANIFEST_KEYS = ["description", "author", "homepage", "categories", "icon", "l10n"] as const;
+const MANIFEST_KEYS = ["description", "author", "homepage", "categories", "l10n"] as const;
 const LOCALIZED_KEYS = ["name", "description"] as const;
 const MANIFEST_CATEGORIES = new Set(["games", "productivity", "social", "tools", "fun"]);
 
@@ -86,6 +86,16 @@ function optionalText(value: unknown, field: string): string | null {
   if (value === null) return null;
   assertText(value, field);
   return value;
+}
+
+/** A homepage is shown only as an `https` address; anything else is dropped. */
+function httpsText(value: string | null): string | null {
+  if (value === null) return null;
+  try {
+    return new URL(value).protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 export function parseWebxdcManifest(value: unknown): WebxdcManifest {
@@ -111,9 +121,8 @@ export function parseWebxdcManifest(value: unknown): WebxdcManifest {
   return {
     description: optionalText(dto.description, "Yapp manifest description"),
     author: optionalText(dto.author, "Yapp manifest author"),
-    homepage: optionalText(dto.homepage, "Yapp manifest homepage"),
+    homepage: httpsText(optionalText(dto.homepage, "Yapp manifest homepage")),
     categories: categories as string[],
-    icon: optionalText(dto.icon, "Yapp manifest icon"),
     l10n: localized,
   };
 }
@@ -476,6 +485,97 @@ export function listenWebxdcSendRefused(onRefused: (refused: WebxdcSendRefused) 
     }
     onRefused(refused);
   });
+}
+
+/** The host closed the open Yapp: it stopped responding (a loop, a crash, its renderer gone). */
+export const WEBXDC_UNRESPONSIVE_EVENT = "webxdc-unresponsive";
+/** The open Yapp's stored updates reached their quota: new updates are no longer saved here. */
+export const WEBXDC_STORAGE_FULL_EVENT = "webxdc-storage-full";
+
+/** The instance an unresponsive or storage-full event names. */
+export function parseWebxdcInstanceEvent(value: unknown): string {
+  const dto = record(value, "Yapp event");
+  exactKeys(dto, ["instance"], "Yapp event");
+  assertHexId(dto.instance, "Yapp event instance");
+  return dto.instance as string;
+}
+
+/** Hands on the instance of every well-formed `event`; a malformed one is ignored. */
+export function listenWebxdcInstanceEvent(
+  event: typeof WEBXDC_UNRESPONSIVE_EVENT | typeof WEBXDC_STORAGE_FULL_EVENT,
+  onEvent: (instance: string) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(event, (message) => {
+    let instance: string;
+    try {
+      instance = parseWebxdcInstanceEvent(message.payload);
+    } catch {
+      return;
+    }
+    onEvent(instance);
+  });
+}
+
+/** A phone's `importFiles`: the open Yapp asks the person for files from this device. */
+export const WEBXDC_IMPORT_REQUEST_EVENT = "webxdc-import-request";
+
+export interface WebxdcImportRequest {
+  instance: string;
+  id: string;
+  /** The system file input's `accept` entries: extensions (".ics") and MIME types. */
+  accept: string[];
+  multiple: boolean;
+  maxFiles: number;
+  maxFileBytes: number;
+  maxTotalBytes: number;
+}
+
+export function parseWebxdcImportRequest(value: unknown): WebxdcImportRequest {
+  const dto = record(value, "Yapp import request");
+  exactKeys(dto, ["instance", "id", "accept", "multiple", "maxFiles", "maxFileBytes", "maxTotalBytes"], "Yapp import request");
+  assertHexId(dto.instance, "Yapp import request instance");
+  if (typeof dto.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/u.test(dto.id)) {
+    throw new BridgeValidationError("Yapp import request id is invalid");
+  }
+  const accept = array(dto.accept, "Yapp import request accept");
+  if (accept.length > 64 || !accept.every((entry) => typeof entry === "string"
+    && /^(\.[A-Za-z0-9]+|[A-Za-z0-9.+*-]+\/[A-Za-z0-9.+*-]+)$/u.test(entry))) {
+    throw new BridgeValidationError("Yapp import request accept is invalid");
+  }
+  assertBoolean(dto.multiple, "Yapp import request multiple");
+  assertSafeCount(dto.maxFiles, "Yapp import request max files");
+  assertSafeCount(dto.maxFileBytes, "Yapp import request max file bytes");
+  assertSafeCount(dto.maxTotalBytes, "Yapp import request max total bytes");
+  return {
+    instance: dto.instance as string,
+    id: dto.id,
+    accept: accept as string[],
+    multiple: dto.multiple as boolean,
+    maxFiles: dto.maxFiles as number,
+    maxFileBytes: dto.maxFileBytes as number,
+    maxTotalBytes: dto.maxTotalBytes as number,
+  };
+}
+
+export function listenWebxdcImportRequest(onRequest: (request: WebxdcImportRequest) => void): Promise<UnlistenFn> {
+  return listen<unknown>(WEBXDC_IMPORT_REQUEST_EVENT, (message) => {
+    let request: WebxdcImportRequest;
+    try {
+      request = parseWebxdcImportRequest(message.payload);
+    } catch {
+      return;
+    }
+    onRequest(request);
+  });
+}
+
+/** Answers a phone import request with the picked files (none when the person cancelled). */
+export async function webxdcImportAnswer(
+  instance: string,
+  id: string,
+  files: readonly { name: string; data: string }[],
+): Promise<void> {
+  await invoke<unknown>("webxdc_import_answer", { request: { instance, id, files } });
 }
 
 /** Standard webxdc `sendToChat`: the host staged a draft for one conversation. */

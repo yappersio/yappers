@@ -133,16 +133,30 @@ export function WebxdcGateHost() {
       }
     >
       <div {...scope("trust")}>
-        <div {...scope("app-head")}>
-          <WebxdcAppIcon />
-          <div {...scope("app-titles")}>
-            <span data-type="label" {...scope("app-name")}>{name}</span>
-            {gate.official && <HubBadge kind="label" tone="positive" size="xs" value={text.trustOfficial} />}
+        {/* MEDIUM-3: every string the Yapp wrote about itself (its name, description, author and
+            website) stands in one attributed block, set apart from the host's own copy, so a
+            Yapp can never speak in the host's voice ("Verified by Yappers"). */}
+        <figure {...scope("self")} aria-label={text.trustSelfLabel}>
+          <figcaption data-type="caption" {...scope("self-label")}>{text.trustSelfLabel}</figcaption>
+          <div {...scope("app-head")}>
+            <WebxdcAppIcon />
+            <span data-type="label" dir="auto" {...scope("app-name")}>{name}</span>
           </div>
-        </div>
-        {description !== null && (
-          <p data-type="body" {...scope("trust-description")}>{description}</p>
-        )}
+          {description !== null && (
+            <p data-type="body" dir="auto" {...scope("trust-description")}>{description}</p>
+          )}
+          {manifest?.author !== null && manifest?.author !== undefined && (
+            <p data-type="caption" dir="auto" {...scope("self-fact")}>
+              {`${text.trustAuthorLabel}: ${manifest.author}`}
+            </p>
+          )}
+          {manifest?.homepage !== null && manifest?.homepage !== undefined && (
+            <p data-type="caption" dir="ltr" {...scope("self-fact")}>
+              {`${text.trustHomepageLabel}: ${manifest.homepage}`}
+            </p>
+          )}
+        </figure>
+        {gate.official && <HubBadge kind="label" tone="positive" size="xs" value={text.trustOfficial} />}
         {manifest !== null && manifest.categories.length > 0 && (
           <div {...scope("categories")}>
             {manifest.categories.map((category) => (
@@ -155,9 +169,6 @@ export function WebxdcGateHost() {
         <dl data-scope="message-info" data-part="list" data-webxdc=""
           className="hub-has-scope hub-scope-message-info hub-has-part hub-part-list"
         >
-          {manifest?.author !== null && manifest?.author !== undefined && (
-            <Fact label={text.trustAuthorLabel}>{manifest.author}</Fact>
-          )}
           <Fact label={text.trustFromLabel}>{`${request.senderName} · ${place}`}</Fact>
           <Fact label={text.trustSizeLabel}>{size}</Fact>
           <Fact label={text.trustCanLabel}>{text.trustCan}</Fact>
