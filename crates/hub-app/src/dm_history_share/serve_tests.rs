@@ -2536,7 +2536,11 @@ fn dm_app(
         created_by: creator,
         place: hub_store::WebxdcPlace::Dm {
             peer,
-            message_delivery_id: DeliveryId::from_bytes([marker; 16]),
+            // A1: the message's id is bound to its author, as `archive_message_at` binds it.
+            message_delivery_id: hub_store::dm_id_fixtures::bound_id_with_salt(
+                creator,
+                [marker; 16],
+            ),
         },
         salt,
         manifest_name: "Board".to_owned(),
@@ -2669,7 +2673,10 @@ async fn a_share_delivers_five_thousand_updates_of_one_app_across_pages() {
     }
     assert_eq!(
         messages,
-        [3_u8, 2, 1].map(|marker| DeliveryId::from_bytes([marker; 16])),
+        [3_u8, 2, 1].map(|marker| hub_store::dm_id_fixtures::bound_id_with_salt(
+            friend.account,
+            [marker; 16]
+        )),
         "newest first"
     );
     assert_eq!(

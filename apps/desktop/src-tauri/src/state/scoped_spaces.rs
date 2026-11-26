@@ -3680,8 +3680,9 @@ mod tests {
         // so none is syncing.
         let mut list_keys: Vec<&String> = listed.as_object().unwrap().keys().collect();
         list_keys.sort_unstable();
-        assert_eq!(list_keys, ["spaces", "syncing"]);
+        assert_eq!(list_keys, ["directoryOverflow", "spaces", "syncing"]);
         assert_eq!(listed["syncing"], serde_json::json!([]));
+        assert_eq!(listed["directoryOverflow"], 0);
         let mut space_keys: Vec<&String> =
             listed["spaces"][0].as_object().unwrap().keys().collect();
         space_keys.sort_unstable();

@@ -1929,34 +1929,36 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
             .is_empty()
     );
 
-    let checkpoint = app
-        .store()
-        .account_views()
-        .materialize_current_checkpoint(receiver_account)
-        .unwrap()
-        .unwrap();
-    assert!(
-        checkpoint.snapshot.id_body.contacts.is_empty(),
-        "ignored retired tab disappears"
-    );
-    assert!(
-        app.store()
-            .relationships()
-            .peer_is_retired(receiver_account, sender_account)
+    // Test 0.0.1 #62: an ignored request stays on the Ignored list, where it can still be
+    // accepted or removed; only Remove retires the pair, so no RETIRE is signed here.
+    let ignored_only = |app: &HubApp| {
+        let checkpoint = app
+            .store()
+            .account_views()
+            .materialize_current_checkpoint(receiver_account)
             .unwrap()
-    );
+            .unwrap();
+        let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+        assert_eq!(contacts.len(), 1, "the ignored request stays listed");
+        assert_eq!(contacts[0].peer_account, sender_account);
+        assert_eq!(contacts[0].state, hub_core::wire::ContactState::IGNORED);
+        assert!(
+            !app.store()
+                .relationships()
+                .peer_is_retired(receiver_account, sender_account)
+                .unwrap()
+        );
+    };
+    ignored_only(&app);
+    let selector = hub_store::SourceSelector {
+        account_id: receiver_account,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+    };
     let sources = app
         .store()
         .local_sources()
-        .load_page(
-            hub_store::SourceSelector {
-                account_id: receiver_account,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-            },
-            1,
-            64,
-        )
+        .load_page(selector, 1, 64)
         .unwrap();
     assert!(
         sources
@@ -1964,10 +1966,8 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
             .iter()
             .any(|operation| operation.unsigned.operation_id == inserted.operation_id)
     );
-    let retirement = sources
-        .operations
-        .iter()
-        .find(|operation| {
+    let signs_retire = |operations: &[hub_core::governance::SignedOp]| {
+        operations.iter().any(|operation| {
             hub_core::codec::decode_canonical_body::<
                 hub_core::relationship_policy::PrivateRelationshipPolicyPayload,
             >(operation.unsigned.id_body.payload.as_slice())
@@ -1975,26 +1975,12 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
                 policy.policy_kind == hub_core::wire::PrivateRelationshipPolicyCode::RETIRE
             })
         })
-        .unwrap()
-        .unsigned
-        .operation_id;
+    };
+    assert!(!signs_retire(&sources.operations));
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
-    let checkpoint = reopened
-        .store()
-        .account_views()
-        .materialize_current_checkpoint(receiver_account)
-        .unwrap()
-        .unwrap();
-    assert!(checkpoint.snapshot.id_body.contacts.is_empty());
-    assert!(
-        reopened
-            .store()
-            .relationships()
-            .peer_is_retired(receiver_account, sender_account)
-            .unwrap()
-    );
+    ignored_only(&reopened);
     let repeated = reopened
         .friend_private_decisions()
         .ignore(&device, sender_account, request_id, 2_700)
@@ -2004,25 +1990,11 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
     let retained = reopened
         .store()
         .local_sources()
-        .load_page(
-            hub_store::SourceSelector {
-                account_id: receiver_account,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-            },
-            1,
-            64,
-        )
+        .load_page(selector, 1, 64)
         .unwrap();
     assert_eq!(
         retained.operations, sources.operations,
-        "retry must not sign another IGNORE or RETIRE"
-    );
-    assert!(
-        retained
-            .operations
-            .iter()
-            .any(|operation| operation.unsigned.operation_id == retirement)
+        "retry must not sign another IGNORE or a RETIRE"
     );
 }
 

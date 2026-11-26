@@ -539,6 +539,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "webxdc_forget_instance",
     "webxdc_open",
     "webxdc_remove_instance",
+    "webxdc_compact_room",
     "webxdc_send_instance",
     "webxdc_instances",
     "webxdc_instance",

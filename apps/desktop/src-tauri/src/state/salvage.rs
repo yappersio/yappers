@@ -2473,7 +2473,11 @@ mod tests {
         let source = tempfile::tempdir().unwrap();
         let path = source.path().join("connection-privacy.json");
 
-        std::fs::write(&path, br#"{"connection_privacy":"private"}"#).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"version":1,"value":{"connection_privacy":"private"}}"#,
+        )
+        .unwrap();
         let done = import_settings(&state, source.path(), &data_dir(&state))
             .await
             .unwrap();
@@ -2484,7 +2488,11 @@ mod tests {
             hub_net::EndpointMode::RelayOnly
         );
 
-        std::fs::write(&path, br#"{"connection_privacy":"elsewhere"}"#).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"version":1,"value":{"connection_privacy":"elsewhere"}}"#,
+        )
+        .unwrap();
         let done = import_settings(&state, source.path(), &data_dir(&state))
             .await
             .unwrap();
@@ -2504,7 +2512,11 @@ mod tests {
         let source = tempfile::tempdir().unwrap();
         let path = source.path().join("relay-settings.json");
 
-        std::fs::write(&path, br#"{"choice":"custom","urls":["not a relay url"]}"#).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"version":1,"value":{"choice":"custom","urls":["not a relay url"]}}"#,
+        )
+        .unwrap();
         let done = import_settings(&state, source.path(), &data_dir(&state))
             .await
             .unwrap();
@@ -2514,7 +2526,7 @@ mod tests {
 
         std::fs::write(
             &path,
-            br#"{"choice":"custom","urls":["https://Relay.Example.org"]}"#,
+            br#"{"version":1,"value":{"choice":"custom","urls":["https://Relay.Example.org"]}}"#,
         )
         .unwrap();
         let done = import_settings(&state, source.path(), &data_dir(&state))
