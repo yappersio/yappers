@@ -2366,11 +2366,10 @@ impl<'a> Ctx<'a> {
             had_allow,
             losses,
         };
-        let author = self.record(node).author();
         let verdict = |id: RoomOperationId| {
             let kept = match self.lookup(id) {
                 Some(loss) if self.cuts.same_component(node, loss) => Kept::Keeps,
-                Some(loss) => self.record_kept(loss, channel, author, node),
+                Some(loss) => self.record_kept(loss, channel, node),
                 None => Kept::Missing,
             };
             match kept {
@@ -3029,14 +3028,13 @@ impl<'a> Ctx<'a> {
         if contenders.contains(&at) {
             return Ok(Held::Holds);
         }
-        let author = self.record(at).author();
         let mut held = Held::Holds;
         for taker in self.contender_frontiers(ownership) {
             let kept = match channel {
                 None if self.takes_at(node, at, taker) => Held::Lost,
                 None => Held::Holds,
                 Some(_) if self.cuts.same_component(at, taker) => Held::Holds,
-                Some(channel) => match self.record_kept(taker, channel, author, at) {
+                Some(channel) => match self.record_kept(taker, channel, at) {
                     Kept::Keeps => Held::Holds,
                     Kept::Missing => Held::Awaiting,
                     Kept::Cuts => Held::Lost,
@@ -4642,13 +4640,7 @@ impl<'a> Ctx<'a> {
     /// none, it waits. A record of the loss authored by its own subject is
     /// judged against the loss's other records, or only itself where there
     /// is none (erratum E4); no record judges itself (E9).
-    pub(super) fn record_kept(
-        &self,
-        loss: NodeId,
-        channel: RoomChannelId,
-        _account: AccountId,
-        node: NodeId,
-    ) -> Kept {
+    pub(super) fn record_kept(&self, loss: NodeId, channel: RoomChannelId, node: NodeId) -> Kept {
         // A loss in the channel's own scope -- an access revocation -- keeps
         // what its own causal past there holds, as today's fold keeps what an
         // access revocation had seen (plan slice S46m): a record the loss
@@ -4721,7 +4713,7 @@ impl<'a> Ctx<'a> {
             if self.cuts.same_component(node, loss) {
                 Kept::Keeps
             } else {
-                self.record_kept(loss, channel, author, node)
+                self.record_kept(loss, channel, node)
             }
         };
         // ADR 0066: a write that gave back what a reduction took is a new

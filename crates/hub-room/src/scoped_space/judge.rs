@@ -662,17 +662,13 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
             unanchored
         };
     }
+    // The lane judge reads every loss it holds: a denial keeps or cuts.
     let verdict = |loss_id: RoomOperationId| record_verdict(view, anchors, position, loss_id);
-    let mut missing = false;
     for denial_id in view.incarnation_denials(chain.account_id, chain.membership) {
-        match verdict(denial_id) {
-            RecordVerdict::Keeps => {}
-            RecordVerdict::Missing => missing = true,
-            RecordVerdict::Cuts => {
-                return Err(ScopedAuthorization::NoEffect(
-                    ScopedRejectReason::AfterDenialCutoff,
-                ));
-            }
+        if verdict(denial_id) == RecordVerdict::Cuts {
+            return Err(ScopedAuthorization::NoEffect(
+                ScopedRejectReason::AfterDenialCutoff,
+            ));
         }
     }
     let sources = view.access_sources(chain.channel_id, chain.account_id, chain.membership);
@@ -682,11 +678,6 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
     lane_access(view, chain, &access)?;
     if !anchored {
         return unanchored;
-    }
-    if missing {
-        return Err(ScopedAuthorization::Pending {
-            missing: Vec::new(),
-        });
     }
     let everyone = view.everyone_permissions();
     let bits = everyone.bits(&verdict, &reaches);
@@ -1367,15 +1358,15 @@ impl PermissionLayer<'_> {
     }
 }
 
-/// How a loss's records in one channel judge one operation of its subject
-/// there (ADR 0055 owner decision 33).
+/// How one loss judges one operation of its subject (ADR 0066).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecordVerdict {
-    /// A record keeps the operation: it is at or below its chain's cutoff.
+    /// The loss takes nothing from the operation.
     Keeps,
-    /// The channel holds no record of the loss for the subject yet, which
-    /// cuts nothing until it does.
+    /// The governance judging the operation does not hold the loss yet (the
+    /// evaluator's and the fold's channel-scope readings), which leaves it
+    /// within reach until it does.
     Missing,
-    /// A record cuts the operation: it is above its chain's cutoff.
+    /// The loss takes what it took from the operation.
     Cuts,
 }

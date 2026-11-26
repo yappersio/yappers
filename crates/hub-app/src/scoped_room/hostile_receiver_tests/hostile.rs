@@ -235,8 +235,6 @@ fn kick_control(w: &World, target: usize) -> RoomScopedControlAction {
         ext: Default::default(),
     })
     .unwrap()
-    // ADR 0066: every manager loss now signs its frontier. This fixture only
-    // exercises the privileged-subject rule, so an unobserved root suffices.
 }
 #[test]
 fn a_kick_holder_cannot_kick_an_admin_even_with_valid_kick_authority() {

@@ -169,8 +169,7 @@ fn line_rotation_due_for(state: &GovernanceState, line: RoomChannelId, now_ms: u
 
 impl ScopedRoomUseCases {
     /// Kicks `subject_account_id` (`GRANT_REVOKED` of its current membership
-    /// incarnation), with a cutoff record in every channel this device sees
-    /// where it holds a chain -- see the module doc. Needs `kick`; the owner
+    /// incarnation) -- see the module doc. Needs `kick`; the owner
     /// can never be kicked, nor can an account that is not currently a
     /// member. A `manage_channels` holder's kick rotates in its own batch
     /// when the line epoch is older than ten minutes; otherwise the send
@@ -193,8 +192,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Bans `subject_account_id` (`ACCOUNT_BANNED`): ends its current
-    /// membership incarnation, if it has one, with a cutoff record in every
-    /// channel this device sees where it holds a chain, and refuses it every
+    /// membership incarnation, if it has one, and refuses it every
     /// join -- invite, join link or approved request -- until an unban
     /// observes this ban. Needs `ban`; the account need not be a member, but
     /// the owner can never be banned and an account already banned is refused
@@ -225,9 +223,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Leaves `room_id`'s Space: the local account's own `MEMBER_LEFT`,
-    /// ending its current membership incarnation with a cutoff of its own
-    /// chains, plus its own record in every channel it could see where it
-    /// holds a chain -- see the module doc. Needs no permission bit, only a
+    /// ending its current membership incarnation -- see the module doc. Needs no permission bit, only a
     /// membership to leave; the owner cannot leave. A leave is not a ban:
     /// the account can join again through a fresh invite. It rotates no
     /// key, which the leaver cannot do: a `manage_channels` holder's device

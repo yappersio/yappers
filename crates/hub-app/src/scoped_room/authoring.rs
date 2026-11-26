@@ -607,8 +607,10 @@ pub(super) fn causal_parents_excluding(
 /// ADR 0062 H4, N4: the time an operation of this device in `scope` is signed at: `now_ms`, or,
 /// when later, the newest of its causal parents -- held in `batch` or the store -- less the
 /// future-dated slack, so a clock stepping back never dates an own operation more than that
-/// slack before what it names, which every peer would refuse (`ClockBeforeParent`). Its own previous operation is no parent R4 judges, so a clock
-/// once far ahead is not carried forward.
+/// slack before what it names, which every peer would refuse
+/// (`ClockBeforeParent`). The author's own previous operation is lifted to
+/// separately ([`previous_stamp`]), so the stamp never goes back along its
+/// own chain.
 pub(super) fn chain_stamp(
     store: &Store,
     scope: RoomScopeIdBody,

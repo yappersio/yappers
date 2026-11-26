@@ -370,7 +370,7 @@ impl ScopedRoomUseCases {
     /// every channel synced with the category follows at once (one
     /// Space-scope record, never one per channel). Needs `manage_roles` and
     /// every permission named, Space-wide. One that takes a bit away is a
-    /// statement-free loss, as a role update is.
+    /// loss, as a role update is (ADR 0066).
     #[allow(clippy::too_many_arguments)]
     pub fn set_category_permission_override(
         &self,
