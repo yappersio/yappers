@@ -76,7 +76,7 @@ pub use dm_history_share::{
 mod account_backup_buddies;
 pub use account_backup_buddies::{
     BackupBuddyRepository, BackupBuddyStoreError, BackupHolderCheck, BackupTrustRecordOutcome,
-    BackupTrustStanding, HeldBackupMeta, HoldOutcome,
+    BackupTrustStanding, HeldBackupFiles, HeldBackupMeta, HeldSlot, HoldOutcome,
 };
 #[cfg(test)]
 mod account_backup_test_vectors;

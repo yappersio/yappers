@@ -131,13 +131,6 @@ impl DesktopState {
             }
             identity
         };
-        // #58/#59: a device restored from the words seals no backup for the buddies while its
-        // backup search is open (its account is still empty). Nothing to back up yet, so a
-        // backup without a file is a no-op, not a failure.
-        if destination.is_none() && self.app.backups_held_back_for_restore() {
-            tracing::info!("backup: nothing to back up while the restore search is open");
-            return Ok(None);
-        }
         let admitted_destination = destination
             .map(|destination| {
                 hub_store::admit_account_export_destination(

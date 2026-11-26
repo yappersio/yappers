@@ -1537,8 +1537,6 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             node.shared_signing_device(),
         );
         restored.skip_restore_backup_search();
-        // An onboarding that ended without a backup: nothing is sealed for the buddies yet.
-        assert!(restored.backups_held_back_for_restore());
         // The friend finds the locator with its grant, as its network start or a request makes
         // it look, and answers it (dialed by the full local address: a test machine's firewall
         // may refuse the one hinted address).
@@ -1603,9 +1601,8 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
         );
         assert!(restored.restore_backup_preferences().is_none(), "finished");
         // RS-2: an install no longer ends the search: a higher version found later in its
-        // window installs too. The installed copy releases the backups at once.
+        // window installs too.
         assert!(restored.restore_backup_search_open(identity));
-        assert!(!restored.backups_held_back_for_restore());
         search.shutdown().await;
         router.shutdown().await.unwrap();
         node.shutdown().await;
@@ -2160,7 +2157,6 @@ async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
                 .profile
                 .is_none()
         );
-        assert!(fixture.restored.backups_held_back_for_restore());
         fixture
             .restored
             .offer_retrieved_backup_for_restore(fixture.owner_backup.as_ref().unwrap())

@@ -196,7 +196,7 @@ impl HubApp {
     ) -> Result<AccountBackupMergePreview, AccountBackupImportError> {
         let OpenedBackup {
             identity, snapshot, ..
-        } = self.open_backup(root, blob, super::AdoptionMode::Merge)?;
+        } = self.open_backup(root, blob)?;
         let owner = identity.account_id();
         let returning = Returning::of(self, owner, &snapshot)?;
         let profiles = self

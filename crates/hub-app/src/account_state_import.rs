@@ -97,8 +97,7 @@ pub enum AccountBackupImportError {
     Unsupported,
     #[error("account backup payload is malformed")]
     Malformed,
-    #[error("account backup has no lineage: a restored device sealed it before adopting")]
-    NoLineage,
+
     #[error("account backup conflicts with the known backup of the same version")]
     Conflict,
     #[error(transparent)]
@@ -210,15 +209,6 @@ impl HubApp {
         blob: &[u8],
     ) -> Result<(), AccountBackupImportError> {
         let verified = verify_account_backup(blob, owner)?;
-        if verified
-            .envelope()
-            .unsigned
-            .ext
-            .restored_without_lineage
-            .is_some()
-        {
-            return Err(AccountBackupImportError::NoLineage);
-        }
         if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);
         }
@@ -308,23 +298,7 @@ impl HubApp {
         blob: &[u8],
     ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
         let root = root.ok_or(AccountBackupImportError::WaitingForUnlock)?;
-        // C3: the person's own file sealed by a restored device that had adopted nothing is a
-        // partial baseline. Their explicit import still restores it, as a merge: only what this
-        // device lacks joins, so the file never stands in for richer state.
-        let partial = decode_account_backup(blob).is_ok_and(|parts| {
-            parts
-                .envelope
-                .unsigned
-                .ext
-                .restored_without_lineage
-                .is_some()
-        });
-        let mode = if partial {
-            AdoptionMode::Merge
-        } else {
-            AdoptionMode::Restore
-        };
-        self.adopt_backup(root, blob, mode, None)
+        self.adopt_backup(root, blob, AdoptionMode::Restore, None)
     }
 
     /// Adoption for the restore search: records the chosen copy only while the journal still
@@ -356,15 +330,11 @@ impl HubApp {
         self.adopt_backup(root, blob, AdoptionMode::Merge, None)
     }
 
-    /// Verifies `blob` as this account's backup and decrypts it under `root`. C3: a copy a
-    /// restored device sealed before it adopted anything is only a partial baseline, so it is
-    /// never adopted in place of the account's state; the person's own explicit merge of the
-    /// file still reads it, since a merge only adds.
+    /// Verifies `blob` as this account's backup and decrypts it under `root`.
     fn open_backup<'blob>(
         &self,
         root: &RootVaultSession,
         blob: &'blob [u8],
-        mode: AdoptionMode,
     ) -> Result<OpenedBackup<'blob>, AccountBackupImportError> {
         if blob.len() > MAX_ACCOUNT_BACKUP_BYTES {
             return Err(AccountBackupImportError::TooLarge);
@@ -384,16 +354,6 @@ impl HubApp {
             return Err(AccountBackupImportError::OwnerMismatch);
         }
         let verified = verify_account_backup(blob, owner)?;
-        if mode == AdoptionMode::Restore
-            && verified
-                .envelope()
-                .unsigned
-                .ext
-                .restored_without_lineage
-                .is_some()
-        {
-            return Err(AccountBackupImportError::NoLineage);
-        }
         if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);
         }
@@ -430,7 +390,7 @@ impl HubApp {
             identity,
             verified,
             snapshot,
-        } = self.open_backup(root, blob, mode)?;
+        } = self.open_backup(root, blob)?;
         let owner = identity.account_id();
         // Read before anything merges: what this device lacks is what may join.
         let returning = match mode {
