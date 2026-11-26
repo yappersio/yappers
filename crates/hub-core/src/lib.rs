@@ -92,6 +92,7 @@ pub mod relationship_publication;
 pub mod relationship_smt;
 pub mod relationship_store;
 pub mod reporting;
+pub mod request_fairness;
 pub mod request_work;
 pub mod restore_locator;
 pub mod ring_holds;

@@ -190,6 +190,83 @@ pub(crate) fn bit(position: u8) -> Result<u32> {
 
 pub(crate) use crate::slot_counts::update as update_slot_counts;
 
+/// Why a resident copy is asked to leave before its `not_after`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Release {
+    /// The last pending slot bit `bit` goes: that slot ACKed (`stored` when the ACK was
+    /// `STORED`), or it turned dormant or was removed (`stored` false).
+    LastBit { bit: u32, stored: bool },
+    /// A full request pool makes room for a newcomer.
+    Displace,
+    /// A full quota scope makes room for a new copy.
+    Evict,
+}
+
+/// The mailbox's one retention rule (A3): before its `not_after`, a body leaves only with a
+/// `STORED` ACK behind it (holder evidence). Every early removal -- the last ACK, dormant or
+/// removed slot clearing, pool displacement and quota eviction -- goes through here.
+///
+/// - With holder evidence (or the `STORED` ACK clearing the last bit) the copy is terminalized.
+/// - Displacement and eviction of an un-held copy are refused: it is the only copy.
+/// - When the last pending bit of an un-held copy goes, the body stays for backfill, without
+///   pending bits, while the allocation has a dormant or reactivating slot that will replay
+///   it. With no such slot nothing can ever read it again (every current slot declined it), so
+///   it is terminalized rather than pinning quota or a pool item until it expires.
+///
+/// Returns whether the copy was terminalized. `row` is updated in place when it stays.
+pub(crate) fn release_copy_tx(
+    tx: &WriteTransaction,
+    row: &mut CopyMetaRow,
+    release: Release,
+) -> Result<bool> {
+    let held = row.holder_evidence || matches!(release, Release::LastBit { stored: true, .. });
+    let Release::LastBit { bit, .. } = release else {
+        if !held {
+            return Ok(false);
+        }
+        terminalize_copy_tx(tx, row, false)?;
+        return Ok(true);
+    };
+    if row.pending_bitmap & bit == 0 || row.pending_bitmap & !bit != 0 {
+        return Err(StoreError::Integrity);
+    }
+    if held || !replay_pending(tx, row.allocation)? {
+        terminalize_copy_tx(tx, row, false)?;
+        return Ok(true);
+    }
+    update_slot_counts(tx, row.allocation, bit, row.sequence, false)?;
+    row.pending_bitmap = 0;
+    row.retained_for_backfill = true;
+    tables::put(
+        tx,
+        schema::COPY_META,
+        row.header.decode()?.copy_id.as_bytes(),
+        row,
+    )?;
+    Ok(false)
+}
+
+/// Whether `allocation` has a dormant or reactivating slot whose backfill replays retained
+/// copies. A mailbox has at most 32 slots.
+fn replay_pending(tx: &impl ReadTables, allocation: AllocationId) -> Result<bool> {
+    use hub_core::mailbox::storage_types::slots::{SlotRecord, SlotState};
+    let rows = tables::scan_prefix(
+        tx,
+        schema::SLOTS,
+        allocation.as_bytes(),
+        None,
+        64,
+        4 * 1024 * 1024,
+    )?;
+    for (_, bytes) in rows {
+        let slot: SlotRecord = hub_core::codec::decode_canonical_body(&bytes)?;
+        if matches!(slot.state, SlotState::DORMANT | SlotState::REACTIVATING) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Removes only immutable body ownership established by this loaded metadata row.
 /// Callers supply original pending bits; terminal accounting never depends on a zero-bitmap row.
 pub(crate) fn terminalize_copy_tx(

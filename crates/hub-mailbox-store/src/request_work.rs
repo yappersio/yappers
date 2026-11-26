@@ -45,6 +45,10 @@ impl WorkToVerify {
     pub const fn offer_expires_at(&self) -> u64 {
         self.offer.expires_at()
     }
+    /// Transport endpoint whose work is being evaluated, for per-sender abuse bounds.
+    pub const fn remote_endpoint(&self) -> &[u8; 32] {
+        &self.identity.remote_endpoint
+    }
     /// Performs only work evaluation, without store access or a writer lock.
     /// Call from the service's bounded Argon2 executor, never its commit worker.
     pub fn verify(self) -> Result<VerifiedWork> {

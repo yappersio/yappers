@@ -84,6 +84,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let config = Config::load(&config)?;
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|error| error.to_string())?;
             let mut host = host::HostState::default();

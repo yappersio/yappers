@@ -11,13 +11,19 @@ pub struct RelaySample {
     pub counters: Vec<CounterSample>,
 }
 
+/// Lines and distinct metric names one relay response may contain.
+pub const MAX_LINES: usize = 100_000;
+pub const MAX_METRICS: usize = 10_000;
+
 /// Parses all numeric samples. Labels are dropped and duplicate names summed.
 ///
 /// iroh-relay 1.3.0 registers its `relayserver` group without a registry
 /// prefix, so its counters arrive as `relayserver_accepts_total`,
 /// `relayserver_bytes_sent_total` and so on.
-#[must_use]
-pub fn parse(text: &str) -> RelaySample {
+pub fn parse(text: &str) -> Result<RelaySample, String> {
+    if text.lines().count() > MAX_LINES {
+        return Err(format!("relay metrics exceed {MAX_LINES} lines"));
+    }
     let mut types = BTreeMap::new();
     for line in text.lines() {
         let line = line.trim();
@@ -55,6 +61,9 @@ pub fn parse(text: &str) -> RelaySample {
         let entry = raw.entry(name.to_owned()).or_insert((0.0, counter));
         entry.0 += value;
         entry.1 |= counter;
+        if raw.len() > MAX_METRICS {
+            return Err(format!("relay metrics exceed {MAX_METRICS} distinct names"));
+        }
     }
     let mut counters = Vec::new();
     for (name, (value, counter)) in &raw {
@@ -72,7 +81,7 @@ pub fn parse(text: &str) -> RelaySample {
     }
     derive_gauges(&raw, &mut counters);
     counters.sort_by(|left, right| left.name.cmp(&right.name));
-    RelaySample { counters }
+    Ok(RelaySample { counters })
 }
 
 fn short_name(name: &str) -> String {
@@ -142,7 +151,7 @@ relayserver_disconnects_total 2
 
     #[test]
     fn relay_counter_names_are_shortened_and_client_count_is_derived() {
-        let sample = parse(SAMPLE);
+        let sample = parse(SAMPLE).unwrap();
         let bytes = sample
             .counters
             .iter()
@@ -164,7 +173,8 @@ relayserver_disconnects_total 2
     fn labels_are_aggregated_without_being_stored() {
         let sample = parse(
             "relayserver_send_packets_sent_total{kind=\"a\"} 2\nrelayserver_send_packets_sent_total{kind=\"b\"} 3\n",
-        );
+        )
+        .unwrap();
         let sent = sample
             .counters
             .iter()
@@ -174,5 +184,16 @@ relayserver_disconnects_total 2
         let json = serde_json::to_string(&sample).unwrap();
         assert!(!json.contains("kind="));
         assert!(!json.contains("\"labels\""));
+    }
+
+    #[test]
+    fn oversized_relay_bodies_are_refused_before_building_a_sample() {
+        let lines = "relayserver_a_total 1\n".repeat(MAX_LINES + 1);
+        assert!(parse(&lines).is_err());
+        let mut names = String::new();
+        for index in 0..=MAX_METRICS {
+            names.push_str(&format!("relayserver_metric{index}_total 1\n"));
+        }
+        assert!(parse(&names).is_err());
     }
 }
