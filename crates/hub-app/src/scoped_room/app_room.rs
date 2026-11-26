@@ -7,7 +7,9 @@
 //! (which `manage_space` implies) by the S1 rules, so every member -- pruned
 //! or keeping -- agrees on the same current pin. A new pin with the same
 //! `state_epoch` is an upgrade that keeps the room's state; a new epoch starts
-//! empty state. In ledger mode a new epoch is refused.
+//! empty state. A pin of the current epoch keeps the room's mode; this build
+//! pins and runs only the shared-state mode, and shows a room in any other mode
+//! as needing a newer Yappers.
 //!
 //! # Bundle
 //!
@@ -48,13 +50,12 @@
 //! A kick or ban stops a member's future writes (their updates lose effect at
 //! the lane's standing, as in S5); their past updates stay, like messages. The
 //! plan's "remove this member's app updates" range delete needs a signed
-//! record of its own and is not built: outside ledger mode a moderator resets
-//! the room with a new state epoch instead. In ledger mode nothing removes
-//! past updates and a new epoch is refused.
+//! record of its own and is not built: a moderator resets the room with a new
+//! state epoch instead.
 
 use hub_core::{
     ids::{AccountId, CiphertextBlobHash, RoomChannelId, RoomId, RoomOperationId},
-    room_app_controls::{RoomChannelAppFlags, RoomChannelAppSetAction},
+    room_app_controls::{AppMode, RoomChannelAppSetAction},
     room_channel::RoomChannelName,
     room_permissions::RoomPermissions,
     room_scope::derive_room_scope_id,
@@ -83,8 +84,8 @@ pub struct ChannelAppPin {
     pub bundle_hash: [u8; 32],
     pub size: u64,
     pub state_epoch: u32,
-    /// The room's mode (shared, ledger or host).
-    pub flags: RoomChannelAppFlags,
+    /// The room's mode: only [`AppMode::SHARED`] runs in this build.
+    pub mode: AppMode,
     pub name: String,
     pub icon_hash: Option<[u8; 32]>,
     pub pinned_by: AccountId,
@@ -93,10 +94,6 @@ pub struct ChannelAppPin {
     pub pinned_at_ms: u64,
     /// The state the epoch starts from (compaction), when the pin carries one.
     pub carry: Option<AppCarry>,
-    /// The key requests to the host are sealed to (ledger and host rooms).
-    pub host_key: Option<[u8; 32]>,
-    /// Accounts that serve for the pin's author.
-    pub delegates: Vec<AccountId>,
     /// The create of the message whose `.xdc` is the bundle; `None` for a pin
     /// that names none (it runs nothing).
     pub bundle_message: Option<RoomOperationId>,
@@ -114,13 +111,6 @@ pub struct ChannelAppPinRequest {
     pub icon_hash: Option<[u8; 32]>,
     /// Start empty state (a new epoch) instead of keeping the current one.
     pub reset_state: bool,
-    /// The room's mode. It changes only with a new epoch.
-    pub flags: RoomChannelAppFlags,
-    /// The key requests are sealed to, for a ledger or host room. `None` keeps the current
-    /// pin's key; a ledger or host pin without either is refused.
-    pub host_key: Option<[u8; 32]>,
-    /// Accounts that serve for the pinner (at most four).
-    pub delegates: Vec<AccountId>,
     /// Compaction: start the next epoch from this state blob, already published in the
     /// room. Implies a new epoch.
     pub carry: Option<AppCarryRequest>,
@@ -186,20 +176,13 @@ impl ScopedRoomUseCases {
             bundle_hash: *app.bundle.as_bytes(),
             size: app.size,
             state_epoch: app.state_epoch,
-            flags: app.flags,
+            mode: app.mode,
             name: app.name.as_str().to_owned(),
             icon_hash: app.icon_hash.map(|icon| *icon.as_bytes()),
             pinned_by: operation.unsigned.id_body.author_account_id,
             pinned_by_device: operation.unsigned.id_body.author_device_id,
             pinned_at_ms: operation.unsigned.id_body.created_at_ms,
             carry: app.ext.carry,
-            host_key: app.ext.host_key,
-            delegates: app
-                .ext
-                .delegates
-                .as_ref()
-                .map(|delegates| delegates.as_slice().to_vec())
-                .unwrap_or_default(),
             bundle_message: app.ext.bundle_message,
         }))
     }
@@ -219,9 +202,10 @@ impl ScopedRoomUseCases {
     /// (`CHANNEL_APP_SET`): the current state epoch, or the next one when
     /// `reset_state`. Refused before anything is signed without
     /// `install_app` (`InstallAppPermissionDenied`), outside an app room
-    /// (`NotAnAppChannel`), without access to the room, and for a new epoch
-    /// while the current pin is in ledger mode (`LedgerModeEpochDenied`).
-    /// The bundle must already be published in the room.
+    /// (`NotAnAppChannel`), without access to the room, and for a pin of the
+    /// current epoch while the room is in another mode (`AppModeChangeDenied`:
+    /// this build pins only the shared-state mode). The bundle must already be
+    /// published in the room.
     pub fn set_channel_app(
         &self,
         device: &DeviceKeyBundle,
@@ -279,52 +263,25 @@ impl ScopedRoomUseCases {
                 .ok_or(ScopedRoomError::InvalidAppUpdate)?,
             Some(app) => app.state_epoch,
         };
-        // A ledger or host pin names a host key: the one asked for, else the current pin's,
-        // else a fresh one this device generates and keeps sealed in its own store (the
-        // host-key records hand it to the authority's other devices).
-        let host_key = if request.flags.has_authority() {
-            match request
-                .host_key
-                .or_else(|| current.and_then(|app| app.ext.host_key))
-            {
-                Some(key) => Some(key),
-                None => {
-                    let secret = hub_crypto::AppHostSecret::generate(&mut hub_crypto::OsEntropy)?;
-                    self.app.store().webxdc_state().put_host_key(
-                        &WebxdcStorageKey::for_device(device),
-                        account_id,
-                        &secret,
-                    )?;
-                    Some(secret.public_key())
-                }
-            }
-        } else {
-            None
-        };
         let action = RoomChannelAppSetAction {
             version: WireVersion::new(),
             bundle: CiphertextBlobHash::from_bytes(request.bundle_hash),
             size: request.size,
             state_epoch,
-            flags: request.flags,
+            mode: AppMode::SHARED,
             name,
             icon_hash: request.icon_hash.map(CiphertextBlobHash::from_bytes),
             ext: hub_core::room_app_controls::RoomChannelAppSetExt {
                 bundle_message: Some(request.bundle_message),
                 carry: request.carry,
-                host_key,
-                delegates: (!request.delegates.is_empty())
-                    .then(|| hub_core::bounded::BoundedVec::new(request.delegates.clone()))
-                    .transpose()
-                    .map_err(|_| ScopedRoomError::InvalidAppUpdate)?,
                 ..Default::default()
             },
         };
         action
             .validate_shape()
             .map_err(|_| ScopedRoomError::InvalidAppUpdate)?;
-        // The fold's own rule, before anything is signed (HUNT-apps-7/10/11): a ledger epoch
-        // never ends, and ledger mode changes only with a new epoch.
+        // The fold's own rule, before anything is signed (HUNT-apps-7/10/11): the epoch never
+        // moves back, and the mode changes only with a new epoch.
         if let Some(reason) =
             current.and_then(|current| hub_room::app_pin_refusal(current, &action))
         {
@@ -444,7 +401,7 @@ impl ScopedRoomUseCases {
                     author_device: pin.pinned_by_device,
                     applied: false,
                 }),
-                ..hub_store::WebxdcMode::of(pin.flags, pin.host_key)
+                ..hub_store::WebxdcMode::of(pin.mode)
             },
         };
         let (held, fresh) =

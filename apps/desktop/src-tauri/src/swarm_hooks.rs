@@ -520,7 +520,6 @@ pub async fn webxdc_set_room_app(
             name: "Probe room".to_owned(),
             icon_hash: None,
             reset_state,
-            ledger: false,
         })
         .await
 }

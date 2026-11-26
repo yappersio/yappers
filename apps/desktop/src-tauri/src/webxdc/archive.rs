@@ -93,7 +93,6 @@ impl XdcArchive {
                 String::new(),
                 "dm".to_owned(),
                 false,
-                false,
                 BTreeMap::new(),
             ),
         }
@@ -817,7 +816,6 @@ mod tests {
             "Probe".to_owned(),
             "dm".to_owned(),
             true,
-            false,
             BTreeMap::from([("probe-seed".to_owned(), "snapshot-ok".to_owned())]),
         )
     }

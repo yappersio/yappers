@@ -613,10 +613,9 @@ extensions! {
         /// Even: a build that does not know it keeps the DM and shows the bundle
         /// as a plain attachment.
         4 => app: crate::webxdc::WebxdcAppMeta,
-        /// The instance's mode (Yapps contract 4.2): host mode, whose host is this DM's
-        /// sender. Only with `app`. Even: a build that does not know it shows the app as
-        /// shared, which only the host's own writes can change.
-        6 => app_mode: crate::webxdc_records::AppModeMeta,
+        /// The instance's mode ([`crate::webxdc_records::AppMode`]); absent is the shared
+        /// mode. Only with `app`.
+        6 => app_mode: crate::webxdc_records::AppMode,
         /// Compaction: a second attachment of this DM is the state the instance starts from
         /// (its first update). Only with `app`. Field 10 and above stay reserved for future
         /// app metadata.
@@ -759,10 +758,7 @@ impl DirectMessageAttachments {
                 return Err(DirectMessageAttachmentsError::InvalidApp);
             }
         }
-        // A DM host needs no host key: its requests ride friend packets sealed to the peer.
-        if let Some(mode) = &self.ext.app_mode
-            && (self.ext.app.is_none() || mode.validate_shape().is_err() || mode.host_key.is_some())
-        {
+        if self.ext.app_mode.is_some() && self.ext.app.is_none() {
             return Err(DirectMessageAttachmentsError::InvalidApp);
         }
         if let Some(carry) = &self.ext.app_carry {

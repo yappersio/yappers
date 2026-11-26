@@ -1393,7 +1393,7 @@ struct ArchiveBody<'plaintext> {
 type ArchiveWebxdc = (
     hub_core::webxdc::WebxdcAppMeta,
     hub_core::direct_message::DirectMessageAttachment,
-    Option<hub_core::webxdc_records::AppModeMeta>,
+    Option<hub_core::webxdc_records::AppMode>,
     Option<(
         hub_core::webxdc_records::AppCarryRef,
         hub_core::ids::DeviceId,
@@ -1606,9 +1606,7 @@ fn prepared_webxdc(
             author_device: device,
             applied: false,
         }),
-        ..mode.map_or_else(crate::WebxdcMode::default, |mode| {
-            crate::WebxdcMode::of(mode.flags, mode.host_key)
-        })
+        ..crate::WebxdcMode::of(mode.unwrap_or_default())
     };
     Some(PreparedWebxdcInstance {
         account: account_id,

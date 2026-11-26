@@ -642,9 +642,8 @@ pub(crate) struct WebxdcAppRoomPinDto {
     pub(crate) bundle_hash: String,
     pub(crate) bundle_bytes: u64,
     pub(crate) state_epoch: u32,
-    pub(crate) ledger: bool,
-    /// Forward behaviour: the pin names a mode this build does not run (ledger and host ship
-    /// in 0.0.3), or its instance needs a newer Yappers.
+    /// Forward behaviour: the pin names a mode this build does not run, or its instance
+    /// needs a newer Yappers.
     pub(crate) needs_newer: bool,
     pub(crate) pinned_by: String,
     pub(crate) pinned_at_ms: u64,
@@ -673,8 +672,7 @@ impl WebxdcAppRoomPinDto {
             bundle_hash: data_encoding::HEXLOWER.encode(&pin.bundle_hash),
             bundle_bytes: pin.size,
             state_epoch: pin.state_epoch,
-            ledger: pin.flags.is_ledger(),
-            needs_newer: pin.flags.has_authority()
+            needs_newer: !pin.mode.is_supported()
                 || record.is_some_and(|record| !record.runs_in_this_build()),
             pinned_by: crate::state::encode_id(pin.pinned_by.as_bytes()),
             pinned_at_ms: pin.pinned_at_ms,
@@ -732,12 +730,11 @@ pub(crate) struct WebxdcSetChannelAppRequest {
     pub(crate) bundle: Vec<u8>,
     /// Start empty state (a new epoch) instead of keeping the room's.
     pub(crate) reset_state: bool,
-    pub(crate) ledger: bool,
 }
 
 /// Webxdc S6: set or change an app room's app: the bundle, verified by the runner's
 /// reader, is published as a file in the room, then pinned by its hash. Needs
-/// `install_app`; refused for a new state epoch in ledger mode.
+/// `install_app`; refused for a pin of the current epoch in a mode this build does not run.
 #[tauri::command]
 pub(crate) async fn webxdc_set_channel_app(
     state: Active,
@@ -760,7 +757,6 @@ pub(crate) async fn webxdc_set_channel_app(
             name,
             icon_hash: summary.icon_hash,
             reset_state: request.reset_state,
-            ledger: request.ledger,
         })
         .await
         .map_err(CommandError::from)
@@ -1088,7 +1084,6 @@ pub(crate) fn probe_verify_bundle(bundle: &[u8]) -> Result<(), &'static str> {
         String::new(),
         String::new(),
         "dm".to_owned(),
-        false,
         false,
         Default::default(),
     );

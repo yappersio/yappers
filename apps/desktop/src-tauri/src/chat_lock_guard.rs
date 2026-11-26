@@ -1133,6 +1133,7 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_e2e_probe_proxy",
     "webxdc_e2e_updates",
     "webxdc_e2e_write_report",
+    "webxdc_compact_room",
     "webxdc_forget_instance",
     "webxdc_open",
     "webxdc_platform_status",
@@ -1817,7 +1818,7 @@ mod tests {
                 "webxdc_set_channel_app",
                 serde_json::json!({
                     "roomId": room, "channelId": channel, "fileName": "app.xdc",
-                    "bundle": [1], "resetState": false, "ledger": false
+                    "bundle": [1], "resetState": false
                 }),
             ),
         ] {

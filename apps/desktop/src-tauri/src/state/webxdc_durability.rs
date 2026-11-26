@@ -23,7 +23,8 @@ impl DesktopState {
 
     /// Compacts the app room `channel_id` of `room_id` to `state`, the bytes the app's
     /// `exportState()` returned. Refused before anything is published without `install_app`,
-    /// without a current pin, or for a state over the carry cap. Returns the new pin's id.
+    /// without a current pin, in a mode this build does not run, or for a state over the carry
+    /// cap. Returns the new pin's id.
     pub(crate) async fn webxdc_compact_room(
         &self,
         room_id: RoomId,
@@ -48,6 +49,10 @@ impl DesktopState {
             .channel_app_pin(room_id, channel_id)
             .map_err(super::scoped_spaces::map_scoped_room_error)?
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
+        // Only a room this build runs has a state it exported.
+        if !pin.mode.is_supported() {
+            return Err(DesktopStateError::Webxdc("webxdc_needs_newer_app"));
+        }
         let bundle_message = pin
             .bundle_message
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
@@ -72,9 +77,6 @@ impl DesktopState {
             name: pin.name,
             icon_hash: pin.icon_hash,
             reset_state: false,
-            flags: pin.flags,
-            host_key: None,
-            delegates: pin.delegates,
             carry: Some(hub_app::AppCarryRequest {
                 message: super::scoped_spaces::parse_scoped_operation_id(&published.operation_id)?,
                 ..carry

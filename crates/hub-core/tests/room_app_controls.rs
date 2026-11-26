@@ -1,11 +1,11 @@
 use hub_core::{
-    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{CiphertextBlobHash, RoomOperationId},
     limits::{
         CHANNEL_APP_BUNDLE_MAX_BYTES, ROOM_CHANNEL_APP_SET_ACTION_BYTES, ROOM_CHANNEL_NAME_BYTES,
     },
     room_app_controls::{
-        CHANNEL_APP_SET_KIND_CODE, ROOM_CHANNEL_APP_SET_EXTENSION_BYTES, RoomChannelAppFlags,
+        AppMode, CHANNEL_APP_SET_KIND_CODE, ROOM_CHANNEL_APP_SET_EXTENSION_BYTES,
         RoomChannelAppSetAction,
     },
     room_channel::RoomChannelName,
@@ -20,7 +20,7 @@ fn app(size: u64) -> RoomChannelAppSetAction {
         bundle: CiphertextBlobHash::from_bytes([1; 32]),
         size,
         state_epoch: 2,
-        flags: RoomChannelAppFlags::OFF,
+        mode: AppMode::SHARED,
         name: RoomChannelName::new("App".to_owned()).unwrap(),
         icon_hash: None,
         ext: Default::default(),
@@ -62,41 +62,22 @@ fn channel_app_set_kind_code_and_body_have_exact_golden_bytes() {
     );
 }
 
-/// The ledger byte's reserved bits are unknown, not ignorable: a later build
-/// may attach any meaning to them, so this build refuses the whole pin as an
-/// unknown body instead of judging it under its own rule.
+/// The forward rule: every mode value decodes and keeps the pin valid; only the shared mode is
+/// one this build runs. A later mode (ledger, host) is a new value, never an unknown pin.
 #[test]
-fn an_unknown_ledger_flag_value_makes_the_pin_unknown() {
-    let mut future = app(1);
-    future.flags = RoomChannelAppFlags::from_bits(0b1010_0000);
-    assert!(!future.flags.is_known());
-    assert!(!future.flags.is_ledger());
-    assert!(matches!(
-        encode_canonical_body(&future),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(0b1010_0000)))
-    ));
-    // The same byte on the wire, reached by editing one byte of a valid pin
-    // (`app(1)`'s ledger byte follows the version, bundle, size and epoch).
-    let mut encoded = encode_canonical_body(&app(1_000)).unwrap();
-    encoded[1 + 32 + 2 + 1] = 0b1010_0000;
-    assert!(matches!(
-        decode_canonical_body::<RoomChannelAppSetAction>(&encoded),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(0b1010_0000)))
-    ));
-    for flags in [
-        RoomChannelAppFlags::OFF,
-        RoomChannelAppFlags::LEDGER,
-        RoomChannelAppFlags::HOST,
-    ] {
-        let mut pin = app(1);
-        pin.flags = flags;
-        pin.ext.host_key = flags.has_authority().then_some([6; 32]);
-        assert!(pin.flags.is_known());
+fn every_mode_value_decodes_and_only_shared_is_supported() {
+    for code in [0_u8, 1, 2, 0xa0, 0xff] {
+        let mut pin = app(1_000);
+        pin.mode = AppMode::from_code(code);
         let encoded = encode_canonical_body(&pin).unwrap();
         assert_eq!(
-            decode_canonical_body::<RoomChannelAppSetAction>(&encoded).unwrap(),
-            pin
+            encoded[1 + 32 + 2 + 1],
+            code,
+            "the mode byte follows the epoch"
         );
+        let decoded = decode_canonical_body::<RoomChannelAppSetAction>(&encoded).unwrap();
+        assert_eq!(decoded, pin);
+        assert_eq!(decoded.mode.is_supported(), code == 0);
     }
 }
 
@@ -134,9 +115,8 @@ fn a_maximal_pin_keeps_its_full_extension_region() {
     pin.state_epoch = u32::MAX;
     pin.name = RoomChannelName::new("n".repeat(ROOM_CHANNEL_NAME_BYTES)).unwrap();
     pin.icon_hash = Some(CiphertextBlobHash::from_bytes([2; 32]));
-    // Field 10 is unknown to this build (2 to 8 are the bundle message, carry, host key and
-    // delegates).
-    pin.ext = ext_region(10, 8);
+    // Field 6 is unknown to this build (2 is the bundle message, 4 the carry).
+    pin.ext = ext_region(6, 8);
     pin.ext.bundle_message = Some(RoomOperationId::from_bytes([3; 32]));
     let encoded = encode_canonical_body(&pin).unwrap();
     assert!(
@@ -203,26 +183,17 @@ fn the_pin_names_its_bundle_message_in_an_even_ext_field() {
 
 fn full_pin() -> RoomChannelAppSetAction {
     let mut pin = app(1_000);
-    pin.flags = RoomChannelAppFlags::HOST;
     pin.ext.bundle_message = Some(RoomOperationId::from_bytes([3; 32]));
     pin.ext.carry = Some(AppCarry {
         message: RoomOperationId::from_bytes([4; 32]),
         hash: [5; 32],
         size: 300,
     });
-    pin.ext.host_key = Some([6; 32]);
-    pin.ext.delegates = Some(
-        hub_core::bounded::BoundedVec::new(vec![
-            hub_core::ids::AccountId::from_bytes([7; 32]),
-            hub_core::ids::AccountId::from_bytes([8; 32]),
-        ])
-        .unwrap(),
-    );
     pin
 }
 
-/// Yapps contract 4.1: the golden bytes of a pin with every extension field, in field order:
-/// bundle message (2), carry (4), host key (6), delegates (8).
+/// The golden bytes of a pin with every extension field, in field order: bundle message (2),
+/// carry (4).
 #[test]
 fn a_pin_with_every_ext_field_has_exact_golden_bytes() {
     let pin = full_pin();
@@ -230,7 +201,7 @@ fn a_pin_with_every_ext_field_has_exact_golden_bytes() {
     expected.extend([1; 32]);
     expected.extend([0xe8, 0x07]);
     expected.push(2);
-    expected.push(2); // flags: HOST
+    expected.push(0); // mode: shared
     expected.push(3);
     expected.extend(b"App");
     expected.push(0);
@@ -240,13 +211,7 @@ fn a_pin_with_every_ext_field_has_exact_golden_bytes() {
     entries.extend([4; 32]);
     entries.extend([5; 32]);
     entries.extend([0xac, 0x02]); // 300
-    entries.extend([6, 32]);
-    entries.extend([6; 32]);
-    entries.extend([8, 1 + 64, 2]);
-    entries.extend([7; 32]);
-    entries.extend([8; 32]);
-    expected.extend([0xcb, 0x01]); // 203 bytes of entries
-    assert_eq!(entries.len(), 203);
+    expected.push(entries.len() as u8);
     expected.extend(entries);
     let encoded = encode_canonical_body(&pin).unwrap();
     assert_eq!(encoded, expected);
@@ -257,71 +222,6 @@ fn a_pin_with_every_ext_field_has_exact_golden_bytes() {
     assert!(
         encoded.len() <= ROOM_CHANNEL_APP_SET_ACTION_BYTES + ROOM_CHANNEL_APP_SET_EXTENSION_BYTES
     );
-}
-
-#[test]
-fn a_pin_with_both_mode_flags_is_refused() {
-    let mut pin = full_pin();
-    pin.flags = RoomChannelAppFlags::from_bits(
-        RoomChannelAppFlags::LEDGER.bits() | RoomChannelAppFlags::HOST.bits(),
-    );
-    assert!(pin.flags.is_known());
-    assert!(!pin.flags.is_valid());
-    assert!(matches!(
-        encode_canonical_body(&pin),
-        Err(CanonicalWireError::InvalidShape { .. })
-    ));
-    let mut encoded = encode_canonical_body(&full_pin()).unwrap();
-    encoded[1 + 32 + 2 + 1] = 3;
-    assert!(matches!(
-        decode_canonical_body::<RoomChannelAppSetAction>(&encoded),
-        Err(CanonicalWireError::InvalidShape { .. })
-    ));
-}
-
-#[test]
-fn a_host_pin_needs_a_host_key() {
-    for flags in [RoomChannelAppFlags::HOST, RoomChannelAppFlags::LEDGER] {
-        let mut keyless = full_pin();
-        keyless.flags = flags;
-        keyless.ext.host_key = None;
-        assert!(encode_canonical_body(&keyless).is_err(), "{flags:?}");
-        let mut zero = full_pin();
-        zero.flags = flags;
-        zero.ext.host_key = Some([0; 32]);
-        assert!(encode_canonical_body(&zero).is_err(), "{flags:?}");
-    }
-    // A shared pin names no host key and no delegates.
-    let mut shared = full_pin();
-    shared.flags = RoomChannelAppFlags::OFF;
-    assert!(encode_canonical_body(&shared).is_err());
-    shared.ext.host_key = None;
-    assert!(encode_canonical_body(&shared).is_err());
-    shared.ext.delegates = None;
-    assert!(encode_canonical_body(&shared).is_ok());
-}
-
-#[test]
-fn delegates_are_distinct_and_at_most_four() {
-    let account = |byte: u8| hub_core::ids::AccountId::from_bytes([byte; 32]);
-    let with = |delegates: Vec<hub_core::ids::AccountId>| {
-        let mut pin = full_pin();
-        pin.ext.delegates = Some(hub_core::bounded::BoundedVec::new(delegates).unwrap());
-        pin
-    };
-    assert!(
-        encode_canonical_body(&with(vec![account(1), account(2), account(3), account(4)])).is_ok()
-    );
-    assert!(encode_canonical_body(&with(vec![account(1), account(1)])).is_err());
-    assert!(encode_canonical_body(&with(vec![account(1), account(0)])).is_err());
-    assert!(
-        hub_core::bounded::BoundedVec::<_, 4>::new(vec![account(1); 5]).is_err(),
-        "a fifth delegate does not fit the bound"
-    );
-    // Five on the wire are refused at decode: the list's bound is part of its type.
-    let five: Result<hub_core::bounded::BoundedVec<hub_core::ids::AccountId, 4>, _> =
-        postcard::from_bytes(&postcard::to_allocvec(&vec![account(1); 5]).unwrap());
-    assert!(five.is_err());
 }
 
 #[test]

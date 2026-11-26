@@ -1,7 +1,7 @@
 //! Webxdc S6: Space app rooms (`super::super::app_room`), on this file's
 //! members fixture: the pin's authority, the bundle published in the room and
 //! checked against the pin, shared state, an upgrade keeping it and a new
-//! epoch resetting it, a late member, a kick, and ledger mode.
+//! epoch resetting it, a late member and a kick.
 
 use hub_core::content::ContentFileName;
 
@@ -72,12 +72,7 @@ async fn publish_bundle(
     }
 }
 
-fn pin_request(
-    bytes: &[u8],
-    published: &Published,
-    reset_state: bool,
-    ledger: bool,
-) -> ChannelAppPinRequest {
+fn pin_request(bytes: &[u8], published: &Published, reset_state: bool) -> ChannelAppPinRequest {
     ChannelAppPinRequest {
         bundle_hash: app_bundle_hash(bytes),
         bundle_message: published.message,
@@ -85,14 +80,6 @@ fn pin_request(
         name: "Game".to_owned(),
         icon_hash: None,
         reset_state,
-        flags: if ledger {
-            hub_core::room_app_controls::RoomChannelAppFlags::LEDGER
-        } else {
-            hub_core::room_app_controls::RoomChannelAppFlags::OFF
-        },
-        // As the desktop asks: no key, so the core provides one for a ledger pin.
-        host_key: None,
-        delegates: Vec::new(),
         carry: None,
     }
 }
@@ -190,7 +177,7 @@ async fn a_pin_needs_install_app_and_an_app_room() {
             &bob,
             room_id,
             channel_id,
-            &pin_request(&bytes, &published, false, false),
+            &pin_request(&bytes, &published, false),
             2_100
         ),
         Err(ScopedRoomError::Rejected(
@@ -202,7 +189,7 @@ async fn a_pin_needs_install_app_and_an_app_room() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, false),
+        &pin_request(&bytes, &published, false),
         2_200,
     )
     .expect("the owner pins");
@@ -222,7 +209,7 @@ async fn a_pin_needs_install_app_and_an_app_room() {
             &owner,
             text_room,
             text_channel,
-            &pin_request(&bytes, &published, false, false),
+            &pin_request(&bytes, &published, false),
             6_000
         ),
         Err(ScopedRoomError::Rejected(
@@ -255,7 +242,7 @@ async fn members_run_the_pinned_app_and_share_its_state() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, false),
+        &pin_request(&bytes, &published, false),
         2_100,
     )
     .unwrap();
@@ -295,7 +282,7 @@ async fn a_bundle_that_does_not_match_its_pin_never_runs() {
     let bytes = bundle_bytes(1);
     let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
     // The pin names the published message but the hash of other bytes: the hash refuses it.
-    let mut forged = pin_request(&bytes, &published, false, false);
+    let mut forged = pin_request(&bytes, &published, false);
     forged.bundle_hash = app_bundle_hash(&bundle_bytes(2));
     pin(&owner, room_id, channel_id, &forged, 2_100).unwrap();
     let record = room_app(&owner, room_id, channel_id);
@@ -323,7 +310,7 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&first, &v1_bundle, false, false),
+        &pin_request(&first, &v1_bundle, false),
         2_100,
     )
     .unwrap();
@@ -337,7 +324,7 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&second, &v2_bundle, false, false),
+        &pin_request(&second, &v2_bundle, false),
         3_100,
     )
     .unwrap();
@@ -369,7 +356,7 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&second, &v2_bundle, true, false),
+        &pin_request(&second, &v2_bundle, true),
         4_000,
     )
     .unwrap();
@@ -416,7 +403,7 @@ async fn a_late_member_gets_the_bundle_and_the_state() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, false),
+        &pin_request(&bytes, &published, false),
         2_100,
     )
     .unwrap();
@@ -446,7 +433,7 @@ async fn a_kicked_members_later_writes_stop() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, false),
+        &pin_request(&bytes, &published, false),
         2_100,
     )
     .unwrap();
@@ -466,14 +453,12 @@ async fn a_kicked_members_later_writes_stop() {
     assert_eq!(payloads(&owner, &owner_app), [r#"{"vote":1}"#]);
 }
 
-/// Ledger mode: a new epoch is refused; the host refuses an update that
-/// claims its own `yappers` field, on the author's device and on every
-/// reader even when a modified client signs one; and each update a reader
-/// delivers carries the verified sender and the signed time that orders it.
+/// Each update a reader delivers carries its author's verified address, never one the
+/// update claims.
 #[tokio::test]
-async fn ledger_order_and_sender_cannot_be_forged() {
-    let owner = TestAccount::create("s6-ledger-owner").await;
-    let bob = TestAccount::create("s6-ledger-bob").await;
+async fn a_reader_delivers_the_verified_sender() {
+    let owner = TestAccount::create("s6-sender-owner").await;
+    let bob = TestAccount::create("s6-sender-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
     let bytes = bundle_bytes(1);
     let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
@@ -481,73 +466,20 @@ async fn ledger_order_and_sender_cannot_be_forged() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, true),
+        &pin_request(&bytes, &published, false),
         2_100,
     )
     .unwrap();
-    assert!(matches!(
-        pin(
-            &owner,
-            room_id,
-            channel_id,
-            &pin_request(&bytes, &published, true, true),
-            2_150
-        ),
-        Err(ScopedRoomError::Rejected(
-            ScopedRejectReason::LedgerModeEpochDenied
-        ))
-    ));
     share_room(&owner, &bob, room_id, channel_id);
     let bob_app = room_app(&bob, room_id, channel_id);
-    assert!(bob_app.is_ledger());
-    write(&bob, &bob_app, r#"{"points":5}"#, 2_200);
-    assert!(matches!(
-        bob.app.scoped_rooms().send_channel_app_update(
-            &bob.device,
-            &bob_app,
-            r#"{"points":99,"yappers":{"sender":"owner"}}"#,
-            "",
-            2_300,
-        ),
-        Err(ScopedRoomError::InvalidAppUpdate)
-    ));
-    // A modified client signs the forged update anyway.
-    let hub_store::WebxdcPlace::AppRoom { lane_id, .. } = bob_app.place else {
-        panic!("an app room row");
-    };
-    let forged = hub_core::webxdc::DirectMessageAppUpdate::encode(
-        bob_app.instance,
-        99,
-        br#"{"yappers":{"sender":"owner"}}"#,
-        "",
-        Vec::new(),
-    )
-    .unwrap();
-    bob.app
-        .scoped_rooms()
-        .author_app_object(
-            &bob.device,
-            room_id,
-            channel_id,
-            lane_id,
-            hub_core::channel_publication::ChannelPublicationKind::APP_UPDATE,
-            &forged,
-            2_400,
-        )
-        .expect("the modified client signs");
+    write(
+        &bob,
+        &bob_app,
+        r#"{"points":5,"yappers":{"sender":"owner"}}"#,
+        2_200,
+    );
     import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
-    let owner_app = owner
-        .app
-        .scoped_rooms()
-        .app_room_instance(&owner.device, room_id, channel_id, 9_000)
-        .unwrap()
-        .unwrap();
-    let sync = owner
-        .app
-        .scoped_rooms()
-        .sync_channel_app(&owner.device, &owner_app)
-        .unwrap();
-    assert_eq!((sync.applied, sync.refused), (1, 1));
+    let owner_app = room_app(&owner, room_id, channel_id);
     let key = hub_crypto::WebxdcStorageKey::for_device(&owner.device);
     let delivered = owner
         .app
@@ -555,66 +487,12 @@ async fn ledger_order_and_sender_cannot_be_forged() {
         .updates(&key, &owner_app, 0, 100)
         .unwrap();
     assert_eq!(delivered.len(), 1);
-    assert_eq!(delivered[0].payload, br#"{"points":5}"#);
     assert!(!delivered[0].carry);
     let address = hub_crypto::WebxdcAddressKey::for_instance_salt(&owner_app.salt);
     assert_eq!(
         delivered[0].sender.addr,
         address.account_addr(bob.account_id())
     );
-}
-
-/// A fresh ledger pin that names no host key (as the desktop pins) is accepted: the pinning
-/// device generates a real X25519 key, keeps its secret sealed in its own store under the
-/// public key the pin names, and an upgrade in the same epoch keeps that key.
-#[tokio::test]
-async fn a_fresh_ledger_pin_without_a_key_gets_one_its_device_keeps() {
-    let owner = TestAccount::create("yd-hostkey-owner").await;
-    let (room_id, channel_id) = room_with_members_in(&owner, &[], 1_000, RoomChannelType::APP);
-    let bytes = bundle_bytes(1);
-    let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
-    pin(
-        &owner,
-        room_id,
-        channel_id,
-        &pin_request(&bytes, &published, false, true),
-        2_100,
-    )
-    .expect("a fresh ledger pin is accepted");
-    let scoped = owner.app.scoped_rooms();
-    let first = scoped
-        .channel_app_pin(room_id, channel_id)
-        .unwrap()
-        .unwrap();
-    assert!(first.flags.is_ledger());
-    let public = first.host_key.expect("the pin names a host key");
-    let secret = owner
-        .app
-        .store()
-        .webxdc_state()
-        .host_key(
-            &hub_crypto::WebxdcStorageKey::for_device(&owner.device),
-            owner.account_id(),
-            &public,
-        )
-        .unwrap()
-        .expect("the pinning device keeps the secret");
-    assert_eq!(secret.public_key(), public);
-    let bytes = bundle_bytes(2);
-    let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_200).await;
-    pin(
-        &owner,
-        room_id,
-        channel_id,
-        &pin_request(&bytes, &published, false, true),
-        2_300,
-    )
-    .expect("an upgrade keeps ledger mode");
-    let upgraded = scoped
-        .channel_app_pin(room_id, channel_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(upgraded.host_key, Some(public), "an upgrade keeps the key");
 }
 
 /// The room's held updates on `account`: (author, sequence, carry, payload), in serial order.
@@ -657,7 +535,7 @@ async fn compact(
     now_ms: u64,
 ) -> Published {
     let carried = publish_bundle(owner, room_id, channel_id, state, now_ms).await;
-    let mut request = pin_request(bytes, bundle, false, false);
+    let mut request = pin_request(bytes, bundle, false);
     request.carry = Some(hub_core::webxdc_records::AppCarry {
         message: carried.message,
         hash: *blake3::hash(state).as_bytes(),
@@ -709,7 +587,7 @@ async fn a_carry_pin_starts_every_member_from_the_same_state() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &bundle, false, false),
+        &pin_request(&bytes, &bundle, false),
         2_100,
     )
     .unwrap();
@@ -740,7 +618,7 @@ async fn an_update_signed_in_the_old_epoch_has_no_effect_after_a_carry() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &bundle, false, false),
+        &pin_request(&bytes, &bundle, false),
         2_100,
     )
     .unwrap();
@@ -833,7 +711,7 @@ async fn a_full_instance_keeps_later_updates_queued_and_applies_them_after_a_car
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &bundle, false, false),
+        &pin_request(&bytes, &bundle, false),
         2_100,
     )
     .unwrap();

@@ -374,14 +374,11 @@
 //!
 //! An app room's pin (plan slice S1) is a `CHANNEL_APP_SET` in its own
 //! channel's authority scope: one latest-state record per channel. It needs
-//! `install_app` (which `manage_space` implies) and access to the channel,
-//! and its ledger mode keeps every past app update through moderation -- the
-//! lane slices S5/S6's runtime, not this reducer -- and refuses a pin that
-//! changes `state_epoch` while it is on. The epoch never moves back
-//! (HUNT-apps-7): a pin below the current pin's epoch is refused, and of
-//! concurrent pins the higher epoch is current. Ledger mode is fixed for the
-//! life of an epoch (HUNT-apps-10/11): a pin of the current epoch keeps its
-//! mode, so turning it on takes a new epoch and a ledger epoch never ends
+//! `install_app` (which `manage_space` implies) and access to the channel.
+//! The epoch never moves back (HUNT-apps-7): a pin below the current pin's
+//! epoch is refused, and of concurrent pins the higher epoch is current. The
+//! app's mode is fixed for the life of an epoch (HUNT-apps-10/11): a pin of
+//! the current epoch keeps its mode, so changing it takes a new epoch
 //! ([`ScopedSpaceState::channel_app`], `scoped_space::app_pin_refusal`).
 //!
 //! # Reactions
@@ -1225,7 +1222,7 @@ pub struct ScopedSpaceState {
     /// channel's app ([`ScopedSpaceState::channel_app`]).
     channel_app_heads: AppPinHeads,
     /// Every effective pin whose header states no app write, by channel and
-    /// operation id, with its signed time: the ledger rule's fallback for
+    /// operation id, with its signed time: the pin rules' fallback for
     /// records that state no header (the reduction oracle's fixtures).
     channel_app_fallback: AppPinFallback,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
@@ -8404,14 +8401,7 @@ fn authorize_message(
         // is the reading host's to resolve, never this reducer's: the update
         // decrypts to nothing here, and an instance not stored yet must not
         // hold the author's lane back.
-        // The Yapps app records are judged the same way: who may serve or order is the
-        // reading host's to decide from the pin, never this reducer's.
-        ChannelPublicationKind::APP_UPDATE
-        | ChannelPublicationKind::APP_REQUEST
-        | ChannelPublicationKind::APP_RESPONSE
-        | ChannelPublicationKind::APP_HOST_KEY
-        | ChannelPublicationKind::APP_SEQUENCE
-        | ChannelPublicationKind::APP_CHECKPOINT => {
+        ChannelPublicationKind::APP_UPDATE => {
             authorize_message_created(state, operation, &publication)
         }
         // `decode_scoped_channel_publication` already rejects a METADATA

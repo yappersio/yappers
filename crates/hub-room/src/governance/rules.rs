@@ -6904,10 +6904,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// [`Ctx::channel_action`] for an app pin, whose permission
-    /// `manage_space` also gives, plus the ledger-mode rule: a pin in a
-    /// ledger channel may not change its state epoch (plan slice S1, owner
-    /// addition 2026-11-17). Only a pin that keeps the epoch turns ledger
-    /// mode off.
+    /// `manage_space` also gives, plus the pin rules: the state epoch never
+    /// moves back, and a pin of the current epoch keeps its mode
+    /// (`scoped_space::app_pin_refusal`).
     fn channel_install_app(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         let Some(channel) = self.record(node).channel() else {
             return Ok(reject(ScopedRejectReason::InvalidPayload));

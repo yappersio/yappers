@@ -60,11 +60,9 @@ mod profile;
 pub use fingerprint::content_fingerprint;
 
 /// Why a pin following `current` (the app pin it had seen) is refused, if it
-/// is: an epoch below the current one (HUNT-apps-7); a new epoch after a
-/// ledger one (owner addition 2026-11-17), unless it is the next epoch, keeps
-/// ledger mode and starts from a carried state (Yapps compaction); or another
-/// mode (ledger or host) within the same epoch (HUNT-apps-10/11). The fold and
-/// the subject model (`governance::rules`) both apply exactly this rule.
+/// is: an epoch below the current one (HUNT-apps-7), or another app mode within
+/// the same epoch (HUNT-apps-10/11): a mode changes only with a new epoch. The
+/// fold and the subject model (`governance::rules`) both apply exactly this rule.
 #[must_use]
 pub fn app_pin_refusal(
     current: &hub_core::room_app_controls::RoomChannelAppSetAction,
@@ -72,15 +70,8 @@ pub fn app_pin_refusal(
 ) -> Option<ScopedRejectReason> {
     if pin.state_epoch < current.state_epoch {
         Some(ScopedRejectReason::AppEpochMovesBack)
-    } else if current.flags.is_ledger()
-        && pin.state_epoch != current.state_epoch
-        && !(pin.state_epoch == current.state_epoch.saturating_add(1)
-            && pin.flags.is_ledger()
-            && pin.ext.carry.is_some())
-    {
-        Some(ScopedRejectReason::LedgerModeEpochDenied)
-    } else if pin.state_epoch == current.state_epoch && pin.flags != current.flags {
-        Some(ScopedRejectReason::LedgerModeChangeDenied)
+    } else if pin.state_epoch == current.state_epoch && pin.mode != current.mode {
+        Some(ScopedRejectReason::AppModeChangeDenied)
     } else {
         None
     }
@@ -724,18 +715,14 @@ pub enum ScopedRejectReason {
     /// `CHANNEL_APP_SET`; a text or voice channel's type never changes.
     #[error("the channel is not an app room")]
     NotAnAppChannel,
-    /// Plan slice S1 (owner addition 2026-11-17): an app room in ledger mode
-    /// keeps its state epoch for good.
-    #[error("the app room is in ledger mode, which refuses a new state epoch")]
-    LedgerModeEpochDenied,
     /// HUNT-apps-7: an app room's state epoch never moves back; a pin naming
     /// an epoch below the current pin's is refused.
     #[error("the app pin names a state epoch below the current one")]
     AppEpochMovesBack,
-    /// HUNT-apps-10/11: ledger mode is fixed for the life of a state epoch;
-    /// turning it on takes a new epoch, and a ledger epoch never ends.
-    #[error("ledger mode changes only with a new state epoch")]
-    LedgerModeChangeDenied,
+    /// HUNT-apps-10/11: an app's mode is fixed for the life of a state epoch;
+    /// another mode takes a new epoch.
+    #[error("the app mode changes only with a new state epoch")]
+    AppModeChangeDenied,
     #[error("issuer lacks manage_space permission for the new-member wait")]
     NewMemberWaitPermissionDenied,
     /// 6e E1: a link invite or revocation names no join link of this room
