@@ -2,7 +2,8 @@
 //! normal attachment.
 //!
 //! A sticker's bytes are an ordinary encrypted attachment; the marker only
-//! names the canonical still WebP's identity so the same picture stays one
+//! names the canonical WebP's identity -- a still one, or an animated one
+//! within the frame bounds below -- so the same picture stays one
 //! sticker across channels, DMs and key epochs, and so a receiver can verify
 //! the bytes it decrypted before rendering them as a sticker. An absent or
 //! invalid marker, a mismatched hash or a badly sized attachment falls back to
@@ -21,6 +22,16 @@ pub const STICKER_MAX_DIMENSION: u16 = 320;
 
 /// The largest canonical WebP a sticker may be.
 pub const STICKER_MAX_BYTES: u64 = 512 * 1024;
+
+/// The most frames an animated sticker may have.
+pub const STICKER_MAX_FRAMES: u32 = 60;
+
+/// The longest one loop of an animated sticker may run, in milliseconds.
+pub const STICKER_MAX_DURATION_MS: u32 = 3_000;
+
+/// The shortest time one frame of an animated sticker may show, in
+/// milliseconds: at most 50 frames a second, never a zero-delay busy loop.
+pub const STICKER_MIN_FRAME_MS: u32 = 20;
 
 /// A sticker's title, at most 64 bytes, with control characters replaced by
 /// spaces when it is built from a user's file name.

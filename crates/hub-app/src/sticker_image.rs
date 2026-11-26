@@ -1,24 +1,37 @@
 //! The sticker import pipeline (test round 1, GIFs, design slice D8): a
-//! user's picture becomes one canonical still WebP a sticker message carries.
+//! user's picture becomes one canonical WebP a sticker message carries.
 //!
 //! The source is untrusted input even when the user picked it: it is decoded
 //! by the same bounded decoder the received-image path uses
 //! ([`crate::clean_image::decode_received`]), so a decompression bomb or an
-//! unsupported container is refused before a pixel is allocated. Animated
-//! inputs -- GIF, APNG, animated WebP -- are refused rather than silently
-//! losing their animation, because 0.0.2 has no animated WebP encoder. The
-//! accepted image is oriented, fitted inside
-//! [`STICKER_MAX_DIMENSION`] without upscaling, and written as a fresh
-//! lossless WebP: that re-encoding is what strips EXIF/GPS/XMP/comments and
-//! trailing data. Alpha survives, because stickers are usually transparent.
+//! unsupported container is refused before a pixel is allocated. A still
+//! image is oriented, fitted inside [`STICKER_MAX_DIMENSION`] without
+//! upscaling, and written as a fresh lossless WebP: that re-encoding is what
+//! strips EXIF/GPS/XMP/comments and trailing data. Alpha survives, because
+//! stickers are usually transparent.
+//!
+//! An animated WebP keeps its frames: there is no animated WebP encoder in
+//! the tree, so it is never re-encoded. Its RIFF container is rebuilt from
+//! only the chunks that draw it (`VP8X`, `ANIM`, and each `ANMF` with its
+//! `ALPH`/`VP8 `/`VP8L` image), which drops every metadata, colour-profile
+//! and unknown chunk and any trailing bytes; then every frame is decoded to
+//! prove it draws. It must already fit inside [`STICKER_MAX_DIMENSION`], have
+//! at most [`STICKER_MAX_FRAMES`] frames of at least [`STICKER_MIN_FRAME_MS`]
+//! each, and loop within [`STICKER_MAX_DURATION_MS`]. Animated GIFs and APNGs
+//! are refused rather than silently losing their animation.
 //!
 //! The identity is BLAKE3 of the canonical output bytes, so importing the
 //! same picture twice is one sticker. The bounds are the wire marker's own
-//! ([`hub_core::sticker`]): at most 320 x 320 and 512 KiB.
+//! ([`hub_core::sticker`]). A received sticker is held to the same rules
+//! ([`validate_sticker_bytes`]): an animated one must already be in its
+//! canonical form.
 
 use image::{ExtendedColorType, ImageEncoder, codecs::webp::WebPEncoder};
 
-use hub_core::sticker::{STICKER_MAX_BYTES, STICKER_MAX_DIMENSION, StickerTitle};
+use hub_core::sticker::{
+    STICKER_MAX_BYTES, STICKER_MAX_DIMENSION, STICKER_MAX_DURATION_MS, STICKER_MAX_FRAMES,
+    STICKER_MIN_FRAME_MS, StickerTitle,
+};
 
 use crate::clean_image::{CleanImageError, decode_received, is_gif};
 
@@ -42,9 +55,9 @@ pub struct ImportedSticker {
 /// Why a picture is not a sticker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StickerImportError {
-    #[error("the image is not a PNG, JPEG or still WebP")]
+    #[error("the image is not a PNG, JPEG or WebP")]
     Invalid,
-    #[error("animated images are not stickers")]
+    #[error("an animated GIF or PNG, or an animated WebP past the frame bounds")]
     Animated,
     #[error("the sticker is over its byte or pixel bound")]
     TooLarge,
@@ -59,6 +72,16 @@ pub fn import_sticker(bytes: &[u8], title: &str) -> Result<ImportedSticker, Stic
     }
     if is_gif(bytes) {
         return Err(StickerImportError::Animated);
+    }
+    if let Some(canonical) = canonical_animated_webp(bytes)? {
+        let (width, height) = check_animated_webp(&canonical)?;
+        return Ok(ImportedSticker {
+            sticker_id: *blake3::hash(&canonical).as_bytes(),
+            bytes: canonical,
+            title: StickerTitle::sanitized(title),
+            width,
+            height,
+        });
     }
     let (mut image, orientation, animated) =
         decode_received(bytes).map_err(|error| match error {
@@ -112,14 +135,22 @@ pub fn import_sticker(bytes: &[u8], title: &str) -> Result<ImportedSticker, Stic
 
 /// Checks that `bytes` can travel as a sticker without re-encoding them:
 /// a still PNG, JPEG or WebP that decodes within the pixel bound, inside
-/// [`STICKER_MAX_DIMENSION`]. Used for a pack item whose canonical bytes are
-/// already WebP and whose identity its marker carries.
+/// [`STICKER_MAX_DIMENSION`], or an animated WebP already in its canonical
+/// form within the frame bounds. Used for a received sticker and a pack item
+/// whose canonical bytes are already WebP and whose identity its marker
+/// carries.
 pub fn validate_sticker_bytes(bytes: &[u8]) -> Result<(u16, u16), StickerImportError> {
     if bytes.is_empty() || bytes.len() as u64 > STICKER_MAX_BYTES {
         return Err(StickerImportError::TooLarge);
     }
     if is_gif(bytes) {
         return Err(StickerImportError::Animated);
+    }
+    if let Some(canonical) = canonical_animated_webp(bytes)? {
+        if canonical != bytes {
+            return Err(StickerImportError::Invalid);
+        }
+        return check_animated_webp(bytes);
     }
     let (image, _, animated) = decode_received(bytes).map_err(|error| match error {
         CleanImageError::TooLarge => StickerImportError::TooLarge,
@@ -137,13 +168,205 @@ pub fn validate_sticker_bytes(bytes: &[u8]) -> Result<(u16, u16), StickerImportE
     Ok((width, height))
 }
 
+/// The `VP8X` flag that says a WebP is animated.
+const VP8X_ANIMATION: u8 = 0x02;
+/// The `VP8X` flag that says a WebP has alpha.
+const VP8X_ALPHA: u8 = 0x10;
+/// The fixed part of an `ANMF` payload: offset, size, duration and flags.
+const ANMF_HEADER_BYTES: usize = 16;
+
+/// One RIFF chunk: its four-character code and payload.
+struct Chunk<'a> {
+    fourcc: [u8; 4],
+    payload: &'a [u8],
+}
+
+/// Splits `bytes` into RIFF chunks, each padded to an even length; a chunk
+/// that runs past the end is malformed. A missing final pad byte is
+/// tolerated; the rebuilt container always writes it.
+fn riff_chunks(mut bytes: &[u8]) -> Result<Vec<Chunk<'_>>, StickerImportError> {
+    let mut found = Vec::new();
+    while !bytes.is_empty() {
+        if bytes.len() < 8 {
+            return Err(StickerImportError::Invalid);
+        }
+        let fourcc = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        let size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+        let rest = &bytes[8..];
+        if size > rest.len() {
+            return Err(StickerImportError::Invalid);
+        }
+        found.push(Chunk {
+            fourcc,
+            payload: &rest[..size],
+        });
+        let padded = (size + (size & 1)).min(rest.len());
+        bytes = &rest[padded..];
+    }
+    Ok(found)
+}
+
+fn push_chunk(out: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]) {
+    out.extend_from_slice(fourcc);
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+    if payload.len() & 1 == 1 {
+        out.push(0);
+    }
+}
+
+fn u24(bytes: &[u8]) -> u32 {
+    u32::from(bytes[0]) | (u32::from(bytes[1]) << 8) | (u32::from(bytes[2]) << 16)
+}
+
+/// The canonical form of `bytes` when they are an animated WebP, `None` for
+/// anything else (a still WebP, a PNG, a JPEG), and an error for an animated
+/// WebP that is malformed or past the frame or pixel bounds -- all checked on
+/// the container before any pixel is decoded.
+fn canonical_animated_webp(bytes: &[u8]) -> Result<Option<Vec<u8>>, StickerImportError> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Ok(None);
+    }
+    let declared = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let body = bytes
+        .get(12..declared.saturating_add(8).max(12))
+        .ok_or(StickerImportError::Invalid)?;
+    let chunks = riff_chunks(body)?;
+    let Some(header) = chunks.first().filter(|chunk| &chunk.fourcc == b"VP8X") else {
+        return Ok(None);
+    };
+    if header.payload.len() != 10 {
+        return Err(StickerImportError::Invalid);
+    }
+    let flags = header.payload[0];
+    if flags & VP8X_ANIMATION == 0 {
+        return Ok(None);
+    }
+    let width = u24(&header.payload[4..7]) + 1;
+    let height = u24(&header.payload[7..10]) + 1;
+    if width > u32::from(STICKER_MAX_DIMENSION) || height > u32::from(STICKER_MAX_DIMENSION) {
+        return Err(StickerImportError::TooLarge);
+    }
+    let mut vp8x = header.payload.to_vec();
+    vp8x[0] = flags & (VP8X_ANIMATION | VP8X_ALPHA);
+    vp8x[1..4].fill(0);
+    let mut anim = None;
+    let mut frames = Vec::new();
+    let (mut count, mut duration) = (0_u32, 0_u32);
+    for chunk in &chunks[1..] {
+        match &chunk.fourcc {
+            b"ANIM" if anim.is_none() && frames.is_empty() => {
+                if chunk.payload.len() != 6 {
+                    return Err(StickerImportError::Invalid);
+                }
+                anim = Some(chunk.payload);
+            }
+            b"ANMF" => {
+                if chunk.payload.len() < ANMF_HEADER_BYTES {
+                    return Err(StickerImportError::Invalid);
+                }
+                count += 1;
+                let delay = u24(&chunk.payload[12..15]);
+                if count > STICKER_MAX_FRAMES || delay < STICKER_MIN_FRAME_MS {
+                    return Err(StickerImportError::Animated);
+                }
+                duration = duration.saturating_add(delay);
+                if duration > STICKER_MAX_DURATION_MS {
+                    return Err(StickerImportError::Animated);
+                }
+                let mut frame = chunk.payload[..ANMF_HEADER_BYTES].to_vec();
+                // Only the blending and disposal bits of the flags byte.
+                frame[15] &= 0x03;
+                let mut image = false;
+                for part in riff_chunks(&chunk.payload[ANMF_HEADER_BYTES..])? {
+                    match &part.fourcc {
+                        b"ALPH" if !image => push_chunk(&mut frame, b"ALPH", part.payload),
+                        b"VP8 " | b"VP8L" if !image => {
+                            push_chunk(&mut frame, &part.fourcc, part.payload);
+                            image = true;
+                        }
+                        b"ALPH" | b"VP8 " | b"VP8L" => return Err(StickerImportError::Invalid),
+                        // An unknown frame chunk draws nothing.
+                        _ => {}
+                    }
+                }
+                if !image {
+                    return Err(StickerImportError::Invalid);
+                }
+                frames.push(frame);
+            }
+            b"ANIM" | b"VP8 " | b"VP8L" | b"ALPH" | b"VP8X" => {
+                return Err(StickerImportError::Invalid);
+            }
+            // ICCP, EXIF, XMP and unknown chunks: metadata, dropped.
+            _ => {}
+        }
+    }
+    let Some(anim) = anim else {
+        return Err(StickerImportError::Invalid);
+    };
+    if frames.is_empty() {
+        return Err(StickerImportError::Invalid);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(b"RIFF\0\0\0\0WEBP");
+    push_chunk(&mut out, b"VP8X", &vp8x);
+    push_chunk(&mut out, b"ANIM", anim);
+    for frame in &frames {
+        push_chunk(&mut out, b"ANMF", frame);
+    }
+    let riff = u32::try_from(out.len() - 8).map_err(|_| StickerImportError::TooLarge)?;
+    out[4..8].copy_from_slice(&riff.to_le_bytes());
+    if out.len() as u64 > STICKER_MAX_BYTES {
+        return Err(StickerImportError::TooLarge);
+    }
+    Ok(Some(out))
+}
+
+/// Decodes every frame of the canonical animated WebP `bytes`, which
+/// [`canonical_animated_webp`] has already bounded, and answers its canvas
+/// size: a frame that does not decode or leaves the canvas is malformed.
+fn check_animated_webp(bytes: &[u8]) -> Result<(u16, u16), StickerImportError> {
+    use image::{AnimationDecoder, ImageDecoder, codecs::webp::WebPDecoder};
+
+    let decoder =
+        WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|_| StickerImportError::Invalid)?;
+    if !decoder.has_animation() {
+        return Err(StickerImportError::Invalid);
+    }
+    let (width, height) = decoder.dimensions();
+    let width = u16::try_from(width).map_err(|_| StickerImportError::TooLarge)?;
+    let height = u16::try_from(height).map_err(|_| StickerImportError::TooLarge)?;
+    if width == 0 || height == 0 || width > STICKER_MAX_DIMENSION || height > STICKER_MAX_DIMENSION
+    {
+        return Err(StickerImportError::TooLarge);
+    }
+    let mut decoded = 0_u32;
+    for frame in decoder.into_frames() {
+        frame.map_err(|_| StickerImportError::Invalid)?;
+        decoded += 1;
+        if decoded > STICKER_MAX_FRAMES {
+            return Err(StickerImportError::Animated);
+        }
+    }
+    if decoded == 0 {
+        return Err(StickerImportError::Invalid);
+    }
+    Ok((width, height))
+}
+
 #[cfg(test)]
 mod tests {
     use image::{DynamicImage, Rgba, RgbaImage, codecs::png::PngEncoder};
     use image::{ExtendedColorType, ImageEncoder};
 
-    use super::{StickerImportError, import_sticker};
-    use hub_core::sticker::{STICKER_MAX_BYTES, STICKER_MAX_DIMENSION};
+    use image::AnimationDecoder;
+
+    use super::{StickerImportError, import_sticker, validate_sticker_bytes};
+    use hub_core::sticker::{
+        STICKER_MAX_BYTES, STICKER_MAX_DIMENSION, STICKER_MAX_DURATION_MS, STICKER_MAX_FRAMES,
+        STICKER_MIN_FRAME_MS,
+    };
 
     fn png(width: u32, height: u32, alpha: bool) -> Vec<u8> {
         let image = if alpha {
@@ -247,5 +470,136 @@ mod tests {
             import_sticker(&bytes, "bomb"),
             Err(StickerImportError::TooLarge | StickerImportError::Invalid)
         ));
+    }
+
+    /// The `VP8L` payload of a lossless still WebP of `side` x `side` in
+    /// colour `shade`, for an animation frame.
+    fn vp8l_frame(side: u32, shade: u8) -> Vec<u8> {
+        let mut image = RgbaImage::new(side, side);
+        for pixel in image.pixels_mut() {
+            *pixel = Rgba([shade, 0x40, 0x80, 0xff]);
+        }
+        let mut still = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut still)
+            .write_image(image.as_raw(), side, side, ExtendedColorType::Rgba8)
+            .unwrap();
+        assert_eq!(&still[12..16], b"VP8L");
+        let size = u32::from_le_bytes(still[16..20].try_into().unwrap()) as usize;
+        still[20..20 + size].to_vec()
+    }
+
+    fn chunk(out: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(fourcc);
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            out.push(0);
+        }
+    }
+
+    fn le24(value: u32) -> [u8; 3] {
+        let bytes = value.to_le_bytes();
+        [bytes[0], bytes[1], bytes[2]]
+    }
+
+    /// An animated WebP of `frames` full-canvas lossless frames of `delay`
+    /// ms each, with `extra` chunks (metadata) after the `ANIM` chunk.
+    fn animated_webp(side: u32, frames: u32, delay: u32, extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut body = b"WEBP".to_vec();
+        let mut vp8x = vec![0x02 | 0x10 | 0x08, 0, 0, 0];
+        vp8x.extend_from_slice(&le24(side - 1));
+        vp8x.extend_from_slice(&le24(side - 1));
+        chunk(&mut body, b"VP8X", &vp8x);
+        chunk(&mut body, b"ANIM", &[0, 0, 0, 0, 0, 0]);
+        for (fourcc, payload) in extra {
+            chunk(&mut body, fourcc, payload);
+        }
+        for index in 0..frames {
+            let mut frame = Vec::new();
+            frame.extend_from_slice(&le24(0));
+            frame.extend_from_slice(&le24(0));
+            frame.extend_from_slice(&le24(side - 1));
+            frame.extend_from_slice(&le24(side - 1));
+            frame.extend_from_slice(&le24(delay));
+            frame.push(0x02);
+            chunk(&mut frame, b"VP8L", &vp8l_frame(side, (index * 40) as u8));
+            chunk(&mut body, b"ANMF", &frame);
+        }
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn an_animated_webp_keeps_its_frames_and_loses_its_metadata() {
+        let source = animated_webp(48, 4, 100, &[(b"EXIF", b"GPS here"), (b"XMP ", b"<x/>")]);
+        let sticker = import_sticker(&source, "dance").unwrap();
+        assert_eq!((sticker.width, sticker.height), (48, 48));
+        assert!(!sticker.bytes.windows(4).any(|window| window == b"EXIF"));
+        assert!(!sticker.bytes.windows(8).any(|window| window == b"GPS here"));
+        assert_eq!(sticker.sticker_id, *blake3::hash(&sticker.bytes).as_bytes());
+        // The canonical form is a fixed point and travels as it is.
+        assert_eq!(
+            import_sticker(&sticker.bytes, "dance").unwrap().bytes,
+            sticker.bytes
+        );
+        assert_eq!(validate_sticker_bytes(&sticker.bytes), Ok((48, 48)));
+        // Every frame survived.
+        let frames = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&sticker.bytes))
+            .unwrap()
+            .into_frames()
+            .count();
+        assert_eq!(frames, 4);
+    }
+
+    #[test]
+    fn a_received_animated_webp_must_already_be_canonical() {
+        let source = animated_webp(32, 2, 100, &[(b"EXIF", b"meta")]);
+        assert_eq!(
+            validate_sticker_bytes(&source),
+            Err(StickerImportError::Invalid)
+        );
+    }
+
+    #[test]
+    fn an_animated_webp_past_the_frame_bounds_is_refused() {
+        for source in [
+            animated_webp(16, STICKER_MAX_FRAMES + 1, STICKER_MIN_FRAME_MS, &[]),
+            animated_webp(16, 2, STICKER_MIN_FRAME_MS - 1, &[]),
+            animated_webp(16, 4, STICKER_MAX_DURATION_MS / 3, &[]),
+        ] {
+            assert_eq!(
+                import_sticker(&source, "long"),
+                Err(StickerImportError::Animated)
+            );
+            assert_eq!(
+                validate_sticker_bytes(&source),
+                Err(StickerImportError::Animated)
+            );
+        }
+        let wide = animated_webp(u32::from(STICKER_MAX_DIMENSION) + 1, 1, 100, &[]);
+        assert_eq!(
+            import_sticker(&wide, "wide"),
+            Err(StickerImportError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn a_truncated_animated_webp_is_refused() {
+        let source = animated_webp(32, 3, 100, &[]);
+        let cut = &source[..source.len() - 10];
+        assert_eq!(import_sticker(cut, "cut"), Err(StickerImportError::Invalid));
+        // A frame whose image is not a VP8L bitstream decodes to nothing.
+        let mut broken = animated_webp(32, 1, 100, &[]);
+        let at = broken
+            .windows(4)
+            .position(|window| window == b"VP8L")
+            .unwrap();
+        broken[at + 8] = 0x00;
+        assert_eq!(
+            import_sticker(&broken, "broken"),
+            Err(StickerImportError::Invalid)
+        );
     }
 }

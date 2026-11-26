@@ -1,7 +1,8 @@
 use hub_core::{
     ids::RoomOperationId,
     sticker::{
-        STICKER_MAX_BYTES, STICKER_MAX_DIMENSION, StickerMarker, StickerMarkerError, StickerTitle,
+        STICKER_MAX_BYTES, STICKER_MAX_DIMENSION, STICKER_MAX_DURATION_MS, STICKER_MAX_FRAMES,
+        STICKER_MIN_FRAME_MS, StickerMarker, StickerMarkerError, StickerTitle,
     },
 };
 
@@ -25,6 +26,9 @@ fn a_sticker_marker_keeps_its_identity_and_provenance() {
     );
     assert_eq!(STICKER_MAX_DIMENSION, 320);
     assert_eq!(STICKER_MAX_BYTES, 512 * 1024);
+    assert_eq!(STICKER_MAX_FRAMES, 60);
+    assert_eq!(STICKER_MAX_DURATION_MS, 3_000);
+    assert_eq!(STICKER_MIN_FRAME_MS, 20);
 }
 
 #[test]
