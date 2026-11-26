@@ -33,6 +33,10 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         if base.activity_ms > 150_000 { 12 } else { 10 }
     } else if rank == 35 {
         5
+    } else if rank == 56 {
+        // A five-member group, then a Space of every account: its live devices, one viewer
+        // and one hostile sender (`HUB_SWARM_APP_LIVE_ACCOUNTS`, default 14).
+        super::app_live::fixture_accounts()
     } else if rank == 41 {
         // The Space owner, the bot hosting the seeder, the seeding account, the late member
         // and the member the owner kicks while the account seeds.

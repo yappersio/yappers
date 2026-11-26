@@ -709,6 +709,8 @@ impl SessionAppLive {
 
     /// The peer's `AppLiveData` frame (see the module doc's "Receiving").
     pub(super) fn data(&self, data: AppRealtimeFrame) {
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::note_app_live_frame();
         let body = &data.unsigned;
         if body.room_id != self.room_id {
             return;
@@ -1089,7 +1091,10 @@ impl ScopedRoomUseCases {
                 .joins
                 .get_mut(&instance)
                 .ok_or(ScopedAppLiveError::NotJoined)?;
-            if join.own.admit(payload.len(), now_ms) != RealtimeVerdict::Pass {
+            let over = join.own.admit(payload.len(), now_ms) != RealtimeVerdict::Pass;
+            #[cfg(feature = "swarm-hooks")]
+            let over = over && !crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_REALTIME_BUCKET);
+            if over {
                 return Err(ScopedAppLiveError::OverBudget);
             }
             let sequence = join.next_sequence;
