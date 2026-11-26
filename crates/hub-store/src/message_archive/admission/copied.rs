@@ -39,7 +39,11 @@ pub(crate) fn prepare_copied_message(
         return Err(MessageArchiveStoreError::InvalidEnvelope);
     }
     validate_conversation(account, copied.peer_account_id)?;
-    let body = archive_body(copied.content_type, copied.delivery_id, copied.body)?;
+    let author = match copied.direction {
+        LocalMessageDirection::Outgoing => account,
+        LocalMessageDirection::Incoming => copied.peer_account_id,
+    };
+    let body = archive_body(copied.content_type, copied.delivery_id, author, copied.body)?;
     let identity = ArchiveIdentity {
         peer_account_id: copied.peer_account_id,
         direction: copied.direction,
@@ -105,7 +109,11 @@ pub(crate) fn prepare_copied_message_in_write(
         return Err(MessageArchiveStoreError::InvalidEnvelope);
     }
     validate_conversation(account, copied.peer_account_id)?;
-    let body = archive_body(copied.content_type, copied.delivery_id, copied.body)?;
+    let author = match copied.direction {
+        LocalMessageDirection::Outgoing => account,
+        LocalMessageDirection::Incoming => copied.peer_account_id,
+    };
+    let body = archive_body(copied.content_type, copied.delivery_id, author, copied.body)?;
     let identity = ArchiveIdentity {
         peer_account_id: copied.peer_account_id,
         direction: copied.direction,

@@ -228,7 +228,7 @@ fn candidates_survive_a_restart() {
     let directory =
         SpaceRecoveryDirectory::from_entries(vec![entry(3, AccountId::from_bytes([2; 32]))])
             .unwrap();
-    merge(&app, &directory, SpacesSource::Dht, None);
+    merge(&app, &directory, SpacesSource::MailboxRecord, None);
     drop(app);
     let reopened = Arc::new(HubApp::open(Some(dir.path())).unwrap());
     assert_eq!(

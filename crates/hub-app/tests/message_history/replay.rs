@@ -11,7 +11,7 @@ async fn reaction_wrong_payload_class_is_refused_before_receipt_or_archive_mutat
     fixture.receive_incoming("target", 80, 2000).await;
     let body = DirectMessageReaction {
         version: WireVersion::new(),
-        target: DeliveryId::from_bytes([80; 16]),
+        target: hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 80),
         emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
         present: true,
         ext: Default::default(),
@@ -93,7 +93,7 @@ async fn format_one_parked_reaction_replays_once_at_real_account_network_start()
     fixture.receive_incoming("target", 80, 2000).await;
     let body = DirectMessageReaction {
         version: WireVersion::new(),
-        target: DeliveryId::from_bytes([80; 16]),
+        target: hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 80),
         emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
         present: true,
         ext: Default::default(),

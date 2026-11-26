@@ -9,7 +9,12 @@ fn user_read_marker_drains_all_messages_in_bounded_restartable_pages() {
             &f,
             id,
             hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-            &hub_core::direct_message::DirectMessage::encode_text("read through", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "read through",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
         );
         let prepared = f
             .store
@@ -89,7 +94,12 @@ fn user_read_marker_respects_receipt_privacy_at_mark_and_drain() {
             &f,
             66,
             hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-            &hub_core::direct_message::DirectMessage::encode_text("private read", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "private read",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
         );
         let prepared = f
             .store
@@ -139,7 +149,12 @@ fn explicit_read_requires_held_revision_and_obeys_current_preference() {
         &f,
         64,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("read explicitly", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "read explicitly",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     assert!(matches!(
         f.store.mailbox().queue_read_receipt(
@@ -243,8 +258,12 @@ fn late_read_uses_shared_archive_and_inbox_after_disposable_mailbox_metadata_exp
         &f,
         65,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("read after storage retention", None)
-            .unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "read after storage retention",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     let prepared = f
         .store

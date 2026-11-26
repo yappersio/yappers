@@ -17,6 +17,7 @@ use hub_core::{
 use hub_crypto::mailbox::{MailboxSigningKey, seal_recovery_pages, slot_id};
 use hub_store::mailbox::test_support::{Fixture, owner_image, owner_service};
 mod history_sources;
+mod replay;
 mod root;
 mod selection;
 fn stage(f: &Fixture, job: [u8; 16], trailing: bool, critical_contact: bool) {

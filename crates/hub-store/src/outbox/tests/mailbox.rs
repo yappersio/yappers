@@ -67,9 +67,11 @@ impl Fixture {
                 peer: self.peer,
                 expected_frontier: &[],
                 local_device: &self.device,
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
                 plaintext: &hub_core::direct_message::DirectMessage::encode_text(
                     "one atomic message",
                     None,
+                    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
                 )
                 .unwrap(),
                 admitted_at_ms: 1000,
@@ -105,6 +107,7 @@ impl Fixture {
                     &hub_core::direct_message::DirectMessage::encode_text(
                         "one atomic message",
                         None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
                     )
                     .unwrap(),
                     entropy,

@@ -84,13 +84,6 @@ export const settingsMessages = {
   accountBackupNone: "Aún no hay copia de seguridad para tus amigos.",
   accountBackupJustNow: "ahora mismo",
   accountBackupUnverified: "Ningún amigo de confianza ha comprobado tu copia de seguridad en 14 días.",
-  accountBackupOldKept:
-    "Este dispositivo se restauró sin toda tu copia de seguridad anterior. Tus amigos conservan esa copia y no aceptarán las copias de este dispositivo hasta que la reemplaces.",
-  accountBackupReplaceOld: "Reemplazar la copia anterior",
-  accountBackupReplaceOldTitle: "¿Reemplazar tu copia de seguridad anterior?",
-  accountBackupReplaceOldDescription:
-    "Tus amigos borran la copia anterior y conservan las copias de este dispositivo en su lugar. Los amigos, Spaces y ajustes que solo estén en la copia anterior no se podrán restaurar después.",
-  accountBackupReplaceOldConfirm: "Reemplazar",
   accountBackupTitle: "Copia de seguridad de la cuenta",
   accountBackupWarning: "No es una garantía. Para estar a salvo, exporta una copia o empareja otro dispositivo.",
   accountBackupPassword: "Contraseña de la app",

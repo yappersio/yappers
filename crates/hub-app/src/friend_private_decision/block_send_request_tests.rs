@@ -197,7 +197,12 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
         alice.account_id,
         bob.account_id,
         ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
-        &hub_core::direct_message::DirectMessage::encode_text("revoked", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "revoked",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         2_100,
         request_id,
     );
@@ -212,7 +217,12 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
         alice.account_id,
         bob.account_id,
         ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
-        &hub_core::direct_message::DirectMessage::encode_text("revoked", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "revoked",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         2_200,
         request_id,
     );
@@ -280,7 +290,12 @@ async fn a_send_request_retries_view_invalidation_only_once() {
         alice.account_id,
         bob.account_id,
         ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
-        &hub_core::direct_message::DirectMessage::encode_text("twice refused", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "twice refused",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         2_100,
         request_id,
     );
@@ -342,7 +357,12 @@ async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
         alice.account_id,
         bob.account_id,
         ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
-        &hub_core::direct_message::DirectMessage::encode_text("after preflight", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "after preflight",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         2_100,
         request_id,
     )
@@ -379,7 +399,12 @@ async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
         alice.account_id,
         bob.account_id,
         ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
-        &hub_core::direct_message::DirectMessage::encode_text("after preflight", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "after preflight",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         2_200,
         request_id,
     )
@@ -432,8 +457,12 @@ async fn a_send_holding_the_desktop_lock_never_waits_for_the_account_view() {
                 bob.account_id,
                 ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                     .unwrap(),
-                &hub_core::direct_message::DirectMessage::encode_text("under the lock", None)
-                    .unwrap(),
+                &hub_core::direct_message::DirectMessage::encode_text(
+                    "under the lock",
+                    None,
+                    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                )
+                .unwrap(),
                 at_ms,
                 request_id,
             )
@@ -556,7 +585,12 @@ async fn a_send_request_racing_a_block_or_unfriend_never_uses_stale_authorizatio
             bob.account_id,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("refused", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "refused",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             2_100,
             request_id,
         );
@@ -630,7 +664,12 @@ async fn a_dm_for_a_send_request_is_queued_once_and_a_retry_answers_with_it() {
         alice.account_id,
         bob.account_id,
         text.clone(),
-        &hub_core::direct_message::DirectMessage::encode_text("hello bob", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "hello bob",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         2_100,
         request_id,
     )
@@ -644,7 +683,12 @@ async fn a_dm_for_a_send_request_is_queued_once_and_a_retry_answers_with_it() {
         alice.account_id,
         bob.account_id,
         text.clone(),
-        &hub_core::direct_message::DirectMessage::encode_text("hello bob", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "hello bob",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         2_200,
         request_id,
     )
@@ -671,7 +715,12 @@ async fn a_dm_for_a_send_request_is_queued_once_and_a_retry_answers_with_it() {
         alice.account_id,
         AccountId::from_bytes([0x77; 32]),
         text,
-        &hub_core::direct_message::DirectMessage::encode_text("hello bob", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "hello bob",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         2_400,
         request_id,
     );

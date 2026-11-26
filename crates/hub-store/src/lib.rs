@@ -76,13 +76,15 @@ pub use dm_history_share::{
 mod account_backup_buddies;
 pub use account_backup_buddies::{
     BackupBuddyRepository, BackupBuddyStoreError, BackupHolderCheck, BackupTrustRecordOutcome,
-    BackupTrustStanding, HeldBackupMeta, HoldOutcome,
+    BackupTrustStanding, HeldBackupFiles, HeldBackupMeta, HeldSlot, HoldOutcome,
 };
 #[cfg(test)]
 mod account_backup_test_vectors;
 mod account_blocks;
 mod account_evidence;
 mod account_export_destination;
+#[cfg(any(test, feature = "test-support"))]
+pub mod dm_id_fixtures;
 pub use account_export_destination::{
     AccountExportDestinationError, AdmittedAccountExportDestination,
     admit_account_export_destination,

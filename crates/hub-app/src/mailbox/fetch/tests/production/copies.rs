@@ -76,6 +76,7 @@ pub(crate) fn copies(f: &Fixture, epoch: u32) -> Vec<CanonicalBytes<Copy, 278762
         &hub_core::direct_message::DirectMessage::encode_text(
             "one offline body, two store acknowledgements",
             None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         )
         .unwrap(),
     )
@@ -98,12 +99,16 @@ pub(crate) fn message_copies_at(
     plaintext: &[u8],
     created_at_ms: u64,
 ) -> Vec<CanonicalBytes<Copy, 278762>> {
+    // A1: a message-creating body carries the salt that binds its id to the peer.
+    let delivery_id =
+        hub_store::dm_id_fixtures::fixture_delivery(f.peer.account(), content, [id; 16]);
+    let plaintext = hub_store::dm_id_fixtures::salted(delivery_id, content, plaintext);
     let packet = hub_crypto::encrypt_mailbox_packet(
         &f.peer.device,
         f.peer.manifest(),
         f.local.manifest(),
         PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([id; 16]),
+            delivery_id,
             delivery_revision: 1,
             packet_seq: u64::from(id),
             created_at_ms,
@@ -113,7 +118,7 @@ pub(crate) fn message_copies_at(
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },
-        plaintext,
+        &plaintext,
         &mut hub_store::mailbox::test_support::Entropy(id.wrapping_add(100)),
     )
     .unwrap();

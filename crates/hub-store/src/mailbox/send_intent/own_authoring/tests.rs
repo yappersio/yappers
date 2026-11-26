@@ -138,12 +138,17 @@ fn stage(f: &Fixture, commit: bool) -> SendKey {
         f.local.manifest(),
         f.peer.manifest(),
         metadata(
-            hub_core::ids::DeliveryId::from_bytes([61; 16]),
+            crate::dm_id_fixtures::bound_id(f.local.account(), 61),
             1,
             1000,
             hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
         ),
-        &hub_core::direct_message::DirectMessage::encode_text("source history", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "source history",
+            None,
+            crate::dm_id_fixtures::fixture_salt(61),
+        )
+        .unwrap(),
         &mut Entropy(60),
     )
     .unwrap();
@@ -153,7 +158,12 @@ fn stage(f: &Fixture, commit: bool) -> SendKey {
         f.local.account(),
         LocalMessageDirection::Outgoing,
         &packet,
-        &hub_core::direct_message::DirectMessage::encode_text("source history", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "source history",
+            None,
+            crate::dm_id_fixtures::fixture_salt(61),
+        )
+        .unwrap(),
         1000,
         &mut Entropy(65),
     )
@@ -279,12 +289,17 @@ fn local_clear_has_no_carrier_and_read_markers_keep_their_source_sequence() {
         f.peer.manifest(),
         f.local.manifest(),
         metadata(
-            hub_core::ids::DeliveryId::from_bytes([62; 16]),
+            crate::dm_id_fixtures::bound_id(f.peer.account(), 62),
             1,
             1000,
             hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
         ),
-        &hub_core::direct_message::DirectMessage::encode_text("incoming", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "incoming",
+            None,
+            crate::dm_id_fixtures::fixture_salt(62),
+        )
+        .unwrap(),
         &mut Entropy(60),
     )
     .unwrap();
@@ -294,7 +309,12 @@ fn local_clear_has_no_carrier_and_read_markers_keep_their_source_sequence() {
         f.local.account(),
         LocalMessageDirection::Incoming,
         &packet,
-        &hub_core::direct_message::DirectMessage::encode_text("incoming", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "incoming",
+            None,
+            crate::dm_id_fixtures::fixture_salt(62),
+        )
+        .unwrap(),
         1000,
         &mut Entropy(65),
     )

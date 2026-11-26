@@ -108,12 +108,20 @@ fn copied_message<'a>(
     }
 }
 
-fn message_origin(requester: &TestDevice, marker: u8) -> Option<ArchivedMessageOrigin> {
+/// The origin of `friend`'s message `marker` (its id bound to the friend, A1) on `requester`.
+fn message_origin(
+    requester: &TestDevice,
+    friend: &TestDevice,
+    marker: u8,
+) -> Option<ArchivedMessageOrigin> {
     requester
         .app
         .store()
         .message_archive()
-        .message(requester.account, DeliveryId::from_bytes([marker; 16]))
+        .message(
+            requester.account,
+            hub_store::dm_id_fixtures::bound_id(friend.account, marker),
+        )
         .unwrap()
         .map(|message| message.origin())
 }
@@ -337,7 +345,7 @@ async fn every_range_arrives_newest_first_and_ends_done() {
                 _ => marker >= 2,
             };
             assert_eq!(
-                message_origin(&requester, marker).is_some(),
+                message_origin(&requester, &friend, marker).is_some(),
                 in_range,
                 "{days} days, marker {marker}"
             );
@@ -348,7 +356,10 @@ async fn every_range_arrives_newest_first_and_ends_done() {
         .app
         .store()
         .message_archive()
-        .message(requester.account, DeliveryId::from_bytes([4; 16]))
+        .message(
+            requester.account,
+            hub_store::dm_id_fixtures::bound_id(friend.account, 4),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(message.direction(), LocalMessageDirection::Incoming);
@@ -393,9 +404,9 @@ async fn a_page_with_the_friends_edit_imports_the_edit_and_ends_done() {
         .unwrap()
         .unwrap();
     assert_eq!(row.state, OutgoingShareState::Done);
-    assert!(message_origin(&requester, 5).is_some());
+    assert!(message_origin(&requester, &friend, 5).is_some());
     assert!(
-        message_origin(&requester, 6).is_some(),
+        message_origin(&requester, &friend, 6).is_some(),
         "the pull goes on past the edit"
     );
     let page = requester
@@ -408,7 +419,7 @@ async fn a_page_with_the_friends_edit_imports_the_edit_and_ends_done() {
         page.entries.iter().any(|entry| matches!(
             entry,
             hub_store::MessageArchiveHistoryEntry::Edit { edit, .. }
-                if edit.target() == DeliveryId::from_bytes([5; 16])
+                if edit.target() == hub_store::dm_id_fixtures::bound_id(friend.account, 5)
         )),
         "the friend's edit is applied"
     );
@@ -466,7 +477,7 @@ async fn the_next_device_is_dialed_when_the_signing_device_is_offline() {
     assert_eq!(report.state, OutgoingShareState::Done);
     assert_eq!(report.imported, 1);
     assert!(!report.retry);
-    assert!(message_origin(&requester, 1).is_some());
+    assert!(message_origin(&requester, signer, 1).is_some());
     server.shutdown().await;
 }
 
@@ -574,7 +585,7 @@ async fn a_dropped_link_resumes_from_its_stored_cursor_without_a_gap_or_a_duplic
     );
     assert!(row.server_device_id.is_some());
     let held = (1..=70_u8)
-        .filter(|marker| message_origin(&requester, *marker).is_some())
+        .filter(|marker| message_origin(&requester, &friend, *marker).is_some())
         .count();
     assert_eq!(held, 64, "the first page landed before the drop");
 
@@ -595,7 +606,7 @@ async fn a_dropped_link_resumes_from_its_stored_cursor_without_a_gap_or_a_duplic
     assert_eq!(second.imported, 70, "64 held plus the last six");
     for marker in 1..=70_u8 {
         assert!(
-            message_origin(&requester, marker).is_some(),
+            message_origin(&requester, &friend, marker).is_some(),
             "marker {marker} arrived exactly once"
         );
     }
@@ -674,7 +685,7 @@ async fn a_cancel_between_two_pages_leaves_no_row() {
     );
     assert_eq!(
         (1..=70_u8)
-            .filter(|marker| message_origin(&requester, *marker).is_some())
+            .filter(|marker| message_origin(&requester, &friend, *marker).is_some())
             .count(),
         64,
         "what arrived before the cancel stays"
@@ -744,7 +755,7 @@ async fn a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived(
     assert_eq!(second.imported, 64);
     // The first page is newest first, so it holds the newest 64 of the 70 messages.
     for marker in 7..=70_u8 {
-        assert!(message_origin(&requester, marker).is_some());
+        assert!(message_origin(&requester, &friend, marker).is_some());
     }
     limited.shutdown().await;
 }
@@ -755,10 +766,10 @@ async fn a_sibling_copy_replaces_a_friend_copy_and_never_the_other_way() {
     let friend = account(FRIEND_WORDS, &[79]).await.pop().unwrap();
     befriend(&requester, &friend);
     let now = now_ms();
-    let delivery_id = DeliveryId::from_bytes([0x51; 16]);
+    let delivery_id = hub_store::dm_id_fixtures::bound_id(friend.account, 0x51);
     let created_at_ms = now.saturating_sub(1_000);
-    let friend_body = DirectMessage::encode_text("friend copy", None).unwrap();
-    let true_body = DirectMessage::encode_text("the true text", None).unwrap();
+    let friend_body = DirectMessage::encode_text("friend copy", None, [0x51; 16]).unwrap();
+    let true_body = DirectMessage::encode_text("the true text", None, [0x51; 16]).unwrap();
     assert!(matches!(
         requester
             .app
@@ -781,7 +792,7 @@ async fn a_sibling_copy_replaces_a_friend_copy_and_never_the_other_way() {
         MessageArchiveInsertOutcome::Inserted { .. }
     ));
     assert_eq!(
-        message_origin(&requester, 0x51),
+        message_origin(&requester, &friend, 0x51),
         Some(ArchivedMessageOrigin::FriendCopy)
     );
     assert!(
@@ -803,13 +814,14 @@ async fn a_sibling_copy_replaces_a_friend_copy_and_never_the_other_way() {
         "a differing sibling copy replaces a friend copy instead of a DeliveryConflict"
     );
     assert_eq!(
-        message_origin(&requester, 0x51),
+        message_origin(&requester, &friend, 0x51),
         Some(ArchivedMessageOrigin::Delivered)
     );
 
     // The reverse never happens: a friend copy never changes the held delivered copy.
-    let other = DeliveryId::from_bytes([0x53; 16]);
-    let delivered = copied_message(&requester, &friend, other, &true_body, created_at_ms);
+    let other = hub_store::dm_id_fixtures::bound_id(friend.account, 0x53);
+    let other_body = DirectMessage::encode_text("the true text", None, [0x53; 16]).unwrap();
+    let delivered = copied_message(&requester, &friend, other, &other_body, created_at_ms);
     requester
         .app
         .store()
@@ -822,7 +834,8 @@ async fn a_sibling_copy_replaces_a_friend_copy_and_never_the_other_way() {
             &mut PatternEntropy(71),
         )
         .unwrap();
-    let evil = copied_message(&requester, &friend, other, &friend_body, created_at_ms);
+    let evil_body = DirectMessage::encode_text("friend copy", None, [0x53; 16]).unwrap();
+    let evil = copied_message(&requester, &friend, other, &evil_body, created_at_ms);
     requester
         .app
         .store()
@@ -1126,6 +1139,7 @@ impl HubProtocolHandler for DroppingShareHandler {
 /// cancelled while it waits for a frame keeps shutdown waiting.
 #[derive(Debug)]
 struct OnePageThenSilent {
+    friend: hub_core::ids::AccountId,
     peer: hub_core::ids::AccountId,
     until: u64,
 }
@@ -1152,6 +1166,7 @@ impl HubProtocolHandler for OnePageThenSilent {
         }
         let page = DmHistorySharePage {
             entries: BoundedVec::new(vec![shared_message(
+                self.friend,
                 self.peer,
                 1,
                 self.until.saturating_sub(1_000),
@@ -1320,7 +1335,10 @@ fn start_scripted(friend: &TestDevice, pages: Vec<DmHistorySharePage>) -> iroh::
         .unwrap()
 }
 
+/// `friend`'s own message `marker` as its share page names it to `peer` (its id bound to the
+/// friend, A1).
 fn shared_message(
+    friend: hub_core::ids::AccountId,
     peer: hub_core::ids::AccountId,
     marker: u8,
     created_at_ms: u64,
@@ -1330,11 +1348,19 @@ fn shared_message(
         peer,
         &DecodedDmHistoryEntry::Message(DmHistoryMessage {
             direction: ActivityDirection::SENT,
-            delivery_id: DeliveryId::from_bytes([marker; 16]),
+            delivery_id: hub_store::dm_id_fixtures::bound_id(friend, marker),
             packet_id: hub_core::ids::PacketId::from_bytes([marker; 32]),
             created_at_ms,
             content_type: ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
-            body: BoundedBytes::new(DirectMessage::encode_text("shared", None).unwrap()).unwrap(),
+            body: BoundedBytes::new(
+                DirectMessage::encode_text(
+                    "shared",
+                    None,
+                    hub_store::dm_id_fixtures::fixture_salt(marker),
+                )
+                .unwrap(),
+            )
+            .unwrap(),
             ext: Default::default(),
         }),
     )
@@ -1396,6 +1422,7 @@ async fn a_page_skips_bad_entries_and_still_reaches_done() {
         requester.account,
         &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
             target: DeliveryId::from_bytes([0x7d; 16]),
+            direction: hub_core::wire::ActivityDirection::SENT,
             deleted_at_ms: until.saturating_sub(1),
             ext: Default::default(),
         }),
@@ -1403,8 +1430,14 @@ async fn a_page_skips_bad_entries_and_still_reaches_done() {
     .unwrap();
     let page = DmHistorySharePage {
         entries: BoundedVec::new(vec![
-            shared_message(requester.account, 1, until.saturating_sub(1_000)),
             shared_message(
+                friend.account,
+                requester.account,
+                1,
+                until.saturating_sub(1_000),
+            ),
+            shared_message(
+                friend.account,
                 hub_core::ids::AccountId::from_bytes([0x66; 32]),
                 3,
                 until.saturating_sub(1_500),
@@ -1412,8 +1445,18 @@ async fn a_page_skips_bad_entries_and_still_reaches_done() {
             read,
             delete,
             unknown_kind_entry(6, requester.account),
-            shared_message(requester.account, 2, until.saturating_sub(2_000)),
-            shared_message(requester.account, 7, until.saturating_add(1)),
+            shared_message(
+                friend.account,
+                requester.account,
+                2,
+                until.saturating_sub(2_000),
+            ),
+            shared_message(
+                friend.account,
+                requester.account,
+                7,
+                until.saturating_add(1),
+            ),
         ])
         .unwrap(),
         next: None,
@@ -1434,11 +1477,11 @@ async fn a_page_skips_bad_entries_and_still_reaches_done() {
     .unwrap();
     assert_eq!(report.state, OutgoingShareState::Done);
     assert_eq!(report.imported, 2, "only the two in-range messages");
-    assert!(message_origin(&requester, 1).is_some());
-    assert!(message_origin(&requester, 2).is_some());
+    assert!(message_origin(&requester, &friend, 1).is_some());
+    assert!(message_origin(&requester, &friend, 2).is_some());
     for skipped in [3, 7] {
         assert!(
-            message_origin(&requester, skipped).is_none(),
+            message_origin(&requester, &friend, skipped).is_none(),
             "marker {skipped} is skipped"
         );
     }
@@ -1477,6 +1520,7 @@ async fn a_skipped_frame_kind_sends_no_second_want() {
     let pages = vec![
         DmHistorySharePage {
             entries: BoundedVec::new(vec![shared_message(
+                friend.account,
                 requester.account,
                 1,
                 until.saturating_sub(1_000),
@@ -1488,6 +1532,7 @@ async fn a_skipped_frame_kind_sends_no_second_want() {
         },
         DmHistorySharePage {
             entries: BoundedVec::new(vec![shared_message(
+                friend.account,
                 requester.account,
                 2,
                 until.saturating_sub(2_000),
@@ -1554,6 +1599,7 @@ async fn a_share_pull_stops_at_its_page_budget() {
             let created_at_ms = until.saturating_sub((index + 1) * 100);
             DmHistorySharePage {
                 entries: BoundedVec::new(vec![shared_message(
+                    friend.account,
                     requester.account,
                     u8::try_from(index + 1).unwrap(),
                     created_at_ms,
@@ -1619,6 +1665,7 @@ async fn shutdown_does_not_wait_for_a_silent_share_pull() {
         .accept_handler(
             HubProtocol::DmHistoryShare,
             OnePageThenSilent {
+                friend: friend.account,
                 peer: requester.account,
                 until,
             },
@@ -1633,7 +1680,7 @@ async fn shutdown_does_not_wait_for_a_silent_share_pull() {
         Arc::clone(&requester.device),
     );
     tokio::time::timeout(Duration::from_secs(10), async {
-        while message_origin(&requester, 1).is_none() {
+        while message_origin(&requester, &friend, 1).is_none() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -1671,6 +1718,7 @@ async fn a_repeating_page_cursor_ends_that_device() {
     };
     let first = DmHistorySharePage {
         entries: BoundedVec::new(vec![shared_message(
+            friend.account,
             requester.account,
             1,
             until.saturating_sub(1_000),
@@ -1682,6 +1730,7 @@ async fn a_repeating_page_cursor_ends_that_device() {
     };
     let repeated = DmHistorySharePage {
         entries: BoundedVec::new(vec![shared_message(
+            friend.account,
             requester.account,
             2,
             until.saturating_sub(2_000),
@@ -1706,8 +1755,8 @@ async fn a_repeating_page_cursor_ends_that_device() {
     assert!(!report.retry, "the device is not retried at once");
     assert_eq!(report.state, OutgoingShareState::Ended);
     assert_eq!(report.imported, 1, "the repeated page is not applied");
-    assert!(message_origin(&requester, 1).is_some());
-    assert!(message_origin(&requester, 2).is_none());
+    assert!(message_origin(&requester, &friend, 1).is_some());
+    assert!(message_origin(&requester, &friend, 2).is_none());
     let _ = router.shutdown().await;
 }
 
@@ -1990,8 +2039,8 @@ async fn a_restored_device_asks_thirty_days_and_receives_history() {
     .unwrap();
     assert_eq!(report.state, OutgoingShareState::Done);
     assert_eq!(report.imported, 1, "only the message inside thirty days");
-    assert!(message_origin(&requester, 1).is_some());
-    assert!(message_origin(&requester, 2).is_none());
+    assert!(message_origin(&requester, &friend, 1).is_some());
+    assert!(message_origin(&requester, &friend, 2).is_none());
 
     // A standing acceptance whose stored event is missing is not a reason to serve a grant.
     let friendships = crate::relationship_authoring::standing_friendships(

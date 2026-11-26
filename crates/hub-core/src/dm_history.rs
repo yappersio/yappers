@@ -751,17 +751,24 @@ impl DmHistoryEdit {
     }
 }
 
-/// `target` was deleted for everyone.
+/// `target` was deleted for everyone. `direction` is the side that authored
+/// the deleted message: `SENT` for the account itself, `RECEIVED` for the
+/// peer. A sibling applies the delete only to a message of that side.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmHistoryDelete {
     pub target: DeliveryId,
+    pub direction: ActivityDirection,
     pub deleted_at_ms: u64,
     pub ext: OpaqueExtensions,
 }
 
 impl DmHistoryDelete {
     pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
-        if all_zero(self.target.as_bytes()) || self.deleted_at_ms == 0 {
+        if all_zero(self.target.as_bytes())
+            || self.deleted_at_ms == 0
+            || (self.direction != ActivityDirection::SENT
+                && self.direction != ActivityDirection::RECEIVED)
+        {
             return Err(DmHistoryShapeError::InvalidEntry);
         }
         Ok(())

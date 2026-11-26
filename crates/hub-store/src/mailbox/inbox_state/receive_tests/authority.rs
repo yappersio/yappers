@@ -13,6 +13,7 @@ fn changed_peer_or_local_authority_invalidates_prepared_receive_before_effects()
             &hub_core::direct_message::DirectMessage::encode_text(
                 "authority compare and set",
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
         );
@@ -92,8 +93,17 @@ fn a_new_peer_device_with_valid_carried_authority_reaches_visible_history_offlin
         &new_device,
         manifest,
         f.local.manifest(),
-        metadata(47, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
-        &hub_core::direct_message::DirectMessage::encode_text("new offline device", None).unwrap(),
+        bound_metadata(
+            f.peer.account(),
+            47,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        ),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "new offline device",
+            None,
+            crate::dm_id_fixtures::fixture_salt(47),
+        )
+        .unwrap(),
         &mut Entropy(134),
     )
     .unwrap();

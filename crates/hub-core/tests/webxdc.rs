@@ -128,6 +128,7 @@ fn an_app_instance_is_a_plain_attachment_to_a_build_that_ignores_its_extension()
     };
     let body = DirectMessageAttachments {
         version: WireVersion::new(),
+        id_salt: [12; 16],
         reply_to: None,
         text: DirectMessageAttachmentsText::new(String::new()).unwrap(),
         attachments: BoundedVec::new(vec![attachment.clone()]).unwrap(),

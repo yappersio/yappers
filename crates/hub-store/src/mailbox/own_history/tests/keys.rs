@@ -52,7 +52,7 @@ fn absent_snapshot_target_acks_not_addressed_without_holder_evidence() {
         fixture
             .store
             .message_archive()
-            .message(account, DeliveryId::from_bytes([61; 16]))
+            .message(account, crate::dm_id_fixtures::bound_id(account, 61))
             .unwrap()
             .is_none()
     );

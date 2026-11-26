@@ -49,9 +49,6 @@ pub struct AccountBackupStatusResponse {
     held_bytes: u64,
     /// No buddy proved it holds the newest backup within the last 14 days.
     unverified: bool,
-    /// Restored without the earlier backup: friends keep that one and refuse this device's
-    /// backups until the person replaces it (HUNT-recovery-1).
-    old_backups_kept: bool,
 }
 
 /// What one trust change did, so a no-op is visible instead of silent.
@@ -124,7 +121,6 @@ impl DesktopState {
             .backup_buddies_status()
             .map_err(|_| error("backup_status_unavailable"))?;
         let own = status.own_backup;
-        let old_backups_kept = status.old_backups_kept;
         let buddies = status
             .buddies
             .into_iter()
@@ -164,18 +160,7 @@ impl DesktopState {
             held_for_others,
             held_bytes,
             unverified,
-            old_backups_kept,
         })
-    }
-
-    /// The person confirmed that this restored device's backups replace the earlier backup
-    /// their friends hold; refused when there is no such earlier backup to replace.
-    pub(crate) fn replace_old_backups(&self) -> Result<(), Error> {
-        if hub_app::run_store_work(|| self.app.replace_old_backups_with_fresh_start()) {
-            Ok(())
-        } else {
-            Err(error("backup_status_unavailable"))
-        }
     }
 
     /// Trusts or stops trusting each of `peers` with this account's backup, under one root

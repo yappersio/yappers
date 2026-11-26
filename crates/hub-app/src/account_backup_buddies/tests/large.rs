@@ -116,16 +116,16 @@ async fn a_full_size_backup_is_held_and_served_and_a_full_disk_refuses_it_cleanl
         .unwrap()
         .unwrap();
     assert_eq!(held, first);
-    let (_, fetched) = bounded(protocol::fetch_held_copy(
+    let fetched = bounded(protocol::fetch_held_copies(
         owner_server.node.endpoint(),
         friend_server.node.endpoint().addr(),
         owner_root.root(),
         owner_server.node.identity().iroh_endpoint_id(),
     ))
     .await
-    .unwrap()
     .unwrap();
-    assert_eq!(fetched, first);
+    assert_eq!(fetched.len(), 1);
+    assert_eq!(fetched[0].1, first);
     owner_root.lock();
     bounded(friend_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;

@@ -58,7 +58,7 @@ use super::super::{
     carrier::{carrier_mark_in_write, note_subject_in_write},
     history::{LogSubject, append_log_in_write},
 };
-use super::{TestEntropy, text_body};
+use super::{TestEntropy, bound_id, fixture_salt, resalted, salted, text_body};
 
 const PEER_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -145,6 +145,7 @@ impl Fixture {
             self.peer,
             &[],
             &self.device,
+            content_type,
             plaintext,
             at_ms,
             completes,
@@ -179,7 +180,12 @@ impl Fixture {
         self.send(
             store,
             hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-            &text_body(text),
+            // The seed fixes the salt, so the same seed sends the same delivery.
+            &resalted(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                &text_body(text),
+                fixture_salt(seed),
+            ),
             at_ms,
             None,
             carry,
@@ -262,11 +268,15 @@ impl Fixture {
                     sibling_device_generation: 1,
                     peer_account_id: self.peer,
                     direction: LocalMessageDirection::Incoming,
-                    delivery_id: DeliveryId::from_bytes([marker; 16]),
+                    delivery_id: bound_id(self.peer, marker),
                     packet_id: PacketId::from_bytes([marker; 32]),
                     created_at_ms,
                     content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                    body: &text_body("copied incoming"),
+                    body: &salted(
+                        bound_id(self.peer, marker),
+                        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                        &text_body("copied incoming"),
+                    ),
                 },
                 created_at_ms + 1,
                 &mut TestEntropy(marker),
@@ -545,13 +555,18 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
     let fixture = Fixture::new();
     let store = fixture.open(directory.path());
 
-    let plaintext = text_body("from the peer");
+    let incoming = bound_id(fixture.peer, 0x21);
+    let plaintext = salted(
+        incoming,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &text_body("from the peer"),
+    );
     let envelope = encrypt_packet(
         &fixture.peer_device,
         &fixture.peer_manifest,
         &fixture.manifest,
         PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([0x21; 16]),
+            delivery_id: incoming,
             delivery_revision: 0,
             packet_seq: 1,
             created_at_ms: 1_000,
@@ -616,7 +631,7 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
     assert!(head_after_inbox > 0);
 
     let archive = store.message_archive();
-    let sent = DeliveryId::from_bytes([0x31; 16]);
+    let sent = bound_id(fixture.account, 0x31);
     assert!(matches!(
         archive
             .admit_copied(
@@ -631,7 +646,11 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
                     packet_id: PacketId::from_bytes([0x31; 32]),
                     created_at_ms: 3_000,
                     content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                    body: &text_body("a sibling sent this"),
+                    body: &salted(
+                        sent,
+                        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                        &text_body("a sibling sent this")
+                    ),
                 },
                 3_001,
                 &mut TestEntropy(0x32),
@@ -689,6 +708,7 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
                 fixture.peer,
                 &DmHistoryDelete {
                     target: sent,
+                    direction: hub_core::wire::ActivityDirection::SENT,
                     deleted_at_ms: 3_400,
                     ext: Default::default(),
                 },

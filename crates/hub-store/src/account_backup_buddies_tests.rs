@@ -133,17 +133,30 @@ fn held_copies_only_move_forward_and_conflicts_keep_the_last_valid_copy() {
     buddies
         .hold(local.account_id(), owner(), &next, 10)
         .unwrap();
-    assert!(matches!(
-        buddies.hold(local.account_id(), owner(), &base, 11),
-        Err(BackupBuddyStoreError::Rollback)
-    ));
+    // A5: an older copy that does not build on the held one takes the second slot; the
+    // chained copy stays.
     assert_eq!(
         buddies
-            .hold(local.account_id(), owner(), &next, 12)
+            .hold(local.account_id(), owner(), &base, 11)
             .unwrap(),
-        HoldOutcome::AlreadyHeld
+        HoldOutcome::Installed
     );
+    for (file, at) in [(&next, 12), (&base, 13)] {
+        assert_eq!(
+            buddies.hold(local.account_id(), owner(), file, at).unwrap(),
+            HoldOutcome::AlreadyHeld
+        );
+    }
+    let held = buddies.held_files(owner()).unwrap();
+    assert_eq!(held.chained.unwrap().1, next);
+    assert_eq!(held.other.unwrap().1, base);
     assert_eq!(buddies.held_file(owner()).unwrap().unwrap().1, next);
+    // A revocation drops both copies.
+    assert!(buddies.drop_held(owner()).unwrap());
+    assert_eq!(
+        buddies.held_files(owner()).unwrap(),
+        HeldBackupFiles::default()
+    );
     let fresh_dir = tempfile::tempdir().unwrap();
     let fresh = Store::open(Some(fresh_dir.path())).unwrap();
     mutual(&fresh, &local);
@@ -609,49 +622,4 @@ fn equal_sequence_statements_converge_independently_of_arrival_order() {
                 .own_granted()
         );
     }
-}
-
-/// #58/#59 data-loss rule: a copy replaces the held one only when it builds on a version at
-/// least as new, or the owner chose a fresh start; size plays no part.
-#[test]
-fn only_a_copy_that_builds_on_the_held_one_or_a_fresh_start_replaces_it() {
-    use hub_core::{
-        account_backup::{AccountBackupExt, AccountBackupVersion},
-        ids::DeviceId,
-    };
-    let version = |counter| AccountBackupVersion {
-        counter,
-        author_device_id: DeviceId::from_bytes([1; 32]),
-    };
-    let held = version(5);
-    assert!(!AccountBackupExt::default().may_replace(held));
-    let stale = AccountBackupExt {
-        based_on: Some(version(4)),
-        ..Default::default()
-    };
-    assert!(
-        !stale.may_replace(held),
-        "a device that never saw the held copy"
-    );
-    let builds = AccountBackupExt {
-        based_on: Some(version(5)),
-        ..Default::default()
-    };
-    assert!(builds.may_replace(held));
-    let fresh = AccountBackupExt {
-        fresh_start: Some(()),
-        ..Default::default()
-    };
-    assert!(fresh.may_replace(held));
-    // RS-2: the whole version counts. A copy built on another device's equal counter never
-    // saw the held copy; one built on a later device of the same counter did.
-    let other_device = |byte| AccountBackupExt {
-        based_on: Some(AccountBackupVersion {
-            counter: 5,
-            author_device_id: DeviceId::from_bytes([byte; 32]),
-        }),
-        ..Default::default()
-    };
-    assert!(!other_device(0).may_replace(held));
-    assert!(other_device(2).may_replace(held));
 }

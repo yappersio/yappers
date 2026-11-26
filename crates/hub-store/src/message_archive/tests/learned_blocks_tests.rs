@@ -27,10 +27,12 @@ fn learn(store: &Store, account: AccountId, peer: AccountId) {
     write.commit().unwrap();
 }
 
-fn reaction(target: u8, reactor: AccountId) -> DmHistoryReaction {
+fn reaction(target: DeliveryId, reactor: AccountId) -> DmHistoryReaction {
+    let mut reaction_delivery = *target.as_bytes();
+    reaction_delivery[0] ^= 0x50;
     DmHistoryReaction {
-        target: DeliveryId::from_bytes([target; 16]),
-        reaction_delivery_id: DeliveryId::from_bytes([target + 50; 16]),
+        target,
+        reaction_delivery_id: DeliveryId::from_bytes(reaction_delivery),
         reactor,
         emoji: ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap(),
         present: true,
@@ -59,14 +61,14 @@ fn a_late_block_interval_removes_the_earlier_sibling_copy_and_peer_changes() {
     }
     let edit = DmHistoryEdit {
         edited_at_ms: DURING,
-        ..edit(42, Some(ActivityDirection::RECEIVED))
+        ..edit(peer, 42, Some(ActivityDirection::RECEIVED))
     };
     assert!(
         archive
             .admit_copied_edit(&device, account, peer, &edit, END + 1, &mut TestEntropy(1))
             .unwrap()
     );
-    for (target, reactor) in [(43, peer), (42, account)] {
+    for (target, reactor) in [(bound_id(account, 43), peer), (bound_id(peer, 42), account)] {
         assert!(
             archive
                 .admit_copied_reaction(
@@ -84,20 +86,14 @@ fn a_late_block_interval_removes_the_earlier_sibling_copy_and_peer_changes() {
         &store,
         account,
         peer,
-        DeliveryId::from_bytes([46; 16]),
+        bound_id(peer, 46),
         DURING
     ));
     let before = archive.page_at(account, peer, None, 20, END + 2).unwrap();
     assert_eq!(before.messages.len(), 3);
     assert_eq!(before.edits.len(), 1);
-    for target in [42, 43] {
-        assert_eq!(
-            archive
-                .reactions(account, peer, DeliveryId::from_bytes([target; 16]))
-                .unwrap()
-                .len(),
-            1
-        );
+    for target in [bound_id(peer, 42), bound_id(account, 43)] {
+        assert_eq!(archive.reactions(account, peer, target).unwrap().len(), 1);
     }
 
     learn(&store, account, peer);
@@ -107,17 +103,17 @@ fn a_late_block_interval_removes_the_earlier_sibling_copy_and_peer_changes() {
         after
             .messages
             .iter()
-            .all(|m| m.delivery_id != DeliveryId::from_bytes([41; 16]))
+            .all(|m| m.delivery_id != bound_id(peer, 41))
     );
     assert!(after.edits.is_empty());
     assert!(
         archive
-            .reactions(account, peer, DeliveryId::from_bytes([43; 16]))
+            .reactions(account, peer, bound_id(account, 43))
             .unwrap()
             .is_empty()
     );
     let own = archive
-        .reactions(account, peer, DeliveryId::from_bytes([42; 16]))
+        .reactions(account, peer, bound_id(peer, 42))
         .unwrap();
     assert_eq!(own.len(), 1);
     assert_eq!(own[0].reactor(), account);
@@ -158,7 +154,7 @@ fn a_late_block_interval_removes_the_earlier_sibling_copy_and_peer_changes() {
     assert_eq!(
         reopened
             .message_archive()
-            .reactions(account, peer, DeliveryId::from_bytes([42; 16]))
+            .reactions(account, peer, bound_id(peer, 42))
             .unwrap()
             .len(),
         1
@@ -207,10 +203,11 @@ fn learning_the_interval_keeps_outside_times_own_items_and_other_conversations()
         .unwrap();
     let mut deliveries: Vec<_> = page.messages.iter().map(|m| m.delivery_id).collect();
     deliveries.sort();
-    assert_eq!(
-        deliveries,
-        [1, 4, 5].map(|n| DeliveryId::from_bytes([n; 16]))
-    );
+    assert_eq!(deliveries, {
+        let mut expected = [bound_id(peer, 1), bound_id(peer, 4), bound_id(account, 5)];
+        expected.sort();
+        expected
+    });
     assert_eq!(
         store
             .message_archive()
@@ -232,7 +229,7 @@ fn learning_an_interval_removes_blocked_pending_changes_before_their_target_arri
     let archive = store.message_archive();
     let edit = DmHistoryEdit {
         edited_at_ms: DURING,
-        ..edit(44, Some(ActivityDirection::RECEIVED))
+        ..edit(peer, 44, Some(ActivityDirection::RECEIVED))
     };
     archive
         .admit_copied_edit(&device, account, peer, &edit, END + 1, &mut TestEntropy(3))
@@ -242,7 +239,7 @@ fn learning_an_interval_removes_blocked_pending_changes_before_their_target_arri
             &device,
             account,
             peer,
-            &reaction(44, peer),
+            &reaction(bound_id(peer, 44), peer),
             END + 1,
             &mut TestEntropy(4),
         )
@@ -254,7 +251,7 @@ fn learning_an_interval_removes_blocked_pending_changes_before_their_target_arri
             account_id: account,
             peer_account_id: peer,
             author_account_id: peer,
-            target: DeliveryId::from_bytes([45; 16]),
+            target: bound_id(peer, 45),
             delete_delivery_id: DeliveryId::from_bytes([95; 16]),
             deleted_at_ms: DURING,
             admitted_at_ms: END + 1,
@@ -286,7 +283,7 @@ fn learning_an_interval_removes_blocked_pending_changes_before_their_target_arri
     assert!(page.edits.is_empty());
     assert!(
         archive
-            .reactions(account, peer, DeliveryId::from_bytes([44; 16]))
+            .reactions(account, peer, bound_id(peer, 44))
             .unwrap()
             .is_empty()
     );

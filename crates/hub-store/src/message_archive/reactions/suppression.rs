@@ -100,7 +100,8 @@ fn read_suppression(
         if proof.peer_account_id != message.peer_account_id {
             return Err(MessageArchiveStoreError::DeliveryConflict);
         }
-        // PM-16: a sibling's delete of a DM arriving incoming was the peer's; written while
+        // F1: a sibling's delete suppresses only a message of the side that wrote the deleted
+        // one. PM-16: a sibling's delete of a DM arriving incoming was the peer's; written while
         // this account blocked the peer, it keeps nothing out, and the write drops it
         // (`drop_blocked_copied_delete_in_write`).
         let blocked = message.direction == LocalMessageDirection::Incoming
@@ -110,7 +111,7 @@ fn read_suppression(
                 message.peer_account_id,
                 proof.deleted_at_ms,
             )?;
-        if !blocked {
+        if !blocked && proof.author_account_id == message.author {
             return Ok(Some(PreparedReactionSuppression::Copied(
                 value.value().to_vec(),
             )));

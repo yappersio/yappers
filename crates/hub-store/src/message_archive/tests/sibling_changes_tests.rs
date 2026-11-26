@@ -29,11 +29,22 @@ fn copied(
                 sibling_device_generation: 1,
                 peer_account_id: peer,
                 direction,
-                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                delivery_id: bound_id(
+                    if direction == LocalMessageDirection::Outgoing {
+                        account
+                    } else {
+                        peer
+                    },
+                    marker,
+                ),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &text_body("copied text"),
+                body: &resalted(
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &text_body("copied text"),
+                    fixture_salt(marker),
+                ),
             },
             10_000 + u64::from(marker),
             &mut TestEntropy(marker),
@@ -41,9 +52,9 @@ fn copied(
         .unwrap()
 }
 
-fn edit(target: u8, direction: Option<ActivityDirection>) -> DmHistoryEdit {
+fn edit(author: AccountId, target: u8, direction: Option<ActivityDirection>) -> DmHistoryEdit {
     DmHistoryEdit {
-        target: DeliveryId::from_bytes([target; 16]),
+        target: bound_id(author, target),
         edit_delivery_id: DeliveryId::from_bytes([target + 10; 16]),
         edit_packet_id: PacketId::from_bytes([target + 10; 32]),
         edited_at_ms: 2_000,
@@ -70,6 +81,7 @@ fn copied_delete(
             peer,
             &DmHistoryDelete {
                 target,
+                direction: fixture_side(peer, target),
                 deleted_at_ms,
                 ext: Default::default(),
             },
@@ -167,7 +179,7 @@ fn copied_reads_are_monotonic_and_apply_to_late_backfill_after_restart() {
             })
             .map(|message| message.delivery_id())
             .collect::<Vec<_>>(),
-        vec![DeliveryId::from_bytes([1; 16])]
+        vec![bound_id(peer, 1)]
     );
     assert!(archive.apply_copied_read(account, peer, 600).unwrap());
     drop(store);
@@ -302,12 +314,12 @@ fn copied_pending_edit_keeps_known_direction_and_replays_without_log_or_order_ec
     let device = test_device(75);
     let (account, peer) = (test_account(75), test_account(76));
     let archive = store.message_archive();
-    let legacy = edit(1, None);
+    let legacy = edit(peer, 1, None);
     assert!(matches!(
         archive.admit_copied_edit(&device, account, peer, &legacy, 3_000, &mut TestEntropy(1)),
         Err(MessageArchiveStoreError::CopiedEditNeedsOriginal)
     ));
-    let incoming = edit(1, Some(ActivityDirection::RECEIVED));
+    let incoming = edit(peer, 1, Some(ActivityDirection::RECEIVED));
     assert!(
         archive
             .admit_copied_edit(
@@ -371,7 +383,7 @@ fn copied_pending_edit_keeps_known_direction_and_replays_without_log_or_order_ec
             .unwrap()
     );
     assert_eq!(reopened.message_archive().history_log().unwrap(), head);
-    let mismatch = edit(1, Some(ActivityDirection::SENT));
+    let mismatch = edit(peer, 1, Some(ActivityDirection::SENT));
     assert!(matches!(
         reopened.message_archive().admit_copied_edit(
             &device,
@@ -393,7 +405,8 @@ fn copied_delete_before_original_is_bound_to_its_peer_and_survives_replay_and_re
     let device = test_device(77);
     let (account, peer, wrong_peer) = (test_account(77), test_account(78), test_account(79));
     let body = DmHistoryDelete {
-        target: DeliveryId::from_bytes([1; 16]),
+        target: bound_id(account, 1),
+        direction: hub_core::wire::ActivityDirection::SENT,
         deleted_at_ms: 2_000,
         ext: Default::default(),
     };
@@ -439,7 +452,7 @@ fn copied_delete_before_original_is_bound_to_its_peer_and_survives_replay_and_re
                 &device,
                 account,
                 peer,
-                &edit(1, Some(ActivityDirection::SENT)),
+                &edit(account, 1, Some(ActivityDirection::SENT)),
                 5_000,
                 &mut TestEntropy(5)
             )
@@ -471,7 +484,8 @@ fn bounded_repair_restores_sibling_subject_indexes_without_losing_watermarks_or_
     let store = Store::open(Some(directory.path())).unwrap();
     let (account, peer) = (test_account(82), test_account(83));
     let body = DmHistoryDelete {
-        target: DeliveryId::from_bytes([1; 16]),
+        target: bound_id(account, 1),
+        direction: hub_core::wire::ActivityDirection::SENT,
         deleted_at_ms: 2_000,
         ext: Default::default(),
     };
@@ -599,7 +613,7 @@ fn deleting_an_unrelated_archived_dm_keeps_the_read_cursor() {
             &store,
             account,
             target_peer,
-            DeliveryId::from_bytes([marker; 16]),
+            bound_id(target_peer, marker),
             5_000,
         ));
         assert_eq!(read_through(&store).read_through_seq, Some(cursor));
@@ -615,7 +629,7 @@ fn deleting_an_unrelated_archived_dm_keeps_the_read_cursor() {
         &reopened,
         account,
         peer,
-        DeliveryId::from_bytes([2; 16]),
+        bound_id(peer, 2),
         5_000,
     ));
     assert_eq!(read_through(&reopened).read_through_seq, None);
@@ -661,10 +675,10 @@ fn copied_peer_items_written_during_a_block_are_never_shown() {
     .unwrap();
     write.commit().unwrap();
     let archive = store.message_archive();
-    let delivery = |marker: u8| DeliveryId::from_bytes([marker; 16]);
+    let delivery = |marker: u8| bound_id(peer, marker);
     let edit_at = |target: u8, edited_at_ms: u64| DmHistoryEdit {
         edited_at_ms,
-        ..edit(target, Some(ActivityDirection::RECEIVED))
+        ..edit(peer, target, Some(ActivityDirection::RECEIVED))
     };
 
     let before = copied(
@@ -801,5 +815,79 @@ fn copied_peer_items_written_during_a_block_are_never_shown() {
             (900_000, Some("edited".to_owned())),
             (DURING, None)
         ]
+    );
+}
+
+/// F1: a sibling's delete names the side that wrote the deleted message. One of the other
+/// side never removes a held message, and its copied tombstone never suppresses the
+/// account's own message arriving later; the own side's delete still removes it.
+#[test]
+fn a_sibling_delete_of_the_other_side_never_removes_or_suppresses_the_own_message() {
+    let device = test_device(91);
+    let (account, peer) = (test_account(91), test_account(92));
+    let own = bound_id(account, 1);
+    let peer_side = DmHistoryDelete {
+        target: own,
+        direction: ActivityDirection::RECEIVED,
+        deleted_at_ms: 2_000,
+        ext: Default::default(),
+    };
+
+    let holding = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(holding.path())).unwrap();
+    assert!(matches!(
+        copied(
+            &store,
+            &device,
+            account,
+            peer,
+            1,
+            1_000,
+            LocalMessageDirection::Outgoing
+        ),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    assert!(
+        !store
+            .message_archive()
+            .admit_copied_delete(account, peer, &peer_side, 3_000)
+            .unwrap()
+    );
+    assert!(
+        store
+            .message_archive()
+            .message(account, own)
+            .unwrap()
+            .is_some()
+    );
+    assert!(copied_delete(&store, account, peer, own, 2_500));
+    assert!(
+        store
+            .message_archive()
+            .message(account, own)
+            .unwrap()
+            .is_none()
+    );
+
+    let catching_up = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(catching_up.path())).unwrap();
+    assert!(
+        store
+            .message_archive()
+            .admit_copied_delete(account, peer, &peer_side, 3_000)
+            .unwrap()
+    );
+    let outcome = copied(
+        &store,
+        &device,
+        account,
+        peer,
+        1,
+        1_000,
+        LocalMessageDirection::Outgoing,
+    );
+    assert!(
+        matches!(outcome, MessageArchiveInsertOutcome::Inserted { .. }),
+        "{outcome:?}"
     );
 }

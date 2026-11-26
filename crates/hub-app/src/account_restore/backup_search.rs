@@ -4,10 +4,8 @@
 //!
 //! - **Open.** [`HubApp::open_restore_backup_search`] at Ready writes the store's search window
 //!   (when it opened, until when it runs: [`SEARCH_WINDOW_MS`]). A missing or unreadable window
-//!   looks for nothing, but a restored device that adopted nothing keeps its backups held back
-//!   on it (HUNT-recovery-3); the person can always replace the old copies explicitly
-//!   ([`HubApp::replace_old_backups_with_fresh_start`]). The UI holds the person on the
-//!   restore step and offers [`HubApp::skip_restore_backup_search`] at any time.
+//!   looks for nothing. The UI holds the person on the restore step and offers
+//!   [`HubApp::skip_restore_backup_search`] at any time.
 //! - **Look.** While open, the account network serves the restore rendezvous on its endpoint
 //!   (`AccountProtocolServer`) and keeps the restore locator live for the whole window: a
 //!   [`RESTORE_LOCATOR_MAX_LIFETIME_MS`] record renewed about hourly ([`RENEW_EVERY`]), at the
@@ -15,7 +13,10 @@
 //!   locator secrets, never the root.
 //! - **Install.** A friend's hint is answered with the base `retrieve_backup_for_restore`; the
 //!   first verified copy waits [`INSTALL_GRACE`] for newer ones, then the base
-//!   `adopt_account_backup` installs the newest. Its preferences wait for the embedder
+//!   `adopt_account_backup` installs the newest. A5: a friend serves both copies it holds,
+//!   and every verified copy found is merged after the install
+//!   ([`HubApp::merge_found_restore_copies`]), so the copy the journal passed over is never
+//!   lost. Its preferences wait for the embedder
 //!   ([`HubApp::restore_backup_preferences`]) until it finishes that adoption. RS-2: the search
 //!   stays open for its window after an install, and a later copy of a higher verified version
 //!   is adopted too (adoption merges), so the first answer never hides a newer copy.
@@ -25,8 +26,8 @@
 //!   [`HubApp::install_found_restore_backup`] or [`HubApp::decline_restore_backup`]).
 //! - **Start empty (#179).** [`HubApp::start_account_restore_empty`] marks the window
 //!   `started_empty`: the search no longer holds the person on the restore step, but it keeps
-//!   looking, installs a found copy as before and keeps this device's backups back. Unlike a
-//!   skip it is no fresh start, so no backup of the empty account replaces a friend's copy.
+//!   looking and installs a found copy as before. Unlike a skip it is no fresh start: a backup
+//!   of the empty account takes a friend's second slot, never the chained copy (A5).
 //! - **Root.** The words' root stays open after Ready for the foreground window only
 //!   ([`release_root_after_window`]); later the root opens for one retrieve or install and is
 //!   locked again, as at every network start. A root that does not open without the person
@@ -66,6 +67,48 @@ pub(crate) const INSTALL_GRACE: Duration = Duration::from_secs(5);
 /// #59: how soon an accepted friend is asked again for this account's backup.
 const FRIEND_ASK_EVERY: Duration = Duration::from_secs(60);
 const MAX_RETRIEVES: usize = 4;
+
+/// Where a retrieve came from: the search's own ask over a friend's known addresses, or a
+/// friend's offer answering the locator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetrieveKind {
+    Direct,
+    Offered,
+}
+
+/// The retrieves in flight, counted per kind. A friend that answers the locator is reachable
+/// now, so its offer never waits behind direct asks to stale addresses: each kind has its own
+/// [`MAX_RETRIEVES`] slots.
+#[derive(Debug, Default)]
+struct RetrieveSlots {
+    direct: usize,
+    offered: usize,
+}
+
+impl RetrieveSlots {
+    fn free(&self, kind: RetrieveKind) -> bool {
+        match kind {
+            RetrieveKind::Direct => self.direct < MAX_RETRIEVES,
+            RetrieveKind::Offered => self.offered < MAX_RETRIEVES,
+        }
+    }
+
+    fn count(&mut self, kind: RetrieveKind) -> &mut usize {
+        match kind {
+            RetrieveKind::Direct => &mut self.direct,
+            RetrieveKind::Offered => &mut self.offered,
+        }
+    }
+
+    fn take(&mut self, kind: RetrieveKind) {
+        *self.count(kind) += 1;
+    }
+
+    fn give_back(&mut self, kind: RetrieveKind) {
+        let count = self.count(kind);
+        *count = count.saturating_sub(1);
+    }
+}
 const REACHABLE_WAIT: Duration = Duration::from_secs(10);
 /// How soon the locator is published again, drawn in this range: well inside its lifetime.
 pub(crate) const RENEW_EVERY: (Duration, Duration) =
@@ -176,6 +219,9 @@ pub(crate) struct SearchState {
     /// R-M1: the ciphertext hashes of copies this build can never adopt (a plaintext it
     /// cannot read, another owner, a conflict): never journaled again, so the search moves on.
     unusable: Mutex<std::collections::BTreeSet<[u8; 32]>>,
+    /// A5: every verified copy a friend served during this restore, by ciphertext hash, until
+    /// it is merged after an install ([`HubApp::merge_found_restore_copies`]).
+    found: Mutex<std::collections::BTreeMap<[u8; 32], Vec<u8>>>,
 }
 
 impl SearchState {
@@ -192,6 +238,68 @@ impl SearchState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(ciphertext_hash);
+    }
+
+    fn found(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<[u8; 32], Vec<u8>>> {
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl HubApp {
+    /// A5: keeps a verified copy a friend served during this restore for the merge after the
+    /// install, whichever copy the journal keeps.
+    pub(crate) fn keep_found_restore_copy(&self, ciphertext_hash: [u8; 32], blob: Vec<u8>) {
+        self.account_restore
+            .search
+            .found()
+            .insert(ciphertext_hash, blob);
+    }
+
+    /// A5: merges every copy found during this restore other than `adopted` (the journal copy
+    /// just installed): a merge only adds what this device lacks, so the copy the journal
+    /// passed over -- a friend's second copy, or an older one -- still restores what only it
+    /// holds. A merged copy, or one this build can never read, is dropped; any other failure
+    /// keeps it for the next install. Returns how many merged.
+    pub(crate) fn merge_found_restore_copies(
+        &self,
+        root: &RootVaultSession,
+        adopted: Option<[u8; 32]>,
+    ) -> usize {
+        let found = std::mem::take(&mut *self.account_restore.search.found());
+        let mut merged = 0;
+        for (ciphertext_hash, blob) in found {
+            if Some(ciphertext_hash) == adopted {
+                continue;
+            }
+            match self.merge_account_backup(root, &blob) {
+                Ok(adoption) => {
+                    merged += 1;
+                    tracing::info!(
+                        version = adoption.version.counter,
+                        contacts = adoption.contacts,
+                        spaces = adoption.spaces,
+                        "restore: merged another copy a friend held"
+                    );
+                }
+                Err(error) if never_adoptable(&error) => {
+                    tracing::warn!(?error, "restore: a found copy cannot be merged here");
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "restore: a found copy was not merged yet");
+                    self.keep_found_restore_copy(ciphertext_hash, blob);
+                }
+            }
+        }
+        merged
+    }
+
+    fn has_found_restore_copies(&self) -> bool {
+        !self.account_restore.search.found().is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_found_restore_copies_for_test(&self) -> usize {
+        self.account_restore.search.found().len()
     }
 }
 
@@ -374,6 +482,7 @@ impl HubApp {
             return Ok(false);
         };
         let adoption = self.adopt_account_backup(Some(root), pending.blob())?;
+        self.merge_found_restore_copies(root, Some(adoption.ciphertext_hash));
         self.installed_restore_backup(adoption);
         Ok(true)
     }
@@ -402,6 +511,7 @@ impl HubApp {
             return Ok(false);
         }
         let adoption = self.adopt_account_backup(Some(root), pending.blob())?;
+        self.merge_found_restore_copies(root, Some(adoption.ciphertext_hash));
         self.installed_restore_backup(adoption);
         Ok(true)
     }
@@ -515,91 +625,6 @@ impl HubApp {
     pub(crate) fn restore_backup_search_open(&self, identity: LocalIdentity) -> bool {
         identity.kind() == hub_store::LocalIdentityKind::Restored
             && open_window(self, unix_now_ms_saturating()).is_some()
-    }
-
-    /// #58/#59/#179: whether this restored device still holds its own backups back: it adopted
-    /// no copy yet, and its search is open, it entered before its restore reached Ready (a
-    /// local handoff, or "Start empty"), its window is missing or unreadable, or its search
-    /// closed without adopting and without the person's fresh start. Its still empty account is
-    /// never sealed for the buddies. Once it adopted a copy, its backups build on that one;
-    /// once the person chose to replace the old copies, they go out as a fresh start.
-    pub(crate) fn restore_holds_backups(&self, identity: LocalIdentity) -> bool {
-        let account = identity.account_id();
-        let restore_unfinished = || {
-            self.store().pending_account_restore().is_ok_and(|pending| {
-                pending.is_some_and(|pending| {
-                    pending.account_id == account
-                        && pending.phase != hub_store::AccountRestoreJournalPhase::Ready
-                })
-            })
-        };
-        // HUNT-recovery-3: a window that is missing or cannot be read is no closed search; the
-        // backups stay held back until a copy is adopted or the person replaces the old ones.
-        let window_open = || match self.store().restore_backup_search_window() {
-            Ok(Some(window)) => window.until_ms > unix_now_ms_saturating(),
-            Ok(None) | Err(_) => true,
-        };
-        identity.kind() == hub_store::LocalIdentityKind::Restored
-            && !self.restore_adopted_a_copy(account)
-            && (window_open() || restore_unfinished() || self.restore_keeps_old_backups(identity))
-    }
-
-    /// Whether this account's state builds on an adopted copy (or the person's fresh start):
-    /// a restored device's own seals never count (HUNT-recovery-1).
-    fn restore_adopted_a_copy(&self, account: AccountId) -> bool {
-        self.store()
-            .own_account_backup_versions()
-            .state(account)
-            .is_ok_and(|state| state.adopted_floor.is_some())
-    }
-
-    /// HUNT-recovery-1: a device restored from the words that adopted no copy and chose no
-    /// fresh start. Its backups build on nothing, so a friend who holds the earlier backup
-    /// keeps it and refuses them until the person replaces it
-    /// ([`Self::replace_old_backups_with_fresh_start`]). While a search still looks for the
-    /// copy in the foreground, it is not offered yet.
-    pub(crate) fn restore_keeps_old_backups(&self, identity: LocalIdentity) -> bool {
-        identity.kind() == hub_store::LocalIdentityKind::Restored
-            && !self.restore_adopted_a_copy(identity.account_id())
-            && !chose_fresh_start(self)
-            && read_window(self).is_none_or(|window| {
-                window.started_empty || window.until_ms <= unix_now_ms_saturating()
-            })
-    }
-
-    /// The person's explicit choice (the UI confirms it first): this restored device's backups
-    /// replace the earlier backup their friends hold (a fresh start). The search ends and the
-    /// backups are no longer held back. Only for a restored device that adopted no copy;
-    /// returns whether the choice was recorded.
-    pub fn replace_old_backups_with_fresh_start(&self) -> bool {
-        let Ok(Some(identity)) = self.store().local_identity() else {
-            return false;
-        };
-        if identity.kind() != hub_store::LocalIdentityKind::Restored
-            || self.restore_adopted_a_copy(identity.account_id())
-        {
-            return false;
-        }
-        let window = read_window(self).unwrap_or(SearchWindow {
-            opened_ms: unix_now_ms_saturating(),
-            until_ms: 0,
-            skipped: false,
-            started_empty: false,
-        });
-        if !write_window(
-            self,
-            SearchWindow {
-                until_ms: 0,
-                skipped: true,
-                ..window
-            },
-        ) {
-            return false;
-        }
-        self.close_restore_backup_search(RestoreBackupSearchStatus::Ended { installed: false });
-        self.backup_buddy_wake.notify_one();
-        self.notify_backup_buddies_changed(identity.account_id());
-        true
     }
 }
 
@@ -890,8 +915,13 @@ async fn relink(
     Some(outcome)
 }
 
-/// Installs the copy the adoption journal holds; whether one was installed.
-async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<Option<u64>, ()> {
+/// Installs the copy the adoption journal holds, when `adopt`, then merges every other copy
+/// found (A5); the version installed, if one was.
+async fn install(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    adopt: bool,
+) -> Result<Option<u64>, ()> {
     let Some(root) = SearchRoot::open(app, identity).await else {
         return Err(());
     };
@@ -906,6 +936,9 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<Option<u6
     };
     let adopted = crate::run_store_work(move || {
         let result = (|| {
+            if !adopt {
+                return Ok(None);
+            }
             let mut last_hash = None;
             for _ in 0..4 {
                 let Some(pending) = worker.pending_account_backup_adoption().ok().flatten() else {
@@ -927,6 +960,12 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<Option<u6
                 last_hash.unwrap_or_default(),
             ))
         })();
+        if let Ok(adoption) = &result {
+            worker.merge_found_restore_copies(
+                &session,
+                adoption.as_ref().map(|adoption| adoption.ciphertext_hash),
+            );
+        }
         session.lock();
         result
     });
@@ -965,7 +1004,6 @@ fn never_adoptable(error: &crate::AccountBackupImportError) -> bool {
         error,
         crate::AccountBackupImportError::Unsupported
             | crate::AccountBackupImportError::Malformed
-            | crate::AccountBackupImportError::NoLineage
             | crate::AccountBackupImportError::OwnerMismatch
             | crate::AccountBackupImportError::Conflict
     )
@@ -1168,7 +1206,7 @@ impl HubApp {
         if outcome == RestoreBackupAskOutcome::Installed {
             self.set_search_status(Some(asking(RestoreAskPhase::Found)));
             self.set_search_status(Some(asking(RestoreAskPhase::Restoring)));
-            outcome = match install(self, identity).await {
+            outcome = match install(self, identity, true).await {
                 Ok(Some(_)) => RestoreBackupAskOutcome::Installed,
                 Ok(None) => RestoreBackupAskOutcome::NoCopy,
                 Err(()) => RestoreBackupAskOutcome::NeedsUnlock,
@@ -1229,7 +1267,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     {
         app.set_search_status(Some(status));
         if !window.skipped {
-            match or_cancel(&cancel, install(&app, search.identity)).await {
+            match or_cancel(&cancel, install(&app, search.identity, true)).await {
                 None => return,
                 Some(Ok(Some(version))) => {
                     // RS-2: the search stays open for its window; a higher version found later
@@ -1252,19 +1290,10 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let Some(mut renew_at) = or_cancel(&cancel, search.renew()).await else {
         return;
     };
-    // Rank 35, path 3: the DHT copy of the directory, which needs no project server.
-    if let Some(app) = app.upgrade() {
-        match search.registry.clone() {
-            Some(registry) => {
-                let keys = search.prepared.secrets.space_directory_dht_keys();
-                tokio::spawn(async move {
-                    super::space_dht::restore(&app, &registry, &keys).await;
-                });
-            }
-            None => tracing::info!("restore: no registry to read the DHT Space directory from"),
-        }
-    }
     let mut retrieves = JoinSet::new();
+    // The kind of each retrieve in flight, so a finished one gives back its own slot.
+    let mut slots = RetrieveSlots::default();
+    let mut kinds = std::collections::HashMap::<tokio::task::Id, RetrieveKind>::new();
     // REC-11: the proven friends the restore met before Ready, then each one this search meets.
     let mut relinks = JoinSet::new();
     if let Some(app) = app.upgrade() {
@@ -1325,15 +1354,17 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     ask_friends_at.get_or_insert(Instant::now() + Duration::from_secs(1));
                 }
             }
-            () = std::future::ready(()), if !direct.is_empty() && retrieves.len() < MAX_RETRIEVES => {
+            () = std::future::ready(()), if !direct.is_empty() && slots.free(RetrieveKind::Direct) => {
                 let (Some((candidate, holder)), Some(app)) = (direct.pop_front(), app.upgrade()) else {
                     continue;
                 };
                 let endpoint = search.endpoint.clone();
                 let identity = search.identity;
-                retrieves.spawn(async move {
+                let task = retrieves.spawn(async move {
                     (retrieve(app, endpoint, identity, candidate).await, holder)
                 });
+                slots.take(RetrieveKind::Direct);
+                kinds.insert(task.id(), RetrieveKind::Direct);
             }
             () = tokio::time::sleep_until(deadline) => {
                 if let Some(app) = app.upgrade() {
@@ -1356,7 +1387,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 let Some(next) = or_cancel(&cancel, search.renew()).await else { break };
                 renew_at = next;
             }
-            candidate = search.prepared.candidates.recv(), if retrieves.len() < MAX_RETRIEVES => {
+            candidate = search.prepared.candidates.recv(), if slots.free(RetrieveKind::Offered) => {
                 let (Some((candidate, holder)), Some(app)) = (candidate, app.upgrade()) else {
                     break;
                 };
@@ -1386,9 +1417,11 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         .await,
                     )
                 });
-                retrieves.spawn(async move {
+                let task = retrieves.spawn(async move {
                     (retrieve(app, endpoint, identity, candidate).await, holder)
                 });
+                slots.take(RetrieveKind::Offered);
+                kinds.insert(task.id(), RetrieveKind::Offered);
             }
             result = relinks.join_next(), if !relinks.is_empty() => {
                 if let Some(Ok((holder, Some(outcome)))) = result
@@ -1400,9 +1433,16 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         .remove(app.store().data_dir(), holder);
                 }
             }
-            Some(result) = retrieves.join_next(), if !retrieves.is_empty() => {
+            Some(result) = retrieves.join_next_with_id(), if !retrieves.is_empty() => {
+                let id = match &result {
+                    Ok((id, _)) => *id,
+                    Err(error) => error.id(),
+                };
+                if let Some(kind) = kinds.remove(&id) {
+                    slots.give_back(kind);
+                }
                 let Some(app) = app.upgrade() else { break };
-                match result.ok() {
+                match result.ok().map(|(_, value)| value) {
                     Some((None, holder)) => {
                         search.prepared.handler.release(holder);
                         app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
@@ -1440,10 +1480,14 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     continue;
                 }
                 let pending = pending_version(&app);
-                if installed_version.is_some_and(|done| pending.is_none_or(|next| next <= done)) {
+                let adopt =
+                    installed_version.is_none_or(|done| pending.is_some_and(|next| next > done));
+                // A5: a copy found after the install is merged even when the journal has
+                // nothing newer to install.
+                if !adopt && !app.has_found_restore_copies() {
                     continue;
                 }
-                match or_cancel(&cancel, install(&app, search.identity)).await {
+                match or_cancel(&cancel, install(&app, search.identity, adopt)).await {
                     None => break,
                     // RS-2: keep looking for a higher version until the window ends.
                     Some(Ok(Some(version))) => {
@@ -1466,6 +1510,32 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The flaky restore: direct asks to a friend's stale addresses fill every slot while the
+    /// friend itself answers the locator. Its offer still starts at once, and a finished ask
+    /// gives back only its own slot.
+    #[test]
+    fn an_offer_never_waits_behind_stale_direct_asks() {
+        let mut slots = RetrieveSlots::default();
+        for _ in 0..MAX_RETRIEVES {
+            assert!(slots.free(RetrieveKind::Direct));
+            slots.take(RetrieveKind::Direct);
+        }
+        assert!(!slots.free(RetrieveKind::Direct), "direct asks are bounded");
+        for _ in 0..MAX_RETRIEVES {
+            assert!(
+                slots.free(RetrieveKind::Offered),
+                "an offer waited behind direct asks"
+            );
+            slots.take(RetrieveKind::Offered);
+        }
+        assert!(!slots.free(RetrieveKind::Offered), "offers are bounded too");
+        slots.give_back(RetrieveKind::Direct);
+        assert!(slots.free(RetrieveKind::Direct));
+        assert!(!slots.free(RetrieveKind::Offered));
+        slots.give_back(RetrieveKind::Offered);
+        assert!(slots.free(RetrieveKind::Offered));
+    }
 
     fn journaled_search() -> (
         tempfile::TempDir,
@@ -1572,7 +1642,7 @@ mod tests {
             device: unlocked.duplicate_vault_session().unwrap(),
             nonce: [7; 32],
         }));
-        assert_eq!(install(&app, identity).await, Ok(None));
+        assert_eq!(install(&app, identity, true).await, Ok(None));
         assert!(
             app.pending_account_backup_adoption().unwrap().is_none(),
             "the copy that can never be adopted leaves the journal"
@@ -1596,7 +1666,7 @@ mod tests {
             .unwrap()
             .backup_version
             .counter;
-        assert_eq!(install(&app, identity).await, Ok(Some(version)));
+        assert_eq!(install(&app, identity, true).await, Ok(Some(version)));
     }
 
     /// HUNT-sync-backup-9: after an install the open search window does not re-download every

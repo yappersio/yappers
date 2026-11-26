@@ -26,11 +26,29 @@ fn copied(
                 sibling_device_generation: 1,
                 peer_account_id: peer,
                 direction,
-                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                delivery_id: bound_id(
+                    if direction == LocalMessageDirection::Outgoing {
+                        account
+                    } else {
+                        peer
+                    },
+                    marker,
+                ),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms: created,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &text_body("clock bounded"),
+                body: &salted(
+                    bound_id(
+                        if direction == LocalMessageDirection::Outgoing {
+                            account
+                        } else {
+                            peer
+                        },
+                        marker,
+                    ),
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &text_body("clock bounded"),
+                ),
             },
             admitted,
             &mut TestEntropy(marker),
@@ -120,7 +138,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
         ),
         MessageArchiveInsertOutcome::Deleted
     );
-    let target = DeliveryId::from_bytes([5; 16]);
+    let target = bound_id(account, 5);
     store
         .message_archive()
         .admit_copied_delete(
@@ -128,6 +146,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
             peer,
             &DmHistoryDelete {
                 target,
+                direction: hub_core::wire::ActivityDirection::SENT,
                 deleted_at_ms: 1_020,
                 ext: Default::default(),
             },

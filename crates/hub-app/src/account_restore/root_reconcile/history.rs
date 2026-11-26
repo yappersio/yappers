@@ -22,7 +22,15 @@ pub(in crate::account_restore) async fn refresh_initialized_history(
     cancel: &CancellationToken,
 ) -> Result<(), AccountRestoreReason> {
     let stores = crate::account_restore::mailbox::source_ids(app, identity.account_id()).await?;
-    let gathered = crate::account_restore::mailbox::gather(app, keys, endpoint, &stores).await?;
+    let locator = app
+        .account_restore
+        .sibling
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let gathered =
+        crate::account_restore::mailbox::gather(app, keys, endpoint, &stores, locator.as_ref())
+            .await?;
     let uncertainty = gathered.uncertainty();
     if gathered.candidates.is_empty() {
         return Err(uncertainty.unwrap_or(AccountRestoreReason::HistoryNotFound));

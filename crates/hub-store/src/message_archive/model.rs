@@ -380,10 +380,11 @@ pub enum MessageArchiveHistoryEntry {
         history_seq: u64,
         edit: ArchivedEdit,
     },
-    /// A DM deleted for everyone.
+    /// A DM deleted for everyone; `author_account_id` wrote the deleted DM.
     Delete {
         history_seq: u64,
         peer_account_id: AccountId,
+        author_account_id: AccountId,
         target: DeliveryId,
         deleted_at_ms: u64,
     },
@@ -1078,6 +1079,9 @@ pub enum MessageArchiveStoreError {
     CopiedEditNeedsOriginal,
     #[error("message archive delivery id conflicts with an existing record")]
     DeliveryConflict,
+    /// A1: the message's delivery id is not the one its author's salt commits to.
+    #[error("message delivery id is not bound to its author")]
+    DeliveryIdNotBound,
     /// P-MULTI-DEVICE-DM, D4: this device's own edit or delete names no DM of its own in the
     /// conversation.
     #[error("message archive edit or delete names no own message of the conversation")]

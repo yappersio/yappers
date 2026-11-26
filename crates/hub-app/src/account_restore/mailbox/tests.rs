@@ -295,7 +295,7 @@ async fn one_progressing_gather_finishes_a_real_large_record_and_reuses_it_for_a
         .mailbox()
         .recovery_download_progress(account)
         .unwrap();
-    let result = gather(&app, &keys, node.endpoint(), &stores).await.unwrap();
+    let result = gather(&app, &keys, node.endpoint(), &stores, None).await.unwrap();
     assert!(result.issues.is_empty());
     assert_eq!(result.candidates.len(), 1);
     let original = result.candidates[0].job();
@@ -322,7 +322,7 @@ async fn one_progressing_gather_finishes_a_real_large_record_and_reuses_it_for_a
         .recovery_download_progress(account)
         .unwrap();
     Arc::get_mut(&mut keys).unwrap().nonce = [251; 32];
-    let again = gather(&app, &keys, node.endpoint(), &stores).await.unwrap();
+    let again = gather(&app, &keys, node.endpoint(), &stores, None).await.unwrap();
     assert_eq!(again.candidates[0].job(), original);
     assert_eq!(
         app.store()

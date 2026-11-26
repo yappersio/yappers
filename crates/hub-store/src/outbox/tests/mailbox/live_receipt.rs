@@ -242,6 +242,7 @@ fn an_old_revision_signal_does_not_settle_or_delete_newer_work() {
                     &hub_core::direct_message::DirectMessage::encode_text(
                         "one atomic message",
                         None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
                     )
                     .unwrap(),
                     entropy,

@@ -36,7 +36,7 @@ pub(super) fn compose(
         .load_ticket(sender, recipient)
         .unwrap()
         .unwrap();
-    let delivery = DeliveryId::from_bytes([121; 16]);
+    let delivery = hub_core::direct_message::dm_delivery_id(sender, &[121; 16]);
     let packet = hub_crypto::encrypt_mailbox_packet(
         device,
         own,
@@ -55,7 +55,7 @@ pub(super) fn compose(
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },
-        &hub_core::direct_message::DirectMessage::encode_text(MESSAGE, None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(MESSAGE, None, [121; 16]).unwrap(),
         &mut Entropy(121),
     )
     .unwrap();

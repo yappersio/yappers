@@ -152,7 +152,7 @@ pub(super) fn message(fixture: &Fixture) -> DmHistoryEntry {
         fixture.peer.account(),
         &DecodedDmHistoryEntry::Message(DmHistoryMessage {
             direction: ActivityDirection::SENT,
-            delivery_id: DeliveryId::from_bytes([61; 16]),
+            delivery_id: crate::dm_id_fixtures::bound_id(fixture.local.account(), 61),
             packet_id: PacketId::from_bytes([62; 32]),
             created_at_ms: 1000,
             content_type: ContentType::new(
@@ -160,8 +160,12 @@ pub(super) fn message(fixture: &Fixture) -> DmHistoryEntry {
             )
             .unwrap(),
             body: BoundedBytes::new(
-                hub_core::direct_message::DirectMessage::encode_text("own history plaintext", None)
-                    .unwrap(),
+                hub_core::direct_message::DirectMessage::encode_text(
+                    "own history plaintext",
+                    None,
+                    crate::dm_id_fixtures::fixture_salt(61),
+                )
+                .unwrap(),
             )
             .unwrap(),
             ext: Default::default(),

@@ -210,7 +210,7 @@ async fn an_invalid_gif_dm_is_marked_instead_of_rendering() {
 #[tokio::test]
 async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
     let fixture = Fixture::new().await;
-    let lunch = DeliveryId::from_bytes([61; 16]);
+    let lunch = hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 61);
     fixture.receive_incoming("lunch?\nat noon", 61, 2_800).await;
     let draft = fixture
         .app
@@ -298,10 +298,21 @@ async fn direct_message_frames_plain_text_without_a_reply_and_refuses_another_co
         )
         .unwrap();
     assert_eq!(plain.content_type.as_str(), DIRECT_MESSAGE_CONTENT_TYPE);
+    // A1: the framed DM carries a fresh salt; everything else is the plain text DM.
+    let framed = hub_core::codec::decode_canonical_body::<DirectMessage>(&plain.payload).unwrap();
     assert_eq!(
         plain.payload,
-        DirectMessage::encode_text("plain", None).unwrap()
+        DirectMessage::encode_text("plain", None, framed.id_salt).unwrap()
     );
+    let again = history
+        .direct_message(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            "plain",
+            None,
+        )
+        .unwrap();
+    assert_ne!(again.payload, plain.payload, "every DM draws its own salt");
 
     let other = content_friend::establish_accepted_peer_account_with(
         &fixture.app,
@@ -315,7 +326,12 @@ async fn direct_message_frames_plain_text_without_a_reply_and_refuses_another_co
         .receive_from(
             &other,
             DIRECT_MESSAGE_CONTENT_TYPE,
-            &DirectMessage::encode_text("away", None).unwrap(),
+            &DirectMessage::encode_text(
+                "away",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             71,
             2_800,
         )
@@ -325,7 +341,10 @@ async fn direct_message_frames_plain_text_without_a_reply_and_refuses_another_co
             fixture.local_account_id(),
             fixture.peer_account_id(),
             "wrong place",
-            Some(DeliveryId::from_bytes([71; 16])),
+            Some(hub_store::dm_id_fixtures::bound_id(
+                other.root.account_id(),
+                71
+            )),
         ),
         Err(MessageHistoryError::ReplyTargetOutsideConversation)
     ));
@@ -337,10 +356,9 @@ async fn direct_message_frames_plain_text_without_a_reply_and_refuses_another_co
             Some(DeliveryId::from_bytes([0x44; 16])),
         )
         .unwrap();
-    assert_eq!(
-        unheld.payload,
-        reply_body(DeliveryId::from_bytes([0x44; 16]), "kept")
-    );
+    let framed = hub_core::codec::decode_canonical_body::<DirectMessage>(&unheld.payload).unwrap();
+    assert_eq!(framed.reply_to, Some(DeliveryId::from_bytes([0x44; 16])));
+    assert_eq!(framed.text.as_str(), "kept");
 }
 
 /// P-FORWARD-COMPAT D9: a DM of a content type this build does not know is

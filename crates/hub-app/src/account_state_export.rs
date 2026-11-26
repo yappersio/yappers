@@ -602,11 +602,9 @@ impl HubApp {
             && restored
             && crate::account_restore::backup_search::chose_fresh_start(self))
         .then_some(());
-        // A restored device that adopted nothing and did not choose a fresh start seals a
-        // partial baseline. The marker keeps any buddy or later restore from taking it as the
-        // account's next copy by version alone.
-        let restored_without_lineage =
-            (based_on.is_none() && fresh_start.is_none() && restored).then_some(());
+        // A restored device that adopted nothing and did not choose a fresh start seals a copy
+        // that builds on nothing: a buddy keeps it beside the copy it holds, never in its place
+        // (A5).
         let min_counter = if fresh_start.is_some() {
             hub_core::time::unix_now_ms_saturating()
         } else {
@@ -620,7 +618,6 @@ impl HubApp {
             author_device_generation: Some(identity.device_generation()),
             based_on,
             fresh_start,
-            restored_without_lineage,
             ..Default::default()
         };
         let bytes = root.seal_account_backup_with(

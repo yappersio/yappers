@@ -7,6 +7,16 @@ const ACCOUNT: AccountId = AccountId::from_bytes([1; 32]);
 const PEER: AccountId = AccountId::from_bytes([2; 32]);
 
 /// Copies one DM from a sibling and returns its archive sequence here.
+/// A1: the delivery id the author of a `direction` message binds with salt `marker`.
+fn delivery(direction: LocalMessageDirection, marker: u8) -> DeliveryId {
+    let author = if direction == LocalMessageDirection::Outgoing {
+        ACCOUNT
+    } else {
+        PEER
+    };
+    hub_core::direct_message::dm_delivery_id(author, &[marker; 16])
+}
+
 fn copy(
     store: &Store,
     device: &DeviceKeyBundle,
@@ -25,11 +35,16 @@ fn copy(
                 sibling_device_generation: 1,
                 peer_account_id: PEER,
                 direction,
-                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                delivery_id: delivery(direction, marker),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &hub_core::direct_message::DirectMessage::encode_text("text", None).unwrap(),
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "text",
+                    None,
+                    [marker; 16],
+                )
+                .unwrap(),
             },
             admitted_at_ms,
             &mut OsEntropy,
@@ -37,7 +52,7 @@ fn copy(
         .unwrap();
     store
         .message_archive()
-        .message(ACCOUNT, DeliveryId::from_bytes([marker; 16]))
+        .message(ACCOUNT, delivery(direction, marker))
         .unwrap()
         .unwrap()
         .archive_seq()

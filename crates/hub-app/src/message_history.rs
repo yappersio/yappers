@@ -556,6 +556,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         }
         let message = DirectMessage {
             version: WireVersion::new(),
+            id_salt: fresh_id_salt()?,
             reply_to,
             text: DirectMessageText::new(text.to_owned())?,
             ext: Default::default(),
@@ -584,6 +585,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         }
         let message = DirectMessageGif {
             version: WireVersion::new(),
+            id_salt: fresh_id_salt()?,
             reply_to,
             gif,
             ext: Default::default(),
@@ -615,6 +617,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         }
         let body = DirectMessageAttachments {
             version: WireVersion::new(),
+            id_salt: fresh_id_salt()?,
             reply_to,
             text: DirectMessageAttachmentsText::new(text.to_owned())?,
             attachments: BoundedVec::new(attachments)?,
@@ -645,6 +648,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         }
         let body = DirectMessageAttachments {
             version: WireVersion::new(),
+            id_salt: fresh_id_salt()?,
             reply_to,
             text: DirectMessageAttachmentsText::new(text.to_owned())?,
             attachments: BoundedVec::new(attachments)?,
@@ -682,6 +686,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         }
         let body = DirectMessageAttachments {
             version: WireVersion::new(),
+            id_salt: fresh_id_salt()?,
             reply_to,
             text: DirectMessageAttachmentsText::new(String::new())?,
             attachments: BoundedVec::new(vec![attachment])?,
@@ -778,6 +783,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         validate_poll_options(&options)?;
         let message = DirectMessage {
             version: WireVersion::new(),
+            id_salt: fresh_id_salt()?,
             reply_to: None,
             text: DirectMessageText::new(poll_fallback_text(question.as_str()))?,
             ext: DirectMessageExt {
@@ -1366,6 +1372,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             MessageArchiveHistoryEntry::Delete {
                 history_seq,
                 peer_account_id,
+                author_account_id,
                 target,
                 deleted_at_ms,
             } => Ok(DmHistoryEntry::encode(
@@ -1373,6 +1380,11 @@ impl<'app> MessageHistoryUseCases<'app> {
                 *peer_account_id,
                 &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
                     target: *target,
+                    direction: if author_account_id == peer_account_id {
+                        ActivityDirection::RECEIVED
+                    } else {
+                        ActivityDirection::SENT
+                    },
                     deleted_at_ms: *deleted_at_ms,
                     ext: Default::default(),
                 }),
@@ -2054,6 +2066,12 @@ impl From<MessageArchiveStoreError> for MessageHistoryError {
             error => Self::Store(error),
         }
     }
+}
+
+/// A1: the random part of a new message-creating DM's delivery id.
+fn fresh_id_salt() -> Result<hub_core::direct_message::DeliveryIdSalt, MessageHistoryError> {
+    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy)
+        .map_err(|error| MessageHistoryError::Outbox(OutboxStoreError::from(error)))
 }
 
 #[cfg(test)]
