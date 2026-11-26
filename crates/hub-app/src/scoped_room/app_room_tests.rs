@@ -495,6 +495,133 @@ async fn a_reader_delivers_the_verified_sender() {
     );
 }
 
+/// Owner decision 2026-11-26: a block only hides. In an app room where the owner blocks bob,
+/// bob's updates apply on every member's device in either arrival order, so the owner, bob and
+/// carol hold the same rows, before and after the unblock.
+#[tokio::test]
+async fn a_blocked_members_updates_keep_one_state_in_an_app_room() {
+    for bob_first in [true, false] {
+        let owner = TestAccount::create("yb-room-owner").await;
+        let bob = TestAccount::create("yb-room-bob").await;
+        let carol = TestAccount::create("yb-room-carol").await;
+        let (room_id, channel_id) =
+            room_with_members_in(&owner, &[&bob, &carol], 1_000, RoomChannelType::APP);
+        let bytes = bundle_bytes(1);
+        let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+        pin(
+            &owner,
+            room_id,
+            channel_id,
+            &pin_request(&bytes, &published, false),
+            2_100,
+        )
+        .unwrap();
+        share_room(&owner, &bob, room_id, channel_id);
+        share_room(&owner, &carol, room_id, channel_id);
+        crate::scoped_room::blocks::set_blocked_for_test(&owner.app, &[bob.account_id()]);
+        let owner_app = room_app(&owner, room_id, channel_id);
+        let bob_app = room_app(&bob, room_id, channel_id);
+        let carol_app = room_app(&carol, room_id, channel_id);
+        write(&bob, &bob_app, r#"{"move":1}"#, 2_200);
+        write(&carol, &carol_app, r#"{"move":2}"#, 2_300);
+        write(&bob, &bob_app, r#"{"move":3}"#, 2_400);
+        write(&owner, &owner_app, r#"{"move":4}"#, 2_500);
+        // The owner gets the others' lanes in this pass's order, with a sync between.
+        let order = if bob_first {
+            [&bob, &carol]
+        } else {
+            [&carol, &bob]
+        };
+        for author in order {
+            import_scope(author, &owner, room_id, lane(author, room_id, channel_id));
+            room_app(&owner, room_id, channel_id);
+        }
+        for (from, to) in [
+            (&owner, &bob),
+            (&carol, &bob),
+            (&owner, &carol),
+            (&bob, &carol),
+        ] {
+            import_scope(from, to, room_id, lane(from, room_id, channel_id));
+        }
+        let rows = |account: &TestAccount| {
+            let mut rows = held_updates(account, &room_app(account, room_id, channel_id));
+            rows.sort();
+            rows
+        };
+        let held = rows(&owner);
+        assert_eq!(
+            held.len(),
+            4,
+            "bob's updates apply on the owner's device: {held:?}"
+        );
+        assert_eq!(held, rows(&bob));
+        assert_eq!(held, rows(&carol));
+        // The unblock changes nothing and applies nothing twice; bob's next write reaches all.
+        crate::scoped_room::blocks::set_blocked_for_test(&owner.app, &[]);
+        write(&bob, &bob_app, r#"{"move":5}"#, 2_600);
+        for to in [&owner, &carol] {
+            import_scope(&bob, to, room_id, lane(&bob, room_id, channel_id));
+        }
+        let held = rows(&owner);
+        assert_eq!(held.len(), 5, "{held:?}");
+        assert_eq!(held, rows(&bob));
+        assert_eq!(held, rows(&carol));
+    }
+}
+
+/// Owner decision 2026-11-26: a blocked author's update applies but raises no summary line on
+/// the card; the line comes back on the unblock.
+#[tokio::test]
+async fn a_blocked_authors_update_applies_but_shows_no_summary() {
+    let owner = TestAccount::create("yb-addrs-owner").await;
+    let bob = TestAccount::create("yb-addrs-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &published, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    let bob_app = room_app(&bob, room_id, channel_id);
+    bob.app
+        .scoped_rooms()
+        .send_channel_app_update(&bob.device, &bob_app, r#"{"move":1}"#, "bob moved", 2_200)
+        .expect("write an update");
+    import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
+    crate::scoped_room::blocks::set_blocked_for_test(&owner.app, &[bob.account_id()]);
+    let owner_app = room_app(&owner, room_id, channel_id);
+    assert_eq!(
+        payloads(&owner, &owner_app),
+        [r#"{"move":1}"#],
+        "the app's state is not filtered"
+    );
+    let key = hub_crypto::WebxdcStorageKey::for_device(&owner.device);
+    assert_eq!(
+        owner.app.webxdc().latest_summary(&key, &owner_app).unwrap(),
+        None,
+        "no notice from a blocked author"
+    );
+    let bob_key = hub_crypto::WebxdcStorageKey::for_device(&bob.device);
+    assert_eq!(
+        bob.app
+            .webxdc()
+            .latest_summary(&bob_key, &room_app(&bob, room_id, channel_id))
+            .unwrap(),
+        Some("bob moved".to_owned())
+    );
+    crate::scoped_room::blocks::set_blocked_for_test(&owner.app, &[]);
+    assert_eq!(
+        owner.app.webxdc().latest_summary(&key, &owner_app).unwrap(),
+        Some("bob moved".to_owned())
+    );
+}
+
 /// The room's held updates on `account`: (author, sequence, carry, payload), in serial order.
 fn held_updates(
     account: &TestAccount,

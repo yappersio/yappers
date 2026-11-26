@@ -108,8 +108,8 @@ mod b1_measurement_tests;
 #[cfg(test)]
 mod idle_space_cost_tests;
 // Plan slice S40: the local account's blocks, as sessions, messages, voice,
-// presence and typing read them.
-mod blocks;
+// presence and typing read them, and the Yapp card's summary line.
+pub(crate) mod blocks;
 #[cfg(test)]
 mod blocks_tests;
 // ADR 0055 plan slice S34d: private channels, grants to a member, a role or
