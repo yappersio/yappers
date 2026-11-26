@@ -16,7 +16,7 @@ use hub_core::{
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
         ROOM_CHANNEL_NAME_BYTES, ROOM_CHANNEL_TOPIC_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-        ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES,
+        ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_LOSS_VOIDED_ACTION_BYTES,
         ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
         ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES, ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES,
@@ -3251,6 +3251,49 @@ fn ownership_records_match_their_golden_vectors_at_their_exact_bounds() {
     );
     let oversized = vec![1; ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES + 1];
     assert!(decode_canonical_body::<RoomOwnershipOfferClosedAction>(&oversized).is_err());
+}
+
+/// ADR 0066 section 7: the owner's void of loss `[0x13; 32]`.
+fn loss_voided() -> RoomLossVoidedAction {
+    RoomLossVoidedAction {
+        version: WireVersion::new(),
+        loss_operation_id: RoomOperationId::from_bytes([0x13; 32]),
+        ext: Default::default(),
+    }
+}
+
+/// The owner's void (ADR 0066 section 7) matches its golden vector at its
+/// exact bound -- V1 byte, the loss it voids -- and its wrapper is V1 byte,
+/// kind 67, the body's length prefix and the body. Nothing past the bound
+/// decodes, and a void naming the zero loss is no valid shape.
+#[test]
+fn the_loss_void_matches_its_golden_vector_at_its_exact_bound() {
+    let mut voided = vec![0x01];
+    voided.extend([0x13; 32]);
+    assert_eq!(voided, vector("loss_voided.payload"));
+    assert_eq!(voided.len(), ROOM_LOSS_VOIDED_ACTION_BYTES);
+    assert_eq!(encode_canonical_body(&loss_voided()).unwrap(), voided);
+    assert_eq!(
+        decode_canonical_body::<RoomLossVoidedAction>(&voided).unwrap(),
+        loss_voided()
+    );
+    let action = RoomScopedControlAction::loss_voided(&loss_voided()).unwrap();
+    assert_eq!(action.kind, RoomScopedControlKind::LOSS_VOIDED);
+    let mut wrapper = vec![0x01, 67];
+    wrapper.extend(prefixed(&voided));
+    assert_eq!(wrapper, vector("loss_voided.wrapper"));
+    assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
+    assert_eq!(
+        action.decode().unwrap(),
+        DecodedRoomScopedControlAction::LossVoided(loss_voided())
+    );
+    let oversized = vec![1; ROOM_LOSS_VOIDED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomLossVoidedAction>(&oversized).is_err());
+    let zero = RoomLossVoidedAction {
+        loss_operation_id: RoomOperationId::from_bytes([0; 32]),
+        ..loss_voided()
+    };
+    assert!(zero.validate_shape().is_err());
 }
 
 /// Every ownership record names nonzero identifiers; every malformed or
