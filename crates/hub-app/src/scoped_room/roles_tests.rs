@@ -3378,6 +3378,124 @@ fn a_post_first_received_after_the_kick_is_marked_arrived_after_removal() {
     assert!(shown.contains(&(honest, true)), "{shown:?}");
 }
 
+/// ADR 0066 key custody: a kicked Admin's stale device grants an accomplice
+/// a private channel and backdates the grant to before the kick. The grant
+/// keeps its effect, but the owner, who held the kick first, marks it as
+/// arrived after removal, shows the note in its moderation log and serves
+/// the accomplice no key of the channel's epoch. A grant the owner held
+/// before the kick is served as usual.
+#[test]
+fn a_backdated_grant_after_the_kick_is_marked_and_serves_no_key() {
+    let owner = TestAccount::create("custody-owner");
+    let bob = TestAccount::create("custody-bob");
+    let accomplice = TestAccount::create("custody-accomplice");
+    let bob_account = bob.account_id();
+    let accomplice_account = accomplice.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob, &accomplice], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    owner_rooms
+        .appoint_admin(owner.device(), room_id, bob_account, 1_200)
+        .expect("appoint bob");
+    import_space(&owner, &bob, room_id);
+    let secret = channel_for(&owner, &[&bob], room_id, "secret", 1_300);
+    let club = channel_for(&owner, &[&bob], room_id, "club", 1_320);
+    let membership = space_state(&bob, room_id)
+        .membership(accomplice_account)
+        .expect("the accomplice is a member");
+    let grantee = RoomChannelAccessGrantee::Member {
+        account_id: accomplice_account,
+        membership_operation_id: membership,
+    };
+    let bob_rooms = bob.app.scoped_rooms();
+    let honest = bob_rooms
+        .grant_channel_access(
+            bob.device(),
+            room_id,
+            club,
+            grantee,
+            RoomChannelAccessMode::READ_WRITE,
+            1_400,
+        )
+        .expect("bob grants the club before the kick");
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        authoring::channel_scope(room_id, club),
+    );
+    owner_rooms
+        .kick_member(owner.device(), room_id, bob_account, 2_000)
+        .expect("kick bob");
+    let backdated = bob_rooms
+        .grant_channel_access(
+            bob.device(),
+            room_id,
+            secret,
+            grantee,
+            RoomChannelAccessMode::READ_WRITE,
+            1_950,
+        )
+        .expect("bob's stale device grants the secret channel");
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        authoring::channel_scope(room_id, secret),
+    );
+    let state = space_state(&owner, room_id);
+    assert!(
+        state.channel_access(accomplice_account, secret).is_some(),
+        "the backdated grant keeps its effect"
+    );
+    let store = owner.app.store();
+    assert!(governance::arrived_after_removal(store, room_id, backdated).unwrap());
+    assert!(!governance::arrived_after_removal(store, room_id, honest).unwrap());
+    assert!(!governance::served_reader(store, &state, secret, accomplice_account).unwrap());
+    assert!(governance::served_reader(store, &state, club, accomplice_account).unwrap());
+    let owed = super::epoch_rotation::unsealed_readers_with_bundles(&owner.app, &state, secret)
+        .expect("read the secret channel's owed readers");
+    assert!(
+        owed.iter()
+            .all(|(account, _)| *account != accomplice_account),
+        "{owed:?}"
+    );
+    // The owner's next send refreshes the channel's keys and seals the
+    // accomplice nothing.
+    owner_rooms
+        .ensure_writer_lane(owner.device(), room_id, secret, 2_100)
+        .unwrap();
+    owner_rooms
+        .send_text(owner.device(), room_id, secret, "after the kick", 2_101)
+        .unwrap();
+    let state = space_state(&owner, room_id);
+    let epoch = state
+        .channel_key_epoch(secret)
+        .expect("the secret channel's epoch");
+    let holders = super::index::counted_key_holders(store, &state, epoch.epoch_id).unwrap();
+    assert!(
+        holders
+            .iter()
+            .all(|(account, _, _)| *account != accomplice_account),
+        "{holders:?}"
+    );
+    // The owner's moderation log carries the note on the backdated grant
+    // alone.
+    let rows = owner_rooms
+        .moderation_log(room_id, None)
+        .expect("read the moderation log")
+        .rows;
+    let note = |id: RoomOperationId| {
+        rows.iter()
+            .find(|row| row.operation_id == id)
+            .map(|row| row.arrived_after_removal)
+    };
+    assert_eq!(note(backdated), Some(true));
+    assert_eq!(note(honest), Some(false));
+    // A governance built again from its stored rows keeps the note.
+    governance::reload(&owner.app, room_id);
+    assert!(governance::arrived_after_removal(store, room_id, backdated).unwrap());
+}
+
 /// ADR 0066 section 7: the owner voids a kick it regrets. The kicked
 /// member's membership and what its stale device posted after the kick
 /// stand again, whether a member holds the void before or after the post.

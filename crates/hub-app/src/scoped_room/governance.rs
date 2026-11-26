@@ -133,9 +133,22 @@ pub(super) struct RoomGovernance {
     // Only checked ciphertext-derived absence/reach proofs; never an unknown.
     bundle_device_exposure:
         BTreeMap<hub_core::ids::ChannelKeyEpochId, super::key_bundle::DeviceExposureMemo>,
+    /// ADR 0066 key custody: the stored records this device first stored
+    /// after it already held a loss of their author's standing signed later
+    /// than they claim -- the "arrived after removal" note. Local only,
+    /// never synced: kept in each one's records row ([`ARRIVED_AFTER_REMOVAL`])
+    /// and empty for a governance built from records alone.
+    arrived_after_removal: BTreeSet<RoomOperationId>,
     #[cfg(test)]
     line_walks: usize,
 }
+
+/// The bit of a records row's standing byte that keeps the record's "arrived
+/// after removal" note ([`RoomGovernance::arrived_after_removal`]).
+const ARRIVED_AFTER_REMOVAL: u8 = 0x80;
+/// A records row's standing byte's offset: after its scope, chain and
+/// sequence.
+const STANDING_AT: usize = 72;
 
 /// A writer's changes to a room's evaluator before its commit lands (see
 /// the module documentation).
@@ -896,6 +909,7 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
     let mut frontiers = BTreeMap::new();
     let mut scopes = BTreeSet::new();
     let mut checkpoint_records = BTreeSet::new();
+    let mut arrived_after_removal = BTreeSet::new();
     // One read transaction per scope, not one per record.
     let mut readers: BTreeMap<RoomScopeId, hub_store::RoomScopedDurableScopeReader> =
         BTreeMap::new();
@@ -945,7 +959,15 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
         #[cfg(test)]
         LOAD_RECORD_DECODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let action = record.decode_action();
-        if value.get(72) == Some(&0)
+        if value
+            .get(STANDING_AT)
+            .is_some_and(|standing| *standing & ARRIVED_AFTER_REMOVAL != 0)
+        {
+            arrived_after_removal.insert(operation_id);
+        }
+        if value
+            .get(STANDING_AT)
+            .is_some_and(|standing| *standing & !ARRIVED_AFTER_REMOVAL == 0)
             && matches!(
                 action,
                 Ok(DecodedRoomScopedControlAction::GovernanceCheckpoint(_))
@@ -1001,6 +1023,7 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
         line_cache: BTreeMap::new(),
         bundle_cache: BTreeMap::new(),
         bundle_device_exposure: BTreeMap::new(),
+        arrived_after_removal,
         #[cfg(test)]
         line_walks: 0,
     })
@@ -2029,6 +2052,13 @@ pub(super) fn admit(
     }
     let governance = current(app, room_id, &mut guard)?;
     governance.begin();
+    // ADR 0066 key custody: which candidates this device holds already, so
+    // only a record first stored now may be marked as arrived after removal.
+    let held_before: BTreeSet<RoomOperationId> = candidates
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .filter(|operation_id| governance.evaluator.verdict(*operation_id).is_some())
+        .collect();
     let mut changed = governance.advance(admission_now_ms(app)?);
     let mut outcomes: Vec<(SignedRoomScopedOperation, Option<GovernanceOutcome>)> = Vec::new();
     let mut inputs: BTreeMap<RoomOperationId, GovernanceInput> = BTreeMap::new();
@@ -2192,6 +2222,16 @@ pub(super) fn admit(
         }
         resolved.push((operation, outcome));
     }
+    let after = governance.state();
+    for (operation, _) in &resolved {
+        let operation_id = operation.unsigned.operation_id;
+        if !held_before.contains(&operation_id)
+            && governance.evaluator.verdict(operation_id).is_some()
+            && arrives_after_removal(&after, operation)
+        {
+            governance.arrived_after_removal.insert(operation_id);
+        }
+    }
     for (origin, dropped) in dropped {
         tracing::debug!(
             room = ?room_id,
@@ -2224,6 +2264,87 @@ pub(super) fn admit(
         changed_epochs,
         charges,
     })
+}
+
+/// ADR 0066 key custody: whether `operation`, a record this device stores for
+/// the first time, gives access or power -- a channel access grant, a role
+/// assignment, an Admin appointment, a role write or a permission write that
+/// allows a bit -- while `state` already holds a loss of its author's
+/// standing signed later than the record claims. Such a record keeps its
+/// effect; the device only marks it, and serves no epoch key on it alone
+/// ([`served_reader`]).
+fn arrives_after_removal(state: &GovernanceState, operation: &SignedRoomScopedOperation) -> bool {
+    let body = &operation.unsigned.id_body;
+    if state
+        .latest_standing_loss_at(body.author_account_id)
+        .is_none_or(|loss_at| loss_at <= body.created_at_ms)
+    {
+        return false;
+    }
+    match decode_room_scoped_control_action(operation) {
+        Ok(
+            DecodedRoomScopedControlAction::ChannelAccessGranted(_)
+            | DecodedRoomScopedControlAction::RoleAssigned(_)
+            | DecodedRoomScopedControlAction::AdminAppointed(_)
+            | DecodedRoomScopedControlAction::RoleDefined(_)
+            | DecodedRoomScopedControlAction::RoleUpdated(_)
+            | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_),
+        ) => true,
+        Ok(DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(value)) => {
+            value.allow != hub_core::room_permissions::RoomPermissions::NONE
+        }
+        Ok(DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(value)) => {
+            value.allow != hub_core::room_permissions::RoomPermissions::NONE
+        }
+        _ => false,
+    }
+}
+
+/// ADR 0066 key custody: whether this device first stored the governance
+/// record `operation_id` after it already held a later loss of its author
+/// ([`arrives_after_removal`]), read from its records row alone.
+pub(super) fn arrived_after_removal(
+    store: &hub_store::Store,
+    room_id: RoomId,
+    operation_id: RoomOperationId,
+) -> Result<bool, ScopedRoomError> {
+    Ok(store
+        .room_scoped_index_get(Table::GovRecords, &gov_records_key(room_id, operation_id))?
+        .and_then(|row| row.get(STANDING_AT).copied())
+        .is_some_and(|standing| standing & ARRIVED_AFTER_REMOVAL != 0))
+}
+
+/// ADR 0066 key custody: whether this device serves `channel_id`'s epoch
+/// keys to `account_id` -- seals or reseals one to it -- in `state`: while
+/// its access there stands, unless every source of it rests on a record
+/// marked as arrived after removal ([`arrived_after_removal`]). Local serving
+/// policy only: governance, and so every verdict, is unchanged. A grant a
+/// removed manager signs afterwards and backdates reaches every holder that
+/// already held the loss marked, so none of them serves its grantee a key;
+/// an honest grant signed just before the loss but reaching a holder only
+/// after it waits, there, for the owner to grant again.
+pub(super) fn served_reader(
+    store: &hub_store::Store,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+) -> Result<bool, ScopedRoomError> {
+    let Some(sources) = state.channel_access_records(account_id, channel_id) else {
+        return Ok(false);
+    };
+    for source in sources {
+        let mut marked = false;
+        for record in source {
+            if arrived_after_removal(store, state.room_id(), record)? {
+                marked = true;
+                break;
+            }
+        }
+        if !marked {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The order admission's stage 2 inserts one batch's candidates in: each
@@ -2426,7 +2547,8 @@ fn table_rows(
         record.extend_from_slice(scope_id.as_bytes());
         record.extend_from_slice(chain.as_bytes());
         record.extend_from_slice(&body.author_seq.to_be_bytes());
-        record.push(standing_code(verdict));
+        let arrived = governance.arrived_after_removal.contains(&operation_id);
+        record.push(standing_code(verdict) | if arrived { ARRIVED_AFTER_REMOVAL } else { 0 });
         let written: Vec<Vec<u8>> = input
             .header
             .writes

@@ -2191,7 +2191,7 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S35: a reader the grant gives the whole history
         // is sealed every retained epoch it lacks, the current one included,
         // and any other reader without a key of the current epoch that one.
-        let whole = gained_history_readers(&state, &granted, channel_id);
+        let whole = gained_history_readers(self.app.store(), &state, &granted, channel_id)?;
         let mut epoch_grants =
             self.seal_retained_epochs(device, &local_authority, &granted, channel_id, &whole)?;
         let recipients: Vec<(AccountId, RoomOperationId)> =
@@ -6222,18 +6222,19 @@ fn access_granted_control(
 /// incarnation it reads under -- whom the grant's batch seals every retained
 /// epoch it lacks.
 fn gained_history_readers(
+    store: &hub_store::Store,
     before: &GovernanceState,
     granted: &GovernanceState,
     channel_id: RoomChannelId,
-) -> Vec<(AccountId, RoomOperationId)> {
-    let readers: BTreeSet<AccountId> = epoch_rotation::history_readers(before, channel_id)
+) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    let readers: BTreeSet<AccountId> = epoch_rotation::history_readers(store, before, channel_id)?
         .into_iter()
         .map(|(account_id, _)| account_id)
         .collect();
-    epoch_rotation::history_readers(granted, channel_id)
+    Ok(epoch_rotation::history_readers(store, granted, channel_id)?
         .into_iter()
         .filter(|(account_id, _)| !readers.contains(account_id))
-        .collect()
+        .collect())
 }
 
 /// Refuses, before anything is signed, a channel access grantee `state`

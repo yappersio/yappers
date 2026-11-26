@@ -1806,6 +1806,70 @@ impl GovernanceState {
         self.created.get(&operation_id).copied()
     }
 
+    /// ADR 0066 key custody: the signed time of the latest loss of
+    /// `account_id`'s standing this governance holds -- an effective denial
+    /// of it, or a role or Admin loss of one of its grants that no later
+    /// write gave back. A device reads it once per record it stores, to mark
+    /// one of the account's that claims a time before it.
+    #[must_use]
+    pub fn latest_standing_loss_at(&self, account_id: AccountId) -> Option<u64> {
+        let denials = self.denials_of(account_id).map(|(denial_id, _)| denial_id);
+        let grant_losses = self
+            .view
+            .grants
+            .get(&account_id)
+            .into_iter()
+            .flatten()
+            .flat_map(|grant| grant.losses.iter())
+            .filter(|loss| loss.restored_by.is_none())
+            .map(|loss| loss.revocation_id);
+        denials
+            .chain(grant_losses)
+            .filter_map(|loss| self.created_at(loss))
+            .max()
+    }
+
+    /// ADR 0066 key custody: the records each source of `account_id`'s
+    /// access to `channel_id` stands on -- none for the owner, the
+    /// appointment for an Admin, the grant for a member or everyone grant,
+    /// and the grant with the assignment for a role grant. `None` when the
+    /// account has no access there.
+    #[must_use]
+    pub fn channel_access_records(
+        &self,
+        account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> Option<Vec<Vec<RoomOperationId>>> {
+        self.channel_access(account_id, channel_id)?;
+        let member = self.members.get(&account_id)?;
+        if self.owner == Some(account_id) {
+            return Some(vec![Vec::new()]);
+        }
+        let mut sources: Vec<Vec<RoomOperationId>> = Vec::new();
+        if member.admin {
+            sources.extend(
+                member
+                    .appointments
+                    .iter()
+                    .map(|appointment| vec![*appointment]),
+            );
+        }
+        for (grant_id, grant) in self.reaching(channel_id, account_id, member) {
+            match grant.grantee {
+                RoomChannelAccessGrantee::Role { role_id } => sources.extend(
+                    member
+                        .roles
+                        .get(&role_id)
+                        .into_iter()
+                        .flatten()
+                        .map(|assignment| vec![grant_id, *assignment]),
+                ),
+                _ => sources.push(vec![grant_id]),
+            }
+        }
+        Some(sources)
+    }
+
     /// Shared permission losses relevant to one account and one channel. The
     /// Everyone layer and per-target overrides are kept once; no per-member loss
     /// rows, account invalidation or channel scan is needed on an ordinary event.

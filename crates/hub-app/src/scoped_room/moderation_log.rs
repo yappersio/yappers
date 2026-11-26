@@ -45,6 +45,10 @@ pub struct ScopedModerationLogRow {
     /// ADR 0066 section 7: whether the local account, the Space's owner,
     /// may void this loss.
     pub voidable: bool,
+    /// ADR 0066 key custody: this device first stored the record after it
+    /// already held a later loss of its author's standing -- the "arrived
+    /// after removal" note, so the owner can revoke what it gave. Local only.
+    pub arrived_after_removal: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +106,7 @@ fn row(operation: &SignedRoomScopedOperation) -> ScopedModerationLogRow {
         target_operation_id: None,
         role_id: None,
         voidable: false,
+        arrived_after_removal: false,
     }
 }
 
@@ -492,6 +497,11 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
+        entry.arrived_after_removal = governance::arrived_after_removal(
+            self.app.store(),
+            operation.unsigned.id_body.scope.room_id,
+            entry.operation_id,
+        )?;
         if !state.is_admitted(entry.operation_id) {
             entry.status = "held";
             entry.reason = Some("awaiting_evidence");
