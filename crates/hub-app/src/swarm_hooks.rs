@@ -46,8 +46,12 @@ pub const SKIP_PACING: u8 = 1 << 0;
 pub const SKIP_NEWCOMER_CONTENT: u8 = 1 << 1;
 /// Skip newcomer probation's refusal of a friend request to a member.
 pub const SKIP_NEWCOMER_FRIEND_REQUEST: u8 = 1 << 2;
+/// Skip a Yapp live session's own byte bucket (`scoped_room::app_live`): a
+/// hostile sender over its budget, which every receiver must drop.
+pub const SKIP_REALTIME_BUCKET: u8 = 1 << 3;
 /// Every switch.
-pub const ALL: u8 = SKIP_PACING | SKIP_NEWCOMER_CONTENT | SKIP_NEWCOMER_FRIEND_REQUEST;
+pub const ALL: u8 =
+    SKIP_PACING | SKIP_NEWCOMER_CONTENT | SKIP_NEWCOMER_FRIEND_REQUEST | SKIP_REALTIME_BUCKET;
 
 static MODIFIED_CLIENT: AtomicU8 = AtomicU8::new(0);
 /// A mirror role the next harness-created join link names (see
@@ -320,6 +324,21 @@ static PRESENCE_MEMBERS: AtomicU64 = AtomicU64::new(0);
 #[must_use]
 pub fn presence_members() -> u64 {
     PRESENCE_MEMBERS.load(Ordering::Relaxed)
+}
+
+static APP_LIVE_FRAMES_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// How many Yapp live frames this device's sessions were handed at all,
+/// whether or not it joined their instance: a device that joined none must
+/// see none (`--coverage app-live`).
+#[must_use]
+pub fn app_live_frames_seen() -> u64 {
+    APP_LIVE_FRAMES_SEEN.load(Ordering::Relaxed)
+}
+
+/// Notes one Yapp live frame a session was handed.
+pub(crate) fn note_app_live_frame() {
+    APP_LIVE_FRAMES_SEEN.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Notes the members one presence tick walked.

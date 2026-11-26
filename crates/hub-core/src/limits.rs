@@ -1297,6 +1297,34 @@ const _: () = assert!(
 /// topic + one-byte length prefix + 16 account ids = 547.
 pub const ROOM_SCOPED_SESSION_VIEWERS_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_VIEWERS * 32;
+/// Yapps realtime: an `AppLivePeers` answer names at most this many accounts.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_PEERS: usize = 16;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_APP_LIVE_PEERS < 1 << 7,
+    "a full live peer list's length prefix must be exactly one Postcard varint byte"
+);
+/// Exact canonical `AppLive` frame: V1 byte + tag byte + 32-byte channel id +
+/// 16-byte instance + 16-byte live id + flag byte = 67.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_FRAME_BYTES: usize = 1 + 1 + 32 + 16 + 16 + 1;
+/// Exact canonical `AppLiveQuery` frame: V1 byte + tag byte + 32-byte channel
+/// id + 16-byte instance = 50.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_QUERY_FRAME_BYTES: usize = 1 + 1 + 32 + 16;
+/// Exact maximum canonical `AppLivePeers` frame: V1 byte + tag byte + 32-byte
+/// channel id + 16-byte instance + one-byte length prefix + 16 account ids =
+/// 563.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_PEERS_FRAME_BYTES: usize =
+    1 + 1 + 32 + 16 + 1 + ROOM_SCOPED_SESSION_APP_LIVE_PEERS * 32;
+/// Maximum canonical `AppLiveData` frame: V1 byte + tag byte + one maximal
+/// app frame.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_DATA_FRAME_BYTES: usize =
+    1 + 1 + crate::app_realtime::APP_REALTIME_FRAME_BYTES;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_APP_LIVE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_APP_LIVE_QUERY_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_APP_LIVE_PEERS_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_APP_LIVE_DATA_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "every app live frame must fit the scoped session frame budget"
+);
 /// P-PRESENCE-SCALE D4: exact canonical `MentionNotice` frame: V1 byte + tag
 /// byte + 32-byte channel topic + 32-byte operation id = 66.
 pub const ROOM_SCOPED_SESSION_MENTION_NOTICE_FRAME_BYTES: usize = 1 + 1 + 32 + 32;

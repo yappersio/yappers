@@ -551,10 +551,10 @@ fn retrieve_requests_bind_the_owner_root_claimant_endpoint_and_holder() {
             &request,
             claimant,
             holder,
-            request.unsigned.ext.expires_at_ms.unwrap(),
+            request.unsigned.ext.expires_at_ms.unwrap() + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1,
         )
         .is_err(),
-        "an old root-signed retrieve is not replayable later"
+        "an old root-signed retrieve is not replayable once its window and the skew pass"
     );
     let other = session(OTHER_WORDS);
     let mut stolen = request.clone();

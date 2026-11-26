@@ -12,6 +12,11 @@
 //! S7r2: an app room's channel is its live session
 //! (`ScopedRoomUseCases::join_app_realtime`); joining unlocks the device, so
 //! it runs in a task, and a leave while it runs leaves as it lands.
+//!
+//! Yapps realtime: a group or Space text channel's app is the third carrier
+//! ([`RealtimeCarrier::Channel`], `ScopedRoomUseCases::join_app_live`): frames
+//! ride the room's sync sessions to the devices live in the same instance.
+//! The page API and the "Live" mark are the same for all three.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -22,7 +27,10 @@ use tokio::sync::mpsc;
 
 use crate::{
     account_host,
-    state::{DesktopState, webxdc::RealtimeRefusal},
+    state::{
+        DesktopState,
+        webxdc::{RealtimeCarrier, RealtimeRefusal},
+    },
 };
 
 /// The main window event a live channel's start and end send.
@@ -48,8 +56,8 @@ struct Live {
     instance_hex: String,
     state: Arc<DesktopState>,
     app: Option<AppHandle>,
-    /// An app room's live session rather than a DM's live link.
-    room: bool,
+    /// The path the channel rides.
+    carrier: RealtimeCarrier,
     /// Dropping it ends the send worker.
     outgoing: mpsc::Sender<Vec<u8>>,
 }
@@ -103,7 +111,8 @@ impl RealtimeLink {
     }
 
     /// Joins the instance's channel in a task of the account's runtime: a
-    /// DM's live link, or an app room's live session. A view that is live or
+    /// DM's live link, an app room's live session or a text channel's live
+    /// session. A view that is live or
     /// joining already stays as it is. A refusal (busy, full) is told to the
     /// chrome.
     pub(crate) fn join(
@@ -143,7 +152,13 @@ impl RealtimeLink {
                         let (outgoing, queued) = mpsc::channel::<Vec<u8>>(OUTGOING_FRAMES);
                         spawner.spawn(
                             "webxdc-realtime-send",
-                            send_worker(Arc::clone(&state), account, instance, joined.room, queued),
+                            send_worker(
+                                Arc::clone(&state),
+                                account,
+                                instance,
+                                joined.carrier,
+                                queued,
+                            ),
                         );
                         spawner.spawn(
                             "webxdc-realtime-receive",
@@ -160,14 +175,14 @@ impl RealtimeLink {
                             instance_hex: instance_hex.clone(),
                             state: Arc::clone(&state),
                             app: Some(app.clone()),
-                            room: joined.room,
+                            carrier: joined.carrier,
                             outgoing,
                         }));
                         Ok(())
                     }
                     Ok(joined) => {
                         drop(channel);
-                        state.webxdc_realtime_leave(account, instance, joined.room);
+                        state.webxdc_realtime_leave(account, instance, joined.carrier);
                         return;
                     }
                     Err(refusal) => {
@@ -217,7 +232,7 @@ impl RealtimeLink {
             return;
         };
         live.state
-            .webxdc_realtime_leave(live.account, live.instance, live.room);
+            .webxdc_realtime_leave(live.account, live.instance, live.carrier);
         if let Some(app) = &live.app {
             announce(app, &live.state, &live.instance_hex, false, None);
         }
@@ -259,7 +274,7 @@ pub(crate) fn refuse_now(app: &AppHandle, instance_hex: &str, refusal: RealtimeR
     });
 }
 
-/// The script that answers the app's join; the reason is one of four fixed
+/// The script that answers the app's join; the reason is one of three fixed
 /// words, so it is written as a plain string literal.
 fn joined_script(reason: Option<&'static str>) -> String {
     let argument = reason.map_or_else(|| "null".to_owned(), |reason| format!("\"{reason}\""));
@@ -272,17 +287,19 @@ async fn send_worker(
     state: Arc<DesktopState>,
     account: AccountId,
     instance: WebxdcInstanceId,
-    room: bool,
+    carrier: RealtimeCarrier,
     mut queued: mpsc::Receiver<Vec<u8>>,
 ) {
     while let Some(frame) = queued.recv().await {
-        let sent = if room {
-            state.webxdc_room_realtime_send(account, instance, frame)
-        } else {
-            state
+        let sent = match carrier {
+            RealtimeCarrier::AppRoom => state.webxdc_room_realtime_send(account, instance, frame),
+            RealtimeCarrier::Channel => {
+                state.webxdc_channel_realtime_send(account, instance, frame)
+            }
+            RealtimeCarrier::Dm => state
                 .webxdc_realtime_send(account, instance, frame)
                 .await
-                .map(|_| ())
+                .map(|_| ()),
         };
         if let Err(error) = sent {
             tracing::debug!(?error, "a mini app realtime frame was dropped");
@@ -381,13 +398,12 @@ mod tests {
             "window.__webxdcRealtimeJoined && window.__webxdcRealtimeJoined(null);"
         );
         assert!(
-            joined_script(Some(RealtimeRefusal::Unsupported.reason()))
-                .ends_with("__webxdcRealtimeJoined(\"unsupported\");")
+            joined_script(Some(RealtimeRefusal::Busy.reason()))
+                .ends_with("__webxdcRealtimeJoined(\"busy\");")
         );
         for refusal in [
             RealtimeRefusal::Busy,
             RealtimeRefusal::Full,
-            RealtimeRefusal::Unsupported,
             RealtimeRefusal::Unavailable,
         ] {
             assert!(refusal.reason().chars().all(|c| c.is_ascii_lowercase()));

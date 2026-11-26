@@ -1,4 +1,4 @@
-//! `--coverage app-mirror` (Yapps lane 2, rank 58): a Space mirror alone serves its Yapps.
+//! `--coverage app-mirror` (Yapps lane 2, rank 59): a Space mirror alone serves its Yapps.
 //! The owner and a member write updates to a text-channel Yapp and to an app room while a
 //! third account mirrors the Space. Both writers then go offline. A fresh account joins with a
 //! 7-day history window and gets the app message, the room's pin and bundle message, and every
@@ -190,7 +190,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     result
 }
 
-/// `--coverage app-room-window` (Yapps lane 2, rank 59): a member who joins with a 7-day
+/// `--coverage app-room-window` (Yapps lane 2, rank 60): a member who joins with a 7-day
 /// history window opens an app room and gets its pin, bundle message and every update, the
 /// same as a member who keeps everything. The swarm cannot age content past the window, so
 /// this proves the window path end to end; the hub-app test
