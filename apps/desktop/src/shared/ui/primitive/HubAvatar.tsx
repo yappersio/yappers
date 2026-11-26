@@ -10,11 +10,9 @@ import { AvatarArt } from "../art/AvatarArt";
 import { useAvatarArt } from "../art/useAvatarArt";
 
 /**
- * "compact"/"default"/"large" are the pre-rebuild sizes, kept (until P1B-z)
- * at their old nominal boxes of 36, 44 and 48 px so unmigrated layouts built
- * around them keep their geometry.
+ * The current avatar sizes.
  */
-export type HubAvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "stage" | "compact" | "default" | "large";
+export type HubAvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "stage";
 
 export interface HubAvatarFlags {
   muted?: boolean;
@@ -28,11 +26,11 @@ export interface HubAvatarProps extends HTMLAttributes<HTMLSpanElement> {
   /** The display name: the accessible name and the initials source. */
   name?: string;
   size?: HubAvatarSize;
-  /**
-   * A picture URL; takes priority over the person's profile photo, which takes priority over
-   * generated art, which takes priority over initials.
-   */
+  /** A picture URL; takes priority over the person's profile photo, which takes priority over
+   * generated art, which takes priority over initials. */
   image?: string | null;
+  /** A glyph shown instead of initials when there is no picture or generated art (a group icon). */
+  glyph?: ReactNode;
   speaking?: boolean;
   flags?: HubAvatarFlags;
   /** The larger stage ring (the voice stage), design-system 6.27. */
@@ -45,18 +43,11 @@ export interface HubAvatarProps extends HTMLAttributes<HTMLSpanElement> {
   presence?: "online" | "offline" | null;
   /** A visible name already sits next to this avatar, so the avatar itself is `aria-hidden` instead of duplicating it. Default true (standalone). */
   standalone?: boolean;
-  /** Legacy: superseded by `name`. */
-  label?: string;
-  /** Legacy: superseded by `name`. */
-  fallback?: string;
-  /** Legacy: a manual fallback glyph, used when there is no `image` and no generated art. */
-  icon?: ReactNode;
 }
 
 type NormalizedAvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "stage";
-type LegacyAvatarSize = "compact" | "default" | "large";
 
-const AVATAR_PIXEL_SIZES: Record<NormalizedAvatarSize | LegacyAvatarSize, number> = {
+const AVATAR_PIXEL_SIZES: Record<NormalizedAvatarSize, number> = {
   xs: 16,
   sm: 20,
   md: 24,
@@ -65,19 +56,11 @@ const AVATAR_PIXEL_SIZES: Record<NormalizedAvatarSize | LegacyAvatarSize, number
   "2xl": 56,
   "3xl": 80,
   stage: 120,
-  compact: 36,
-  default: 44,
-  large: 48,
 };
 
-/** The design-system size class a legacy alias renders under (its skin recipe); its box stays the legacy one. */
+/** The design-system size class the avatar renders under. */
 function normalizeAvatarSize(size: HubAvatarSize): NormalizedAvatarSize {
-  if (size === "compact" || size === "default" || size === "large") return "xl";
   return size;
-}
-
-function isLegacyAvatarSize(size: HubAvatarSize): size is LegacyAvatarSize {
-  return size === "compact" || size === "default" || size === "large";
 }
 
 /**
@@ -97,20 +80,18 @@ export const HubAvatar = memo(function HubAvatar({
   seed,
   name,
   image,
+  glyph,
   speaking = false,
   flags,
   stage = false,
   presence = null,
   standalone = true,
-  label,
-  fallback,
-  icon,
-  size = "default",
+  size = "md",
   className,
   ...props
 }: HubAvatarProps) {
-  const accessibleName = name ?? label ?? fallback ?? "";
-  const initialsSource = name ?? fallback ?? "";
+  const accessibleName = name ?? "";
+  const initialsSource = name ?? "";
   const normalizedSize = normalizeAvatarSize(size);
   const pixelSize = AVATAR_PIXEL_SIZES[size];
   const SpeakingRing = useDecor("SpeakingRing");
@@ -129,14 +110,13 @@ export const HubAvatar = memo(function HubAvatar({
     <span
       {...anatomyProps("span", {
 ...(props),
-"className": ["hub-avatar", `hub-avatar-${size}`, className].filter(Boolean).join(" "),
+"className": ["hub-avatar", className].filter(Boolean).join(" "),
 "role": "img",
 "aria-label": standalone ? accessibleName : undefined,
 "aria-hidden": standalone ? undefined : true,
 "data-scope": "avatar",
 "data-part": "root",
 "data-size": normalizedSize,
-"data-legacy-size": isLegacyAvatarSize(size) ? size : undefined,
 "data-source": picture !== null ? "photo" : artUrl !== null ? "generated" : "initials",
 "data-hub-art": true
 })}
@@ -147,7 +127,7 @@ export const HubAvatar = memo(function HubAvatar({
         <AvatarArt picture={artUrl} />
       ) : (
         <span className="hub-avatar-fallback hub-has-scope hub-scope-avatar hub-has-part hub-part-fallback" data-scope="avatar" data-part="fallback">
-          {icon ?? fallbackText}
+          {glyph ?? fallbackText}
         </span>
       )}
       <span data-scope="avatar" data-part="status" className="hub-has-scope hub-scope-avatar hub-has-part hub-part-status" />

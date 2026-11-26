@@ -110,7 +110,7 @@ export function ScopedCategoryManagerDialog({
                 }}
               />
             </HubField>
-            <HubButton type="submit" variant="secondary" busy={creating}>
+            <HubButton type="submit" variant="secondary" state={Boolean(creating) ? "busy" : "idle"}>
               <Plus aria-hidden="true" size={14} />
               {creating ? text.creating : text.createCategory}
             </HubButton>

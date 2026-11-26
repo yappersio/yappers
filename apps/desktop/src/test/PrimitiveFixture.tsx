@@ -401,12 +401,8 @@ function ButtonsSection({ copy }: { copy: Copy }) {
           <HubButton icon={<Search aria-hidden="true" size={16} />}>{copy.search}</HubButton>
         </div>
         <div style={row}>
-          <HubIconButton label={copy.iconOnly}>
-            <Search aria-hidden="true" size={16} />
-          </HubIconButton>
-          <HubIconButton label={copy.withBadge} badge={<HubBadge kind="attention" value={3} />}>
-            <Mic aria-hidden="true" size={16} />
-          </HubIconButton>
+          <HubIconButton label={copy.iconOnly} icon={<Search aria-hidden="true" size={16} />} />
+          <HubIconButton label={copy.withBadge} badge={<HubBadge kind="attention" value={3} />} icon={<Mic aria-hidden="true" size={16} />} />
         </div>
       </Cell>
       <Cell title={copy.buttonStates} wide>
@@ -504,7 +500,7 @@ function FieldsSection({ copy, messages }: { copy: Copy; messages: Messages }) {
       <Cell title={copy.compatibility} wide>
         {/* Pre-rebuild call shapes: raw native children. */}
         <HubFieldGroup>
-          <HubField label={copy.legacyName} hint={copy.legacyNameHint}>
+          <HubField label={copy.legacyName} description={copy.legacyNameHint}>
             <input value={legacyName} onChange={(event) => setLegacyName(event.target.value)} data-testid="legacy-input" />
           </HubField>
           <HubField label={copy.legacyNotes}>
@@ -512,10 +508,10 @@ function FieldsSection({ copy, messages }: { copy: Copy; messages: Messages }) {
           </HubField>
         </HubFieldGroup>
         <div style={row}>
-          <HubButton variant="quiet" size="compact" data-testid="legacy-icon-button">
+          <HubButton variant="ghost" size="sm" data-testid="legacy-icon-button">
             <Save aria-hidden="true" size={15} /> {copy.resetDraft}
           </HubButton>
-          <HubButton busy>{copy.save}</HubButton>
+          <HubButton state="busy">{copy.save}</HubButton>
         </div>
       </Cell>
     </Section>
@@ -679,10 +675,10 @@ function DisplaySection({ copy }: { copy: Copy }) {
           <HubAvatar name="Aiko Tanaka" size="lg" flags={{ muted: true }} />
           <HubAvatar name="Deniz" size="xl" stage speaking />
           <HubAvatar name="" size="md" standalone={false} />
-          {/* Legacy sizes keep their 36, 44 and 48 px boxes. */}
-          <HubAvatar name="Mert" size="compact" />
-          <HubAvatar name="Elif" size="default" />
-          <HubAvatar name="Kaan" size="large" />
+          {/* The current size ladder. */}
+          <HubAvatar name="Mert" size="lg" />
+          <HubAvatar name="Elif" size="xl" />
+          <HubAvatar name="Kaan" size="2xl" />
         </div>
       </Cell>
       <Cell title={copy.connected}>
@@ -733,8 +729,8 @@ function FeedbackSection({ copy }: { copy: Copy }) {
               <HubSkeleton shape="line" width="long" />
             </div>
           </div>
-          {/* Legacy shapes keep their geometry. */}
-          <HubSkeleton shape="panel" />
+          {/* One current skeleton shape. */}
+          <HubSkeleton shape="rect" />
         </HubSkeletonGroup>
       </Cell>
       <Cell title={copy.emptyTitle}>
@@ -812,9 +808,9 @@ function UtilitySection({ copy, messages }: { copy: Copy; messages: Messages }) 
         <HubToolbar
           label={copy.messageToolbar}
           items={[
-            { id: "reply", content: <HubIconButton label={copy.reply}><Search aria-hidden="true" size={14} /></HubIconButton> },
-            { id: "edit", content: <HubIconButton label={copy.edit}><Plus aria-hidden="true" size={14} /></HubIconButton> },
-            { id: "more", content: <HubIconButton label={copy.more}><Minus aria-hidden="true" size={14} /></HubIconButton> },
+            { id: "reply", content: <HubIconButton label={copy.reply} icon={<Search aria-hidden="true" size={14} />} /> },
+            { id: "edit", content: <HubIconButton label={copy.edit} icon={<Plus aria-hidden="true" size={14} />} /> },
+            { id: "more", content: <HubIconButton label={copy.more} icon={<Minus aria-hidden="true" size={14} />} /> },
           ]}
         />
       </Cell>

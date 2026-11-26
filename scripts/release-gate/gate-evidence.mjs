@@ -156,7 +156,7 @@ export const PLATFORM_CHECKS = {
     "interrupt-download",
     "interrupt-install",
     "update-data-survives",
-    "downgrade-refused",
+    "downgrade-keeps-data",
     "retry-after-downgrade",
   ],
   android: [

@@ -108,7 +108,7 @@ export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onCl
       : view.kind === "unlock"
       ? <>
         <HubButton variant="secondary" disabled={unlocking} onClick={() => setView({ kind: "form", reason: null })}>{text.askFriend}</HubButton>
-        <HubButton variant="primary" busy={unlocking} disabled={unlocking} onClick={() => void unlock()}>{text.restore}</HubButton>
+        <HubButton variant="primary" state={Boolean(unlocking) ? "busy" : "idle"} disabled={unlocking} onClick={() => void unlock()}>{text.restore}</HubButton>
       </>
       : view.kind === "asking"
         ? <HubButton variant="secondary" onClick={onClose}>{messages.common.close}</HubButton>

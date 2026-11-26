@@ -17,7 +17,7 @@ export function CallJoinActions({ video, canStream, voiceLabel, size, busy, disa
   const text = useI18n().messages.voice, camera = useCameraJoin(canStream);
   return <div className="call-join-actions">
     {children}
-    <HubButton variant="primary" size={size} busy={busy} disabled={disabled} onClick={onJoin}>
+    <HubButton variant="primary" size={size} state={Boolean(busy) ? "busy" : "idle"} disabled={disabled} onClick={onJoin}>
       {video ? text.joinVideo : (voiceLabel ?? text.joinVoice)}
     </HubButton>
     {camera && <HubButton size={size} disabled={disabled} onClick={onCamera}>

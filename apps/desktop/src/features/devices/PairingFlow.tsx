@@ -144,7 +144,7 @@ export function PairDeviceStatus({
                 <HubButton type="button" variant="secondary" disabled={onCancel === undefined}
                   onClick={onCancel}>{messages.common.cancel}</HubButton>
               </div>
-              <HubButton type="button" variant="primary" busy icon={<Link2 aria-hidden="true" size={16} />}>
+              <HubButton type="button" variant="primary" state="busy" icon={<Link2 aria-hidden="true" size={16} />}>
                 {messages.devices.pair}
               </HubButton>
             </>}
@@ -193,7 +193,7 @@ function ApproverWordPick({
             <li key={`${index}-${word}`}>
               <HubButton
                 type="button"
-                size="compact"
+                size="sm"
                 variant={chosen ? "primary" : "secondary"}
                 aria-pressed={chosen}
                 data-selected={chosen ? "" : undefined}
@@ -346,7 +346,7 @@ export function PairDeviceModal({
   }
 
   const codeField = (
-    <HubField label={messages.devices.pairingCode} hint={messages.devices.pairingCodeHint}>
+    <HubField label={messages.devices.pairingCode} description={messages.devices.pairingCodeHint}>
       <HubTextArea
         ref={fieldRef}
         value={payload}

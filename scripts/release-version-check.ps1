@@ -164,7 +164,7 @@ function Get-CheckIds {
                 "refusal-tampered-artifact", "refusal-other-key",
                 "refusal-truncated-download", "refusal-downgrade", "cancel-download",
                 "rollback-broken-installer", "interrupt-download", "interrupt-install",
-                "update-data-survives", "downgrade-refused", "retry-after-downgrade"
+                "update-data-survives", "downgrade-keeps-data", "retry-after-downgrade"
             )
         }
         "android" {

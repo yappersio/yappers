@@ -6,17 +6,17 @@ import { useDecor, type EmptyArtKind } from "../../theme/decorSlots";
 export type HubEmptyStateSize = "inline" | "panel" | "page";
 
 export interface HubEmptyStateProps extends HTMLAttributes<HTMLDivElement> {
-  /** Legacy: a manual icon, used when `kind` is not given. */
-  icon?: ReactNode;
-  /** The pack's `EmptyArt` for this kind (design-system 6.32, 11.8); supersedes `icon` when given. */
+  /** The pack's `EmptyArt` for this kind (design-system 6.32, 11.8). */
   kind?: EmptyArtKind;
+  /** The surface's own art (a QR, an app icon); shown instead of `kind` when given. */
+  art?: ReactNode;
   size?: HubEmptyStateSize;
   title?: string;
   description?: string;
   /** Action buttons, shown after the description. */
   actions?: ReactNode;
-  /** Legacy slot, rendered after `actions`. */
-  children?: ReactNode;
+  /** Content below the actions (a code field, a form). */
+  body?: ReactNode;
 }
 
 /**
@@ -27,13 +27,13 @@ export interface HubEmptyStateProps extends HTMLAttributes<HTMLDivElement> {
  * misleading title.
  */
 export function HubEmptyState({
-  icon,
   kind,
+  art,
   size = "inline",
   title,
   description,
   actions,
-  children,
+  body,
   className,
   ...props
 }: HubEmptyStateProps) {
@@ -48,14 +48,14 @@ export function HubEmptyState({
 ...(props)
 })}
     >
-      {kind !== undefined ? (
+      {art !== undefined ? (
         <span className="hub-empty-icon hub-has-scope hub-scope-empty-state hub-has-part hub-part-art" data-scope="empty-state" data-part="art" aria-hidden="true">
-          <EmptyArt kind={kind} size={size} />
+          {art}
         </span>
       ) : (
-        icon !== undefined && (
+        kind !== undefined && (
           <span className="hub-empty-icon hub-has-scope hub-scope-empty-state hub-has-part hub-part-art" data-scope="empty-state" data-part="art" aria-hidden="true">
-            {icon}
+            <EmptyArt kind={kind} size={size} />
           </span>
         )
       )}
@@ -72,7 +72,7 @@ export function HubEmptyState({
           {actions}
         </div>
       )}
-      {children}
+      {body}
     </div>
   );
 }

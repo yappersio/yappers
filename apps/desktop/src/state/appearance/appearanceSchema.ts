@@ -1,12 +1,11 @@
-// Device appearance v5 drops Threshold's ink/paper pair, which is now a data
-// theme (`shared/theme/themeData.ts`) with its presets beside it; no older key
-// is read. `bootParity.test.ts` keeps the pre-paint parser in step with this
-// boundary.
+// Device appearance uses a data theme (`shared/theme/themeData.ts`) with its
+// presets beside it; no other key is read. `bootParity.test.ts` keeps the
+// pre-paint parser in step with this boundary.
 
 import { isLookId, type LookId } from "../../shared/theme/experiences";
 
-export const APPEARANCE_VERSION = 5;
-export const APPEARANCE_STORAGE_KEY = "hub.appearance.v5";
+export const APPEARANCE_VERSION = 1;
+export const APPEARANCE_STORAGE_KEY = "hub.appearance.v1";
 export const APPEARANCE_MAX_BYTES = 2_048;
 
 export type LookSelection =
@@ -20,7 +19,7 @@ export type AppearanceAmbient = "on" | "low" | "off";
 export type AppearanceDensity = "comfortable" | "compact";
 
 export interface AppearanceDocument {
-  version: 5;
+  version: 1;
   selection: LookSelection;
   /** The last Light / Dark / Match Windows choice (design-system 10.12.3.1). */
   schemePreference: SchemePreference;
@@ -42,7 +41,7 @@ export interface PickerChoice {
 }
 
 export const DEFAULT_APPEARANCE: AppearanceDocument = {
-  version: 5,
+  version: 1,
   selection: { kind: "auto", day: "sky-light", night: "sky-dark" },
   schemePreference: "system",
   material: "glass",

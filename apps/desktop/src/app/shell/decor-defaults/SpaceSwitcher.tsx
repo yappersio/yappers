@@ -53,7 +53,7 @@ const SpaceTile = memo(function SpaceTile({ spaceId, name, code, unread, voiceLi
       <span {...anatomyProps("span", { "data-scope": "switcher", "data-part": "thumb" })}>
         <Mark spaceId={spaceId}>
           {avatar !== null ? <ScopedSpaceAvatar spaceId={spaceId} name={name}
-            avatar={avatar} size="compact" /> :
+            avatar={avatar} size="lg" /> :
             <span {...anatomyProps("span", { "data-scope": "switcher", "data-part": "code",
               "data-type": "badge", "data-long": code.length > 2 ? "" : undefined,
               "data-user-text": "" })}>{code}</span>}
@@ -185,7 +185,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         {status === "loading" &&
           Array.from({ length: SKELETON_ITEMS }, (_, index) => (
             <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-              <HubSkeleton shape="control" width="short" />
+              <HubSkeleton shape="rect" width="short" />
             </li>
           ))}
         {status === "error" && (

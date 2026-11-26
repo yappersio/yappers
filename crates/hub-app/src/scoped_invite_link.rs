@@ -9,8 +9,8 @@
 //! message, carries its own version and checksum, and either parses back
 //! to the exact ticket that was encoded or fails closed.
 //!
-//! Layout, before `BASE64URL_NOPAD` (version 3, test round 1 T8): a version
-//! byte, the ticket's own `room_id` (fixed width), the issuing device's
+//! Layout, before `BASE64URL_NOPAD`: a version byte, the ticket's own
+//! `room_id` (fixed width), the issuing device's
 //! [`ScopedEndpointHint`] in that type's own encoding (its endpoint id and
 //! relay URLs, or a direct address only on a local-only endpoint; PRIV-2),
 //! the optional Space-name display hint
@@ -20,21 +20,18 @@
 //! (`encode_descriptor`/`decode_descriptor`), and a trailing checksum over
 //! everything before it. The extension region carries no field this build
 //! knows; an unknown even field is ignored, and an unknown critical one
-//! refuses the link with a clear "update to open this link" error. Version 2,
-//! which carried no display hint, is refused as unsupported. `room_id` and the hints are
-//! copied in and out directly rather than folded into the canonical body:
-//! `CanonicalBody` is sealed to `hub-core`, so this crate cannot implement
-//! it for an app-defined type such as `ScopedInviteTicket` itself. Only the
-//! one field that already has a `hub-core` canonical encoding -- the
-//! operation -- goes through that path; nothing here invents a second
-//! serialization format for it.
+//! refuses the link with a clear "update to open this link" error. `room_id`
+//! and the hints are copied in and out directly rather than folded into the
+//! canonical body: `CanonicalBody` is sealed to `hub-core`, so this crate
+//! cannot implement it for an app-defined type such as `ScopedInviteTicket`
+//! itself. Only the one field that already has a `hub-core` canonical
+//! encoding -- the operation -- goes through that path; nothing here invents
+//! a second serialization format for it.
 //!
-//! The hint is mandatory (ADR 0055 plan slice S17b, version 2 of this
-//! layout; a version 1 link, which carried at most the issuer's bare
-//! endpoint id, is refused as unsupported). A link is how an invitee finds
-//! its issuer, and an endpoint id alone is dialable only where discovery
-//! resolves ids -- never in local-only mode, where a native smoke found
-//! every redemption failing at once -- so [`ScopedInviteLink::from_ticket`]
+//! The hint is mandatory (ADR 0055 plan slice S17b). A link is how an
+//! invitee finds its issuer, and an endpoint id alone is dialable only where
+//! discovery resolves ids -- never in local-only mode, where a native smoke
+//! found every redemption failing at once -- so [`ScopedInviteLink::from_ticket`]
 //! refuses a ticket that carries none
 //! ([`ScopedInviteLinkError::MissingEndpointHint`]) and parsing refuses a
 //! hint that is malformed, over its bounds or undialable
@@ -76,7 +73,7 @@ use crate::{
 };
 
 pub const SCOPED_INVITE_LINK_PREFIX: &str = "yapinvite1:";
-const SCOPED_INVITE_LINK_VERSION: u8 = 4;
+const SCOPED_INVITE_LINK_VERSION: u8 = 1;
 const CHECKSUM_BYTES: usize = 4;
 const CHECKSUM_CONTEXT: &str = "hub.scoped-invite-link-checksum.v1";
 /// Every byte of the binary form but the hints and the operation: the
@@ -804,11 +801,9 @@ mod tests {
         );
         binary[corrupt_index] ^= 1;
 
-        // An unsupported version -- the hintless version 2 layout included, and
-        // version 3 before the extension region was versioned -- is rejected
-        // before the checksum is even consulted, so it does not need
-        // recomputing here.
-        binary[0] = 3;
+        // Any version other than this build's is rejected before the checksum
+        // is even consulted, so it does not need recomputing here.
+        binary[0] = SCOPED_INVITE_LINK_VERSION + 1;
         let bad_version = format!(
             "{SCOPED_INVITE_LINK_PREFIX}{}",
             BASE64URL_NOPAD.encode(&binary)

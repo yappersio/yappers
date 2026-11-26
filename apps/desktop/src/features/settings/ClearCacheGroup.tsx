@@ -75,7 +75,7 @@ export function ClearCacheGroup({ session, version, onCleared }: {
       <SettingsRow label={text.cacheTitle}
         description={usage === null ? undefined : usage.removableCount === 0 ? text.cacheEmpty
           : text.ownUsageValue(size(usage.removableBytes), usage.removableCount)}>
-        <HubButton size="sm" variant="secondary" icon={<Trash2 />} busy={busy}
+        <HubButton size="sm" variant="secondary" icon={<Trash2 />} state={Boolean(busy) ? "busy" : "idle"}
           disabled={usage === null || usage.removableCount === 0} onClick={() => void clear()}>
           {text.cacheClear}
         </HubButton>

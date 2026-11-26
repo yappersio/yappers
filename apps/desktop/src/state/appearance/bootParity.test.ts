@@ -22,7 +22,7 @@ import { resolveLook } from "./resolveLook";
 /**
  * The open account's slot, mirrored before the app's modules load, as the host
  * mirrors it before it loads the page: the app reads its appearance through
- * `accountStorage` (`a.<slot>.hub.appearance.v5`) and the boot script must read
+ * `accountStorage` (`a.<slot>.hub.appearance.v1`) and the boot script must read
  * the same key.
  */
 const SLOT = vi.hoisted(() => {
@@ -196,11 +196,10 @@ const STORED: Array<[string, string | null]> = [
   ["selection with an extra key", doc({ selection: { kind: "fixed", look: "sky-dark", day: "sky-light" } as never })],
   ["auto tuned with an extra key", doc({ autoTuned: { material: true, ambient: true, motion: true } as never })],
   ["auto tuned not boolean", doc({ autoTuned: { material: 1, ambient: false } as never })],
+  ["version 0", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 0 })],
   ["version 2", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 })],
-  ["version 3", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 3 })],
-  ["version 4", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 4 })],
-  ["version 1", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 1 })],
-  ["array", "[]"],
+  ["version 99", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 99 })],
+    ["array", "[]"],
   ["null", "null"],
   ["not JSON", "{\"version\":1,"],
   ["oversized", doc({}).replace("{", `{${" ".repeat(2_100)}`)],
@@ -292,20 +291,12 @@ describe("boot-appearance.js parity with the app", () => {
     }
   });
 
-  it("does not read a version 1 document under its old key", () => {
-    const v1 = { ...DEFAULT_APPEARANCE, version: 1,
-      selection: { kind: "fixed", look: "relay-dark" } };
-    const storage = pageStorage(JSON.stringify(v1), `a.${SLOT}.hub.appearance.v1`);
-    const defaults = snapshot(runApp(pageStorage(null), ENVS[0]));
-    expect(snapshot(runBoot(storage, ENVS[0]))).toEqual(defaults);
-  });
-
-  it("does not read the frozen v2 document or overwrite its key", () => {
-    const stored = JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 });
-    const storage = pageStorage(stored, `a.${SLOT}.hub.appearance.v2`);
+  it("does not read a non-current document or overwrite its key", () => {
+    const stored = JSON.stringify({ ...DEFAULT_APPEARANCE, version: 99 });
+    const storage = pageStorage(stored, `a.${SLOT}.hub.appearance.future`);
     expect(snapshot(runBoot(storage, ENVS[0])))
       .toEqual(snapshot(runBoot(pageStorage(null), ENVS[0])));
-    expect(storage.getItem(`a.${SLOT}.hub.appearance.v2`)).toBe(stored);
+    expect(storage.getItem(`a.${SLOT}.hub.appearance.future`)).toBe(stored);
   });
 
   it("never writes the document itself", () => {

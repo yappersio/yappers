@@ -332,7 +332,7 @@ export function SalvageFlowView({
         <HubButton
           type="button"
           variant="primary"
-          busy={busy}
+          state={Boolean(busy) ? "busy" : "idle"}
           disabled={!canImport}
           onClick={onImport}
         >

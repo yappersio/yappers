@@ -1021,7 +1021,7 @@ mod tests {
 
     extensions! {
         /// The same region once a newer build knows an ignorable note and a critical unit flag.
-        pub struct ExtV2 {
+        pub struct ExtCurrent {
             2 => note: BoundedString<16>,
             3 => strict_mode: (),
         }
@@ -1060,11 +1060,11 @@ mod tests {
     test_body!(TestV1, ExtV1, 32, [1, 2, 5, 6, 7]);
 
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-    struct TestV2 {
+    struct TestCurrent {
         core: u16,
-        ext: ExtV2,
+        ext: ExtCurrent,
     }
-    test_body!(TestV2, ExtV2, 32, [1, 2, 3, 4, 5, 6, 7]);
+    test_body!(TestCurrent, ExtCurrent, 32, [1, 2, 3, 4, 5, 6, 7]);
 
     /// A body with room for 33 unit fields, to reach the entry cap before the byte cap.
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1083,10 +1083,10 @@ mod tests {
         *blake3::keyed_hash(&[9; 32], bytes).as_bytes()
     }
 
-    fn v2(note: Option<&str>, strict_mode: bool) -> TestV2 {
-        TestV2 {
+    fn current(note: Option<&str>, strict_mode: bool) -> TestCurrent {
+        TestCurrent {
             core: 7,
-            ext: ExtV2 {
+            ext: ExtCurrent {
                 note: note.map(|note| BoundedString::new(note.to_owned()).unwrap()),
                 strict_mode: strict_mode.then_some(()),
                 unknown: UnknownFields::default(),
@@ -1096,7 +1096,7 @@ mod tests {
 
     #[test]
     fn an_older_reader_keeps_an_ignorable_field_and_reencodes_it_byte_equal() {
-        let bytes = encode_canonical_body(&v2(Some("hi"), false)).unwrap();
+        let bytes = encode_canonical_body(&current(Some("hi"), false)).unwrap();
         // core, region length 5, field 2 with a 3-byte value: the string "hi".
         assert_eq!(bytes, [7, 5, 2, 3, 2, b'h', b'i']);
         let signed = signature(&bytes);
@@ -1115,17 +1115,17 @@ mod tests {
 
     #[test]
     fn an_older_reader_reports_a_critical_field_as_unknown() {
-        for value in [v2(None, true), v2(Some("hi"), true)] {
+        for value in [current(None, true), current(Some("hi"), true)] {
             let bytes = encode_canonical_body(&value).unwrap();
             assert!(matches!(
                 decode_canonical_body::<TestV1>(&bytes),
                 Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
             ));
-            assert_eq!(decode_canonical_body::<TestV2>(&bytes).unwrap(), value);
+            assert_eq!(decode_canonical_body::<TestCurrent>(&bytes).unwrap(), value);
         }
         // A unit flag is an entry with an empty value.
         assert_eq!(
-            encode_canonical_body(&v2(None, true)).unwrap(),
+            encode_canonical_body(&current(None, true)).unwrap(),
             [7, 2, 3, 0]
         );
     }
@@ -1138,10 +1138,13 @@ mod tests {
         })
         .unwrap();
         assert_eq!(core_only, [7]);
-        assert_eq!(encode_canonical_body(&v2(None, false)).unwrap(), core_only);
         assert_eq!(
-            decode_canonical_body::<TestV2>(&core_only).unwrap(),
-            v2(None, false)
+            encode_canonical_body(&current(None, false)).unwrap(),
+            core_only
+        );
+        assert_eq!(
+            decode_canonical_body::<TestCurrent>(&core_only).unwrap(),
+            current(None, false)
         );
         assert!(
             decode_canonical_body::<TestV1>(&core_only)
@@ -1150,17 +1153,17 @@ mod tests {
                 .unknown
                 .is_empty()
         );
-        let full = v2(Some("hi"), true);
+        let full = current(Some("hi"), true);
         let bytes = encode_canonical_body(&full).unwrap();
-        assert_eq!(decode_canonical_body::<TestV2>(&bytes).unwrap(), full);
+        assert_eq!(decode_canonical_body::<TestCurrent>(&bytes).unwrap(), full);
     }
 
     #[test]
     fn an_older_reader_reports_a_kind_it_lacks_as_unknown_with_its_criticality() {
         for (kind, critical) in [(3_u16, true), (4, false)] {
-            let bytes = encode_canonical_body(&TestV2 {
+            let bytes = encode_canonical_body(&TestCurrent {
                 core: kind,
-                ext: ExtV2::default(),
+                ext: ExtCurrent::default(),
             })
             .unwrap();
             let error = decode_canonical_body::<TestV1>(&bytes).unwrap_err();
@@ -1172,7 +1175,10 @@ mod tests {
                 unreachable!()
             };
             assert_eq!(part.is_critical(), critical);
-            assert_eq!(decode_canonical_body::<TestV2>(&bytes).unwrap().core, kind);
+            assert_eq!(
+                decode_canonical_body::<TestCurrent>(&bytes).unwrap().core,
+                kind
+            );
         }
         // This build never writes a kind it does not know.
         assert!(matches!(

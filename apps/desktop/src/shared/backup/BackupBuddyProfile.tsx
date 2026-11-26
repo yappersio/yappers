@@ -57,7 +57,7 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
         <span className="backup-buddy-action">
           <HubButton
             size="sm"
-            variant="quiet"
+            variant="ghost"
             icon={<ShieldCheck size={16} />}
             onClick={(event) => openBackupBuddy(peer, name, event.currentTarget)}
           >

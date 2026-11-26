@@ -215,7 +215,7 @@ export function ScopedJoinLinks({
           disabled={creating}
         />
       )}
-      <HubButton type="button" variant="secondary" size="sm" busy={creating} onClick={() => void create()}>
+      <HubButton type="button" variant="secondary" size="sm" state={Boolean(creating) ? "busy" : "idle"} onClick={() => void create()}>
         <Link2 aria-hidden="true" size={14} />
         {creating ? text.joinLinkCreating : text.joinLinkCreate}
       </HubButton>
@@ -337,7 +337,7 @@ function JoinLinkRow({
         )}
         <HubButton
           type="button"
-          variant="quiet"
+          variant="ghost"
           size="xs"
           aria-label={text.joinLinkRevokeLabel(index)}
           onClick={() => onRevoke(link)}

@@ -138,7 +138,7 @@ function ScopedJoinRequestRow({
           type="button"
           variant="primary"
           size="sm"
-          busy={busy === "approving"}
+          state={Boolean(busy === "approving") ? "busy" : "idle"}
           disabled={busy !== "idle"}
           onClick={() => void respond("approve")}
         >
@@ -148,7 +148,7 @@ function ScopedJoinRequestRow({
           type="button"
           variant="secondary"
           size="sm"
-          busy={busy === "denying"}
+          state={Boolean(busy === "denying") ? "busy" : "idle"}
           disabled={busy !== "idle"}
           onClick={() => void respond("deny")}
         >

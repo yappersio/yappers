@@ -28,7 +28,7 @@ export function GroupPhoto({ info, size = "xl" }: {
     })();
     return()=> {live=false;if(owned) URL.revokeObjectURL(owned);};
   },[info.groupId,info.avatarOperationId]);
-  return <HubAvatar name={label(info)} size={size} image={url} icon={<Users/>} standalone={false}/>;
+  return <HubAvatar name={label(info)} size={size} image={url} glyph={<Users/>} standalone={false}/>;
 }
 export function GroupPhotoEditor({accountId,info}:{accountId:string;info:GroupInfo}) {
   const copy=useGroupsCopy(), [file,setFile]=useState<File|null>(null);

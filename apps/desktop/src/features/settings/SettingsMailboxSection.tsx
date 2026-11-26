@@ -181,9 +181,9 @@ function MailboxAdvanced({ settings, onChanged }: { settings: MailboxSettings; o
       {requested && <SettingsResult tone="warning">{text.requested}</SettingsResult>}
       <div data-scope="settings-page" data-part="group-actions"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-group-actions">
-        <HubButton type="button" variant="secondary" busy={checking} busyLabel={text.checking} disabled={busy}
+        <HubButton type="button" variant="secondary" state={Boolean(checking) ? "busy" : "idle"} busyLabel={text.checking} disabled={busy}
           onClick={() => void check()}>{text.check}</HubButton>
-        <HubButton type="button" variant="primary" busy={applying} disabled={busy || !mailboxChecksPassed(checks)}
+        <HubButton type="button" variant="primary" state={Boolean(applying) ? "busy" : "idle"} disabled={busy || !mailboxChecksPassed(checks)}
           onClick={() => void review()}>{text.review}</HubButton>
       </div>
     </SettingsGroup>}

@@ -49,10 +49,7 @@ impl Store {
         // the last resident bit. Each captured sweep is bounded and finite;
         // opaque rows park at completion rather than holding this priority.
         for (slot, row) in &slots {
-            if row.state == SlotState::REACTIVATING
-                || (row.state == SlotState::ACTIVE
-                    && replay_after_upgrade(tx, allocation, *slot, row)?)
-            {
+            if row.state == SlotState::REACTIVATING {
                 tables::raw_put(tx, schema::MAINTENANCE, &cursor_key, slot.as_bytes())?;
                 return backfill_slot_tx(tx, allocation, *slot, now);
             }
@@ -145,34 +142,4 @@ impl Store {
         }
         Ok(0)
     }
-}
-
-fn replay_after_upgrade(
-    tx: &WriteTransaction,
-    allocation: AllocationId,
-    slot: SlotId,
-    row: &SlotRecord,
-) -> Result<bool> {
-    let key = progress_key(b"backfill-retry", allocation, slot);
-    let retry: BackfillRetryRow = match tables::get(tx, schema::MAINTENANCE, &key) {
-        Ok(Some(retry)) => retry,
-        Ok(None) => return Ok(false),
-        Err(error) if tables::unknown(&error) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    if retry.format_level >= hub_core::FORMAT_LEVEL {
-        return Ok(false);
-    }
-    let mut row = row.clone();
-    row.state = SlotState::REACTIVATING;
-    row.backfill = Some(CanonicalBytes::from_value(&BackfillProgress {
-        next_sequence: retry.first_sequence,
-        captured_tail: counters::allocation_usage(tx, allocation)?
-            .next_sequence
-            .saturating_sub(1),
-        ext: Default::default(),
-    })?);
-    tables::delete(tx, schema::MAINTENANCE, &key)?;
-    tables::put(tx, schema::SLOTS, &schema::slot_key(allocation, slot), &row)?;
-    Ok(true)
 }
