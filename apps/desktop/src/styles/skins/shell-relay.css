@@ -726,23 +726,10 @@
   text-transform: var(--hub-type-badge-case);
 }
 
-/* The add tile is one Space cell (dock-actions.css), with separate glyphs and words. At rest the
- * glyph is the cell's one flow child, on its centre (the rail's guide line runs through it, 0.0.1
- * test #121); the word hangs under it, out of the flow, so the glyph never moves when the word
- * shows. Split, each half reads "+ NEW" and "JOIN" on one line. Their shared cut-corner painter
- * handles neutral and focus edges; pressing fills the half in lime. */
-.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
-  .hub-part-item[data-door="action"] {
-  grid-auto-flow: column;
-  gap: var(--hub-space-1);
-  align-content: center;
-  justify-content: center;
-}
-.hub-exp-relay .hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
-  .hub-scope-relay-door.hub-part-action-label {
-  position: static;
-}
-
+/* The add tile is one cut-corner Space cell (dock-actions.css). With Spaces it is the "+" alone
+ * (the word is hidden there); without, the word hangs under it, out of the flow, so the glyph
+ * never moves (the rail's guide line runs through it, 0.0.1 test #121). The shared cut-corner
+ * painter handles neutral and focus edges; pressing fills the cell in lime. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"] {
   display: grid;
   place-items: center;

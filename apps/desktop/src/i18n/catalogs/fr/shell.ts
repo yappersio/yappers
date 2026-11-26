@@ -71,6 +71,10 @@ export const shellMessages = {
     retry: "Réessayer",
     create: "Nouveau Space",
     join: "Rejoindre avec un code ou un lien",
+    addSpace: "Ajouter un Space",
+    addSpaceCreateDescription: "Créez votre propre Space",
+    addSpaceJoin: "Rejoindre un Space",
+    addSpaceJoinDescription: "Lien ou code d'invitation",
     unread: (count: number) => {
       const plural = new Intl.PluralRules("fr-FR").select(count);
       return plural === "one" ? `${count} non lu` : `${count} non lus`;

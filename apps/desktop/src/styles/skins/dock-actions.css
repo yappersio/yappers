@@ -1,73 +1,8 @@
-/* The add tile (owner 2026-11-25): with Spaces in the dock, Create and Join share ONE slot. At
- * rest it shows "+"; hovering, focusing or tapping it (useDockActions) splits the same box into
- * two halves, New on top and Join below, each a button of its own. The slot keeps the size it
- * measured at rest (--hub-dock-add-*), so neither the slot count nor the list ever shifts. With no
- * Space yet, New and Join are two whole dock items (the rules below the empty dock's). Pixel and
- * Horizon place their entries themselves and stack the two on one spot (their SpaceSwitcher). */
-:root:not(.hub-exp-pixel) .hub-scope-switcher.hub-part-root[data-has-spaces] .hub-part-actions {
-  display: grid;
-  grid-template-areas: "add";
-}
-:root:not(.hub-exp-pixel) .hub-scope-switcher.hub-part-root[data-has-spaces]
-  .hub-part-actions > .hub-part-entry:is([data-kind="create"], [data-kind="join"]) {
-  grid-area: add;
-  position: relative;
-}
-.hub-scope-switcher.hub-part-root[data-has-spaces]
-  [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
-  [data-switcher-item] {
-  background: transparent;
-  box-shadow: none;
-  transition: opacity 180ms var(--hub-ease-standard);
-}
-.hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-open])
-  [data-kind="create"]
-  [data-switcher-item] {
-  opacity: 0.55;
-}
-.hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-open])
-  [data-kind="join"]
-  [data-switcher-item] {
-  opacity: 0;
-  pointer-events: none;
-}
-/* Split: each entry keeps the whole slot, and its button takes its half of it. */
-.hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
-  [data-part="entry"]:is([data-kind="create"], [data-kind="join"]) {
-  inline-size: var(--hub-dock-add-inline, auto);
-  block-size: var(--hub-dock-add-block, auto);
-  min-inline-size: 0;
-  min-block-size: 0;
-}
-.hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
-  [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
-  [data-switcher-item] {
-  position: absolute;
-  inset-inline: 0;
-  inline-size: auto;
-  block-size: auto;
-  min-inline-size: 0;
-  min-block-size: 0;
-  margin: 0;
-  overflow: hidden;
-}
-.hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
-  [data-kind="create"] [data-switcher-item] {
-  inset-block: 0 50%;
-  border-end-start-radius: 0;
-  border-end-end-radius: 0;
-}
-.hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
-  [data-kind="join"] [data-switcher-item] {
-  inset-block: 50% 0;
-  border-start-start-radius: 0;
-  border-start-end-radius: 0;
-}
-/* Pixel's halves are two signs, one over the other: the crane, the door and "+" give way. */
-.hub-exp-pixel .hub-scope-switcher.hub-part-root[data-has-spaces][data-actions-open]
-  [data-part="actions"] :is(.hub-part-thumb-frame, [data-dock-plus]) {
-  display: none;
-}
+/* The add tile (owner 2026-11-26): with Spaces in the dock, one quiet "+" slot opens the Add a
+ * Space dialog (AddSpaceDialog.tsx). Nothing splits on hover or tap. The empty dock keeps the
+ * two whole New and Join items it always showed. The dialog's two cards use the same look tokens
+ * as the tile: this file is the one place their borders, type and accents live. */
+
 /* No Space yet: no places to scroll, and "+" is where a new person starts, so it wears the
  * look's accent: its colour, its edge and a light tint. */
 .hub-scope-switcher[data-presentation="empty"] > [data-scroller]:empty { display: none; }
@@ -87,9 +22,27 @@
   background: transparent;
   box-shadow: none;
 }
+
+/* With Spaces: the one add tile shows the look's "+" glyph alone, never a second item or a
+ * word under the glyph. */
+.hub-scope-switcher.hub-part-root[data-has-spaces] [data-kind="create"] [data-part="label"],
+.hub-scope-switcher.hub-part-root[data-has-spaces] [data-kind="create"] .hub-part-action-label {
+  display: none;
+}
+.hub-scope-switcher.hub-part-root[data-has-spaces] [data-kind="create"] > svg {
+  inline-size: var(--hub-control-sm);
+  block-size: var(--hub-control-sm);
+}
+
+/* Lens: the add tile keeps the metal ring the other lenses share. */
 .hub-exp-lens .hub-scope-switcher [data-action] {
   border: var(--hub-line-width) solid var(--hub-line-default);
 }
+.hub-exp-lens [data-layout="lens"] .hub-scope-switcher.hub-part-item[data-action] {
+  --_lens: 42px;
+}
+
+/* Night: the dashed station at the line's end. */
 .hub-exp-night .hub-scope-switcher [data-action] {
   inline-size: 44px;
   border: var(--hub-line-width) dashed var(--hub-line-default);
@@ -98,6 +51,8 @@
 .hub-exp-night .hub-scope-switcher [data-action]:hover {
   box-shadow: 0 0 10px color-mix(in srgb, var(--hub-accent) 18%, transparent);
 }
+
+/* Sky: the dashed pill in the sky. */
 .hub-exp-sky .hub-scope-switcher [data-action] {
   border: var(--hub-line-width) dashed var(--hub-line-default);
   border-radius: var(--hub-radius-pill);
@@ -106,65 +61,241 @@
   background: none;
   box-shadow: none;
 }
-.hub-exp-pixel .hub-scope-switcher [data-dock-plus] {
-  position: absolute;
-  inset-inline-start: calc(50% - 7px);
-  inset-block-end: 21px;
-  color: var(--hub-text-on-chrome);
-  font: 700 22px/1 var(--hub-font-display);
-}
-.hub-exp-pixel
-  .hub-scope-switcher.hub-part-root:not([data-actions-open])
-  [data-kind="create"]
-  .hub-part-thumb-frame {
-  opacity: 0;
-}
-.hub-exp-pixel .hub-scope-switcher [data-kind="create"] [data-dock-plus] {
-  transition: opacity 180ms;
-}
-.hub-exp-pixel
-  .hub-scope-switcher.hub-part-root:not([data-actions-open])
-  [data-part="actions"]
-  .hub-part-label {
-  opacity: 0;
-}
-.hub-exp-relay
-  .hub-scope-switcher.hub-part-root:not([data-actions-open])
-  [data-kind="create"]
-  .hub-part-action-label {
-  opacity: 0;
-}
-:root[data-hub-motion="reduced"] .hub-scope-switcher [data-switcher-item] {
-  transition: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .hub-scope-switcher [data-switcher-item] {
-    transition: none;
-  }
+
+/* Relay: the cut-corner action cell; the glyph alone (dock-actions hides the word). */
+.hub-exp-relay .hub-scope-switcher.hub-part-root[data-has-spaces]
+  [data-kind="create"] [data-door="action"] > svg {
+  inline-size: var(--hub-control-sm);
+  block-size: var(--hub-control-sm);
 }
 
-/* An emerging Join must not steal the pointer-up from a finger resting on +. */
-.hub-scope-switcher.hub-part-root:not([data-actions-ready])
-  [data-kind="join"]
-  [data-switcher-item] {
+/* Pixel: one pixel-framed "+" plate in the add tile's plot, with no crane or sign. */
+.hub-exp-pixel .hub-scope-switcher.hub-part-root[data-has-spaces]
+  [data-kind="create"] .hub-part-thumb-frame {
+  display: none;
+}
+.hub-exp-pixel .hub-scope-switcher.hub-part-root[data-has-spaces]
+  [data-kind="create"] [data-switcher-item] {
+  inset: 0;
+  inline-size: var(--hub-control-xl);
+  block-size: var(--hub-control-xl);
+  margin: auto;
+  border: var(--hub-px) solid var(--pixel-plate-ink);
+  color: var(--pixel-plate-ink);
+  background: var(--pixel-cream);
+  box-shadow: var(--hub-px) var(--hub-px) 0 var(--pixel-plate-ink);
+  transition:
+    border-color var(--hub-motion-micro) steps(2, jump-end),
+    color var(--hub-motion-micro) steps(2, jump-end);
+}
+.hub-exp-pixel .hub-scope-switcher.hub-part-root[data-has-spaces]
+  [data-kind="create"] [data-switcher-item]:hover {
+  border-color: var(--hub-accent);
+  color: var(--hub-accent);
+  box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-accent);
+}
+.hub-exp-pixel .hub-scope-switcher.hub-part-root[data-has-spaces]
+  [data-kind="create"] [data-dock-plus] {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  margin: 0;
+  transform: translate(round(nearest, -50%, 1px), -50%);
+  color: inherit;
+}
+
+/* The Add a Space dialog's two cards (AddSpaceDialog.tsx): large, focusable buttons side by
+ * side; look tokens carry the borders, radii and type, the look blocks below only the accents
+ * their tokens cannot say. */
+.hub-dock-add-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-1) var(--hub-space-4);
+}
+.hub-dock-add-choice {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  align-content: start;
+  gap: var(--hub-space-2);
+  min-block-size: 132px;
+  padding: var(--hub-space-4);
+  border: var(--hub-line-width) solid var(--hub-line-default);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-raised);
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+  transition:
+    border-color var(--hub-motion-micro) var(--hub-ease-standard),
+    background-color var(--hub-motion-micro) var(--hub-ease-standard),
+    color var(--hub-motion-micro) var(--hub-ease-standard),
+    transform var(--hub-motion-micro) var(--hub-ease-standard);
+}
+.hub-dock-add-choice:hover {
+  border-color: var(--hub-accent);
+  background: var(--hub-surface-hover);
+}
+.hub-dock-add-choice:active {
+  transform: scale(var(--hub-press-scale));
+}
+.hub-dock-add-choice:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+.hub-dock-add-choice-icon {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-control-lg);
+  block-size: var(--hub-control-lg);
+  border-radius: var(--hub-radius-sm);
+  color: var(--hub-accent);
+  background: var(--hub-accent-soft);
+}
+.hub-dock-add-choice-title {
+  min-inline-size: 0;
+  overflow: hidden;
+  font: var(--hub-type-row-title);
+  font-stretch: var(--hub-type-row-title-stretch);
+  letter-spacing: var(--hub-type-row-title-tracking);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hub-dock-add-choice-description {
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* Relay: cut-corner tiles and the rail's condensed caps. The edge is painted on the diagonal
+ * (the dialog's own recipe), not left by a clipped border. */
+.hub-exp-relay .hub-dock-add-choice {
+  --_cut: var(--hub-cut-m);
+  --_edge: var(--hub-line-default);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--_cut);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  position: relative;
+  isolation: isolate;
+  border-color: transparent;
+  border-radius: 0;
+  background: none;
+  clip-path: none;
+}
+.hub-exp-relay .hub-dock-add-choice::before,
+.hub-exp-relay .hub-dock-add-choice::after {
+  content: "";
+  position: absolute;
   pointer-events: none;
 }
-
-/* Ghosts share the native Space cell rather than the old tiny header controls. */
-.hub-exp-lens [data-layout="lens"] .hub-scope-switcher.hub-part-item[data-action] {
-  --_lens: 42px;
+.hub-exp-relay .hub-dock-add-choice::before {
+  inset: 0;
+  z-index: -2;
+  background: var(--_edge);
+  clip-path: var(--hub-cut-ring);
+}
+.hub-exp-relay .hub-dock-add-choice::after {
+  inset: var(--hub-line-width);
+  z-index: -1;
+  background: var(--hub-surface-chrome-solid);
+  clip-path: var(--hub-cut-inner-fill);
+}
+.hub-exp-relay .hub-dock-add-choice:hover {
+  --_edge: var(--hub-accent);
+  background: none;
+}
+.hub-exp-relay .hub-dock-add-choice:active {
+  transform: none;
+}
+.hub-exp-relay .hub-dock-add-choice:focus-visible {
+  --_edge: var(--hub-focus-ring);
+  outline: none;
+  box-shadow: inset 0 0 0 var(--hub-focus-width) var(--hub-focus-ring);
+}
+.hub-exp-relay .hub-dock-add-choice-title {
+  font: var(--hub-type-button);
+  font-stretch: var(--hub-type-button-stretch);
+  letter-spacing: var(--hub-type-button-tracking);
+  text-transform: var(--hub-type-button-case);
+}
+.hub-exp-relay .hub-dock-add-choice-description {
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
+}
+.hub-exp-relay .hub-dock-add-choice:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 var(--hub-focus-width) var(--hub-focus-ring);
 }
 
-:root[data-hub-motion="reduced"]
-  .hub-scope-switcher.hub-part-root
-  [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
-  [data-switcher-item] {
+/* Pixel: pixel borders, hard shelves and the sign face. */
+.hub-exp-pixel .hub-dock-add-choice {
+  border-width: var(--hub-px);
+  border-radius: 0;
+  box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-strong);
+  background: var(--hub-surface-overlay-solid);
+}
+.hub-exp-pixel .hub-dock-add-choice:hover {
+  border-color: var(--hub-accent);
+  box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-accent);
+}
+.hub-exp-pixel .hub-dock-add-choice-title {
+  font: var(--hub-type-panel-title);
+  font-stretch: var(--hub-type-panel-title-stretch);
+  letter-spacing: var(--hub-type-panel-title-tracking);
+  text-transform: var(--hub-type-panel-title-case);
+}
+.hub-exp-pixel .hub-dock-add-choice-icon {
+  border-radius: 0;
+}
+
+/* Terminal: a square, a mono label and a technical micro line. */
+.hub-exp-terminal .hub-scope-switcher.hub-part-root[data-has-spaces]
+  [data-kind="create"] [data-switcher-item] {
+  border: var(--hub-line-width) solid var(--hub-line-default);
+  border-radius: 0;
+}
+.hub-exp-terminal .hub-dock-add-choice {
+  border-radius: 0;
+  background: var(--hub-surface-overlay-solid);
+}
+.hub-exp-terminal .hub-scope-dialog.hub-part-content[data-add-space] .hub-part-title {
+  font-family: var(--hub-font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.hub-exp-terminal .hub-dock-add-choice-title {
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.hub-exp-terminal .hub-scope-dialog.hub-part-content[data-add-space] .hub-part-title {
+  font-family: var(--hub-font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.hub-exp-terminal .hub-dock-add-choice-description {
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: uppercase;
+}
+.hub-exp-terminal .hub-dock-add-choice-icon {
+  border: var(--hub-line-width) solid var(--hub-line-default);
+  border-radius: 0;
+}
+
+:root[data-hub-motion="reduced"] .hub-dock-add-choice {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .hub-scope-switcher.hub-part-root
-    [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
-    [data-switcher-item] {
+  .hub-dock-add-choice {
     transition: none;
   }
 }
