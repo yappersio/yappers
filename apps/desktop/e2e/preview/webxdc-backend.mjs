@@ -37,6 +37,8 @@ export function seedWebxdcMessages(world) {
       topic: null,
       unreadCount: 0,
       removedMemberMayRead: false,
+      // 4.8: the room's chat beside its Yapp is #general.
+      chatChannelId: general.channelId,
       messages: [],
       participants: [],
     });

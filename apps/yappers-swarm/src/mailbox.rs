@@ -56,7 +56,8 @@ async fn start_named(
     let path = directory.join("catalog.json");
     std::fs::write(
         &path,
-        serde_json::to_vec_pretty(&catalog).map_err(|error| error.to_string())?,
+        serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "value": catalog }))
+            .map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
     eprintln!("local mailbox {} ({mode:?})", service.endpoint_addr().id);
@@ -129,17 +130,14 @@ async fn start_pair_bound(
             return Err(error);
         }
     };
-    let mut sources: Vec<serde_json::Value> =
-        serde_json::from_slice(&std::fs::read(ap).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    let other: Vec<serde_json::Value> =
-        serde_json::from_slice(&std::fs::read(bp).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let mut sources = catalog_values(&ap)?;
+    let other = catalog_values(&bp)?;
     sources.extend(other);
     let path = directory.join("catalog.json");
     std::fs::write(
         &path,
-        serde_json::to_vec(&sources).map_err(|e| e.to_string())?,
+        serde_json::to_vec(&serde_json::json!({ "version": 1, "value": sources }))
+            .map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     Ok((Pair(a, b), path))
@@ -217,6 +215,14 @@ pub async fn serve(directory: &Path) -> Result<(), String> {
         result.and(shutdown)
     }
     .await
+}
+
+/// The sources of a catalog file written in the product's version 1 envelope.
+fn catalog_values(path: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    serde_json::from_value(envelope["value"].clone()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

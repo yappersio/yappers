@@ -4,6 +4,7 @@ import { enCatalog } from "../../i18n/catalogs/en";
 
 import {
   CHANNEL_TOPIC_MAX_BYTES,
+  channelChatChange,
   channelDraftChanged,
   channelDraftOf,
   channelTopicError,
@@ -86,5 +87,29 @@ describe("channelUpdateFor", () => {
     const bare = { name: "general", topic: null, icon: null };
     expect(channelUpdateFor(bare, channelDraftOf(bare))).toBeNull();
     expect(channelUpdateFor(bare, { name: "general", topic: "Plans", icon: null })).toEqual({ topic: "Plans" });
+  });
+});
+
+describe("an app or voice channel's own chat", () => {
+  const app = { ...CHANNEL, channelType: "app" as const, chatChannelId: "c".repeat(64) };
+
+  it("starts from the chat the list shows, or none", () => {
+    expect(channelDraftOf(app).chat).toBe("c".repeat(64));
+    expect(channelDraftOf({ ...app, chatChannelId: undefined }).chat).toBeNull();
+  });
+
+  it("turns the chat off, or on to another text channel, and nothing when unchanged", () => {
+    const draft = channelDraftOf(app);
+    expect(channelChatChange(app, draft)).toBeNull();
+    expect(channelDraftChanged(app, draft)).toBe(false);
+    expect(channelChatChange(app, { ...draft, chat: null })).toEqual({ chat: null });
+    expect(channelDraftChanged(app, { ...draft, chat: null })).toBe(true);
+    expect(channelChatChange(app, { ...draft, chat: "d".repeat(64) })).toEqual({ chat: "d".repeat(64) });
+    // The chat is never part of the name, topic and icon update.
+    expect(channelUpdateFor(app, { ...draft, chat: null })).toBeNull();
+  });
+
+  it("is no setting of a text channel", () => {
+    expect(channelChatChange(CHANNEL, { ...channelDraftOf(CHANNEL), chat: "d".repeat(64) })).toBeNull();
   });
 });

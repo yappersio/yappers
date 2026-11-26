@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 mod account_switch;
 mod app_live;
+mod app_mirror;
 mod app_room;
 mod ban_invites;
 mod calls;
@@ -469,6 +470,8 @@ coverage_ranks! {
     54 => mailbox_cross::run(exec, stores).await,
     55 => download_lifecycle::run(exec).await,
     58 => app_live::run(exec).await,
+    59 => app_mirror::run(exec).await,
+    60 => app_mirror::windowed_room(exec).await,
 }
 
 #[cfg(test)]

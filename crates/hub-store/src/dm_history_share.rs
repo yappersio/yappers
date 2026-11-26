@@ -35,11 +35,13 @@ const OUTGOING_VALUE_BYTES: usize = 16
     + 1
     + DeviceId::BYTE_LEN
     + 1
-    + 8
-    + 8
+    + CURSOR_BYTES
     + 4
     + 1
     + 4;
+/// A stored cursor: its time and sequence, then the app position's flag, instance and serial
+/// (Yapps lane 2).
+const CURSOR_BYTES: usize = 8 + 8 + 1 + 16 + 8;
 const FIRST_SEEN_VALUE_BYTES: usize = 8 + 1;
 const KEY_BYTES: usize = AccountId::BYTE_LEN * 2;
 const FIRST_SEEN_KEY_BYTES: usize = KEY_BYTES + DeviceId::BYTE_LEN + 4;
@@ -978,10 +980,21 @@ fn encode_outgoing(row: &OutgoingShare) -> Result<Vec<u8>, StoreError> {
             body.push(1);
             body.extend_from_slice(&cursor.created_at_ms.to_be_bytes());
             body.extend_from_slice(&cursor.seq.to_be_bytes());
+            match cursor.app {
+                Some(app) => {
+                    body.push(1);
+                    body.extend_from_slice(&app.instance);
+                    body.extend_from_slice(&app.after_serial.to_be_bytes());
+                }
+                None => {
+                    body.push(0);
+                    body.extend_from_slice(&[0; 16 + 8]);
+                }
+            }
         }
         None => {
             body.push(0);
-            body.extend_from_slice(&[0; 16]);
+            body.extend_from_slice(&[0; CURSOR_BYTES]);
         }
     }
     body.extend_from_slice(&row.imported.to_be_bytes());
@@ -1030,13 +1043,29 @@ fn decode_outgoing(
     };
     let cursor = match reader.u8()? {
         0 => {
-            reader.take(16)?;
+            reader.take(CURSOR_BYTES)?;
             None
         }
-        1 => Some(DmHistoryShareCursor {
-            created_at_ms: reader.u64()?,
-            seq: reader.u64()?,
-        }),
+        1 => {
+            let created_at_ms = reader.u64()?;
+            let seq = reader.u64()?;
+            let app = match reader.u8()? {
+                0 => {
+                    reader.take(16 + 8)?;
+                    None
+                }
+                1 => Some(hub_core::dm_history_share::DmHistoryShareAppCursor {
+                    instance: reader.array16()?,
+                    after_serial: reader.u64()?,
+                }),
+                _ => return Err(StoreError::Corrupt("DM history share app cursor")),
+            };
+            Some(DmHistoryShareCursor {
+                created_at_ms,
+                seq,
+                app,
+            })
+        }
         _ => return Err(StoreError::Corrupt("DM history share cursor")),
     };
     let imported = reader.u32()?;
@@ -1203,6 +1232,7 @@ mod tests {
             cursor: Some(DmHistoryShareCursor {
                 created_at_ms: 1_699_999_999_000,
                 seq: 17,
+                app: None,
             }),
             imported: 12,
             estimate: Some(42),
@@ -1229,6 +1259,29 @@ mod tests {
                 .dm_history_share_pending(account(2))
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    /// Yapps lane 2: a cursor inside one app's updates survives the outgoing row.
+    #[test]
+    fn an_outgoing_cursor_inside_an_app_round_trips() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let mut row = outgoing();
+        row.cursor = Some(DmHistoryShareCursor {
+            created_at_ms: 1_699_999_999_000,
+            seq: 17,
+            app: Some(hub_core::dm_history_share::DmHistoryShareAppCursor {
+                instance: [0x42; 16],
+                after_serial: 4_096,
+            }),
+        });
+        store.put_dm_history_share_outgoing(&row).unwrap();
+        assert_eq!(
+            store
+                .dm_history_share_outgoing(account(1), account(2))
+                .unwrap(),
+            Some(row)
         );
     }
 
@@ -1264,6 +1317,7 @@ mod tests {
         page.cursor = Some(DmHistoryShareCursor {
             created_at_ms: 1_699_999_998_000,
             seq: 9,
+            app: None,
         });
         page.imported = 24;
         assert!(store.commit_dm_history_share_pull(&page).unwrap());

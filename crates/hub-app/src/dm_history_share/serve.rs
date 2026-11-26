@@ -11,9 +11,9 @@ use hub_core::{
     bounded::BoundedVec,
     dm_history::DmHistoryEntry,
     dm_history_share::{
-        DmHistoryShareClose, DmHistoryShareCloseCode, DmHistoryShareCursor, DmHistoryShareFrame,
-        DmHistoryShareHello, DmHistoryShareKind, DmHistorySharePage, DmHistorySharePayload,
-        DmHistoryShareWant, SignedDmHistoryShareGrant,
+        DmHistoryShareAppCursor, DmHistoryShareClose, DmHistoryShareCloseCode,
+        DmHistoryShareCursor, DmHistoryShareFrame, DmHistoryShareHello, DmHistoryShareKind,
+        DmHistorySharePage, DmHistorySharePayload, DmHistoryShareWant, SignedDmHistoryShareGrant,
     },
     ids::AccountId,
     limits::DM_HISTORY_PAGE_ENTRIES,
@@ -115,7 +115,7 @@ impl HubProtocolHandler for DmHistoryShareHandler {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum DmHistoryShareServeError {
+pub(super) enum DmHistoryShareServeError {
     #[error("DM history share grant is not servable here")]
     Gone,
     #[error(transparent)]
@@ -611,7 +611,113 @@ fn mark_served(
     Ok(())
 }
 
-fn page(
+/// Whether `entries` still fit one share page with a cursor inside an app.
+fn page_fits(entries: &[DmHistoryEntry]) -> bool {
+    let page = DmHistorySharePage {
+        entries: match BoundedVec::new(entries.to_vec()) {
+            Ok(entries) => entries,
+            Err(_) => return false,
+        },
+        next: Some(DmHistoryShareCursor {
+            created_at_ms: u64::MAX,
+            seq: u64::MAX,
+            app: Some(DmHistoryShareAppCursor {
+                instance: [0xff; 16],
+                after_serial: u64::MAX,
+            }),
+        }),
+        done: false,
+        ext: Default::default(),
+    };
+    hub_core::codec::encode_canonical_body(&page)
+        .is_ok_and(|bytes| bytes.len() <= hub_core::limits::DM_HISTORY_SHARE_PAYLOAD_BYTES)
+}
+
+/// Yapps lane 2: one page of the updates of the app `at` names, oldest first, each with its
+/// original author, then the cursor to go on from: further into the app while updates
+/// remain, else past it to the next older message. An app that is not this conversation's
+/// ends at once.
+fn app_page(
+    app: &HubApp,
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    requester: AccountId,
+    after: DmHistoryShareCursor,
+    at: DmHistoryShareAppCursor,
+    max_entries: usize,
+) -> Result<DmHistorySharePage, DmHistoryShareServeError> {
+    let webxdc = app.store().webxdc_state();
+    let finished = DmHistoryShareCursor { app: None, ..after };
+    let in_conversation = webxdc
+        .instance(account_id, &at.instance)
+        .ok()
+        .flatten()
+        .is_some_and(|record| record.dm_peer() == Some(requester));
+    let mut entries: Vec<DmHistoryEntry> = Vec::new();
+    let mut last = at.after_serial;
+    let mut more = false;
+    if in_conversation {
+        let key = hub_crypto::WebxdcStorageKey::for_device(device);
+        let limit = max_entries.min(hub_core::webxdc::WEBXDC_UPDATE_PAGE);
+        let updates = webxdc
+            .updates(&key, account_id, &at.instance, at.after_serial, limit)
+            .map_err(|_| DmHistoryShareServeError::Gone)?;
+        more = updates.len() == limit;
+        for update in updates {
+            let body = hub_core::webxdc::DirectMessageAppUpdate {
+                version: hub_core::wire::WireVersion::new(),
+                instance: at.instance,
+                serial: update.author_serial,
+                payload: hub_core::bounded::BoundedBytes::new(update.payload)
+                    .map_err(|_| DmHistoryShareServeError::Gone)?,
+                summary: hub_core::bounded::BoundedString::new(update.summary)
+                    .map_err(|_| DmHistoryShareServeError::Gone)?,
+                seen: BoundedVec::new(update.seen).map_err(|_| DmHistoryShareServeError::Gone)?,
+                ext: Default::default(),
+            };
+            let entry = DmHistoryEntry::encode(
+                u64::try_from(entries.len() + 1).map_err(|_| DmHistoryShareServeError::Gone)?,
+                requester,
+                &hub_core::dm_history::DecodedDmHistoryEntry::AppUpdate(
+                    hub_core::dm_history::DmHistoryAppUpdate::new(
+                        update.author_account,
+                        update.author_device,
+                        update.signed_at_ms,
+                        &body,
+                    )
+                    .map_err(|_| DmHistoryShareServeError::Gone)?,
+                ),
+            )
+            .map_err(|_| DmHistoryShareServeError::Gone)?;
+            entries.push(entry);
+            if !page_fits(&entries) && entries.len() > 1 {
+                entries.pop();
+                more = true;
+                break;
+            }
+            last = update.local_serial;
+        }
+    }
+    let next = if more && last > at.after_serial {
+        DmHistoryShareCursor {
+            app: Some(DmHistoryShareAppCursor {
+                instance: at.instance,
+                after_serial: last,
+            }),
+            ..after
+        }
+    } else {
+        finished
+    };
+    Ok(DmHistorySharePage {
+        entries: BoundedVec::new(entries).map_err(|_| DmHistoryShareServeError::Gone)?,
+        next: Some(next),
+        done: false,
+        ext: Default::default(),
+    })
+}
+
+pub(super) fn page(
     app: &HubApp,
     account_id: AccountId,
     device: &DeviceKeyBundle,
@@ -622,6 +728,20 @@ fn page(
         .map_err(|_| DmHistoryShareServeError::Gone)?;
     let unsigned = &grant.unsigned;
     let max_entries = usize::from(want.max_entries).min(DM_HISTORY_PAGE_ENTRIES);
+    // Yapps lane 2: inside an app's updates, page them before any older message.
+    if let Some(after) = want.after
+        && let Some(at) = after.app
+    {
+        return app_page(
+            app,
+            account_id,
+            device,
+            unsigned.requester_account_id,
+            after,
+            at,
+            max_entries,
+        );
+    }
     // Every message contributes at least its own entry, so reading a page's worth of messages
     // is enough to fill the entry cap; groups stay whole below.
     let read = app.store().message_archive().timeline_history_entries(
@@ -654,14 +774,26 @@ fn page(
     let mut selected: Vec<DmHistoryEntry> = Vec::new();
     let mut next = None;
     let mut selected_groups = 0;
+    let mut app_pending = false;
     for group in groups {
         let mut group_entries = Vec::new();
         let mut group_cursor = None;
         for entry in &group {
             if let hub_store::MessageArchiveHistoryEntry::Message { message, .. } = entry {
+                // Yapps lane 2: an app's message is followed by its app's updates.
+                let instance = app
+                    .store()
+                    .webxdc_state()
+                    .instance_for_message(account_id, message.delivery_id())
+                    .ok()
+                    .flatten();
                 group_cursor = Some(DmHistoryShareCursor {
                     created_at_ms: message.created_at_ms(),
                     seq: message.archive_seq(),
+                    app: instance.map(|instance| DmHistoryShareAppCursor {
+                        instance,
+                        after_serial: 0,
+                    }),
                 });
             }
             let Ok(encoded) = app.message_history().history_entry(device, entry) else {
@@ -692,12 +824,17 @@ fn page(
         selected.extend(group_entries);
         next = group_cursor.or(next);
         selected_groups += 1;
+        // The page ends after an app's message, so the next page starts its updates.
+        if group_cursor.is_some_and(|cursor| cursor.app.is_some()) {
+            app_pending = true;
+            break;
+        }
     }
     for (index, entry) in selected.iter_mut().enumerate() {
         entry.seq = u64::try_from(index + 1).map_err(|_| DmHistoryShareServeError::Gone)?;
     }
     // Only an exhausted range whose every read group made it onto this page is done.
-    let done = read.exhausted && selected_groups == group_count;
+    let done = read.exhausted && selected_groups == group_count && !app_pending;
     Ok(DmHistorySharePage {
         entries: BoundedVec::new(selected).map_err(|_| DmHistoryShareServeError::Gone)?,
         next: if done { None } else { next },
