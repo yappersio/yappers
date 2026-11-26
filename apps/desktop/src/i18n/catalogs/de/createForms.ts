@@ -90,7 +90,7 @@ export const createFormsMessages = {
       case "announcement":
         return "Alle lesen, ausgewählte Personen schreiben";
       case "app":
-        return "Eine Mini-App für alle hier";
+        return "Eine Yapp für alle hier";
     }
   },
   writersLegend: "Wer schreiben kann",

@@ -36,7 +36,14 @@ import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
+import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
 import { openWebxdcAdd, useWebxdcStore } from "../webxdc/webxdcStore";
+import {
+  drainWebxdcDraft,
+  mergeWebxdcDraftText,
+  peekWebxdcDraft,
+  subscribeWebxdcDrafts,
+} from "../webxdc/webxdcDraft";
 import { attachDiagnostics, isSendDiagnostics } from "../composer/sendDiagnostics";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -105,6 +112,12 @@ export function MessageComposer({
   const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const key = directSendKey(accountId, peerAccountId);
   const target = useMemo(() => ({ accountId, peerAccountId }), [accountId, peerAccountId]);
+  const appDraftTarget = useMemo<WebxdcDraftTarget>(
+    () => ({ kind: "dm", peerAccountId }),
+    [peerAccountId],
+  );
+  const openingAppDraft = peekWebxdcDraft(appDraftTarget);
+  const openingAppDraftApplied = useRef(openingAppDraft);
   const tray = useDmTray(target);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollBusy, setPollBusy] = useState(false);
@@ -114,7 +127,9 @@ export function MessageComposer({
       title: messages.scopedSpaces.pollCreateFailed,
       description: messages.scopedSpaces.errorMessage(code),
     });
-  const [draft, setDraftValue] = useState(() => dmDrafts.get(key)?.value ?? "");
+  const [draft, setDraftValue] = useState(() =>
+    mergeWebxdcDraftText(dmDrafts.get(key)?.value ?? "", openingAppDraft?.text ?? ""),
+  );
   const [draftKey, setDraftKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
   const [notice, setNotice] = useState<string | null>(null);
@@ -134,11 +149,35 @@ export function MessageComposer({
   }
   // Another conversation brings its own draft back.
   if (draftKey !== key) {
+    const pending = peekWebxdcDraft(appDraftTarget);
+    openingAppDraftApplied.current = pending;
     setDraftKey(key);
-    setDraftValue(dmDrafts.get(key)?.value ?? "");
+    setDraftValue(mergeWebxdcDraftText(dmDrafts.get(key)?.value ?? "", pending?.text ?? ""));
     setNotice(null);
   }
   useEffect(() => setNotice(null), [tray.selection]);
+  // A Yapp's sendToChat draft lands here: its text after what the reader typed,
+  // and its file as the tray's selection. The reader still decides to send.
+  useEffect(() => {
+    const apply = () => {
+      for (
+        let incoming = drainWebxdcDraft(appDraftTarget);
+        incoming !== null;
+        incoming = drainWebxdcDraft(appDraftTarget)
+      ) {
+        if (incoming.text.length > 0 && incoming !== openingAppDraftApplied.current) {
+          setDraftValue((current) => {
+            const next = mergeWebxdcDraftText(current, incoming.text);
+            keepDmDraft(key, next);
+            return next;
+          });
+        }
+        if (incoming.selection !== null) dmTray.adoptExternal(target, incoming.selection);
+      }
+    };
+    apply();
+    return subscribeWebxdcDrafts(apply);
+  }, [appDraftTarget, key, target]);
 
   const input = useRef<HTMLTextAreaElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);

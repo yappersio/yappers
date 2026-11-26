@@ -246,15 +246,15 @@ export const helpMessages: MessageCatalog["help"] = {
       },
     },
     apps: {
-      title: "Mini uygulamalar",
+      title: "Yapp'ler",
       entries: {
         sealed: {
-          q: "Mini uygulama nelere ulaşabilir",
-          a: "Mini uygulamalar internete erişimi olmayan kapalı bir görünümde çalışır. Kurtarma kelimelerini asla bunlardan birine yazma.",
+          q: "Yapp nelere ulaşabilir",
+          a: "Yapp'ler internete erişimi olmayan kapalı bir görünümde çalışır. Kurtarma kelimelerini asla bunlardan birine yazma.",
         },
         appRoom: {
           q: "Uygulama odası nedir",
-          a: "İçindeki herkes için tek bir mini uygulama çalıştıran bir Space kanalı. Uygulama yükleyebilen biri seçer.",
+          a: "İçindeki herkes için tek bir Yapp çalıştıran bir Space kanalı. Uygulama yükleyebilen biri seçer.",
         },
         appChange: {
           q: "Odanın uygulaması değişirse",
@@ -285,12 +285,12 @@ export const helpMessages: MessageCatalog["help"] = {
           a: "Bir anketin 2 ile 10 arası seçeneği, 300 karakterlik sorusu ve 80 karakterlik seçenekleri olur. Oylar değiştirilebilir ya da geri çekilebilir; herkesin tek bir güncel oyu vardır.",
         },
         appSize: {
-          q: "Bir mini uygulama çok büyükse",
-          a: "Bir mini uygulama dosyası en fazla 10 MiB olabilir. Daha büyükleri eklenmeden önce reddedilir.",
+          q: "Bir Yapp çok büyükse",
+          a: "Bir Yapp dosyası en fazla 10 MiB olabilir. Daha büyükleri eklenmeden önce reddedilir.",
         },
         asksForWords: {
-          q: "Bir mini uygulama kurtarma kelimelerini isterse",
-          a: "Bu bir dolandırıcılıktır. Bir mini uygulama kurtarma kelimelerini, parolanı veya kart bilgilerini asla istemez. Kapat ve gönderene bildir.",
+          q: "Bir Yapp kurtarma kelimelerini isterse",
+          a: "Bu bir dolandırıcılıktır. Bir Yapp kurtarma kelimelerini, parolanı veya kart bilgilerini asla istemez. Kapat ve gönderene bildir.",
         },
       },
     },

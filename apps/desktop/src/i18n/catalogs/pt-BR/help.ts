@@ -250,15 +250,15 @@ export const helpMessages = {
       },
     },
     apps: {
-      title: "Miniapps",
+      title: "Yapps",
       entries: {
         sealed: {
-          q: "O que um miniapp pode acessar",
-          a: "Miniapps rodam em uma visão isolada sem acesso à internet. Nunca digite suas palavras de recuperação em um deles.",
+          q: "O que um Yapp pode acessar",
+          a: "Yapps rodam em uma visão isolada sem acesso à internet. Nunca digite suas palavras de recuperação em um deles.",
         },
         appRoom: {
           q: "O que é uma sala de app",
-          a: "Um canal de Space que roda um miniapp para todos nele. Alguém que pode instalar apps o escolhe.",
+          a: "Um canal de Space que roda um Yapp para todos nele. Alguém que pode instalar apps o escolhe.",
         },
         appChange: {
           q: "Se o app da sala mudar",
@@ -289,12 +289,12 @@ export const helpMessages = {
           a: "Uma enquete tem de 2 a 10 opções, uma pergunta de 300 caracteres e opções de 80 caracteres. Os votos podem ser mudados ou retirados, e cada pessoa tem um voto atual.",
         },
         appSize: {
-          q: "Se um miniapp for grande demais",
-          a: "Um arquivo de miniapp pode ter até 10 MiB. Os maiores são recusados antes de serem adicionados.",
+          q: "Se um Yapp for grande demais",
+          a: "Um arquivo de Yapp pode ter até 10 MiB. Os maiores são recusados antes de serem adicionados.",
         },
         asksForWords: {
-          q: "Se um miniapp pedir suas palavras de recuperação",
-          a: "É um golpe. Um miniapp nunca precisa das suas palavras de recuperação, da sua senha ou dos dados do seu cartão. Feche-o e avise a pessoa que o enviou.",
+          q: "Se um Yapp pedir suas palavras de recuperação",
+          a: "É um golpe. Um Yapp nunca precisa das suas palavras de recuperação, da sua senha ou dos dados do seu cartão. Feche-o e avise a pessoa que o enviou.",
         },
       },
     },

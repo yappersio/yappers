@@ -8,6 +8,7 @@ use std::{
     path::Path,
 };
 
+use serde::Serialize;
 use tauri::http::{Method, Request, Response, StatusCode, Uri, header};
 use zip::ZipArchive;
 
@@ -21,6 +22,15 @@ pub(crate) const MAX_TOTAL_BYTES: u64 = 30 * 1024 * 1024;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 200;
 const MAX_NAME_CHARS: usize = 80;
+const MAX_DESCRIPTION_CHARS: usize = 500;
+const MAX_DESCRIPTION_BYTES: usize = 2_000;
+const MAX_AUTHOR_CHARS: usize = 80;
+const MAX_AUTHOR_BYTES: usize = 240;
+const MAX_HOMEPAGE_BYTES: usize = 2_048;
+const MAX_ICON_PATH_BYTES: usize = 256;
+const MAX_MANIFEST_LANGUAGES: usize = 16;
+/// The fixed `[yappers] categories` list; anything else is ignored.
+const MANIFEST_CATEGORIES: &[&str] = &["games", "productivity", "social", "tools", "fun"];
 
 /// The scheme wry serves the desktop view from; Tauri never registers it. The
 /// mobile views serve the same origin natively.
@@ -95,29 +105,68 @@ impl XdcArchive {
         js::prelude(&self.initial)
     }
 
-    /// The manifest name and the icon hash of a bundle the host is about to
-    /// send: the sender claims them in the instance message, and the receiver
-    /// verifies the bytes when it opens the bundle.
+    /// The manifest name, the icon hash and the self-description of a bundle
+    /// the host is about to send or show: the sender claims the name and icon
+    /// in the instance message, and the receiver verifies the bytes when it
+    /// opens the bundle. The trust card reads `metadata` from the bundle.
     pub(crate) fn summary(bytes: &[u8]) -> Result<XdcSummary, XdcError> {
         let entries = parse_entries(bytes)?;
         let manifest = parse_manifest(&entries);
+        let icon_name = manifest
+            .as_ref()
+            .and_then(|manifest| manifest.metadata.icon.as_deref())
+            .or_else(|| root_icon(&entries));
         Ok(XdcSummary {
             manifest_name: manifest.as_ref().and_then(|manifest| manifest.name.clone()),
-            icon_hash: entries
-                .get("icon.png")
-                .or_else(|| entries.get("icon.jpg"))
+            icon_hash: icon_name
+                .and_then(|name| entries.get(name))
                 .map(|icon| *blake3::hash(icon).as_bytes()),
+            metadata: manifest
+                .as_ref()
+                .map(|manifest| manifest.metadata.clone())
+                .unwrap_or_default(),
             bundle_hash: hub_core::webxdc::app_bundle_hash(bytes),
         })
     }
 }
 
-/// The manifest summary a sender puts in the instance message.
+/// The manifest summary a sender puts in the instance message, plus the
+/// self-description the trust card shows.
+#[derive(Clone, Debug)]
 pub(crate) struct XdcSummary {
     pub(crate) manifest_name: Option<String>,
     pub(crate) icon_hash: Option<[u8; 32]>,
+    pub(crate) metadata: ManifestMetadata,
     /// BLAKE3 of the plaintext bundle: the same hash an app room pin names.
     pub(crate) bundle_hash: [u8; 32],
+}
+
+/// What a Yapp says about itself in `[yappers]`. Every value is hostile text:
+/// bounded, stripped of control and bidirectional formatting characters, and
+/// never treated as markup or a path the host did not find in the archive.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManifestMetadata {
+    pub(crate) description: Option<String>,
+    pub(crate) author: Option<String>,
+    /// Only an `https` URL with no credentials, whole (a cut URL would be another address).
+    pub(crate) homepage: Option<String>,
+    pub(crate) categories: Vec<String>,
+    /// The bundle entry of the icon: the declared path when it exists, else
+    /// the root `icon.png` or `icon.jpg`. It feeds the icon hash; the trust card
+    /// does not receive it.
+    #[serde(skip)]
+    pub(crate) icon: Option<String>,
+    pub(crate) l10n: BTreeMap<String, ManifestLocalized>,
+}
+
+/// One `[yappers.l10n.<lang>]` table; either field may be absent, in which case
+/// the reader falls back to the base `name` or `description`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManifestLocalized {
+    pub(crate) name: Option<String>,
+    pub(crate) description: Option<String>,
 }
 
 /// What `manifest.toml` claims. Unknown keys anywhere are ignored; the fields
@@ -125,13 +174,16 @@ pub(crate) struct XdcSummary {
 #[derive(Debug, Clone)]
 struct MiniAppManifest {
     name: Option<String>,
+    metadata: ManifestMetadata,
     needs_newer_app: bool,
 }
 
 /// Parse `manifest.toml` with the workspace TOML reader. An absent, oversized
 /// or syntactically broken manifest is a standard app with no claims: the file
 /// name stands in. A valid file whose `[yappers]` fields have the wrong type or
-/// value asks for a newer host instead of being ignored.
+/// value asks for a newer host instead of being ignored. `version`,
+/// `update_url`, `auto_update` and `author_key` are reserved: the TOML reader
+/// parses them and this host deliberately ignores them until updates land.
 fn parse_manifest(entries: &BTreeMap<String, Vec<u8>>) -> Option<MiniAppManifest> {
     let bytes = entries.get("manifest.toml")?;
     if bytes.len() > MAX_MANIFEST_BYTES {
@@ -145,11 +197,154 @@ fn parse_manifest(entries: &BTreeMap<String, Vec<u8>>) -> Option<MiniAppManifest
         .and_then(toml::Value::as_str)
         .map(str::to_owned)
         .and_then(plain_manifest_name);
+    let yappers = table.get("yappers").and_then(toml::Value::as_table);
+    let metadata = yappers.map_or_else(
+        || ManifestMetadata {
+            icon: root_icon(entries).map(str::to_owned),
+            ..ManifestMetadata::default()
+        },
+        |yappers| manifest_metadata(yappers, entries),
+    );
     let needs_newer_app = table.get("yappers").is_some_and(yappers_needs_newer_app);
     Some(MiniAppManifest {
         name,
+        metadata,
         needs_newer_app,
     })
+}
+
+fn manifest_metadata(table: &toml::Table, entries: &BTreeMap<String, Vec<u8>>) -> ManifestMetadata {
+    let mut metadata = ManifestMetadata {
+        description: table
+            .get("description")
+            .and_then(toml::Value::as_str)
+            .and_then(|text| {
+                bounded_manifest_text(text, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_BYTES)
+            }),
+        author: table
+            .get("author")
+            .and_then(toml::Value::as_str)
+            .and_then(|text| bounded_manifest_text(text, MAX_AUTHOR_CHARS, MAX_AUTHOR_BYTES)),
+        homepage: table
+            .get("homepage")
+            .and_then(toml::Value::as_str)
+            .and_then(https_homepage),
+        categories: manifest_categories(table.get("categories")),
+        icon: None,
+        l10n: BTreeMap::new(),
+    };
+    metadata.icon = table
+        .get("icon")
+        .and_then(toml::Value::as_str)
+        .and_then(safe_bundle_path)
+        .filter(|path| entries.contains_key(*path))
+        .map(str::to_owned)
+        .or_else(|| root_icon(entries).map(str::to_owned));
+    if let Some(l10n) = table.get("l10n").and_then(toml::Value::as_table) {
+        for (language, value) in l10n {
+            if metadata.l10n.len() >= MAX_MANIFEST_LANGUAGES {
+                break;
+            }
+            if !manifest_language(language) {
+                continue;
+            }
+            let Some(fields) = value.as_table() else {
+                continue;
+            };
+            let name = fields
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .and_then(|text| bounded_manifest_text(text, MAX_NAME_CHARS, MAX_NAME_BYTES));
+            let description = fields
+                .get("description")
+                .and_then(toml::Value::as_str)
+                .and_then(|text| {
+                    bounded_manifest_text(text, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_BYTES)
+                });
+            if name.is_some() || description.is_some() {
+                metadata
+                    .l10n
+                    .insert(language.clone(), ManifestLocalized { name, description });
+            }
+        }
+    }
+    metadata
+}
+
+fn manifest_categories(value: Option<&toml::Value>) -> Vec<String> {
+    let Some(values) = value.and_then(toml::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut categories = Vec::new();
+    for category in values.iter().filter_map(toml::Value::as_str) {
+        let category = category.trim().to_ascii_lowercase();
+        if MANIFEST_CATEGORIES.contains(&category.as_str()) && !categories.contains(&category) {
+            categories.push(category);
+        }
+    }
+    categories
+}
+
+/// A declared icon path is a plain relative bundle path: no root, no `..`, no
+/// backslashes and no control characters.
+fn safe_bundle_path(value: &str) -> Option<&str> {
+    if value.is_empty()
+        || value.len() > MAX_ICON_PATH_BYTES
+        || value.starts_with('/')
+        || value.contains('\\')
+        || value
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        || value.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(value)
+}
+
+/// A homepage the trust card may show: `https`, a host, no credentials, within its bound and
+/// free of control characters. Anything else (`javascript:`, `file:`, a cut URL) is dropped.
+fn https_homepage(text: &str) -> Option<String> {
+    if text.len() > MAX_HOMEPAGE_BYTES || text.chars().any(char::is_control) {
+        return None;
+    }
+    let url = reqwest::Url::parse(text).ok()?;
+    (url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.to_string())
+}
+
+fn root_icon(entries: &BTreeMap<String, Vec<u8>>) -> Option<&'static str> {
+    ["icon.png", "icon.jpg"]
+        .into_iter()
+        .find(|name| entries.contains_key(*name))
+}
+
+fn bounded_manifest_text(value: &str, max_chars: usize, max_bytes: usize) -> Option<String> {
+    let mut out = String::new();
+    for (index, character) in value
+        .chars()
+        .filter(|character| super::shown_in_a_name(*character))
+        .enumerate()
+    {
+        if index >= max_chars || out.len() + character.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(character);
+    }
+    let out = out.trim().to_owned();
+    (!out.is_empty()).then_some(out)
+}
+
+fn manifest_language(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (2..=35).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
 
 /// The design's `[yappers]` gate: a higher `min_api`, any capability list (this
@@ -1235,6 +1430,193 @@ mod tests {
             ("manifest.toml", manifest.as_bytes(), None),
         ]);
         assert_eq!(archive.manifest_name().as_deref(), Some("Plain"));
+    }
+
+    fn metadata_of(manifest: &str) -> ManifestMetadata {
+        let archive = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", manifest.as_bytes(), None),
+        ]);
+        archive
+            .manifest
+            .as_ref()
+            .expect("the manifest parses")
+            .metadata
+            .clone()
+    }
+
+    #[test]
+    fn manifest_metadata_reads_every_yappers_field() {
+        let manifest = r#"
+name = "Checklist"
+source_code_url = "https://yappers.io/source"
+
+[yappers]
+description = "Play chess with a friend, move by move."
+author = "Yappers"
+homepage = "https://yappers.io/yapps/checklist"
+categories = ["games", "tools", "unknown"]
+icon = "assets/icon.svg"
+
+[yappers.l10n.tr]
+name = "Satranç"
+description = "Arkadaşınla hamle hamle satranç oyna."
+
+[yappers.l10n.de]
+name = "Schach"
+"#;
+        let archive = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", manifest.as_bytes(), None),
+            ("assets/icon.svg", b"<svg/>".as_slice(), None),
+        ]);
+        let metadata = &archive.manifest.as_ref().unwrap().metadata;
+        assert_eq!(
+            metadata.description.as_deref(),
+            Some("Play chess with a friend, move by move.")
+        );
+        assert_eq!(metadata.author.as_deref(), Some("Yappers"));
+        assert_eq!(
+            metadata.homepage.as_deref(),
+            Some("https://yappers.io/yapps/checklist")
+        );
+        assert_eq!(metadata.categories, ["games", "tools"]);
+        assert_eq!(metadata.icon.as_deref(), Some("assets/icon.svg"));
+        assert_eq!(
+            metadata.l10n["tr"],
+            ManifestLocalized {
+                name: Some("Satranç".to_owned()),
+                description: Some("Arkadaşınla hamle hamle satranç oyna.".to_owned()),
+            }
+        );
+        assert_eq!(
+            metadata.l10n["de"],
+            ManifestLocalized {
+                name: Some("Schach".to_owned()),
+                description: None,
+            }
+        );
+        let summary = XdcArchive::summary(&zip_with(&[
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", manifest.as_bytes(), None),
+            ("assets/icon.svg", b"<svg/>".as_slice(), None),
+        ]))
+        .expect("summarizes");
+        assert_eq!(summary.metadata.categories, ["games", "tools"]);
+        assert_eq!(summary.metadata.icon.as_deref(), Some("assets/icon.svg"));
+    }
+
+    #[test]
+    fn a_missing_declared_icon_falls_back_to_the_root_pair() {
+        let metadata = metadata_of("name = \"Plain\"\n[yappers]\nicon = \"missing/icon.svg\"\n");
+        assert_eq!(metadata.icon, None);
+        let archive = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            ("icon.jpg", b"jpg".as_slice(), None),
+            (
+                "manifest.toml",
+                b"name = \"Plain\"\n[yappers]\nicon = \"missing/icon.svg\"\n".as_slice(),
+                None,
+            ),
+        ]);
+        assert_eq!(
+            archive.manifest.as_ref().unwrap().metadata.icon.as_deref(),
+            Some("icon.jpg")
+        );
+    }
+
+    #[test]
+    fn manifest_text_is_bounded_and_control_free() {
+        let long = "a".repeat(MAX_DESCRIPTION_CHARS + 20);
+        let manifest = format!(
+            "name = \"Plain\"\n[yappers]\ndescription = \"{long}\\u0007\\u202E\"\nauthor = \"{}\"\nhomepage = \"{}\"\ncategories = [\"games\", \"GAMES\", \"not-a-category\"]\n",
+            "b".repeat(MAX_AUTHOR_CHARS + 20),
+            "h".repeat(MAX_HOMEPAGE_BYTES + 20),
+        );
+        let metadata = metadata_of(&manifest);
+        let description = metadata.description.unwrap();
+        assert_eq!(description.chars().count(), MAX_DESCRIPTION_CHARS);
+        assert!(
+            description.chars().all(|character| !character.is_control()
+                && !matches!(character, '\u{202E}' | '\u{2066}'))
+        );
+        let author = metadata.author.unwrap();
+        assert_eq!(author.chars().count(), MAX_AUTHOR_CHARS);
+        assert!(author.len() <= MAX_AUTHOR_BYTES);
+        assert_eq!(metadata.homepage, None, "a cut URL is not a homepage");
+        assert_eq!(metadata.categories, ["games"]);
+    }
+
+    #[test]
+    fn only_a_whole_https_homepage_is_kept() {
+        let homepage = |value: &str| {
+            metadata_of(&format!(
+                "name = \"Plain\"\n[yappers]\nhomepage = \"{value}\"\n"
+            ))
+            .homepage
+        };
+        assert_eq!(
+            homepage("https://yappers.io/yapps/chess").as_deref(),
+            Some("https://yappers.io/yapps/chess")
+        );
+        for refused in [
+            "javascript:alert(1)",
+            "file:///C:/Windows",
+            "http://example.com",
+            "https://user:pass@example.com/",
+            "not a url",
+        ] {
+            assert_eq!(homepage(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn unknown_manifest_keys_are_ignored() {
+        let manifest = r#"
+name = "Plain"
+unknown_root = true
+
+[yappers]
+version = "1.2.0"
+update_url = "https://yappers.io/yapps/plain.update.json"
+auto_update = true
+author_key = "ed25519:abc"
+future_key = { nested = true }
+
+[yappers.l10n.tr]
+name = "Düz"
+future = "ignored"
+
+[yappers.unknown]
+anything = 1
+"#;
+        let archive = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", manifest.as_bytes(), None),
+        ]);
+        let metadata = &archive.manifest.as_ref().unwrap().metadata;
+        assert_eq!(metadata.l10n["tr"].name.as_deref(), Some("Düz"));
+        assert_eq!(archive.manifest_name().as_deref(), Some("Plain"));
+    }
+
+    #[test]
+    fn a_plain_standard_manifest_has_no_metadata() {
+        let archive = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            (
+                "manifest.toml",
+                b"name = \"Plain\"\nsource_code_url = \"https://example.org/source\"\n".as_slice(),
+                None,
+            ),
+        ]);
+        assert_eq!(archive.manifest_name().as_deref(), Some("Plain"));
+        let metadata = &archive.manifest.as_ref().unwrap().metadata;
+        assert_eq!(metadata.description, None);
+        assert_eq!(metadata.author, None);
+        assert_eq!(metadata.homepage, None);
+        assert!(metadata.categories.is_empty());
+        assert!(metadata.l10n.is_empty());
+        assert_eq!(metadata.icon, None);
     }
 
     #[test]
