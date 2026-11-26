@@ -155,6 +155,12 @@ const CATALOG = {
   keyFingerprint: "b3c9 41e0 7a2d 5f18",
 };
 
+/** Round B: the official Yapps shipped inside the app (`src-tauri/yapps/*.xdc`). */
+const OFFICIAL_YAPPS = [
+  { id: hexId("official:checklist"), name: "Checklist", description: "A shared checklist for everyone in this chat.", fileName: "checklist.xdc", size: 9_664 },
+  { id: hexId("official:tictactoe"), name: "Tic-tac-toe", description: "Play noughts and crosses with a friend, one move at a time.", fileName: "tictactoe.xdc", size: 11_857 },
+];
+
 /** The stand-in app's markup: a checklist or a board, in the app's own plain colours. */
 function mockApp(fileName) {
   const box = "font:14px/1.4 system-ui,sans-serif;color:#1d2330;background:#f6f7f9;height:100%;padding:16px;box-sizing:border-box;";
@@ -175,6 +181,19 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
   const outdated = params.get("webxdc") === "webview-outdated";
   const available = params.get("webxdc") !== "unavailable" && !outdated;
   let ipConfirmed = params.get("catalog") === "confirmed";
+  // Round B: My Yapps starts with one Yapp from the catalog and one from a file (`?myYapps=none`: empty).
+  let myYapps = params.get("myYapps") === "none" ? [] : [
+    { id: hexId("yapp:poll"), name: "Quick poll", description: null, fileName: "quick-poll.xdc", size: 8_412,
+      version: "1.2.0", source: { kind: "catalog", appId: "quick-poll" }, addedAtMs: Date.now() - 86_400_000 },
+    { id: hexId("yapp:board"), name: "Sticky board", description: null, fileName: "sticky-board.xdc", size: 23_110,
+      version: null, source: { kind: "file" }, addedAtMs: Date.now() - 3 * 86_400_000 },
+  ];
+  let pendingLink = null;
+  function keepYapp(name, fileName, size, version, source) {
+    const yapp = { id: hexId(`yapp:${fileName}`), name, description: null, fileName, size, version, source, addedAtMs: Date.now() };
+    myYapps = [yapp, ...myYapps.filter((item) => item.id !== yapp.id)];
+    return structuredClone(yapp);
+  }
   let instances = seededWebxdcInstances(world, localAccountId);
   let open = null;
   let visible = false;
@@ -411,11 +430,45 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       await new Promise((resolve) => window.setTimeout(resolve, 400));
       return structuredClone(CATALOG);
     },
-    webxdc_catalog_download: async ({ request }) => {
+    my_yapps_list: () => ({ official: OFFICIAL_YAPPS.map((yapp) => ({ ...yapp })), yapps: myYapps.map((yapp) => structuredClone(yapp)) }),
+    my_yapps_add_file: ({ request }) => keepYapp(request.fileName.replace(/\.xdc$/iu, ""), request.fileName, request.bundle.length, null, { kind: "file" }),
+    my_yapps_add_catalog: async ({ request }) => {
       const app = CATALOG.apps.find((item) => item.id === request.appId) ?? refuse("webxdc_catalog_unknown_app");
       if (!app.supported) refuse("webxdc_catalog_needs_newer_app");
       await new Promise((resolve) => window.setTimeout(resolve, 600));
-      return { id: app.id, name: app.name, version: app.version, sha256: app.sha256, size: 4, bytes: [80, 75, 5, 6] };
+      return keepYapp(app.name.en, `${app.id}.xdc`, app.size, app.version, { kind: "catalog", appId: app.id });
+    },
+    my_yapps_link_preview: async ({ request }) => {
+      if (!ipConfirmed && request.acknowledgeIp !== true) refuse("webxdc_catalog_privacy_required");
+      ipConfirmed = true;
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+      const name = request.src.split("/").pop().replace(/\.update\.json$|\.xdc$/u, "");
+      pendingLink = { src: request.src, name };
+      return {
+        src: request.src, id: hexId(`yapp:${name}`), name: name.charAt(0).toUpperCase() + name.slice(1),
+        description: "Play noughts and crosses with a friend, one move at a time.", author: "Yappers",
+        version: request.src.endsWith(".update.json") ? "1.0.0" : null, size: 11_857, verified: request.src.endsWith(".update.json"),
+      };
+    },
+    my_yapps_link_add: ({ request }) => {
+      if (pendingLink?.src !== request.src) refuse("my_yapps_link_expired");
+      const name = pendingLink.name;
+      pendingLink = null;
+      return keepYapp(name.charAt(0).toUpperCase() + name.slice(1), `${name}.xdc`, 11_857, "1.0.0", { kind: "link", src: request.src });
+    },
+    my_yapps_update: ({ request }) => {
+      const yapp = myYapps.find((item) => item.id === request.id) ?? refuse("my_yapps_missing");
+      if (yapp.source.kind === "file") refuse("my_yapps_no_source");
+      return { updated: false, yapp: structuredClone(yapp) };
+    },
+    my_yapps_remove: ({ request }) => {
+      const before = myYapps.length;
+      myYapps = myYapps.filter((item) => item.id !== request.id);
+      return myYapps.length !== before;
+    },
+    my_yapps_bundle: ({ request }) => {
+      const yapp = OFFICIAL_YAPPS.find((item) => item.id === request.id) ?? myYapps.find((item) => item.id === request.id) ?? refuse("my_yapps_missing");
+      return { fileName: yapp.fileName, bytes: [80, 75, 5, 6] };
     },
   };
 

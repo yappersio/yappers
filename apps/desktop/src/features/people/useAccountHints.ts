@@ -24,7 +24,8 @@ import {
   requestSpaceHistory,
   spacesKeyOf,
 } from "./accountRelationsStore";
-import { impersonatedFriend, memberNameIndex, sameNameElsewhere } from "./nameMatch";
+import { impersonatedFriend, memberNameIndex, nameIndex, sameNameElsewhere } from "./nameMatch";
+import { useKnownMemberNames } from "./personName";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
@@ -61,6 +62,19 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
   const members = useStore(scopedSpaceQueryStore, (state) =>
     spaceId === null || claimedName === null ? undefined : state.entries[scopedMembersKey(spaceId)],
   );
+  // A pending request row names no Space, so compare its name with every member list this
+  // session has read instead of only one Space.
+  const knownMemberNames = useKnownMemberNames();
+  const allMembers = useMemo(
+    () => nameIndex(
+      [...knownMemberNames].map(([accountId, name]) => ({ accountId, name })),
+    ),
+    [knownMemberNames],
+  );
+  const spaceMemberNames = useMemo(
+    () => members?.kind === "members" ? memberNameIndex(members.members) : null,
+    [members],
+  );
   const membership = useStore(accountRelationsStore, (state) => state.memberships[accountId]);
   const links = useStore(accountRelationsStore, (state) => (spaceId === null ? undefined : state.links[spaceId]));
   const history = useStore(accountRelationsStore, (state) => (spaceId === null ? undefined : state.history[spaceId]));
@@ -82,7 +96,6 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
     if (localAccountId === null) return [];
     const known: KnownSpace[] = (spaces ?? []).map((space) => ({ spaceId: space.spaceId, name: space.name }));
     const creator = linkOperationId === null ? undefined : links?.value[linkOperationId];
-    const memberNames = members?.kind === "members" ? memberNameIndex(members.members) : null;
     return accountHints({
       accountId,
       localAccountId,
@@ -95,11 +108,12 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
           ? null
           : { creatorAccountId: creator.creatorAccountId, creatorName: linkCreatorName(creator, contacts) },
       impersonates: impersonatedFriend(contacts, accountId, claimedName)?.name ?? null,
-      sameNameMember: memberNames !== null && sameNameElsewhere(memberNames, accountId, claimedName) !== null,
+      sameNameMember:
+        sameNameElsewhere(spaceMemberNames ?? allMembers, accountId, claimedName) !== null,
     });
   }, [
-    accountId, claimedName, contacts, history, linkOperationId, links, localAccountId, members, membership,
-    spaceId, spaces, spacesKey,
+    accountId, allMembers, claimedName, contacts, history, linkOperationId, links, localAccountId,
+    members, membership, spaceId, spaceMemberNames, spaces, spacesKey,
   ]);
 }
 

@@ -740,6 +740,7 @@ async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
         &publisher.public_key(),
         &secret,
         now + hub_crypto::SHORT_CODE_MAX_LIFETIME_MS,
+        hub_crypto::CodeSubject::None,
     )
     .unwrap()
     .display();

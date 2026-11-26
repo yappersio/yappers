@@ -390,6 +390,32 @@ fn a_candidate_reserves_the_bytes_it_received_not_the_bytes_it_declared() {
     assert_eq!(usage(&fixture) - baseline, policy::charge(&head).unwrap());
 }
 
+/// Empty Sybil allocations must not shrink a real account's recovery share.
+#[test]
+fn empty_allocations_do_not_dilute_the_record_fair_share() {
+    let fixture = Fixture::new(1);
+    let mut config = fixture.store.config().clone();
+    config.record_bytes = 128 * 1024 * 1024;
+    config.replacement_reserve = 8 * 1024 * 1024;
+    let mut global = GlobalUsage::empty();
+    global.record_bytes = 96 * 1024 * 1024;
+    global.allocations = 10_000;
+    let own = AllocationUsage::empty();
+    assert!(
+        policy::global_budget(
+            &config,
+            &Plan::DEFAULT_CERTIFICATE,
+            RecordKind::RECOVERY,
+            14 * 1024 * 1024,
+            0,
+            &global,
+            &own
+        )
+        .is_ok(),
+        "10,000 empty allocations must not block a 14-MiB recovery record"
+    );
+}
+
 #[test]
 fn fair_share_credits_temporary_replacement_but_counts_retained_authority_growth() {
     let fixture = Fixture::new(1);

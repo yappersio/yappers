@@ -115,6 +115,7 @@ pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
             .to_be_bytes(),
     );
     for retirement in &book.retirements {
+        bytes.extend_from_slice(&retirement.subject.to_bytes());
         bytes.extend_from_slice(&retirement.secret);
         bytes.extend_from_slice(&retirement.until_ms.to_be_bytes());
     }
@@ -185,7 +186,7 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
         let ticket = reader.ticket()?;
         let publisher = book.publisher.as_ref()?.public_key();
         book.space.push(KeptSpaceCode {
-            code: PermanentCode::bind(&publisher, &secret),
+            code: PermanentCode::bind(&publisher, &secret, CodeSubject::Room(room_id)),
             secret,
             expires_at_ms,
             kind,
@@ -199,12 +200,14 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
         return None;
     }
     for _ in 0..count {
+        let subject = CodeSubject::from_bytes(reader.take(CodeSubject::BYTES)?)?;
         let secret = reader.array::<SHORT_CODE_SECRET_BYTES>()?;
         let until_ms = u64::from_be_bytes(reader.array::<8>()?);
         let publisher = book.publisher.as_ref()?.public_key();
         book.retirements.push(Retirement {
-            code: PermanentCode::bind(&publisher, &secret),
+            code: PermanentCode::bind(&publisher, &secret, subject),
             secret,
+            subject,
             until_ms,
         });
     }

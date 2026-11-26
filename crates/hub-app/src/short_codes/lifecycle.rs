@@ -51,6 +51,7 @@ const FORGET_LOG_LEN: usize = 256;
 pub(super) struct Retirement {
     pub(super) code: PermanentCode,
     pub(super) secret: ShortCodeSecret,
+    pub(super) subject: CodeSubject,
     pub(super) until_ms: u64,
 }
 
@@ -64,16 +65,18 @@ impl std::fmt::Debug for Retirement {
 }
 
 impl Retirement {
-    /// The retirement of the code `secret` makes with `publisher`, whose
+    /// The retirement of the code `secret` makes with `publisher` for `subject`, whose
     /// last ticket expires by `last_expiry` (network-adjusted).
     pub(super) fn new(
         publisher: &ShortCodePublisher,
         secret: ShortCodeSecret,
+        subject: CodeSubject,
         last_expiry: u64,
     ) -> Self {
         Self {
-            code: PermanentCode::bind(&publisher.public_key(), &secret),
+            code: PermanentCode::bind(&publisher.public_key(), &secret, subject),
             secret,
+            subject,
             until_ms: last_expiry.saturating_add(LOOKUP_TICKET_CLOCK_TOLERANCE_MS),
         }
     }
@@ -84,6 +87,7 @@ impl Retirement {
         Self {
             code: kept.code,
             secret: kept.secret,
+            subject: CodeSubject::Room(kept.room_id),
             until_ms: last_expiry.saturating_add(LOOKUP_TICKET_CLOCK_TOLERANCE_MS),
         }
     }
@@ -226,6 +230,7 @@ pub(super) async fn publish_retirement(
         &retirement.code,
         &retirement.secret,
         publisher,
+        retirement.subject,
         ticket_now,
         &mut OsEntropy,
     )?;

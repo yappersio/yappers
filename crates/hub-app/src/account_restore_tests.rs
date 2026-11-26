@@ -1693,7 +1693,13 @@ async fn joined_friend_restore_handoff_starts_normal_p2p_without_claiming_mailbo
                 expected: None,
                 after: None,
                 limit: 512,
-                ext: Default::default(),
+                ext: hub_core::friend_recovery::RecoveryReadExt {
+                    expires_at_ms: Some(
+                        hub_core::time::unix_now_ms_saturating()
+                            + hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS,
+                    ),
+                    ..Default::default()
+                },
             })
             .unwrap();
         let history = FriendRecoveryClient::new()

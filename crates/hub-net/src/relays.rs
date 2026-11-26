@@ -316,10 +316,16 @@ impl RelayChoice {
             Self::Space {
                 custom: None,
                 pinned,
-            } => Some(CustomRelays {
-                urls: pinned.0.clone(),
-                pkarr: None,
-            }),
+            } => {
+                // A pin adds a tier; it never replaces the bundled relays as the only one.
+                let mut urls = default_relay_map().urls::<Vec<RelayUrl>>();
+                for url in &pinned.0 {
+                    if !urls.contains(url) {
+                        urls.push(url.clone());
+                    }
+                }
+                Some(CustomRelays { urls, pkarr: None })
+            }
         }
     }
 

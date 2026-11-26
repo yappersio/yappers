@@ -136,9 +136,11 @@ describe("NetworkSettingsView", () => {
 
   it("says the default relays are the Yappers relays", () => {
     const html = render();
-    expect(option(html, "default")).toContain("Space relays first, then Yappers relays (Europe, US).");
+    expect(option(html, "default")).toContain(
+      "Yappers relays (Europe, US), and Space relays you trust.",
+    );
     expect(option(render({ locale: "tr" }), "default")).toContain(
-      "Yappers aktarma sunucuları (Avrupa, ABD).",
+      "Yappers aktarma sunucuları (Avrupa, ABD) ve güvendiğin Space sunucuları.",
     );
   });
 

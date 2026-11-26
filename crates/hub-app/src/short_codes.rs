@@ -117,8 +117,8 @@ use hub_core::{
     room_member_profile_card::MemberInvite,
 };
 use hub_crypto::{
-    DeviceKeyBundle, LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode, SHORT_CODE_CHARS,
-    SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_TICKET_BYTES,
+    CodeSubject, DeviceKeyBundle, LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode,
+    SHORT_CODE_CHARS, SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_TICKET_BYTES,
     SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodePublisher, ShortCodeSecret, ShortTicket,
     ShortTicketKind, generate_code_secret, seal_permanent_ticket, seal_short_ticket,
 };
@@ -203,7 +203,7 @@ const MAX_BOOK_BYTES: usize = BOOK_MAGIC.len()
     + MAX_SPACE_CODES
         * (1 + SHORT_CODE_SECRET_BYTES + 1 + 8 + 32 + 32 + 2 + SHORT_CODE_MAX_TICKET_BYTES)
     + 2
-    + MAX_PENDING_RETIREMENTS * (SHORT_CODE_SECRET_BYTES + 8);
+    + MAX_PENDING_RETIREMENTS * (CodeSubject::BYTES + SHORT_CODE_SECRET_BYTES + 8);
 
 /// One short code this device shares: the code, the secret it was bound
 /// with, and when it expires. Its `Debug` hides the code and the secret.
@@ -215,11 +215,15 @@ struct KeptShort {
 }
 
 impl KeptShort {
-    /// A new code of `publisher`, expiring at `expires_at_ms`.
-    fn new(publisher: &ShortCodePublisher, expires_at_ms: u64) -> Result<Self, ShortCodeUseError> {
+    /// A new code of `publisher` for `subject`, expiring at `expires_at_ms`.
+    fn new(
+        publisher: &ShortCodePublisher,
+        subject: CodeSubject,
+        expires_at_ms: u64,
+    ) -> Result<Self, ShortCodeUseError> {
         let secret = generate_code_secret(&mut OsEntropy)?;
         Ok(Self {
-            code: ShortCode::bind(&publisher.public_key(), &secret, expires_at_ms)?,
+            code: ShortCode::bind(&publisher.public_key(), &secret, expires_at_ms, subject)?,
             secret,
             expires_at_ms,
         })
@@ -458,7 +462,11 @@ impl<'app> ShortCodes<'app> {
                         .as_ref()
                         .is_none_or(|short| short.is_due(now_ms))
                     {
-                        friend.short = Some(new_friend_short(publisher, now_ms)?);
+                        friend.short = Some(new_friend_short(
+                            publisher,
+                            friend_subject(friend).ok_or(ShortCodeUseError::Storage)?,
+                            now_ms,
+                        )?);
                     }
                     Ok(())
                 },
@@ -485,7 +493,11 @@ impl<'app> ShortCodes<'app> {
                 now_ms,
                 FriendCodeForm::Short,
                 |friend, publisher| {
-                    friend.short = Some(new_friend_short(publisher, now_ms)?);
+                    friend.short = Some(new_friend_short(
+                        publisher,
+                        friend_subject(friend).ok_or(ShortCodeUseError::Storage)?,
+                        now_ms,
+                    )?);
                     Ok(())
                 },
             )
@@ -544,6 +556,7 @@ impl<'app> ShortCodes<'app> {
                     Some(Retirement::new(
                         book.publisher.as_ref()?,
                         friend.permanent?,
+                        friend_subject(friend)?,
                         space_ticket_expiry(ticket_now),
                     ))
                 });
@@ -555,6 +568,7 @@ impl<'app> ShortCodes<'app> {
                     Some(Retirement::new(
                         book.publisher.as_ref()?,
                         member.secret,
+                        friend_subject(friend)?,
                         last_expiry.max(space_ticket_expiry(ticket_now)),
                     ))
                 });
@@ -643,16 +657,19 @@ impl<'app> ShortCodes<'app> {
         let Some(book) = book.as_ref() else {
             return Ok(None);
         };
-        let (Some(publisher), Some(member)) = (
-            book.publisher.as_ref(),
-            book.friend.as_ref().and_then(|friend| friend.member),
-        ) else {
+        let (Some(publisher), Some(friend)) = (book.publisher.as_ref(), book.friend.as_ref())
+        else {
+            return Ok(None);
+        };
+        let Some(member) = friend.member else {
             return Ok(None);
         };
         if member.sealed_at_ms == 0 {
             return Ok(None);
         }
-        let code = PermanentCode::bind(&publisher.public_key(), &member.secret);
+        let Some(code) = member_code(publisher, friend) else {
+            return Ok(None);
+        };
         Ok(Some(MemberInvite {
             sealed_at_ms: member.sealed_at_ms,
             code: *code.fingerprint(),
@@ -865,7 +882,11 @@ impl<'app> ShortCodes<'app> {
             .encode();
         let ticket = ticket_binary(ShortTicketKind::FriendInvite, &text)?;
         let publisher = self.publisher()?;
-        let short = new_friend_short(&publisher, now_ms)?;
+        let short = new_friend_short(
+            &publisher,
+            CodeSubject::Account(identity.account_id()),
+            now_ms,
+        )?;
         let mut made = false;
         self.update(|book| {
             if book.friend.is_none() {
@@ -905,6 +926,7 @@ impl<'app> ShortCodes<'app> {
         let Some(fingerprint) = friend_fingerprint(form, publisher, friend, work_bits) else {
             return Ok(false);
         };
+        let subject = friend_subject(friend).ok_or(ShortCodeUseError::Storage)?;
         let held_for_ms = match form {
             FriendCodeForm::Permanent | FriendCodeForm::Member if held_for_ms != 0 => {
                 held_for_ms.max(PERMANENT_HELD_FOR_MS)
@@ -988,6 +1010,7 @@ impl<'app> ShortCodes<'app> {
                     &short.code,
                     &short.secret,
                     publisher,
+                    subject,
                     &ticket,
                     &mut OsEntropy,
                 )?;
@@ -1009,6 +1032,7 @@ impl<'app> ShortCodes<'app> {
                     &code,
                     &secret,
                     publisher,
+                    subject,
                     &ticket,
                     ticket_now,
                     &mut OsEntropy,
@@ -1034,6 +1058,7 @@ impl<'app> ShortCodes<'app> {
                     &code,
                     &member.secret,
                     publisher,
+                    subject,
                     &ticket,
                     ticket_now,
                     &mut OsEntropy,
@@ -1183,7 +1208,11 @@ impl<'app> ShortCodes<'app> {
                 }
                 let secret = generate_code_secret(&mut OsEntropy)?;
                 KeptSpaceCode {
-                    code: PermanentCode::bind(&publisher.public_key(), &secret),
+                    code: PermanentCode::bind(
+                        &publisher.public_key(),
+                        &secret,
+                        CodeSubject::Room(room_id),
+                    ),
                     secret,
                     expires_at_ms,
                     kind,
@@ -1474,7 +1503,15 @@ impl<'app> ShortCodes<'app> {
         };
         match opened.kind {
             ShortTicketKind::FriendInvite => {
-                discovery_invite(&opened.ticket).map(|invite| ResolvedShortCode::FriendInvite {
+                let invite = discovery_invite(&opened.ticket)?;
+                let account = invite
+                    .discovery()
+                    .map_err(|_| ShortCodeUseError::TicketMalformed)?
+                    .account_id;
+                if opened.subject != CodeSubject::Account(account) {
+                    return Err(ShortCodeUseError::Unbound);
+                }
+                Ok(ResolvedShortCode::FriendInvite {
                     invite,
                     display_name: opened.label,
                     request_work_bits: opened.friend_request_work_bits,
@@ -1482,12 +1519,20 @@ impl<'app> ShortCodes<'app> {
             }
             ShortTicketKind::SpaceInvite => {
                 let text = ticket_text(opened.kind, &opened.ticket)?;
-                ScopedInviteLink::parse(&text).map_err(|_| ShortCodeUseError::TicketMalformed)?;
+                let link = ScopedInviteLink::parse(&text)
+                    .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+                if opened.subject != CodeSubject::Room(link.room_id()) {
+                    return Err(ShortCodeUseError::Unbound);
+                }
                 Ok(ResolvedShortCode::SpaceInvite { link_text: text })
             }
             ShortTicketKind::SpaceJoin => {
                 let text = ticket_text(opened.kind, &opened.ticket)?;
-                ScopedJoinLink::parse(&text).map_err(|_| ShortCodeUseError::TicketMalformed)?;
+                let link =
+                    ScopedJoinLink::parse(&text).map_err(|_| ShortCodeUseError::TicketMalformed)?;
+                if opened.subject != CodeSubject::Room(link.room_id()) {
+                    return Err(ShortCodeUseError::Unbound);
+                }
                 Ok(ResolvedShortCode::SpaceJoin { link_text: text })
             }
             // The lookup reads a retirement as no record already. A pairing code is redeemed
@@ -1572,6 +1617,9 @@ impl<'app> ShortCodes<'app> {
                                 .member
                                 .is_some_and(|member| member.secret == old.secret)
                         {
+                            let Some(subject) = friend_subject(friend) else {
+                                return;
+                            };
                             friend.member = Some(MemberCode {
                                 secret,
                                 sealed_at_ms: 0,
@@ -1581,6 +1629,7 @@ impl<'app> ShortCodes<'app> {
                                 [Retirement::new(
                                     &publisher,
                                     old.secret,
+                                    subject,
                                     old.sealed_at_ms
                                         .saturating_add(LOOKUP_TICKET_LIFETIME_MS)
                                         .max(space_ticket_expiry(ticket_now)),
@@ -1641,7 +1690,10 @@ impl<'app> ShortCodes<'app> {
                         .as_ref()
                         .is_some_and(|short| short.is_due(now_ms))
                 {
-                    match new_friend_short(publisher, now_ms) {
+                    match friend_subject(friend)
+                        .ok_or(ShortCodeUseError::Storage)
+                        .and_then(|subject| new_friend_short(publisher, subject, now_ms))
+                    {
                         Ok(short) => {
                             friend.short = Some(short);
                             report.renewed_friend_code = true;
@@ -1788,19 +1840,25 @@ impl<'app> ShortCodes<'app> {
     }
 }
 
-/// A new short friend code of `publisher`, living
+/// A new short friend code of `publisher` for `subject`, living
 /// [`FRIEND_CODE_LIFETIME_MS`] from `now_ms`.
 fn new_friend_short(
     publisher: &ShortCodePublisher,
+    subject: CodeSubject,
     now_ms: u64,
 ) -> Result<KeptShort, ShortCodeUseError> {
-    KeptShort::new(publisher, now_ms.saturating_add(FRIEND_CODE_LIFETIME_MS))
+    KeptShort::new(
+        publisher,
+        subject,
+        now_ms.saturating_add(FRIEND_CODE_LIFETIME_MS),
+    )
 }
 
 fn permanent_code(publisher: &ShortCodePublisher, friend: &FriendCodes) -> Option<PermanentCode> {
     Some(PermanentCode::bind(
         &publisher.public_key(),
         &friend.permanent?,
+        friend_subject(friend)?,
     ))
 }
 
@@ -1809,7 +1867,16 @@ fn member_code(publisher: &ShortCodePublisher, friend: &FriendCodes) -> Option<P
     Some(PermanentCode::bind(
         &publisher.public_key(),
         &friend.member?.secret,
+        friend_subject(friend)?,
     ))
+}
+
+/// The account a friend code's kept invite names.
+fn friend_subject(friend: &FriendCodes) -> Option<CodeSubject> {
+    discovery_invite(&friend.ticket)
+        .ok()
+        .and_then(|invite| invite.discovery().ok())
+        .map(|discovery| CodeSubject::Account(discovery.account_id))
 }
 
 /// Publishes `chunks` as the records `seed_of` names, side by side: at most
@@ -1974,6 +2041,7 @@ async fn publish_space(
         &kept.code,
         &kept.secret,
         publisher,
+        CodeSubject::Room(kept.room_id),
         &ticket,
         ticket_now,
         &mut OsEntropy,

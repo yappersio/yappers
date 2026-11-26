@@ -339,6 +339,70 @@
   opacity: 0.6;
 }
 
+/* The Yapps picker's groups: Official, My Yapps, then Add more. Each group title is a quiet caption;
+ * a My Yapps row is the send button plus its Update and Remove icon buttons at the end. */
+.hub-scope-webxdc-add.hub-part-group {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin-block-end: var(--hub-space-3);
+}
+
+.hub-scope-webxdc-add.hub-part-group-title {
+  margin: 0 0 var(--hub-space-1);
+  color: var(--hub-text-muted);
+  font: inherit;
+}
+
+.hub-scope-webxdc-add.hub-part-group-empty {
+  margin: 0;
+  color: var(--hub-text-muted);
+}
+
+.hub-scope-webxdc-add.hub-part-mine {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-webxdc-add.hub-part-mine-gap {
+  flex: none;
+  inline-size: var(--hub-control-sm);
+}
+
+.hub-scope-webxdc-add.hub-part-mine > .hub-part-app {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+/* The add link's sheet: its source (always shown, never a link), then the Yapp's own words. */
+.hub-scope-webxdc-link.hub-part-body {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-webxdc-link.hub-part-body > p {
+  margin: 0;
+}
+
+.hub-scope-webxdc-link.hub-part-source {
+  color: var(--hub-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-webxdc-link.hub-part-source-url {
+  color: var(--hub-text-secondary);
+  font-family: var(--hub-font-mono);
+}
+
+.hub-scope-webxdc-link.hub-part-refused {
+  color: var(--hub-danger-ink);
+}
+
+.hub-scope-webxdc-link.hub-part-check {
+  color: var(--hub-text-muted);
+}
+
 .hub-scope-webxdc-add.hub-part-choice > svg {
   color: var(--hub-text-muted);
 }

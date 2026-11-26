@@ -15,7 +15,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { useLinkOpener } from "../messageBody/linkOpen";
 import { closeWebxdcRunner } from "./webxdcRunner";
-import { requestWebxdcOpen, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
+import { ANDROID_OUTDATED, requestWebxdcOpen, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
 
 /** The update button for an Android System WebView too old to run mini apps. */
 export function WebviewUpdateButton() {
@@ -66,6 +66,7 @@ export function WebxdcCard({
   const name = webxdcDisplayName(instance);
   const unavailable = available === false;
   const outdated = useWebxdcStore((state) => unavailable && state.unavailableCode === WEBVIEW_OUTDATED);
+  const oldAndroid = useWebxdcStore((state) => unavailable && state.unavailableCode === ANDROID_OUTDATED);
   const size = formatBytes(instance.bundleBytes, localeTag, messages.common.units);
   return (
     <div data-scope="webxdc-card" data-part="root" data-state={unavailable ? "unavailable" : running ? "running" : "idle"}
@@ -86,13 +87,14 @@ export function WebxdcCard({
         <span data-scope="webxdc-card" data-part="meta" data-type="caption" data-reason={outdated ? WEBVIEW_OUTDATED : undefined}
           className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-meta"
         >
-          {outdated ? text.webviewOutdated : unavailable ? text.unavailableLine : text.cardMeta(senderName, size)}
+          {outdated ? text.webviewOutdated : oldAndroid ? text.androidOutdated
+            : unavailable ? text.unavailableLine : text.cardMeta(senderName, size)}
         </span>
       </div>
       <div data-scope="webxdc-card" data-part="action" className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-action">
         {outdated ? (
           <WebviewUpdateButton />
-        ) : unavailable ? (
+        ) : oldAndroid ? null : unavailable ? (
           <HubInfoTip label={text.unavailableTipLabel}>{text.unavailableTip}</HubInfoTip>
         ) : running ? (
           <HubButton variant="secondary" size="sm" onClick={() => void closeWebxdcRunner()}>

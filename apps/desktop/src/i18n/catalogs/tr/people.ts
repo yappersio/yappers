@@ -37,12 +37,12 @@ export const peopleMessages: MessageCatalog["people"] = {
   moreActions: (name: string) => `${name} için diğer işlemler`,
   blockContactTitle: "Kişiyi engelle",
   blockContactDetail: (name: string) =>
-    `${name} engellensin mi? İstekleri ve mesajları reddedilir.`,
+    `${name} engellensin mi? İstekleri ve mesajları reddedilir. Ortak bir Space'te mesajlarını görmeye devam edebilir ve seni diğer üyeler üzerinden duyabilir.`,
   blockContactBoundary: "Bu cihazdaki mesaj geçmişi silinmez.",
   unblock: "Engeli kaldır",
   blockMemberTitle: (name: string) => `${name} engellensin mi?`,
   blockMemberDetail:
-    "Mesajları gizlenir, onu duymazsın ve arkadaşlık biter. Ona haber verilmez.",
+    "Mesajları gizlenir, onu duymazsın ve arkadaşlık biter. Ona haber verilmez. Ortak bir Space'te mesajlarını görmeye devam edebilir ve seni diğer üyeler üzerinden duyabilir.",
   blockMemberAlready: "Bu kişi zaten engelli.",
   unblockPerson: (name: string) => `${name} kişisinin engelini kaldır`,
   unblockTitle: (name: string) => `${name} kişisinin engeli kaldırılsın mı?`,
@@ -114,7 +114,7 @@ export const peopleMessages: MessageCatalog["people"] = {
     bannedBefore: "Daha önce burada yasaklandı",
     removedBefore: "Daha önce buradan çıkarıldı",
     noteLabel: "Notu",
-    notFriendLabel: (name: string) => `Başka hesap — ${name} arkadaşın değil`,
+    notFriendLabel: (name: string) => `Başka hesap — arkadaşın ${name} ile aynı ad`,
     sameNameMember: "Burada aynı adda bir üye var",
   },
   contextEmpty: "Bir kişiyi seç, profili burada görünsün.",

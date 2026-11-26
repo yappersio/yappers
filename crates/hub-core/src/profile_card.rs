@@ -67,6 +67,13 @@ impl ProfileCardUnsigned {
         if self.issued_at_ms == 0 {
             return Err(ProfileCardShapeError::InvalidIssueTime);
         }
+        let name = self.display_name.as_str();
+        if name.is_empty()
+            || name.chars().any(char::is_control)
+            || name.chars().any(crate::display_text::is_bidi_control)
+        {
+            return Err(ProfileCardShapeError::InvalidDisplayName);
+        }
         if let Some(banner) = &self.ext.banner {
             banner
                 .validate_shape()
@@ -95,6 +102,8 @@ pub enum ProfileCardShapeError {
     InvalidProfileRevision,
     #[error("profile card issue time must be nonzero")]
     InvalidIssueTime,
+    #[error("profile display name is empty or contains control or bidi characters")]
+    InvalidDisplayName,
     #[error("profile card banner key is invalid")]
     InvalidBannerKey,
     #[error("profile card avatar reference is invalid")]

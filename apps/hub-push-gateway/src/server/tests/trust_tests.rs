@@ -230,8 +230,8 @@ async fn a_store_earns_a_larger_budget_with_accepted_wakes() {
         nonce += 1;
         let (status, _) = post(&fixture.gateway, fixture.batch(wakes, nonce, now_ms())).await;
         assert_eq!(status, StatusCode::OK, "round {round}");
-        // A new store refills one wake a second.
-        tokio::time::advance(Duration::from_secs(64)).await;
+        // A new store refills at its configured hourly provider rate.
+        tokio::time::advance(Duration::from_secs(300)).await;
     }
     let limits = fixture.gateway.limits();
     let store = limits.trust.store_of(&fixture.mailbox(), now_ms()).unwrap();
@@ -239,6 +239,23 @@ async fn a_store_earns_a_larger_budget_with_accepted_wakes() {
     // A new store's burst of 64 could never hold 128 wakes.
     let later = Instant::now() + Duration::from_secs(3_600);
     assert!(limits.trust.wait(&store, 128.0, later).is_zero());
+}
+
+/// Content-free NONE wakes are answered SENT but are not provider evidence and
+/// cannot farm a store into the proven tier.
+#[tokio::test]
+async fn none_wakes_do_not_earn_store_trust() {
+    let fixture = fixture();
+    let wakes = (0..64)
+        .map(|token| fixture.wake(token, PushWakeClass::NONE, fixture.mailbox()))
+        .collect();
+    let (status, results) = post(&fixture.gateway, fixture.batch(wakes, 1, now_ms())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(results, vec![PushWakeResult::SENT; 64]);
+    assert!(fixture.pushed.0.lock().unwrap().is_empty());
+    let limits = fixture.gateway.limits();
+    let store = limits.trust.store_of(&fixture.mailbox(), now_ms()).unwrap();
+    assert!(!limits.trust.is_proven(&store));
 }
 
 fn full_batch(fixture: &Fixture, start: u8, nonce: u8) -> Bytes {

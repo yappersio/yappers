@@ -1,12 +1,11 @@
 //! Signed Space relay pins and the account's bounded transport preference.
 //!
-//! R7-4 (owner decision 2026-10-25): in privacy mode the relay sees the device's IP
-//! address, so a Space's pin, which its admin chose, joins the relay choice only once the
-//! user trusted that very relay for that Space
-//! ([`ScopedRoomUseCases::set_relay_trusted_spaces`], a device-local choice, off by
-//! default). Trust names the relays the user saw: a pin the admin sets later is not
-//! trusted until the user says so again ([`SpaceRelayTrust::Changed`]). Every other mode
-//! takes every joined Space's pins as before. hub-net keeps a privacy endpoint off every
+//! A Space's pin names a relay its admin chose, and a relay sees the device's IP
+//! address, so it joins the relay choice only once the user trusted that very relay for
+//! that Space ([`ScopedRoomUseCases::set_relay_trusted_spaces`], a device-local choice,
+//! off by default). Trust names the relays the user saw: a pin the admin sets later is
+//! not trusted until the user says so again ([`SpaceRelayTrust::Changed`]). This holds in
+//! every endpoint mode, Standard included; hub-net keeps a privacy endpoint off every
 //! relay outside that choice (`hub_net::trust_relay_choice`).
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,7 +18,7 @@ use hub_core::{
     space_infrastructure::{RoomSpaceInfrastructureSetAction, space_relay_url},
     wire::WireVersion,
 };
-use hub_net::{EndpointMode, RelayChoice};
+use hub_net::RelayChoice;
 
 /// The most Spaces whose relays one device trusts: more than it may join.
 const MAX_RELAY_TRUSTED_SPACES: usize = 256;
@@ -104,11 +103,10 @@ impl ScopedRoomUseCases {
         }))
     }
 
-    /// R7-4: the relays this device trusts in privacy mode, per Space: the pins the user saw
-    /// when trusting it, a device-local choice the native layer persists and hands over at
-    /// start and on every change. The zero id, Spaces without a relay that parses, and
-    /// entries past the bounds are left out. A change wakes the relay plan, which takes or
-    /// drops the pins at once.
+    /// The relays this device trusts per Space: the pins the user saw when trusting it, a
+    /// device-local choice the native layer persists and hands over at start and on every
+    /// change. The zero id, Spaces without a relay that parses, and entries past the bounds
+    /// are left out. A change wakes the relay plan, which takes or drops the pins at once.
     pub fn set_relay_trusted_spaces(&self, trusted: BTreeMap<RoomId, Vec<String>>) {
         let trusted: BTreeMap<RoomId, BTreeSet<iroh::RelayUrl>> = trusted
             .into_iter()
@@ -164,14 +162,13 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// `configured` with the pins of the joined Spaces an endpoint of `mode` may use: in
-/// privacy mode only the pins the user trusted for that Space (see the module doc).
+/// `configured` with the pins of the joined Spaces the user trusted for that Space (see
+/// the module doc), in every endpoint mode.
 pub(crate) fn space_relay_choice(
     app: &HubApp,
     configured: &RelayChoice,
-    mode: EndpointMode,
 ) -> Result<RelayChoice, ScopedRoomError> {
-    space_relay_choice_with(app, configured, mode, |room| {
+    space_relay_choice_with(app, configured, |room| {
         governance::committed_state(app, room)
     })
 }
@@ -179,28 +176,23 @@ pub(crate) fn space_relay_choice(
 pub(super) fn space_relay_choice_with(
     app: &HubApp,
     configured: &RelayChoice,
-    mode: EndpointMode,
     read: impl Fn(RoomId) -> Result<std::sync::Arc<hub_room::GovernanceState>, ScopedRoomError>,
 ) -> Result<RelayChoice, ScopedRoomError> {
     let account = app.scoped_room_runtime.local_account_id(app.store())?;
     let directory = local_space_directory(app)?;
-    let trusted = (mode == EndpointMode::RelayOnly).then(|| {
-        app.scoped_room_runtime
-            .relay_trusted_spaces()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    });
+    let trusted = app
+        .scoped_room_runtime
+        .relay_trusted_spaces()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     let mut entries: Vec<_> = directory.entries().iter().collect();
     entries.sort_by_key(|entry| (entry.joined_at_ms, entry.room_id));
     let urls = entries
         .into_iter()
         .filter_map(|entry| {
-            // Privacy mode: an untrusted Space gives nothing, a trusted one what was seen.
-            let seen = match &trusted {
-                Some(trusted) => Some(trusted.get(&entry.room_id)?),
-                None => None,
-            };
+            // An untrusted Space gives nothing, a trusted one what the user saw.
+            let seen = trusted.get(&entry.room_id)?;
             let state = read(entry.room_id).ok()?;
             if state.is_archived()
                 || state.membership(account) != Some(entry.membership_operation_id)
@@ -210,9 +202,7 @@ pub(super) fn space_relay_choice_with(
             let pin = state.infrastructure()?;
             pin.validate_shape().ok()?;
             let mut urls = pinned_relay_urls(pin.relays.as_slice().iter().map(|url| url.as_str()));
-            if let Some(seen) = seen {
-                urls.retain(|url| seen.contains(url));
-            }
+            urls.retain(|url| seen.contains(url));
             Some(urls)
         })
         .flatten();

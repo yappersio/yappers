@@ -225,10 +225,11 @@ fn release(
         .record_bytes
         .checked_sub(bytes)
         .ok_or(StoreError::Integrity)?;
-    usage.record_bytes = usage
+    let charged = usage
         .record_bytes
         .checked_sub(bytes)
         .ok_or(StoreError::Integrity)?;
+    counters::set_record_bytes(&mut global, &mut usage, charged)?;
     counters::put_global(tx, &global)?;
     counters::put_allocation_usage(tx, allocation, &usage)?;
     tables::put(

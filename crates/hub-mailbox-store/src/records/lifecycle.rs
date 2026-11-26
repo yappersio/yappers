@@ -167,10 +167,11 @@ impl Store {
             .record_bytes
             .checked_sub(candidate.reserved_charge)
             .ok_or(StoreError::Integrity)?;
-        usage.record_bytes = usage
+        let charged = usage
             .record_bytes
             .checked_sub(candidate.reserved_charge)
             .ok_or(StoreError::Integrity)?;
+        counters::set_record_bytes(&mut global, &mut usage, charged)?;
         usage.record_candidates = usage
             .record_candidates
             .checked_sub(1)
