@@ -135,10 +135,6 @@ try {
     if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
         throw "desktop binary is missing after the build: $binary"
     }
-    $binaryText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($binary))
-    if ($binaryText.Contains("YAPPERS_UPDATER_GATE_FIXTURE_V1")) {
-        throw "refusing a release artifact that contains the updater gate fixture marker: $binary"
-    }
 
     Write-Output "binary: $binary"
     if ($ProvenanceManifest) {

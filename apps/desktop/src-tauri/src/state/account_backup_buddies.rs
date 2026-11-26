@@ -223,41 +223,6 @@ impl DesktopState {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use hub_store::BackupTrustRecordOutcome;
-
-    /// LOW-3: a single already-standing statement reaches the UI as `AlreadyKnown`, and a bulk
-    /// change reports an applied statement over a stale refusal over a no-op.
-    #[test]
-    fn trust_change_outcomes_merge_for_the_ui() {
-        assert_eq!(
-            merge_all([BackupTrustRecordOutcome::AlreadyKnown]),
-            BackupTrustChange::AlreadyKnown
-        );
-        assert_eq!(
-            merge_all([
-                BackupTrustRecordOutcome::Recorded,
-                BackupTrustRecordOutcome::AlreadyKnown,
-            ]),
-            BackupTrustChange::Recorded
-        );
-        assert_eq!(
-            merge_all([
-                BackupTrustRecordOutcome::AlreadyKnown,
-                BackupTrustRecordOutcome::Stale { held_sequence: 9 },
-            ]),
-            BackupTrustChange::Stale
-        );
-        assert_eq!(
-            merge_all([]),
-            BackupTrustChange::Recorded,
-            "an empty list cannot claim a no-op"
-        );
-    }
-}
-
 #[cfg(feature = "swarm-hooks")]
 impl DesktopState {
     /// Test-only (the bot swarm's backup fault, `swarm_hooks::faults`): every
@@ -309,5 +274,40 @@ impl DesktopState {
             hub_app::swarm_hooks::memory_components(&self.app),
             hub_store::swarm_hooks::cache_stats(self.app.store()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_store::BackupTrustRecordOutcome;
+
+    /// LOW-3: a single already-standing statement reaches the UI as `AlreadyKnown`, and a bulk
+    /// change reports an applied statement over a stale refusal over a no-op.
+    #[test]
+    fn trust_change_outcomes_merge_for_the_ui() {
+        assert_eq!(
+            merge_all([BackupTrustRecordOutcome::AlreadyKnown]),
+            BackupTrustChange::AlreadyKnown
+        );
+        assert_eq!(
+            merge_all([
+                BackupTrustRecordOutcome::Recorded,
+                BackupTrustRecordOutcome::AlreadyKnown,
+            ]),
+            BackupTrustChange::Recorded
+        );
+        assert_eq!(
+            merge_all([
+                BackupTrustRecordOutcome::AlreadyKnown,
+                BackupTrustRecordOutcome::Stale { held_sequence: 9 },
+            ]),
+            BackupTrustChange::Stale
+        );
+        assert_eq!(
+            merge_all([]),
+            BackupTrustChange::Recorded,
+            "an empty list cannot claim a no-op"
+        );
     }
 }

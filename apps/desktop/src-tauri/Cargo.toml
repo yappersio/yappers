@@ -24,9 +24,6 @@ swarm-hooks = ["hub-app/swarm-hooks"]
 # mimalloc as the global allocator (main.rs, and lib.rs on mobile), tuned to hand freed memory
 # back to the OS at once (`tune_mimalloc`); off unless a build asks for it, for the memory A/B.
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
-# The release gate's N+1 fixture only: a synthetic next store schema and migration step. Never
-# enable it for a release build; build.rs refuses it without HUB_UPDATER_GATE_FIXTURE=1.
-updater-gate-fixture = ["hub-store/updater-gate-fixture"]
 
 [build-dependencies]
 cc = "=1.2.66"
@@ -104,6 +101,9 @@ webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 # The platform smoke's native window count (`webxdc_e2e_native_windows`): the
 # version wry and Tauri already lock; nothing new is fetched.
 gtk = "=0.18.2"
+# The delivered-notification handles the plugin drops (`system_notification.rs`):
+# notify-rust is already the plugin's Linux backend at this exact version.
+notify-rust = "=4.18.1"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
 hub-audio-platform.workspace = true

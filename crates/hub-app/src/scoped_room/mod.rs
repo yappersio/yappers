@@ -775,6 +775,9 @@ pub enum ScopedRoomError {
     /// message that does not name exactly one bundle.
     #[error("mini app update or app message is invalid")]
     InvalidAppUpdate,
+    /// The channel Yapp holds its whole byte quota: nothing is signed or sent.
+    #[error("the Yapp's stored updates are full")]
+    AppStorageFull,
     /// Webxdc S5: the mini app bundle is not downloaded on this device yet.
     #[error("the mini app bundle is not downloaded")]
     AppBundleNotDownloaded,
@@ -4941,7 +4944,7 @@ impl ScopedRoomUseCases {
     /// buffer and are retried on this and every later call, including one
     /// supplying no new operations; `Reject`ed operations are dropped
     /// permanently and reported. A sealed channel epoch key travels as an
-    /// ordinary writer-lane `KEYS_SEALED_V2` operation (ADR 0055 plan slice
+    /// ordinary writer-lane `KEYS_SEALED` operation (ADR 0055 plan slice
     /// S46a), so it follows exactly this same pending/rejected treatment --
     /// there is no separate detached grant that this call resolves or
     /// silently drops on its own.
@@ -4958,7 +4961,7 @@ impl ScopedRoomUseCases {
     /// (ADR 0055 owner decision 20): the process-local cache
     /// (`registry::ScopedRoomRuntime::cached_channel_epoch_key`) if this
     /// process has already opened it this run, else a compact grant sealed to
-    /// this device by a writer-lane `KEYS_SEALED_V2` (P-KEY-BUNDLE D4) or a
+    /// this device by a writer-lane `KEYS_SEALED` (P-KEY-BUNDLE D4) or a
     /// key bundle, opened fresh with [`hub_crypto::open_compact_key_grant`]
     /// and cached for the rest of this process's lifetime. Of the grants sealed
     /// to this device that count -- their seal has effect and so does their
@@ -5593,7 +5596,7 @@ impl ScopedRoomUseCases {
     /// entry or something already durable) -- plus their companion channel
     /// objects, in one atomic [`RoomScopedAdmissionBatch`]. ADR 0055 plan
     /// slice S46a: a channel epoch announcement or access grant and the
-    /// writer-lane `KEYS_SEALED_V2` operation(s) that seal it, in its author's
+    /// writer-lane `KEYS_SEALED` operation(s) that seal it, in its author's
     /// own lane of the channel
     /// ([`authoring::author_keys_sealed_operations`]), are committed together
     /// here -- there is no separate detached grant list on the batch.

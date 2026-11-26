@@ -326,7 +326,7 @@ export function ErrorState({ code, onRetry, accounts: given }: {
             <HubButton
               variant={canMoveAside ? "primary" : "secondary"}
               size="lg"
-              busy={recovering}
+              state={Boolean(recovering) ? "busy" : "idle"}
               onClick={canMoveAside ? () => void recoverData() : recoverNewerData}
             >
               {text.recoverData}
@@ -336,7 +336,7 @@ export function ErrorState({ code, onRetry, accounts: given }: {
             <HubButton
               variant={canMoveAside || drainTimeout ? "secondary" : "primary"}
               size="lg"
-              busy={retrying}
+              state={Boolean(retrying) ? "busy" : "idle"}
               onClick={() => {
                 setRetrying(true);
                 onRetry();

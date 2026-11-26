@@ -59,6 +59,9 @@ pub enum CatalogFileError {
     /// JSON shape, source count or bounded byte collection is invalid.
     #[error("mailbox catalog configuration is invalid")]
     Json(#[from] serde_json::Error),
+    /// The file is not in this build's envelope version.
+    #[error("mailbox catalog configuration uses an unsupported version")]
+    Version,
     /// A newer app wrote the file in a version this build does not read. The data is good;
     /// updating the app reads it, and this build never overwrites it.
     #[error("mailbox catalog was written by a newer app; update the app")]
@@ -74,8 +77,9 @@ pub fn decode(bytes: &[u8]) -> Result<CatalogSources, CatalogFileError> {
     Ok(serde_json::from_slice(bytes)?)
 }
 
-/// Reads at most the fixed file bound; absence is distinct from invalid input. A version 1
-/// envelope is read; a newer version is [`CatalogFileError::NeedsNewerApp`].
+/// Reads at most the fixed file bound; absence is distinct from invalid input. Only a version 1
+/// envelope is read; a newer version is [`CatalogFileError::NeedsNewerApp`] and a missing or
+/// different version is [`CatalogFileError::Version`].
 pub fn read(path: &Path) -> Result<Option<CatalogSources>, CatalogFileError> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -89,14 +93,16 @@ pub fn read(path: &Path) -> Result<Option<CatalogSources>, CatalogFileError> {
         .and_then(|object| object.get("version"))
         .and_then(serde_json::Value::as_u64)
     else {
-        // The one-time pre-version shape.
-        return serde_json::from_value(value).map(Some).map_err(Into::into);
+        return Err(CatalogFileError::Version);
     };
     if version > u64::from(CATALOG_FILE_VERSION) {
         return Err(CatalogFileError::NeedsNewerApp);
     }
+    if version != u64::from(CATALOG_FILE_VERSION) {
+        return Err(CatalogFileError::Version);
+    }
     let Some(inner) = value.as_object().and_then(|object| object.get("value")) else {
-        return serde_json::from_value(value).map(Some).map_err(Into::into);
+        return Err(CatalogFileError::Version);
     };
     serde_json::from_value(inner.clone())
         .map(Some)

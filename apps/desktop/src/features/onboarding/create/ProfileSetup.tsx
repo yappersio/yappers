@@ -215,7 +215,7 @@ export function ProfileSetup({
           type="submit"
           variant="primary"
           size="lg"
-          busy={pending}
+          state={Boolean(pending) ? "busy" : "idle"}
           disabled={!draftAnalysis.canSubmit || statusSelectionPending}
         >
           {copy.saveProfile}
@@ -238,6 +238,7 @@ export function ProfileSetup({
             }
           >
             <span data-scope="onboarding" data-part="profile-preview-name" data-type="author"
+              data-user-text=""
               className={
                 "hub-has-scope " +
                 "hub-scope-onboarding " +
@@ -249,6 +250,7 @@ export function ProfileSetup({
             </span>
             {statusDraft.trim() ? (
               <span data-scope="onboarding" data-part="profile-preview-status" data-type="caption"
+                data-user-text=""
                 className={
                   "hub-has-scope " +
                   "hub-scope-onboarding " +
@@ -261,6 +263,7 @@ export function ProfileSetup({
             ) : null}
             {about.trim() ? (
               <span data-scope="onboarding" data-part="profile-preview-about" data-type="caption"
+                data-user-text=""
                 className={
                   "hub-has-scope " +
                   "hub-scope-onboarding " +

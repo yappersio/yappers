@@ -236,6 +236,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
 
       // A renderer the app crashed or that the system took takes only this view down.
       override fun onRenderProcessGone(source: WebView, detail: RenderProcessGoneDetail): Boolean {
+        WebxdcNative.nativeEvent(built, WebxdcNative.EVENT_RENDERER_GONE, source.url ?: "")
         if (source === view) destroy() else source.destroy()
         return true
       }

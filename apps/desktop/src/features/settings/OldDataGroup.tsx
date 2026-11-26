@@ -143,7 +143,7 @@ export function OldDataView({
                 type="button"
                 variant="danger"
                 size="sm"
-                busy={busyPath === row.path}
+                state={Boolean(busyPath === row.path) ? "busy" : "idle"}
                 disabled={busyPath !== null}
                 onClick={() => onDelete(row)}
               >

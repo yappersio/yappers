@@ -27,7 +27,7 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
     room_scoped_operation::SignedRoomScopedOperation,
-    room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2,
+    room_scoped_writer::decode_room_scoped_writer_keys_sealed,
     wire::{ContentKeyCiphertext, ContentType},
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, OsEntropy, VaultPassword};
@@ -39,9 +39,9 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
     MAX_SCOPED_PINNED_PAGE_MESSAGES, ScopedAdmissionReport, ScopedMessageContent,
-    ScopedMessagePageRequest, ScopedMessageView, ScopedOutgoingAttachment, ScopedReactionSummary,
-    ScopedRoomError, authoring, derived, epoch_rotation, governance, index, reaction_states,
-    reaction_sync,
+    ScopedMessagePageRequest, ScopedMessageView, ScopedOutgoingAttachment, ScopedPurgeWindow,
+    ScopedReactionSummary, ScopedRoomError, authoring, derived, epoch_rotation, governance, index,
+    reaction_states, reaction_sync,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -1119,7 +1119,7 @@ fn a_reaction_whose_key_arrives_later_counts_once_its_grant_is_effective() {
     assert!(queue_states(&late, room_id).is_empty());
 }
 
-/// The `KEYS_SEALED_V2` in `sealer_account_id`'s lane of `channel_id`, as
+/// The `KEYS_SEALED` in `sealer_account_id`'s lane of `channel_id`, as
 /// `holder` stores it, carrying a grant to `device_id`: its operation id and
 /// that grant, as a sealed key to carry again.
 fn seal_to(
@@ -1138,7 +1138,7 @@ fn seal_to(
         .expect("read the sealer's lane")
         .into_iter()
         .find_map(|operation| {
-            let action = decode_room_scoped_writer_keys_sealed_v2(&operation).ok()?;
+            let action = decode_room_scoped_writer_keys_sealed(&operation).ok()?;
             let (group, device) = action
                 .groups
                 .as_slice()
@@ -1223,7 +1223,7 @@ fn seal_key_sorting_high(
     assert!(report.rejected.is_empty(), "{report:?}");
 }
 
-/// `grants`, sealed by `sealer` as `KEYS_SEALED_V2` in its lane of `channel_id`
+/// `grants`, sealed by `sealer` as `KEYS_SEALED` in its lane of `channel_id`
 /// against its own store and not committed there, the seal's operation id
 /// sorting before `before`: the lane's new operations -- its `OPENED` first
 /// when it had none -- the seal last. Tries one creation time after another
@@ -2907,5 +2907,52 @@ fn a_backdated_reaction_counts_no_earlier_than_its_target_message() {
         .unwrap()
         .set,
         stored.set
+    );
+}
+
+/// A purge window bounds the messages it covers. It must not drop the subject's reactions
+/// or votes on older messages: only the covered targets' own reaction rows go.
+#[test]
+fn a_windowed_purge_keeps_reactions_on_messages_before_its_window() {
+    let owner = TestAccount::create("dataloss-purge-owner");
+    let member = TestAccount::create("dataloss-purge-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 9_000_000);
+    let message = send(
+        &owner,
+        room_id,
+        channel_id,
+        "before the purge window",
+        10_000_000,
+    );
+    catch_up(&owner, &member, room_id, channel_id);
+    react(&member, message, THUMBS_UP, true, 10_000_100);
+    move_states(&member, &owner, room_id, channel_id);
+    assert_eq!(
+        view_of(&owner, message).reactions,
+        vec![chip(THUMBS_UP, 1, false)]
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .purge_member_messages(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            ScopedPurgeWindow::LastHour,
+            10_000_000 + 3_600_001,
+        )
+        .expect("purge the member's last hour");
+    for _ in 0..4 {
+        super::purge::continue_moderation_deletion(&owner.app, room_id);
+        owner
+            .app
+            .scoped_rooms()
+            .run_decrypt_chunk(owner.device(), room_id)
+            .unwrap();
+    }
+    assert_eq!(
+        view_of(&owner, message).reactions,
+        vec![chip(THUMBS_UP, 1, false)],
+        "a windowed purge dropped a reaction on a message outside its window"
     );
 }

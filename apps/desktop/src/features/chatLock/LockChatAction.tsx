@@ -101,9 +101,9 @@ export function LockChatAction({ accountId, chat }: { accountId: string; chat: C
 
   return (
     <>
-      <HubButton type="button" variant="quiet" size="sm"
+      <HubButton type="button" variant="ghost" size="sm"
         icon={locked ? <LockKeyhole aria-hidden="true" /> : <Lock aria-hidden="true" />}
-        busy={busy} onClick={() => void ask()}>
+        state={Boolean(busy) ? "busy" : "idle"} onClick={() => void ask()}>
         {locked ? copy.menuUnlock : copy.menuLock}
       </HubButton>
       <HubStatusDialog open={passwordOpen} onClose={() => { setPasswordOpen(false); setPassword(""); setGateError(null); }}
@@ -116,7 +116,7 @@ export function LockChatAction({ accountId, chat }: { accountId: string; chat: C
               onKeyDown={(event) => { if (event.key === "Enter") void run(true); }} />
           </HubField>
         </>}
-        footer={<HubButton variant="primary" busy={busy} onClick={() => void run(true)}>{copy.passwordAction}</HubButton>} />
+        footer={<HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} onClick={() => void run(true)}>{copy.passwordAction}</HubButton>} />
       <HubStatusDialog open={noMethod} onClose={() => setNoMethod(false)} title={copy.noMethodTitle}
         closeLabel={copy.close} step={<p>{copy.noMethodText}</p>}
         footer={<HubButton variant="primary" onClick={() => { setNoMethod(false); void navigate(buildSettingsRoute("privacy"), { state: productLocationState(accountId) }); }}>{copy.noMethodAction}</HubButton>} />

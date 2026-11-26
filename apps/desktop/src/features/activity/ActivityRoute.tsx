@@ -147,7 +147,7 @@ export function ActivityRoute({
         <HubButton
           ref={(node) => { pagerButtons.current[place].previous = node; }}
           type="button"
-          variant="quiet"
+          variant="ghost"
           size="sm"
           onClick={() => previousPage(place)}
           disabled={backStack.length === 0}
@@ -157,7 +157,7 @@ export function ActivityRoute({
         <HubButton
           ref={(node) => { pagerButtons.current[place].next = node; }}
           type="button"
-          variant="quiet"
+          variant="ghost"
           size="sm"
           onClick={() => nextPage(place)}
           disabled={page.nextCursor === null}
@@ -201,7 +201,7 @@ export function ActivityRoute({
             tone="warning"
             title={messages.activity.error(page.errorCode)}
             actions={
-              <HubButton type="button" variant="quiet" size="compact" onClick={() => void activityQueryAdapter.retryPage()}>
+              <HubButton type="button" variant="ghost" size="sm" onClick={() => void activityQueryAdapter.retryPage()}>
                 {messages.common.retry}
               </HubButton>
             }
@@ -217,7 +217,7 @@ export function ActivityRoute({
           <HubSkeletonGroup label={messages.common.loading} className="activity-stream-skeleton">
             {Array.from({ length: SKELETON_ROWS }, (_, index) => (
               <div key={index} className="activity-skeleton-row">
-                <HubSkeleton shape="avatar" />
+                <HubSkeleton shape="circle" />
                 <span className="activity-skeleton-copy" aria-hidden="true">
                   <HubSkeleton shape="line" width="medium" />
                   <HubSkeleton shape="line" width="long" />

@@ -83,6 +83,8 @@ pub(crate) fn prelude(initial: &InitialData) -> String {
   deny('RTCPeerConnection', window);
   deny('webkitRTCPeerConnection', window);
   deny('RTCDataChannel', window);
+  deny('Worker', window);
+  deny('SharedWorker', window);
   deny('WebSocket', window);
   deny('webkitWebSocket', window);
   deny('WebTransport', window);
@@ -157,6 +159,8 @@ mod tests {
             "RTCPeerConnection",
             "webkitRTCPeerConnection",
             "RTCDataChannel",
+            "Worker",
+            "SharedWorker",
             "mediaDevices",
             "getUserMedia",
             "webkitGetUserMedia",
@@ -239,6 +243,14 @@ mod tests {
             "webxdc sendUpdate queue is full",
             // Note 33, S7: realtime, bytes only, through the same bridge.
             "joinRealtimeChannel: joinRealtimeChannel",
+            // Standard webxdc additions: a chat draft and the system picker.
+            "sendToChat: sendToChat",
+            "importFiles: importFiles",
+            "type: \"send-to-chat\"",
+            "type: \"import-files\"",
+            "__webxdcSendToChatResult",
+            "__webxdcImportFilesResult",
+            "MAX_CHAT_FILE_BYTES = 32 * 1024 * 1024",
             "REALTIME_MAX_BYTES = 128000",
             "type: \"realtime-send\"",
             "type: \"realtime-join\"",

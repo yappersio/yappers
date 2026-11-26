@@ -93,7 +93,7 @@ fn transcript_only_message_types_carry_no_frame() {
 /// registered twice.
 #[test]
 fn reserved_alpns_are_never_reused() {
-    assert_eq!(RESERVED_ALPNS[0], b"/hub/account-recovery/1");
+    assert_eq!(RESERVED_ALPNS[0], b"/hub/byte-stream/1");
     let current = [
         ALPN_FRIEND_REQUEST,
         ALPN_FRIEND_PACKET,

@@ -23,5 +23,5 @@ export function MobileSpaceArt({ item, current = false, index }: { item: Switche
   }, [kit.spaceSwitch, key, look]);
   const image = useSpaceIconUrl(item.spaceId);
   if (KitItem !== null) return <KitItem item={item} current={current} index={index} />;
-  return <HubAvatar image={image} seed={item.spaceId} name={item.name} size="large" standalone={false} />;
+  return <HubAvatar image={image} seed={item.spaceId} name={item.name} size="2xl" standalone={false} />;
 }

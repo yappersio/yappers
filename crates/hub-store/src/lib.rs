@@ -4,13 +4,9 @@
 #[path = "build_guard.rs"]
 mod build_guard_tests;
 
-#[cfg(hub_store_harness_unmarked)]
-compile_error!(
-    "hub-store's test-support or updater-gate-fixture feature requires HUB_UPDATER_GATE_FIXTURE=1"
-);
 #[cfg(hub_store_harness_release)]
 compile_error!(
-    "hub-store's test-support or updater-gate-fixture feature cannot be enabled in a release build"
+    "hub-store's test-support feature requires HUB_STORE_TEST_SUPPORT=1 in a release build"
 );
 
 #[cfg(test)]
@@ -272,7 +268,8 @@ pub use authority_commit::{
     GovernanceManifestCommitError, RelationshipFreezePublication,
 };
 pub use chat_locks::{
-    ChatLockCode, ChatLockKind, ChatLockRepository, ChatLockSettings, ChatLockTarget,
+    ChatLockAttempts, ChatLockCode, ChatLockKind, ChatLockRepository, ChatLockSettings,
+    ChatLockTarget,
 };
 pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
 pub use content_resource_policy::{
@@ -342,11 +339,12 @@ pub use message_archive::{
     ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, ArchivedPin,
     ArchivedPollDefinition, ArchivedPollEnd, ArchivedPollTally, ArchivedPollVote, ArchivedReaction,
     AttachmentIndexBackfill, CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmPinCursor,
-    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_DM_POLL_VOTES,
-    MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
-    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
-    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
-    OwedPollDefinition, PendingArchiveCleanupProgress, PinOutcome, direct_message_body_has_unknown,
+    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES,
+    MAX_DM_POLL_VOTES, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE,
+    MessageArchiveCursor, MessageArchiveHistoryEntry, MessageArchiveHistoryPage,
+    MessageArchiveInsertOutcome, MessageArchivePage, MessageArchiveRepository,
+    MessageArchiveStoreError, MessageArchiveUsage, OwedPollDefinition,
+    PendingArchiveCleanupProgress, PinOutcome, direct_message_body_has_unknown,
 };
 pub use mirror_bookkeeping::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,
@@ -408,7 +406,6 @@ pub use physical_blobs::{
     PhysicalBlobOwnerKind, PhysicalBlobOwnerRemoval, PhysicalBlobRecord, PhysicalBlobRepository,
     PhysicalBlobServeClass, PhysicalBlobStoreError, PhysicalBlobTag,
 };
-pub use physical_blobs::{OwnerLocatorIndexPhase, OwnerLocatorIndexProgress};
 #[cfg(any(test, feature = "test-support"))]
 pub use pins::dm_cleanup::take_dm_pin_checks_for_test;
 #[cfg(any(test, feature = "test-support"))]
@@ -449,11 +446,9 @@ pub use relationship::{
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
-#[cfg(any(test, feature = "test-support"))]
-pub use schema_init::initialize_with_migrations_for_test;
 pub use schema_init::{
-    CURRENT_SCHEMA_VERSION, FIRST_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION, MigrationStep,
-    SHIPPED_SCHEMA_VERSIONS, UPDATER_GATE_MIGRATION_KEY,
+    CURRENT_SCHEMA_VERSION, FIRST_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION,
+    SHIPPED_SCHEMA_VERSIONS,
 };
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,

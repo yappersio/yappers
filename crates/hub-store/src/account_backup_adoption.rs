@@ -17,17 +17,17 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
 
-/// u16 format, u64 counter, device id, ciphertext hash, then the exact file bytes.
+/// u16 kind, u64 counter, device id, ciphertext hash, then the exact file bytes.
 const HEADER_BYTES: usize = 2 + 8 + 32 + 32;
-/// The row format of a copy the journal holds by the default newest-copy rule.
-const NEWEST_ROW_FORMAT: u16 = 1;
-/// The row format of an older copy the person chose explicitly, past the warning.
-const CHOSEN_ROW_FORMAT: u16 = 2;
-/// The row format of a copy whose adoption began: an install or the person's confirmation
+/// The row kind of a copy the journal holds by the default newest-copy rule.
+const NEWEST_ROW_KIND: u16 = 1;
+/// The row kind of an older copy the person chose explicitly, past the warning.
+const CHOSEN_ROW_KIND: u16 = 2;
+/// The row kind of a copy whose adoption began: an install or the person's confirmation
 /// (`begin`), never a mere offer.
-const BEGUN_ROW_FORMAT: u16 = 3;
+const BEGUN_ROW_KIND: u16 = 3;
 /// A copy the person chose explicitly whose adoption also began.
-const CHOSEN_BEGUN_ROW_FORMAT: u16 = 4;
+const CHOSEN_BEGUN_ROW_KIND: u16 = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountBackupAdoptionError {
@@ -35,6 +35,8 @@ pub enum AccountBackupAdoptionError {
     Store(#[from] StoreError),
     #[error("account backup file is not a verified backup of this account")]
     Unverified,
+    #[error("account backup has no adopted lineage")]
+    NoLineage,
     #[error("a newer or chosen adoption is held")]
     Superseded,
 }
@@ -131,7 +133,7 @@ impl AccountBackupAdoptionRepository<'_> {
         owner: AccountId,
         blob: &[u8],
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        let (mut pending, mut value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
+        let (mut pending, mut value) = prepare(owner, blob, BEGUN_ROW_KIND)?;
         let write = crate::durable_write(&self.store.database())?;
         let (allowed, chosen) = {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
@@ -150,7 +152,7 @@ impl AccountBackupAdoptionRepository<'_> {
             };
             if allowed {
                 if chosen {
-                    value[..2].copy_from_slice(&CHOSEN_BEGUN_ROW_FORMAT.to_be_bytes());
+                    value[..2].copy_from_slice(&CHOSEN_BEGUN_ROW_KIND.to_be_bytes());
                 }
                 table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
             }
@@ -175,7 +177,7 @@ impl AccountBackupAdoptionRepository<'_> {
         blob: &[u8],
         expected_ciphertext_hash: [u8; 32],
     ) -> Result<Option<PendingAccountBackupAdoption>, AccountBackupAdoptionError> {
-        let (mut pending, mut value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
+        let (mut pending, mut value) = prepare(owner, blob, BEGUN_ROW_KIND)?;
         let write = crate::durable_write(&self.store.database())?;
         let (matched, chosen) = {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
@@ -189,7 +191,7 @@ impl AccountBackupAdoptionRepository<'_> {
             let chosen = matched && held.is_some_and(|held| held.chosen);
             if matched {
                 if chosen {
-                    value[..2].copy_from_slice(&CHOSEN_BEGUN_ROW_FORMAT.to_be_bytes());
+                    value[..2].copy_from_slice(&CHOSEN_BEGUN_ROW_KIND.to_be_bytes());
                 }
                 table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
             }
@@ -215,7 +217,7 @@ impl AccountBackupAdoptionRepository<'_> {
         expected_ciphertext_hash: [u8; 32],
         blob: &[u8],
     ) -> Result<Option<PendingAccountBackupAdoption>, AccountBackupAdoptionError> {
-        let (selected, value) = prepare(owner, blob, CHOSEN_ROW_FORMAT)?;
+        let (selected, value) = prepare(owner, blob, CHOSEN_ROW_KIND)?;
         let write = crate::durable_write(&self.store.database())?;
         let replaced = {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
@@ -272,7 +274,7 @@ impl AccountBackupAdoptionRepository<'_> {
         blob: &[u8],
         keep_chosen: bool,
     ) -> Result<AccountBackupOffer, AccountBackupAdoptionError> {
-        let (offered, value) = prepare(owner, blob, NEWEST_ROW_FORMAT)?;
+        let (offered, value) = prepare(owner, blob, NEWEST_ROW_KIND)?;
         let write = crate::durable_write(&self.store.database())?;
         let outcome = {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
@@ -338,25 +340,28 @@ impl AccountBackupAdoptionRepository<'_> {
     }
 }
 
-/// Verifies `blob` as `owner`'s backup and encodes its journal row in `format`, before any
+/// Verifies `blob` as `owner`'s backup and encodes its journal row in `kind`, before any
 /// transaction.
 fn prepare(
     owner: AccountId,
     blob: &[u8],
-    format: u16,
+    kind: u16,
 ) -> Result<(PendingAccountBackupAdoption, Vec<u8>), AccountBackupAdoptionError> {
     let verified =
         verify_account_backup(blob, owner).map_err(|_| AccountBackupAdoptionError::Unverified)?;
     let unsigned = &verified.envelope().unsigned;
+    if unsigned.ext.restored_without_lineage.is_some() {
+        return Err(AccountBackupAdoptionError::NoLineage);
+    }
     let pending = PendingAccountBackupAdoption {
         backup_version: unsigned.metadata.backup_version,
         ciphertext_hash: unsigned.ciphertext_hash,
         blob: blob.to_vec(),
-        chosen: matches!(format, CHOSEN_ROW_FORMAT | CHOSEN_BEGUN_ROW_FORMAT),
-        begun: matches!(format, BEGUN_ROW_FORMAT | CHOSEN_BEGUN_ROW_FORMAT),
+        chosen: matches!(kind, CHOSEN_ROW_KIND | CHOSEN_BEGUN_ROW_KIND),
+        begun: matches!(kind, BEGUN_ROW_KIND | CHOSEN_BEGUN_ROW_KIND),
     };
     let mut value = Vec::with_capacity(HEADER_BYTES + blob.len());
-    value.extend_from_slice(&format.to_be_bytes());
+    value.extend_from_slice(&kind.to_be_bytes());
     value.extend_from_slice(&pending.backup_version.counter.to_be_bytes());
     value.extend_from_slice(pending.backup_version.author_device_id.as_bytes());
     value.extend_from_slice(&pending.ciphertext_hash);
@@ -369,15 +374,18 @@ fn decode(owner: AccountId, bytes: &[u8]) -> Option<PendingAccountBackupAdoption
         return None;
     }
     let (chosen, begun) = match u16::from_be_bytes([bytes[0], bytes[1]]) {
-        NEWEST_ROW_FORMAT => (false, false),
-        CHOSEN_ROW_FORMAT => (true, false),
-        BEGUN_ROW_FORMAT => (false, true),
-        CHOSEN_BEGUN_ROW_FORMAT => (true, true),
+        NEWEST_ROW_KIND => (false, false),
+        CHOSEN_ROW_KIND => (true, false),
+        BEGUN_ROW_KIND => (false, true),
+        CHOSEN_BEGUN_ROW_KIND => (true, true),
         _ => return None,
     };
     let blob = &bytes[HEADER_BYTES..];
     let verified = verify_account_backup(blob, owner).ok()?;
     let unsigned = &verified.envelope().unsigned;
+    if unsigned.ext.restored_without_lineage.is_some() {
+        return None;
+    }
     let counter = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
     let device: [u8; 32] = bytes[10..42].try_into().ok()?;
     let hash: [u8; 32] = bytes[42..74].try_into().ok()?;
@@ -624,7 +632,7 @@ mod tests {
         assert_eq!(pending.blob(), base.as_slice());
     }
 
-    /// LOW-4: `begin` verifies and copies the file once, then patches the format prefix. The
+    /// LOW-4: `begin` verifies and copies the file once, then patches the kind prefix. The
     /// stored row is byte-for-byte what the two-prepare path wrote, and beginning the same copy
     /// again leaves it unchanged.
     #[test]
@@ -645,7 +653,7 @@ mod tests {
         let pending = adoptions.begin(owner(), &base).unwrap();
         assert!(pending.chosen() && pending.begun());
         let mut expected = Vec::new();
-        expected.extend_from_slice(&CHOSEN_BEGUN_ROW_FORMAT.to_be_bytes());
+        expected.extend_from_slice(&CHOSEN_BEGUN_ROW_KIND.to_be_bytes());
         expected.extend_from_slice(&pending.backup_version.counter.to_be_bytes());
         expected.extend_from_slice(pending.backup_version.author_device_id.as_bytes());
         expected.extend_from_slice(&pending.ciphertext_hash);
@@ -663,7 +671,7 @@ mod tests {
         assert_eq!(
             stored(&store),
             expected,
-            "the prepared row is stored with only its format prefix patched"
+            "the prepared row is stored with only its kind prefix patched"
         );
         adoptions.begin(owner(), &base).unwrap();
         assert_eq!(

@@ -372,7 +372,7 @@ export function SettingsProfileSection({
         {stale && (
           <SettingsResult tone="warning">
             <span>{messages.settings.profileStale}</span>
-            <HubButton type="button" variant="quiet" size="compact" onClick={resetDraft}>
+            <HubButton type="button" variant="ghost" size="sm" onClick={resetDraft}>
               <RotateCcw aria-hidden="true" size={15} />
               {messages.settings.resetDraft}
             </HubButton>

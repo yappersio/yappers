@@ -24,10 +24,8 @@ pub const ACCOUNT_BACKUP_HEADER_BYTES: usize = 12;
 pub const ACCOUNT_BACKUP_TAG_BYTES: usize = 16;
 /// The file magic before its plaintext framing version.
 pub const ACCOUNT_BACKUP_FILE_MAGIC_PREFIX: &[u8; 7] = b"HUBABK\0";
-/// The file framing this build writes. Version 1 was the pre-release magic's
-/// last byte, so it is never accepted as this format; the old file is a typed
-/// older-format answer.
-pub const ACCOUNT_BACKUP_FRAMING_VERSION: u8 = 2;
+/// The file framing this build writes and reads.
+pub const ACCOUNT_BACKUP_FRAMING_VERSION: u8 = 1;
 
 pub const ACCOUNT_BACKUP_AAD_DOMAIN: &[u8] = b"hub.account-backup-aad.v1";
 pub const ACCOUNT_BACKUP_XCHACHA20_POLY1305: u16 = 1;
@@ -83,6 +81,10 @@ crate::codec::extensions! {
         /// The owner chose to start without their earlier backup: this copy may replace one
         /// it does not build on.
         6 => fresh_start: (),
+        /// A restored device sealed this copy without adopting a lineage and without the
+        /// person's fresh start. It is a partial baseline: no buddy may take it, and no restore
+        /// may adopt it by version alone.
+        8 => restored_without_lineage: (),
     }
 }
 
@@ -92,7 +94,9 @@ impl AccountBackupExt {
     /// fresh start. RS-2: a copy built on another device's equal counter is no descendant.
     #[must_use]
     pub fn may_replace(&self, held: AccountBackupVersion) -> bool {
-        self.fresh_start.is_some() || self.based_on.is_some_and(|based_on| based_on >= held)
+        self.restored_without_lineage.is_none()
+            && (self.fresh_start.is_some()
+                || self.based_on.is_some_and(|based_on| based_on >= held))
     }
 }
 
@@ -153,10 +157,6 @@ pub enum AccountBackupFormatError {
     /// updating the app opens it, and this build never rewrites it.
     #[error("account backup was written by a newer app; update the app to open it")]
     NeedsNewerApp,
-    /// A pre-release build wrote this backup before the framing byte existed.
-    /// It is never decoded as the current format; the account starts fresh.
-    #[error("account backup uses the pre-release format; start fresh")]
-    OlderFormat,
     #[error("account backup format is invalid or unsupported")]
     Invalid,
 }
@@ -223,9 +223,6 @@ pub fn decode_account_backup(
     let framing = blob[7];
     if framing > ACCOUNT_BACKUP_FRAMING_VERSION {
         return Err(AccountBackupFormatError::NeedsNewerApp);
-    }
-    if framing == 1 {
-        return Err(AccountBackupFormatError::OlderFormat);
     }
     if framing != ACCOUNT_BACKUP_FRAMING_VERSION {
         return Err(AccountBackupFormatError::Invalid);

@@ -49,7 +49,7 @@ export function ProfileSummary({
         </h3>
         {statusText.length > 0 && (
           <p data-scope={scope} data-part="status" data-type="caption" dir="auto"
-            className={part("status")}
+            data-user-text="" className={part("status")}
           >
             {statusText}
           </p>
@@ -60,7 +60,7 @@ export function ProfileSummary({
           {aboutText.length > 0 && (
             <div data-scope={scope} data-part="field" className={part("field")}>
               <dt data-type="section-label">{aboutLabel}</dt>
-              <dd data-type="body" dir="auto">{aboutText}</dd>
+              <dd data-type="body" dir="auto" data-user-text="">{aboutText}</dd>
             </div>
           )}
           {fields}

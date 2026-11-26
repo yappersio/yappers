@@ -2,9 +2,7 @@
 //! (P-KEY-BUNDLE).
 
 use hub_core::{
-    channel_epoch_key_grant::{
-        CHANNEL_KEY_GRANT_V2_INFO, CompactKeyGrantAad, CompactKeyGrantDevice,
-    },
+    channel_epoch_key_grant::{CHANNEL_KEY_GRANT_INFO, CompactKeyGrantAad, CompactKeyGrantDevice},
     codec::encode_canonical_body,
     domains::{AadDomain, aad_transcript},
     wire::{ContentKeyCiphertext, HpkeEncapsulation},
@@ -44,7 +42,7 @@ pub fn seal_compact_key_grant(
         target_encryption_public_key,
         epoch_key.as_bytes(),
         history_key.map(ChannelHistoryKey::as_bytes),
-        CHANNEL_KEY_GRANT_V2_INFO,
+        CHANNEL_KEY_GRANT_INFO,
         &hpke_aad,
         entropy,
     )?;
@@ -89,7 +87,7 @@ pub fn open_compact_key_grant(
             .wrapped_history_key
             .as_ref()
             .map(ContentKeyCiphertext::as_bytes),
-        CHANNEL_KEY_GRANT_V2_INFO,
+        CHANNEL_KEY_GRANT_INFO,
         &hpke_aad,
     )?;
     let history_key = history_key
@@ -101,6 +99,6 @@ pub fn open_compact_key_grant(
 fn compact_aad(aad: &CompactKeyGrantAad) -> Result<Vec<u8>, CryptoError> {
     let canonical =
         encode_canonical_body(aad).map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-    aad_transcript(AadDomain::ChannelKeyGrantV2, &canonical)
+    aad_transcript(AadDomain::ChannelKeyGrant, &canonical)
         .map_err(|_| CryptoError::CanonicalTranscriptFailed)
 }

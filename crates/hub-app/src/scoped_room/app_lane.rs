@@ -273,6 +273,14 @@ impl ScopedRoomUseCases {
         {
             return Err(ScopedRoomError::InvalidAppUpdate);
         }
+        // Past the instance's quota no row is admitted on any device: refuse before signing.
+        if self.app.store().webxdc_state().update_quota_reached(
+            record.account,
+            &record.instance,
+            payload.len(),
+        )? {
+            return Err(ScopedRoomError::AppStorageFull);
+        }
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
         // What this device already wrote (its earlier updates, also from before this row was
         // written) is materialized first, so the sequence below never repeats one.

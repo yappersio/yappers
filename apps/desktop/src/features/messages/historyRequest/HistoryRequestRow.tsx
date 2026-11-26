@@ -41,7 +41,7 @@ export function HistoryRequestRow({
     >
       <HubButton
         type="button"
-        variant="quiet"
+        variant="ghost"
         size="sm"
         onClick={() => show(accountId, peerAccountId, name)}
       >

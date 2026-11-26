@@ -146,7 +146,7 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
-    limits::{ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS},
+    limits::{ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_KEYS_SEALED_GROUPS},
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
     room_scoped_control::{
@@ -816,8 +816,8 @@ impl ScopedRoomUseCases {
     }
 
     /// The most operations rotating `channel_id` now authors: its
-    /// announcement, a writer-lane opening and one `KEYS_SEALED_V2` per
-    /// [`ROOM_SCOPED_KEYS_SEALED_V2_GROUPS`] reading accounts -- read from the
+    /// announcement, a writer-lane opening and one `KEYS_SEALED` per
+    /// [`ROOM_SCOPED_KEYS_SEALED_GROUPS`] reading accounts -- read from the
     /// governance alone, before any key is sealed.
     fn rotation_ops_bound(
         &self,
@@ -831,7 +831,7 @@ impl ScopedRoomUseCases {
             .count();
         Ok(
             2 + usize::from(state.channel_audience(channel_id).is_some())
-                + readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS),
+                + readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_GROUPS),
         )
     }
 

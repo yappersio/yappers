@@ -11,12 +11,14 @@ use serde_json::Value;
 pub mod bloat;
 pub mod chaos;
 pub mod faults;
+pub mod life;
 pub mod mirror;
 pub mod moderation;
 pub mod spam;
 pub use bloat::BloatConfig;
 pub use chaos::ChaosConfig;
 pub use faults::FaultsConfig;
+pub use life::{LifeConfig, LifeWeights};
 pub use mirror::MirrorConfig;
 pub use moderation::ModerationConfig;
 pub use spam::SpamConfig;
@@ -66,6 +68,8 @@ pub struct Config {
     /// The bloat scenario (`config::bloat`), off unless `--bloat` or
     /// `--bloat-quick` turns it on.
     pub bloat: BloatConfig,
+    /// The life scenario (`config::life`), off unless `--life` turns it on.
+    pub life: LifeConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -369,6 +373,7 @@ impl Default for Config {
             moderation: ModerationConfig::default(),
             mirror: MirrorConfig::default(),
             bloat: BloatConfig::default(),
+            life: LifeConfig::default(),
         }
     }
 }
@@ -680,6 +685,85 @@ impl Config {
         config
     }
 
+    /// The life preset (`--life`, profile `life-default`): 40 people on 54
+    /// devices over 30 minutes, their seeded social loop in place of the
+    /// fixed DM and channel counts. The ordinary setup still creates the
+    /// accounts and pairs the devices; the life loop makes the friends,
+    /// Spaces and groups.
+    #[must_use]
+    pub fn life() -> Self {
+        let mut config = Self {
+            people: PeopleConfig {
+                multi_device: 8,
+                devices_per_multi: 2,
+                two_accounts: 6,
+                single: 26,
+            },
+            ..Self::default()
+        };
+        config.life.enabled = true;
+        config.life.profile = "life-default".to_owned();
+        config.verify.fail_on_action_errors = false;
+        // A small seed graph so early DMs have partners; the life loop adds
+        // the rest.
+        config.friends.per_account = 1.0;
+        config.friends.late_share = 0.0;
+        config.friends.declines = 0;
+        config.friends.block_unblock = false;
+        config.dms.messages = 0;
+        config.spaces.count = 0;
+        config.spaces.messages = 0;
+        config.churn.enabled = false;
+        config.voice.enabled = false;
+        config.moderation.enabled = false;
+        config.mirror.enabled = false;
+        config.activity.duration_s = 1_800;
+        config.activity.max_concurrent_actions = 16;
+        config.convergence.timeout_s = 300;
+        config
+    }
+
+    /// The small life preset (`--life --smoke`): 8 people on 11 devices for
+    /// five minutes, with short decision, unblock, unban and rejoin delays.
+    #[must_use]
+    pub fn life_smoke() -> Self {
+        let mut config = Self {
+            people: PeopleConfig {
+                multi_device: 1,
+                devices_per_multi: 2,
+                two_accounts: 2,
+                single: 5,
+            },
+            ..Self::default()
+        };
+        config.life = LifeConfig::smoke();
+        config.life.enabled = true;
+        config.verify.fail_on_action_errors = false;
+        config.friends.per_account = 1.0;
+        config.friends.late_share = 0.0;
+        config.friends.declines = 0;
+        config.friends.block_unblock = false;
+        config.dms.messages = 0;
+        config.spaces.count = 0;
+        config.spaces.messages = 0;
+        config.churn.enabled = false;
+        config.voice.enabled = false;
+        config.moderation.enabled = false;
+        config.mirror.enabled = false;
+        config.activity.duration_s = 300;
+        config.activity.max_concurrent_actions = 8;
+        config.convergence.timeout_s = 240;
+        config.convergence.poll_s = 15;
+        // A five-minute run cannot wait out a four-minute retry budget.
+        config.timeouts.command_s = 45;
+        config.timeouts.attachment_s = 120;
+        config.timeouts.action_retry_s = 60;
+        config.timeouts.request_arrival_s = 90;
+        config.timeouts.pairing_s = 120;
+        config.timeouts.startup_s = 90;
+        config
+    }
+
     /// The bloat preset (`--bloat`, `--bloat-quick`) for `bloat`: its own
     /// population and traffic (`orch::bloat::plan`), so the main plan's
     /// counts, churn, voice and moderation are off; the run's own mailbox
@@ -880,6 +964,33 @@ mod tests {
             MirrorConfig::default().offline_files
         );
         assert!(Config::load(false, Some(serde_json::json!({ "mirror": { "nope": 1 } }))).is_err());
+    }
+
+    #[test]
+    fn life_is_off_except_in_its_presets() {
+        assert!(!Config::default().life.enabled);
+        assert!(!Config::smoke().life.enabled);
+        let life = Config::life();
+        assert!(life.life.enabled);
+        assert_eq!(life.life.profile, "life-default");
+        assert_eq!(life.activity.duration_s, 1_800);
+        assert_eq!(life.spaces.count, 0);
+        assert_eq!(life.dms.messages, 0);
+        let smoke = Config::life_smoke();
+        assert!(smoke.life.enabled);
+        assert_eq!(smoke.life.profile, "life-smoke");
+        assert_eq!(smoke.activity.duration_s, 300);
+        assert_eq!(
+            smoke.people.multi_device + smoke.people.two_accounts + smoke.people.single,
+            8
+        );
+        let merged = Config::merged(
+            Config::life(),
+            Some(serde_json::json!({ "life": { "actions_per_person_hour": 12 } })),
+        )
+        .unwrap();
+        assert_eq!(merged.life.actions_per_person_hour, 12.0);
+        assert!(Config::load(false, Some(serde_json::json!({ "life": { "nope": 1 } }))).is_err());
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod history;
 mod hosts;
 mod infra_off;
 mod ledger;
+mod life;
 mod mirror;
 mod moderation;
 mod plan;
@@ -62,8 +63,9 @@ pub struct SwarmArgs {
     #[arg(long, requires = "write_store_stamp")]
     pub min_reader: Option<u64>,
     /// Directed coverage ranks or probe names (`join-usable`, `polls`, `seeder`, `device-remove`,
-    /// `multi-device`, `expressions`, `account-switch`, `ban-invites`, `soundboard`), after normal
-    /// convergence (comma separated).
+    /// `multi-device`, `expressions`, `account-switch`, `ban-invites`, `soundboard`, `yapp-gate`,
+    /// `safety-words`, `link-v5`, `clock-skew`, `mailbox-cross`, `download-lifecycle`), after
+    /// normal convergence (comma separated).
     #[arg(long, value_delimiter = ',', value_parser = coverage_rank)]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
@@ -98,6 +100,25 @@ pub struct SwarmArgs {
     /// up within a deadline.
     #[arg(long, conflicts_with_all = ["bloat", "bloat_quick"])]
     pub chaos: bool,
+    /// The life preset (profile `life-default`): 40 people over 30 minutes
+    /// make seeded social decisions -- friends through codes and links in
+    /// chats, Space and group links shared in messages, blocks, moderation,
+    /// polls, voice and device churn. `--smoke --life` is the five-minute
+    /// 8-person local check.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "spam_smoke",
+            "faults",
+            "chaos",
+            "bloat",
+            "bloat_quick",
+            "mirror_smoke",
+            "cross_version",
+            "infra_off"
+        ]
+    )]
+    pub life: bool,
     /// The bloat preset: one Space with 10 channels grows for an hour under
     /// heavy realistic use (about 5 msg/s, 30% with files up to 50 MB, each
     /// fetched by one or two members, DMs, churn, flaky links) while the
@@ -353,6 +374,8 @@ struct Run {
     bloat: Option<Arc<bloat::Bloat>>,
     /// The mirror step, when `mirror.enabled`.
     mirror: Option<Arc<mirror::Mirror>>,
+    /// The life loop, when `life.enabled`.
+    life: Option<Arc<life::Life>>,
 }
 
 /// A cross-version run's per-device bot binaries (`--bot-exe-map`).
@@ -409,7 +432,7 @@ struct Outcome {
 }
 
 /// The coverage probes that also answer to a name; every probe stays reachable by number.
-const NAMED_COVERAGE_RANKS: [(&str, u8); 11] = [
+const NAMED_COVERAGE_RANKS: [(&str, u8); 17] = [
     ("join-usable", 39),
     ("polls", 40),
     ("seeder", 41),
@@ -421,6 +444,12 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 11] = [
     ("account-switch", 47),
     ("ban-invites", 48),
     ("soundboard", 49),
+    ("yapp-gate", 50),
+    ("safety-words", 51),
+    ("link-v5", 52),
+    ("clock-skew", 53),
+    ("mailbox-cross", 54),
+    ("download-lifecycle", 55),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
@@ -493,6 +522,13 @@ async fn run(args: SwarmArgs) -> ExitCode {
         Config::merged(Config::faults(), overrides)
     } else if args.chaos {
         Config::merged(Config::chaos(), overrides)
+    } else if args.life {
+        let base = if args.smoke {
+            Config::life_smoke()
+        } else {
+            Config::life()
+        };
+        Config::merged(base, overrides)
     } else if args.mirror_smoke {
         Config::merged(Config::mirror_smoke(), overrides)
     } else {
@@ -610,6 +646,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
         let adjusted = faults::plan::adjust_main_plan(&mut plan, &fault_plan);
         (fault_plan, adjusted)
     });
+    // The life schedule adds its unpaired spares and runs the social loop
+    // after the ordinary setup; its actions stay in the life ledger.
+    let life_plan = config
+        .life
+        .enabled
+        .then(|| life::plan::generate(&config, &mut plan));
     // The chaos schedule writes its actions into the main plan.
     let chaos_plan = config
         .chaos
@@ -669,6 +711,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
             "faults"
         } else if args.chaos {
             "chaos"
+        } else if args.life {
+            if args.smoke { "life-smoke" } else { "life" }
         } else if args.mirror_smoke {
             "mirror-smoke"
         } else if args.smoke {
@@ -745,6 +789,25 @@ async fn run(args: SwarmArgs) -> ExitCode {
             "chaos: {} relay-only devices: {}",
             chaos_plan.relay_only.len(),
             chaos_plan.relay_only.join(", ")
+        );
+    }
+    if let Some(life_plan) = &life_plan {
+        write_json(&run_dir.join("life-plan.json"), life_plan);
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for action in &life_plan.actions {
+            *kinds.entry(action.kind.as_str()).or_default() += 1;
+        }
+        println!(
+            "life: profile `{}`, {} actions ({}), {} checkpoints, {} spares",
+            config.life.profile,
+            life_plan.actions.len(),
+            kinds
+                .iter()
+                .map(|(kind, count)| format!("{count} {kind}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            life_plan.checkpoints.len(),
+            life_plan.spares.len()
         );
     }
     if let Some(bloat_plan) = &bloat_plan {
@@ -1139,6 +1202,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     let mirror = mirror_plan.map(|mirror_plan| {
         mirror::Mirror::new(config.clone(), mirror_plan, Arc::clone(&fleet), log.clone())
     });
+    let life_step = life_plan.map(|life_plan| life::Life::new(config.clone(), life_plan, &plan));
     let bloat = bloat_plan.map(|bloat_plan| {
         bloat::Bloat::new(
             config.clone(),
@@ -1177,6 +1241,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         moderation,
         bloat,
         mirror,
+        life: life_step,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     let interrupted = tokio::select! {
@@ -1299,6 +1364,11 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         .chaos
         .as_ref()
         .map(|chaos| tokio::spawn(Arc::clone(chaos).run(Arc::clone(exec))));
+    // And the life loop, which needs only the bots' setup to be finished.
+    let life_run = run
+        .life
+        .as_ref()
+        .map(|life| tokio::spawn(Arc::clone(life).run(Arc::clone(exec))));
     // So does the moderation step.
     let moderation_run = run
         .moderation
@@ -1324,6 +1394,10 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         phase("chaos");
         let _ = chaos_run.await;
     }
+    if let Some(life_run) = life_run {
+        phase("life");
+        let _ = life_run.await;
+    }
     if let Some(moderation_run) = moderation_run {
         phase("moderation");
         let _ = moderation_run.await;
@@ -1345,6 +1419,10 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         run.plan.devices.len()
     );
     tokio::time::sleep(Duration::from_secs(run.config.convergence.settle_s)).await;
+    if let Some(life) = &run.life {
+        phase("life-oracle");
+        life.end_check(exec).await;
+    }
     phase("convergence");
     converge(run, exec).await;
     let unfinished = exec.stop_probes();
@@ -2026,6 +2104,15 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     if let Some(mirror_report) = &mirror_report {
         extra.extend(mirror_report.findings.iter().cloned());
     }
+    // And the life loop's; its resource budgets are read here, where the
+    // samples are complete.
+    let life_report = run.life.as_ref().map(|life| {
+        let snapshot = life.snapshot();
+        life::analysis::analyze(life, &snapshot, &resources)
+    });
+    if let Some(life_report) = &life_report {
+        extra.extend(life_report.findings.iter().cloned());
+    }
     // Bloat findings use the same totals, category map/table and finding list as every
     // other stage. Its attachment below only adds the detailed section.
     let bloat_report = run.bloat.as_ref().map(|bloat| {
@@ -2110,6 +2197,32 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
             if mirror_report.pass { "PASS" } else { "FAIL" },
             mirror_report.findings.len(),
             mirror_report
+                .findings
+                .iter()
+                .filter(|finding| finding.hard)
+                .count()
+        );
+    }
+    if let (Some(step), Some(life_report)) = (&run.life, &life_report) {
+        life::analysis::attach(
+            life_report,
+            step,
+            &mut pass,
+            &mut json_report,
+            &mut markdown,
+        );
+        write_json(&run.run_dir.join("life-ledger.json"), &step.snapshot());
+        println!(
+            "[{}] life: {} ({} actions, {} findings, {} hard)",
+            clock(),
+            if life_report.pass { "PASS" } else { "FAIL" },
+            life_report
+                .actions
+                .values()
+                .map(|stats| stats.count)
+                .sum::<u64>(),
+            life_report.findings.len(),
+            life_report
                 .findings
                 .iter()
                 .filter(|finding| finding.hard)
@@ -2361,6 +2474,10 @@ mod tests {
             &["--mirror-smoke", "--bloat"],
             &["--mirror-smoke", "--bloat-quick"],
             &["--infra-off", "--mirror-smoke"],
+            &["--life", "--chaos"],
+            &["--life", "--faults"],
+            &["--life", "--bloat"],
+            &["--life", "--mirror-smoke"],
         ] {
             let error = parse(flags).expect_err("refused");
             assert_eq!(
@@ -2380,6 +2497,9 @@ mod tests {
             &["--bloat-quick"],
             &["--mirror-smoke"],
             &["--mirror-smoke", "--seed", "7"],
+            &["--life"],
+            &["--smoke", "--life"],
+            &["--life", "--seed", "7"],
             &["--bloat", "--profile", "light", "--rate", "1"],
             &["--bloat", "--profile", "quiet"],
             &["--compare-scaling", "a.json", "b.json"],

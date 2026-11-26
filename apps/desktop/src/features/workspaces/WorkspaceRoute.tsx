@@ -429,9 +429,9 @@ export function WorkspaceRoute(props: Props) {
   // composer (#78).
   const parkedItems = gestures.projection.parked.map(id => ({ id, label: title(id), onSelect: () => focusWindow(id, true) }));
   const parkedLabel = `${parkedItems.length} ${text.parked}`;
-  const endArrange = arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>;
+  const endArrange = arrange && <HubButton variant="ghost" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>;
   return <>
-    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} />{hasWindows && <HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} />}</span></div>}>
+    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "sm" }} />{hasWindows && <HubIconButton size="sm" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} />}</span></div>}>
       <nav className="workspace-nav" aria-label={text.workspaces}>
         {/* The canvases as one scrolling strip right under the heading (#111, #122): each its number,
             the open one its name too; "+" pinned after it adds one; a canvas's own menu renames or
@@ -454,7 +454,7 @@ export function WorkspaceRoute(props: Props) {
             </HubTooltip>;
           })}
         </div>
-          {state.document.order.length < MAX_WORKSPACES && <HubIconButton size="compact" label={text.newCanvas} icon={<Plus size={14} />} onClick={addCanvas} />}
+          {state.document.order.length < MAX_WORKSPACES && <HubIconButton size="sm" label={text.newCanvas} icon={<Plus size={14} />} onClick={addCanvas} />}
         </div>
         <HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} value={navQuery} onChange={event => setNavQuery(event.target.value)} placeholder={text.searchSources} aria-label={text.searchSources} />
         {(parkedItems.length > 0 || arrange) && <div className="workspace-context-hud">{parkedItems.length > 0 && <HubMenu label={parkedLabel} items={parkedItems} />}{endArrange}</div>}

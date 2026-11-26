@@ -1,4 +1,4 @@
-export const UI_LAYOUT_SCHEMA_VERSION = 4;
+export const UI_LAYOUT_SCHEMA_VERSION = 1;
 
 // Bound device-local Dock and inbox appearance data before hydration.
 // Workspace arrangements use their own separate storage namespace.

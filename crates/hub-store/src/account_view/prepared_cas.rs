@@ -120,7 +120,7 @@ pub(crate) fn check_in_read(
 }
 
 fn derive_digest(prepared: &PreparedAccountEvidenceCas) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new_derive_key("hub.account-evidence-cas.v2");
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-evidence-cas.v1");
     hasher.update(&WireVersion::new().code().to_be_bytes());
     hasher.update(prepared.account_id.as_bytes());
     match prepared.mode {

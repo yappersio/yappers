@@ -833,7 +833,18 @@ fn count_conversation(
                 continue;
             };
             let message = decode_record(account_id, archive_seq, value.value())?;
-            usage.add(value.value().len() as u64)?;
+            let encoded_bytes = value.value().len() as u64;
+            usage.add(encoded_bytes)?;
+            if message.direction == LocalMessageDirection::Incoming {
+                usage.incoming_attachment_bytes = usage.incoming_attachment_bytes.saturating_add(
+                    super::attachments::delivery_attachment_bytes_in_write(
+                        write,
+                        account_id,
+                        message.delivery_id,
+                    )
+                    .unwrap_or(0),
+                );
+            }
             if message.direction == LocalMessageDirection::Outgoing {
                 floor = Some(archive_seq);
             }

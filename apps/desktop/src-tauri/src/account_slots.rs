@@ -167,7 +167,6 @@ pub struct AccountEntry {
     /// New activity the host knows without opening the store: the picker's badge.
     pub unread_count: u32,
     /// What the account does while it is not the one in use.
-    #[serde(default)]
     pub while_inactive: WhileInactive,
 }
 
@@ -1231,14 +1230,7 @@ mod tests {
     /// Multi-account Seeder: every account starts at Light, never Seeder; the choice is kept per
     /// account, written as the page names it, and an unknown slot or mode is refused.
     #[test]
-    fn the_while_inactive_mode_defaults_to_light_and_persists_per_account() {
-        let mut value =
-            serde_json::to_value(entry("0001020304050607", "1011121314151617")).unwrap();
-        assert_eq!(value["whileInactive"], "light");
-        value.as_object_mut().unwrap().remove("whileInactive");
-        let loaded: AccountEntry = serde_json::from_value(value).unwrap();
-        assert_eq!(loaded.while_inactive, WhileInactive::Light);
-
+    fn the_while_inactive_mode_starts_at_light_and_persists_per_account() {
         let root = tempfile::tempdir().unwrap();
         let mut slots = AccountSlots::open(root.path(), 0).unwrap();
         let first = slot(&slots.accounts()[0].slot);

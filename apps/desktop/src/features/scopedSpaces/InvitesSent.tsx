@@ -264,7 +264,7 @@ export function InvitesSentView({
         </p>
       )}
       {more && (
-        <HubButton type="button" variant="ghost" size="sm" busy={state.pending} onClick={onMore}>
+        <HubButton type="button" variant="ghost" size="sm" state={Boolean(state.pending) ? "busy" : "idle"} onClick={onMore}>
           {text.more}
         </HubButton>
       )}
@@ -375,7 +375,7 @@ function SentInviteRow({
         {invite.canRevoke && (
           <HubButton
             type="button"
-            variant="quiet"
+            variant="ghost"
             size="xs"
             aria-label={name === null ? text.revokeLabelSomeone : text.revokeLabel(name)}
             onClick={() => onRevoke(invite, name)}

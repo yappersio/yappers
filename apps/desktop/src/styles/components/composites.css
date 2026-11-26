@@ -56,33 +56,12 @@
   list-style: none;
 }
 
-.hub-scope-timeline.hub-part-item {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
-}
-
-/* WebKit (macOS, iOS) can keep laying a drawn group out at its placeholder height, so a group
-   taller than that (a picture's slot) painted over the groups after it (#69). There every group is
-   drawn for real, as a windowed timeline's are. */
-@supports (font: -apple-system-body) {
-  .hub-scope-timeline.hub-part-item {
-    content-visibility: visible;
-  }
-}
-
-/* The group holding the reader's top row is drawn for real, even freshly mounted: an older page
-   re-keys the group it joins, and anchoring must find the reader's row at its real place, not
-   inside a 96 px placeholder (the reader would be left at the top, and the next page would load). */
-.hub-scope-timeline.hub-part-item[data-anchored] {
-  content-visibility: visible;
-}
-
-/* Windowed groups are measured, so they render for real, and the engine (not the browser's
-   anchoring) holds the reader when a group above the viewport changes size. */
-.hub-scope-timeline.hub-part-root[data-windowed] .hub-scope-timeline.hub-part-item {
-  content-visibility: visible;
-}
-
+/* Every mounted group is drawn at its real height, in every engine: no `content-visibility: auto`.
+   Its placeholder and remembered sizes outlived the group's real content -- a group that gained a
+   row, or arrived, while its Space was parked came back at the old or the 96 px placeholder height,
+   its rows clipped by the containment's paint clip (2026-11-25, WebView2; #69 on WebKit, painted
+   over the next group). Windowing (above 400 messages) bounds what is mounted, and there the engine,
+   not the browser's anchoring, holds the reader when a group above the viewport changes size. */
 .hub-scope-timeline.hub-part-root[data-windowed] .hub-scope-timeline.hub-part-viewport {
   overflow-anchor: none;
 }

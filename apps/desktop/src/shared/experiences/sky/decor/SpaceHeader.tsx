@@ -77,7 +77,7 @@ export function SpaceHeader({ space, status, facts, onRetry }: SpaceHeaderProps)
           {!calm && (status === "error" ? text.failed : text.refreshing)}
         </p>
         {status === "error" && onRetry !== undefined && (
-          <HubButton variant="quiet" size="xs" onClick={onRetry}>
+          <HubButton variant="ghost" size="xs" onClick={onRetry}>
             {shellText.retry}
           </HubButton>
         )}

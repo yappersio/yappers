@@ -224,7 +224,7 @@ pub struct SpaceDhtPage {
 
 impl private::Sealed for SpaceDhtPage {}
 impl CanonicalBody for SpaceDhtPage {
-    const BODY_NAME: &'static str = "space-dht-page-v2";
+    const BODY_NAME: &'static str = "space-dht-page-v1";
     const MAX_BODY_BYTES: usize = SPACE_DHT_PAGE_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = 8;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -303,7 +303,7 @@ pub struct SpaceDhtManifest {
 
 impl private::Sealed for SpaceDhtManifest {}
 impl CanonicalBody for SpaceDhtManifest {
-    const BODY_NAME: &'static str = "space-dht-manifest-v2";
+    const BODY_NAME: &'static str = "space-dht-manifest-v1";
     const MAX_BODY_BYTES: usize = 192;
     const MAX_EXTENSION_BYTES: usize = 64;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

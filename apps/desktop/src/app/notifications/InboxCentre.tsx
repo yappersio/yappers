@@ -287,7 +287,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
       {items.length > 0 && (
         <div className="inbox-toolbar">
           <HubButton
-            variant="quiet"
+            variant="ghost"
             size="sm"
             disabled={
               !items.some((item) => inboxUnread(item) && inboxKindEnabled(item.kind, preferences))
@@ -334,7 +334,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
                     <h3 className="inbox-group">{entry.text}</h3>
                   ) : entry.type === "more" ? (
                     <div className="inbox-more">
-                      <HubButton variant="quiet" size="sm" onClick={loadMore}>
+                      <HubButton variant="ghost" size="sm" onClick={loadMore}>
                         {text.allNotifications}
                       </HubButton>
                     </div>

@@ -75,6 +75,8 @@ export const messageBodyMessages = {
   // Embeds under a message: images, YouTube videos and video links.
   embed: {
     openImage: (name: string) => `Open image ${name}`,
+    loadImage: "Load image",
+    loadPreview: "Load preview",
     loadingImage: "Loading image…",
     failures: {
       unavailable: "The image couldn't be loaded.",

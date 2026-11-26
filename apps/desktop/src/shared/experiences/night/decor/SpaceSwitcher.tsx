@@ -284,7 +284,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         {status === "loading" &&
           Array.from({ length: SKELETON_ITEMS }, (_, index) => (
             <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-              <HubSkeleton shape="control" width="short" />
+              <HubSkeleton shape="rect" width="short" />
             </li>
           ))}
         {status === "error" && (

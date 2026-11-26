@@ -80,7 +80,7 @@
 //! ## Channel epoch key grants reach the new member too (owner decisions 20, 26)
 //!
 //! Step 4's epoch key grants are committed to the issuer's own store as
-//! ordinary writer-lane `KEYS_SEALED_V2` operations in the issuer's own lane of
+//! ordinary writer-lane `KEYS_SEALED` operations in the issuer's own lane of
 //! each channel (ADR 0055 plan slice S46a) -- there is nothing
 //! join-exchange-specific left to do about them here. Once both sides fall
 //! through to the ordinary sync loop

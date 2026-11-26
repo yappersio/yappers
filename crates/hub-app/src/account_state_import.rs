@@ -97,6 +97,8 @@ pub enum AccountBackupImportError {
     Unsupported,
     #[error("account backup payload is malformed")]
     Malformed,
+    #[error("account backup has no lineage: a restored device sealed it before adopting")]
+    NoLineage,
     #[error("account backup conflicts with the known backup of the same version")]
     Conflict,
     #[error(transparent)]
@@ -119,9 +121,7 @@ const OMITTED_BY_SEALER: &str = "account record: omitted by the device that seal
 
 fn map_backup_format_error(error: AccountBackupFormatError) -> AccountBackupImportError {
     match error {
-        AccountBackupFormatError::NeedsNewerApp | AccountBackupFormatError::OlderFormat => {
-            AccountBackupImportError::Unsupported
-        }
+        AccountBackupFormatError::NeedsNewerApp => AccountBackupImportError::Unsupported,
         AccountBackupFormatError::TooLarge => AccountBackupImportError::TooLarge,
         AccountBackupFormatError::Invalid => AccountBackupImportError::Malformed,
     }
@@ -210,6 +210,15 @@ impl HubApp {
         blob: &[u8],
     ) -> Result<(), AccountBackupImportError> {
         let verified = verify_account_backup(blob, owner)?;
+        if verified
+            .envelope()
+            .unsigned
+            .ext
+            .restored_without_lineage
+            .is_some()
+        {
+            return Err(AccountBackupImportError::NoLineage);
+        }
         if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);
         }
@@ -355,6 +364,15 @@ impl HubApp {
             return Err(AccountBackupImportError::OwnerMismatch);
         }
         let verified = verify_account_backup(blob, owner)?;
+        if verified
+            .envelope()
+            .unsigned
+            .ext
+            .restored_without_lineage
+            .is_some()
+        {
+            return Err(AccountBackupImportError::NoLineage);
+        }
         if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);
         }

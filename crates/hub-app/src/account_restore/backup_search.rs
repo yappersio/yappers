@@ -518,10 +518,11 @@ impl HubApp {
     }
 
     /// #58/#59/#179: whether this restored device still holds its own backups back: it adopted
-    /// no copy yet, and its search is open or it entered before its restore reached Ready (a
-    /// local handoff, or "Start empty"), or its window is missing or unreadable. Its still empty
-    /// account is never sealed for the buddies. Once it adopted a copy, its backups build on
-    /// that one; once the person chose to replace the old copies, they go out as a fresh start.
+    /// no copy yet, and its search is open, it entered before its restore reached Ready (a
+    /// local handoff, or "Start empty"), its window is missing or unreadable, or its search
+    /// closed without adopting and without the person's fresh start. Its still empty account is
+    /// never sealed for the buddies. Once it adopted a copy, its backups build on that one;
+    /// once the person chose to replace the old copies, they go out as a fresh start.
     pub(crate) fn restore_holds_backups(&self, identity: LocalIdentity) -> bool {
         let account = identity.account_id();
         let restore_unfinished = || {
@@ -540,7 +541,7 @@ impl HubApp {
         };
         identity.kind() == hub_store::LocalIdentityKind::Restored
             && !self.restore_adopted_a_copy(account)
-            && (window_open() || restore_unfinished())
+            && (window_open() || restore_unfinished() || self.restore_keeps_old_backups(identity))
     }
 
     /// Whether this account's state builds on an adopted copy (or the person's fresh start):
@@ -933,6 +934,7 @@ fn never_adoptable(error: &crate::AccountBackupImportError) -> bool {
         error,
         crate::AccountBackupImportError::Unsupported
             | crate::AccountBackupImportError::Malformed
+            | crate::AccountBackupImportError::NoLineage
             | crate::AccountBackupImportError::OwnerMismatch
             | crate::AccountBackupImportError::Conflict
     )

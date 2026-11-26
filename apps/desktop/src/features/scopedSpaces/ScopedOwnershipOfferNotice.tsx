@@ -118,7 +118,7 @@ export function ScopedOwnershipOfferNotice({
               type="button"
               variant="primary"
               size="sm"
-              busy={busy === "accept"}
+              state={Boolean(busy === "accept") ? "busy" : "idle"}
               disabled={busy !== null}
               onClick={() => void accept()}
             >
@@ -128,7 +128,7 @@ export function ScopedOwnershipOfferNotice({
               type="button"
               variant="secondary"
               size="sm"
-              busy={busy === "decline"}
+              state={Boolean(busy === "decline") ? "busy" : "idle"}
               disabled={busy !== null}
               onClick={() => void decline()}
             >
