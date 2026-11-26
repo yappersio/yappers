@@ -74,7 +74,7 @@ describe("the startup picker", () => {
       entry({ slot: "b".repeat(16), label: "Work", unreadCount: 3 }),
     ]);
     expect(markup.match(/data-part="avatar"[^>]*data-size="xl"/g)).toHaveLength(2);
-    expect(markup.match(/hub-avatar-xl/g)).toHaveLength(2);
+    expect(markup.match(/data-scope="avatar"[^>]*data-size="xl"/g)).toHaveLength(2);
   });
 
   it("keeps the full checkbox name in Turkish while the visible label stays short", () => {

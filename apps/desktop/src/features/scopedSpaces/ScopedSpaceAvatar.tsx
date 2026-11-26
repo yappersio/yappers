@@ -1,4 +1,5 @@
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
+import { useI18n } from "../../i18n/I18nProvider";
 import { HubAvatar, type HubAvatarSize } from "../../shared/ui/primitive/HubAvatar";
 
 import { useSpaceImage } from "./spaceImages";
@@ -21,12 +22,14 @@ export function ScopedSpaceAvatar({
   avatar: ScopedSpaceAvatarSummary | null;
   size?: HubAvatarSize;
 }) {
+  const { messages } = useI18n();
   const { url } = useSpaceImage(spaceId, avatar);
 
   return (
     <HubAvatar
       className="scoped-space-avatar"
       name={name}
+      aria-label={messages.scopedSpaces.spaceAvatarLabel(name)}
       size={size}
       image={url}
     />
