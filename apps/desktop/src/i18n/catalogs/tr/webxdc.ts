@@ -126,4 +126,10 @@ export const webxdcMessages = {
     tools: "Araçlar",
     fun: "Eğlence",
   },
+  compactAction: "Geçmişi sıkıştır",
+  compactTitle: "Bu Yapp'in geçmişi sıkıştırılsın mı?",
+  compactText:
+    "Bu Yapp'in geçmişini sıkıştır. Başkalarının yaptığı ve henüz sana ulaşmamış değişiklikler korunmaz.",
+  compactConfirm: "Sıkıştır",
+  toastCompacted: "Geçmiş sıkıştırıldı",
 } as const;

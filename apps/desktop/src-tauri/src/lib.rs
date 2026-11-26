@@ -616,6 +616,7 @@ pub fn run() {
             webxdc::webxdc_set_bounds,
             webxdc::webxdc_import_answer,
             webxdc::webxdc_remove_instance,
+            webxdc::bridge_durability::webxdc_compact_room,
             webxdc::webxdc_status,
             webxdc::webxdc_forget_instance,
             webxdc::webxdc_instances,

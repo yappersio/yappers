@@ -9,6 +9,7 @@ mod js;
 
 mod archive;
 mod bridge;
+pub(crate) mod bridge_durability;
 mod hints;
 mod realtime;
 mod runner;
@@ -476,6 +477,12 @@ pub(crate) async fn webxdc_manifest(
             crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
                 CommandError::from_code("webxdc_instance_missing")
             }
+            crate::state::webxdc::WebxdcHostError::WaitingForState => {
+                CommandError::from_code("webxdc_waiting_for_state")
+            }
+            crate::state::webxdc::WebxdcHostError::NeedsNewerApp => {
+                CommandError::from_code("webxdc_needs_newer_app")
+            }
             _ => CommandError::from_code("webxdc_storage_unavailable"),
         })?;
     archive::XdcArchive::summary(&prepared.bundle)
@@ -876,6 +883,12 @@ async fn open_input(
                 }
                 crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
                     CommandError::from_code("webxdc_instance_missing")
+                }
+                crate::state::webxdc::WebxdcHostError::WaitingForState => {
+                    CommandError::from_code("webxdc_waiting_for_state")
+                }
+                crate::state::webxdc::WebxdcHostError::NeedsNewerApp => {
+                    CommandError::from_code("webxdc_needs_newer_app")
                 }
                 _ => CommandError::from_code("webxdc_storage_unavailable"),
             }

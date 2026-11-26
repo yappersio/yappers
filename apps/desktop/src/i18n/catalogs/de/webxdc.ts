@@ -127,4 +127,10 @@ export const webxdcMessages = {
     tools: "Werkzeuge",
     fun: "Unterhaltung",
   },
+  compactAction: "Verlauf verdichten",
+  compactTitle: "Verlauf dieser Yapp verdichten?",
+  compactText:
+    "Verdichte den Verlauf dieser Yapp. Änderungen anderer, die dich noch nicht erreicht haben, bleiben nicht erhalten.",
+  compactConfirm: "Verdichten",
+  toastCompacted: "Verlauf verdichtet",
 } as const;

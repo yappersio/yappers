@@ -364,6 +364,7 @@ pub(crate) mod settings_file;
 mod webxdc_catalog;
 use webxdc_catalog::DesktopWebxdcCatalog;
 pub(crate) mod webxdc;
+mod webxdc_durability;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;

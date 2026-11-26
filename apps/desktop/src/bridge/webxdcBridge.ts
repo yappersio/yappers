@@ -644,6 +644,12 @@ export function listenWebxdcDraft(onDraft: (draft: WebxdcDraftEvent) => void): P
 }
 
 /** Delete the instance on this device: its updates, its storage and its runner. */
+/** Yapps compaction: the open app room Yapp's exported state becomes its next epoch's start. */
+export async function webxdcCompactRoom(instance: string): Promise<string> {
+  assertHexId(instance, "instance");
+  return invoke<string>("webxdc_compact_room", { instance });
+}
+
 export async function webxdcRemoveInstance(instance: string): Promise<void> {
   assertHexId(instance, "instance");
   await invoke<unknown>("webxdc_remove_instance", { instance });

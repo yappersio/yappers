@@ -109,6 +109,15 @@ enum BridgeMessage {
         value: String,
     },
     Heartbeat,
+    /// Yapps compaction: one piece of the page's `exportState()` (`bridge_durability`).
+    ExportState {
+        seq: u32,
+        last: bool,
+        #[serde(default)]
+        data: String,
+        #[serde(default)]
+        missing: bool,
+    },
     /// Note 33, S7: `joinRealtimeChannel()`.
     RealtimeJoin,
     /// Note 33, S7: one channel `send`, its bytes as base64.
@@ -689,6 +698,15 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 }
             }
             Applied::Storage
+        }
+        BridgeMessage::ExportState {
+            seq,
+            last,
+            data,
+            missing,
+        } => {
+            super::bridge_durability::piece(&scope.instance, seq, last, &data, missing);
+            Applied::Nothing
         }
         BridgeMessage::Heartbeat => {
             bridge.heartbeats = bridge.heartbeats.saturating_add(1);

@@ -127,4 +127,10 @@ export const webxdcMessages = {
     tools: "Outils",
     fun: "Divertissement",
   },
+  compactAction: "Compacter l'historique",
+  compactTitle: "Compacter l'historique de cette Yapp ?",
+  compactText:
+    "Compacte l'historique de cette Yapp. Les modifications des autres qui ne te sont pas encore parvenues ne sont pas conservées.",
+  compactConfirm: "Compacter",
+  toastCompacted: "Historique compacté",
 } as const;
