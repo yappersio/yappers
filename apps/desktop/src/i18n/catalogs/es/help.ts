@@ -295,7 +295,7 @@ export const helpMessages = {
       },
     },
     media: {
-      title: "Llamadas, sonidos y stickers",
+      title: "Llamadas, sonidos y GIF",
       entries: {
         soundboard: {
           q: "Límites del panel de sonidos",

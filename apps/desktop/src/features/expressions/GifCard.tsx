@@ -7,7 +7,6 @@ import { useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStor
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { giphyAllowed, useExpressionSession } from "./expressionSessionStore";
-import { GIPHY_ENABLED } from "./giphyConfig";
 import { previewGiphyImage } from "./giphyPreview";
 import { giphyMediaUrl } from "./giphyUrl";
 
@@ -18,9 +17,7 @@ export type GifCardContent = ConversationGifSnapshot | ScopedMessageGif;
  * mode a placeholder that loads nothing until the reader chooses and shows
  * only the localized "GIF", never the sender's title (review M9). The title
  * is the image's plain-text alt, never a link or a caption that could become
- * one; the Space word filter masks or holds it like message text. While
- * GIPHY is hidden (`GIPHY_ENABLED`) every GIF shows as unavailable and
- * nothing is loaded.
+ * one; the Space word filter masks or holds it like message text.
  */
 export function GifCard({
   gif,
@@ -47,7 +44,7 @@ export function GifCard({
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
   }, []);
-  if (!GIPHY_ENABLED || invalid || failed || gif === undefined || gif === null) {
+  if (invalid || failed || gif === undefined || gif === null) {
     return (
       <div data-scope="gif-card" data-part="invalid" data-state="invalid"
         className="hub-has-scope hub-scope-gif-card hub-has-part hub-part-invalid">
