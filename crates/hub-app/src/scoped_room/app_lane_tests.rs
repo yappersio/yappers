@@ -284,10 +284,6 @@ async fn a_members_burst_reaches_every_reader_as_its_author_holds_it() {
         .sync_channel_app(&owner.device, &owner_app)
         .unwrap();
     assert_eq!((sync.applied as u64, sync.refused), (burst, 0));
-    let sorted = |mut held: Vec<(AccountId, u64, String)>| {
-        held.sort();
-        held
-    };
     assert_eq!(
         sorted(updates(&owner, &owner_app)),
         sorted(updates(&bob, &bob_app))
@@ -344,42 +340,182 @@ async fn a_sync_reads_only_what_arrived_since_the_last_one() {
     assert_eq!(sync(&bob).read, 0);
 }
 
-/// A blocked member's updates wait in the queue, never applied, and apply
-/// once the block is lifted.
+/// A group `owner` created with `members` in it, its text channel sealed to them, each member
+/// holding the owner's group and channel scopes and its lane. Every pair registers the other's
+/// account authority first. Consumes `base_ms ..= base_ms + 10 + 40 * members.len()`.
+fn group_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let group = owner
+        .app
+        .scoped_rooms()
+        .create_group(&owner.device, "Friends", base_ms)
+        .expect("create a group");
+    let (room_id, channel_id) = (group.room_id, group.text_channel_id);
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() != b.account_id() {
+                a.app.scoped_rooms().register_account_authority(
+                    b.app
+                        .scoped_rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    let mut step_ms = base_ms + 10;
+    for member in members {
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room_id, member.account_id(), step_ms)
+            .expect("invite member");
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+        let request = member
+            .app
+            .scoped_rooms()
+            .request_join(&member.device, &ticket, step_ms + 10)
+            .expect("build join request");
+        let acceptance = member
+            .app
+            .scoped_rooms()
+            .accept_join(&member.device, &ticket, request, step_ms + 20)
+            .expect("member accepts the invite");
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![acceptance.clone()], Vec::new())
+            .expect("owner imports the acceptance");
+        assert!(
+            report.admitted.contains(&acceptance.unsigned.operation_id),
+            "{report:?}"
+        );
+        step_ms += 40;
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .refresh_channel_epoch(&owner.device, room_id, channel_id, step_ms)
+        .expect("seal the group's text channel to its members");
+    for member in members {
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+        import_scope(
+            owner,
+            member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+        share_lanes_of(owner, member, room_id, channel_id, owner.account_id());
+    }
+    (room_id, channel_id)
+}
+
+/// Imports into `to` every writer lane of `channel_id` that `from` holds of `author`.
+fn share_lanes_of(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    author: AccountId,
+) {
+    let lanes = authoring::channel_writer_scopes(&from.app, room_id, channel_id)
+        .expect("list the channel's writer lanes");
+    for scope in lanes {
+        if scope.subject_account_id == Some(author) {
+            import_scope(from, to, room_id, scope);
+        }
+    }
+}
+
+/// `updates` sorted, so rows that arrived in another order compare equal.
+fn sorted(mut rows: Vec<(AccountId, u64, String)>) -> Vec<(AccountId, u64, String)> {
+    rows.sort();
+    rows
+}
+
+/// Owner decision 2026-11-26: a block only hides. In a group chat Yapp where the owner blocks
+/// bob, bob's updates apply on every member's device in either arrival order, so the owner,
+/// bob and carol hold the same rows, before and after the unblock.
 #[tokio::test]
-async fn a_blocked_members_updates_wait_until_the_block_is_lifted() {
-    let owner = TestAccount::create("s5-block-owner").await;
-    let bob = TestAccount::create("s5-block-bob").await;
-    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
-    let create = send_app(&owner, room_id, channel_id, 2_000).await;
-    import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
-    let bob_app = instance(&bob, room_id, channel_id, create);
-    bob.app
-        .scoped_rooms()
-        .send_channel_app_update(&bob.device, &bob_app, r#"{"spam":1}"#, "", 2_100)
-        .unwrap();
-    import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
-    super::super::blocks::set_blocked_for_test(&owner.app, &[bob.account_id()]);
-    let owner_app = owner
-        .app
-        .scoped_rooms()
-        .channel_app_instance(&owner.device, room_id, channel_id, create)
-        .unwrap()
-        .unwrap();
-    let held = owner
-        .app
-        .scoped_rooms()
-        .sync_channel_app(&owner.device, &owner_app)
-        .unwrap();
-    assert_eq!((held.held, held.applied), (1, 0));
-    assert!(updates(&owner, &owner_app).is_empty());
-    super::super::blocks::set_blocked_for_test(&owner.app, &[]);
-    let lifted = owner
-        .app
-        .scoped_rooms()
-        .sync_channel_app(&owner.device, &owner_app)
-        .unwrap();
-    assert_eq!((lifted.held, lifted.applied), (0, 1));
+async fn a_blocked_members_updates_keep_one_state_in_a_group_app() {
+    for bob_first in [true, false] {
+        let owner = TestAccount::create("yb-group-owner").await;
+        let bob = TestAccount::create("yb-group-bob").await;
+        let carol = TestAccount::create("yb-group-carol").await;
+        let (room_id, channel_id) = group_with_members(&owner, &[&bob, &carol], 1_000);
+        let create = send_app(&owner, room_id, channel_id, 2_000).await;
+        for member in [&bob, &carol] {
+            share_lanes_of(&owner, member, room_id, channel_id, owner.account_id());
+        }
+        super::super::blocks::set_blocked_for_test(&owner.app, &[bob.account_id()]);
+        let owner_app = instance(&owner, room_id, channel_id, create);
+        let bob_app = instance(&bob, room_id, channel_id, create);
+        let carol_app = instance(&carol, room_id, channel_id, create);
+        let write = |account: &TestAccount, record: &hub_store::WebxdcInstance, n: u32| {
+            account
+                .app
+                .scoped_rooms()
+                .send_channel_app_update(
+                    &account.device,
+                    record,
+                    &format!(r#"{{"move":{n}}}"#),
+                    "",
+                    2_100 + u64::from(n) * 10,
+                )
+                .expect("write an update");
+        };
+        write(&bob, &bob_app, 1);
+        write(&carol, &carol_app, 2);
+        write(&bob, &bob_app, 3);
+        write(&owner, &owner_app, 4);
+        // The owner gets the others' lanes in this pass's order, with a sync between.
+        let order = if bob_first {
+            [&bob, &carol]
+        } else {
+            [&carol, &bob]
+        };
+        for author in order {
+            share_lanes_of(author, &owner, room_id, channel_id, author.account_id());
+            instance(&owner, room_id, channel_id, create);
+        }
+        for (from, to) in [
+            (&owner, &bob),
+            (&carol, &bob),
+            (&owner, &carol),
+            (&bob, &carol),
+        ] {
+            share_lanes_of(from, to, room_id, channel_id, from.account_id());
+        }
+        let rows = |account: &TestAccount| {
+            sorted(updates(
+                account,
+                &instance(account, room_id, channel_id, create),
+            ))
+        };
+        let held = rows(&owner);
+        assert_eq!(
+            held.len(),
+            4,
+            "bob's updates apply on the owner's device: {held:?}"
+        );
+        assert_eq!(held, rows(&bob));
+        assert_eq!(held, rows(&carol));
+        // The unblock changes nothing and applies nothing twice; bob's next write reaches all.
+        super::super::blocks::set_blocked_for_test(&owner.app, &[]);
+        write(&bob, &bob_app, 5);
+        for to in [&owner, &carol] {
+            share_lanes_of(&bob, to, room_id, channel_id, bob.account_id());
+        }
+        let held = rows(&owner);
+        assert_eq!(held.len(), 5, "{held:?}");
+        assert_eq!(held, rows(&bob));
+        assert_eq!(held, rows(&carol));
+    }
 }
 
 /// A moderator deleting the instance message ends the app: the instance is
