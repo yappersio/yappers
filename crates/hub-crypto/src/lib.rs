@@ -46,6 +46,7 @@ pub mod pairing_recovery;
 pub mod profile_card;
 pub mod push;
 pub mod recovery;
+pub mod replay;
 pub mod webxdc_realtime;
 pub use friend_recovery::verify_friend_recovery_read;
 pub mod reporting;
@@ -165,8 +166,9 @@ pub use recovery::{
     verify_recovery_claim_page_proof, verify_recovery_probe_proof,
 };
 pub use restore_rendezvous::{
-    RestoreRendezvousSecrets, SealedRendezvousGrant, open_rendezvous_grant, open_restore_locator,
-    restore_holder_proof, seal_rendezvous_grant, verify_restore_rendezvous_grant,
+    RestoreRecordKind, RestoreRendezvousSecrets, SealedRendezvousGrant, open_rendezvous_grant,
+    open_restore_locator, restore_holder_proof, restore_record_kind, seal_rendezvous_grant,
+    verify_restore_rendezvous_grant,
 };
 pub use room_join_link::{
     RoomJoinLinkKey, RoomJoinLinkSeal, RoomJoinLinkSealScope, open_join_link_key,
@@ -181,7 +183,7 @@ pub use room_scoped_session::{
 pub use root::RootSigningKey;
 pub use seed::{AccountMnemonic, AccountRecoveryMaterial};
 pub use short_code::{
-    LOOKUP_TICKET_CLOCK_TOLERANCE_MS, LOOKUP_TICKET_LIFETIME_MS, OpenedShortTicket,
+    CodeSubject, LOOKUP_TICKET_CLOCK_TOLERANCE_MS, LOOKUP_TICKET_LIFETIME_MS, OpenedShortTicket,
     PERMANENT_CODE_LINK_PREFIX, PERMANENT_CODE_PREFIX, PermanentCode, SHORT_CODE_CHARS,
     SHORT_CODE_CHUNK_BYTES, SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS,
     SHORT_CODE_MAX_LIFETIME_MS, SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SECRET_BYTES, ShortCode,

@@ -722,6 +722,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-PRESENCE-SCALE D2: what this device has on screen and what each
     /// session peer views; see [`Self::viewing`].
     viewing: super::viewing::ScopedViewing,
+    /// Yapps realtime in text channels: the live sessions this device
+    /// joined and what each session peer is live in; see [`Self::app_live`].
+    app_live: super::app_live::ScopedAppLive,
     /// The scale lab: why each operation last waited in a pending buffer;
     /// see [`Self::lab_note_pending`].
     #[cfg(feature = "scale-lab")]
@@ -2441,6 +2444,11 @@ impl ScopedRoomRuntime {
 
     pub(super) const fn viewing(&self) -> &super::viewing::ScopedViewing {
         &self.viewing
+    }
+
+    /// Yapps realtime in text channels (`super::app_live`).
+    pub(super) const fn app_live(&self) -> &super::app_live::ScopedAppLive {
+        &self.app_live
     }
 
     /// The scale lab: notes why each operation `report` left pending waits.

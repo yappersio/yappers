@@ -1,7 +1,10 @@
 //! Header-only and incremental-body attacks cannot monopolize shared receive memory.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use super::{receive_budget::BudgetSource, *};
+use super::{
+    receive_budget::{BudgetSource, SOURCE_INCOMPLETE_FRAMES},
+    *,
+};
 use hub_core::{bounded::BoundedBytes, mailbox::inbox::Pending};
 use std::{
     future::{Future, poll_fn},
@@ -12,9 +15,10 @@ use std::{
 use tokio::io::{DuplexStream, duplex};
 
 type HeldRead = Pin<Box<dyn Future<Output = Result<ReceivedFrame, ClientError>> + Send>>;
+const CHUNK: usize = 64 * 1024;
 
 async fn header_only(budget: ReceiveBudget, length: usize) -> (DuplexStream, HeldRead) {
-    let (mut send, mut recv) = duplex(2 * RECEIVE_CHUNK_BYTES);
+    let (mut send, mut recv) = duplex(2 * CHUNK);
     send.write_all(
         &FrameHeader::new(MessageType::MailboxFrame, length)
             .unwrap()
@@ -68,13 +72,9 @@ async fn one_connections_maximum_headers_leave_shared_memory_for_another_pending
             refused += 1;
         }
     }
-    assert!(!held.is_empty());
-    assert!(refused > 0);
+    assert_eq!((held.len(), refused), (32, 0));
     let charged = RECEIVE_BYTES - shared.available_bytes();
-    assert_eq!(
-        charged,
-        held.len() * (RECEIVE_CHUNK_BYTES + FRAME_HEADER_LEN)
-    );
+    assert_eq!(charged, held.len() * FRAME_HEADER_LEN);
     assert!(charged <= CONNECTION_RECEIVE_BYTES);
     pending_is_admitted(&healthy).await;
     drop(held);
@@ -106,7 +106,10 @@ async fn many_connections_from_one_direct_source_keep_other_sources_admissible()
         }
     }
     let charged = RECEIVE_BYTES - shared.available_bytes();
-    assert!(charged > CONNECTION_RECEIVE_BYTES);
+    assert_eq!(
+        charged,
+        held.len().min(SOURCE_INCOMPLETE_FRAMES) * FRAME_HEADER_LEN
+    );
     assert!(charged <= SOURCE_RECEIVE_BYTES);
     assert!(refused > 0);
     pending_is_admitted(&healthy).await;
@@ -115,23 +118,58 @@ async fn many_connections_from_one_direct_source_keep_other_sources_admissible()
 }
 
 #[tokio::test(start_paused = true)]
-async fn receive_reservations_grow_with_arrivals_and_abort_releases_every_chunk() {
+async fn receive_reservations_grow_with_arrivals_and_abort_releases_every_byte() {
     let shared = ReceiveBudget::default();
     let connection = shared.for_source(BudgetSource::Endpoint([3; 32])).unwrap();
     let (mut send, mut reading) = header_only(connection, 1_048_576).await;
     assert!(poll_once(&mut reading).await.is_pending());
     let initial = RECEIVE_BYTES - shared.available_bytes();
-    assert_eq!(initial, RECEIVE_CHUNK_BYTES + FRAME_HEADER_LEN);
-    for chunks_received in 1..=3 {
-        send.write_all(&vec![0; RECEIVE_CHUNK_BYTES]).await.unwrap();
-        assert!(poll_once(&mut reading).await.is_pending());
-        let charged = RECEIVE_BYTES - shared.available_bytes();
-        let arrived = chunks_received * RECEIVE_CHUNK_BYTES + FRAME_HEADER_LEN;
-        assert!(charged >= arrived);
-        assert!(charged <= arrived + RECEIVE_CHUNK_BYTES);
-        assert!(charged > initial);
+    assert_eq!(initial, FRAME_HEADER_LEN);
+    let mut arrived = 0;
+    for _ in 0..4 {
+        send.write_all(&vec![0; CHUNK]).await.unwrap();
+        arrived += CHUNK;
+        loop {
+            assert!(poll_once(&mut reading).await.is_pending());
+            let charged = RECEIVE_BYTES - shared.available_bytes();
+            assert!(charged > initial);
+            assert!(charged <= FRAME_HEADER_LEN + arrived);
+            if charged == FRAME_HEADER_LEN + arrived {
+                break;
+            }
+        }
     }
     drop(reading);
     assert_eq!(shared.available_bytes(), RECEIVE_BYTES);
     pending_is_admitted(&shared.for_source(BudgetSource::Endpoint([3; 32])).unwrap()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn four_header_only_sources_leave_the_global_budget_for_a_healthy_pending() {
+    let shared = ReceiveBudget::default();
+    let healthy = shared.for_source(BudgetSource::Endpoint([99; 32])).unwrap();
+    let mut held = Vec::new();
+    for seed in 1..=4 {
+        let source = shared
+            .for_source(BudgetSource::Endpoint([seed; 32]))
+            .unwrap();
+        for _ in 0..256 {
+            let (send, mut reading) = header_only(source.clone(), 1_048_576).await;
+            let result = poll_once(&mut reading).await;
+            if result.is_pending() {
+                held.push((send, reading));
+            } else {
+                assert!(matches!(result, Poll::Ready(Err(ClientError::Capacity))));
+            }
+        }
+    }
+    let charged = RECEIVE_BYTES - shared.available_bytes();
+    assert_eq!(
+        charged,
+        held.len().min(4 * SOURCE_INCOMPLETE_FRAMES) * FRAME_HEADER_LEN
+    );
+    assert!(held.len() > 4 * SOURCE_INCOMPLETE_FRAMES / 2);
+    pending_is_admitted(&healthy).await;
+    drop(held);
+    assert_eq!(shared.available_bytes(), RECEIVE_BYTES);
 }

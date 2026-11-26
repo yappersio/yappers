@@ -260,12 +260,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
 
   const activate = useCallback(
     (item: SwitcherItem, origin: DOMRect | undefined, viaKeyboard: boolean, element: HTMLElement | null) => {
-      if ((item.kind === "create" || item.kind === "join") && !viaKeyboard
-        && dockActions.touchMenu.current && element) {
-        dockActions.touchMenu.current = false;
-        setMenu({ item, anchor: element, position: menuPoint(element, orientation) });
-        return;
-      }
+      // A finger's first tap on the whole add tile splits it; the next picks a half.
+      if ((item.kind === "create" || item.kind === "join") && !viaKeyboard && dockActions.splitOnTap(hasSpaces)) return;
       switch (item.kind) {
         case "space":
           // A syncing Space has nothing to show until it arrives: it says how it is getting on.
@@ -288,7 +284,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
           return;
       }
     },
-    [accountId, navigate, travel, orientation, dockActions.touchMenu],
+    [accountId, navigate, travel, dockActions, hasSpaces],
   );
 
   function menuEntries(item: SwitcherItem): HubMenuEntry[] {

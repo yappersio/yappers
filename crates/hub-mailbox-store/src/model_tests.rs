@@ -164,7 +164,7 @@ fn one_hundred_thousand_seeded_schedules_match_real_staged_custody() {
             author_slot: None,
             grant: Some(&grant),
             pool: PoolKind::ORDINARY,
-            sender_age: None,
+            sender: None,
         };
         f.store
             .admit_copy_tx(

@@ -336,6 +336,39 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             .retired_peer_reservation_count,
         1
     );
+    // A source holding only one pending request is never evicted for a newcomer, and the
+    // local drop writes no signed IGNORE or RETIRE.
+    let replacement = AcceptedFixture::with_pending_request(true);
+    let replacement_account = replacement.local.account_id();
+    let replacement_peer = replacement.peer.account_id();
+    assert_eq!(
+        replacement
+            .app
+            .action_projection(replacement_account)
+            .unwrap()
+            .0
+            .pending_inbound_slots(),
+        1
+    );
+    assert!(
+        !replacement
+            .app
+            .friend_private_decisions()
+            .evict_newest_pending_for_incoming(AccountId::from_bytes([0xF4; 32]))
+            .unwrap(),
+        "the only request of a source stays"
+    );
+    let after = replacement
+        .app
+        .action_projection(replacement_account)
+        .unwrap()
+        .0;
+    assert_eq!(after.pending_inbound_slots(), 1);
+    assert!(
+        !after.retirements().contains_key(&replacement_peer),
+        "no signed retirement was written"
+    );
+
     let fixture = AcceptedFixture::new();
     let account = fixture.local.account_id();
     let peer = fixture.peer.account_id();

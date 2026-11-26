@@ -34,19 +34,41 @@ export interface ChannelDraft {
   name: string;
   topic: string;
   icon: string | null;
+  /** #214: a voice or app channel's own chat, a text channel id; `null` for none (chat off). */
+  chat?: string | null;
+}
+
+type EditedChannel = Pick<ScopedChannelSummary, "name" | "topic" | "icon">
+  & Partial<Pick<ScopedChannelSummary, "channelType" | "chatChannelId">>;
+
+/** Whether `channel` names a chat of its own: a voice channel's call chat, an app channel's chat. */
+export function channelHasChatSetting(channel: Partial<Pick<ScopedChannelSummary, "channelType">>): boolean {
+  return channel.channelType === "voice" || channel.channelType === "app";
 }
 
 /** The form's starting point: the channel as the list shows it. */
-export function channelDraftOf(channel: Pick<ScopedChannelSummary, "name" | "topic" | "icon">): ChannelDraft {
-  return { name: channel.name, topic: channel.topic ?? "", icon: channel.icon };
+export function channelDraftOf(channel: EditedChannel): ChannelDraft {
+  return {
+    name: channel.name,
+    topic: channel.topic ?? "",
+    icon: channel.icon,
+    chat: channel.chatChannelId ?? null,
+  };
 }
 
 /** Whether the draft differs from `channel` in any field, as the wire would see it. */
-export function channelDraftChanged(
-  channel: Pick<ScopedChannelSummary, "name" | "topic" | "icon">,
-  draft: ChannelDraft,
-): boolean {
-  return channelUpdateFor(channel, draft) !== null;
+export function channelDraftChanged(channel: EditedChannel, draft: ChannelDraft): boolean {
+  return channelUpdateFor(channel, draft) !== null || channelChatChange(channel, draft) !== null;
+}
+
+/**
+ * The chat the form sets (`scoped_set_channel_chat`), else `null` when it is unchanged or the
+ * channel names none of its own. `{ chat: null }` turns the chat off.
+ */
+export function channelChatChange(channel: EditedChannel, draft: ChannelDraft): { chat: string | null } | null {
+  if (!channelHasChatSetting(channel)) return null;
+  const chat = draft.chat ?? null;
+  return chat === (channel.chatChannelId ?? null) ? null : { chat };
 }
 
 /** The fields of `draft` that differ from `channel`, else `null` when none does. An emptied topic and a removed icon clear theirs. */

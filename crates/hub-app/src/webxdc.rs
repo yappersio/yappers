@@ -94,6 +94,10 @@ pub enum WebxdcError {
     /// same way: nothing was stored or sent, and a write from `retry_at_ms` on goes through.
     #[error("the mini app sends updates faster than its friends accept them")]
     TooFast { retry_at_ms: u64 },
+    /// The instance holds its whole byte quota
+    /// ([`hub_core::webxdc::WEBXDC_UPDATE_BYTES_PER_INSTANCE`]): nothing was stored or sent.
+    #[error("the Yapp's stored updates are full")]
+    Full,
 }
 
 pub struct WebxdcUseCases<'app> {
@@ -234,6 +238,7 @@ impl<'app> WebxdcUseCases<'app> {
             WebxdcAuthorOutcome::TooFast { retry_at_ms } => {
                 Err(WebxdcError::TooFast { retry_at_ms })
             }
+            WebxdcAuthorOutcome::Full => Err(WebxdcError::Full),
         }
     }
 

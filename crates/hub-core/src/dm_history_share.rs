@@ -363,11 +363,48 @@ crate::wire::open_u16_registry!(
     }
 );
 
-/// #182: the exclusive, descending position of a share page.
+/// #182: the exclusive, descending position of a share page: the last message served, and,
+/// while that message is a mini app's, how far its updates went (Yapps lane 2). After an app
+/// message the server pages its app's updates under `app`, oldest first, before any older
+/// message, so the message paging never cuts an app's updates off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmHistoryShareCursor {
     pub created_at_ms: u64,
     pub seq: u64,
+    pub app: Option<DmHistoryShareAppCursor>,
+}
+
+/// Yapps lane 2: how far a share went in the updates of the app the cursor's message carries:
+/// the instance, and the serving device's last local serial sent (0 before the first). A
+/// serial means something only on the device that served it; another device starts the
+/// app's updates over, and the receiver dedupes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryShareAppCursor {
+    pub instance: [u8; 16],
+    pub after_serial: u64,
+}
+
+impl DmHistoryShareCursor {
+    /// Whether `self`, a page's next cursor, is strictly further than `after`, the cursor the
+    /// page was asked from: an older message, or the same app message further on in its
+    /// updates (its updates done, or a higher serial of the same app).
+    #[must_use]
+    pub fn moves_past(self, after: Self) -> bool {
+        let (next, before) = (
+            (self.created_at_ms, self.seq),
+            (after.created_at_ms, after.seq),
+        );
+        if next != before {
+            return next < before;
+        }
+        match (after.app, self.app) {
+            (Some(_), None) => true,
+            (Some(asked), Some(next)) => {
+                asked.instance == next.instance && next.after_serial > asked.after_serial
+            }
+            _ => false,
+        }
+    }
 }
 
 /// #182: the history-log entry a friend device writes when it decides.

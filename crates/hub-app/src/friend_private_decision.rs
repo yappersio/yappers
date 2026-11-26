@@ -774,6 +774,26 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .is_some())
     }
 
+    /// A full inbound window makes room for the current request by locally dropping the
+    /// newest request of the source holding the most pending requests. It never signs an
+    /// IGNORE or RETIRE, never drops a source's only request, and never touches `exclude`.
+    pub(crate) fn evict_newest_pending_for_incoming(
+        &self,
+        exclude: AccountId,
+    ) -> Result<bool, FriendPrivateDecisionError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
+        Ok(self
+            .app
+            .store()
+            .relationships()
+            .evict_newest_pending_from_hot_source(identity.account_id(), exclude)?
+            .is_some())
+    }
+
     fn end_standing_friendships_current(
         &self,
         device: &DeviceKeyBundle,
@@ -1258,6 +1278,12 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     if !applied {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
+                    // The user decided about this peer: the local drop marker from an
+                    // earlier fair-window eviction is no longer needed.
+                    self.app
+                        .store()
+                        .relationships()
+                        .clear_evicted_inbound(account_id, peer_account)?;
                     // Plan slice S40: the contact's state changed, and a
                     // block ends every Space session with its devices.
                     self.app

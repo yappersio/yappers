@@ -14,7 +14,7 @@ use super::{Availability, OpenView, ViewRequest};
 pub(super) const NETWORK_BLOCK: &str = "webkitgtk: an ephemeral context behind a closed host-owned \
      loopback proxy, with WebRTC, media capture, DNS prefetch and the page cache off";
 
-const LINUX_X11_REQUIRED: &str = "Mini apps need an X11 session on Linux: wry's child WebKitGTK view needs an X11 window handle, \
+const LINUX_X11_REQUIRED: &str = "Yapps need an X11 session on Linux: wry's child WebKitGTK view needs an X11 window handle, \
      and this session runs Wayland. Start Yappers with GDK_BACKEND=x11 to use the XWayland backend.";
 
 pub(super) fn availability() -> Availability {

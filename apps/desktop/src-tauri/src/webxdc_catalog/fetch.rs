@@ -10,30 +10,29 @@ use crate::webxdc_catalog::format::{
 };
 use crate::webxdc_catalog::key;
 
-/// The catalog release location. The owner's `yappers-apps` repository must
-/// publish both files here; no renderer input can change either URL.
-pub(crate) const CATALOG_JSON_URL: &str =
-    "https://raw.githubusercontent.com/yappers/yappers-apps/main/catalog.json";
-pub(crate) const CATALOG_SIG_URL: &str =
-    "https://raw.githubusercontent.com/yappers/yappers-apps/main/catalog.sig";
+/// The catalog release location on our own domain; no renderer input can
+/// change either URL.
+pub(crate) const CATALOG_JSON_URL: &str = "https://yappers.io/yapps/catalog.json";
+pub(crate) const CATALOG_SIG_URL: &str = "https://yappers.io/yapps/catalog.sig";
 
-const CATALOG_HOSTS: &[&str] = &[
-    "raw.githubusercontent.com",
-    "github.com",
-    "objects.githubusercontent.com",
-];
+const CATALOG_HOSTS: &[&str] = &["yappers.io"];
 /// The connect and idle-read bound. The catalog adds a total deadline on top;
 /// the download does not, so a slow but progressing 10 MiB body can finish.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// GitHub redirects a release URL to its asset host. Each hop is checked
+/// A redirect is followed only within the allowlist. Each hop is checked
 /// before it is requested, so a compromised redirect cannot leak a request to
 /// an arbitrary host.
 const MAX_REDIRECTS: usize = 5;
 
-/// Fetch and verify the catalog. The pinned key is checked before any socket is
-/// opened, so an unconfigured build leaks nothing.
-pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String), CatalogError> {
-    let key = key::pinned_key().ok_or(CatalogError::NotConfigured)?;
+/// Fetch and verify the catalog. The pinned keys are checked before any socket
+/// is opened, so an unconfigured build leaks nothing.
+pub(crate) async fn fetch_catalog(
+    min_generation: u64,
+) -> Result<(format::VerifiedCatalog, String, String), CatalogError> {
+    let keys = key::pinned_keys();
+    if keys.is_empty() {
+        return Err(CatalogError::NotConfigured);
+    }
     let client = catalog_client()?;
     let bytes = get_bytes(
         &client,
@@ -51,8 +50,9 @@ pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String),
         CatalogError::OversizeSignature,
     )
     .await?;
-    let apps = format::verify_catalog(&bytes, &signature, &key)?;
-    Ok((apps, format::sha256_hex(&bytes), key::fingerprint(&key)))
+    let verified = format::verify_catalog(&bytes, &signature, &keys, min_generation)?;
+    let fingerprint = key::fingerprint(&verified.key);
+    Ok((verified, format::sha256_hex(&bytes), fingerprint))
 }
 
 /// Download one app from the URL inside the signed entry, then require the
@@ -69,6 +69,30 @@ pub(crate) async fn download_app(app: &CatalogApp) -> Result<Vec<u8>, CatalogErr
     .await?;
     check_download(&bytes, app)?;
     Ok(bytes)
+}
+
+/// Download a Yapp link's bundle under the catalog's asset rule, at most `cap` bytes.
+pub(crate) async fn download_bounded(url: &str, cap: usize) -> Result<Vec<u8>, CatalogError> {
+    get_bytes(
+        &download_client()?,
+        url,
+        cap,
+        format::is_release_asset,
+        CatalogError::TooLarge,
+    )
+    .await
+}
+
+/// Download a small file (a Yapp link's update document) under the catalog's asset rule.
+pub(crate) async fn download_small(url: &str, cap: usize) -> Result<Vec<u8>, CatalogError> {
+    get_bytes(
+        &catalog_client()?,
+        url,
+        cap,
+        format::is_release_asset,
+        CatalogError::OversizeCatalog,
+    )
+    .await
 }
 
 fn check_download(bytes: &[u8], app: &CatalogApp) -> Result<(), CatalogError> {
@@ -250,15 +274,27 @@ mod tests {
                 ("en".to_owned(), "A shared list.".to_owned()),
                 ("tr".to_owned(), "Ortak bir liste.".to_owned()),
             ])),
-            icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icon.png".to_owned(),
+            icon: "https://yappers.io/yapps/icons/checklist.png".to_owned(),
             version: "1.0.0".to_owned(),
-            url: "https://github.com/yappers/yappers-apps/releases/download/v1/a.xdc".to_owned(),
+            url: "https://yappers.io/yapps/a.xdc".to_owned(),
             sha256,
             size,
             licence: "MIT".to_owned(),
-            source: "https://github.com/yappers/yappers-apps".to_owned(),
+            source: "https://github.com/yappersio/yappers-official-yapps".to_owned(),
             min_api: 1,
         }
+    }
+
+    #[test]
+    fn the_catalog_lives_on_our_own_domain() {
+        assert_eq!(CATALOG_JSON_URL, "https://yappers.io/yapps/catalog.json");
+        assert_eq!(CATALOG_SIG_URL, "https://yappers.io/yapps/catalog.sig");
+        assert!(catalog_host(&Url::parse(CATALOG_JSON_URL).unwrap()));
+        assert!(catalog_host(&Url::parse(CATALOG_SIG_URL).unwrap()));
+        assert!(!catalog_host(
+            &Url::parse("https://raw.githubusercontent.com/yappers/yappers-apps/main/catalog.json")
+                .unwrap()
+        ));
     }
 
     #[test]
@@ -282,21 +318,18 @@ mod tests {
 
     #[test]
     fn a_redirect_is_checked_before_it_is_requested() {
-        let github = Url::parse("https://github.com/o/r/releases/download/v1/a.xdc").unwrap();
-        let objects = checked_redirect(
-            &github,
-            Some("https://objects.githubusercontent.com/x"),
-            format::is_release_asset,
-        )
-        .unwrap();
-        assert_eq!(objects.host_str(), Some("objects.githubusercontent.com"));
-        let relative = checked_redirect(
-            &github,
-            Some("/o/r/releases/download/v2/b.xdc"),
-            format::is_release_asset,
-        )
-        .unwrap();
-        assert_eq!(relative.host_str(), Some("github.com"));
+        let github = Url::parse("https://yappers.io/yapps/a.xdc").unwrap();
+        let relative =
+            checked_redirect(&github, Some("/yapps/v2/b.xdc"), format::is_release_asset).unwrap();
+        assert_eq!(relative.host_str(), Some("yappers.io"));
+        assert_eq!(
+            checked_redirect(
+                &github,
+                Some("https://objects.githubusercontent.com/x"),
+                format::is_release_asset
+            ),
+            Err(CatalogError::WrongHost)
+        );
         assert_eq!(
             checked_redirect(
                 &github,

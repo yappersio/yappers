@@ -62,6 +62,7 @@ pub(super) fn publish(
         hub_core::relationship_publication::derive_relationship_mailbox_request_id(request)
             .unwrap(),
         refresh,
+        crate::relationship::request_nodes::request_source(request),
     )
     .unwrap();
     write.commit().unwrap();

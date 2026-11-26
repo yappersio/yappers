@@ -5,6 +5,7 @@ mod admission;
 mod lifecycle;
 mod maintenance;
 pub(crate) mod policy;
+pub(crate) mod read_budget;
 
 use crate::transaction::WriteTransaction;
 use crate::{
@@ -111,8 +112,8 @@ impl Store {
     ) -> Result<RecordGetReply> {
         let activity_actor =
             actor.filter(|actor| request.read_proof.is_none() && actor.slot().is_some());
-        self.read_with_activity(clock, activity_actor, context, |tx, _now| {
-            self.record_get_tx(tx, actor, context, request)
+        self.read_with_activity(clock, activity_actor, context, |tx, now| {
+            self.record_get_tx(tx, actor, context, request, now)
         })
     }
 
@@ -122,6 +123,7 @@ impl Store {
         actor: Option<&Actor>,
         context: &RequestContext,
         request: &RecordGet,
+        now: u64,
     ) -> Result<RecordGetReply> {
         let access = self.record_reader(tx, actor, context, request)?;
         let pointer = pointer(tx, access.allocation, request.kind)?;
@@ -152,6 +154,15 @@ impl Store {
         )?
         .ok_or(StoreError::Integrity)?;
         policy::page_shape(&head, request.page_index, &page).map_err(|_| StoreError::Integrity)?;
+        if let Some((grant, limit)) = access.public_read {
+            self.authority_reads.charge(
+                grant,
+                &context.remote_endpoint,
+                u64::try_from(page.len()).map_err(|_| StoreError::Integrity)?,
+                limit,
+                now,
+            )?;
+        }
         Ok(RecordGetReply {
             head: row.head,
             page_index: request.page_index,

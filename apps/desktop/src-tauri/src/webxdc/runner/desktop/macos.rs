@@ -47,7 +47,7 @@ pub(super) const NETWORK_BLOCK: &str = "wkwebview: block-all WKContentRuleList e
      host-owned loopback proxy, a non-persistent data store, and WebRTC, media capture, DNS prefetch and link hints off in \
      WKPreferences";
 
-const MACOS_14_REQUIRED: &str = "Mini apps need macOS 14 or newer: only there can the host point the app's web view at a closed \
+const MACOS_14_REQUIRED: &str = "Yapps need macOS 14 or newer: only there can the host point the app's web view at a closed \
      loopback proxy that the app cannot replace.";
 
 pub(super) fn availability() -> Availability {

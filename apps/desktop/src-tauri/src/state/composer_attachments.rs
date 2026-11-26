@@ -122,6 +122,23 @@ pub struct PastedPiece {
 }
 
 impl PastedPiece {
+    /// A piece the webxdc bridge stages for `target`: the app's `sendToChat`
+    /// file, already bounded to the same size a pasted attachment allows.
+    pub(crate) fn webxdc(
+        target: PastedTarget,
+        file_name: String,
+        size: u64,
+        upload: Option<String>,
+    ) -> Self {
+        Self {
+            target,
+            base: None,
+            file_name,
+            size,
+            upload,
+        }
+    }
+
     /// The tray this piece is addressed to; the chat-lock guard refuses a locked one.
     pub(crate) fn target(&self) -> &PastedTarget {
         &self.target

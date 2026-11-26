@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 
+import { openYappLinkAdd } from "../../features/webxdc/webxdcStore";
 import {
   buildConversationRoute,
   buildProductRoute,
@@ -186,6 +187,9 @@ function dispatchIntent(
       return;
     case "join-space":
       openScopedSpaceJoin(accountId, intent.link, navigate);
+      return;
+    case "add-yapp":
+      openYappLinkAdd(intent.src);
       return;
   }
 }

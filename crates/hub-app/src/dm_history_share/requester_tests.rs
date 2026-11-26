@@ -1175,6 +1175,7 @@ impl HubProtocolHandler for OnePageThenSilent {
             next: Some(DmHistoryShareCursor {
                 created_at_ms: self.until.saturating_sub(1_000),
                 seq: 1,
+                app: None,
             }),
             done: false,
             ext: Default::default(),
@@ -1514,6 +1515,7 @@ async fn a_skipped_frame_kind_sends_no_second_want() {
     let cursor = DmHistoryShareCursor {
         created_at_ms: until.saturating_sub(1_000),
         seq: 1,
+        app: None,
     };
     let pages = vec![
         DmHistorySharePage {
@@ -1606,6 +1608,7 @@ async fn a_share_pull_stops_at_its_page_budget() {
                 next: Some(DmHistoryShareCursor {
                     created_at_ms,
                     seq: index + 1,
+                    app: None,
                 }),
                 done: false,
                 ext: Default::default(),
@@ -1711,6 +1714,7 @@ async fn a_repeating_page_cursor_ends_that_device() {
     let stuck = DmHistoryShareCursor {
         created_at_ms: until.saturating_sub(500),
         seq: 3,
+        app: None,
     };
     let first = DmHistorySharePage {
         entries: BoundedVec::new(vec![shared_message(

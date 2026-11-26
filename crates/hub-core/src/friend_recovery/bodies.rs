@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 /// Independent maximum for one retained snapshot or history page.
 pub const RECOVERY_READ_PAGE_BYTES: usize = 262_000;
+/// How long a root-signed recovery read request stays fresh.
+pub const RECOVERY_REQUEST_WINDOW_MS: u64 = 5 * 60 * 1_000;
 /// Existing bounded authenticated live-route collection.
 pub type RecoveryRoutes = BoundedVec<DeviceRouteEnvelope, 256>;
 
@@ -22,6 +24,8 @@ crate::codec::extensions! {
     pub struct RecoveryReadExt {
         /// Ask an accepted friend for its public request discovery in the reply.
         2 => friend_discovery: bool,
+        /// Freshness window of this root-signed request.
+        8 => expires_at_ms: u64,
     }
 }
 

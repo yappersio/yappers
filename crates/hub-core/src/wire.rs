@@ -887,6 +887,7 @@ open_u16_registry!(
         SIBLING_WAKE_STATE = 19,
         SIBLING_WAKE_READS = 20,
         RING_HOLDS = 21,
+        READ_RECEIPTS = 22,
     }
     reserved [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 );

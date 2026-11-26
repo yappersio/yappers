@@ -35,8 +35,8 @@ pub(crate) struct Placement<'a> {
     pub(crate) author_slot: Option<SlotId>,
     pub(crate) grant: Option<&'a Grant>,
     pub(crate) pool: PoolKind,
-    /// A public request's sender age in days (`pools.rs`).
-    pub(crate) sender_age: Option<u16>,
+    /// A pool request's transport sender (`pools.rs`).
+    pub(crate) sender: Option<[u8; 32]>,
 }
 
 impl Store {
@@ -104,7 +104,7 @@ impl Store {
             author_slot: access.own_slot,
             grant: access.grant_policy.as_ref(),
             pool: PoolKind::ORDINARY,
-            sender_age: None,
+            sender: None,
         };
         self.admit_copy_tx(tx, &request.copy, placement, now)
     }
@@ -265,43 +265,24 @@ impl Store {
                 &mut budget,
             )?;
         } else {
-            crate::pools::check_reserve(tx, &self.config, charge)?;
-            let (scope, maximum) = match placement.pool {
-                PoolKind::PUBLIC => (
-                    Scope::Public(placement.allocation),
-                    crate::policy::PUBLIC_POOL_ITEMS,
-                ),
-                PoolKind::INVITATION => (
-                    Scope::Invitation(placement.allocation),
-                    crate::policy::INVITATION_POOL_ITEMS,
-                ),
+            let maximum = match placement.pool {
+                PoolKind::PUBLIC => crate::policy::PUBLIC_POOL_ITEMS,
+                PoolKind::INVITATION => crate::policy::INVITATION_POOL_ITEMS,
                 _ => return Err(StoreError::Unsupported),
             };
-            let fitted = eviction::ensure(
+            let sender = placement.sender.ok_or(StoreError::Integrity)?;
+            // The pool's own fair share decides first, so evicting here can
+            // also release store-wide bytes before the shared reserve check.
+            crate::pools::ensure_room(
                 tx,
-                scope,
-                maximum,
-                crate::policy::pool_bytes(maximum),
+                placement.allocation,
+                placement.pool,
+                &sender,
                 charge,
-                &mut budget,
-            );
-            // A full public pool: an older sender displaces the youngest.
-            if matches!(fitted, Err(StoreError::Quota))
-                && placement.pool == PoolKind::PUBLIC
-                && let Some(age) = placement.sender_age
-                && crate::pools::displace_younger(tx, placement.allocation, age)?
-            {
-                eviction::ensure(
-                    tx,
-                    scope,
-                    maximum,
-                    crate::policy::pool_bytes(maximum),
-                    charge,
-                    &mut budget,
-                )?;
-            } else {
-                fitted?;
-            }
+                maximum,
+                now,
+            )?;
+            crate::pools::check_reserve(tx, &self.config, charge)?;
             let requests = crate::policy::PUBLIC_POOL_ITEMS + crate::policy::INVITATION_POOL_ITEMS;
             eviction::ensure(
                 tx,
@@ -312,6 +293,9 @@ impl Store {
                 &mut budget,
             )?;
         }
+        // Resident body growth is physical protected growth too: it must leave
+        // the configured inbox/control headroom instead of consuming the disk.
+        tx.mark_control_growth()?;
         let mut usage = counters::allocation_usage(tx, placement.allocation)?;
         let sequence = usage.next_sequence;
         usage.next_sequence = sequence.checked_add(1).ok_or(StoreError::Integrity)?;
@@ -328,9 +312,7 @@ impl Store {
             pool: placement.pool,
             retained_for_backfill: false,
             ext: hub_core::mailbox::storage_types::data_rows::CopyMetaExtensions {
-                sender_age: placement
-                    .sender_age
-                    .filter(|_| placement.pool == PoolKind::PUBLIC),
+                sender: placement.sender,
                 ..Default::default()
             },
         };

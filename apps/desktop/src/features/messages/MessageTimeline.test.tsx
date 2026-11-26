@@ -115,15 +115,15 @@ describe("MessageTimeline Space-invitation cards", () => {
   it("shows a message that is one invite link as its card alone, not the raw text", () => {
     const html = render([fixture({ text: inviteLink })]);
     expect(cards(html)).toBe(1);
-    expect(byRole(html, "button", "Join Space invitation")).not.toBeNull();
     expect(bodies(html)).toEqual([]);
     expect(html).not.toContain(inviteLink);
   });
 
-  it("shows a card that waits for its answer with Join that cannot be pressed yet", () => {
+  it("does not look an invitation up until the reader asks for its preview", () => {
     const html = render([fixture({ text: inviteLink })]);
-    expect(html).toContain("Looking up this invitation");
-    expect(byRole(html, "button", "Join Space invitation")?.attrs["aria-disabled"]).toBe("true");
+    expect(html).toContain("Load preview");
+    expect(html).not.toContain("Looking up this invitation");
+    expect(byRole(html, "button", "Join Space invitation")).toBeNull();
   });
 
   it("shows the yappers://spaces/join deep-link form as the same card", () => {

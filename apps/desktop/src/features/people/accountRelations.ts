@@ -64,10 +64,9 @@ export function accountHints(facts: AccountFacts): AccountHint[] {
   if (facts.accountId === facts.localAccountId) return [];
   const hints: AccountHint[] = [];
   const contact = facts.contact;
-  if (contact?.state !== "accepted") {
-    if (facts.impersonates !== null) hints.push({ kind: "notFriend", friendName: facts.impersonates });
-    else if (facts.sameNameMember) hints.push({ kind: "sameNameMember" });
-  }
+  // A friend can also rename to another friend's or member's name; the warning comes first.
+  if (facts.impersonates !== null) hints.push({ kind: "notFriend", friendName: facts.impersonates });
+  else if (facts.sameNameMember) hints.push({ kind: "sameNameMember" });
   if (contact?.state === "accepted") {
     const name = contact.profile?.displayName.trim() ?? "";
     hints.push({ kind: "friend", name: name.length > 0 ? name : null });

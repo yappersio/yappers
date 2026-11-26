@@ -155,7 +155,13 @@ describe("impersonatedFriend", () => {
   it("answers the same from its memo, and anew for a new friends list", () => {
     expect(impersonatedFriend(contacts, COPY, "Ada Park")).toBe(impersonatedFriend(contacts, COPY, "Ada Park"));
     const later = [contact(COPY, "accepted", "Ada Park"), ...contacts];
-    expect(impersonatedFriend(later, COPY, "Ada Park")).toBeNull();
+    expect(impersonatedFriend(later, COPY, "Ada Park")).toEqual({ accountId: ADA, name: "Ada Park" });
+  });
+
+  it("warns when one accepted friend renames to another accepted friend's name", () => {
+    const friends = [contact(ADA, "accepted", "Ada Park"), contact(COPY, "accepted", "Ada Park")];
+    expect(impersonatedFriend(friends, COPY, "Ada Park")).toEqual({ accountId: ADA, name: "Ada Park" });
+    expect(impersonatedFriend(friends, ADA, "Ada Park")).toEqual({ accountId: COPY, name: "Ada Park" });
   });
 });
 

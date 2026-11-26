@@ -81,7 +81,7 @@ impl DesktopAsyncContentTestGate {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PickSpaceAttachmentsResponse {
     selection_token: String,
@@ -108,7 +108,7 @@ impl From<AttachmentSelectionSummary> for PickSpaceAttachmentsResponse {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PickedSpaceAttachment {
     file_name: String,

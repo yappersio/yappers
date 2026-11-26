@@ -250,15 +250,15 @@ export const helpMessages = {
       },
     },
     apps: {
-      title: "Mini apps",
+      title: "Yapps",
       entries: {
         sealed: {
-          q: "What a mini app can reach",
-          a: "Mini apps run in a sealed view with no internet access. Never type your recovery words into one.",
+          q: "What a Yapp can reach",
+          a: "Yapps run in a sealed view with no internet access. Never type your recovery words into one.",
         },
         appRoom: {
           q: "What an app room is",
-          a: "A Space channel that runs one mini app for everyone in it. Someone who can install apps chooses it.",
+          a: "A Space channel that runs one Yapp for everyone in it. Someone who can install apps chooses it.",
         },
         appChange: {
           q: "If the room's app changes",
@@ -289,12 +289,12 @@ export const helpMessages = {
           a: "A poll has 2 to 10 options, a 300-character question and 80-character options. Votes can be changed or withdrawn, and each person has one current vote.",
         },
         appSize: {
-          q: "If a mini app is too large",
-          a: "A mini app file can be up to 10 MiB. Bigger ones are refused before they are added.",
+          q: "If a Yapp is too large",
+          a: "A Yapp file can be up to 10 MiB. Bigger ones are refused before they are added.",
         },
         asksForWords: {
-          q: "If a mini app asks for your recovery words",
-          a: "It is a scam. A mini app never needs your recovery words, password or card details. Close it and report it to the person who sent it.",
+          q: "If a Yapp asks for your recovery words",
+          a: "It is a scam. A Yapp never needs your recovery words, password or card details. Close it and report it to the person who sent it.",
         },
       },
     },

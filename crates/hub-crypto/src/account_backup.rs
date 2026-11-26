@@ -54,10 +54,24 @@ pub fn verify_backup_retrieve(
     request: &SignedBackupRetrieve,
     authenticated_claimant: IrohEndpointId,
     holder: IrohEndpointId,
+    now_ms: u64,
 ) -> Result<(), CryptoError> {
     request
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let expires = request
+        .unsigned
+        .ext
+        .expires_at_ms
+        .ok_or(CryptoError::InvalidProtocolBody)?;
+    let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    if expires.saturating_add(skew) <= now_ms
+        || expires
+            > now_ms
+                .saturating_add(hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS + skew)
+    {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
     if request.unsigned.claimant_endpoint_id != authenticated_claimant
         || request.unsigned.holder_endpoint_id != holder
     {

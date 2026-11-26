@@ -825,6 +825,23 @@ export async function scopedUpdateChannel(
 }
 
 /**
+ * #214: sets the text channel a voice or app channel names as its own chat, or turns it off with
+ * `null` (`scoped_set_channel_chat`). Needs `manage_channels`.
+ */
+export async function scopedSetChannelChat(
+  spaceId: string,
+  channelId: string,
+  chatChannelId: string | null,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  if (chatChannelId !== null) assertScopedId(chatChannelId, "chatChannelId");
+  return invoke<unknown>("scoped_set_channel_chat", { spaceId, channelId, chatChannelId }).then(
+    parseScopedOperationResponse,
+  );
+}
+
+/**
  * Deletes the channel for everyone as their devices receive it
  * (`scoped_delete_channel`): terminal, and it needs `manage_channels`.
  */
