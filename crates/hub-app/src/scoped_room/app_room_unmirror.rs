@@ -8,19 +8,19 @@
 //! as chain evidence, as a purge keeps them. A room this device opened keeps everything, and
 //! opening a room later fetches its objects again.
 //!
-//! The updates are found through the current epoch's update queue (`index::queued_app_updates`),
-//! which a room never opened still holds whole. No index row changes: a room never opened was
-//! never materialized here, and its queue reads a missing object as "later". Updates of older
-//! epochs are not walked; they go with the room or the Space.
+//! No index row needs changing: a room never opened was never materialized here, and its
+//! update queue reads a missing object as "later".
 
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     ids::RoomId,
+    room_operation::RoomOperationKind,
+    room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::RoomChannelType,
 };
 
-use super::{ScopedRoomError, governance, index};
+use super::{ScopedRoomError, governance};
 use crate::HubApp;
 
 /// Deletes the update objects of every live app room of `room_id` this device never opened,
@@ -46,30 +46,55 @@ pub(super) fn drop_unopened_app_room_objects(
     if unopened.is_empty() {
         return Ok(0);
     }
-    // The current epoch's update queue: a room never opened was never materialized, so it
-    // still names every update this device holds of the epoch.
     let mut objects = Vec::new();
-    for channel_id in unopened {
-        let Some((_, pin)) = state.channel_app(channel_id) else {
+    let mut deleted = 0;
+    for scope in store.room_scoped_known_scopes(room_id)? {
+        if scope.kind != RoomScopeKind::WRITER_LANE
+            || !scope
+                .channel_id
+                .is_some_and(|channel_id| unopened.contains(&channel_id))
+        {
             continue;
-        };
-        let lane = super::app_room::app_room_lane_id(room_id, channel_id, pin.state_epoch);
-        for (_, operation_id) in index::queued_app_updates(store, lane)? {
-            let index::AppUpdateRead::Shown(operation) =
-                index::indexed_app_update(store, channel_id, operation_id)?
-            else {
-                continue;
+        }
+        // The lane is walked in bounded pages of one read, never read whole: a busy room's
+        // lanes hold far more than a closure read may (`SCOPED_ROOM_WORK_LIMIT`).
+        let reader = store.room_scoped_durable_scope_reader(derive_room_scope_id(&scope)?)?;
+        let mut after = None;
+        loop {
+            let page = reader.operations_page(after, DROP_PAGE_OPERATIONS)?;
+            let Some(last) = page.last() else {
+                break;
             };
-            let Ok(publication) = decode_scoped_channel_publication(&operation) else {
-                continue;
-            };
-            if publication.kind != ChannelPublicationKind::APP_UPDATE {
-                continue;
+            after = Some(last.unsigned.operation_id);
+            for operation in &page {
+                if let Some(digest) = app_update_object(operation) {
+                    objects.push(digest);
+                }
             }
-            if let Ok(digest) = derive_channel_object_commitment_digest(&publication.commitment) {
-                objects.push(digest);
+            // Deleted a page's worth at a time, so the list held stays bounded too.
+            if objects.len() >= DROP_PAGE_OPERATIONS {
+                deleted += store.delete_room_scoped_objects(&objects)?;
+                objects.clear();
             }
         }
     }
-    Ok(store.delete_room_scoped_objects(&objects)?)
+    deleted += store.delete_room_scoped_objects(&objects)?;
+    Ok(deleted)
+}
+
+/// How many lane operations one page of the walk reads.
+const DROP_PAGE_OPERATIONS: usize = 512;
+
+/// The update object `operation` publishes, when it is an app update.
+fn app_update_object(
+    operation: &hub_core::room_scoped_operation::SignedRoomScopedOperation,
+) -> Option<hub_core::ids::ChannelObjectCommitmentDigest> {
+    if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+        return None;
+    }
+    let publication = decode_scoped_channel_publication(operation).ok()?;
+    if publication.kind != ChannelPublicationKind::APP_UPDATE {
+        return None;
+    }
+    derive_channel_object_commitment_digest(&publication.commitment).ok()
 }

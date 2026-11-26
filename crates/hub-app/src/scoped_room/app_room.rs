@@ -122,7 +122,7 @@ fn derive(context: &str, room_id: RoomId, channel_id: RoomChannelId, epoch: u32)
 /// The lane key every update of `epoch` in the app room names as its
 /// publication's instance create.
 #[must_use]
-pub(super) fn app_room_lane_id(
+fn app_room_lane_id(
     room_id: RoomId,
     channel_id: RoomChannelId,
     epoch: u32,

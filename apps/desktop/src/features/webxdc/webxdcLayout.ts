@@ -1,9 +1,11 @@
 // How an open Yapp is laid out (miniapp-capabilities 4.8): beside the chat (the docked pane),
 // focused (the Yapp is the main stage and the chat a strip at its end, which the person shows or
 // hides), or full screen (only the Yapp, under a host bar the Yapp cannot paint over). Each Yapp
-// remembers its last layout, and each chat whether its strip is shown, on this device only. On a
-// phone-sized window every layout is full screen, and the chat is a drawer under the Yapp.
+// remembers its last layout, and each chat whether its strip is shown, on this device and for this
+// account only. On a phone-sized window every layout is full screen, and the chat is a drawer
+// under the Yapp.
 
+import { accountStorage } from "../../shared/storage/scopedStorage";
 import { SHEET_BELOW_PX } from "./paneLayout";
 
 export type YappLayout = "chat" | "focus" | "full";
@@ -17,13 +19,9 @@ const CHAT_SHARE = 0.3;
 
 type Store = Pick<Storage, "getItem" | "setItem"> | null | undefined;
 
+/** The account's own storage (`scopedStorage`): one account never reads another's layouts. */
 function storage(given?: Store): Store {
-  if (given !== undefined) return given;
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
+  return given !== undefined ? given : accountStorage;
 }
 
 /** The layout `instance` was last left in on this device; beside the chat when none. */
