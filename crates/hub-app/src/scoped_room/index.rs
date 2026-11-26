@@ -742,9 +742,11 @@ impl MessageRow {
         out.u32(self.tombstones);
         out.optional_u64(self.edit.map(|(created_at_ms, _)| created_at_ms));
         out.optional_id(self.edit.as_ref().map(|(_, edit)| edit.as_bytes()));
-        // Local facts, unknown for a rebuilt row.
-        out.optional_u64(self.received_at_ms);
-        out.flag(self.arrived_after_removal);
+        // Local facts, trailing and only when known: a rebuilt row has none.
+        if self.received_at_ms.is_some() || self.arrived_after_removal {
+            out.optional_u64(self.received_at_ms);
+            out.flag(self.arrived_after_removal);
+        }
         out.finish()
     }
 
@@ -763,8 +765,11 @@ impl MessageRow {
         let tombstones = input.u32()?;
         let edit_at = input.optional_u64()?;
         let edit_id = input.optional_id()?;
-        let received_at_ms = input.optional_u64()?;
-        let arrived_after_removal = input.flag()?;
+        let (received_at_ms, arrived_after_removal) = if input.0.is_empty() {
+            (None, false)
+        } else {
+            (input.optional_u64()?, input.flag()?)
+        };
         input.finish()?;
         Ok(Self {
             chain: create.chain,
