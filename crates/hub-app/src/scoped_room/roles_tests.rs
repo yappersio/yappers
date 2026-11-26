@@ -2922,3 +2922,554 @@ fn a_latest_state_loss_refuses_the_post_in_every_arrival_order() {
         );
     }
 }
+
+// ---- ADR 0066: the latest-state loss model, end to end ----------------
+
+/// `operation_id`'s standing in `holder`'s content index, once its deferred
+/// permission work and pending buffer are done.
+fn standing_of(
+    holder: &TestAccount,
+    room_id: RoomId,
+    operation_id: RoomOperationId,
+) -> Option<super::index::ContentStanding> {
+    super::test_support::finish_deferred_index(&holder.app, room_id);
+    super::index::current_standing(&holder.app, room_id, operation_id).expect("read the standing")
+}
+
+const EFFECTIVE: Option<super::index::ContentStanding> =
+    Some(super::index::ContentStanding::Effective);
+
+/// Whether a standing is a refusal after a loss.
+fn refused(standing: Option<super::index::ContentStanding>) -> bool {
+    matches!(
+        standing,
+        Some(super::index::ContentStanding::NoEffect(
+            ScopedRejectReason::AfterDenialCutoff
+                | ScopedRejectReason::PermissionRevoked
+                | ScopedRejectReason::MessageDeletePermissionDenied
+                | ScopedRejectReason::ChannelAccessRevoked
+                | ScopedRejectReason::ChannelAccessDenied
+        ))
+    )
+}
+
+/// The message creates `author`'s lane `lane` holds, in signing order.
+fn creates_of(author: &TestAccount, lane: RoomScopeIdBody) -> Vec<RoomOperationId> {
+    let mut creates: Vec<_> = authoring::fetch_scope_operations(author.app.store(), lane)
+        .unwrap()
+        .into_iter()
+        .filter(|operation| operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE)
+        .collect();
+    creates.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    creates
+        .into_iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect()
+}
+
+/// How many tombstones with effect name `create` in `holder`'s index.
+fn tombstones(holder: &TestAccount, room_id: RoomId, create: RoomOperationId) -> Option<u32> {
+    super::test_support::finish_deferred_index(&holder.app, room_id);
+    super::index::stored_aggregate(holder.app.store(), create)
+        .unwrap()
+        .map(|(_, tombstones)| tombstones)
+}
+
+/// Every honest member reaches the same verdict on the same operations
+/// whatever the arrival order, and its index equals a rebuild from what it
+/// stores.
+#[track_caller]
+fn assert_same_everywhere(
+    holders: &[&TestAccount],
+    room_id: RoomId,
+    operations: &[RoomOperationId],
+    context: &str,
+) {
+    let first: Vec<_> = operations
+        .iter()
+        .map(|operation| standing_of(holders[0], room_id, *operation))
+        .collect();
+    for holder in &holders[1..] {
+        let here: Vec<_> = operations
+            .iter()
+            .map(|operation| standing_of(holder, room_id, *operation))
+            .collect();
+        assert_eq!(here, first, "{context}: arrival order changed a verdict");
+    }
+    for holder in holders {
+        assert_eq!(
+            super::index::index_rows(holder.app.store()).unwrap(),
+            super::index::rebuild(&holder.app, room_id).unwrap(),
+            "{context}: the incremental index differs from a rebuild"
+        );
+    }
+}
+
+/// A kick, a ban and a demotion each refuse what the subject's stale device
+/// signs after the loss's window on every member, whether the loss or the
+/// content arrives first, while what it signed before -- delivered late --
+/// stays.
+#[test]
+fn every_loss_kind_refuses_the_later_use_in_every_arrival_order() {
+    for kind in ["kick", "ban", "demotion"] {
+        let owner = TestAccount::create(&format!("ls-{kind}-owner"));
+        let bob = TestAccount::create(&format!("ls-{kind}-bob"));
+        let early = TestAccount::create(&format!("ls-{kind}-early"));
+        let late = TestAccount::create(&format!("ls-{kind}-late"));
+        let bob_account = bob.account_id();
+        let (room_id, general) = room_with_members(&owner, &[&bob, &early, &late], 1_000);
+        send(&owner, room_id, general, "first target", 1_300);
+        send(&owner, room_id, general, "second target", 1_310);
+        let owner_lane = lane_of(&owner, room_id, general, owner.account_id());
+        for member in [&bob, &early, &late] {
+            import_scope(&owner, member, room_id, owner_lane);
+        }
+        let targets = creates_of(&owner, owner_lane);
+        let (first_target, second_target) = (targets[0], targets[1]);
+        let role = (kind == "demotion").then(|| {
+            make_role_holder(
+                &owner,
+                &bob,
+                &[&bob, &early, &late],
+                room_id,
+                "Moderators",
+                RoomPermissions::DELETE_OTHERS_MESSAGES,
+                1_400,
+            )
+        });
+        let rooms = bob.app.scoped_rooms();
+        rooms
+            .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+            .unwrap();
+        let before = rooms
+            .send_text(bob.device(), room_id, general, "before", 1_501)
+            .unwrap()
+            .operation_id;
+        let pre_delete = role.map(|_| {
+            rooms
+                .delete_message(bob.device(), room_id, general, first_target, 1_600)
+                .expect("a pre-loss moderator delete")
+        });
+        // The loss, by an owner who has not seen bob's lane.
+        let loss_at = 2_000;
+        match (kind, role) {
+            ("kick", _) => {
+                owner
+                    .app
+                    .scoped_rooms()
+                    .kick_member(owner.device(), room_id, bob_account, loss_at)
+                    .expect("kick bob");
+            }
+            ("ban", _) => {
+                owner
+                    .app
+                    .scoped_rooms()
+                    .ban_member(owner.device(), room_id, bob_account, None, loss_at)
+                    .expect("ban bob");
+            }
+            (_, Some(role)) => {
+                owner
+                    .app
+                    .scoped_rooms()
+                    .unassign_role(owner.device(), room_id, role, bob_account, loss_at)
+                    .expect("demote bob");
+            }
+            _ => unreachable!(),
+        }
+        // The stale device goes on past the window.
+        let after = rooms
+            .send_text(bob.device(), room_id, general, "after", 400_000)
+            .unwrap()
+            .operation_id;
+        let post_delete = role.map(|_| {
+            rooms
+                .delete_message(bob.device(), room_id, general, second_target, 400_100)
+                .expect("a stale moderator delete")
+        });
+        let lane = lane_of(&bob, room_id, general, bob_account);
+        // `owner` holds the loss first; `early` takes bob's lane first and
+        // the loss after; `late` takes the loss first, then the lane.
+        import_scope(&bob, &owner, room_id, lane);
+        import_scope(&bob, &early, room_id, lane);
+        import_space(&owner, &early, room_id);
+        import_space(&owner, &late, room_id);
+        import_scope(&bob, &late, room_id, lane);
+        for holder in [&owner, &early, &late] {
+            assert_eq!(standing_of(holder, room_id, before), EFFECTIVE, "{kind}");
+            if role.is_none() {
+                assert!(
+                    refused(standing_of(holder, room_id, after)),
+                    "{kind}: the post after the loss stands: {:?}",
+                    standing_of(holder, room_id, after)
+                );
+            } else {
+                assert_eq!(
+                    standing_of(holder, room_id, after),
+                    EFFECTIVE,
+                    "{kind}: a demotion takes the role's bits alone"
+                );
+            }
+            // A tombstone always stands in its own lane; what it deletes of
+            // another member's is what the loss decides.
+            if pre_delete.is_some() {
+                assert_eq!(tombstones(holder, room_id, first_target), Some(1), "{kind}");
+                assert_eq!(
+                    tombstones(holder, room_id, second_target),
+                    Some(0),
+                    "{kind}: the later delete hides honest history"
+                );
+            }
+        }
+        let mut judged = vec![before, after];
+        judged.extend(pre_delete);
+        judged.extend(post_delete);
+        assert_same_everywhere(&[&owner, &early, &late], room_id, &judged, kind);
+    }
+}
+
+/// A loss takes only the bits it took: after an Everyone reduction that
+/// drops `attach_files`, a member's later text post still stands.
+#[test]
+fn a_partial_loss_refuses_only_what_needs_the_lost_bits() {
+    let owner = TestAccount::create("ls-partial-owner");
+    let bob = TestAccount::create("ls-partial-bob");
+    let reader = TestAccount::create("ls-partial-reader");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob, &reader], 1_000);
+    let mask = hub_room::GovernanceView::default_mask(&*space_state(&owner, room_id));
+    assert!(mask.contains(RoomPermissions::ATTACH_FILES));
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(
+            owner.device(),
+            room_id,
+            mask.difference(RoomPermissions::ATTACH_FILES),
+            2_000,
+        )
+        .expect("drop attach_files from everyone");
+    let rooms = bob.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+        .unwrap();
+    let later = rooms
+        .send_text(bob.device(), room_id, general, "text after", 400_000)
+        .unwrap()
+        .operation_id;
+    let lane = lane_of(&bob, room_id, general, bob_account);
+    import_scope(&bob, &reader, room_id, lane);
+    import_space(&owner, &reader, room_id);
+    import_scope(&bob, &owner, room_id, lane);
+    for holder in [&owner, &reader] {
+        assert_eq!(standing_of(holder, room_id, later), EFFECTIVE);
+    }
+    assert_same_everywhere(&[&owner, &reader], room_id, &[later], "partial");
+}
+
+/// A chain that signs an earlier time after a later one cannot move back
+/// across a loss: once a position of it lies past the window, every later
+/// position does, on every member and in every order. A position merely
+/// backdated inside the window is the accepted cost.
+#[test]
+fn a_backdated_post_after_a_late_one_stays_refused() {
+    let owner = TestAccount::create("ls-backdate-owner");
+    let bob = TestAccount::create("ls-backdate-bob");
+    let reader = TestAccount::create("ls-backdate-reader");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob, &reader], 1_000);
+    let rooms = bob.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob_account, 2_000)
+        .expect("kick bob");
+    // Inside the window: kept, as the model accepts.
+    let inside = rooms
+        .send_text(bob.device(), room_id, general, "inside", 3_000)
+        .unwrap()
+        .operation_id;
+    let late = rooms
+        .send_text(bob.device(), room_id, general, "late", 500_000)
+        .unwrap()
+        .operation_id;
+    super::pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
+    let backdated = rooms
+        .send_text(bob.device(), room_id, general, "backdated", 3_500)
+        .unwrap()
+        .operation_id;
+    super::pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
+    let lane = lane_of(&bob, room_id, general, bob_account);
+    import_scope(&bob, &reader, room_id, lane);
+    import_space(&owner, &reader, room_id);
+    import_scope(&bob, &owner, room_id, lane);
+    for holder in [&owner, &reader] {
+        assert_eq!(standing_of(holder, room_id, inside), EFFECTIVE);
+        assert!(refused(standing_of(holder, room_id, late)));
+        assert_ne!(
+            standing_of(holder, room_id, backdated),
+            EFFECTIVE,
+            "a backdated position after a late one stands"
+        );
+    }
+    assert_same_everywhere(
+        &[&owner, &reader],
+        room_id,
+        &[inside, late, backdated],
+        "backdated",
+    );
+}
+
+/// A role removed and given again: the stale delete signed in the gap stays
+/// refused, the delete after the re-grant stands, on every member.
+#[test]
+fn a_regrant_allows_a_later_use_but_never_the_gap() {
+    let owner = TestAccount::create("ls-regrant-owner");
+    let bob = TestAccount::create("ls-regrant-bob");
+    let reader = TestAccount::create("ls-regrant-reader");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob, &reader], 1_000);
+    send(&reader, room_id, general, "gap target", 1_300);
+    send(&reader, room_id, general, "later target", 1_310);
+    let reader_lane = lane_of(&reader, room_id, general, reader.account_id());
+    import_scope(&reader, &bob, room_id, reader_lane);
+    import_scope(&reader, &owner, room_id, reader_lane);
+    let targets = creates_of(&reader, reader_lane);
+    let role = make_role_holder(
+        &owner,
+        &bob,
+        &[&bob, &reader],
+        room_id,
+        "Moderators",
+        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        1_400,
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .unassign_role(owner.device(), room_id, role, bob_account, 2_000)
+        .expect("demote bob");
+    let rooms = bob.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+        .unwrap();
+    let gap = rooms
+        .delete_message(bob.device(), room_id, general, targets[0], 400_000)
+        .expect("the stale device deletes in the gap");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room_id, role, bob_account, 800_000)
+        .expect("give bob the role again");
+    import_space(&owner, &bob, room_id);
+    let regranted = rooms
+        .delete_message(bob.device(), room_id, general, targets[1], 900_000)
+        .expect("bob deletes again under the new grant");
+    let lane = lane_of(&bob, room_id, general, bob_account);
+    import_scope(&bob, &reader, room_id, lane);
+    import_space(&owner, &reader, room_id);
+    import_scope(&bob, &owner, room_id, lane);
+    for holder in [&owner, &reader] {
+        assert_eq!(
+            tombstones(holder, room_id, targets[0]),
+            Some(0),
+            "the gap target stays"
+        );
+        assert_eq!(
+            tombstones(holder, room_id, targets[1]),
+            Some(1),
+            "the later delete lands"
+        );
+    }
+    assert_same_everywhere(&[&owner, &reader], room_id, &[gap, regranted], "regrant");
+}
+
+/// A private channel reached through a role: a manager who cannot read the
+/// channel removes the role, and the subject's stale post there after the
+/// window is refused on every reader, its earlier post kept.
+#[test]
+fn an_access_loss_by_a_non_reader_blocks_the_subject_in_a_private_channel() {
+    let owner = TestAccount::create("ls-private-owner");
+    let manager = TestAccount::create("ls-private-manager");
+    let bob = TestAccount::create("ls-private-bob");
+    let reader = TestAccount::create("ls-private-reader");
+    let bob_account = bob.account_id();
+    let (room_id, _general) = room_with_members(&owner, &[&manager, &bob, &reader], 1_000);
+    let staff = channel_for(&owner, &[&reader], room_id, "staff", 1_200);
+    make_manager(&owner, &manager, &[&manager], room_id, 1_300);
+    let crew = make_role_holder(
+        &owner,
+        &bob,
+        &[&manager, &bob, &reader],
+        room_id,
+        "Crew",
+        RoomPermissions::NONE,
+        1_400,
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            owner.device(),
+            room_id,
+            staff,
+            RoomChannelAccessGrantee::Role { role_id: crew },
+            RoomChannelAccessMode::READ_WRITE,
+            1_500,
+        )
+        .expect("grant staff to the crew");
+    let staff_scope = authoring::channel_scope(room_id, staff);
+    let owner_lane = lane_of(&owner, room_id, staff, owner.account_id());
+    for member in [&manager, &bob, &reader] {
+        import_space(&owner, member, room_id);
+    }
+    for member in [&bob, &reader] {
+        import_scope(&owner, member, room_id, staff_scope);
+        import_scope(&owner, member, room_id, owner_lane);
+    }
+    assert!(
+        space_state(&manager, room_id)
+            .channel_lane_basis(staff, manager.account_id())
+            .is_none(),
+        "the manager cannot read staff"
+    );
+    let rooms = bob.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(bob.device(), room_id, staff, 1_600)
+        .unwrap();
+    let before = rooms
+        .send_text(bob.device(), room_id, staff, "before", 1_601)
+        .unwrap()
+        .operation_id;
+    manager
+        .app
+        .scoped_rooms()
+        .unassign_role(manager.device(), room_id, crew, bob_account, 2_000)
+        .expect("the manager removes the crew role");
+    let after = rooms
+        .send_text(bob.device(), room_id, staff, "after", 400_000)
+        .unwrap()
+        .operation_id;
+    let lane = lane_of(&bob, room_id, staff, bob_account);
+    import_scope(&bob, &reader, room_id, lane);
+    import_space(&manager, &reader, room_id);
+    import_space(&manager, &owner, room_id);
+    import_scope(&bob, &owner, room_id, lane);
+    for holder in [&owner, &reader] {
+        assert_eq!(standing_of(holder, room_id, before), EFFECTIVE);
+        assert!(
+            refused(standing_of(holder, room_id, after)),
+            "the post after the access loss stands: {:?}",
+            standing_of(holder, room_id, after)
+        );
+    }
+    assert_same_everywhere(&[&owner, &reader], room_id, &[before, after], "private");
+}
+
+/// What a manager's clock can and cannot do to honest history (ADR 0066):
+/// a kick is never dated more than the future-dated slack before the
+/// governance it names (ADR 0062 R4, `chain_stamp`; the evaluator refuses a
+/// forged one as `ClockBeforeParent`), so everything the subject wrote
+/// before that governance stays shown; what a loss refuses is never deleted
+/// -- it stays stored, signed and judgeable.
+#[test]
+fn a_manager_cannot_backdate_a_loss_over_honest_history() {
+    let owner = TestAccount::create("ls-hide-owner");
+    let moderator = TestAccount::create("ls-hide-moderator");
+    let bob = TestAccount::create("ls-hide-bob");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&moderator, &bob], 10_001_000);
+    send(&bob, room_id, general, "honest", 10_001_150);
+    make_moderator(&owner, &moderator, room_id, 10_001_200);
+    let later = bob
+        .app
+        .scoped_rooms()
+        .send_text(bob.device(), room_id, general, "later", 10_400_000)
+        .unwrap()
+        .operation_id;
+    let lane = lane_of(&bob, room_id, general, bob_account);
+    import_scope(&bob, &owner, room_id, lane);
+    import_scope(&bob, &moderator, room_id, lane);
+    let honest: Vec<RoomOperationId> = creates_of(&bob, lane)
+        .into_iter()
+        .filter(|create| *create != later)
+        .collect();
+    // The moderator's clock claims the distant past.
+    let kick = moderator
+        .app
+        .scoped_rooms()
+        .kick_member(moderator.device(), room_id, bob_account, 10)
+        .expect("the moderator kicks bob");
+    let kicked_at = space_state(&moderator, room_id)
+        .created_at(kick)
+        .expect("the kick's time");
+    assert!(
+        kicked_at + hub_room::FUTURE_DATED_MS >= 10_001_210,
+        "the kick is dated before the governance it names: {kicked_at}"
+    );
+    import_space(&moderator, &owner, room_id);
+    for holder in [&owner, &moderator] {
+        for message in &honest {
+            assert_eq!(standing_of(holder, room_id, *message), EFFECTIVE);
+        }
+        assert!(refused(standing_of(holder, room_id, later)));
+        for message in honest.iter().chain([&later]) {
+            assert!(
+                authoring::find_scope_operation(holder.app.store(), lane, *message)
+                    .unwrap()
+                    .is_some(),
+                "history was deleted"
+            );
+        }
+    }
+}
+
+/// O(1) per event: a kick's judgment reads the same number of lane rows
+/// whether the subject wrote little or much.
+#[test]
+fn a_loss_costs_the_same_on_a_long_history() {
+    let mut reads = Vec::new();
+    for posts in [8_u64, 64] {
+        let owner = TestAccount::create(&format!("ls-cost-owner-{posts}"));
+        let bob = TestAccount::create(&format!("ls-cost-bob-{posts}"));
+        let third = TestAccount::create(&format!("ls-cost-third-{posts}"));
+        let bob_account = bob.account_id();
+        let (room_id, general) = room_with_members(&owner, &[&bob, &third], 1_000);
+        let rooms = bob.app.scoped_rooms();
+        rooms
+            .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+            .unwrap();
+        for index in 0..posts {
+            rooms
+                .send_text(
+                    bob.device(),
+                    room_id,
+                    general,
+                    &format!("post {index}"),
+                    100_000 + index * 60_000,
+                )
+                .unwrap();
+        }
+        import_scope(
+            &bob,
+            &third,
+            room_id,
+            lane_of(&bob, room_id, general, bob_account),
+        );
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), room_id, bob_account, 100_000_000)
+            .expect("kick bob");
+        let knobs = third.app.scoped_room_runtime.index_knobs();
+        knobs.take_lane_rows();
+        import_space(&owner, &third, room_id);
+        reads.push(knobs.take_lane_rows());
+    }
+    assert!(
+        reads[1] <= reads[0] + 16,
+        "a loss read more lane rows on the longer history: {reads:?}"
+    );
+}

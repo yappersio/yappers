@@ -152,8 +152,8 @@ pub struct ScopedRoleLook {
 }
 
 impl ScopedRoomUseCases {
-    /// Replaces the Space's Everyone mask. A reduction signs its bounded
-    /// frontier (ADR 0066); a grant authors exactly one governance record.
+    /// Replaces the Space's Everyone mask, one governance record either way;
+    /// a reduction takes effect by its signed time (ADR 0066).
     pub fn set_everyone_permissions(
         &self,
         device: &DeviceKeyBundle,
@@ -540,8 +540,8 @@ impl ScopedRoomUseCases {
 
     /// Replaces role `role_id`'s name, mask and look with `name`,
     /// `permissions` and `look` (`ROLE_UPDATED`); one dropping a bit of the
-    /// mask signs its frontier (see the module doc). Needs `manage_roles` and
-    /// every bit of `permissions`, including when the local account holds
+    /// mask takes effect by its signed time (see the module doc). Needs
+    /// `manage_roles` and every bit of `permissions`, including when the local account holds
     /// the role itself -- see the module doc's refusals. Returns the update's
     /// own operation id.
     #[allow(clippy::too_many_arguments)]

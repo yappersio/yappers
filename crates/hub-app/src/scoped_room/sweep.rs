@@ -188,7 +188,6 @@ use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
-    room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomOwnershipOfferClosedAction, RoomScopedControlAction,
         decode_room_scoped_control_action,
@@ -1818,7 +1817,6 @@ impl ScopedRoomUseCases {
             SweptChannels::Every => projection::known_channel_ids(&self.app, room_id)?,
             SweptChannels::Only(channel_ids) => channel_ids.iter().copied().collect(),
         };
-        let losses = target.losses.as_ref();
         // ADR 0055 plan slice S37e: each checked account's authority is
         // resolved once, for every channel; `None` checks every member's.
         // A sweep that checks every member's devices resolves them once, not
@@ -1862,7 +1860,6 @@ impl ScopedRoomUseCases {
                 device,
                 &author,
                 channel_id,
-                losses,
                 devices.as_deref(),
                 target.seal_others,
                 &mut gate,
@@ -1948,17 +1945,12 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
         channel_id: RoomChannelId,
-        losses: Option<&BTreeSet<RoomOperationId>>,
         devices: Option<&[Arc<AcceptedRoomAccountAuthority>]>,
         seal_others: bool,
         gate: &mut StepGate,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
-        let scopes = [
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ];
         let local_account_id = author.account_id();
         let mut state = governance::state(&self.app, room_id)?;
         let reads = state
@@ -1971,33 +1963,6 @@ impl ScopedRoomUseCases {
             .permission_of(local_account_id)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         let store = self.app.store();
-        if manages_channels && gate.unranked() {
-            let unreached = if losses.is_none_or(|losses| !losses.is_empty()) {
-                let (loss_state, lanes) = self.fetch_loss_state(room_id, channel_id)?;
-                let unrecorded = loss_state.unrecorded_losses_among(channel_id, &lanes);
-                unreached_revocations(
-                    self.app.store(),
-                    &loss_state,
-                    &unrecorded,
-                    channel_id,
-                    &scopes,
-                    losses,
-                )?
-            } else {
-                BTreeSet::new()
-            };
-            if !unreached.is_empty()
-                && self.complete_loss_records(
-                    device,
-                    room_id,
-                    channel_id,
-                    Some(&unreached),
-                    now_ms,
-                )?
-            {
-                state = governance::state(&self.app, room_id)?;
-            }
-        }
         // A rotation always commits: at least its announcement.
         if manages_channels
             && epoch_rotation::epoch_refresh_with_bundles(&self.app, &state, channel_id)?
@@ -2223,69 +2188,4 @@ impl ScopedRoomUseCases {
         self.commit_operations(room_id, sealed, Vec::new(), &authorities, Vec::new())?;
         Ok(true)
     }
-}
-
-/// Every revocation among `losses` (every one for `None`) of a loss in
-/// `unrecorded` -- those `channel_id` waits on, from `state`, its loss state
-/// (`super::ScopedRoomUseCases::fetch_loss_state`) -- whose author could not
-/// record it there (see the module doc): one whose author neither reads the
-/// channel now nor is the loss's own subject, since a leaver records its own
-/// chains -- but a device loss's (ADR 0055 plan slice S37g) whenever its
-/// author's account, the one whose device it revoked, does not read the
-/// channel. `scopes` are the Space and channel authority scopes the
-/// revocations live in; one this store does not hold, which the governance
-/// could not have reported, is left out. So is one whose snapshot this device took
-/// of the loss in the channel, as it first stored the loss, was not caught
-/// up there (ADR 0055 plan slice S46d, design section 5.9, T19): a sweep
-/// states a loss only from what a caught-up device held.
-fn unreached_revocations(
-    store: &Store,
-    state: &GovernanceState,
-    unrecorded: &BTreeSet<(RoomOperationId, AccountId)>,
-    channel_id: RoomChannelId,
-    scopes: &[RoomScopeIdBody],
-    losses: Option<&BTreeSet<RoomOperationId>>,
-) -> Result<BTreeSet<RoomOperationId>, ScopedRoomError> {
-    let mut unreached = BTreeSet::new();
-    for &(revocation_id, subject_account_id) in unrecorded {
-        if losses.is_some_and(|losses| !losses.contains(&revocation_id)) {
-            continue;
-        }
-        let Some(author_account_id) = revocation_author(store, scopes, revocation_id)? else {
-            continue;
-        };
-        let own_chains = author_account_id == subject_account_id;
-        let reached = own_chains
-            || state
-                .channel_access(author_account_id, channel_id)
-                .is_some();
-        let caught_up = index::snapshot_caught_up(
-            store,
-            state.room_id(),
-            revocation_id,
-            channel_id,
-            subject_account_id,
-        )?;
-        if !reached && caught_up {
-            unreached.insert(revocation_id);
-        }
-    }
-    Ok(unreached)
-}
-
-/// The author of `revocation_id`, looked up in whichever of `scopes` holds
-/// it: the Space scope for a denial, a role or an Admin loss, the channel's
-/// authority scope for a channel access revoke.
-fn revocation_author(
-    store: &Store,
-    scopes: &[RoomScopeIdBody],
-    revocation_id: RoomOperationId,
-) -> Result<Option<AccountId>, ScopedRoomError> {
-    for scope in scopes {
-        let scope_id = derive_room_scope_id(scope)?;
-        if let Some(revocation) = store.room_scoped_durable_operation(scope_id, revocation_id)? {
-            return Ok(Some(revocation.unsigned.id_body.author_account_id));
-        }
-    }
-    Ok(None)
 }

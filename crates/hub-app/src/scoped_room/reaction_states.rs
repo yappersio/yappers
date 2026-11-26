@@ -72,6 +72,9 @@ pub(super) const CHANNEL_RECOUNT: u8 = 4;
 /// `room ++ 5 ++ topic ++ reactor`.
 pub(super) const REACTOR_RECOUNT: u8 = 5;
 
+/// A loss naming more subjects than this recounts the channel instead.
+const RECOUNT_SUBJECTS: usize = 16;
+
 mod cleanup;
 pub(super) use cleanup::{
     REACTOR_DROP, TARGET_DROP, TARGET_FORGET, TARGET_RESTORE, forget_reactor, forget_target,
@@ -560,6 +563,23 @@ pub(super) fn recount(
         ),
         Vec::new(),
     );
+}
+
+/// The recounts a loss of `subjects` in `topic` makes: one per subject, or
+/// the channel's for many.
+pub(super) fn recount_losses(
+    rows: &mut Rows<'_>,
+    room_id: RoomId,
+    topic: RoomScopeId,
+    subjects: &std::collections::BTreeSet<AccountId>,
+) {
+    if subjects.len() > RECOUNT_SUBJECTS {
+        recount(rows, room_id, topic, None);
+    } else {
+        for subject in subjects {
+            recount(rows, room_id, topic, Some(*subject));
+        }
+    }
 }
 
 /// One step of a recount row `marker`: queues at most `limit` states of

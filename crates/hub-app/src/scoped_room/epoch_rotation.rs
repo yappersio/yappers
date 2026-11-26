@@ -829,9 +829,7 @@ impl ScopedRoomUseCases {
     /// reads the channel's current epoch. Then every retained epoch a reader
     /// of the channel's whole history lacks is sealed to it
     /// ([`Self::reseal_channel_history`], ADR 0055 plan slice S35), in a
-    /// batch of its own. First, every loss whose author could not record it
-    /// in the channel gets its record there (ADR 0055 plan slices S33b and
-    /// S34a, [`Self::complete_loss_records`]), in a batch of its own. Does
+    /// batch of its own. Does
     /// nothing unless the local account holds `manage_channels`, since only
     /// such a holder announces or seals an epoch, nor for a deleted channel
     /// or Space (ADR 0055 plan slice S41c); for any other account it
@@ -858,23 +856,6 @@ impl ScopedRoomUseCases {
         if runtime.channel_keys_complete(room_id, channel_id, &state) {
             return Ok(());
         }
-        // A record this device cannot write leaves the channel waiting for
-        // another device's, never the send it precedes (P-SPACE-AUTHZ slice
-        // AZ0).
-        let losses_complete =
-            match self.complete_loss_records(device, room_id, channel_id, None, now_ms) {
-                Ok(changed) => {
-                    if changed {
-                        state = governance::state(&self.app, room_id)?;
-                    }
-                    true
-                }
-                Err(error) => {
-                    tracing::warn!(room = ?room_id, channel = ?channel_id, %error,
-                    "scoped epoch refresh: the channel's loss records could not be written");
-                    false
-                }
-            };
         let seal_generation = runtime.seal_generation(room_id);
         let mut fresh = true;
         match epoch_refresh_with_bundles(&self.app, &state, channel_id)? {
@@ -891,7 +872,7 @@ impl ScopedRoomUseCases {
             }
         }
         let history_complete = self.reseal_channel_history(device, &state, channel_id, now_ms)?;
-        if losses_complete && fresh && history_complete {
+        if fresh && history_complete {
             runtime.note_channel_keys_complete(room_id, channel_id, &state, seal_generation);
         }
         Ok(())

@@ -139,7 +139,7 @@
 
 use super::index::PermissionTarget;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, PoisonError},
 };
 
@@ -174,7 +174,6 @@ use crate::StateInvalidationScope;
 /// membership incarnation -- so iterating it yields a canonical list.
 pub(super) type ChainHeads =
     BTreeMap<(Option<RoomOperationId>, DeviceId, u32), (u64, RoomOperationId)>;
-type ChannelStateAndLanes = (Arc<GovernanceState>, BTreeSet<(AccountId, RoomOperationId)>);
 
 /// The most operations one loss batch commits (P-SPACE-AUTHZ decision D5):
 /// half of what one admission takes, so a role change that needs more --
@@ -765,54 +764,6 @@ impl ScopedRoomUseCases {
             2 + usize::from(state.channel_audience(channel_id).is_some())
                 + readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS),
         )
-    }
-
-    /// Completes, in `channel_id`, every loss whose author could not record
-    /// it there (see the module doc's "Channels the author cannot see"): the
-    /// send path's hook, which [`Self::refresh_channel_epoch`] runs on a
-    /// `manage_channels` holder's device before it rotates, and the sweep's
-    /// (`super::sweep`), which names in `revocations` the only ones it
-    /// records. The record of each loss the channel's loss state
-    /// ([`Self::fetch_loss_state`]) reports unrecorded there is authored from
-    /// this device's own store, each after the one before it, and all are
-    /// committed in one batch -- leaving out any this device's account does
-    /// not stand in the channel to author with effect.
-    /// Records nothing on a device whose account holds no access to the
-    /// channel: it syncs none of the channel's lanes, so its record would cut
-    /// each of them at nothing. Returns whether it
-    /// committed any; for the common channel with nothing unrecorded it costs
-    /// one registry read and one pass over the governance's losses.
-    pub(super) fn complete_loss_records(
-        &self,
-        device: &DeviceKeyBundle,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        revocations: Option<&BTreeSet<RoomOperationId>>,
-        now_ms: u64,
-    ) -> Result<bool, ScopedRoomError> {
-        // Latest-state governance needs no per-channel records and no sweep.
-        let _ = (device, room_id, channel_id, revocations, now_ms);
-        Ok(false)
-    }
-
-    /// Every record `channel_id` waits on of a loss one of `revocations`
-    /// What every record of a loss in `channel_id` is decided from (ADR 0055
-    /// plan slice S46f): the room's governance, with every record this device
-    /// signed and has not committed yet, and every (account, membership
-    /// incarnation) whose writer lane there holds content this device stores
-    /// ([`index::channel_lanes`]). A subject reading the channel through the
-    /// Admin class, a role grant or a grant to everyone holds no grant naming
-    /// its lane, so [`hub_room::GovernanceState::unrecorded_losses_among`]
-    /// learns its lane from the index. No lane's content is read, so this
-    /// costs the same however much a subject wrote.
-    pub(super) fn fetch_loss_state(
-        &self,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-    ) -> Result<ChannelStateAndLanes, ScopedRoomError> {
-        let state = governance::state(&self.app, room_id)?;
-        let lanes = index::channel_lanes(self.app.store(), room_id, channel_id)?;
-        Ok((state, lanes))
     }
 }
 

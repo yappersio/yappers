@@ -4671,7 +4671,7 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         self.settle_permissions(room_id, PermissionTarget::Channel(channel_id))?;
         let original_message =
-            self.delete_target(device, room_id, channel_id, create_operation_id)?;
+            self.delete_target(device, room_id, channel_id, create_operation_id, now_ms)?;
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
 
         let owner = self.room_owner(room_id)?;
@@ -4777,6 +4777,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
+        now_ms: u64,
     ) -> Result<RoomScopedMessageIdBody, ScopedRoomError> {
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
@@ -4841,12 +4842,18 @@ impl ScopedRoomUseCases {
                         .into_iter()
                         .map(|loss| (loss, author_seq))
                         .collect(),
-                    loss_cutoffs: Default::default(),
+                    signed_after: Default::default(),
+                };
+                // ADR 0066: judged at the time it is about to be signed, so
+                // a grant made since a loss reaches it.
+                let position = hub_room::LanePosition {
+                    created_at_ms: Some(now_ms),
+                    ..lane.at(author_seq)
                 };
                 let standing = hub_room::lane_standing_at(
                     &*state,
                     &anchors,
-                    &lane.at(author_seq),
+                    &position,
                     StatementReading::Kept,
                 );
                 match standing.verdict(ContentNeed::ModDelete) {

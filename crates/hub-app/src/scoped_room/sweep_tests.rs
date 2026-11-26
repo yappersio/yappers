@@ -343,17 +343,6 @@ fn sweep(account: &TestAccount, room_id: RoomId, at_ms: u64) {
         .expect("sweep the room's channels");
 }
 
-/// Whether `account` holds no loss unrecorded in `channel_id`, every writer
-/// lane its store holds there included (`fetch_loss_state`).
-fn nothing_unrecorded(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> bool {
-    let (state, lanes) = account
-        .app
-        .scoped_rooms()
-        .fetch_loss_state(room_id, channel_id)
-        .expect("read the channel's loss state");
-    state.unrecorded_losses_among(channel_id, &lanes).is_empty()
-}
-
 /// An Admin reads a private channel's whole retained history (ADR 0055
 /// owner decision 32): the owner's appointment seals every admitted epoch of
 /// the channel -- the one the owner's next send rotated away included -- to
@@ -472,7 +461,6 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_rotation() {
             .is_none(),
         "the removal states nothing in staff"
     );
-    assert!(nothing_unrecorded(&owner, room_id, staff));
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]
@@ -2657,7 +2645,6 @@ fn an_unassigned_role_holders_messages_stay_readable() {
             "the unassignment states nothing in channels"
         );
     }
-    assert!(nothing_unrecorded(&owner, room_id, staff));
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]
@@ -2736,7 +2723,6 @@ fn revoking_a_role_grant_keeps_its_holders_earlier_messages() {
             .revocation_record(revocation, staff, bob_account)
             .is_none()
     );
-    assert!(nothing_unrecorded(&owner, room_id, staff));
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]

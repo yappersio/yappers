@@ -106,7 +106,6 @@ use std::{
     sync::Arc,
 };
 
-use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
 use hub_core::{
     channel_epoch_key_grant::{CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor},
     channel_message_payload::ChannelMessageBody,
@@ -123,6 +122,7 @@ use hub_core::{
         AccountId, ChannelKeyEpochId, ChannelObjectCommitmentDigest, DeviceId, RoomChannelId,
         RoomId, RoomMessageId, RoomOperationId, RoomScopeId,
     },
+    limits::ALLOWED_CLOCK_SKEW_MS,
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -140,15 +140,15 @@ use hub_room::{
     ChainAnchors, ContentNeed, GovernanceState, GovernanceView, LaneChainId, LaneChainOperations,
     LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization,
     ScopedChannelHistory, ScopedRejectReason, StatementTip, content_fingerprint, lane_losses,
-    lane_profile, loss_refuses,
+    lane_profile, lane_time_thresholds,
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
     Store, anchor_times_key, anchor_times_value, app_update_queue_key, chain_positions_key,
-    chain_touches_key, content_key, epoch_content_key, fallout_key, fingerprints_key,
-    held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key,
-    late_unread_range, loss_snapshots_key, mentions_key, message_ids_key, messages_key,
-    refusals_key, seal_holders_key, seal_recipients_key, timeline_key, touches_key,
+    chain_times_key, chain_touches_key, content_key, epoch_content_key, fallout_key,
+    fingerprints_key, held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key,
+    late_unread_key, late_unread_range, loss_snapshots_key, mentions_key, message_ids_key,
+    messages_key, refusals_key, seal_holders_key, seal_recipients_key, timeline_key, touches_key,
     unread_counters_key,
 };
 
@@ -223,8 +223,10 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// another read of it ([`ensure_index_ready`]). Version 8: a lane position
 /// no anchor covers has no effect, and pacing binds every create. Version 13:
 /// the derived `AnchorTimes` table newest-first history reads; an index built
-/// before it has no rows and would serve an exhausted walk at once.
-const INDEX_VERSION: u32 = 13;
+/// before it has no rows and would serve an exhausted walk at once. Version
+/// 14: the derived `ChainTimes` table latest-state losses and grants read
+/// (ADR 0066); an index built before it has no rows.
+const INDEX_VERSION: u32 = 14;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -508,7 +510,6 @@ impl IndexChain {
         )
     }
 
-    /// ADR 0066: the chain a demotion's signed frontier names.
     fn position_key(&self, seq: u64, operation_id: RoomOperationId) -> [u8; 108] {
         chain_positions_key(
             self.lane_scope,
@@ -1315,6 +1316,34 @@ const REPAIR_REVISION: u64 = u64::MAX;
 
 const ALL_NEEDS: u8 = (1 << ContentNeed::COUNT) - 1;
 
+/// A [`Table::ChainTimes`] key's time and position.
+fn chain_time_of(key: &[u8]) -> Result<(u64, u64), ScopedRoomError> {
+    if key.len() != hub_store::CHAIN_TIMES_KEY_BYTES {
+        return Err(corrupt());
+    }
+    let at = LANE_CHAIN_KEY_BYTES;
+    let time = u64::from_be_bytes(key[at..at + 8].try_into().map_err(|_| corrupt())?);
+    let seq = u64::from_be_bytes(key[at + 8..at + 16].try_into().map_err(|_| corrupt())?);
+    Ok((time, seq))
+}
+
+/// The latest-state times of `chain`'s lane (ADR 0066) a position signed at
+/// `created_at_ms` passes first, the latest stored time below it being
+/// `floor` (see [`IndexBatch::chain_time_floor`]).
+fn moved_thresholds(
+    state: &GovernanceState,
+    chain: &IndexChain,
+    floor: Option<u64>,
+    created_at_ms: u64,
+) -> Vec<u64> {
+    lane_time_thresholds(state, &chain.lane)
+        .into_iter()
+        .filter(|threshold| {
+            *threshold < created_at_ms && floor.is_none_or(|floor| floor <= *threshold)
+        })
+        .collect()
+}
+
 /// A writer-lane operation's content decoded from its payload.
 struct ParsedContent {
     kind: ContentKind,
@@ -1487,6 +1516,10 @@ pub(super) struct Rows<'a> {
     /// Touch rows this batch read (BE-09): what an edit's aggregation costs.
     #[cfg(test)]
     touch_row_counter: Option<&'a std::sync::atomic::AtomicUsize>,
+    /// Lane rows -- positions, chain times and content rows -- this batch
+    /// read: what a loss's judgment costs on a long history (ADR 0066).
+    #[cfg(test)]
+    lane_row_counter: Option<&'a std::sync::atomic::AtomicUsize>,
     mirror: Option<(
         &'a hub_store::MirrorCustodySourceSnapshot,
         u64,
@@ -1521,6 +1554,8 @@ impl<'a> Rows<'a> {
             permission_row_counter: None,
             #[cfg(test)]
             touch_row_counter: None,
+            #[cfg(test)]
+            lane_row_counter: None,
             bounded_budget: None,
             room_id,
             mirror: None,
@@ -1739,11 +1774,19 @@ impl<'a> Rows<'a> {
         Ok(overlay)
     }
 
-    /// Counts `rows` read of `table` when it is the touch table (BE-09).
+    /// Counts `rows` read of `table` when it is the touch table (BE-09), or
+    /// a lane table (ADR 0066).
     #[cfg(test)]
     fn note_touch_rows(&self, table: Table, rows: usize) {
         if table == Table::Touches
             && let Some(counter) = self.touch_row_counter
+        {
+            counter.fetch_add(rows, std::sync::atomic::Ordering::Relaxed);
+        }
+        if matches!(
+            table,
+            Table::ChainPositions | Table::ChainTimes | Table::Content
+        ) && let Some(counter) = self.lane_row_counter
         {
             counter.fetch_add(rows, std::sync::atomic::Ordering::Relaxed);
         }
@@ -2233,6 +2276,7 @@ impl<'a> IndexBatch<'a> {
         let rows = Rows {
             permission_row_counter: Some(&app.scoped_room_runtime.index_knobs().permission_rows),
             touch_row_counter: Some(&app.scoped_room_runtime.index_knobs().touch_rows),
+            lane_row_counter: Some(&app.scoped_room_runtime.index_knobs().lane_rows),
             ..rows
         };
         Self {
@@ -2512,8 +2556,6 @@ impl<'a> IndexBatch<'a> {
             return Ok(false);
         }
         if row.standing == ContentStanding::Effective {
-            // A lane's own opening carries the anchor a later opening proof
-            // rejudges against; store it even while the cut is unknown.
             let original = self
                 .operation(row.chain.lane_scope, operation_id)?
                 .ok_or_else(corrupt)?;
@@ -2532,46 +2574,192 @@ impl<'a> IndexBatch<'a> {
         Ok(true)
     }
 
-    /// The first `author_seq` of `chain` whose signed content time is past
-    /// `after_ms`, found by bisection over stored positions: the compact
-    /// latest-state cutoff a profile segment rest on. `None` when every
-    /// stored position is at or before it.
-    fn chain_loss_cutoff(
+    /// Where a position of `chain` at `seq` signed at `created_at_ms`, about
+    /// to be stored, falls among the chain's stored times
+    /// ([`Table::ChainTimes`], ADR 0066):
+    /// `None` when a stored position at or below it is signed at or after
+    /// it, so it moves no latest-state time; else the latest time a stored
+    /// position below it is signed at, `None` inside for none. Every time
+    /// from there up to `created_at_ms` then first passes at `seq`.
+    fn chain_time_floor(
         &self,
         chain: &IndexChain,
-        after_ms: u64,
-    ) -> Result<Option<u64>, ScopedRoomError> {
-        let (start, end) = chain.positions(0, u64::MAX);
-        let Some((last_key, _)) = self.rows.last(Table::ChainPositions, &start, &end)? else {
+        seq: u64,
+        created_at_ms: u64,
+    ) -> Result<Option<Option<u64>>, ScopedRoomError> {
+        let key = |created_at_ms: u64, seq: u64| {
+            chain_times_key(
+                chain.lane_scope,
+                chain.lane.device_id,
+                chain.lane.device_generation,
+                created_at_ms,
+                seq,
+            )
+        };
+        if let Some((later, _)) = self
+            .rows
+            .range(
+                Table::ChainTimes,
+                &key(created_at_ms, 0),
+                &key(u64::MAX, u64::MAX),
+                1,
+            )?
+            .into_iter()
+            .next()
+            && chain_time_of(&later)?.1 <= seq
+        {
             return Ok(None);
+        }
+        // The rows signed earlier ascend by position: the last of them below
+        // `seq` holds the latest time before it. Rows at or above `seq` are
+        // the ones this position supersedes.
+        let mut end = match created_at_ms.checked_sub(1) {
+            Some(before) => key(before, u64::MAX),
+            None => return Ok(Some(None)),
         };
-        let last = position_of(&last_key)?.0;
-        let time_at = |seq: u64| -> Result<Option<u64>, ScopedRoomError> {
-            let (start, end) = chain.positions(seq, seq);
-            let Some((key, _)) = self
-                .rows
-                .range(Table::ChainPositions, &start, &end, 1)?
-                .into_iter()
-                .next()
-            else {
-                return Ok(None);
-            };
-            let (_, operation_id) = position_of(&key)?;
-            let Some(raw) = self.rows.get(Table::Content, &content_key(operation_id))? else {
-                return Ok(None);
-            };
-            Ok(Some(ContentRow::decode(&raw)?.created_at_ms))
-        };
-        let (mut low, mut high) = (1, last.saturating_add(1));
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if time_at(middle)?.is_some_and(|created| created > after_ms) {
-                high = middle;
-            } else {
-                low = middle.saturating_add(1);
+        let start = key(0, 0);
+        while let Some((earlier, _)) = self.rows.last(Table::ChainTimes, &start, &end)? {
+            let (time, position) = chain_time_of(&earlier)?;
+            if position < seq {
+                return Ok(Some(Some(time)));
+            }
+            match position.checked_sub(1) {
+                Some(below) => end = key(time, below),
+                None => break,
             }
         }
-        Ok((low <= last).then_some(low))
+        Ok(Some(None))
+    }
+
+    /// Counts a stored position in its chain's times ([`Table::ChainTimes`]):
+    /// a position signed later than every stored one below it is recorded,
+    /// and every recorded one above it signed no later is dropped, so the
+    /// rows stay ascending by both time and position whatever order
+    /// positions are stored in. Returns what [`Self::chain_time_floor`]
+    /// returned for it.
+    fn record_chain_time(
+        &mut self,
+        chain: &IndexChain,
+        seq: u64,
+        created_at_ms: u64,
+    ) -> Result<Option<Option<u64>>, ScopedRoomError> {
+        let floor = self.chain_time_floor(chain, seq, created_at_ms)?;
+        if floor.is_none() {
+            return Ok(None);
+        }
+        let key = |created_at_ms: u64, seq: u64| {
+            chain_times_key(
+                chain.lane_scope,
+                chain.lane.device_id,
+                chain.lane.device_generation,
+                created_at_ms,
+                seq,
+            )
+        };
+        let (start, mut end) = (key(0, 0), key(created_at_ms, u64::MAX));
+        while let Some((superseded, _)) = self.rows.last(Table::ChainTimes, &start, &end)? {
+            let (time, position) = chain_time_of(&superseded)?;
+            if position < seq {
+                break;
+            }
+            self.rows.delete(Table::ChainTimes, &superseded);
+            match position.checked_sub(1) {
+                Some(below) => end = key(time, below),
+                None => break,
+            }
+        }
+        self.rows
+            .put(Table::ChainTimes, &key(created_at_ms, seq), Vec::new());
+        Ok(floor)
+    }
+
+    /// For each latest-state time `state` compares `chain`'s positions
+    /// against ([`hub_room::lane_time_thresholds`], ADR 0066), the lowest
+    /// stored position signed after it: the first [`Table::ChainTimes`] row
+    /// after it, one read each.
+    fn signed_after(
+        &self,
+        chain: &IndexChain,
+        state: &GovernanceState,
+    ) -> Result<BTreeMap<u64, u64>, ScopedRoomError> {
+        let mut found = BTreeMap::new();
+        for threshold in lane_time_thresholds(state, &chain.lane) {
+            let Some(after) = threshold.checked_add(1) else {
+                continue;
+            };
+            let key = |created_at_ms: u64, seq: u64| {
+                chain_times_key(
+                    chain.lane_scope,
+                    chain.lane.device_id,
+                    chain.lane.device_generation,
+                    created_at_ms,
+                    seq,
+                )
+            };
+            if let Some((row, _)) = self
+                .rows
+                .range(
+                    Table::ChainTimes,
+                    &key(after, 0),
+                    &key(u64::MAX, u64::MAX),
+                    1,
+                )?
+                .into_iter()
+                .next()
+            {
+                found.insert(threshold, chain_time_of(&row)?.1);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The anchors a position about to be stored is judged under, when they
+    /// differ from what its chain's profile was built on: its anchor-bearing
+    /// operation moves the chain's anchor forward (P-SPACE-AUTHZ), or its
+    /// chain time is the first after one of the lane's latest-state times
+    /// (ADR 0066). `None` when the chain's profile already judges it.
+    /// Reads only the chain's times unless one of them moves.
+    fn position_anchors(
+        &mut self,
+        state: &GovernanceState,
+        chain: &IndexChain,
+        seq: u64,
+        created_at_ms: u64,
+        anchor: Option<&RoomScopedAnchor>,
+    ) -> Result<Option<ChainAnchors>, ScopedRoomError> {
+        let moves_anchor = match anchor {
+            Some(anchor) => self.anchor_moves_forward(anchor, chain, seq)?,
+            None => false,
+        };
+        // Forward reads only: a mirror batch judges through here too.
+        let signed_after = self.signed_after(chain, state)?;
+        let moved: Vec<u64> = lane_time_thresholds(state, &chain.lane)
+            .into_iter()
+            .filter(|threshold| {
+                *threshold < created_at_ms
+                    && signed_after.get(threshold).is_none_or(|from| *from > seq)
+            })
+            .collect();
+        if !moves_anchor && moved.is_empty() {
+            return Ok(None);
+        }
+        let mut anchors = self.chain_anchors(chain, state)?;
+        if moves_anchor && let Some(anchor) = anchor {
+            anchors.anchored_from = Some(anchors.anchored_from.map_or(seq, |first| first.min(seq)));
+            for loss in lane_losses(state, &chain.lane) {
+                if governance::anchor_holds(self.app, self.room_id, &anchor_heads(anchor), loss)? {
+                    anchors
+                        .holds_from
+                        .entry(loss)
+                        .and_modify(|first| *first = (*first).min(seq))
+                        .or_insert(seq);
+                }
+            }
+        }
+        for threshold in moved {
+            anchors.signed_after.insert(threshold, seq);
+        }
+        Ok(Some(anchors))
     }
 
     /// What `chain`'s anchors hold of the losses reaching its lane in
@@ -2583,16 +2771,10 @@ impl<'a> IndexBatch<'a> {
         chain: &IndexChain,
         state: &GovernanceState,
     ) -> Result<ChainAnchors, ScopedRoomError> {
-        let mut anchors = ChainAnchors::default();
-        for loss in lane_losses(state, &chain.lane) {
-            let Some(created_at) = state.created_at(loss) else {
-                continue;
-            };
-            let cutoff = self
-                .chain_loss_cutoff(chain, created_at.saturating_add(ALLOWED_CLOCK_SKEW_MS))?
-                .unwrap_or(u64::MAX);
-            anchors.loss_cutoffs.insert(loss, cutoff);
-        }
+        let mut anchors = ChainAnchors {
+            signed_after: self.signed_after(chain, state)?,
+            ..ChainAnchors::default()
+        };
         let (start, end) = chain.positions(0, u64::MAX);
         let Some((first_key, _)) = self
             .rows
@@ -2636,34 +2818,12 @@ impl<'a> IndexBatch<'a> {
         Ok(anchors)
     }
 
-    /// The sequence this device's snapshot of the loss `loss_id` records
-    /// for `chain`, if it holds one.
-    fn snapshot_seq(
-        &self,
-        loss_id: RoomOperationId,
-        chain: &IndexChain,
-    ) -> Result<Option<u64>, ScopedRoomError> {
-        let topic = channel_topic(self.room_id, chain.lane.channel_id)?;
-        let key = loss_snapshots_key(
-            self.room_id,
-            loss_id,
-            topic,
-            chain.lane.account_id,
-            chain.lane_scope,
-            chain.lane.device_id,
-            chain.lane.device_generation,
-        );
-        let Some(raw) = self.rows.get(Table::LossSnapshots, &key)? else {
-            return Ok(None);
-        };
-        Ok(Some(SnapshotRow::decode(&raw)?.seq))
-    }
-
-    /// `chain`'s store floor (design section 3.2): the lowest of its fork floor,
-    /// 0 for a lane without effect, and for each denial of its incarnation
-    /// and each loss of its device the statement's cutoff for it, or this
-    /// device's snapshot of it while the statement is missing (0 without
-    /// one); `None` when none of them applies.
+    /// `chain`'s store floor (design section 3.2): the lowest of its fork
+    /// floor, 0 for a lane without effect, and for each denial of its
+    /// incarnation the position below the chain's first one signed after the
+    /// denial's window (ADR 0066), which every later position follows into
+    /// no effect; `None` when none of them applies. What a member wrote
+    /// before a denial never sets a floor, so it is always stored.
     fn store_floor(
         &self,
         state: &GovernanceState,
@@ -2676,19 +2836,23 @@ impl<'a> IndexBatch<'a> {
         if !state.incarnation_effective(lane.account_id, lane.membership) {
             floor = lowered(floor, 0);
         }
-        let losses: Vec<RoomOperationId> = state
+        let denials: Vec<RoomOperationId> = state
             .incarnation_denials(lane.account_id, lane.membership)
             .collect();
-        for loss_id in losses {
-            let cutoff = match state.statement(loss_id, lane.channel_id, lane.account_id) {
-                Some(statement) => statement.cutoff(
-                    Some(lane.membership),
-                    lane.device_id,
-                    lane.device_generation,
-                ),
-                None => self.snapshot_seq(loss_id, chain)?.unwrap_or(0),
+        if denials.is_empty() {
+            return Ok(floor);
+        }
+        let signed_after = self.signed_after(chain, state)?;
+        for denial_id in denials {
+            let Some(after) = state
+                .created_at(denial_id)
+                .map(|created_at_ms| created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS))
+            else {
+                continue;
             };
-            floor = lowered(floor, cutoff);
+            if let Some(first) = signed_after.get(&after) {
+                floor = lowered(floor, first.saturating_sub(1));
+            }
         }
         Ok(floor)
     }
@@ -2937,18 +3101,6 @@ impl<'a> IndexBatch<'a> {
         if self.waits_for_its_time(&chain, kind, created_at_ms)? {
             return Ok(ContentStanding::NotDue);
         }
-        // Latest-state time is judged from the concrete operation, not the
-        // chain's derived profile, so a new post past the window is cut even
-        // when every earlier position is on the kept side.
-        for loss in lane_losses(state, &chain.lane) {
-            if let Some(loss_at) = state.created_at(loss)
-                && loss_refuses(loss_at, created_at_ms)
-            {
-                return Ok(ContentStanding::NoEffect(
-                    ScopedRejectReason::AfterDenialCutoff,
-                ));
-            }
-        }
         // An anchor-bearing original is its own signed governance basis,
         // including when its derived row was removed by equivocation. Only
         // this candidate sees the prospective anchor; other content and
@@ -2962,25 +3114,15 @@ impl<'a> IndexBatch<'a> {
             None
         };
         let prospective = original_anchor.or(original.as_ref());
-        let reach = if let Some(anchor) = prospective
-            && self.anchor_moves_forward(anchor, &chain, seq)?
-        {
-            let mut anchors = self.chain_anchors(&chain, state)?;
-            anchors.anchored_from = Some(anchors.anchored_from.map_or(seq, |first| first.min(seq)));
-            for loss in lane_losses(state, &chain.lane) {
-                if governance::anchor_holds(self.app, self.room_id, &anchor_heads(anchor), loss)? {
-                    anchors
-                        .holds_from
-                        .entry(loss)
-                        .and_modify(|first| *first = (*first).min(seq))
-                        .or_insert(seq);
-                }
+        // ADR 0066: a position about to be stored is judged by its own
+        // signed time too, before the chain's times count it.
+        let reach = match self.position_anchors(state, &chain, seq, created_at_ms, prospective)? {
+            Some(anchors) => {
+                self.profile_with_anchors(&chain, state, &anchors)?
+                    .at(seq)
+                    .reach[kind.need().index()]
             }
-            self.profile_with_anchors(&chain, state, &anchors)?
-                .at(seq)
-                .reach[kind.need().index()]
-        } else {
-            chain_state.profile.at(seq).reach[kind.need().index()]
+            None => chain_state.profile.at(seq).reach[kind.need().index()],
         };
         // P-SPACE-AUTHZ section 1: a position no anchor covers has no effect,
         // decided after its chain's forks.
@@ -3430,7 +3572,21 @@ impl<'a> IndexBatch<'a> {
                 return Ok(ContentJudgment::Pending(missing));
             }
         }
-        let segment = chain_state.profile.at(seq);
+        let original_anchor = anchor_of(operation);
+        let prospective = self.position_anchors(
+            &state,
+            &chain,
+            seq,
+            body.created_at_ms,
+            original_anchor.as_ref(),
+        )?;
+        let profile = match &prospective {
+            Some(anchors) => {
+                std::borrow::Cow::Owned(self.profile_with_anchors(&chain, &state, anchors)?)
+            }
+            None => std::borrow::Cow::Borrowed(&chain_state.profile),
+        };
+        let segment = profile.at(seq);
         if self.judging == Judging::Admission
             && segment.reach[parsed.kind.need().index()] == LaneVerdict::NoSource
         {
@@ -3448,7 +3604,7 @@ impl<'a> IndexBatch<'a> {
             parsed.kind,
             parsed.epoch,
             body.created_at_ms,
-            anchor_of(operation).as_ref(),
+            original_anchor.as_ref(),
         )?;
         if fork && let Some(heads) = self.lane_heads.get_mut(&chain.lane_scope) {
             *heads += 1;
@@ -3522,6 +3678,7 @@ impl<'a> IndexBatch<'a> {
             self.keep_due_row(operation_id, &row, true);
         }
         let anchored = self.reconcile_anchor(operation_id, &row)?;
+        let time_floor = self.record_chain_time(&chain, row.seq, row.created_at_ms)?;
 
         let state = self.state()?;
         // A chain row can exist before any of its operations is stored, so the
@@ -3549,7 +3706,12 @@ impl<'a> IndexBatch<'a> {
             .tips
             .iter()
             .any(|tip| tip.tip == operation_id && !tip.stored);
-        if forks_here || names_tip || anchored {
+        // ADR 0066: the first position signed after a loss's window or a
+        // grant's start moves where the lane's standing changes.
+        let times_moved = time_floor.is_some_and(|floor| {
+            !moved_thresholds(&state, &chain, floor, row.created_at_ms).is_empty()
+        });
+        if forks_here || names_tip || anchored || times_moved {
             self.forks.remove(&chain);
             self.recompute_chain(chain, &old, updated, &state)?;
         } else {
@@ -5000,7 +5162,7 @@ impl<'a> IndexBatch<'a> {
         for channel_id in moderated_channels(&*self.state()?, operations) {
             self.counter_stale(channel_id)?;
         }
-        self.snapshot_losses(operations)?;
+        self.recount_loss_reactions(operations)?;
         if affected.as_ref().is_some_and(|accounts| {
             accounts.len().saturating_mul(channels.len()) > SUBJECT_PAIRS_INLINE
         }) {
@@ -5186,10 +5348,10 @@ impl<'a> IndexBatch<'a> {
         Ok(())
     }
 
-    /// Captures mandatory loss cutoffs before rejudging content. Statement-free
-    /// losses stay referenced in governance; reconciliation snapshots their
-    /// indexed chains on demand instead of expanding the room's member roster.
-    fn snapshot_losses(
+    /// #51: the reaction states of every denial's subjects in `operations`
+    /// are judged again, in each channel the denial reaches. Role, Admin and
+    /// access losses recount through their permission work instead.
+    fn recount_loss_reactions(
         &mut self,
         operations: &[SignedRoomScopedOperation],
     ) -> Result<(), ScopedRoomError> {
@@ -5222,20 +5384,25 @@ impl<'a> IndexBatch<'a> {
                 None => known.clone(),
             };
             for channel_id in channels {
-                self.snapshot_loss(loss_id, channel_id)?;
+                self.recount_loss(loss_id, channel_id)?;
             }
         }
         Ok(())
     }
 
-    /// Latest-state losses are judged by signed time, not by a per-subject
-    /// snapshot; nothing is written per member.
-    fn snapshot_loss(
+    /// [`Self::recount_loss_reactions`] for one loss in one channel: #51, the
+    /// subjects' reaction states are judged again. Nothing else is written
+    /// per subject; their content is judged by the loss's signed time (ADR
+    /// 0066).
+    fn recount_loss(
         &mut self,
         loss_id: RoomOperationId,
         channel_id: RoomChannelId,
     ) -> Result<(), ScopedRoomError> {
-        let _ = (loss_id, channel_id);
+        let state = self.state()?;
+        let topic = channel_topic(self.room_id, channel_id)?;
+        let subjects = state.loss_subjects(loss_id);
+        super::reaction_states::recount_losses(&mut self.rows, self.room_id, topic, &subjects);
         Ok(())
     }
 
@@ -7836,9 +8003,6 @@ pub(super) fn settle_permissions_held(
         derived::publish_channels(app, room_id, &chunk.channels, &BTreeSet::new());
         settled |= chunk.settled;
     }
-    // A held cut waits on no operation of its own; settling the permission
-    // work is the wake-up, never the periodic sweep alone.
-    app.scoped_room_runtime.request_pending_sweep(room_id);
     Ok(settled)
 }
 
@@ -9180,23 +9344,6 @@ pub(super) fn loss_lane_tips(
     Ok(tips)
 }
 
-/// Whether this device's snapshot of the loss `loss_id` for
-/// `subject_account_id` in `channel_id` was taken caught up (design section 5.9,
-/// T19): the only snapshot a sweep states a loss from. `false` without one.
-pub(super) fn snapshot_caught_up(
-    store: &Store,
-    room_id: RoomId,
-    loss_id: RoomOperationId,
-    channel_id: RoomChannelId,
-    subject_account_id: AccountId,
-) -> Result<bool, ScopedRoomError> {
-    let topic = channel_topic(room_id, channel_id)?;
-    let marker = snapshot_marker_key(room_id, loss_id, topic, subject_account_id);
-    Ok(store
-        .room_scoped_index_get(Table::LossSnapshots, &marker)?
-        .is_some_and(|raw| raw == [1]))
-}
-
 /// Where one stored writer-lane operation lies, as sync reads it (ADR 0055
 /// plan slice S46g, design section 6.1): its chain, its position and, for
 /// an edit, reaction or tombstone, the create it names.
@@ -10010,6 +10157,9 @@ pub(super) fn reconcile_index_upgrade_chunk(
                         .rows
                         .put(Table::IndexMeta, &upgrade_opened_key(room, &chain), vec![1]);
                 }
+                // ADR 0066: the chain's times are derived from its stored
+                // positions; the chain's header is judged after them.
+                batch.record_chain_time(&chain, body.author_seq, body.created_at_ms)?;
                 let position = chain_positions_key(
                     scope,
                     lane.device_id,
@@ -10695,6 +10845,8 @@ pub(super) struct IndexTestKnobs {
     permission_rows: std::sync::atomic::AtomicUsize,
     /// Touch rows the index batches read (BE-09).
     touch_rows: std::sync::atomic::AtomicUsize,
+    /// Lane rows the index batches read (ADR 0066).
+    lane_rows: std::sync::atomic::AtomicUsize,
     /// Recounts an incremental aggregate move queued instead (BE-09).
     recounts: std::sync::atomic::AtomicUsize,
     /// Actual ChainPositions row results read for fork capacity/verdicts,
@@ -10751,6 +10903,9 @@ impl IndexTestKnobs {
     pub(super) fn take_upgrade_work(&self) -> usize {
         self.upgrade_work
             .swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(super) fn take_lane_rows(&self) -> usize {
+        self.lane_rows.swap(0, std::sync::atomic::Ordering::Relaxed)
     }
     pub(super) fn take_touch_rows(&self) -> usize {
         self.touch_rows
@@ -11048,8 +11203,9 @@ pub(super) fn anchor_times_rows_for_test(store: &Store) -> Result<usize, ScopedR
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 19] = [
     Table::ChainPositions,
+    Table::ChainTimes,
     Table::LaneAnchors,
     Table::AnchorTimes,
     Table::Content,
