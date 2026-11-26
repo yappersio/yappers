@@ -71,6 +71,30 @@ pub(crate) async fn download_app(app: &CatalogApp) -> Result<Vec<u8>, CatalogErr
     Ok(bytes)
 }
 
+/// Download a Yapp link's bundle under the catalog's asset rule, at most `cap` bytes.
+pub(crate) async fn download_bounded(url: &str, cap: usize) -> Result<Vec<u8>, CatalogError> {
+    get_bytes(
+        &download_client()?,
+        url,
+        cap,
+        format::is_release_asset,
+        CatalogError::TooLarge,
+    )
+    .await
+}
+
+/// Download a small file (a Yapp link's update document) under the catalog's asset rule.
+pub(crate) async fn download_small(url: &str, cap: usize) -> Result<Vec<u8>, CatalogError> {
+    get_bytes(
+        &catalog_client()?,
+        url,
+        cap,
+        format::is_release_asset,
+        CatalogError::OversizeCatalog,
+    )
+    .await
+}
+
 fn check_download(bytes: &[u8], app: &CatalogApp) -> Result<(), CatalogError> {
     if bytes.len() as u64 != app.size {
         return Err(CatalogError::SizeMismatch);

@@ -275,6 +275,13 @@ function routeIntent(
     }
     return failure("unsupported-destination");
   }
+  if (host === "yapps") {
+    if (path.length !== 1 || path[0] !== "add") return failure("invalid-path");
+    // A source the host would not fetch still opens the sheet, which says why and fetches nothing.
+    const src = query.get("src");
+    if (query.size !== 1 || src === undefined || src.length === 0) return failure("invalid-query");
+    return { ok: true, intent: { kind: "add-yapp", src } };
+  }
   if (host === "files" || host === "audio" || host === "streams") {
     return failure("unsupported-destination");
   }
@@ -300,7 +307,7 @@ function readQuery(
   const result = new Map<string, string>();
   for (const [key, value] of entries) {
     if (
-      (key !== "invite" && key !== "link") ||
+      (key !== "invite" && key !== "link" && key !== "src") ||
       result.has(key) ||
       CONTROL.test(value)
     ) {

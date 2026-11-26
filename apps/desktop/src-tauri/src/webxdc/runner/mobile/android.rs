@@ -122,6 +122,15 @@ fn check_support() {
         missing: Vec<String>,
     }
     match call::<Support>("support", serde_json::json!({})) {
+        Ok(support)
+            if support
+                .missing
+                .iter()
+                .any(|missing| missing == "android-outdated") =>
+        {
+            tracing::warn!("this Android is older than 11; Yapps need their own process");
+            super::note_refusal("android-outdated");
+        }
         Ok(support) if !support.missing.is_empty() => {
             tracing::warn!(missing = ?support.missing, "the system WebView cannot run mini apps");
             super::note_refusal(super::OUTDATED_PREFIX);

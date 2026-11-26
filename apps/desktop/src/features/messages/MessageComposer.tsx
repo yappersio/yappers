@@ -1,4 +1,3 @@
-import { Blocks } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
@@ -37,7 +36,8 @@ import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
-import { openWebxdcAdd, useWebxdcStore } from "../webxdc/webxdcStore";
+import { useWebxdcStore } from "../webxdc/webxdcStore";
+import { YappsButton } from "../webxdc/YappsButton";
 import {
   drainWebxdcDraft,
   mergeWebxdcDraftText,
@@ -410,12 +410,6 @@ export function MessageComposer({
           )
         }
         onAttach={() => void dmTray.pick(target)}
-        attachExtras={appsAvailable ? [{
-          id: "attach-app",
-          label: messages.webxdc.addApp,
-          icon: <Blocks aria-hidden="true" />,
-          onSelect: () => openWebxdcAdd({ kind: "dm", peerAccountId, name: peerName }),
-        }] : undefined}
         onCreatePoll={() => setPollOpen(true)}
         createPollLabel={messages.scopedSpaces.pollCreate}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
@@ -427,9 +421,10 @@ export function MessageComposer({
         placeholder={isMobileRuntime() ? text.mobileComposerPlaceholder : text.composerPlaceholder(peerName)}
         label={text.composerLabel(peerName)}
         inputRef={input}
-        trailing={
+        trailing={<>
+          {appsAvailable && <YappsButton chat={{ kind: "dm", peerAccountId, name: peerName }} />}
           <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker} />
-        }
+        </>}
         onPaste={onPaste}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}
@@ -447,8 +442,8 @@ export function MessageComposer({
           sending: text.sending,
           sent: text.sent,
           retry: text.retrySend,
-          attach: appsAvailable ? messages.webxdc.addMenu : files.attachFiles,
-          attachFiles: messages.webxdc.addFiles,
+          attach: files.attachFiles,
+          attachFiles: files.attachFiles,
           counter: (count, max) =>
             text.byteCount(numbers.format(count), numbers.format(max)),
         }}
