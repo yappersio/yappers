@@ -526,7 +526,8 @@ fn scoped_message_attachment_reference(
         ScopedMessageContent::Deleted
         | ScopedMessageContent::KeyPending
         | ScopedMessageContent::ContentPending
-        | ScopedMessageContent::Malformed => {
+        | ScopedMessageContent::Malformed
+        | ScopedMessageContent::NeedsNewerVersion => {
             return Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected));
         }
     };

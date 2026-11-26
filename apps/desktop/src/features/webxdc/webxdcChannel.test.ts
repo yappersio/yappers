@@ -19,6 +19,7 @@ const app: WebxdcChannelInstance = {
   lastSerial: 0,
   lastSeenSerial: 0,
   summary: null,
+  needsNewer: false,
 };
 
 describe("mini apps in channels (S5)", () => {

@@ -32,6 +32,8 @@ export interface WebxdcInstance {
   lastSeenSerial: number;
   /** The newest update's summary line, plain text; null when it set none. */
   summary: string | null;
+  /** Forward behaviour: a newer Yappers wrote this Yapp; it shows Update and never opens here. */
+  needsNewer: boolean;
 }
 
 /**
@@ -57,6 +59,8 @@ export interface WebxdcChannelInstance {
   lastSerial: number;
   lastSeenSerial: number;
   summary: string | null;
+  /** Forward behaviour: a newer Yappers wrote this Yapp; it shows Update and never opens here. */
+  needsNewer: boolean;
 }
 
 /** A DM's or a channel's instance: what the card, the pane and App info show. */
@@ -138,6 +142,8 @@ export interface WebxdcAppRoomPin {
   bundleBytes: number;
   stateEpoch: number;
   ledger: boolean;
+  /** Forward behaviour: the pin names a mode this build does not run. */
+  needsNewer: boolean;
   pinnedBy: string;
   pinnedAtMs: number;
   instance: string | null;
@@ -155,7 +161,7 @@ export interface WebxdcAppRoom {
 }
 
 const APP_ROOM_PIN_KEYS = [
-  "name", "bundleHash", "bundleBytes", "stateEpoch", "ledger", "pinnedBy", "pinnedAtMs", "instance",
+  "name", "bundleHash", "bundleBytes", "stateEpoch", "ledger", "needsNewer", "pinnedBy", "pinnedAtMs", "instance",
   "bundleOperationId", "bundleOriginId", "bundleFileName", "bundleMediaType", "bundleCiphertextBytes",
 ] as const;
 
@@ -172,6 +178,7 @@ export function parseWebxdcAppRoom(value: unknown): WebxdcAppRoom {
   }
   for (const field of ["bundleBytes", "stateEpoch", "pinnedAtMs"] as const) assertSafeCount(pin[field], `App room ${field}`);
   assertBoolean(pin.ledger, "App room ledger");
+  assertBoolean(pin.needsNewer, "App room needsNewer");
   assertScopedId(pin.pinnedBy, "App room pinnedBy");
   const resolved = pin.instance !== null;
   if (resolved) {
@@ -212,7 +219,7 @@ export interface WebxdcRect {
 const INSTANCE_KEYS = [
   "instance", "peerAccountId", "createdBy", "context", "manifestName", "iconHash", "bundleHash", "deliveryId",
   "bundleContentId", "bundleFileName", "bundleBytes", "lastSerial",
-  "lastSeenSerial", "summary",
+  "lastSeenSerial", "summary", "needsNewer",
 ] as const;
 
 function assertHexId(value: unknown, field: string): asserts value is string {
@@ -244,13 +251,14 @@ export function parseWebxdcInstance(value: unknown): WebxdcInstance {
     assertSafeCount(dto[field], `Mini app ${field}`);
   }
   if (dto.summary !== null) assertText(dto.summary, "Mini app summary");
+  assertBoolean(dto.needsNewer, "Mini app needsNewer");
   return dto as unknown as WebxdcInstance;
 }
 
 const CHANNEL_INSTANCE_KEYS = [
   "instance", "roomId", "channelId", "operationId", "createdBy", "context", "manifestName", "iconHash",
   "bundleHash", "bundleOriginId", "bundleFileName", "bundleBytes", "lastSerial",
-  "lastSeenSerial", "summary",
+  "lastSeenSerial", "summary", "needsNewer",
 ] as const;
 
 export function parseWebxdcChannelInstance(value: unknown): WebxdcChannelInstance {
@@ -271,6 +279,7 @@ export function parseWebxdcChannelInstance(value: unknown): WebxdcChannelInstanc
     assertSafeCount(dto[field], `Mini app ${field}`);
   }
   if (dto.summary !== null) assertText(dto.summary, "Mini app summary");
+  assertBoolean(dto.needsNewer, "Mini app needsNewer");
   return dto as unknown as WebxdcChannelInstance;
 }
 

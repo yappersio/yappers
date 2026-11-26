@@ -38,6 +38,7 @@ const instance = {
   lastSerial: 3,
   lastSeenSerial: 2,
   summary: "3 of 5 done",
+  needsNewer: false,
 };
 
 describe("mini app bridge", () => {
@@ -143,6 +144,7 @@ const channelApp = {
   lastSerial: 3,
   lastSeenSerial: 2,
   summary: null,
+  needsNewer: false,
 };
 
 describe("mini app bridge in channels (S5)", () => {
@@ -182,7 +184,7 @@ describe("mini app bridge in app rooms (S6)", () => {
     bundleHash: "a".repeat(64),
     bundleBytes: 48_211,
     stateEpoch: 1,
-    ledger: false,
+    ledger: false, needsNewer: false,
     pinnedBy: "1".repeat(64),
     pinnedAtMs: 1_700_000_000_000,
     instance: "b".repeat(32),

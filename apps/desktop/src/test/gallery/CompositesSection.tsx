@@ -394,6 +394,7 @@ function rowContent(message: DemoMessage, copy: GalleryCopy, attachments: ReactN
     case "deleted":
       return { kind: "deleted", label: copy.deleted };
     case "malformed":
+    case "needsNewerVersion":
       return { kind: "malformed", label: copy.malformed };
   }
 }

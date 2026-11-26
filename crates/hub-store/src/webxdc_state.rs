@@ -268,6 +268,15 @@ impl WebxdcInstance {
         matches!(self.place, WebxdcPlace::AppRoom { .. }) && self.mode.flags().is_ledger()
     }
 
+    /// Forward behaviour (docs/design/webxdc-extensions.md): whether this build runs the
+    /// instance. Ledger and host modes ship in 0.0.3: 0.0.2 keeps their formats, stores and
+    /// queues everything they write, and shows "needs a newer version" instead of running them,
+    /// as it does for a mode bit, field or update it cannot read (`needs_newer_app`).
+    #[must_use]
+    pub const fn runs_in_this_build(&self) -> bool {
+        !self.mode.needs_newer_app && !self.mode.flags().has_authority()
+    }
+
     /// Whether the instance is in host mode: only its authority writes state.
     #[must_use]
     pub const fn is_host_mode(&self) -> bool {
@@ -3132,6 +3141,42 @@ mod tests {
             WebxdcUpdateOutcome::Conflict
         );
         assert_eq!(held(&store), full as usize - 1);
+    }
+
+    /// Forward behaviour (item 1): ledger and host modes ship in 0.0.3, and a mode bit, field or
+    /// update this build cannot read marks the instance. Such an instance is kept whole (its
+    /// row, its updates) and reads as one this build does not run, so the host never opens it
+    /// in the wrong mode.
+    #[test]
+    fn an_instance_in_a_mode_this_build_does_not_run_is_kept_and_not_run() {
+        use hub_core::room_app_controls::RoomChannelAppFlags;
+        assert!(record().runs_in_this_build());
+        for flags in [
+            RoomChannelAppFlags::LEDGER,
+            RoomChannelAppFlags::HOST,
+            RoomChannelAppFlags::from_bits(0x80),
+        ] {
+            let (store, _temp) = open();
+            let mut newer = record();
+            newer.instance = hub_core::webxdc::dm_instance_id(PEER, ACCOUNT, &[0x17; 32]);
+            newer.salt = [0x17; 32];
+            newer.mode = WebxdcMode::of(flags, None);
+            assert!(
+                store
+                    .webxdc_state()
+                    .insert_instance(test_key(), &newer)
+                    .unwrap()
+            );
+            let held = store
+                .webxdc_state()
+                .instance(ACCOUNT, &newer.instance)
+                .unwrap()
+                .expect("the row is kept");
+            assert!(!held.runs_in_this_build(), "{flags:?}");
+        }
+        let mut unreadable = record();
+        unreadable.mode.needs_newer_app = true;
+        assert!(!unreadable.runs_in_this_build());
     }
 
     /// Compaction in a DM (contract 4.2): a friend's update that arrives before the carried

@@ -1,4 +1,5 @@
 import { packPalette } from "../../shared/theme/packRegistry";
+import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { fnv1a32 } from "../../shared/ui/art/seed";
 import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
@@ -560,6 +561,7 @@ function PlaceholderLine({
       >
         {timeLabel}
       </time>
+      <UpdateYappersButton />
     </div>
   );
 }
