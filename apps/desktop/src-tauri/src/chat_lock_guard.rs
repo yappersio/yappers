@@ -425,10 +425,6 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "link or code metadata only; no message content.",
     ),
     (
-        "scoped_cut_member_use",
-        "Space metadata only; no message content.",
-    ),
-    (
         "scoped_define_role",
         "Space settings, roles, access or membership metadata only; no message content.",
     ),
@@ -945,7 +941,6 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_create_invite_link",
     "scoped_create_join_link",
     "scoped_create_space",
-    "scoped_cut_member_use",
     "scoped_define_role",
     "scoped_delete_role",
     "scoped_deny_join_request",

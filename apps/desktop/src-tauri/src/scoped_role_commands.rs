@@ -116,18 +116,6 @@ pub async fn scoped_remove_admin(
         .map_err(Into::into)
 }
 
-#[tauri::command]
-pub async fn scoped_cut_member_use(
-    space_id: String,
-    account_id: String,
-    state: Active,
-) -> Result<ScopedOperationsResponse, CommandError> {
-    state
-        .scoped_cut_member_use(space_id, account_id)
-        .await
-        .map_err(Into::into)
-}
-
 /// ADR 0063: the owner offers the Space; `root_password` unlocks the
 /// account root that signs the offer.
 #[tauri::command]

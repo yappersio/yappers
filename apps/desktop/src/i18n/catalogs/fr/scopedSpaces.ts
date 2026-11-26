@@ -361,10 +361,6 @@ export const scopedSpacesMessages = {
   removeAdminDetail:
     "Cette personne ne garde que les permissions de ses rôles et des valeurs par défaut de ce Space.",
   // P-SPACE-AUTHZ section 4: a role manager cuts what a member still does with what a change took.
-  cutUse: "Appliquer le dernier changement de rôle",
-  cutUseTitle: (name: string) => `Appliquer le dernier changement de rôle de ${name} ?`,
-  cutUseDetail: "Ce que ce changement a retiré cesse de fonctionner maintenant, dans tous les salons.",
-  cutUseConfirm: "Appliquer",
   // A member's person actions, for every reader.
   memberMessage: "Message",
   memberAddFriend: "Ajouter comme ami",

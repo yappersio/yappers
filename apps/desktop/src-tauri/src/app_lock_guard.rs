@@ -357,7 +357,6 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_create_invite_link",
     "scoped_create_join_link",
     "scoped_create_space",
-    "scoped_cut_member_use",
     "scoped_define_role",
     "scoped_delete_channel",
     "scoped_delete_message",

@@ -127,16 +127,6 @@ export function scopedModerationRequest(
         target: stale(text.memberGone(name)),
         action,
       };
-    case "cutUse":
-      return {
-        title: text.cutUseTitle(name),
-        description: text.cutUseDetail,
-        ...details,
-        confirmLabel: text.cutUseConfirm,
-        tone: "danger",
-        target: stale(text.memberGone(name)),
-        action,
-      };
   }
 }
 
@@ -152,7 +142,7 @@ export function scopedModerationErrorMessage(
   text: MessageCatalog["scopedSpaces"],
 ): string {
   const aboutMember =
-    target.kind === "kick" || target.kind === "appointAdmin" || target.kind === "removeAdmin" || target.kind === "cutUse";
+    target.kind === "kick" || target.kind === "appointAdmin" || target.kind === "removeAdmin";
   return aboutMember && code === "scoped_not_member" ? text.memberNoLongerMember(name) : text.errorMessage(code);
 }
 

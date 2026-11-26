@@ -963,7 +963,6 @@ pub fn run() {
             scoped_role_commands::scoped_unassign_role,
             scoped_role_commands::scoped_appoint_admin,
             scoped_role_commands::scoped_remove_admin,
-            scoped_role_commands::scoped_cut_member_use,
             scoped_role_commands::scoped_offer_ownership,
             scoped_role_commands::scoped_accept_ownership,
             scoped_role_commands::scoped_close_ownership_offer,

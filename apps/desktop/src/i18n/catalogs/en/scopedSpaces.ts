@@ -332,10 +332,6 @@ export const scopedSpacesMessages = {
   removeAdminDetail:
     "They keep only the permissions their roles and this Space's defaults give them.",
   // P-SPACE-AUTHZ section 4: a role manager cuts what a member still does with what a change took.
-  cutUse: "Enforce last role change",
-  cutUseTitle: (name: string) => `Enforce ${name}'s last role change?`,
-  cutUseDetail: "What that change removed stops working now, in every channel.",
-  cutUseConfirm: "Enforce",
   // A member's person actions, for every reader.
   memberMessage: "Message",
   memberAddFriend: "Add friend",

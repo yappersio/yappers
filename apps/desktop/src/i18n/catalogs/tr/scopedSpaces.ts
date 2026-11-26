@@ -308,10 +308,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   removeAdminTitle: (name: string) => `${name} yöneticilikten çıkarılsın mı?`,
   removeAdminDetail:
     "Yalnızca rollerinden ve Space'in varsayılan izinlerinden gelenler kalır.",
-  cutUse: "Son rol değişikliğini uygula",
-  cutUseTitle: (name: string) => `${name} için son rol değişikliği uygulansın mı?`,
-  cutUseDetail: "O değişiklikle kaldırılanlar artık hiçbir kanalda geçmez.",
-  cutUseConfirm: "Uygula",
   memberMessage: "Mesaj",
   memberAddFriend: "Arkadaş ekle",
   memberAddFriendSending: "İstek gönderiliyor…",

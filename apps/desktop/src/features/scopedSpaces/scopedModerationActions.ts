@@ -32,11 +32,7 @@ import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { CALL_NOT_ENDED, endSpaceCall } from "../calls/callImpact";
 
-import {
-  appointScopedAdminAction,
-  cutScopedMemberUseAction,
-  removeScopedAdminAction,
-} from "./scopedRoleActions";
+import { appointScopedAdminAction, removeScopedAdminAction } from "./scopedRoleActions";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import {
   fetchScopedSpaceList,
@@ -54,8 +50,7 @@ export type ScopedModerationTarget =
   | { kind: "purge"; accountId: string }
   | { kind: "leave" }
   | { kind: "appointAdmin"; accountId: string }
-  | { kind: "removeAdmin"; accountId: string }
-  | { kind: "cutUse"; accountId: string };
+  | { kind: "removeAdmin"; accountId: string };
 
 /**
  * Where `accountId` stands in a Space's loaded member list (R5-C-01): its row while listed;
@@ -110,8 +105,7 @@ export function moderationTargetListed(
     }
     case "kick":
     case "appointAdmin":
-    case "removeAdmin":
-    case "cutUse": {
+    case "removeAdmin": {
       const members = entries[scopedMembersKey(spaceId)];
       if (members?.kind !== "members" || members.status !== "ready") return true;
       return scopedRosterStanding(store, spaceId, target.accountId) !== "departed";
@@ -215,7 +209,5 @@ export function runScopedModerationAction(
       return appointScopedAdminAction(store, spaceId, target.accountId);
     case "removeAdmin":
       return removeScopedAdminAction(store, spaceId, target.accountId);
-    case "cutUse":
-      return cutScopedMemberUseAction(store, spaceId, target.accountId);
   }
 }
