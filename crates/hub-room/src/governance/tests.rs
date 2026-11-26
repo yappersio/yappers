@@ -12358,6 +12358,38 @@ fn channel_creations_past_the_per_device_bound_have_no_effect() {
     let _ = (member, third);
 }
 
+/// The judgments `creations` channel creations by one author device cost, inserted at once.
+fn channel_creation_judgments(creations: usize) -> u64 {
+    let cast = cast();
+    let mut story = Story::new(&cast, 455, member_bits());
+    let (member, third) = join_both(&mut story);
+    let base = story.inputs().len();
+    for _ in 0..creations {
+        story.create_channel(0);
+    }
+    let mut inputs = story.inputs();
+    let created = inputs.split_off(base);
+    let mut evaluator = evaluate(&inputs);
+    let before = evaluator.judgments();
+    let report = evaluator.insert(created);
+    assert!(report.refused.is_empty(), "{report:?}");
+    let _ = (member, third);
+    evaluator.judgments() - before
+}
+
+/// Space red team #3, cost: past the bound a creation wakes only the creation at the bound's
+/// edge, never the device's whole set, so 4,000 creations cost about twice the judgments of
+/// 2,000, not four times.
+#[test]
+fn channel_creations_past_the_bound_cost_linear_judgments() {
+    let half = channel_creation_judgments(2_000);
+    let full = channel_creation_judgments(4_000);
+    assert!(
+        full <= half * 2 + half / 4,
+        "judgments grew faster than linear: {half} for 2,000, {full} for 4,000"
+    );
+}
+
 /// Space red team (data loss #2): a prune whose cutoff lies past its own signed time and the
 /// allowed skew is refused by the evaluator and the fold alike, so no moderator can hide a
 /// channel's future; one within the skew is effective but covers nothing signed after it.

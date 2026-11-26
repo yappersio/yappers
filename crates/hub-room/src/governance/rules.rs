@@ -5551,26 +5551,25 @@ impl<'a> Ctx<'a> {
             ScopedRejectReason::ChannelCreatePermissionDenied,
         )?;
         // Space red team #3: an author device's channel creations have effect up to
-        // `ROOM_CHANNEL_CREATIONS_PER_DEVICE`, the lowest operation ids among every creation of
-        // the device, whatever their own verdicts; a lower-id one arriving later re-judges this
-        // one through the watch. The fold counts the same set.
+        // `ROOM_CHANNEL_CREATIONS_PER_DEVICE`, the lowest operation ids among every present
+        // creation of the device, whatever their own verdicts. The rank reads at most the bound's
+        // worth of the device's ordered ids, and only a creation at the bound's edge is woken
+        // when another arrives or leaves (`Watch::CreationRank`): O(1) per arrival. The fold
+        // counts the same set.
         if created == GovernanceVerdict::Effective {
             let chain = &self.graph.chains[record.chain];
             let own_id = record.id();
-            let creations = self.bucket(Watch::ChannelCreationsBy(
-                chain.account,
-                chain.device,
-                chain.generation,
-            ));
-            // Within the bound no creation is ranked: an honest device never scans.
-            let lower = if creations.len() <= hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE {
-                0
-            } else {
-                creations
-                    .iter()
-                    .filter(|other| **other != node && self.record(**other).id() < own_id)
-                    .count()
-            };
+            self.read(Watch::CreationRank(own_id));
+            let lower = self
+                .graph
+                .channel_creations
+                .get(&(chain.account, chain.device, chain.generation))
+                .map_or(0, |creations| {
+                    creations
+                        .range(..own_id)
+                        .take(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
+                        .count()
+                });
             if lower >= hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE {
                 return Ok(no_effect(ScopedRejectReason::ChannelCreationsFull));
             }

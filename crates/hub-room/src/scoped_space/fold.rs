@@ -4022,7 +4022,10 @@ fn authorize_channel_created(
             body.author_device_generation,
         );
         let lower = state.channel_creations.get(&author).map_or(0, |creations| {
-            creations.range(..operation.unsigned.operation_id).count()
+            creations
+                .range(..operation.unsigned.operation_id)
+                .take(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
+                .count()
         });
         if lower >= hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE {
             return ScopedAuthorization::NoEffect(ScopedRejectReason::ChannelCreationsFull);

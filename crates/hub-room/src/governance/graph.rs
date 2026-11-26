@@ -75,9 +75,11 @@ pub(super) enum Watch {
     /// close) of one device chain, so a removed device's record reads only
     /// its own chain's title records (opus-governance M2).
     ChainTitles(ChainRef),
-    /// Every channel creation by one author device (account, device, generation): what a
-    /// creation's per-device bound reads (Space red team #3).
-    ChannelCreationsBy(AccountId, DeviceId, u32),
+    /// Whether one channel creation is still among its author device's lowest
+    /// [`hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE`] (Space red team #3): a
+    /// notification only, with no bucket. A creation arriving or leaving wakes only the
+    /// creations at the bound's edge, the one it may push out or pull in.
+    CreationRank(RoomOperationId),
     /// The Space's ownership chain the rules memo keeps (round 9): a
     /// notification only, with no bucket; the evaluator wakes its readers
     /// when the kept chain is dropped.
@@ -102,6 +104,7 @@ impl Watch {
                 | Watch::OwnershipChain
                 | Watch::DenialEnds(_)
                 | Watch::IncarnationEnds(_)
+                | Watch::CreationRank(_)
         )
     }
 }
@@ -958,6 +961,9 @@ pub(super) struct Graph {
     pub(super) incarnation_records: BTreeMap<(AccountId, usize), Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
+    /// Space red team #3: every present channel creation, by author device (account, device,
+    /// generation), ordered by operation id.
+    pub(super) channel_creations: BTreeMap<(AccountId, DeviceId, u32), BTreeSet<RoomOperationId>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
     /// holds are judged without recomputing their own (P-SPACE-CHECKPOINTS).
     pub(super) nested: bool,
@@ -1654,6 +1660,19 @@ impl Graph {
                     }
                 }
             }
+            if matches!(
+                self.nodes[node].action,
+                DecodedRoomScopedControlAction::ChannelCreated(_)
+            ) {
+                let chain = &self.chains[chain];
+                let device = (chain.account, chain.device, chain.generation);
+                if let Some(creations) = self.channel_creations.get_mut(&device) {
+                    creations.remove(&operation_id);
+                    if creations.is_empty() {
+                        self.channel_creations.remove(&device);
+                    }
+                }
+            }
         }
         for id in self.references(node) {
             if let Some(namers) = self.namers.get_mut(&id) {
@@ -2282,6 +2301,15 @@ impl Graph {
         self.add_make_present_step_nanos("count", count_started.elapsed());
         #[cfg(test)]
         let touched_started = std::time::Instant::now();
+        if matches!(
+            self.nodes[node].action,
+            DecodedRoomScopedControlAction::ChannelCreated(_)
+        ) {
+            let chain = &self.chains[self.nodes[node].chain];
+            let device = (chain.account, chain.device, chain.generation);
+            let id = self.nodes[node].id();
+            self.channel_creations.entry(device).or_default().insert(id);
+        }
         for watch in self.touched(node).into_iter().filter(Watch::has_bucket) {
             self.buckets.entry(watch).or_default().push(node);
         }
@@ -3154,12 +3182,22 @@ impl Graph {
             record.action,
             DecodedRoomScopedControlAction::ChannelCreated(_)
         ) {
+            // The creations on either side of the bound's edge: the one an arrival pushes out,
+            // or a departure pulls in. Every other creation keeps its verdict.
             let chain = &self.chains[record.chain];
-            touched.push(Watch::ChannelCreationsBy(
-                chain.account,
-                chain.device,
-                chain.generation,
-            ));
+            if let Some(creations) =
+                self.channel_creations
+                    .get(&(chain.account, chain.device, chain.generation))
+            {
+                let edge = hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE;
+                touched.extend(
+                    creations
+                        .iter()
+                        .skip(edge - 1)
+                        .take(2)
+                        .map(|id| Watch::CreationRank(*id)),
+                );
+            }
         }
         if matches!(
             record.action,
