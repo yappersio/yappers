@@ -858,14 +858,18 @@ fn shown_state_converges() {
 }
 
 /// A member with a lane of `kept` messages the owner holds, then `unseen`
-/// more only `third` holds, and the owner's kick of it, whose channel
-/// record keeps what the owner held. Returns the room, the channel, the
-/// kick and the member's messages the owner did not hold.
+/// more only `third` holds, signed past the window of the owner's kick of
+/// it (ADR 0066). Returns the room, the channel and the member's messages
+/// the owner did not hold.
 struct KickedMember {
     room_id: RoomId,
     channel_id: RoomChannelId,
     unseen: Vec<RoomOperationId>,
 }
+
+/// A time past the window of a kick at 2_000 (ADR 0066): what a member signs
+/// then loses what the kick took.
+const AFTER_KICK_WINDOW: u64 = 2_000 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1_000;
 
 fn kicked_member(
     owner: &TestAccount,
@@ -881,7 +885,13 @@ fn kicked_member(
     import_lanes_of(member, owner, room_id, channel_id, member.account_id());
     let mut later = Vec::new();
     for index in 0..unseen {
-        let message = send(member, room_id, channel_id, "unseen", 1_200 + index);
+        let message = send(
+            member,
+            room_id,
+            channel_id,
+            "unseen",
+            AFTER_KICK_WINDOW + index,
+        );
         later.push(message.create_operation_id);
     }
     import_governance(owner, third, room_id, channel_id);
@@ -941,9 +951,12 @@ fn a_drain_a_crash_interrupted_is_finished_by_the_next_admission() {
             RoomOperationId::from_bytes(key.as_slice().try_into().expect("a content key"));
         let current = index::current_standing(&third.app, kicked.room_id, operation_id);
         let expected = index::content_standing(value).expect("decode the rebuilt row");
+        // Unfinished work either waits or already reads the rebuilt verdict;
+        // it never exposes an old one.
         assert!(
-            matches!(current, Err(super::ScopedRoomError::Pending { .. })),
-            "unfinished permission work must not expose an old verdict: {current:?}"
+            matches!(current, Err(super::ScopedRoomError::Pending { .. }))
+                || matches!(current, Ok(Some(standing)) if standing == expected),
+            "unfinished work exposed an old verdict: {current:?} against {expected:?}"
         );
         if index::stored_standing(store, operation_id).expect("read the row") != Some(expected) {
             rejudged += 1;
@@ -1033,12 +1046,11 @@ fn forked_opened(
 }
 
 /// Design test 11, the review's B3 (ADR 0055 plan slice S46d, design section
-/// 5.7): a lane chain with two operations at one position is forked there,
-/// and from the fork on nothing keeps effect until a statement names a tip,
-/// whose predecessor path alone keeps it; the operation off that path stays
-/// without effect.
+/// 5.7), under ADR 0066: a lane chain with two operations at one position is
+/// forked there, and from the fork on nothing keeps effect. A later loss
+/// names no tip, so it keeps no branch: both stay without effect.
 #[test]
-fn a_forked_lane_keeps_only_the_path_of_a_statements_tip() {
+fn a_forked_lane_keeps_no_branch_after_a_loss() {
     let owner = TestAccount::create("s46d-b3-owner");
     let member = TestAccount::create("s46d-b3-member");
     let third = TestAccount::create("s46d-b3-third");
@@ -1075,16 +1087,10 @@ fn a_forked_lane_keeps_only_the_path_of_a_statements_tip() {
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
         .expect("the owner kicks the member");
     import_governance(&owner, &third, room_id, channel_id);
-    assert_eq!(standing(&third, opened), ContentStanding::Effective);
-    assert_eq!(
-        standing(&third, message.create_operation_id),
-        ContentStanding::Effective
-    );
-    assert_eq!(
-        standing(&third, fork_id),
-        ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff)
-    );
-    assert_index_rebuilds(&third, room_id, "the statement's tip");
+    for operation_id in [opened, fork_id, message.create_operation_id] {
+        assert_eq!(standing(&third, operation_id), equivocation);
+    }
+    assert_index_rebuilds(&third, room_id, "after the kick");
 }
 
 /// Design test 13, M6 for lanes (ADR 0055 plan slice S46d, design section
@@ -1113,7 +1119,13 @@ fn a_kicked_members_lane_is_refused_above_its_store_bound() {
 
     let mut later = Vec::new();
     for index in 0..6 {
-        let message = send(&member, room_id, channel_id, "spam", 2_100 + index);
+        let message = send(
+            &member,
+            room_id,
+            channel_id,
+            "spam",
+            AFTER_KICK_WINDOW + index,
+        );
         later.push(message.create_operation_id);
     }
     let operations = lane_operations_of(&member, room_id, channel_id, member.account_id());
@@ -2203,13 +2215,12 @@ fn an_index_from_before_anchor_times_rebuilds_and_writes_them() {
     );
 }
 
-/// ADR 0055 plan slice S46g (design section 6.1, the S46efg review's
-/// untested paths): content its chain's hold keeps back is not forwarded by
-/// gossip ([`index::gossip_forwards`]) -- it travels by anti-entropy alone
-/// -- until the hold clears; content with effect before the hold, and
-/// without effect after it, is forwarded.
+/// ADR 0055 plan slice S46g (design section 6.1), under ADR 0066: a loss
+/// holds nothing back, so gossip ([`index::gossip_forwards`]) forwards
+/// content with effect before the kick arrives and without effect once it
+/// did, with no wait between.
 #[test]
-fn held_content_stays_off_gossip_until_its_hold_clears() {
+fn content_a_loss_takes_is_forwarded_without_a_hold() {
     let owner = TestAccount::create("s46g-held-owner");
     let member = TestAccount::create("s46g-held-member");
     let third = TestAccount::create("s46g-held-third");
@@ -2227,11 +2238,7 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
     assert_eq!(forwarded(), vec![true; 3], "with effect, before the kick");
 
     import_scope(&owner, &third, room_id, authoring::space_scope(room_id));
-    assert_eq!(
-        forwarded(),
-        vec![false; 3],
-        "held while the record is missing"
-    );
+    assert_eq!(forwarded(), vec![true; 3], "without effect, never held");
 
     import_scope(
         &owner,
@@ -2567,7 +2574,7 @@ fn a_seal_by_a_removed_member_counts_for_nobody() {
     )
     .expect("seal the owner the key");
     // The member has not heard of its kick: it seals on.
-    let seal = commit_seal(&member, room_id, channel_id, grants, 2_100);
+    let seal = commit_seal(&member, room_id, channel_id, grants, AFTER_KICK_WINDOW);
     import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
 
     assert_eq!(
