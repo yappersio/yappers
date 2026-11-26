@@ -2640,15 +2640,50 @@ impl<'a> IndexBatch<'a> {
             Some(anchor) => self.anchor_moves_forward(anchor, chain, seq)?,
             None => false,
         };
-        // Forward reads only: a mirror batch judges through here too.
-        let signed_after = self.signed_after(chain, state)?;
-        let moved: Vec<u64> = lane_time_thresholds(state, &chain.lane)
-            .into_iter()
-            .filter(|threshold| {
-                *threshold < created_at_ms
-                    && signed_after.get(threshold).is_none_or(|from| *from > seq)
-            })
-            .collect();
+        // Review G3: a position stored above every stored one -- the common
+        // case -- reads only the chain's latest time, one row whatever the
+        // lane's thresholds: a threshold moves at it when the position is
+        // signed after it and nothing stored before it was. Below a stored
+        // position it reads each threshold's first row. Forward reads only: a
+        // mirror batch judges through here too.
+        let thresholds = lane_time_thresholds(state, &chain.lane);
+        let key = |created_at_ms: u64, seq: u64| {
+            chain_times_key(
+                chain.lane_scope,
+                chain.lane.device_id,
+                chain.lane.device_generation,
+                created_at_ms,
+                seq,
+            )
+        };
+        let latest =
+            match self
+                .rows
+                .last(Table::ChainTimes, &key(0, 0), &key(u64::MAX, u64::MAX))?
+            {
+                Some((row, _)) => Some(chain_time_of(&row)?),
+                None => None,
+            };
+        let moved: Vec<u64> = match latest {
+            Some((latest_ms, at)) if at < seq => thresholds
+                .into_iter()
+                .filter(|threshold| *threshold < created_at_ms && *threshold >= latest_ms)
+                .collect(),
+            None => thresholds
+                .into_iter()
+                .filter(|threshold| *threshold < created_at_ms)
+                .collect(),
+            Some(_) => {
+                let signed_after = self.signed_after(chain, state)?;
+                thresholds
+                    .into_iter()
+                    .filter(|threshold| {
+                        *threshold < created_at_ms
+                            && signed_after.get(threshold).is_none_or(|from| *from > seq)
+                    })
+                    .collect()
+            }
+        };
         if !moves_anchor && moved.is_empty() {
             return Ok(None);
         }
