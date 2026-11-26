@@ -4977,6 +4977,12 @@ async fn stop_hidden_space_sessions(
             "scoped session runtime: leaving a mini app live session in a hidden Space failed"
         );
     }
+    // And a Yapp's live session in a text channel there.
+    for room_id in app.scoped_room_runtime.app_live().joined_rooms() {
+        if space_hidden_here(app, local_account_id, room_id, directory) {
+            use_cases.leave_app_live_in(room_id);
+        }
+    }
     let rooms: BTreeSet<RoomId> = sessions.keys().map(|slot| slot.0).collect();
     let hidden: BTreeSet<RoomId> = rooms
         .into_iter()
@@ -5976,6 +5982,23 @@ fn reconcile_targets_with_budget(
                 candidates.push(key);
             }
         }
+        // Yapps realtime: the accounts learned live in an instance this
+        // device joined here.
+        for peer in app
+            .scoped_room_runtime
+            .app_live()
+            .candidate_peers(room_id, CANDIDATE_EXAMINED_BUDGET)
+        {
+            let key = (room_id, SessionPeer::Member(peer));
+            if peer != local_account_id
+                && state.is_member(peer)
+                && !blocked.contains(&peer)
+                && idle(&key)
+                && candidate_set.insert(key)
+            {
+                candidates.push(key);
+            }
+        }
         let connected: BTreeSet<AccountId> = sessions
             .iter()
             .chain(in_flight)
@@ -5997,6 +6020,13 @@ fn reconcile_targets_with_budget(
         cover_dials.extend(
             app.scoped_room_runtime
                 .viewing()
+                .cover_dials(room_id, &covered, &peers),
+        );
+        // Yapps realtime: then the live cover of each instance joined here.
+        let covered: BTreeSet<AccountId> = connected.iter().chain(&cover_dials).copied().collect();
+        cover_dials.extend(
+            app.scoped_room_runtime
+                .app_live()
                 .cover_dials(room_id, &covered, &peers),
         );
         plan.preferred.extend(

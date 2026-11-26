@@ -46,6 +46,11 @@ pub use admission::{
 // already its own sibling rather than living in `projection` or `mod.rs`.
 mod app_lane;
 pub use app_lane::ChannelAppSync;
+mod app_live;
+pub(crate) use app_live::leave_room as leave_app_live_room;
+pub use app_live::{APP_LIVE_INBOX_FRAMES, ScopedAppLiveChannel, ScopedAppLiveError};
+#[cfg(test)]
+mod app_live_tests;
 mod app_realtime;
 pub(crate) use app_realtime::ScopedAppRealtime;
 pub use app_realtime::{
