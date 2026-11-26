@@ -1,11 +1,12 @@
 import { useEffect, useReducer, useRef } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
+import { stickerSource, type StickerSource } from "./StickerImage";
 
 /** What a sticker row shows: its picture, its loading tile, or the file card. */
 export type StickerBytesView =
   | { kind: "loading" }
-  | { kind: "shown"; url: string }
+  | { kind: "shown"; source: StickerSource }
   | { kind: "fallback" };
 
 /** A sticker row's read: what it shows, which read runs, and whether the file's arrival retries. */
@@ -17,7 +18,7 @@ export interface StickerBytesState {
 
 /** What happens to a sticker row's read. */
 export type StickerBytesEvent =
-  | { kind: "loaded"; url: string }
+  | { kind: "loaded"; source: StickerSource }
   /** `refused`: the host's refusal, which no fetch changes; `held`: whether the file was here. */
   | { kind: "failed"; refused: boolean; held: boolean }
   | { kind: "held" };
@@ -33,7 +34,7 @@ export const STICKER_BYTES_START: StickerBytesState = { view: { kind: "loading" 
 export function stickerBytesStep(state: StickerBytesState, event: StickerBytesEvent): StickerBytesState {
   switch (event.kind) {
     case "loaded":
-      return { ...state, view: { kind: "shown", url: event.url }, retryWhenHeld: false };
+      return { ...state, view: { kind: "shown", source: event.source }, retryWhenHeld: false };
     case "failed":
       return { ...state, view: { kind: "fallback" }, retryWhenHeld: !event.refused && !event.held };
     case "held":
@@ -73,10 +74,9 @@ export function useStickerBytes(
     load()
       .then((bytes) => {
         if (!live) return;
-        const copy = new ArrayBuffer(bytes.byteLength);
-        new Uint8Array(copy).set(bytes);
-        created = URL.createObjectURL(new Blob([copy], { type: "image/webp" }));
-        dispatch({ kind: "loaded", url: created });
+        const source = stickerSource(bytes);
+        created = source.url;
+        dispatch({ kind: "loaded", source });
       })
       .catch((error: unknown) => {
         if (live) dispatch({ kind: "failed", refused: refused(commandErrorCode(error)), held: heldNow.current });

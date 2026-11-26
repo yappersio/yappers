@@ -172,9 +172,27 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--hub-space-1-5);
+}
+
+/* The tab's packs scroll as one list: built-in packs, then the person's own
+   and the Space's stickers. */
+.hub-expression-sticker-list {
+  display: grid;
+  gap: var(--hub-space-2);
+  align-content: start;
   max-block-size: 260px;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.hub-expression-sticker-section {
+  display: grid;
+  gap: var(--hub-space-1-5);
+}
+
+.hub-expression-sticker-heading {
+  margin: 0;
+  color: var(--hub-text-secondary);
 }
 
 .hub-expression-sticker-tile {
@@ -351,6 +369,30 @@
   max-block-size: 160px;
   object-fit: contain;
   display: block;
+}
+
+/* An animated sticker's box: the same size playing, paused on its first
+   frame, or empty while off screen, so the timeline never shifts. */
+.hub-sticker-image {
+  display: block;
+  inline-size: 100%;
+}
+
+.hub-sticker-image > img,
+.hub-sticker-image > [role="img"] {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+.hub-scope-sticker-message.hub-part-root .hub-sticker-image {
+  aspect-ratio: var(--hub-sticker-ratio, 1);
+  max-block-size: 160px;
+}
+
+.hub-expression-sticker-pick .hub-sticker-image {
+  block-size: 100%;
 }
 
 .hub-scope-sticker-message.hub-part-loading {

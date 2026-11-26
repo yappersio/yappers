@@ -25,6 +25,14 @@ import {
   usePersonalStickers,
   type PersonalSticker,
 } from "./personalStickerStore";
+import {
+  BUILTIN_STICKER_PACKS,
+  builtinStickerBytes,
+  builtinStickerId,
+  builtinStickerKey,
+  type BuiltinSticker,
+} from "./builtinStickerPacks";
+import { StickerImage, stickerSource, type StickerSource } from "./StickerImage";
 
 /** One sticker the composer picked. */
 export type PickedSticker =
@@ -37,10 +45,17 @@ export interface StickerSpaceContext {
   canManageChannels: boolean;
 }
 
+/** Where a picker tile's bytes come from. */
+type TileSource =
+  | { kind: "personal"; stickerId: string }
+  | { kind: "space"; spaceId: string; packItem: string }
+  | { kind: "builtin"; sticker: BuiltinSticker };
+
 /**
- * The Stickers tab (design slice D8): the personal pack, the favourites and
- * the Space's pack, each tile a button that sends the sticker as its own
- * message. The manager dialog adds, deletes, favourites and manages the
+ * The Stickers tab (design slice D8): the packs bundled with the app first,
+ * then the personal pack and the Space's pack, each tile a button that sends
+ * the sticker as its own message (a built-in sticker sends as a personal
+ * one, see `builtinStickerPacks.ts`). The manager dialog adds, deletes, favourites and manages the
  * Space pack. A Space with no expressions channel says so; a manager with
  * both bits enables it by adding the first sticker.
  */
@@ -96,7 +111,27 @@ export function StickerTab({
   const spaceItems = (pack?.items ?? []).filter((item) =>
     item.title.toLocaleLowerCase(locale).includes(search),
   );
+  const builtinPacks = BUILTIN_STICKER_PACKS.map((builtin) => ({
+    pack: builtin,
+    stickers: builtin.stickers.filter((sticker) =>
+      search === ""
+      || sticker.title.toLocaleLowerCase(locale).includes(search)
+      || sticker.emoji.some((emoji) => emoji.includes(query.trim()))),
+  })).filter((entry) => entry.stickers.length > 0);
   const close = () => setManagerOpen(false);
+
+  const pickBuiltin = async (sticker: BuiltinSticker) => {
+    try {
+      const stickerId = await builtinStickerId(sticker);
+      await onPick?.({ kind: "personal", stickerId, title: sticker.title });
+    } catch (error) {
+      toast.show({
+        tone: "danger",
+        title: commandErrorMessage(locale, commandErrorCode(error)),
+        owner: "expressions",
+      });
+    }
+  };
 
   const importSticker = async () => {
     setImporting(true);
@@ -177,50 +212,78 @@ export function StickerTab({
           <Settings2 aria-hidden="true" size={14} /> {text.sticker.manage}
         </HubButton>
       </div>
-      <div
-        data-part="sticker-grid"
-        role="grid"
-        aria-label={text.tabs.stickers}
-        aria-rowcount={Math.max(1, Math.ceil((personal.length + spaceItems.length) / 4))}
-        aria-colcount={4}
-        className="hub-expression-sticker-grid"
-      >
-        {personal.map((sticker) => (
-          <StickerTile
-            key={sticker.id}
-            title={sticker.title}
-            source={{ kind: "personal", stickerId: sticker.id }}
-            favourite={document.favourites.includes(sticker.id)}
-            onFavourite={() => toggleFavourite(sticker.id)}
-            onPick={() =>
-              void onPick?.({ kind: "personal", stickerId: sticker.id, title: sticker.title })
-            }
-          />
+      <div className="hub-expression-sticker-list">
+        {builtinPacks.map(({ pack: builtin, stickers }) => (
+          <section key={builtin.id} className="hub-expression-sticker-section">
+            <h3 data-type="caption" className="hub-expression-sticker-heading">{builtin.title[locale]}</h3>
+            <div
+              role="grid"
+              aria-label={builtin.title[locale]}
+              aria-rowcount={Math.ceil(stickers.length / 4)}
+              aria-colcount={4}
+              className="hub-expression-sticker-grid"
+            >
+              {stickers.map((sticker) => (
+                <StickerTile
+                  key={builtinStickerKey(sticker)}
+                  title={sticker.title}
+                  source={{ kind: "builtin", sticker }}
+                  onPick={() => void pickBuiltin(sticker)}
+                />
+              ))}
+            </div>
+          </section>
         ))}
-        {space === undefined
-          ? null
-          : spaceItems.map((item) => (
+        {builtinPacks.length > 0 && (personal.length > 0 || spaceItems.length > 0) && (
+          <h3 data-type="caption" className="hub-expression-sticker-heading">{text.sticker.mine}</h3>
+        )}
+        {(builtinPacks.length === 0 || personal.length > 0 || spaceItems.length > 0) && (
+          <div
+            data-part="sticker-grid"
+            role="grid"
+            aria-label={text.tabs.stickers}
+            aria-rowcount={Math.max(1, Math.ceil((personal.length + spaceItems.length) / 4))}
+            aria-colcount={4}
+            className="hub-expression-sticker-grid"
+          >
+            {personal.map((sticker) => (
               <StickerTile
-                key={item.createOperationId}
-                title={item.title}
-                source={{ kind: "space", spaceId: space.spaceId, packItem: item.createOperationId }}
-                favourite={document.favourites.includes(
-                  spaceStickerKey(space.spaceId, item.messageId),
-                )}
-                onFavourite={() =>
-                  toggleFavourite(spaceStickerKey(space.spaceId, item.messageId))
-                }
+                key={sticker.id}
+                title={sticker.title}
+                source={{ kind: "personal", stickerId: sticker.id }}
+                favourite={document.favourites.includes(sticker.id)}
+                onFavourite={() => toggleFavourite(sticker.id)}
                 onPick={() =>
-                  void onPick?.({
-                    kind: "space",
-                    packItem: item.createOperationId,
-                    title: item.title,
-                  })
+                  void onPick?.({ kind: "personal", stickerId: sticker.id, title: sticker.title })
                 }
               />
             ))}
+            {space === undefined
+              ? null
+              : spaceItems.map((item) => (
+                  <StickerTile
+                    key={item.createOperationId}
+                    title={item.title}
+                    source={{ kind: "space", spaceId: space.spaceId, packItem: item.createOperationId }}
+                    favourite={document.favourites.includes(
+                      spaceStickerKey(space.spaceId, item.messageId),
+                    )}
+                    onFavourite={() =>
+                      toggleFavourite(spaceStickerKey(space.spaceId, item.messageId))
+                    }
+                    onPick={() =>
+                      void onPick?.({
+                        kind: "space",
+                        packItem: item.createOperationId,
+                        title: item.title,
+                      })
+                    }
+                  />
+                ))}
+          </div>
+        )}
       </div>
-      {personal.length === 0 && spaceItems.length === 0 && (
+      {personal.length === 0 && spaceItems.length === 0 && builtinPacks.length === 0 && (
         <p className="hub-expression-sticker-note">{text.sticker.none}</p>
       )}
       {space !== undefined && pack !== null && !pack.enabled && (
@@ -252,16 +315,15 @@ function StickerTile({
   onPick,
 }: {
   title: string;
-  source:
-    | { kind: "personal"; stickerId: string }
-    | { kind: "space"; spaceId: string; packItem: string };
-  favourite: boolean;
-  onFavourite(): void;
+  source: TileSource;
+  /** Omitted for a built-in sticker, which has no favourite. */
+  favourite?: boolean;
+  onFavourite?(): void;
   onPick(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.expressions;
-  const url = useStickerUrl(source);
+  const picture = useStickerSource(source);
   return (
     <div className="hub-expression-sticker-tile">
       <button
@@ -270,54 +332,55 @@ function StickerTile({
         aria-label={`${title === "" ? text.sticker.replyExcerpt : title}, ${text.sticker.replyExcerpt}`}
         className="hub-expression-sticker-pick"
         onClick={onPick}
-        disabled={url === null}
+        disabled={picture === null}
       >
-        {url === null ? (
+        {picture === null ? (
           <span className="hub-expression-sticker-broken">{text.sticker.replyExcerpt}</span>
         ) : (
-          <img src={url} alt="" draggable={false} />
+          <StickerImage source={picture} alt="" />
         )}
       </button>
-      <button
-        type="button"
-        className="hub-expression-sticker-star"
-        aria-label={favourite ? text.sticker.unfavourite : text.sticker.favourite}
-        aria-pressed={favourite}
-        onClick={onFavourite}
-      >
-        <Star aria-hidden="true" size={12} fill={favourite ? "currentColor" : "none"} />
-      </button>
+      {favourite !== undefined && onFavourite !== undefined && (
+        <button
+          type="button"
+          className="hub-expression-sticker-star"
+          aria-label={favourite ? text.sticker.unfavourite : text.sticker.favourite}
+          aria-pressed={favourite}
+          onClick={onFavourite}
+        >
+          <Star aria-hidden="true" size={12} fill={favourite ? "currentColor" : "none"} />
+        </button>
+      )}
     </div>
   );
 }
 
-function useStickerUrl(
-  source:
-    | { kind: "personal"; stickerId: string }
-    | { kind: "space"; spaceId: string; packItem: string },
-): string | null {
-  const [url, setUrl] = useState<string | null>(null);
+function useStickerSource(source: TileSource): StickerSource | null {
+  const [picture, setPicture] = useState<StickerSource | null>(null);
   const key =
     source.kind === "personal"
       ? `personal:${source.stickerId}`
-      : `space:${source.spaceId}:${source.packItem}`;
+      : source.kind === "space"
+        ? `space:${source.spaceId}:${source.packItem}`
+        : builtinStickerKey(source.sticker);
   useEffect(() => {
     let live = true;
     let created: string | null = null;
     const read =
       source.kind === "personal"
         ? expressionsStickerBytes(source.stickerId)
-        : scopedExpressionsItemBytes(source.spaceId, source.packItem);
+        : source.kind === "space"
+          ? scopedExpressionsItemBytes(source.spaceId, source.packItem)
+          : builtinStickerBytes(source.sticker);
     read
       .then((bytes) => {
         if (!live) return;
-        const copy = new ArrayBuffer(bytes.byteLength);
-        new Uint8Array(copy).set(bytes);
-        created = URL.createObjectURL(new Blob([copy], { type: "image/webp" }));
-        setUrl(created);
+        const loaded = stickerSource(bytes);
+        created = loaded.url;
+        setPicture(loaded);
       })
       .catch(() => {
-        if (live) setUrl(null);
+        if (live) setPicture(null);
       });
     return () => {
       live = false;
@@ -326,7 +389,7 @@ function useStickerUrl(
     // The key names the exact bytes; the source object itself is recreated per render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
-  return url;
+  return picture;
 }
 
 /** The Manage stickers dialog; `portal={false}` renders it in place (tests). */

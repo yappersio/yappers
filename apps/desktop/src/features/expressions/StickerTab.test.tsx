@@ -14,12 +14,16 @@ function render(): string {
 }
 
 describe("StickerTab", () => {
-  it("offers adding and managing stickers with an empty pack", () => {
+  it("offers adding and managing stickers, with the built-in packs before any of the person's own", () => {
     const html = render();
     expect(html).toContain("Add sticker");
     expect(html).toContain("Manage stickers");
-    expect(html).toContain("No stickers yet.");
     expect(html).toContain("role=\"grid\"");
+    // The bundled packs fill an empty tab: no "No stickers yet." and no empty personal grid.
+    expect(html).toContain("Test dots (placeholder)");
+    expect(html).toContain('aria-label="Bounce, Sticker"');
+    expect(html).not.toContain("No stickers yet.");
+    expect(html).not.toContain('data-part="sticker-grid"');
   });
 });
 

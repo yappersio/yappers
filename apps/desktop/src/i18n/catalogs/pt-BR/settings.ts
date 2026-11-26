@@ -262,6 +262,8 @@ export const settingsMessages = {
   noiseCredit:
     "A supressão de ruído por IA usa o RNNoise, de Jean-Marc Valin, Mozilla e Xiph.Org Foundation, por meio da biblioteca nnnoiseless de Joe Neeman (BSD-3-Clause).",
   noiseLicenseTrigger: "Licença do RNNoise",
+  stickersCreditTitle: "Figurinhas",
+  stickersCredit: (pack: string, author: string, license: string) => `${pack}: por ${author}, ${license}`,
   soundsCreditTitle: "Sons da interface",
   soundsCredit:
     "Os sons da interface são sintetizados com uma cópia adaptada do Cuelume, de Daniel Belyi, um conjunto selecionado de sons de interação em Web Audio (MIT).",

@@ -247,6 +247,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
     "Yapay zekâlı gürültü engelleme; Jean-Marc Valin, Mozilla ve Xiph.Org Foundation'ın " +
     "RNNoise'unu Joe Neeman'ın nnnoiseless kitaplığıyla kullanır (BSD-3-Clause).",
   noiseLicenseTrigger: "RNNoise lisansı",
+  stickersCreditTitle: "Çıkartmalar",
+  stickersCredit: (pack: string, author: string, license: string) => `${pack}: ${author} tarafından, ${license}`,
   soundsCreditTitle: "Arayüz sesleri",
   soundsCredit:
     "Arayüz sesleri, Daniel Belyi'nin Web Audio ile üretilen Cuelume ses kitaplığının " +

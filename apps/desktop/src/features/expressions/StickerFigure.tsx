@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { StickerImage } from "./StickerImage";
 import type { StickerBytesView } from "./useStickerBytes";
 import "./expressions.css";
 
@@ -30,7 +31,7 @@ export function StickerFigure({
       data-part="root"
       className="hub-has-scope hub-scope-sticker-message hub-has-part hub-part-root"
     >
-      <img src={view.url} alt={title} draggable={false} />
+      <StickerImage source={view.source} alt={title} />
     </figure>
   );
 }

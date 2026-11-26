@@ -41,8 +41,17 @@ export type StickerSendInput =
 export function expressionsImport(): Promise<ExpressionsSticker | null> {
   return invoke<unknown>("expressions_import").then((value) => {
     if (value === null) return null;
-    return parseSticker(value);
+    return parseSticker(value, "expressions_import");
   });
+}
+
+/**
+ * Stores one sticker of a pack bundled with the app so it sends like a
+ * personal sticker; the host refuses bytes that are not already canonical.
+ */
+export function expressionsStoreBuiltin(bytes: Uint8Array): Promise<ExpressionsSticker> {
+  return invoke<unknown>("expressions_store_builtin", { bytes: Array.from(bytes) }).then((value) =>
+    parseSticker(value, "expressions_store_builtin"));
 }
 
 export function expressionsDelete(stickerId: string): Promise<void> {
@@ -129,10 +138,10 @@ export function scopedGiphyRatingSet(spaceId: string, rating: "g" | "pg" | "pg-1
   return invoke<string>("scoped_giphy_rating_set", { spaceId, rating });
 }
 
-function parseSticker(value: unknown): ExpressionsSticker {
-  const body = record(value, "expressions_import");
-  exactKeys(body, ["stickerId", "title", "width", "height", "encodedBytes"], "expressions_import");
-  assertScopedId(body.stickerId, "expressions_import.stickerId");
+function parseSticker(value: unknown, command: string): ExpressionsSticker {
+  const body = record(value, command);
+  exactKeys(body, ["stickerId", "title", "width", "height", "encodedBytes"], command);
+  assertScopedId(body.stickerId, `${command}.stickerId`);
   return {
     stickerId: body.stickerId,
     title: typeof body.title === "string" ? body.title : "",
