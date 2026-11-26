@@ -251,6 +251,9 @@ pub(crate) struct RendezvousHandler {
     /// The friend accounts this attempt already queued a candidate of, with the newest address
     /// each answered from. One active candidate per holder; a later hint updates this map.
     holders: Arc<Mutex<BTreeMap<AccountId, HolderRoute>>>,
+    /// How many holders were admitted: the backup search steps its seal generation down only
+    /// after a long wait in which none was.
+    admitted: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// One friend's queued candidate: the newest proved address and whether a hint newer than the
@@ -282,9 +285,15 @@ impl RendezvousHandler {
                 secrets,
                 candidates,
                 holders: Arc::default(),
+                admitted: Arc::default(),
             },
             receiver,
         )
+    }
+
+    /// How many holders this handler has admitted so far.
+    pub(crate) fn admitted(&self) -> u64 {
+        self.admitted.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// #2: admits `holder`'s next hint again: its retrieve kept nothing, so its device may
@@ -345,7 +354,7 @@ impl RendezvousHandler {
         {
             return Err("restore hint binding");
         }
-        if !self.secrets.verify_holder_hint(hint, self.claimant) {
+        if !self.secrets.verify_holder_hint(hint, self.claimant, now_ms) {
             return Err("restore hint proof");
         }
         let destination = hub_net::endpoint_addr_from_hints(
@@ -377,6 +386,8 @@ impl RendezvousHandler {
         self.candidates
             .try_send((destination.clone(), hint.holder_account_id))
             .map_err(|_| "restore hint queue closed")?;
+        self.admitted
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         holders.insert(
             hint.holder_account_id,
             HolderRoute {
@@ -446,6 +457,7 @@ pub(crate) fn holder_hint(
         recovered_account_id: grant.owner,
         holder_account_id: grant.holder,
         restore_nonce: locator.nonce,
+        grant_expires_at_ms: grant.expires_at_ms,
         holder_endpoint_id: holder_endpoint,
         expires_at_ms: locator.expires_at_ms,
         direct_addresses,
@@ -646,33 +658,53 @@ pub(crate) fn accepted_contacts(
     Some(view.accepted_contacts().collect())
 }
 
-/// The accepted, unblocked contacts of `local` not yet sent a grant under `locator_key`; it
-/// forgets the sent rows of contacts no longer accepted.
+/// The grants due: the current seal generation, the expiry every grant of this pass carries,
+/// and the accepted, unblocked contacts of `local` not yet sent a grant that lasts past the
+/// renewal margin.
+///
+/// A contact that was sent a grant and is no longer an accepted, unblocked contact (an
+/// unfriend or a block) revokes every grant at once: the account moves to the next seal
+/// generation and every remaining friend is due a grant of it
+/// ([`hub_store::Store::rotate_restore_seal_generation`]). A former friend's grant then opens
+/// no locator a later restore seals, whatever its expiry.
 fn due_holders(
     app: &crate::HubApp,
     local: AccountId,
-    locator_key: [u8; 32],
-) -> Option<Vec<AccountId>> {
+    now_ms: u64,
+) -> Option<(u32, u64, Vec<AccountId>)> {
     let accepted = accepted_contacts(app, local)?;
-    let sent = app.store().restore_rendezvous_grants_sent().ok()?;
-    let stale = sent
+    let unblocked = |peer: &AccountId| {
+        app.account_block(local, *peer)
+            .is_ok_and(|block| block.is_none())
+    };
+    let mut sent = app.store().restore_rendezvous_grants_sent().ok()?;
+    if sent
         .keys()
-        .filter(|peer| !accepted.contains(peer))
-        .copied()
-        .collect::<Vec<_>>();
-    if !stale.is_empty() {
-        let _ = app.store().forget_restore_rendezvous_grants_sent(&stale);
+        .any(|peer| !accepted.contains(peer) || !unblocked(peer))
+    {
+        let generation = app.store().rotate_restore_seal_generation().ok()?;
+        tracing::info!(
+            generation,
+            "restore: a granted friend left; every remaining friend gets a new grant"
+        );
+        sent.clear();
     }
-    Some(
+    let generation = app.store().restore_seal_generation().ok()?;
+    let renew_before = hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_RENEW_BEFORE_MS;
+    let expires_at_ms =
+        now_ms.saturating_add(hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS);
+    Some((
+        generation,
+        expires_at_ms,
         accepted
             .into_iter()
-            .filter(|peer| sent.get(peer) != Some(&locator_key))
             .filter(|peer| {
-                app.account_block(local, *peer)
-                    .is_ok_and(|block| block.is_none())
+                sent.get(peer)
+                    .is_none_or(|expiry| *expiry <= now_ms.saturating_add(renew_before))
             })
+            .filter(unblocked)
             .collect(),
-    )
+    ))
 }
 
 /// Whether `peer` is an accepted, unblocked contact of `local`.
@@ -698,7 +730,8 @@ fn probe_grant(
         let _ = app.store().forget_restore_rendezvous_grant(peer);
         return None;
     }
-    hub_crypto::open_rendezvous_grant(device, &sealed).ok()
+    let grant = hub_crypto::open_rendezvous_grant(device, &sealed).ok()?;
+    (grant.expires_at_ms > hub_core::time::unix_now_ms_saturating()).then_some(grant)
 }
 
 /// Forgets the held grants whose owners are no longer accepted, unblocked contacts of `local`
@@ -745,6 +778,8 @@ pub(crate) const STARTUP_PROBE_DELAY: (Duration, Duration) =
 pub(crate) const LOOKUP_SPACING: Duration = Duration::from_secs(5);
 /// The most held grants a network start looks up.
 pub(crate) const MAX_STARTUP_PROBES: usize = 16;
+/// How often a running device of the owner republishes its parked locator record.
+const PARKED_REPUBLISH_EVERY: Duration = Duration::from_secs(60 * 60);
 /// #59: how often the locators of the friends whose backup this device holds are looked at.
 pub(crate) const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The random wait before a watch lookup: not tied to any event, so a short one.
@@ -880,10 +915,21 @@ async fn live_locator(
     registry: Arc<dyn ShortCodeRegistry>,
     grant: &RestoreRendezvousGrant,
 ) -> Result<Option<RestoreLocatorBody>, ShortCodeRegistryError> {
+    if grant.expires_at_ms <= hub_core::time::unix_now_ms_saturating() {
+        return Ok(None);
+    }
     let Some(packet) = registry.resolve_packet(&grant.locator_key).await? else {
         return Ok(None);
     };
     let record = restore_locator_record(&packet, &grant.locator_key)?;
+    if let Some(hub_crypto::RestoreRecordKind::Parked(_)) =
+        hub_crypto::restore_record_kind(&record.sealed)
+    {
+        // No restore runs. The owner signed this record; a friend keeps it on the relays, so
+        // a restore after the owner's last device went silent still reads its generation.
+        let _ = registry.publish_packet(&packet).await;
+        return Ok(None);
+    }
     let locator = hub_crypto::open_restore_locator(grant, &record.sealed)
         .map_err(|_| ShortCodeRegistryError::Corrupt)?;
     if locator.issued_at_ms != record.issued_at_ms {
@@ -928,7 +974,6 @@ async fn send_hint(
 /// does no work for grants; a contact accepted later in the session gets its grant at the next
 /// network start.
 pub(crate) struct GrantIssuer {
-    locator_key: [u8; 32],
     pending: Vec<SignedRestoreRendezvousGrant>,
 }
 
@@ -999,22 +1044,31 @@ impl GrantIssuer {
             return None;
         }
         let secrets = root.restore_rendezvous().ok()?;
-        let locator_key = secrets.locator_key();
-        let pending = due_holders(app, local, locator_key)?
+        let now_ms = hub_core::time::unix_now_ms_saturating();
+        let (generation, expires_at_ms, holders) = due_holders(app, local, now_ms)?;
+        // The parked record names the generation the friends are moving to, so a restore seals
+        // its locator for them alone; every start republishes it.
+        if app.store().restore_parked_packet().ok().flatten().is_none()
+            && let Ok(packet) = secrets.sign_generation_packet(generation, now_ms)
+        {
+            let _ = app.store().keep_restore_parked_packet(generation, &packet);
+        }
+        let pending = secrets
+            .grants_until(holders, expires_at_ms, generation)
             .into_iter()
-            .filter_map(|peer| secrets.grant_for(peer).ok())
             .filter_map(|grant| root.root().sign_restore_rendezvous_grant(grant).ok())
             .collect::<Vec<_>>();
-        (!pending.is_empty()).then_some(Self {
-            locator_key,
-            pending,
-        })
+        (!pending.is_empty()).then_some(Self { pending })
     }
 
     /// Whether an accepted, unblocked contact of `local` is still owed its grant under
     /// `locator_key`, read without the root, so a start opens the root only when one is.
-    pub(crate) fn due(app: &crate::HubApp, local: AccountId, locator_key: [u8; 32]) -> bool {
-        due_holders(app, local, locator_key).is_some_and(|holders| !holders.is_empty())
+    pub(crate) fn due(app: &crate::HubApp, local: AccountId, _locator_key: [u8; 32]) -> bool {
+        due_holders(app, local, hub_core::time::unix_now_ms_saturating()).is_some_and(
+            |(_, _, holders)| {
+                !holders.is_empty() || app.store().restore_parked_packet().ok().flatten().is_none()
+            },
+        )
     }
 
     /// Whether every grant went.
@@ -1042,7 +1096,6 @@ impl GrantIssuer {
             return Vec::new();
         };
         let mut queued = Vec::new();
-        let locator_key = self.locator_key;
         self.pending.retain(|signed| {
             let peer = signed.grant.holder;
             if !is_accepted_friend(app, local, peer) {
@@ -1064,7 +1117,7 @@ impl GrantIssuer {
                 Ok(delivery) => {
                     let _ = app
                         .store()
-                        .record_restore_rendezvous_grant_sent(peer, locator_key);
+                        .record_restore_rendezvous_grant_sent(peer, signed.grant.expires_at_ms);
                     app.signal_delivery_retry_for_new_work(local, peer);
                     queued.push(delivery);
                     false
@@ -1129,6 +1182,30 @@ impl FriendRecoveryDiscovery {
             };
             if let Some(app) = weak.upgrade() {
                 pass(&app, &mut grants);
+            }
+            // The owner keeps its parked record on the relays while a device of it runs.
+            let mut parked_at: Option<tokio::time::Instant> = None;
+            let mut republish_parked = |app: &crate::HubApp| {
+                let (Some(registry), Ok(Some(packet))) =
+                    (registry.clone(), app.store().restore_parked_packet())
+                else {
+                    return;
+                };
+                if parked_at.is_some_and(|at| at.elapsed() < PARKED_REPUBLISH_EVERY) {
+                    return;
+                }
+                parked_at = Some(tokio::time::Instant::now());
+                tokio::spawn(async move {
+                    if let Err(error) = registry.publish_packet(&packet).await {
+                        tracing::debug!(
+                            ?error,
+                            "restore: the parked locator record did not go out"
+                        );
+                    }
+                });
+            };
+            if let Some(app) = weak.upgrade() {
+                republish_parked(&app);
             }
             let mut schedule = ProbeSchedule::load(&data_dir, unix_now_ms_saturating());
             let mut queued = BTreeMap::<AccountId, (RestoreRendezvousGrant, ProbeCause)>::new();
@@ -1227,6 +1304,7 @@ impl FriendRecoveryDiscovery {
                     }
                     _ = watch.tick(), if registry.is_some() => {
                         let Some(app) = weak.upgrade() else { break };
+                        republish_parked(&app);
                         for peer in held_backup_owners(&app, local) {
                             if queued.len() < MAX_QUEUED_PROBES
                                 && !queued.contains_key(&peer)

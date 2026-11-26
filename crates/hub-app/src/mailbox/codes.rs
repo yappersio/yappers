@@ -9,8 +9,8 @@ use hub_core::{
     wire::Ed25519PublicKey,
 };
 use hub_crypto::{
-    EntropySource, PermanentCode, ShortCode, ShortCodePublisher, ShortCodeSecret, ShortTicket,
-    ShortTicketKind,
+    CodeSubject, EntropySource, PermanentCode, ShortCode, ShortCodePublisher, ShortCodeSecret,
+    ShortTicket, ShortTicketKind,
 };
 #[cfg(test)]
 mod tests;
@@ -178,6 +178,7 @@ pub fn seal_permanent(
         &lookup(code),
         secret,
         publisher,
+        CodeSubject::Account(discovery.account_id),
         &ticket(&exact, Some(expiry)),
         now,
         entropy,
@@ -213,6 +214,7 @@ pub fn seal_short(
         code,
         secret,
         publisher,
+        CodeSubject::Account(discovery.account_id),
         &ticket(&exact, Some(expiry)),
         entropy,
     )?)
@@ -244,7 +246,10 @@ fn opened_discovery(
     if opened.kind != ShortTicketKind::FriendInvite {
         return Err(CodeError::Binding);
     }
-    let _: FriendDiscovery = decode_canonical_body(&opened.ticket)?;
+    let discovery: FriendDiscovery = decode_canonical_body(&opened.ticket)?;
+    if opened.subject != CodeSubject::Account(discovery.account_id) {
+        return Err(CodeError::Binding);
+    }
     let mut verified = verify_discovery(local, CanonicalBytes::from_bytes(opened.ticket)?, pins)?;
     verified.work_bits = opened.friend_request_work_bits;
     Ok(verified)
