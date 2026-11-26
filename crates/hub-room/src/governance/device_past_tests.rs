@@ -486,3 +486,101 @@ fn a_loss_dated_before_the_grant_it_removes_is_refused() {
     assert_eq!(state.rejection_reason(backdated), Some(&refused));
     assert!(state.is_member(MEMBER), "the backdated kick took nothing");
 }
+
+/// ADR 0066 section 7: the owner voids a kick, which then takes nothing --
+/// the kicked member is a member again -- in every arrival order, and the
+/// fold agrees. Another member's void, and a void of a member's own leave,
+/// change nothing.
+#[test]
+fn the_owner_voids_a_loss_and_nobody_else_can() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 82, member_bits());
+    let (member, third) = join_both(&mut story);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member, third],
+    );
+    let void = |target| {
+        RoomScopedControlAction::loss_voided(&hub_core::room_scoped_control::RoomLossVoidedAction {
+            version: WireVersion::new(),
+            loss_operation_id: target,
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    story.tick();
+    let stranger_void = story.space_record(2, &void(kick), vec![kick]);
+    story.tick();
+    let owner_void = story.space_record(0, &void(kick), vec![kick]);
+    let leave = story.deny(
+        4,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        THIRD,
+        Some(third),
+        vec![owner_void],
+    );
+    story.tick();
+    let leave_void = story.space_record(0, &void(leave), vec![leave]);
+    let evaluator = assert_order_independent(&story, 82);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        kick,
+        no_effect(ScopedRejectReason::LossVoided),
+    );
+    assert_verdict_matches_fold(&evaluator, &state, owner_void, GovernanceVerdict::Effective);
+    assert!(
+        evaluator.state().is_member(MEMBER),
+        "the voided kick took nothing"
+    );
+    assert!(state.is_member(MEMBER));
+    assert!(!verdict(&evaluator, stranger_void).is_effective());
+    assert!(!verdict(&evaluator, leave_void).is_effective());
+    assert_eq!(
+        verdict(&evaluator, leave),
+        GovernanceVerdict::Effective,
+        "a leave is never voided"
+    );
+}
+
+/// Review G2: a manager's mask loss dated just after the genesis, naming the
+/// genesis alone, so that it takes `send_message` from every member's whole
+/// history. Every member refuses it, in every arrival order.
+#[test]
+fn a_mask_loss_backdated_to_the_genesis_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 83, member_bits());
+    let genesis = story.genesis;
+    let (member, third) = join_both(&mut story);
+    story.builder.step = 2_000_000;
+    let role = story.define_role(0, RoomPermissions::MANAGE_ROLES, vec![member, third]);
+    let assignment = story.assign(0, role, MEMBER, member, vec![role]);
+    story.builder.step = 4;
+    let control = RoomScopedControlAction::space_everyone_permissions_set(
+        &hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
+            version: WireVersion::new(),
+            permissions: RoomPermissions::VIEW_CHANNEL,
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    let backdated = story.space_record(3, &control, vec![genesis]);
+    let evaluator = assert_order_independent(&story, 83);
+    assert_eq!(
+        verdict(&evaluator, assignment),
+        GovernanceVerdict::Effective
+    );
+    // Naming only the genesis, it cannot name the assignment it relies on
+    // as its authority; naming it, it would be dated before what it names
+    // (`a_loss_dated_before_the_grant_it_removes_is_refused` proves that
+    // bound in the fold too). The evaluator, which every member judges by,
+    // refuses it in every arrival order.
+    assert!(matches!(
+        verdict(&evaluator, backdated),
+        GovernanceVerdict::Reject(_)
+    ));
+}

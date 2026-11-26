@@ -1090,6 +1090,9 @@ struct ScopedEnforcement {
     /// a denial or purge they race (adversarial review 2026-11-12, G1),
     /// whichever canonical order folds first.
     appointments: BTreeMap<RoomOperationId, ScopedRoleGrant>,
+    /// The losses the owner voided (ADR 0066 section 7), which a later pass
+    /// admits without effect though their voids come after them.
+    voided: BTreeSet<RoomOperationId>,
 }
 
 impl ScopedEnforcement {
@@ -1296,6 +1299,8 @@ pub struct ScopedSpaceState {
     /// as having happened.
     ineffective: BTreeMap<RoomOperationId, ScopedRejectReason>,
     rejected: BTreeMap<RoomOperationId, ScopedRejectReason>,
+    /// Every loss an effective owner's void names (ADR 0066 section 7).
+    voids: BTreeSet<RoomOperationId>,
 }
 
 impl ScopedSpaceState {
@@ -1369,6 +1374,7 @@ impl ScopedSpaceState {
             admitted: BTreeMap::new(),
             ineffective: BTreeMap::new(),
             rejected: BTreeMap::new(),
+            voids: BTreeSet::new(),
         }
     }
 
@@ -1973,13 +1979,32 @@ impl ScopedSpaceState {
 
     /// What a later pass of [`admit_enforcing`] enforces of this state.
     fn enforcement(&self) -> ScopedEnforcement {
+        // A voided loss is enforced by no later pass (ADR 0066 section 7).
+        fn kept<V: Clone>(
+            map: &BTreeMap<RoomOperationId, V>,
+            voids: &BTreeSet<RoomOperationId>,
+        ) -> BTreeMap<RoomOperationId, V> {
+            map.iter()
+                .filter(|(id, _)| !voids.contains(*id))
+                .map(|(id, value)| (*id, value.clone()))
+                .collect()
+        }
+        let mut roles = role_changes(&self.roles);
+        for role in roles.values_mut() {
+            role.writes.retain(|id, _| !self.voids.contains(id));
+            role.deletions.retain(|id, _| !self.voids.contains(id));
+        }
         ScopedEnforcement {
-            denials: self.denials.clone(),
-            roles: role_changes(&self.roles),
-            everyone_writes: self.everyone_writes.clone(),
-            override_writes: self.override_writes.clone(),
-            role_removals: self.role_removals.clone(),
-            access_revocations: self.access_revocations.clone(),
+            denials: kept(&self.denials, &self.voids),
+            roles,
+            everyone_writes: kept(&self.everyone_writes, &self.voids),
+            override_writes: self
+                .override_writes
+                .iter()
+                .map(|(key, writes)| (*key, kept(writes, &self.voids)))
+                .collect(),
+            role_removals: kept(&self.role_removals, &self.voids),
+            access_revocations: kept(&self.access_revocations, &self.voids),
             transfers: self.transfers.clone(),
             device_fixes: self.device_fixes.clone(),
             appointments: self
@@ -1988,7 +2013,17 @@ impl ScopedSpaceState {
                 .filter(|(_, grant)| grant.role_id.is_none())
                 .map(|(id, grant)| (*id, grant.clone()))
                 .collect(),
+            voided: self.voids.clone(),
         }
+    }
+
+    /// Whether `operation`, a loss, is one the owner voided (ADR 0066
+    /// section 7): its void is folded already, or a pass before saw it.
+    fn voided(&self, operation: &SignedRoomScopedOperation) -> bool {
+        let id = operation.unsigned.operation_id;
+        (self.voids.contains(&id) || self.enforced.voided.contains(&id))
+            && decode_room_scoped_control_action(operation)
+                .is_ok_and(|action| crate::governance::subject::is_loss(&action))
     }
 
     /// Test-only: the revocations the fold's last enforcement pass enforced
@@ -3127,7 +3162,13 @@ pub fn authorize_scoped_operation(
     match body.operation_kind {
         RoomOperationKind::GOVERNANCE => match authorize_governance(state, operation) {
             ScopedAuthorization::Admit => {
-                device_past(state, operation).unwrap_or(ScopedAuthorization::Admit)
+                match device_past(state, operation).unwrap_or(ScopedAuthorization::Admit) {
+                    // ADR 0066 section 7: a loss the owner voided takes nothing.
+                    ScopedAuthorization::Admit if state.voided(operation) => {
+                        ScopedAuthorization::NoEffect(ScopedRejectReason::LossVoided)
+                    }
+                    verdict => verdict,
+                }
             }
             verdict => verdict,
         },
@@ -3274,6 +3315,22 @@ fn authorize_governance(
         }
     }
     match decoded {
+        DecodedRoomScopedControlAction::LossVoided(void) => {
+            let Some(target) = state.admitted.get(&void.loss_operation_id) else {
+                return ScopedAuthorization::Pending {
+                    missing: vec![(operation.unsigned.id_body.scope, void.loss_operation_id)],
+                };
+            };
+            if !decode_room_scoped_control_action(target)
+                .is_ok_and(|action| crate::governance::subject::is_voidable(&action))
+            {
+                return ScopedAuthorization::Reject(ScopedRejectReason::LossNotVoidable);
+            }
+            if let Err(unowned) = state.owned_link(operation) {
+                return not_owner(unowned, ScopedRejectReason::LossVoidNotOwner);
+            }
+            ScopedAuthorization::Admit
+        }
         DecodedRoomScopedControlAction::DevicePastFixed(_) => {
             if validate_device_past_fixed_context(operation).is_err() {
                 return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDevicePastFix);
@@ -8534,6 +8591,9 @@ fn apply_admitted_governance(
         return;
     };
     match decoded {
+        DecodedRoomScopedControlAction::LossVoided(void) => {
+            state.voids.insert(void.loss_operation_id);
+        }
         DecodedRoomScopedControlAction::DevicePastFixed(fix) => {
             let device = (fix.subject_account_id, fix.device_id, fix.device_generation);
             let known = state.device_fixes.get(&device).cloned().unwrap_or_default();

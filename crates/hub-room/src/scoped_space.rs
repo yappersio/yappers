@@ -548,6 +548,13 @@ pub enum ScopedRejectReason {
     SpaceUpdatePermissionDenied,
     #[error("only the Space owner deletes the Space")]
     SpaceArchiveNotOwner,
+    /// ADR 0066 section 7: the Space owner voided this loss.
+    #[error("the Space owner voided this loss")]
+    LossVoided,
+    #[error("only the Space owner voids a loss")]
+    LossVoidNotOwner,
+    #[error("the void names no loss the owner may void")]
+    LossNotVoidable,
     #[error("issuer lacks pin_messages permission for pins")]
     PinPermissionDenied,
     #[error("unpin names no pin of its own channel in its causal past")]
@@ -743,6 +750,7 @@ impl ScopedRejectReason {
                 | Self::ChannelArchivePermissionDenied
                 | Self::SpaceUpdatePermissionDenied
                 | Self::SpaceArchiveNotOwner
+                | Self::LossVoidNotOwner
                 | Self::PinPermissionDenied
                 | Self::ReactionPermissionDenied
                 | Self::AttachPermissionDenied

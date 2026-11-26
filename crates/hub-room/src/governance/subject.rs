@@ -226,6 +226,18 @@ pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
     )
 }
 
+/// Whether the Space owner may void `action`, a loss (ADR 0066 section 7):
+/// any loss but a member's own leave and an ownership acceptance.
+pub fn is_voidable(action: &DecodedRoomScopedControlAction) -> bool {
+    is_loss(action)
+        && !matches!(action, DecodedRoomScopedControlAction::OwnershipAccepted(_))
+        && !matches!(
+            action,
+            DecodedRoomScopedControlAction::Denial(denial)
+                if denial.kind == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
+        )
+}
+
 /// Every operation id an action names.
 pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<RoomOperationId> {
     use DecodedRoomScopedControlAction as Action;
@@ -273,6 +285,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous.into_iter().collect(),
         Action::TargetInviteCreated(invite) => invite.ext.link.into_iter().collect(),
         Action::JoinLinkRevoked(revocation) => vec![revocation.link_operation_id],
+        Action::LossVoided(void) => vec![void.loss_operation_id],
         Action::SpaceSoundUpdated(update) => vec![update.sound_id],
         Action::SpaceSoundRemoved(removal) => vec![removal.sound_id],
         Action::SpaceCreated(_)
@@ -328,6 +341,7 @@ pub(super) fn subject_references(action: &DecodedRoomScopedControlAction) -> Vec
         // reads it depends on the link.
         Action::TargetInviteCreated(invite) => invite.ext.link.into_iter().collect(),
         Action::JoinLinkRevoked(revocation) => vec![revocation.link_operation_id],
+        Action::LossVoided(void) => vec![void.loss_operation_id],
         _ => Vec::new(),
     }
 }
@@ -503,7 +517,7 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::GovernanceCheckpoint(_) => vec![checkpoint_subject(channel)],
         // P-MODERATION-SCALE: a purge and a prune are events, writing no
         // subject; slow mode and the new-member wait are settings.
-        Action::MemberPurged(_) | Action::ContentPruned(_) => Vec::new(),
+        Action::MemberPurged(_) | Action::ContentPruned(_) | Action::LossVoided(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![field_of(ChannelField::SlowMode)?],
         Action::ChannelAppSet(_) => vec![field_of(ChannelField::App)?],
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],

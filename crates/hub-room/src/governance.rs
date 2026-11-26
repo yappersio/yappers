@@ -353,6 +353,7 @@ pub(crate) use subject::DerivedClock;
 /// Whether a record of this action gets a frontier when it becomes present:
 /// a loss, or a channel's record of one.
 pub use subject::is_loss as has_frontier;
+pub use subject::is_voidable;
 #[cfg(test)]
 pub(crate) use subject::{action_references, implied_subject_keys, limited_link};
 pub use view::GovernanceSnapshot;
@@ -714,6 +715,7 @@ pub(super) fn action_kind(
         Action::MemberPurged(_) => "MemberPurged",
         Action::DevicePastFixed(_) => "DevicePastFixed",
         Action::ContentPruned(_) => "ContentPruned",
+        Action::LossVoided(_) => "LossVoided",
         Action::ChannelSlowModeSet(_) => "ChannelSlowModeSet",
         Action::NewMemberWaitSet(_) => "NewMemberWaitSet",
         Action::JoinLinkCreated(_) => "JoinLinkCreated",

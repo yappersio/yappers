@@ -5191,6 +5191,15 @@ impl<'a> Ctx<'a> {
         } else {
             verdict
         };
+        // ADR 0066 section 7: a loss the owner voided takes nothing.
+        let verdict = if verdict.is_effective()
+            && subject::is_loss(&self.record(node).action)
+            && self.voided(node)
+        {
+            no_effect(ScopedRejectReason::LossVoided)
+        } else {
+            verdict
+        };
         match self.cuts.suppressed(node) {
             Some(reason) if verdict.is_effective() => no_effect(reason),
             // P-FORWARD-COMPAT slice 4: a rule this build cannot read may give
@@ -5205,6 +5214,27 @@ impl<'a> Ctx<'a> {
                 verdict => verdict,
             },
         }
+    }
+
+    /// Whether an effective void names the loss `node` (ADR 0066 section 7).
+    fn voided(&self, node: NodeId) -> bool {
+        self.bucket(Watch::LossVoids(self.record(node).id()))
+            .iter()
+            .any(|void| self.verdict(*void).is_effective())
+    }
+
+    /// ADR 0066 section 7: the owner's void of `loss`, a loss it may void.
+    fn loss_voided(&self, node: NodeId, loss: RoomOperationId) -> Judged<GovernanceVerdict> {
+        let Some(target) = self.lookup(loss) else {
+            return Err(unresolved());
+        };
+        if !subject::is_voidable(&self.record(target).action) {
+            return Ok(reject(ScopedRejectReason::LossNotVoidable));
+        }
+        if !self.standing(node)?.owner {
+            return Ok(self.not_owner(node, ScopedRejectReason::LossVoidNotOwner));
+        }
+        Ok(GovernanceVerdict::Effective)
     }
 
     /// Whether an admitted record this build cannot apply is critical
@@ -5531,6 +5561,7 @@ impl<'a> Ctx<'a> {
             }
             Action::MessagePinned(pin) => self.pinned(node, pin.message_create_operation_id),
             Action::MessageUnpinned(unpin) => self.unpinned(node, unpin.pin_operation_id),
+            Action::LossVoided(void) => self.loss_voided(node, void.loss_operation_id),
             Action::Denial(denial) => self.denial(
                 node,
                 denial.kind,

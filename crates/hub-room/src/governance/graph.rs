@@ -85,6 +85,8 @@ pub(super) enum Watch {
     /// reads them (round 11): a notification only, with no bucket; the
     /// evaluator touches it whenever the rules memo says they may change.
     IncarnationEnds(RoomOperationId),
+    /// Every void of one loss (ADR 0066 section 7).
+    LossVoids(RoomOperationId),
 }
 
 impl Watch {
@@ -3127,6 +3129,9 @@ impl Graph {
             }
             DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
                 touched.push(Watch::OwnershipOffer(close.offer_operation_id));
+            }
+            DecodedRoomScopedControlAction::LossVoided(void) => {
+                touched.push(Watch::LossVoids(void.loss_operation_id));
             }
             DecodedRoomScopedControlAction::Denial(denial)
                 if denial.subject_account_id != record.author() =>

@@ -23,7 +23,7 @@ pub use governance::{
     GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub, GovernanceVerdict,
     GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion, InsertReport,
     MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header,
-    governance_chain_ref, has_frontier,
+    governance_chain_ref, has_frontier, is_voidable,
 };
 /// The most operations one scoped admission or fold takes at once.
 pub const MAX_SCOPED_LOG_ACTIONS: usize = 10_000;

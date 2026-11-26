@@ -245,7 +245,7 @@ fn draft_writes(
             field: ChannelField::PermissionSync,
         }],
         Action::GovernanceCheckpoint(_) => vec![super::subject::checkpoint_subject(channel)],
-        Action::MemberPurged(_) | Action::ContentPruned(_) => Vec::new(),
+        Action::MemberPurged(_) | Action::ContentPruned(_) | Action::LossVoided(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![SubjectKey::ChannelField {
             channel_id: in_channel()?,
             field: ChannelField::SlowMode,
