@@ -16,11 +16,11 @@ use hub_core::{
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     ids::RoomId,
     room_operation::RoomOperationKind,
-    room_scope::RoomScopeKind,
+    room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::RoomChannelType,
 };
 
-use super::{ScopedRoomError, authoring, governance};
+use super::{ScopedRoomError, governance};
 use crate::HubApp;
 
 /// Deletes the update objects of every live app room of `room_id` this device never opened,
@@ -47,6 +47,7 @@ pub(super) fn drop_unopened_app_room_objects(
         return Ok(0);
     }
     let mut objects = Vec::new();
+    let mut deleted = 0;
     for scope in store.room_scoped_known_scopes(room_id)? {
         if scope.kind != RoomScopeKind::WRITER_LANE
             || !scope
@@ -55,20 +56,45 @@ pub(super) fn drop_unopened_app_room_objects(
         {
             continue;
         }
-        for operation in authoring::fetch_scope_operations(store, scope)? {
-            if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
-                continue;
-            }
-            let Ok(publication) = decode_scoped_channel_publication(&operation) else {
-                continue;
+        // The lane is walked in bounded pages of one read, never read whole: a busy room's
+        // lanes hold far more than a closure read may (`SCOPED_ROOM_WORK_LIMIT`).
+        let reader = store.room_scoped_durable_scope_reader(derive_room_scope_id(&scope)?)?;
+        let mut after = None;
+        loop {
+            let page = reader.operations_page(after, DROP_PAGE_OPERATIONS)?;
+            let Some(last) = page.last() else {
+                break;
             };
-            if publication.kind != ChannelPublicationKind::APP_UPDATE {
-                continue;
+            after = Some(last.unsigned.operation_id);
+            for operation in &page {
+                if let Some(digest) = app_update_object(operation) {
+                    objects.push(digest);
+                }
             }
-            if let Ok(digest) = derive_channel_object_commitment_digest(&publication.commitment) {
-                objects.push(digest);
+            // Deleted a page's worth at a time, so the list held stays bounded too.
+            if objects.len() >= DROP_PAGE_OPERATIONS {
+                deleted += store.delete_room_scoped_objects(&objects)?;
+                objects.clear();
             }
         }
     }
-    Ok(store.delete_room_scoped_objects(&objects)?)
+    deleted += store.delete_room_scoped_objects(&objects)?;
+    Ok(deleted)
+}
+
+/// How many lane operations one page of the walk reads.
+const DROP_PAGE_OPERATIONS: usize = 512;
+
+/// The update object `operation` publishes, when it is an app update.
+fn app_update_object(
+    operation: &hub_core::room_scoped_operation::SignedRoomScopedOperation,
+) -> Option<hub_core::ids::ChannelObjectCommitmentDigest> {
+    if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+        return None;
+    }
+    let publication = decode_scoped_channel_publication(operation).ok()?;
+    if publication.kind != ChannelPublicationKind::APP_UPDATE {
+        return None;
+    }
+    derive_channel_object_commitment_digest(&publication.commitment).ok()
 }

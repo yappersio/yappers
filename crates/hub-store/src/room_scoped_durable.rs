@@ -315,6 +315,45 @@ impl RoomScopedDurableScopeReader {
             operation_id,
         )?))
     }
+
+    /// At most `limit` of the scope's durable operations in operation-id order, after
+    /// `after` (from the first when `None`): one bounded page of a walk over the whole scope.
+    /// The page ends early when the scope does; an empty page means none is left.
+    pub fn operations_page(
+        &self,
+        after: Option<RoomOperationId>,
+        limit: usize,
+    ) -> Result<Vec<SignedRoomScopedOperation>, RoomScopedDurableStoreError> {
+        let start = operation_key(
+            self.scope_id,
+            after.unwrap_or_else(|| RoomOperationId::from_bytes([0; 32])),
+        );
+        let mut page = Vec::with_capacity(limit.min(256));
+        for row in self.table.range(start.as_slice()..)? {
+            if page.len() >= limit {
+                break;
+            }
+            let (key, value) = row?;
+            let key = key.value();
+            if key.len() != OPERATION_KEY_BYTES || key[..32] != *self.scope_id.as_bytes() {
+                break;
+            }
+            let operation_id = RoomOperationId::from_bytes(
+                key[32..]
+                    .try_into()
+                    .expect("an operation key ends in its 32-byte id"),
+            );
+            if after == Some(operation_id) {
+                continue;
+            }
+            page.push(decode_operation_row(
+                value.value(),
+                self.scope_id,
+                operation_id,
+            )?);
+        }
+        Ok(page)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
