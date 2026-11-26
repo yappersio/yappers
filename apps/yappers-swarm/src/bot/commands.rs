@@ -484,6 +484,35 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             .await?;
             Ok(json!({}))
         }
+        // Yapps realtime in a text channel (`--coverage app-live`).
+        "webxdc_live_join" => {
+            swarm_hooks::app_live::join(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("operationId")?,
+            )
+            .await?;
+            Ok(json!({}))
+        }
+        "webxdc_live_burst" => Ok(json!({
+            "sent": swarm_hooks::app_live::burst(
+                &bot.state,
+                &a.str("tag")?,
+                u32::try_from(a.u64_or("count", 1)).unwrap_or(u32::MAX),
+                a.u64_or("intervalMs", 0),
+                usize::try_from(a.u64_or("bytes", 0)).unwrap_or(usize::MAX),
+            )
+            .await?
+        })),
+        "webxdc_live_received" => Ok(json!({
+            "frames": swarm_hooks::app_live::received(&bot.state),
+            "seen": swarm_hooks::app_live::frames_seen(),
+        })),
+        "webxdc_live_leave" => {
+            swarm_hooks::app_live::leave(&bot.state);
+            Ok(json!({}))
+        }
         "poll_create" => poll_create(bot, &a).await,
         "poll_vote" => poll_vote(bot, &a).await,
         "poll_end" => poll_end(bot, &a).await,
@@ -2687,10 +2716,8 @@ mod catalog_reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let raw = directory.path().join("raw.json");
         std::fs::write(&raw, "[]").unwrap();
-        assert!(
-            read_mailbox_sources(&raw).is_err(),
-            "the pre-version array is refused"
-        );
+        // The product reads only the version 1 envelope; a bare list is refused.
+        assert!(read_mailbox_sources(&raw).is_err());
         let versioned = directory.path().join("versioned.json");
         std::fs::write(&versioned, r#"{"version":1,"value":[]}"#).unwrap();
         assert_eq!(

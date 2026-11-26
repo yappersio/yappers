@@ -449,6 +449,11 @@ fn rotating_current_set_from_operations<'a>(
                     payload.operation_body.as_slice(),
                 )
                 .is_ok())
+            || (kind == AccountOperationKind::READ_RECEIPTS
+                && decode_canonical_body::<hub_core::read_receipts::ReadReceipts>(
+                    payload.operation_body.as_slice(),
+                )
+                .is_ok())
         {
             let rank = (body.source_seq, id);
             features

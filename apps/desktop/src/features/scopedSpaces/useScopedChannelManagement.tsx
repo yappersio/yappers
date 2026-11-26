@@ -161,6 +161,7 @@ export function useScopedChannelManagement({
       <ScopedChannelEditDialog
         spaceId={spaceId}
         channel={editing.channel}
+        channels={channels}
         open={editing.open}
         onClose={() => setEditing((current) => (current === null ? null : { ...current, open: false }))}
       />

@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import { parseSpaceAttachmentSelection, type SpaceAttachmentSelection } from "./backend";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
 import type { Locale } from "../i18n/locale";
@@ -60,6 +61,71 @@ export interface WebxdcChannelInstance {
 
 /** A DM's or a channel's instance: what the card, the pane and App info show. */
 export type WebxdcAnyInstance = WebxdcInstance | WebxdcChannelInstance;
+
+/** One `[yappers.l10n.<lang>]` entry; either field may be absent and falls back to the base text. */
+export interface WebxdcManifestLocalized {
+  name: string | null;
+  description: string | null;
+}
+
+/** What a Yapp says about itself in `[yappers]` (`ManifestMetadata` in the host). */
+export interface WebxdcManifest {
+  description: string | null;
+  author: string | null;
+  /** An `https` address the host checked whole; shown as text, never opened by the card. */
+  homepage: string | null;
+  categories: string[];
+  l10n: Readonly<Record<string, WebxdcManifestLocalized>>;
+}
+
+const MANIFEST_KEYS = ["description", "author", "homepage", "categories", "l10n"] as const;
+const LOCALIZED_KEYS = ["name", "description"] as const;
+const MANIFEST_CATEGORIES = new Set(["games", "productivity", "social", "tools", "fun"]);
+
+function optionalText(value: unknown, field: string): string | null {
+  if (value === null) return null;
+  assertText(value, field);
+  return value;
+}
+
+/** A homepage is shown only as an `https` address; anything else is dropped. */
+function httpsText(value: string | null): string | null {
+  if (value === null) return null;
+  try {
+    return new URL(value).protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseWebxdcManifest(value: unknown): WebxdcManifest {
+  const dto = record(value, "Yapp manifest");
+  exactKeys(dto, MANIFEST_KEYS, "Yapp manifest");
+  const categories = array(dto.categories, "Yapp manifest categories");
+  if (categories.length > 5 || !categories.every((category) => typeof category === "string" && MANIFEST_CATEGORIES.has(category))) {
+    throw new BridgeValidationError("Yapp manifest categories are invalid");
+  }
+  const l10n = record(dto.l10n, "Yapp manifest l10n");
+  const localized: Record<string, WebxdcManifestLocalized> = Object.create(null);
+  for (const [language, entry] of Object.entries(l10n)) {
+    if (!/^[A-Za-z][A-Za-z0-9-]{1,34}$/u.test(language)) {
+      throw new BridgeValidationError("Yapp manifest language is invalid");
+    }
+    const text = record(entry, "Yapp manifest localized text");
+    exactKeys(text, LOCALIZED_KEYS, "Yapp manifest localized text");
+    localized[language] = {
+      name: optionalText(text.name, "Yapp manifest localized name"),
+      description: optionalText(text.description, "Yapp manifest localized description"),
+    };
+  }
+  return {
+    description: optionalText(dto.description, "Yapp manifest description"),
+    author: optionalText(dto.author, "Yapp manifest author"),
+    homepage: httpsText(optionalText(dto.homepage, "Yapp manifest homepage")),
+    categories: categories as string[],
+    l10n: localized,
+  };
+}
 
 /**
  * Webxdc S6: an app room's current pin (`WebxdcAppRoomPinDto`): the app, its version (the bundle
@@ -241,6 +307,15 @@ export async function webxdcInstances(peerAccountId: string): Promise<WebxdcInst
   return array(await invoke<unknown>("webxdc_instances", { peerAccountId }), "Mini app instances").map(parseWebxdcInstance);
 }
 
+/** The trust card's self-description, read from the exact bundle this device would run. */
+export async function webxdcManifest(instance: string, expectedBundleHash: string): Promise<WebxdcManifest> {
+  assertHexId(instance, "instance");
+  if (!SHA256.test(expectedBundleHash)) throw new BridgeValidationError("Yapp manifest hash is invalid");
+  return parseWebxdcManifest(await invoke<unknown>("webxdc_manifest", {
+    request: { instance, expectedBundleHash },
+  }));
+}
+
 /** Send one verified `.xdc` into a DM as a new instance. */
 export async function webxdcSendInstance(peerAccountId: string, fileName: string, bundle: Uint8Array): Promise<string> {
   assertScopedId(peerAccountId, "peerAccountId");
@@ -412,6 +487,162 @@ export function listenWebxdcSendRefused(onRefused: (refused: WebxdcSendRefused) 
   });
 }
 
+/** The host closed the open Yapp: it stopped responding (a loop, a crash, its renderer gone). */
+export const WEBXDC_UNRESPONSIVE_EVENT = "webxdc-unresponsive";
+/** The open Yapp's stored updates reached their quota: new updates are no longer saved here. */
+export const WEBXDC_STORAGE_FULL_EVENT = "webxdc-storage-full";
+
+/** The instance an unresponsive or storage-full event names. */
+export function parseWebxdcInstanceEvent(value: unknown): string {
+  const dto = record(value, "Yapp event");
+  exactKeys(dto, ["instance"], "Yapp event");
+  assertHexId(dto.instance, "Yapp event instance");
+  return dto.instance as string;
+}
+
+/** Hands on the instance of every well-formed `event`; a malformed one is ignored. */
+export function listenWebxdcInstanceEvent(
+  event: typeof WEBXDC_UNRESPONSIVE_EVENT | typeof WEBXDC_STORAGE_FULL_EVENT,
+  onEvent: (instance: string) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(event, (message) => {
+    let instance: string;
+    try {
+      instance = parseWebxdcInstanceEvent(message.payload);
+    } catch {
+      return;
+    }
+    onEvent(instance);
+  });
+}
+
+/** A phone's `importFiles`: the open Yapp asks the person for files from this device. */
+export const WEBXDC_IMPORT_REQUEST_EVENT = "webxdc-import-request";
+
+export interface WebxdcImportRequest {
+  instance: string;
+  id: string;
+  /** The system file input's `accept` entries: extensions (".ics") and MIME types. */
+  accept: string[];
+  multiple: boolean;
+  maxFiles: number;
+  maxFileBytes: number;
+  maxTotalBytes: number;
+}
+
+export function parseWebxdcImportRequest(value: unknown): WebxdcImportRequest {
+  const dto = record(value, "Yapp import request");
+  exactKeys(dto, ["instance", "id", "accept", "multiple", "maxFiles", "maxFileBytes", "maxTotalBytes"], "Yapp import request");
+  assertHexId(dto.instance, "Yapp import request instance");
+  if (typeof dto.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/u.test(dto.id)) {
+    throw new BridgeValidationError("Yapp import request id is invalid");
+  }
+  const accept = array(dto.accept, "Yapp import request accept");
+  if (accept.length > 64 || !accept.every((entry) => typeof entry === "string"
+    && /^(\.[A-Za-z0-9]+|[A-Za-z0-9.+*-]+\/[A-Za-z0-9.+*-]+)$/u.test(entry))) {
+    throw new BridgeValidationError("Yapp import request accept is invalid");
+  }
+  assertBoolean(dto.multiple, "Yapp import request multiple");
+  assertSafeCount(dto.maxFiles, "Yapp import request max files");
+  assertSafeCount(dto.maxFileBytes, "Yapp import request max file bytes");
+  assertSafeCount(dto.maxTotalBytes, "Yapp import request max total bytes");
+  return {
+    instance: dto.instance as string,
+    id: dto.id,
+    accept: accept as string[],
+    multiple: dto.multiple as boolean,
+    maxFiles: dto.maxFiles as number,
+    maxFileBytes: dto.maxFileBytes as number,
+    maxTotalBytes: dto.maxTotalBytes as number,
+  };
+}
+
+export function listenWebxdcImportRequest(onRequest: (request: WebxdcImportRequest) => void): Promise<UnlistenFn> {
+  return listen<unknown>(WEBXDC_IMPORT_REQUEST_EVENT, (message) => {
+    let request: WebxdcImportRequest;
+    try {
+      request = parseWebxdcImportRequest(message.payload);
+    } catch {
+      return;
+    }
+    onRequest(request);
+  });
+}
+
+/** Answers a phone import request with the picked files (none when the person cancelled). */
+export async function webxdcImportAnswer(
+  instance: string,
+  id: string,
+  files: readonly { name: string; data: string }[],
+): Promise<void> {
+  await invoke<unknown>("webxdc_import_answer", { request: { instance, id, files } });
+}
+
+/** Standard webxdc `sendToChat`: the host staged a draft for one conversation. */
+export const WEBXDC_DRAFT_EVENT = "webxdc-draft";
+
+export type WebxdcDraftTarget =
+  | { kind: "dm"; peerAccountId: string }
+  | { kind: "space"; spaceId: string; channelId: string };
+
+export interface WebxdcDraftEvent {
+  instance: string;
+  target: WebxdcDraftTarget;
+  text: string;
+  /** The file the app attached, already staged as this conversation's selection. */
+  selection: SpaceAttachmentSelection | null;
+}
+
+export function webxdcDraftKey(target: WebxdcDraftTarget): string {
+  return target.kind === "dm"
+    ? `dm:${target.peerAccountId}`
+    : `space:${target.spaceId}:${target.channelId}`;
+}
+
+export function parseWebxdcDraft(value: unknown): WebxdcDraftEvent {
+  const dto = record(value, "Yapp draft");
+  exactKeys(dto, ["instance", "target", "text", "selection"], "Yapp draft");
+  assertHexId(dto.instance, "Yapp draft instance");
+  assertText(dto.text, "Yapp draft text");
+  const target = record(dto.target, "Yapp draft target");
+  let parsedTarget: WebxdcDraftTarget;
+  if (target.kind === "dm") {
+    exactKeys(target, ["kind", "peerAccountId"], "Yapp draft target");
+    assertScopedId(target.peerAccountId, "Yapp draft peer");
+    parsedTarget = { kind: "dm", peerAccountId: target.peerAccountId };
+  } else if (target.kind === "space") {
+    exactKeys(target, ["kind", "spaceId", "channelId"], "Yapp draft target");
+    assertScopedId(target.spaceId, "Yapp draft Space");
+    assertScopedId(target.channelId, "Yapp draft channel");
+    parsedTarget = {
+      kind: "space",
+      spaceId: target.spaceId,
+      channelId: target.channelId,
+    };
+  } else {
+    throw new BridgeValidationError("Yapp draft target is invalid");
+  }
+  return {
+    instance: dto.instance,
+    target: parsedTarget,
+    text: dto.text,
+    selection: dto.selection === null ? null : parseSpaceAttachmentSelection(dto.selection),
+  };
+}
+
+/** Hands on every well-formed draft; a malformed event is ignored. */
+export function listenWebxdcDraft(onDraft: (draft: WebxdcDraftEvent) => void): Promise<UnlistenFn> {
+  return listen<unknown>(WEBXDC_DRAFT_EVENT, (event) => {
+    let draft: WebxdcDraftEvent;
+    try {
+      draft = parseWebxdcDraft(event.payload);
+    } catch {
+      return;
+    }
+    onDraft(draft);
+  });
+}
+
 /** Delete the instance on this device: its updates, its storage and its runner. */
 export async function webxdcRemoveInstance(instance: string): Promise<void> {
   assertHexId(instance, "instance");
@@ -444,14 +675,6 @@ export interface WebxdcCatalog {
   keyFingerprint: string;
 }
 
-export interface WebxdcCatalogBundle {
-  id: string;
-  name: WebxdcCatalogText;
-  version: string;
-  sha256: string;
-  size: number;
-  bytes: Uint8Array;
-}
 
 function localized(value: unknown, field: string): WebxdcCatalogText {
   const dto = record(value, field);
@@ -505,22 +728,3 @@ export async function webxdcCatalogFetch(acknowledgeIp: boolean): Promise<Webxdc
 }
 
 /** Download one app of the verified catalog; the host checks its signed size and SHA-256. */
-export async function webxdcCatalogDownload(appId: string): Promise<WebxdcCatalogBundle> {
-  const dto = record(await invoke<unknown>("webxdc_catalog_download", { request: { appId } }), "Catalog bundle");
-  assertText(dto.id, "Catalog bundle id");
-  assertText(dto.version, "Catalog bundle version");
-  if (typeof dto.sha256 !== "string" || !SHA256.test(dto.sha256)) throw new BridgeValidationError("Catalog bundle sha256 is invalid");
-  assertSafeCount(dto.size, "Catalog bundle size");
-  const bytes = array(dto.bytes, "Catalog bundle bytes");
-  if (bytes.length !== dto.size || !bytes.every((byte) => typeof byte === "number" && Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
-    throw new BridgeValidationError("Catalog bundle bytes are invalid");
-  }
-  return {
-    id: dto.id,
-    name: localized(dto.name, "Catalog bundle name"),
-    version: dto.version,
-    sha256: dto.sha256,
-    size: dto.size,
-    bytes: Uint8Array.from(bytes as number[]),
-  };
-}

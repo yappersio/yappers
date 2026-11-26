@@ -2758,26 +2758,30 @@ impl GovernanceState {
         })
     }
 
-    /// #214: the text channel that is `voice_channel_id`'s own chat for
-    /// `reader`, if any: the channel's declared chat, only while the
-    /// declaring channel is a live voice channel and the named channel is a
-    /// live text channel of this Space that `reader` reads. `None` when the
-    /// channel is not a voice channel, names none, or names a channel that
-    /// is unknown, archived, text-less or unreadable to `reader`.
+    /// #214: the text channel that is `channel_id`'s own chat for `reader`,
+    /// if any: the channel's declared chat, only while the declaring channel
+    /// is a live voice or app channel and the named channel is a live text
+    /// channel of this Space that `reader` reads. `None` when the channel is
+    /// neither, names none (an app channel's chat is off), or names a channel
+    /// that is unknown, archived, text-less or unreadable to `reader`.
     #[must_use]
-    pub fn voice_chat(
+    pub fn channel_chat(
         &self,
         reader: AccountId,
-        voice_channel_id: RoomChannelId,
+        channel_id: RoomChannelId,
     ) -> Option<RoomChannelId> {
         if self.is_archived() {
             return None;
         }
-        let voice = self.channel(voice_channel_id)?;
-        if voice.channel_type != RoomChannelType::VOICE || voice.archived.is_some() {
+        let owner = self.channel(channel_id)?;
+        if !matches!(
+            owner.channel_type,
+            RoomChannelType::VOICE | RoomChannelType::APP
+        ) || owner.archived.is_some()
+        {
             return None;
         }
-        let chat = voice.chat?;
+        let chat = owner.chat?;
         let text = self.channel(chat)?;
         if text.channel_type != RoomChannelType::TEXT || text.archived.is_some() {
             return None;
@@ -2798,6 +2802,17 @@ impl GovernanceState {
             return false;
         }
         self.channel_access(account_id, channel_id) == Some(RoomChannelAccessMode::READ_WRITE)
+    }
+
+    /// Whether the account's frames in a Yapp's live session of the text
+    /// channel count now: it has [`Self::typing_standing`] there and may send
+    /// messages in it. A reader without it may still listen.
+    #[must_use]
+    pub fn app_live_standing(&self, account_id: AccountId, channel_id: RoomChannelId) -> bool {
+        self.typing_standing(account_id, channel_id)
+            && self
+                .channel_permissions(account_id, channel_id)
+                .is_some_and(|mask| mask.contains(RoomPermissions::SEND_MESSAGE))
     }
 
     /// The incarnation the account writes under in the channel now: its

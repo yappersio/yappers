@@ -173,6 +173,13 @@ impl MailboxService for Service {
             authenticating: AtomicBool::new(false),
         }
     }
+    fn response_account(&self, session: &Session) -> Option<[u8; 32]> {
+        session
+            .actor
+            .lock()
+            .ok()
+            .and_then(|actor| actor.as_ref().map(|actor| *actor.allocation().as_bytes()))
+    }
     async fn handle(
         &self,
         session: &Session,

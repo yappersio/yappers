@@ -1,16 +1,28 @@
-// "Add app" (note 33, S4; docs/design/webxdc-catalog.md): a `.xdc` file from this device, or the
-// signed catalog. The catalog is never fetched before the person asks for it, and the GitHub
+// The Yapps picker (note 33, S4; round B): the official Yapps shipped inside the app (no network),
+// My Yapps (what this account added from the catalog, an add link or a file, with Update and
+// Remove), then a `.xdc` file from this device or the signed catalog. Picking one sends it into the
+// chat; a file or a catalog app is kept in My Yapps as well. The catalog: a `.xdc` file from this
+// device, or the signed catalog. The catalog is never fetched before the person asks for it, and the GitHub
 // notice comes first for an account that has not answered it (the host keeps that answer per
 // account). Catalog icons are never loaded: the window's policy keeps remote images out, so every
 // app shows the same local mark. "Add to this chat" downloads, the host verifies the signed size
 // and SHA-256, and the bytes go out as a new instance.
 
-import { ChevronRight, FileUp, LayoutGrid } from "lucide-react";
-import { useRef, useState, type ChangeEvent } from "react";
+import { ChevronRight, FileUp, LayoutGrid, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
-  webxdcCatalogDownload,
+  myYappsAddCatalog,
+  myYappsAddFile,
+  myYappsBundle,
+  myYappsList,
+  myYappsRemove,
+  myYappsUpdate,
+  type MyYapp,
+  type MyYappsList,
+} from "../../bridge/myYappsBridge";
+import {
   webxdcCatalogFetch,
   webxdcSendChannelInstance,
   webxdcSendInstance,
@@ -24,7 +36,7 @@ import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { rememberCatalogSource } from "./catalogSources";
 import { WebxdcAppIcon } from "./WebxdcCard";
@@ -86,7 +98,15 @@ export function WebxdcAddDialog() {
   const [step, setStep] = useState<Step>({ kind: "choose" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [yapps, setYapps] = useState<MyYappsList | null>(null);
   const file = useRef<HTMLInputElement | null>(null);
+  const open = chat !== null;
+  const reload = useCallback(() => {
+    void myYappsList().then(setYapps, () => setYapps({ official: [], yapps: [] }));
+  }, []);
+  useEffect(() => {
+    if (open) reload();
+  }, [open, reload]);
   if (chat === null) return null;
   const target = chat;
   const catalogText = (value: WebxdcCatalogText) => value[locale] ?? value.en;
@@ -103,6 +123,55 @@ export function WebxdcAddDialog() {
     close();
   }
 
+  /** Send a Yapp from the official list or My Yapps into the chat. */
+  async function sendKept(id: string, name: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const bundle = await myYappsBundle(id);
+      await sendApp(target, bundle.fileName, bundle.bytes, pin);
+      toast.show({ tone: "positive", title: text.pickerSent(name) });
+      close();
+    } catch (failure) {
+      setError(commandErrorMessage(locale, commandErrorCode(failure)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function update(yapp: MyYapp) {
+    setBusy(true);
+    setError(null);
+    try {
+      // A catalog source is checked against the catalog this account fetched last.
+      if (yapp.source.kind === "catalog") await webxdcCatalogFetch(false);
+      const outcome = await myYappsUpdate(yapp.id, false);
+      toast.show({
+        tone: "positive",
+        title: outcome.updated ? text.pickerUpdated(outcome.yapp.name) : text.pickerUpToDate(yapp.name),
+      });
+      reload();
+    } catch (failure) {
+      setError(commandErrorMessage(locale, commandErrorCode(failure)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(yapp: MyYapp) {
+    setBusy(true);
+    setError(null);
+    try {
+      await myYappsRemove(yapp.id);
+      toast.show({ tone: "info", title: text.pickerRemoved(yapp.name) });
+      reload();
+    } catch (failure) {
+      setError(commandErrorMessage(locale, commandErrorCode(failure)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function fromFile(event: ChangeEvent<HTMLInputElement>) {
     const input = event.currentTarget;
     const picked = input.files?.[0];
@@ -114,6 +183,8 @@ export function WebxdcAddDialog() {
       const bundle = new Uint8Array(await picked.arrayBuffer().catch(() => {
         throw { code: "webxdc_invalid_bundle" };
       }));
+      // Kept in My Yapps too, so it is in the picker next time.
+      await myYappsAddFile(picked.name, bundle);
       await sendApp(target, picked.name, bundle, pin);
       await sent(picked.name.replace(/\.xdc$/iu, ""));
     } catch (failure) {
@@ -143,12 +214,14 @@ export function WebxdcAddDialog() {
     setBusy(true);
     setError(null);
     try {
-      const bundle = await webxdcCatalogDownload(app.id);
-      const instance = await sendApp(target, `${app.id}.xdc`, bundle.bytes, pin);
+      // One verified download, kept in My Yapps, then sent from there.
+      const kept = await myYappsAddCatalog(app.id);
+      const bundle = await myYappsBundle(kept.id);
+      const instance = await sendApp(target, bundle.fileName, bundle.bytes, pin);
       if (instance !== null) rememberCatalogSource(instance, {
         appId: app.id,
-        version: bundle.version,
-        sha256: bundle.sha256,
+        version: kept.version ?? app.version,
+        sha256: app.sha256,
         keyFingerprint: catalog.keyFingerprint,
       });
       await sent(catalogText(app.name));
@@ -167,12 +240,78 @@ export function WebxdcAddDialog() {
     </p>
   );
 
-  let title: string = target.kind === "room" ? text.roomSetTitle(target.name) : text.addTitle;
+  let title: string = target.kind === "room" ? text.roomSetTitle(target.name) : text.yappsButton;
   let body;
   let footer = null;
   switch (step.kind) {
     case "choose":
       body = (
+        <>
+        {yapps === null ? (
+          <div {...scope("loading")}><HubLoading size="panel" label={text.catalogLoading} step={text.catalogLoading} /></div>
+        ) : (
+          <>
+            {yapps.official.length > 0 && (
+              <section {...scope("group")} aria-label={text.pickerOfficial}>
+                <h3 data-type="caption" {...scope("group-title")}>{text.pickerOfficial}</h3>
+                <ul {...scope("apps")}>
+                  {yapps.official.map((yapp) => (
+                    <li key={yapp.id}>
+                      <button type="button" {...scope("app")} disabled={busy}
+                        aria-label={text.pickerSend(yapp.name)} onClick={() => void sendKept(yapp.id, yapp.name)}
+                      >
+                        <WebxdcAppIcon />
+                        <span {...scope("app-text")}>
+                          <span data-type="label" dir="auto" {...scope("app-name")}>{yapp.name}</span>
+                          {yapp.description !== null && (
+                            <span data-type="caption" dir="auto" {...scope("app-line")}>{yapp.description}</span>
+                          )}
+                        </span>
+                        <span data-type="caption" data-numeric="" {...scope("app-size")}>{bytes(yapp.size)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            <section {...scope("group")} aria-label={text.pickerMine}>
+              <h3 data-type="caption" {...scope("group-title")}>{text.pickerMine}</h3>
+              {yapps.yapps.length === 0 ? (
+                <p data-type="caption" {...scope("group-empty")}>{text.pickerMineEmpty}</p>
+              ) : (
+                <ul {...scope("apps")}>
+                  {yapps.yapps.map((yapp) => (
+                    <li key={yapp.id} {...scope("mine")}>
+                      <button type="button" {...scope("app")} disabled={busy}
+                        aria-label={text.pickerSend(yapp.name)} onClick={() => void sendKept(yapp.id, yapp.name)}
+                      >
+                        <WebxdcAppIcon />
+                        <span {...scope("app-text")}>
+                          <span data-type="label" dir="auto" {...scope("app-name")}>{yapp.name}</span>
+                          <span data-type="caption" dir="auto" {...scope("app-line")}>
+                            {[yapp.version, bytes(yapp.size)].filter((part) => part !== null).join(" · ")}
+                          </span>
+                        </span>
+                      </button>
+                      {yapp.source.kind === "file" ? (
+                        // A file has no source to update from; its slot stays, so every row lines up.
+                        <span aria-hidden="true" {...scope("mine-gap")} />
+                      ) : (
+                        <HubIconButton label={text.pickerUpdate} size="sm" disabled={busy}
+                          icon={<RefreshCw aria-hidden="true" />} onClick={() => void update(yapp)}
+                        />
+                      )}
+                      <HubIconButton label={text.pickerRemove} size="sm" disabled={busy}
+                        icon={<Trash2 aria-hidden="true" />} onClick={() => void remove(yapp)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </>
+        )}
+        <h3 data-type="caption" {...scope("group-title")}>{text.pickerMore}</h3>
         <ul {...scope("choices")}>
           <li>
             <button type="button" {...scope("choice")} aria-busy={busy || undefined} disabled={busy}
@@ -198,6 +337,7 @@ export function WebxdcAddDialog() {
           </li>
           <input ref={file} type="file" accept=".xdc" hidden tabIndex={-1} onChange={(event) => void fromFile(event)} />
         </ul>
+        </>
       );
       break;
     case "privacy":

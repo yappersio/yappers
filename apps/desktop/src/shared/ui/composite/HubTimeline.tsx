@@ -31,7 +31,6 @@ import { measureElement as measureWithEngine, useVirtualizer } from "@tanstack/r
 import { ArrowDown } from "lucide-react";
 import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { isRendered } from "../../browser/isRendered";
 import { useDecor } from "../../theme/decorSlots";
 import { useAppearance } from "../../theme/useAppearance";
 import { announceMessage } from "../primitive/liveAnnouncer";
@@ -56,7 +55,6 @@ import {
   findRow,
   firstVisibleRow,
   isNavigationKey,
-  placeholdersAbove,
   inView,
   lastFocusableOf,
   lastRowOf,
@@ -83,6 +81,7 @@ import {
   groupIndexOf,
   heightScope,
   jumpPlan,
+  measuredHeight,
   mountedIndexes,
   pruneSettled,
   resolveAnchorIndex,
@@ -237,8 +236,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const currentLook = useRef(effective.look);
   currentLook.current = effective.look;
   const elements = useRef(new Map<string, HTMLLIElement>());
-  /** Group elements the browser has drawn at least once: skipped later, they keep that height. */
-  const drawn = useRef(new WeakSet<Element>());
   const [pill, setPill] = useState({ visible: false, count: 0 });
   const pillState = useRef(pill);
   const [viewportWidth, setViewportWidth] = useState(0);
@@ -350,9 +347,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     getItemKey: itemKey,
     estimateSize: (index) => heightCache.estimate(estimateScopeRef.current, itemKey(index)),
     measureElement: (element, entry, instance) => {
-      drawn.current.add(element);
-      const size = measureWithEngine(element, entry, instance);
       const key = element.dataset.key;
+      // Hidden (another Space or page shown), every group measures 0: the last real height stays.
+      const size = measuredHeight(measureWithEngine(element, entry, instance), viewportRef.current?.clientHeight ?? 0);
+      if (size === null) {
+        const index = Number(element.dataset.index);
+        return instance.measurementsCache[index]?.size ?? heightCache.estimate(estimateScopeRef.current, key ?? "");
+      }
       if (key !== undefined) heightCache.set(liveScope(), key, size);
       // Pinned, the newest message stays in view and the engine's offset follows the DOM's
       // (the DOM already holds any earlier adjustment, so none is carried over). Unpinned,
@@ -399,7 +400,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     return kept;
   }, [groups, groupKey, highlightIndex, keepMounted, focusedKey]);
 
-  // The group holding the reader's top row: kept mounted while windowed, drawn for real either way.
+  // The group holding the reader's top row: kept mounted while windowed.
   anchorIndex.current = resolveAnchorIndex(groups, anchor.current, groupKey, messageKeys);
   let slices: WindowSlice[];
   if (windowed) {
@@ -482,14 +483,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const { scrollTop, clientHeight } = metrics;
     const input = { hasOlder: more, status, scrollTop, clientHeight };
     if (!shouldLoadOlder(input)) return;
-    // Near the top by the layout's measure: only if no group there still stands at its placeholder
-    // height. When one is drawn, the content's resize asks again.
-    const viewport = viewportRef.current;
-    const list = listRef.current;
-    const wasDrawn = (item: Element) => drawn.current.has(item);
-    const placeholders =
-      viewport === null || list === null ? 0 : placeholdersAbove(viewport, list, wasDrawn);
-    if (!shouldLoadOlder({ ...input, placeholders })) return;
     olderRequested.current = true;
     loadOlder.current();
   }, []);
@@ -757,7 +750,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       recordAnchor(false);
       setViewportWidth(width);
       setListOrigin(list.offsetTop);
-      // A group drawn at last changes the content's height: the older-page decision runs again.
+      // A group that grew or shrank changes the content's height: the older-page decision runs again.
       requestOlder(metricsOf(viewport));
     });
     observer.observe(viewport);
@@ -776,6 +769,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       if (isNavigationKey(event)) intentAt.current = performance.now();
     };
     window.addEventListener("keydown", navigation, { capture: true, passive: true });
+    // Groups that arrived or grew while the timeline was hidden are measured again now that it
+    // shows: the engine's offsets come from the rows as they are drawn, not as they were.
+    if (virtualizer.options.enabled) {
+      for (const element of elements.current.values()) virtualizer.measureElement(element);
+    }
     if (stick.current.pinned) {
       scrollToBottom();
       reachNewest.current?.();
@@ -796,6 +794,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     };
   }, [
     applyHold,
+    virtualizer,
     scrollToBottom,
     syncEngine,
     recordAnchor,
@@ -952,23 +951,20 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   useEffect(() => stopJump, [stopJump]);
 
   // -------------------------------------------------------------------------
-  // Measuring unwindowed groups for the height cache. Groups that content-visibility
-  // skips report a placeholder, never their height, so they are not recorded.
+  // Measuring unwindowed groups for the height cache (the engine's estimates once windowing
+  // turns on). A hidden timeline measures 0 and records nothing.
 
   const measurer = useRef<ResizeObserver | null>(null);
   useEffect(() => {
     if (windowed) return undefined;
     const observer = new ResizeObserver((entries) => {
       const scope = liveScope();
+      const visibleHeight = viewportRef.current?.clientHeight ?? 0;
       for (const entry of entries) {
         const element = entry.target as HTMLLIElement;
         const key = element.dataset.key;
-        const size = entry.borderBoxSize[0]?.blockSize;
-        if (key === undefined || size === undefined) continue;
-        // content-visibility skips an item's contents, so its first child tells whether it rendered.
-        const first = element.firstElementChild;
-        if (first === null || !isRendered(first, { contentVisibilityAuto: true })) continue;
-        drawn.current.add(element);
+        const size = measuredHeight(entry.borderBoxSize[0]?.blockSize, visibleHeight);
+        if (key === undefined || size === null) continue;
         heightCache.set(scope, key, Math.round(size));
       }
     });
@@ -1121,7 +1117,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
                     onArrivalEnd={settleArrival}
                     register={registerItem}
                     holdPosition={holdPosition}
-                    anchored={slice.index === anchorIndex.current}
                   />
                 );
               })}

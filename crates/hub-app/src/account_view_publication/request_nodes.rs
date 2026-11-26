@@ -37,6 +37,9 @@ pub(super) fn reduce(
     peers: &BTreeMap<AccountId, std::sync::Arc<PeerContext>>,
     descriptor: &RelationshipDocumentIdBody,
 ) -> Result<Requests, AccountViewPublicationError> {
+    let evicted = store
+        .relationships()
+        .evicted_inbound_request(descriptor.owner_account, descriptor.peer_account)?;
     let mut output = Requests {
         local: Vec::new(),
         peer: Vec::new(),
@@ -49,6 +52,12 @@ pub(super) fn reduce(
             .map_or(&unavailable_manifests, |peer| &peer.manifests),
     );
     for request in requests {
+        // A request this device dropped locally to make fair room is not projected at all.
+        if request.sender == descriptor.peer_account
+            && evicted.is_some_and(|request_id| request_id == request.request_id)
+        {
+            continue;
+        }
         let local = request.sender == descriptor.owner_account;
         let governance = if local {
             Some(local_governance)

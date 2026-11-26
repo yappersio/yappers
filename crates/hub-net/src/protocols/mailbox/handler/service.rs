@@ -73,6 +73,7 @@ pub struct ResponseContext {
     get_ids: Arc<[CopyId]>,
     maximum: usize,
     budget: ConnectionBudget,
+    account: Option<[u8; 32]>,
     binding: Arc<()>,
 }
 impl ResponseContext {
@@ -82,6 +83,7 @@ impl ResponseContext {
         get_ids: Vec<CopyId>,
         maximum: usize,
         budget: &ConnectionBudget,
+        account: Option<[u8; 32]>,
     ) -> Self {
         Self {
             id,
@@ -89,6 +91,7 @@ impl ResponseContext {
             get_ids: get_ids.into(),
             maximum,
             budget: budget.clone(),
+            account,
             binding: Arc::new(()),
         }
     }
@@ -107,7 +110,7 @@ impl ResponseContext {
         .map_err(preparation_error)?;
         let permit = self
             .budget
-            .reserve(encoded.bytes())
+            .reserve(encoded.bytes(), self.account)
             .map_err(preparation_error)?;
         Ok(ServiceResponse {
             encoded,
@@ -159,6 +162,10 @@ pub trait MailboxService: Send + Sync + fmt::Debug + 'static {
     type Session: Send + Sync;
     /// Installs transport bindings only; authorization still requires Auth/proofs.
     fn session(&self, binding: SessionBinding) -> Self::Session;
+    /// Authenticated allocation whose fair response share this request uses, if any.
+    fn response_account(&self, _session: &Self::Session) -> Option<[u8; 32]> {
+        None
+    }
     /// Executes received work and prepares its charged reply before releasing
     /// scheduling admission. Request byte ownership must reach all blocking work.
     fn handle(
@@ -171,6 +178,9 @@ impl<S: MailboxService> MailboxService for Arc<S> {
     type Session = S::Session;
     fn session(&self, binding: SessionBinding) -> Self::Session {
         self.as_ref().session(binding)
+    }
+    fn response_account(&self, session: &Self::Session) -> Option<[u8; 32]> {
+        self.as_ref().response_account(session)
     }
     async fn handle(
         &self,

@@ -188,6 +188,8 @@ function intentKey(intent: AppOpenIntent): string {
       return `${intent.kind}:${intent.accountId}`;
     case "join-space":
       return `join-space:${intent.link}`;
+    case "add-yapp":
+      return `add-yapp:${intent.src}`;
   }
 }
 

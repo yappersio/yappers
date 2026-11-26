@@ -107,9 +107,9 @@ impl Default for LimitsSection {
     fn default() -> Self {
         Self {
             message_spacing_ms: 3_000,
-            messages_per_hour: 1_200,
+            messages_per_hour: 120,
             call_spacing_ms: 2_000,
-            calls_per_hour: 120,
+            calls_per_hour: 30,
         }
     }
 }
@@ -207,7 +207,7 @@ mod tests {
         );
         let config = GatewayConfig::parse(&text).unwrap();
         assert!(config.fcm.is_none());
-        assert_eq!(config.limits.messages_per_hour, 1_200);
+        assert_eq!(config.limits.messages_per_hour, 120);
         assert!(!config.mailboxes[&id].block);
         let blocked = "cd".repeat(32);
         let with_block =
@@ -228,7 +228,7 @@ mod tests {
         ))
         .expect("old or mistyped [limits] keys never stop the gateway");
         assert_eq!(old.limits.messages_per_hour, 600);
-        assert_eq!(old.limits.calls_per_hour, 120, "a zero keeps its default");
+        assert_eq!(old.limits.calls_per_hour, 30, "a zero keeps its default");
         assert_eq!(old.warnings.len(), 4, "{:?}", old.warnings);
         assert!(
             old.warnings

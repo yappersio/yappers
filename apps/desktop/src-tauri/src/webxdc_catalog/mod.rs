@@ -1,8 +1,8 @@
 //! The signed mini app catalog (lane `webxdc-apps`, S9). The renderer asks for
-//! the catalog only on a person's action; the host verifies one pinned Ed25519
-//! key, every bound and every URL before it returns anything, and a chosen
-//! `.xdc` is downloaded and hash-checked from the signed entry, never from a
-//! renderer-supplied URL.
+//! the catalog only on a person's action; the host verifies the signature
+//! under either pinned Ed25519 key (main or backup), every bound and every URL
+//! before it returns anything, and a chosen `.xdc` is downloaded and
+//! hash-checked from the signed entry, never from a renderer-supplied URL.
 //!
 //! This module owns no mini app runner code: verified bytes go to the existing
 //! `webxdc_open` command, and the S2 archive guards still apply there.
@@ -10,6 +10,9 @@
 mod fetch;
 mod format;
 mod key;
+mod link;
+
+pub(crate) use link::LinkedYapp;
 
 use std::sync::{Mutex, OnceLock};
 
@@ -20,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::account_host::Active;
 use crate::commands::CommandError;
 
-use self::format::{CatalogApp, CatalogAppView, CatalogError, Localized};
+use self::format::{CatalogApp, CatalogAppView, CatalogError};
 
 /// The verified list returned to the renderer.
 #[derive(Debug, Serialize)]
@@ -32,30 +35,11 @@ pub(crate) struct WebxdcCatalog {
 }
 
 /// The fetch request. `acknowledgeIp` is the renderer's record that the person
-/// saw the GitHub IP notice; the host remembers it for the app session.
+/// saw the IP notice; the host remembers it for the account.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CatalogFetchRequest {
     acknowledge_ip: bool,
-}
-
-/// The download request names only a signed app id, never a URL or hash.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CatalogDownloadRequest {
-    app_id: String,
-}
-
-/// The verified `.xdc`, ready for `webxdc_open`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WebxdcCatalogBundle {
-    id: String,
-    name: Localized,
-    version: String,
-    sha256: String,
-    size: u64,
-    bytes: Vec<u8>,
 }
 
 struct FetchedCatalog {
@@ -131,7 +115,7 @@ pub(crate) async fn webxdc_catalog_fetch(
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("account_no_open"))?;
-    if key::pinned_key().is_none() {
+    if key::pinned_keys().is_empty() {
         return Err(command_error(CatalogError::NotConfigured));
     }
     let confirmed = if request.acknowledge_ip {
@@ -139,10 +123,13 @@ pub(crate) async fn webxdc_catalog_fetch(
     } else {
         state.webxdc_catalog_ip_confirmed()
     };
+    let min_generation = state.webxdc_catalog_generation();
     let pending = session()
-        .with_confirmation(confirmed, fetch::fetch_catalog)
+        .with_confirmation(confirmed, || fetch::fetch_catalog(min_generation))
         .map_err(command_error)?;
-    let (apps, catalog_sha256, key_fingerprint) = pending.await.map_err(command_error)?;
+    let (verified, catalog_sha256, key_fingerprint) = pending.await.map_err(command_error)?;
+    state.accept_webxdc_catalog_generation(verified.generation);
+    let apps = verified.apps;
     let view = WebxdcCatalog {
         apps: apps.iter().map(CatalogAppView::from).collect(),
         catalog_sha256,
@@ -152,13 +139,12 @@ pub(crate) async fn webxdc_catalog_fetch(
     Ok(view)
 }
 
-/// Download one app from the signed entry and verify its exact size and SHA-256
-/// before returning any bytes.
-#[tauri::command]
-pub(crate) async fn webxdc_catalog_download(
-    state: Active,
-    request: CatalogDownloadRequest,
-) -> Result<WebxdcCatalogBundle, CommandError> {
+/// My Yapps: download one app of the catalog this account fetched, verified against its signed
+/// entry. Answers the app id, version and bytes.
+pub(crate) async fn download_catalog_app(
+    state: &crate::state::DesktopState,
+    app_id: &str,
+) -> Result<(String, String, Vec<u8>), CommandError> {
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("account_no_open"))?;
@@ -166,22 +152,35 @@ pub(crate) async fn webxdc_catalog_download(
         return Err(command_error(CatalogError::PrivacyRequired));
     }
     let app = session()
-        .stored_app(account, &request.app_id)
+        .stored_app(account, app_id)
         .map_err(command_error)?;
     check_downloadable(&app).map_err(command_error)?;
     let bytes = fetch::download_app(&app).await.map_err(command_error)?;
-    Ok(WebxdcCatalogBundle {
-        id: app.id,
-        name: app.name,
-        version: app.version,
-        sha256: app.sha256,
-        size: app.size,
-        bytes,
-    })
+    Ok((app.id, app.version, bytes))
+}
+
+/// The add link's source (`yappers://yapps/add?src=`): refused before any request unless it is
+/// a yappers.io update document or bundle, and only after this account answered the IP notice.
+pub(crate) async fn fetch_link(
+    state: &crate::state::DesktopState,
+    src: &str,
+    acknowledge_ip: bool,
+) -> Result<LinkedYapp, CommandError> {
+    link::link_kind(src).map_err(|_| CommandError::from_code("webxdc_link_invalid"))?;
+    let confirmed = if acknowledge_ip {
+        state.confirm_webxdc_catalog_ip()
+    } else {
+        state.webxdc_catalog_ip_confirmed()
+    };
+    if !confirmed {
+        return Err(command_error(CatalogError::PrivacyRequired));
+    }
+    link::fetch_link(src).await.map_err(command_error)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::format::Localized;
     use super::*;
 
     fn account(seed: u8) -> AccountId {
@@ -199,13 +198,13 @@ mod tests {
                 ("en".to_owned(), "A shared list.".to_owned()),
                 ("tr".to_owned(), "Ortak bir liste.".to_owned()),
             ])),
-            icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icon.png".to_owned(),
+            icon: "https://yappers.io/yapps/icons/checklist.png".to_owned(),
             version: "1.0.0".to_owned(),
-            url: "https://github.com/yappers/yappers-apps/releases/download/v1/a.xdc".to_owned(),
+            url: "https://yappers.io/yapps/a.xdc".to_owned(),
             sha256: "a".repeat(64),
             size: 1,
             licence: "MIT".to_owned(),
-            source: "https://github.com/yappers/yappers-apps".to_owned(),
+            source: "https://github.com/yappersio/yappers-official-yapps".to_owned(),
             min_api: 1,
         }
     }

@@ -526,6 +526,33 @@ pub enum RoomScopedFrameKind {
         state: crate::space_wake::SpaceWakeRegisteredState,
         ext: OpaqueExtensions,
     },
+    /// Yapps realtime in a group or Space text channel: the sender's device
+    /// takes part in the live session of the app instance `instance` of
+    /// `channel` under `live_id` (`on`), or left it. Unsigned and never
+    /// forwarded: it speaks for the session's own peer alone, and a receiver
+    /// forgets it after `VIEWING_EXPIRY_MS` unless it is renewed.
+    AppLive {
+        channel: RoomChannelId,
+        instance: WebxdcInstanceId,
+        live_id: [u8; 16],
+        on: bool,
+    },
+    /// Asks the receiver which accounts it knows to be live in `instance`.
+    AppLiveQuery {
+        channel: RoomChannelId,
+        instance: WebxdcInstanceId,
+    },
+    /// The answer to one `AppLiveQuery`: 0 to 16 strictly ascending accounts
+    /// the receiver knows to be live in `instance`.
+    AppLivePeers {
+        channel: RoomChannelId,
+        instance: WebxdcInstanceId,
+        accounts: RoomScopedAppLivePeers,
+    },
+    /// One app frame of a live session, signed by its sender's device; its
+    /// `join_id` carries the sender's `live_id`. Forwarded unchanged between
+    /// devices live in the same instance, never stored.
+    AppLiveData(AppRealtimeFrame),
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -1303,6 +1330,36 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::AppLive {
+                channel,
+                instance,
+                live_id,
+                on: _,
+            } => {
+                if all_zero(channel.as_bytes()) || all_zero(instance) || all_zero(live_id) {
+                    return Err(RoomScopedSessionShapeError::InvalidAppLive);
+                }
+                Ok(())
+            }
+            Self::AppLiveQuery { channel, instance } => {
+                if all_zero(channel.as_bytes()) || all_zero(instance) {
+                    return Err(RoomScopedSessionShapeError::InvalidAppLive);
+                }
+                Ok(())
+            }
+            Self::AppLivePeers {
+                channel,
+                instance,
+                accounts,
+            } => {
+                if all_zero(channel.as_bytes()) || all_zero(instance) {
+                    return Err(RoomScopedSessionShapeError::InvalidAppLive);
+                }
+                validate_account_list(accounts.as_slice(), true)
+            }
+            Self::AppLiveData(frame) => frame
+                .validate_shape()
+                .map_err(|_| RoomScopedSessionShapeError::InvalidAppLive),
             Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
         }
     }

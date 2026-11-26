@@ -66,13 +66,18 @@ pub const WEBXDC_UPDATE_SPACING_MS: u64 = 1_000;
 /// The most stored updates one read of an instance returns.
 pub const WEBXDC_UPDATE_PAGE: usize = 2_000;
 
-/// The most updates one instance keeps. Past it the oldest rows go first, so a remote author
-/// cannot fill the disk with an endless state log.
-pub const WEBXDC_UPDATES_PER_INSTANCE: u64 = 2_000;
-
-/// The most sealed bytes one instance's stored updates keep. The count bound is the usual
-/// limit; this one stops a stream of maximum-size payloads sooner.
+/// The byte quota of one instance's stored updates (sealed). The log is replicated, so it is
+/// never cut at its head (every device would cut a different prefix): past the quota the host
+/// stops admitting new updates for the instance and says so, and nothing stored is deleted.
+/// A later build may let an app mark a checkpoint update, so a host keeps the newest checkpoint
+/// and everything not causally before it ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]).
 pub const WEBXDC_UPDATE_BYTES_PER_INSTANCE: u64 = 32 * 1024 * 1024;
+
+/// Reserved ext-region field of a signed app update (P-FORWARD-COMPAT, `codec.rs`): the author
+/// marks the update a checkpoint, a payload that is the whole state as of the updates its `seen`
+/// vector names. Even, so ignorable: a host that does not know it keeps every row, which is
+/// always safe. No host writes or reads it yet; a later build adds the rule additively.
+pub const WEBXDC_UPDATE_EXT_CHECKPOINT: u16 = 4;
 
 /// Whether an update of per-device `sequence`, signed at `signed_at_ms`, keeps
 /// the pace of an instance created at `anchor_ms` (see
@@ -248,7 +253,8 @@ impl WebxdcSeen {
 /// payload, the summary and the causal set the author had seen. The author
 /// itself is never in the body; every receiver takes it from the signed
 /// packet or lane. `ext` field 2 is reserved for future host attestations
-/// (`update.yappers.host`); the 0.0.2 host writes no field there.
+/// (`update.yappers.host`) and field 4 for the checkpoint mark
+/// ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]); the 0.0.2 host writes neither.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessageAppUpdate {
     pub version: WireVersion,

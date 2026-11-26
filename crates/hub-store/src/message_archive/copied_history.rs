@@ -63,10 +63,11 @@ enum Effect {
     Read(u64),
     /// #182: a friend device's local share decision.
     ShareDecision(hub_core::dm_history_share::DmHistoryShareDecision),
-    /// Note 33, S3: one mini app state update from this account's own device, with the
-    /// receiving device's sealing key (review H4).
+    /// Note 33, S3: one mini app state update, by this account or its peer, with its original
+    /// author (Yapps lane 2) and the receiving device's sealing key (review H4).
     AppUpdate {
-        update: hub_core::webxdc::DirectMessageAppUpdate,
+        entry: hub_core::dm_history::DmHistoryAppUpdate,
+        instance: hub_core::webxdc::WebxdcInstanceId,
         key: hub_crypto::WebxdcStorageKey,
     },
 }
@@ -276,19 +277,26 @@ fn prepare_copied_history_with(
             }
         }
         DecodedDmHistoryEntry::ShareDecision(decision) => Effect::ShareDecision(decision.clone()),
-        DecodedDmHistoryEntry::AppUpdate(update) => {
-            update
+        DecodedDmHistoryEntry::AppUpdate(entry) => {
+            entry
                 .validate_shape()
                 .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
-            if let Ok(Some(record)) = store
-                .webxdc_state()
-                .instance(source.account, &update.instance)
+            // Only the two sides of this conversation author its app's updates.
+            if entry.author_account != source.account && entry.author_account != source.peer {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            let instance = entry
+                .update()
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?
+                .instance;
+            if let Ok(Some(record)) = store.webxdc_state().instance(source.account, &instance)
                 && record.dm_peer() != Some(source.peer)
             {
                 return Err(MessageArchiveStoreError::InvalidPlaintext);
             }
             Effect::AppUpdate {
-                update: update.clone(),
+                entry: entry.clone(),
+                instance,
                 key: hub_crypto::WebxdcStorageKey::for_device(device),
             }
         }
@@ -312,7 +320,7 @@ impl PreparedCopiedHistory {
     /// Note 33, S3: the mini app instance this effect moves.
     pub(crate) fn app_update(&self) -> Option<hub_core::webxdc::WebxdcInstanceId> {
         match &self.effect {
-            Effect::AppUpdate { update, .. } => Some(update.instance),
+            Effect::AppUpdate { instance, .. } => Some(*instance),
             _ => None,
         }
     }
@@ -445,20 +453,13 @@ pub(crate) fn apply_copied_history_in_write(
             decision,
         )
         .map_err(MessageArchiveStoreError::from)?,
-        Effect::AppUpdate { update, key } => matches!(
-            crate::webxdc_state::append_update_in_write(
+        Effect::AppUpdate { entry, key, .. } => matches!(
+            crate::webxdc_state::apply_copied_update_in_write(
                 write,
                 key,
                 source.account,
-                &update.instance,
-                source.account,
-                source.sibling,
-                update.serial,
-                update.payload.as_slice().to_vec(),
-                update.summary.as_str().to_owned(),
-                update.seen.as_slice().to_vec(),
+                entry,
                 source.admitted_at_ms,
-                None,
             )?,
             crate::WebxdcUpdateOutcome::Inserted { .. }
         ),

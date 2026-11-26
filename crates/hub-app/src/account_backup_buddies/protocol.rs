@@ -246,8 +246,18 @@ fn admit(
             .retrieve
             .as_ref()
             .ok_or(BackupExchangeError::Invalid)?;
-        verify_backup_retrieve(retrieve, remote, local_endpoint)
+        verify_backup_retrieve(retrieve, remote, local_endpoint, now_ms)
             .map_err(|_| BackupExchangeError::Unauthorized)?;
+        let keep = hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS
+            + hub_core::limits::ALLOWED_CLOCK_SKEW_MS * 2;
+        if !hub_crypto::replay::consume_signed_request(
+            retrieve.unsigned.owner,
+            *retrieve.root_signature.as_bytes(),
+            now_ms,
+            keep,
+        ) {
+            return Err(BackupExchangeError::Unauthorized);
+        }
         let owner = retrieve.unsigned.owner;
         return Ok(match request.kind {
             BackupBuddyRequestKind::RELINK => Admitted::Relink { owner },
@@ -666,7 +676,13 @@ fn root_signed_request(
             holder_endpoint_id: IrohEndpointId::from_bytes(*candidate.id.as_bytes()),
             claimant_endpoint_id: claimant,
             nonce,
-            ext: OpaqueExtensions::default(),
+            ext: hub_core::account_backup_buddy::BackupRetrieveExt {
+                expires_at_ms: Some(
+                    hub_core::time::unix_now_ms_saturating()
+                        + hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS,
+                ),
+                ..Default::default()
+            },
         })
         .map_err(|_| BackupExchangeError::Invalid)?;
     Ok(request(kind, None, nonce, 0, Some(signed)))

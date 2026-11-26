@@ -5,31 +5,10 @@ use hub_desktop_lib::runtime_mailbox::EndpointHint;
 pub use hub_desktop_lib::runtime_mailbox::HINTS_ENV;
 use hub_mailbox::hosting::{HostIdentity, HostedService, ServeOptions};
 use hub_net::{EndpointMode, RelayChoice};
-use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-const CATALOG_VERSION: u32 = hub_app::mailbox::configuration::catalog::CATALOG_FILE_VERSION;
-
-/// The current catalog envelope; the reader refuses the one-time pre-version array.
-fn catalog_document(sources: &(impl serde::Serialize + ?Sized)) -> Result<Vec<u8>, String> {
-    serde_json::to_vec_pretty(&json!({"version": CATALOG_VERSION, "value": sources}))
-        .map_err(|error| error.to_string())
-}
-
-/// The sources of a current catalog file, as JSON values for a combined catalog.
-fn read_catalog_values(path: &Path) -> Result<Vec<Value>, String> {
-    let sources = hub_app::mailbox::configuration::catalog::read(path)
-        .map_err(|error| format!("{error:?}"))?
-        .ok_or_else(|| format!("missing catalog {}", path.display()))?;
-    serde_json::to_value(sources)
-        .map_err(|error| error.to_string())?
-        .as_array()
-        .cloned()
-        .ok_or_else(|| "catalog is not an array".to_owned())
-}
 
 pub async fn start(
     directory: &Path,
@@ -75,7 +54,12 @@ async fn start_named(
         },
     ];
     let path = directory.join("catalog.json");
-    std::fs::write(&path, catalog_document(&catalog)?).map_err(|error| error.to_string())?;
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "value": catalog }))
+            .map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
     eprintln!("local mailbox {} ({mode:?})", service.endpoint_addr().id);
     Ok((service, path))
 }
@@ -146,10 +130,16 @@ async fn start_pair_bound(
             return Err(error);
         }
     };
-    let mut sources = read_catalog_values(&ap)?;
-    sources.extend(read_catalog_values(&bp)?);
+    let mut sources = catalog_values(&ap)?;
+    let other = catalog_values(&bp)?;
+    sources.extend(other);
     let path = directory.join("catalog.json");
-    std::fs::write(&path, catalog_document(&sources)?).map_err(|e| e.to_string())?;
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({ "version": 1, "value": sources }))
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     Ok((Pair(a, b), path))
 }
 pub fn pair_hints(pair: &Pair) -> Result<String, String> {
@@ -225,6 +215,14 @@ pub async fn serve(directory: &Path) -> Result<(), String> {
         result.and(shutdown)
     }
     .await
+}
+
+/// The sources of a catalog file written in the product's version 1 envelope.
+fn catalog_values(path: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    serde_json::from_value(envelope["value"].clone()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

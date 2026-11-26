@@ -172,7 +172,10 @@ impl RoomMemberProfileCardUnsigned {
             return Err(RoomMemberProfileCardShapeError::InvalidProfileRevision);
         }
         let name = self.display_name.as_str();
-        if name.is_empty() || name.chars().any(char::is_control) {
+        if name.is_empty()
+            || name.chars().any(char::is_control)
+            || name.chars().any(crate::display_text::is_bidi_control)
+        {
             return Err(RoomMemberProfileCardShapeError::InvalidDisplayName);
         }
         if self.issued_at_ms == 0 {

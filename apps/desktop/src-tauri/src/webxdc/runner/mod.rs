@@ -84,6 +84,10 @@ pub(crate) struct Availability {
 /// updating Android System WebView from Google Play fixes it.
 pub(crate) const WEBVIEW_OUTDATED: &str = "webview_outdated";
 
+/// Android: the system is older than Android 11, which a Yapp's out-of-process view needs
+/// (`WebxdcRunnerPlugin.kt`); nothing the person can update in an app store fixes it.
+pub(crate) const ANDROID_OUTDATED: &str = "android_outdated";
+
 impl Availability {
     pub(super) const fn yes() -> Self {
         Self {
@@ -105,6 +109,7 @@ impl Availability {
     fn open_error(&self) -> CommandError {
         match self.code {
             Some(WEBVIEW_OUTDATED) => CommandError::from_code("webxdc_webview_outdated"),
+            Some(ANDROID_OUTDATED) => CommandError::from_code("webxdc_android_outdated"),
             _ => CommandError::from_code("webxdc_unavailable"),
         }
     }
@@ -173,6 +178,9 @@ struct OpenMeta {
     /// app's own files).
     blocked_loads: u64,
     visible: bool,
+    /// When the view last became visible (or opened): the watchdog's clock starts here, since a
+    /// hidden page's timers are throttled and its beats may pause.
+    shown_at: std::time::Instant,
     native_visible: bool,
     data_dir_removed: Option<bool>,
     in_private: Option<bool>,
@@ -196,6 +204,14 @@ struct OpenMeta {
 fn lock_host(host: &Mutex<HostState>) -> MutexGuard<'_, HostState> {
     host.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The engine reported the view's renderer gone (crashed, killed or unresponsive): the watchdog
+/// closes the view on its next check.
+#[cfg_attr(not(any(windows, mobile, test)), allow(dead_code))]
+fn mark_renderer_gone(host: &Mutex<HostState>) {
+    let host = lock_host(host);
+    lock_bridge(&host.bridge).renderer_gone = true;
 }
 
 fn lock_bridge(bridge: &Mutex<BridgeState>) -> MutexGuard<'_, BridgeState> {
@@ -450,9 +466,44 @@ impl RunnerSlot {
     fn record_visibility(&self, visible: bool, native: bool) {
         let mut host = lock_host(&self.host);
         if let Some(meta) = host.meta.as_mut() {
+            if visible && !meta.visible {
+                meta.shown_at = std::time::Instant::now();
+            }
             meta.visible = visible;
             meta.native_visible = native;
         }
+    }
+
+    /// What the watchdog reads of the view open for `instance`, or `None` once another view or
+    /// none is open.
+    pub(crate) fn watch(&self, instance: &str) -> Option<WatchState> {
+        let host = lock_host(&self.host);
+        let meta = host
+            .meta
+            .as_ref()
+            .filter(|meta| meta.instance == instance)?;
+        let bridge = lock_bridge(&host.bridge);
+        Some(WatchState {
+            visible: meta.visible,
+            shown_at: meta.shown_at,
+            last_beat: bridge.last_heartbeat,
+            renderer_gone: bridge.renderer_gone,
+        })
+    }
+
+    /// A hung or crashed view: let go of everything its page was waiting on.
+    pub(crate) fn abandon_pending(&self) {
+        let host = lock_host(&self.host);
+        lock_bridge(&host.bridge).abandon_pending();
+    }
+
+    /// Take the open phone import request `id` of `instance`, once.
+    pub(crate) fn take_import(&self, instance: &str, id: &str) -> bool {
+        let host = lock_host(&self.host);
+        host.meta
+            .as_ref()
+            .is_some_and(|meta| meta.instance == instance)
+            && lock_bridge(&host.bridge).take_import(id)
     }
 
     /// Set the native view's visibility and answer what took effect: the
@@ -771,6 +822,7 @@ fn open_meta(meta: BuildMeta, facts: ViewFacts) -> OpenMeta {
         proxy_connections: facts.proxy_connections,
         blocked_loads: 0,
         visible: true,
+        shown_at: std::time::Instant::now(),
         native_visible: facts.native_visible,
         data_dir_removed: None,
         in_private: facts.in_private,
@@ -820,6 +872,37 @@ fn install_meta(host: &Mutex<HostState>, bridge: Arc<Mutex<BridgeState>>, mut me
         update(&mut meta);
     }
     host.meta = Some(meta);
+}
+
+/// The watchdog's view of one open Yapp.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WatchState {
+    pub(crate) visible: bool,
+    pub(crate) shown_at: std::time::Instant,
+    pub(crate) last_beat: Option<std::time::Instant>,
+    pub(crate) renderer_gone: bool,
+}
+
+/// A page gets this long after it shows to send its first beat (a cold engine, a big bundle).
+pub(crate) const FIRST_BEAT_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
+/// A page that beat once and then stays silent this long while shown is stuck.
+pub(crate) const HANG_AFTER: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Whether the shown Yapp stopped responding: its renderer is gone, or its beats stopped. A hidden
+/// view is never judged (its timers are throttled); its clock restarts when it shows again.
+pub(crate) fn unresponsive(watch: &WatchState, now: std::time::Instant) -> bool {
+    if watch.renderer_gone {
+        return true;
+    }
+    if !watch.visible {
+        return false;
+    }
+    let (since, limit) = match watch.last_beat {
+        Some(beat) if beat >= watch.shown_at => (beat, HANG_AFTER),
+        Some(_) => (watch.shown_at, HANG_AFTER),
+        None => (watch.shown_at, FIRST_BEAT_WITHIN),
+    };
+    now.saturating_duration_since(since) > limit
 }
 
 /// What a close did: whether it took a view, and whether that view's private
@@ -971,6 +1054,7 @@ mod tests {
                 proxy_connections: Some(Arc::new(AtomicU64::new(0))),
                 blocked_loads: 0,
                 visible: true,
+                shown_at: std::time::Instant::now(),
                 native_visible: true,
                 data_dir_removed: None,
                 in_private: Some(true),
@@ -1207,5 +1291,35 @@ mod tests {
             view_url_of(Some("http://127.0.0.1:4123")),
             format!("{VIEW_ORIGIN}/index.html?probe=http://127.0.0.1:4123")
         );
+    }
+
+    #[test]
+    fn a_shown_yapp_that_stops_beating_or_loses_its_renderer_is_unresponsive() {
+        let start = std::time::Instant::now();
+        let at = |seconds: u64| start + std::time::Duration::from_secs(seconds);
+        let mut watch = WatchState {
+            visible: true,
+            shown_at: start,
+            last_beat: None,
+            renderer_gone: false,
+        };
+        // No first beat yet: a cold page has its grace.
+        assert!(!unresponsive(&watch, at(10)));
+        assert!(unresponsive(&watch, at(21)));
+        // Beating: fine until the beats stop for longer than the hang bound (an infinite loop).
+        watch.last_beat = Some(at(30));
+        assert!(!unresponsive(&watch, at(35)));
+        assert!(unresponsive(&watch, at(37)));
+        // Hidden, a throttled page is never judged; shown again, its clock restarts.
+        watch.visible = false;
+        assert!(!unresponsive(&watch, at(100)));
+        watch.visible = true;
+        watch.shown_at = at(100);
+        assert!(!unresponsive(&watch, at(105)));
+        assert!(unresponsive(&watch, at(107)));
+        // A renderer that is gone is reported at once, shown or not.
+        watch.visible = false;
+        watch.renderer_gone = true;
+        assert!(unresponsive(&watch, at(100)));
     }
 }

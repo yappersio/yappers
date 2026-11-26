@@ -942,18 +942,18 @@ impl DesktopState {
         Ok(ScopedOperationResponse::new(operation_id))
     }
 
-    /// #214: sets the ordinary text channel that is a voice channel's own
-    /// chat, or clears it with `None`. Needs `manage_channels` on the voice
-    /// channel; a target that is no live voice or text channel of the Space
-    /// is `scoped_invalid_input`.
-    pub async fn scoped_set_voice_chat(
+    /// #214: sets the ordinary text channel that is a voice or app channel's
+    /// own chat, or clears it with `None` (an app channel's chat is then off).
+    /// Needs `manage_channels` on the channel; a target that is no live voice,
+    /// app or text channel of the Space is `scoped_invalid_input`.
+    pub async fn scoped_set_channel_chat(
         &self,
         space_id: String,
         channel_id: String,
         chat_channel_id: Option<String>,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let voice_channel_id = parse_scoped_channel_id(&channel_id)?;
+        let owner_channel_id = parse_scoped_channel_id(&channel_id)?;
         let chat = chat_channel_id
             .as_deref()
             .map(parse_scoped_channel_id)
@@ -962,15 +962,15 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let result = self.app.scoped_rooms().set_voice_channel_chat(
+        let result = self.app.scoped_rooms().set_channel_chat(
             device.signing_device(),
             room_id,
-            voice_channel_id,
+            owner_channel_id,
             chat,
             now,
         );
         let operation_id = result.map_err(|error| match error {
-            hub_app::ScopedRoomError::InvalidVoiceChatTarget => scoped_invalid_input(),
+            hub_app::ScopedRoomError::InvalidChannelChatTarget => scoped_invalid_input(),
             error => map_scoped_room_error(error),
         })?;
         Ok(ScopedOperationResponse::new(operation_id))

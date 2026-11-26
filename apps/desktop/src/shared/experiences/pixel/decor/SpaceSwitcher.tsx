@@ -57,8 +57,15 @@ function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
 
-/** The pinned actions' centres from the street's end: the crane after a lead, the door right after it. */
-function actionCentres(items: readonly SwitcherItem[]): { xs: number[]; width: number } {
+/**
+ * The pinned actions' centres from the street's end. Beside Spaces they are one add tile (owner
+ * 2026-11-25): the crane and the door share one plot after a lead. With none, the crane stands
+ * after a lead and the door right after it.
+ */
+function actionCentres(items: readonly SwitcherItem[], oneSlot: boolean): { xs: number[]; width: number } {
+  if (oneSlot && items.length > 0) {
+    return { xs: items.map(() => CREATE_LEAD + ACTION_W / 2), width: CREATE_LEAD + ACTION_W };
+  }
   const xs: number[] = [];
   let edge = 0;
   let previous: SwitcherItem | null = null;
@@ -352,7 +359,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     edge += width + STREET_GAP;
     return centre;
   });
-  const pinned = actionCentres(actions.map((index) => items[index]));
+  const oneSlot = items.some((item) => item.kind === "space" || item.kind === "group");
+  const pinned = actionCentres(actions.map((index) => items[index]), oneSlot);
   const content = Math.max(0, edge - STREET_GAP);
 
   // The street's room: from its start to the search plate, less the kept gap and the pinned

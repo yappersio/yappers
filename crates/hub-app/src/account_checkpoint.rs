@@ -216,6 +216,53 @@ impl<'app> AccountCheckpointUseCases<'app> {
         })
     }
 
+    /// Publishes the account's read-receipt choice; the latest signed record wins on every
+    /// device of the account, whichever device wrote it.
+    pub fn publish_read_receipts(
+        &self,
+        device: &DeviceKeyBundle,
+        enabled: bool,
+        at: u64,
+    ) -> Result<Option<OperationId>, AccountCheckpointError> {
+        let identity = self.local_identity(device)?;
+        let selector = local_selector(identity);
+        let mut prepared = self
+            .app
+            .prepare_rebuilt_account_view(identity.account_id())?;
+        self.retry(&mut prepared, |prepared| {
+            let latest = prepared
+                .base
+                .domain()
+                .decoded
+                .iter()
+                .filter_map(|operation| match operation.body() {
+                    DecodedDomainBody::ReadReceipts(receipts) => Some((
+                        operation.operation().unsigned.id_body.created_at_ms,
+                        operation.operation().unsigned.operation_id,
+                        receipts.enabled,
+                    )),
+                    _ => None,
+                })
+                .max();
+            if latest.is_some_and(|(_, _, held)| held == enabled) {
+                return Ok(Step::Idle);
+            }
+            self.publish_own(
+                identity,
+                selector,
+                device,
+                prepared,
+                AccountOperationKind::READ_RECEIPTS,
+                encode_canonical_body(&hub_core::read_receipts::ReadReceipts {
+                    version: hub_core::wire::WireVersion::new(),
+                    enabled,
+                    ext: Default::default(),
+                })?,
+                at,
+            )
+        })
+    }
+
     /// F4: signs `holds`, the DM call rings this device refuses, as its latest ring-holds
     /// record, unless its latest one says the same.
     pub(crate) fn publish_ring_holds(

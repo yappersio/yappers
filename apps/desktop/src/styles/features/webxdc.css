@@ -137,6 +137,28 @@
   padding-block-end: env(safe-area-inset-bottom, 0px);
 }
 
+/* Full screen (4.8): only the Yapp, under its host bar, over the whole window. */
+.hub-scope-webxdc-pane.hub-part-root[data-mode="full"] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--hub-layer-inspector);
+  border-inline-start: 0;
+}
+
+/* A phone shows the chat as a drawer under the Yapp: the sheet gives up the lower part of the
+   window to the conversation the route shows there, its composer included. */
+.hub-scope-webxdc-pane.hub-part-root[data-mode="sheet"][data-chat="shown"] {
+  inset-block-end: 45dvh;
+  border-block-end: 1px solid var(--hub-border-subtle);
+  box-shadow: var(--hub-shadow-raised);
+}
+
+/* The host's own mark: full screen the bar always says this is a Yapp, above the app's frame
+   where the app cannot paint. */
+.hub-scope-webxdc-pane.hub-part-mark {
+  display: inline-flex;
+}
+
 /* On a phone the system bars own the outer insets: the sheet's chrome sits under the status bar
    and the app's box ends above the gesture bar, like every other full-screen mobile surface. */
 :root[data-mobile-runtime] .hub-scope-webxdc-pane.hub-part-root[data-mode="sheet"] {
@@ -155,7 +177,9 @@
 
 .hub-scope-webxdc-pane.hub-part-chrome {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-auto-columns: auto;
+  grid-auto-flow: column;
   align-items: center;
   gap: var(--hub-space-1) var(--hub-space-2);
   padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-1) var(--hub-space-3);
@@ -203,6 +227,70 @@
   color: var(--hub-warning-ink);
   background: var(--hub-warning-soft);
   border-block-end: 1px solid var(--hub-border-subtle);
+}
+
+/* Host notices about the app (its storage is full, it asks a phone for files): host copy on the
+ * host's surface, one line each, with the controls at the end. */
+.hub-scope-webxdc-pane:is(.hub-part-notice, .hub-part-import) {
+  margin: 0;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  color: var(--hub-text-secondary);
+  border-block-end: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-webxdc-pane.hub-part-import {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-webxdc-pane.hub-part-import > span {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A Yapp that stopped responding: one line, then Close and Reload. */
+.hub-scope-webxdc-pane.hub-part-stopped {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-4);
+}
+
+.hub-scope-webxdc-pane.hub-part-stopped > p {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: center;
+}
+
+/* The trust card's "The Yapp says" block: the Yapp's own words, quoted on a sunken surface with
+ * an edge, never in the host's type or place. */
+.hub-scope-webxdc-gate.hub-part-self {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: var(--hub-space-3);
+  border: 1px dashed var(--hub-border-subtle);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-content-muted);
+}
+
+.hub-scope-webxdc-gate.hub-part-self-label {
+  color: var(--hub-text-muted);
+}
+
+.hub-scope-webxdc-gate.hub-part-self > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-webxdc-gate.hub-part-self-fact {
+  color: var(--hub-text-secondary);
 }
 
 .hub-scope-webxdc-pane.hub-part-view {
@@ -273,6 +361,70 @@
 .hub-scope-webxdc-add:is(.hub-part-choice, .hub-part-app):disabled {
   cursor: default;
   opacity: 0.6;
+}
+
+/* The Yapps picker's groups: Official, My Yapps, then Add more. Each group title is a quiet caption;
+ * a My Yapps row is the send button plus its Update and Remove icon buttons at the end. */
+.hub-scope-webxdc-add.hub-part-group {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin-block-end: var(--hub-space-3);
+}
+
+.hub-scope-webxdc-add.hub-part-group-title {
+  margin: 0 0 var(--hub-space-1);
+  color: var(--hub-text-muted);
+  font: inherit;
+}
+
+.hub-scope-webxdc-add.hub-part-group-empty {
+  margin: 0;
+  color: var(--hub-text-muted);
+}
+
+.hub-scope-webxdc-add.hub-part-mine {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-webxdc-add.hub-part-mine-gap {
+  flex: none;
+  inline-size: var(--hub-control-sm);
+}
+
+.hub-scope-webxdc-add.hub-part-mine > .hub-part-app {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+/* The add link's sheet: its source (always shown, never a link), then the Yapp's own words. */
+.hub-scope-webxdc-link.hub-part-body {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-webxdc-link.hub-part-body > p {
+  margin: 0;
+}
+
+.hub-scope-webxdc-link.hub-part-source {
+  color: var(--hub-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-webxdc-link.hub-part-source-url {
+  color: var(--hub-text-secondary);
+  font-family: var(--hub-font-mono);
+}
+
+.hub-scope-webxdc-link.hub-part-refused {
+  color: var(--hub-danger-ink);
+}
+
+.hub-scope-webxdc-link.hub-part-check {
+  color: var(--hub-text-muted);
 }
 
 .hub-scope-webxdc-add.hub-part-choice > svg {
@@ -475,20 +627,24 @@
   gap: var(--hub-space-3);
 }
 
-.hub-scope-webxdc-gate.hub-part-app-titles {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hub-space-2);
-  min-inline-size: 0;
-}
-
 .hub-scope-webxdc-gate.hub-part-app-name {
   min-inline-size: 0;
   overflow: hidden;
   color: var(--hub-text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.hub-scope-webxdc-gate.hub-part-trust-description {
+  margin: 0;
+  color: var(--hub-text-body);
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-webxdc-gate.hub-part-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1);
 }
 
 .hub-scope-webxdc-gate.hub-part-trust .hub-scope-message-info.hub-part-row > dd {

@@ -211,6 +211,13 @@ export const settingsMessages = {
   resetAppearanceConfirmAction: "Reset",
   appearanceSaveError: "Appearance couldn't be saved on this device.",
   privacyTitle: "Identity & privacy",
+  receiptsTitle: "Receipts",
+  receiptsDescription: "How your contacts know what you've received and read.",
+  readReceipts: "Read receipts",
+  readReceiptsDescription:
+    "Show when you've read messages. When off, you neither send nor see read receipts.",
+  receiptsLoadFailed: "This setting couldn't be loaded.",
+  receiptsSaveFailed: "That change wasn't saved. Try again.",
 
   contributionTitle: "File sharing",
   contributionDescription: "How much of others' files this device keeps and shares.",

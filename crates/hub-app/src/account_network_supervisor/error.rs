@@ -230,6 +230,7 @@ pub(super) fn classify_rebuild_failure(
             | crate::AccountViewPublicationError::Account(_)
             | crate::AccountViewPublicationError::Document(_)
             | crate::AccountViewPublicationError::RelationshipDocument(_)
+            | crate::AccountViewPublicationError::Relationship(_)
             | crate::AccountViewPublicationError::View(_)
             | crate::AccountViewPublicationError::Canonical(_)
             | crate::AccountViewPublicationError::Limit(_)

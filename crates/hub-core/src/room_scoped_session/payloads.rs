@@ -524,6 +524,10 @@ pub type RoomScopedPresenceQueryAccounts =
 /// P-PRESENCE-SCALE D2: the accounts one [`RoomScopedFrameKind::Viewers`]
 /// names.
 pub type RoomScopedViewers = BoundedVec<AccountId, ROOM_SCOPED_SESSION_VIEWERS>;
+
+/// Yapps realtime: the accounts one [`RoomScopedFrameKind::AppLivePeers`]
+/// answer names, strictly ascending.
+pub type RoomScopedAppLivePeers = BoundedVec<AccountId, ROOM_SCOPED_SESSION_APP_LIVE_PEERS>;
 /// P-ATTACHMENT-SWARM: the attachment content ids one
 /// [`RoomScopedFrameKind::ObjectHave`] names.
 pub type RoomScopedObjectHaves = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS>;

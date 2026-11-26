@@ -1,5 +1,13 @@
-import { ArrowUp, Blocks, CirclePlus, Paperclip, Plus } from "lucide-react";
-import { openWebxdcAdd, useWebxdcStore } from "../webxdc/webxdcStore";
+import { ArrowUp, CirclePlus, Paperclip, Plus } from "lucide-react";
+import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
+import { useWebxdcStore } from "../webxdc/webxdcStore";
+import { YappsButton } from "../webxdc/YappsButton";
+import {
+  drainWebxdcDraft,
+  mergeWebxdcDraftText,
+  peekWebxdcDraft,
+  subscribeWebxdcDrafts,
+} from "../webxdc/webxdcDraft";
 import { useMergeRefs } from "@floating-ui/react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS, utf8ByteLength } from "../../shared/format/textLimits";
@@ -266,7 +274,15 @@ export function ScopedComposer({
   const glyphs = COMPOSER_GLYPHS[effective.experience];
   const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const confirm = useConfirm();
-  const [value, setValue] = useState(() => scopedDraft(spaceId, channelId));
+  const appDraftTarget = useMemo<WebxdcDraftTarget>(
+    () => ({ kind: "space", spaceId, channelId }),
+    [spaceId, channelId],
+  );
+  const openingAppDraft = peekWebxdcDraft(appDraftTarget);
+  const openingAppDraftApplied = useRef(openingAppDraft);
+  const [value, setValue] = useState(() =>
+    mergeWebxdcDraftText(scopedDraft(spaceId, channelId), openingAppDraft?.text ?? ""),
+  );
   const [sendState, setSendState] = useState<ComposerSendState>("idle");
   const [feedback, setFeedback] = useState<ComposerFeedback | null>(null);
   const [selection, publishSelection] = useState<SpaceAttachmentSelection | null>(null);
@@ -335,6 +351,33 @@ export function ScopedComposer({
   useEffect(() => {
     keepDraft(spaceId, channelId, editingId === null ? value : stash.current);
   }, [channelId, editingId, spaceId, value]);
+
+  // A Yapp's sendToChat draft lands here: its text after what the reader
+  // typed, and its file as the tray's selection. A file that would replace
+  // files the reader already picked is let go instead; the reader still sends.
+  useEffect(() => {
+    const apply = () => {
+      for (
+        let incoming = drainWebxdcDraft(appDraftTarget);
+        incoming !== null;
+        incoming = drainWebxdcDraft(appDraftTarget)
+      ) {
+        if (incoming.text.length > 0 && incoming !== openingAppDraftApplied.current) {
+          setValue((current) => {
+            const next = mergeWebxdcDraftText(current, incoming.text);
+            keepDraft(spaceId, channelId, next);
+            return next;
+          });
+        }
+        if (incoming.selection !== null) {
+          if (selectionRef.current === null) setSelection(incoming.selection);
+          else void discardScopedAttachmentSelection(spaceId, channelId, incoming.selection);
+        }
+      }
+    };
+    apply();
+    return subscribeWebxdcDrafts(apply);
+  }, [appDraftTarget, channelId, setSelection, spaceId]);
 
   useEffect(() => {
     if (TRACE_LATENCY) installDroppedInputTrace();
@@ -849,12 +892,6 @@ export function ScopedComposer({
           )
         }
         onAttach={editing !== null || !canAttach ? undefined : () => void pickAttachments()}
-        attachExtras={appsAllowed ? [{
-          id: "attach-app",
-          label: messages.webxdc.addApp,
-          icon: <Blocks aria-hidden="true" />,
-          onSelect: () => openWebxdcAdd({ kind: "channel", roomId: spaceId, channelId, name: channelName }),
-        }] : undefined}
         onCreatePoll={canPoll && editing === null && selection === null ? () => setPollOpen(true) : undefined}
         createPollLabel={text.pollCreate}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
@@ -895,8 +932,11 @@ export function ScopedComposer({
         inputRef={mergedInput}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
-        trailing={<ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
-          space={{ spaceId, canManageExpressions, canManageChannels }} />}
+        trailing={<>
+          {appsAllowed && <YappsButton chat={{ kind: "channel", roomId: spaceId, channelId, name: channelName }} />}
+          <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
+            space={{ spaceId, canManageExpressions, canManageChannels }} />
+        </>}
         onPaste={onPaste}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}
@@ -907,8 +947,8 @@ export function ScopedComposer({
           sending: text.sending,
           sent: text.sent,
           retry: text.retry,
-          attach: appsAllowed ? messages.webxdc.addMenu : text.attachFiles,
-          attachFiles: messages.webxdc.addFiles,
+          attach: text.attachFiles,
+          attachFiles: text.attachFiles,
           counter: (count, max) => text.counter(numbers.format(count), numbers.format(max)),
         }}
       />

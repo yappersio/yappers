@@ -496,6 +496,11 @@ pub(super) fn app_room_lanes_deferred(
         webxdc.forget_app_rooms_opened(room_id, Some(channel_id))?;
         return Ok(true);
     }
+    // Yapps lane 2 (review 5.4): a mirror pulls and serves every live app room's lanes
+    // without opening it; once mirroring is off, a room never opened waits again.
+    if !state.is_channel_archived(channel_id) && app.scoped_rooms().is_mirrored(room_id) {
+        return Ok(false);
+    }
     Ok(!opened)
 }
 
@@ -533,16 +538,6 @@ pub(super) fn topic_lanes(
         }
     }
     Ok(TopicLanes::Unknown)
-}
-
-/// Whether the sync topic `topic` is an app room whose lanes wait
-/// ([`TopicLanes::Defer`]).
-pub(super) fn app_room_topic_deferred(
-    app: &std::sync::Arc<crate::HubApp>,
-    room_id: RoomId,
-    topic: hub_core::ids::RoomScopeId,
-) -> Result<bool, ScopedRoomError> {
-    Ok(topic_lanes(app, room_id, topic)? == TopicLanes::Defer)
 }
 
 /// Whether the sync topic `topic` of `room_id` is an app room's, opened here
