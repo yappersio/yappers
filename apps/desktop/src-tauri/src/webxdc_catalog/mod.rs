@@ -32,7 +32,7 @@ pub(crate) struct WebxdcCatalog {
 }
 
 /// The fetch request. `acknowledgeIp` is the renderer's record that the person
-/// saw the GitHub IP notice; the host remembers it for the app session.
+/// saw the IP notice; the host remembers it for the account.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CatalogFetchRequest {
@@ -139,10 +139,13 @@ pub(crate) async fn webxdc_catalog_fetch(
     } else {
         state.webxdc_catalog_ip_confirmed()
     };
+    let min_generation = state.webxdc_catalog_generation();
     let pending = session()
-        .with_confirmation(confirmed, fetch::fetch_catalog)
+        .with_confirmation(confirmed, || fetch::fetch_catalog(min_generation))
         .map_err(command_error)?;
-    let (apps, catalog_sha256, key_fingerprint) = pending.await.map_err(command_error)?;
+    let (verified, catalog_sha256, key_fingerprint) = pending.await.map_err(command_error)?;
+    state.accept_webxdc_catalog_generation(verified.generation);
+    let apps = verified.apps;
     let view = WebxdcCatalog {
         apps: apps.iter().map(CatalogAppView::from).collect(),
         catalog_sha256,

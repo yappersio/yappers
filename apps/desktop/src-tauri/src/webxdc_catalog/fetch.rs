@@ -19,14 +19,16 @@ const CATALOG_HOSTS: &[&str] = &["yappers.io"];
 /// The connect and idle-read bound. The catalog adds a total deadline on top;
 /// the download does not, so a slow but progressing 10 MiB body can finish.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// GitHub redirects a release URL to its asset host. Each hop is checked
+/// A redirect is followed only within the allowlist. Each hop is checked
 /// before it is requested, so a compromised redirect cannot leak a request to
 /// an arbitrary host.
 const MAX_REDIRECTS: usize = 5;
 
 /// Fetch and verify the catalog. The pinned keys are checked before any socket
 /// is opened, so an unconfigured build leaks nothing.
-pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String), CatalogError> {
+pub(crate) async fn fetch_catalog(
+    min_generation: u64,
+) -> Result<(format::VerifiedCatalog, String, String), CatalogError> {
     let keys = key::pinned_keys();
     if keys.is_empty() {
         return Err(CatalogError::NotConfigured);
@@ -48,8 +50,9 @@ pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String),
         CatalogError::OversizeSignature,
     )
     .await?;
-    let (apps, key) = format::verify_catalog(&bytes, &signature, &keys)?;
-    Ok((apps, format::sha256_hex(&bytes), key::fingerprint(&key)))
+    let verified = format::verify_catalog(&bytes, &signature, &keys, min_generation)?;
+    let fingerprint = key::fingerprint(&verified.key);
+    Ok((verified, format::sha256_hex(&bytes), fingerprint))
 }
 
 /// Download one app from the URL inside the signed entry, then require the
@@ -291,21 +294,18 @@ mod tests {
 
     #[test]
     fn a_redirect_is_checked_before_it_is_requested() {
-        let github = Url::parse("https://github.com/o/r/releases/download/v1/a.xdc").unwrap();
-        let objects = checked_redirect(
-            &github,
-            Some("https://objects.githubusercontent.com/x"),
-            format::is_release_asset,
-        )
-        .unwrap();
-        assert_eq!(objects.host_str(), Some("objects.githubusercontent.com"));
-        let relative = checked_redirect(
-            &github,
-            Some("/o/r/releases/download/v2/b.xdc"),
-            format::is_release_asset,
-        )
-        .unwrap();
-        assert_eq!(relative.host_str(), Some("github.com"));
+        let github = Url::parse("https://yappers.io/yapps/a.xdc").unwrap();
+        let relative =
+            checked_redirect(&github, Some("/yapps/v2/b.xdc"), format::is_release_asset).unwrap();
+        assert_eq!(relative.host_str(), Some("yappers.io"));
+        assert_eq!(
+            checked_redirect(
+                &github,
+                Some("https://objects.githubusercontent.com/x"),
+                format::is_release_asset
+            ),
+            Err(CatalogError::WrongHost)
+        );
         assert_eq!(
             checked_redirect(
                 &github,
