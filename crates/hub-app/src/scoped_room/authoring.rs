@@ -639,6 +639,32 @@ pub(super) fn chain_stamp(
     Ok(stamp)
 }
 
+/// ADR 0066 section 7: `stamp` lifted to the signed time of the author's own
+/// previous operation in `scope`, so a governance record -- a loss above
+/// all, which every member refuses when dated before it -- never goes back
+/// along its own chain, whatever this clock says.
+pub(super) fn previous_stamp(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    previous: Option<RoomOperationId>,
+    batch: &[SignedRoomScopedOperation],
+    stamp: u64,
+) -> Result<u64, ScopedRoomError> {
+    let Some(previous) = previous else {
+        return Ok(stamp);
+    };
+    let created = match batch
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == previous)
+    {
+        Some(operation) => Some(operation.unsigned.id_body.created_at_ms),
+        None => store
+            .room_scoped_durable_operation(derive_room_scope_id(&scope)?, previous)?
+            .map(|operation| operation.unsigned.id_body.created_at_ms),
+    };
+    Ok(stamp.max(created.unwrap_or(0)))
+}
+
 /// ADR 0062 N2: a device its account removed at `removed_at_ms`, whose past a fix bounds.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RemovedDevice {

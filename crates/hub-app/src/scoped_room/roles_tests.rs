@@ -3071,6 +3071,177 @@ fn every_loss_kind_refuses_the_later_use_in_every_arrival_order() {
     }
 }
 
+/// ADR 0066, open item 3: a mask restore -- the Everyone mask, a role's
+/// mask, a channel override -- is a new grant of the bits it gives back, so
+/// what a stale device signed in the gap between the reduction and the
+/// restore stays refused, while what it signed before the reduction and
+/// after the restore stands. Every member agrees whether it receives bob's
+/// records before the governance, between the reduction and the restore, or
+/// after both. Posts judge the Everyone and role masks in the content index;
+/// pins (`pin_messages`, a channel-overridable bit) judge an override in the
+/// channel's governance.
+#[test]
+fn a_mask_restore_starts_a_new_interval_in_every_arrival_order() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    for kind in ["everyone", "role", "override"] {
+        let owner = TestAccount::create(&format!("restore-{kind}-owner"));
+        let bob = TestAccount::create(&format!("restore-{kind}-bob"));
+        let early = TestAccount::create(&format!("restore-{kind}-early"));
+        let mid = TestAccount::create(&format!("restore-{kind}-mid"));
+        let late = TestAccount::create(&format!("restore-{kind}-late"));
+        let bob_account = bob.account_id();
+        let members = [&bob, &early, &mid, &late];
+        let (room_id, general) = room_with_members(&owner, &members, 1_000);
+        let owner_rooms = owner.app.scoped_rooms();
+        let mask = hub_room::GovernanceView::default_mask(&*space_state(&owner, room_id));
+        assert!(mask.contains(RoomPermissions::SEND_MESSAGE));
+        let channel_scope = authoring::channel_scope(room_id, general);
+        let bit = if kind == "override" {
+            RoomPermissions::PIN_MESSAGES
+        } else {
+            RoomPermissions::SEND_MESSAGE
+        };
+        // The role kind sends only through a role; the override kind pins
+        // only through the override's allow.
+        let speakers = (kind == "role").then(|| {
+            owner_rooms
+                .set_everyone_permissions(owner.device(), room_id, mask.difference(bit), 1_100)
+                .expect("everyone loses send_message");
+            make_role_holder(&owner, &bob, &members, room_id, "Speakers", bit, 1_200)
+        });
+        let change = |given: bool, at: u64| {
+            let given = if given { bit } else { RoomPermissions::NONE };
+            match kind {
+                "everyone" => owner_rooms
+                    .set_everyone_permissions(
+                        owner.device(),
+                        room_id,
+                        mask.difference(bit).union(given),
+                        at,
+                    )
+                    .map(|_| ()),
+                "role" => owner_rooms
+                    .update_role(
+                        owner.device(),
+                        room_id,
+                        speakers.expect("the role kind has its role"),
+                        "Speakers",
+                        given,
+                        Default::default(),
+                        at,
+                    )
+                    .map(|_| ()),
+                _ => owner_rooms
+                    .set_channel_permission_override(
+                        owner.device(),
+                        room_id,
+                        general,
+                        Target::Everyone,
+                        given,
+                        RoomPermissions::NONE,
+                        at,
+                    )
+                    .map(|_| ()),
+            }
+            .expect("change the mask")
+        };
+        let targets: Vec<_> = (0..3_u64)
+            .map(|index| {
+                owner_rooms
+                    .send_text(owner.device(), room_id, general, "target", 1_300 + index)
+                    .expect("the owner writes a target")
+                    .message_id
+            })
+            .collect();
+        if kind == "override" {
+            change(true, 1_400);
+        }
+        let owner_lane = lane_of(&owner, room_id, general, owner.account_id());
+        for member in members {
+            import_space(&owner, member, room_id);
+            import_scope(&owner, member, room_id, channel_scope);
+            import_scope(&owner, member, room_id, owner_lane);
+        }
+        let rooms = bob.app.scoped_rooms();
+        rooms
+            .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+            .unwrap();
+        // Bob lists the targets once his decrypt worker has run.
+        super::test_support::finish_deferred_index(&bob.app, room_id);
+        while !rooms
+            .run_decrypt_chunk(bob.device(), room_id)
+            .expect("run a worker transaction")
+            .emptied
+        {}
+        let act = |index: usize, at: u64| {
+            if kind == "override" {
+                rooms
+                    .pin_message(bob.device(), room_id, general, targets[index], at)
+                    .expect("bob pins")
+            } else {
+                rooms
+                    .send_text(bob.device(), room_id, general, "post", at)
+                    .expect("bob posts")
+                    .operation_id
+            }
+        };
+        let before = act(0, 1_501);
+        let gap = act(1, 400_000);
+        let after = act(2, 2_000_000);
+        let bobs = if kind == "override" {
+            channel_scope
+        } else {
+            lane_of(&bob, room_id, general, bob_account)
+        };
+        let take_bobs = |member: &TestAccount| import_scope(&bob, member, room_id, bobs);
+        let import_governance = |member: &TestAccount| {
+            import_space(&owner, member, room_id);
+            import_scope(&owner, member, room_id, channel_scope);
+        };
+        // `early` takes bob's records before any of it; `mid` takes the
+        // reduction, then bob's records, then the restore; `late` takes both
+        // before bob's records; the owner holds both and takes them last.
+        take_bobs(&early);
+        change(false, 2_000);
+        import_governance(&mid);
+        take_bobs(&mid);
+        change(true, 1_000_000);
+        for member in [&early, &mid, &late] {
+            import_governance(member);
+        }
+        take_bobs(&late);
+        take_bobs(&owner);
+        for holder in [&owner, &early, &mid, &late] {
+            if kind == "override" {
+                let state = space_state(holder, room_id);
+                assert!(state.is_effective(before), "{kind}: the pin before");
+                assert!(!state.is_effective(gap), "{kind}: the gap pin stands");
+                assert!(state.is_effective(after), "{kind}: the pin after");
+                continue;
+            }
+            assert_eq!(standing_of(holder, room_id, before), EFFECTIVE, "{kind}");
+            assert!(
+                refused(standing_of(holder, room_id, gap)),
+                "{kind}: the gap post stands: {:?}",
+                standing_of(holder, room_id, gap)
+            );
+            assert_eq!(
+                standing_of(holder, room_id, after),
+                EFFECTIVE,
+                "{kind}: the restore does not reach the later post"
+            );
+        }
+        if kind != "override" {
+            assert_same_everywhere(
+                &[&owner, &early, &mid, &late],
+                room_id,
+                &[before, gap, after],
+                kind,
+            );
+        }
+    }
+}
+
 /// A loss takes only the bits it took: after an Everyone reduction that
 /// drops `attach_files`, a member's later text post still stands.
 #[test]

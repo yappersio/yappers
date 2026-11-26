@@ -1520,6 +1520,7 @@ fn sign_with_pending(
     };
     // ADR 0062 H4: never dated before what it names, whatever this clock says.
     let stamp = authoring::chain_stamp(app.store(), scope, &causal_parents, batch, now_ms)?;
+    let stamp = authoring::previous_stamp(app.store(), scope, previous, batch, stamp)?;
     let mut id_body = RoomScopedOperationIdBody {
         ext: Default::default(),
         version: WireVersion::new(),

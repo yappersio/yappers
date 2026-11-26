@@ -2818,7 +2818,7 @@ impl<'a> IndexBatch<'a> {
         chain_state: &ChainState,
     ) -> Result<LaneForks, ScopedRoomError> {
         if let Some(forks) = self.forks.get(&chain) {
-            return Ok(forks.clone());
+            return Ok(*forks);
         }
         let floor = chain_state.fork_floor.unwrap_or(0);
         let (start, end) = chain.positions(floor, u64::MAX);
@@ -2833,7 +2833,7 @@ impl<'a> IndexBatch<'a> {
         if positions.len() > HOSTILE_RETAINED_ROWS {
             tracing::warn!(room=?self.room_id,scope=?chain.lane_scope,device=?chain.lane.device_id,floor,"scoped writer retained fork evidence is quarantined at capacity");
             let forks = LaneForks::quarantined(floor);
-            self.forks.insert(chain, forks.clone());
+            self.forks.insert(chain, forks);
             return Ok(forks);
         }
         for (key, _) in positions {
@@ -2841,7 +2841,7 @@ impl<'a> IndexBatch<'a> {
             operations.insert(operation_id, seq);
         }
         let forks = operations.forks();
-        self.forks.insert(chain, forks.clone());
+        self.forks.insert(chain, forks);
         Ok(forks)
     }
 
