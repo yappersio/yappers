@@ -36,7 +36,7 @@ const CIPHERTEXT_HASH_HEX: &str =
 /// Fixed whole-file vector of the current framing, header and padding included. Any deliberate
 /// format change updates this vector in the same commit.
 const CURRENT_FORMAT_HEX: &str =
-    include_str!("../../../testdata/wire-v1/account-backup-framed-v2.hex");
+    include_str!("../../../testdata/wire-v1/account-backup-framed-v1.hex");
 
 fn session(words: &str) -> RootVaultSession {
     let mnemonic = AccountMnemonic::import(words).unwrap();
@@ -144,17 +144,26 @@ fn the_current_framed_backup_is_pinned_by_a_fixed_vector() {
     );
 }
 
-/// The pre-release format used `HUBABK\0\x01` as its whole magic with no framing byte. Its
-/// first byte after the magic is now read as framing 1; that must be a typed older-format
-/// answer, never a generic invalid file or a decode of the raw state export.
 #[test]
-fn a_pre_release_backup_is_a_typed_older_format() {
-    let mut old = b"HUBABK\0\x01".to_vec();
-    old.extend_from_slice(&1u32.to_be_bytes());
-    old.push(0x01);
+#[ignore = "manual account backup vector regeneration"]
+fn print_current_framed_backup_vector() {
+    std::fs::write(
+        std::env::var_os("HUB_GOLDEN_OUTPUT").unwrap(),
+        HEXLOWER.encode(&sealed(&session(WORDS))),
+    )
+    .unwrap();
+}
+
+/// Any plaintext framing other than this build's is refused. A past build's byte is not a
+/// special historical case; it is simply another version this build does not read.
+#[test]
+fn any_other_plaintext_framing_is_refused() {
+    let root = session(WORDS);
+    let mut other = sealed(&root);
+    other[7] = 0;
     assert_eq!(
-        decode_account_backup(&old).err().unwrap(),
-        AccountBackupFormatError::OlderFormat
+        decode_account_backup(&other).err().unwrap(),
+        AccountBackupFormatError::Invalid
     );
 }
 

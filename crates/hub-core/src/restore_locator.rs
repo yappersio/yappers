@@ -125,7 +125,7 @@ impl CanonicalBody for RecoveryHolderHint {
         Some(&self.ext)
     }
 
-    const BODY_NAME: &'static str = "account-recovery-holder-hint-v2";
+    const BODY_NAME: &'static str = "account-recovery-holder-hint-v1";
     const MAX_BODY_BYTES: usize =
         RESTORE_LOCATOR_BODY_BYTES + 64 + crate::limits::SMALL_EXTENSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

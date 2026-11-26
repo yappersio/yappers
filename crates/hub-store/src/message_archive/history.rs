@@ -1268,6 +1268,9 @@ impl MessageArchiveRepository<'_> {
             crate::WebxdcUpdateOutcome::InvalidPayload => {
                 return Ok(crate::WebxdcAuthorOutcome::InvalidUpdate);
             }
+            crate::WebxdcUpdateOutcome::Full => {
+                return Ok(crate::WebxdcAuthorOutcome::Full);
+            }
             // The instance was read above, so a local author can never be pending, and its
             // own updates are paced above, not by the friend rule.
             crate::WebxdcUpdateOutcome::Pending | crate::WebxdcUpdateOutcome::TooFast => {

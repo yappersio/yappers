@@ -174,7 +174,7 @@ export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onC
       contentProps={{ "data-space-relays-dialog": "" }}
       footer={canEdit ? <>
         <HubButton variant="ghost" disabled={busy || !relays?.length} onClick={() => void clear()}>{messages.common.clear}</HubButton>
-        <HubButton type="submit" form={formId} variant="primary" busy={busy} disabled={!changed || relays === null}>{messages.common.save}</HubButton>
+        <HubButton type="submit" form={formId} variant="primary" state={Boolean(busy) ? "busy" : "idle"} disabled={!changed || relays === null}>{messages.common.save}</HubButton>
       </> : <HubButton className="space-relay-close" onClick={onClose}>{messages.common.close}</HubButton>}
     >
       <form id={formId} className="space-relay-fields" noValidate onSubmit={(event) => {
@@ -183,7 +183,7 @@ export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onC
         void (next.length === 0 && relays?.length ? clear() : persist(next));
       }}>
         {!canEdit && relays?.length === 0 && <p>{text.none}</p>}
-        {relays === null && <HubSkeletonGroup label={messages.common.loading}><HubSkeleton shape="control" /><HubSkeleton shape="control" /></HubSkeletonGroup>}
+        {relays === null && <HubSkeletonGroup label={messages.common.loading}><HubSkeleton shape="rect" /><HubSkeleton shape="rect" /></HubSkeletonGroup>}
         {(relays === null ? [] : canEdit ? draft : relays).map((value, index) => <HubField key={index} label={text.server(index + 1)}>
           {canEdit ? <HubTextField value={value} placeholder="https://relay.example.org" maxLength={512}
             readOnly={!canEdit} disabled={busy} autoCapitalize="none" autoCorrect="off" spellCheck={false}

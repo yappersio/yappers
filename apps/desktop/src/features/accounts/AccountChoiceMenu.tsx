@@ -20,7 +20,7 @@ export interface AccountChoiceMenuProps {
   onSelect(entry: AccountSlotEntry): void;
   /** Leave the open account out (`Use another account`). */
   onlyInactive?: boolean;
-  variant?: "quiet" | "secondary";
+  variant?: "ghost" | "secondary";
   /** Opens over the trigger (the lock's own control sits at the screen's foot). */
   placement?: "above" | "below";
   /** Open at mount (the markup tests read the list without pressing the trigger). */
@@ -34,7 +34,7 @@ export function AccountChoiceMenu({
   text,
   onSelect,
   onlyInactive = false,
-  variant = "quiet",
+  variant = "ghost",
   placement = "below",
   defaultOpen = false,
 }: AccountChoiceMenuProps) {

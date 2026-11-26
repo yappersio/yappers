@@ -1,19 +1,19 @@
-// Mini apps (note 33, S4): the card a conversation shows, the runner pane's host chrome, "Add
-// app" with the signed catalog and its GitHub notice, and App info. "Mini app" is our term; its
+// Yapps (note 33, S4): the card a conversation shows, the runner pane's host chrome, "Add
+// app" with the signed catalog and its yappers.io notice, and App info. "Yapp" is our term; its
 // tip says what the sealed view means for the person.
 
 export const webxdcMessages = {
-  term: "Mini-App",
+  term: "Yapp",
   cardOpen: "Öffnen",
   cardClose: "Schließen",
   cardMeta: (sender: string, size: string) => `${sender} · ${size}`,
   unavailableLine: "Öffnet auf diesem Gerät noch nicht",
   unavailableTipLabel: "Warum öffnet das hier nicht?",
   unavailableTip:
-    "Mini-Apps laufen in einer abgeschotteten Ansicht ohne Internetzugriff. Dieses Gerät kann diese Ansicht noch nicht bereitstellen; öffne die App auf einem anderen Gerät oder aktualisiere Yappers.",
-  webviewOutdated: "Mini-Apps brauchen ein neueres Android System WebView. Aktualisiere es über Google Play.",
+    "Yapps laufen in einer abgeschotteten Ansicht ohne Internetzugriff. Dieses Gerät kann diese Ansicht noch nicht bereitstellen; öffne die App auf einem anderen Gerät oder aktualisiere Yappers.",
+  webviewOutdated: "Yapps brauchen ein neueres Android System WebView. Aktualisiere es über Google Play.",
   webviewUpdate: "Aktualisieren",
-  paneLabel: (name: string) => `${name}, Mini-App`,
+  paneLabel: (name: string) => `${name}, Yapp`,
   paneChat: (chat: string) => `Zu ${chat} wechseln`,
   paneFrom: (name: string) => `Gesendet von ${name}`,
   paneInfo: "App-Info",
@@ -21,20 +21,21 @@ export const webxdcMessages = {
   paneLive: "Live",
   paneLiveFull: "Live-Sitzung voll",
   paneLiveBusy: "In einem Anruf",
-  paneWarning: "Mini-App: Gib hier niemals deine Wiederherstellungswörter ein",
-  // Die Sicherheitssperre vor jeder Mini-App (2026-11-23): die einmalige Einführung, danach eine
+  paneWarning: "Yapp: Gib hier niemals deine Wiederherstellungswörter ein",
+  // Die Sicherheitssperre vor jeder Yapp (2026-11-23): die einmalige Einführung, danach eine
   // Vertrauenskarte für jeden neuen Paket-Hash.
-  introTitle: "Sicherheit von Mini-Apps",
-  introMadeBy: "Mini-Apps werden von anderen Personen gemacht, nicht von Yappers.",
+  introTitle: "Sicherheit von Yapps",
+  introMadeBy: "Yapps werden von anderen Personen gemacht, nicht von Yappers.",
   introNeverTitle: "Teile diese niemals",
   introNever:
-    "Eine Mini-App braucht niemals deine Wiederherstellungswörter, dein Passwort oder Kartendaten. Wenn eine danach fragt, ist es ein Betrugsversuch: Schließe sie und melde sie.",
-  introSealed: "Mini-Apps erreichen das Internet nicht und funktionieren nur in diesem Chat.",
+    "Eine Yapp braucht niemals deine Wiederherstellungswörter, dein Passwort oder Kartendaten. Wenn eine danach fragt, ist es ein Betrugsversuch: Schließe sie und melde sie.",
+  introSealed: "Yapps erreichen das Internet nicht und funktionieren nur in diesem Chat.",
   introWord: "ich verstehe",
   introTypeLabel: "Tippe „ich verstehe“, um fortzufahren",
   introConfirm: "Weiter",
-  trustTitle: "Diese Mini-App öffnen?",
+  trustTitle: "Diese Yapp öffnen?",
   trustFromLabel: "Von",
+  trustAuthorLabel: "Von der Yapp",
   trustSizeLabel: "Größe",
   trustCanLabel: "Sie kann",
   trustCan: "Kein Internet · Behält ihre Daten in diesem Chat · Teilt Updates mit den Mitgliedern dieses Chats",
@@ -45,6 +46,14 @@ export const webxdcMessages = {
   paneOpening: "App wird gestartet",
   paneFailed: "Die App wurde nicht gestartet",
   paneRetry: "Erneut versuchen",
+  paneStopped: "Diese Yapp reagiert nicht mehr",
+  paneReload: "Neu laden",
+  paneStorageFull: "Diese Yapp ist voll: Neue Änderungen werden auf diesem Gerät nicht gespeichert.",
+  importTitle: (name: string) => `${name} möchte Dateien von diesem Gerät`,
+  importChoose: "Dateien wählen",
+  importTooLarge: "Diese Dateien sind zu groß für eine Yapp.",
+  trustSelfLabel: "Die Yapp sagt",
+  trustHomepageLabel: "Website",
   addMenu: "Zur Nachricht hinzufügen",
   addFiles: "Dateien",
   addApp: "App",
@@ -56,7 +65,7 @@ export const webxdcMessages = {
   addReadFailed: "Diese Datei konnte nicht gelesen werden",
   privacyTitle: "App-Katalog öffnen?",
   privacyText:
-    "Der Katalog liegt auf GitHub. GitHub sieht deine IP-Adresse und welche Katalog- und App-Dateien du herunterlädst. Über dein Konto oder deine Chats wird nichts gesendet.",
+    "Der Katalog liegt auf yappers.io. yappers.io sieht deine IP-Adresse und welche Katalog- und Yapp-Dateien du herunterlädst. Über dein Konto oder deine Chats wird nichts gesendet.",
   privacyConfirm: "Katalog öffnen",
   catalogTitle: "App-Katalog",
   catalogLoading: "Katalog wird geprüft",
@@ -111,4 +120,11 @@ export const webxdcMessages = {
     "Die neue App startet mit leeren Daten. Was alle in der aktuellen App getan haben, wird nicht mehr angezeigt.",
   roomReplaceConfirm: "Neu starten",
   toastRoomSet: (name: string) => `${name} ist jetzt die App dieses Raums`,
+  categories: {
+    games: "Spiele",
+    productivity: "Produktivität",
+    social: "Soziales",
+    tools: "Werkzeuge",
+    fun: "Unterhaltung",
+  },
 } as const;

@@ -930,7 +930,7 @@ fn seals_for(
         .expect("read the owner's writer lane")
         .iter()
         .filter_map(|op| {
-            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2(op).ok()
+            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed(op).ok()
         })
         .flat_map(|sealed| sealed.groups.into_inner())
         .filter(|group| group.target_account_id == target)

@@ -10,7 +10,7 @@ const WIRE_VERSION: u16 = 1;
 /// protocol ever reads under a current one: the legacy room protocols' module-local contexts and
 /// their `HUBSIB1` and `HUBSBP1` protocol discriminators; the signed exact-device channel epoch
 /// key grant of ADR 0055 plan slice S46a (writer action `KEYS_SEALED`, retired for
-/// `KEYS_SEALED_V2`); then the signature and identifier domains of the legacy room, join, session,
+/// `KEYS_SEALED`); then the signature and identifier domains of the legacy room, join, session,
 /// sibling bootstrap and Space blob preflight protocols and of the content-offer provider claims;
 /// then the signature, AAD and HPKE info strings of the Space attachment key grant (ADR 0045),
 /// retired for the channel object key grant; then the content-offer metadata and key slot AADs;
@@ -403,7 +403,7 @@ pub enum AadDomain {
     MediaKeyGrant,
     MediaFrame,
     /// P-KEY-BUNDLE: a compact sealed channel key, inline or in a key bundle.
-    ChannelKeyGrantV2,
+    ChannelKeyGrant,
 }
 
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
@@ -523,7 +523,7 @@ impl AadDomain {
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-aad.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
             Self::MediaFrame => b"hub.media-frame-aad.v1",
-            Self::ChannelKeyGrantV2 => b"hub.channel-key-grant-v2-aad.v1",
+            Self::ChannelKeyGrant => b"hub.channel-key-grant-aad.v1",
         }
     }
 
@@ -533,7 +533,7 @@ impl AadDomain {
         match self {
             Self::PacketPayload | Self::HpkeKeySlot => MessageType::Packet,
             Self::ContentManifest | Self::ContentChunk => MessageType::Content,
-            Self::ChannelObjectKeyGrant | Self::ChannelKeyGrantV2 => MessageType::RoomSync,
+            Self::ChannelObjectKeyGrant | Self::ChannelKeyGrant => MessageType::RoomSync,
             Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
         }
     }

@@ -219,13 +219,13 @@ export function AccountRecoveryGate({
             variant="primary"
             size="lg"
             icon={<RefreshCw aria-hidden="true" size={18} />}
-            busy={refreshing}
+            state={Boolean(refreshing) ? "busy" : "idle"}
             onClick={() => void refresh()}
           >
             {copy.refresh}
           </HubButton>
           {restore !== null ? (
-            <HubButton variant="secondary" size="lg" busy={addingBackup} onClick={() => void addBackupFile()}>
+            <HubButton variant="secondary" size="lg" state={Boolean(addingBackup) ? "busy" : "idle"} onClick={() => void addBackupFile()}>
               {copy.restoreAddBackup}
             </HubButton>
           ) : null}

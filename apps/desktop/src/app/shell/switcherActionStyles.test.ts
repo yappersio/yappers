@@ -89,3 +89,23 @@ describe("a button's icon slot", () => {
     expect(slots.find((body) => body.includes("inline-size"))).toContain("align-content: center");
   });
 });
+
+describe("the add tile (owner 2026-11-25)", () => {
+  it("stacks create and join in one dock slot, never in two", () => {
+    const slot = rules(DOCK_ACTIONS, "[data-has-spaces] .hub-part-actions").join(" ");
+    expect(slot).toContain('grid-template-areas: "add"');
+    expect(rules(DOCK_ACTIONS, ".hub-part-actions > .hub-part-entry:is").join(" ")).toContain("grid-area: add");
+    // The old fold moved Join out of a second reserved cell.
+    expect(DOCK_ACTIONS).not.toContain("--hub-dock-action-dx");
+  });
+
+  it("splits that slot into New on top and Join below, at the size it measured at rest", () => {
+    expect(rules(DOCK_ACTIONS, '[data-actions-open] [data-part="entry"]:is').join(" ")).toContain(
+      "block-size: var(--hub-dock-add-block, auto)",
+    );
+    expect(rules(DOCK_ACTIONS, '[data-actions-open] [data-kind="create"] [data-switcher-item]').join(" "))
+      .toContain("inset-block: 0 50%");
+    expect(rules(DOCK_ACTIONS, '[data-actions-open] [data-kind="join"] [data-switcher-item]').join(" "))
+      .toContain("inset-block: 50% 0");
+  });
+});

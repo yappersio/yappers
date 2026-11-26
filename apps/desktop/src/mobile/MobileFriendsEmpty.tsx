@@ -29,8 +29,8 @@ export function MobileFriendsEmpty({ accountId }: { accountId: string }) {
   const [code, setCode] = useState("");
   const qr = !masked && permanent?.phase === "ready"
     ? <HubQrFrame value={shareLinkFor(permanent.code)} label={codes.friendCodeQrTitle} size={136} /> : undefined;
-  return <HubEmptyState className="mobile-friends-empty" icon={qr} title={text.emptyAcceptedTitle}
-    description={text.emptyAcceptedDetail}>
+  return <HubEmptyState className="mobile-friends-empty" art={qr} title={text.emptyAcceptedTitle}
+    description={text.emptyAcceptedDetail} body={<>
     <div className="mobile-friends-empty-code">
       {masked ? <p className="mobile-friends-empty-note" data-type="caption"><EyeOff aria-hidden="true" size={18} />{messages.shell.identity.friendCodeHidden}</p>
         : waiting ? <p className="mobile-friends-empty-note" data-type="caption" role="status">{network === "connecting" ? codes.connecting : codes.friendCodePreparing}</p>
@@ -53,5 +53,5 @@ export function MobileFriendsEmpty({ accountId }: { accountId: string }) {
         autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={2_749} enterKeyHint="go" />
       <HubButton type="submit" variant="primary" disabled={code.trim() === ""}>{codes.findPerson}</HubButton>
     </form>
-  </HubEmptyState>;
+  </>} />;
 }

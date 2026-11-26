@@ -44,7 +44,8 @@ export function webxdcChatLockKey(chat: WebxdcChat): ChatKey {
   return chat.kind === "dm" ? `dm:${chat.peerAccountId}` : `group:${chat.roomId}`;
 }
 
-export type WebxdcRunnerPhase = "opening" | "open" | "failed";
+/** `stopped`: the host closed a Yapp that stopped responding (a loop, a crash); Reload opens it again. */
+export type WebxdcRunnerPhase = "opening" | "open" | "failed" | "stopped";
 
 export interface WebxdcRunner {
   instance: WebxdcAnyInstance;

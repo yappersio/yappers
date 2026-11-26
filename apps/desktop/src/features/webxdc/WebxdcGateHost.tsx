@@ -5,6 +5,7 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { webxdcManifest, type WebxdcManifest } from "../../bridge/webxdcBridge";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
@@ -48,11 +49,32 @@ export function WebxdcGateHost() {
   const text = messages.webxdc;
   const gate = useWebxdcStore((state) => state.gate);
   const [typed, setTyped] = useState("");
+  const [manifest, setManifest] = useState<WebxdcManifest | null>(null);
 
   // A new question starts with an empty field; an answered one takes its word away.
   useEffect(() => {
     setTyped("");
   }, [gate?.request.instance.instance, gate?.step]);
+
+  // The trust card describes the exact bundle this device would run. A bundle
+  // that cannot be read yet simply shows the card without the self-description.
+  const gateInstance = gate?.request.instance.instance;
+  const gateBundleHash = gate?.request.instance.bundleHash;
+  useEffect(() => {
+    setManifest(null);
+    if (gate?.step !== "trust" || gateInstance === undefined || gateBundleHash === undefined) {
+      return undefined;
+    }
+    let live = true;
+    void webxdcManifest(gateInstance, gateBundleHash)
+      .then((next) => {
+        if (live) setManifest(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [gate?.step, gateBundleHash, gateInstance]);
 
   if (gate === null) return null;
 
@@ -93,7 +115,11 @@ export function WebxdcGateHost() {
   }
 
   const request = gate.request;
-  const name = request.instance.manifestName.trim() || request.instance.bundleFileName;
+  const baseLanguage = locale.split("-")[0]!;
+  const localized = manifest?.l10n[locale] ?? manifest?.l10n[baseLanguage] ?? null;
+  const name = localized?.name
+    ?? (request.instance.manifestName.trim() || request.instance.bundleFileName);
+  const description = localized?.description ?? manifest?.description ?? null;
   const place = request.chat.kind === "dm" ? text.trustDirect : request.chat.name;
   const size = formatBytes(request.instance.bundleBytes, localeTag, messages.common.units);
   return (
@@ -107,13 +133,39 @@ export function WebxdcGateHost() {
       }
     >
       <div {...scope("trust")}>
-        <div {...scope("app-head")}>
-          <WebxdcAppIcon />
-          <div {...scope("app-titles")}>
-            <span data-type="label" {...scope("app-name")}>{name}</span>
-            {gate.official && <HubBadge kind="label" tone="positive" size="xs" value={text.trustOfficial} />}
+        {/* MEDIUM-3: every string the Yapp wrote about itself (its name, description, author and
+            website) stands in one attributed block, set apart from the host's own copy, so a
+            Yapp can never speak in the host's voice ("Verified by Yappers"). */}
+        <figure {...scope("self")} aria-label={text.trustSelfLabel}>
+          <figcaption data-type="caption" {...scope("self-label")}>{text.trustSelfLabel}</figcaption>
+          <div {...scope("app-head")}>
+            <WebxdcAppIcon />
+            <span data-type="label" dir="auto" {...scope("app-name")}>{name}</span>
           </div>
-        </div>
+          {description !== null && (
+            <p data-type="body" dir="auto" {...scope("trust-description")}>{description}</p>
+          )}
+          {manifest?.author !== null && manifest?.author !== undefined && (
+            <p data-type="caption" dir="auto" {...scope("self-fact")}>
+              {`${text.trustAuthorLabel}: ${manifest.author}`}
+            </p>
+          )}
+          {manifest?.homepage !== null && manifest?.homepage !== undefined && (
+            <p data-type="caption" dir="ltr" {...scope("self-fact")}>
+              {`${text.trustHomepageLabel}: ${manifest.homepage}`}
+            </p>
+          )}
+        </figure>
+        {gate.official && <HubBadge kind="label" tone="positive" size="xs" value={text.trustOfficial} />}
+        {manifest !== null && manifest.categories.length > 0 && (
+          <div {...scope("categories")}>
+            {manifest.categories.map((category) => (
+              <HubBadge key={category} kind="label" tone="neutral" size="xs"
+                value={text.categories[category as keyof typeof text.categories]}
+              />
+            ))}
+          </div>
+        )}
         <dl data-scope="message-info" data-part="list" data-webxdc=""
           className="hub-has-scope hub-scope-message-info hub-has-part hub-part-list"
         >

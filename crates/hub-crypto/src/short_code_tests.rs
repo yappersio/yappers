@@ -33,23 +33,22 @@ fn ticket(kind: ShortTicketKind, bytes: &[u8], expires_at_ms: Option<u64>) -> Sh
     }
 }
 
-/// The short code's memory-hard vectors, printed from the implementation
-/// after the Argon2id record-root change: the root, record 7's signing seed
-/// and the seal key for `4XH2K-9MQ7R`.
+/// The short code's memory-hard vectors, printed from the implementation:
+/// the root, record 7's signing seed and the seal key for `4XH2K-9MQ7R`.
 #[test]
 fn a_short_code_derives_its_record_keys_through_argon2id() {
     let code = ShortCode::parse("4XH2K-9MQ7R").unwrap();
     assert_eq!(
         data_encoding::HEXLOWER.encode(&code.record_root[..]),
-        "26a6fabbc1c4da1b051641c51f91d5e7fe19d4d22c650105b838a412104e5a6c"
+        "665b9f4c76a795696925013d45d8a48b538815c0011269f42d4fdd701024302b"
     );
     assert_eq!(
         data_encoding::HEXLOWER.encode(&code.record_seed(7)[..]),
-        "683acccd1e76582d9b2708ae2d9b44eed50b0c1a9e78cdeded5375ef66b84c18"
+        "4ca4197402a61444a41545d720f0d4fb8fc211439fe7b8854fa7a48310e54b00"
     );
     assert_eq!(
         data_encoding::HEXLOWER.encode(&code.seal_key()[..]),
-        "ee6ebb466d6fd142302924332b11923113753fb93798c384930f8bfdbafc1c20"
+        "147cc5313fbcac68622a6bbc25dd4345bd19cbf228346f9534c5a35ced7ba5ea"
     );
 }
 

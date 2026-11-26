@@ -100,6 +100,26 @@ describe("picking files for a DM", () => {
     expect(dependencies.discard).toHaveBeenCalledWith(AIKO.peerAccountId, "token-old.pdf");
   });
 
+  it("takes a selection a Yapp staged for sendToChat into an empty tray", () => {
+    const { controller, dependencies, of } = tray();
+    const staged = selection(["app.txt"], { generation: 2 });
+    expect(controller.adoptExternal(AIKO, staged)).toBe(true);
+    expect(of()?.selection).toEqual(staged);
+    expect(dependencies.discard).not.toHaveBeenCalled();
+  });
+
+  it("a Yapp draft does not replace the reader picked files", async () => {
+    const { controller, dependencies, of } = tray();
+    dependencies.pick.mockResolvedValueOnce(selection(["report.pdf"]));
+    await controller.pick(AIKO);
+    const staged = selection(["app.txt"], { generation: 2 });
+    expect(controller.adoptExternal(AIKO, staged)).toBe(false);
+    expect(of()?.selection?.files.map((file) => file.fileName)).toEqual(["report.pdf"]);
+    // The Yapp's staged file is let go; the reader's stays.
+    expect(dependencies.discard).toHaveBeenCalledWith(AIKO.peerAccountId, "token-app.txt");
+    expect(dependencies.discard).not.toHaveBeenCalledWith(AIKO.peerAccountId, "token-report.pdf");
+  });
+
   it("keeps each conversation's files apart", async () => {
     const { controller, dependencies, of } = tray();
     dependencies.pick.mockResolvedValueOnce(selection(["for-aiko.pdf"]));

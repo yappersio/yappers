@@ -152,7 +152,7 @@ function ConnectedVoiceCard({ accountId, channel }: { accountId: string; channel
           type="button"
           variant="danger"
           size="sm"
-          busy={leaving}
+          state={Boolean(leaving) ? "busy" : "idle"}
           icon={<PhoneOff aria-hidden="true" size={14} />}
           onClick={() => void leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore)}
         >

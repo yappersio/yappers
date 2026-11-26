@@ -28,7 +28,7 @@ export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId
       titleId="settings-privacy-title"
       title={text.privacyTitle}
     >
-      {onOpenBlocked && <HubButton variant="quiet" data-settings-action="blocked" icon={<Ban size={18} />} trailing={<ChevronRight size={18} />} onClick={onOpenBlocked}>
+      {onOpenBlocked && <HubButton variant="ghost" data-settings-action="blocked" icon={<Ban size={18} />} trailing={<ChevronRight size={18} />} onClick={onOpenBlocked}>
         {text.blockedPeople}
       </HubButton>}
       <SettingsConnectionPrivacyGroup />

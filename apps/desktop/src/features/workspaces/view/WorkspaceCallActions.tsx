@@ -31,13 +31,13 @@ function ShowCallButton() {
   const { messages } = useI18n();
   const panel = useCanvasCallPanel();
   if (!panel.hidden) return null;
-  return <HubIconButton size="compact" label={messages.calls.showCall} data-workspace-call="show"
+  return <HubIconButton size="sm" label={messages.calls.showCall} data-workspace-call="show"
     icon={<PhoneCall size={14} aria-hidden="true" />} onClick={() => { showCanvasCallPanel(); }} />;
 }
 
 function HangUpButton({ disabled = false }: { disabled?: boolean }) {
   const { messages } = useI18n();
-  return <HubIconButton size="compact" tone="danger" label={messages.calls.hangUp}
+  return <HubIconButton size="sm" tone="danger" label={messages.calls.hangUp}
     data-workspace-call="hang-up" disabled={disabled} icon={<PhoneOff size={14} aria-hidden="true" />}
     onClick={() => void leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore)} />;
 }
@@ -84,9 +84,9 @@ function GroupCallActions({ groupId, accountId }: { groupId: string; accountId: 
   </>;
   const disabled = busy || group.syncing || group.archived;
   return <>
-    <HubIconButton size="compact" label={copy.call} data-workspace-call="join" disabled={disabled}
+    <HubIconButton size="sm" label={copy.call} data-workspace-call="join" disabled={disabled}
       icon={<Phone size={14} aria-hidden="true" />} onClick={() => void join(false)} />
-    {camera.available && group.canStream && <HubIconButton size="compact" label={copy.videoCall}
+    {camera.available && group.canStream && <HubIconButton size="sm" label={copy.videoCall}
       data-workspace-call="join-video" disabled={disabled} icon={<Video size={14} aria-hidden="true" />}
       onClick={() => void join(true)} />}
   </>;

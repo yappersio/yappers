@@ -114,20 +114,6 @@ mailbox_body! {
 }
 
 mailbox_body! {
-    /// Opaque backfill range parked until a newer house format attempts it once.
-    BackfillRetryRow, max=127, ext=64, {
-        /// Allocation whose resident bytes remain retained for this slot.
-        allocation: AllocationId,
-        /// Current slot awaiting interpretation of an opaque resident row.
-        slot: SlotId,
-        /// Earliest skipped sequence; later understood rows still progress.
-        first_sequence: u64,
-        /// Highest house format level which already attempted this parked range.
-        format_level: u32,
-    }
-}
-
-mailbox_body! {
     /// Restartable exact pending-bit recount with concurrent mutation adjustments.
     SlotAuditRow, max=138, ext=64, {
         /// Allocation whose immutable sequence namespace is scanned.
@@ -197,8 +183,7 @@ mod tests {
             RateRow,
             WakeRow,
             ClearProgress,
-            SlotAuditRow,
-            BackfillRetryRow
+            SlotAuditRow
         );
     }
 

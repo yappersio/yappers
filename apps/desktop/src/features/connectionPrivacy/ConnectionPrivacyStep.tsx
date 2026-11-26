@@ -26,7 +26,7 @@ export function ConnectionPrivacyStep({ onContinue, onBack }: { onContinue(): vo
   }
   return <OnboardingCard step="connection-privacy" size="lg" wordmark title={copy.title}
     titleId="connection-privacy-title" feedbackLines={0} back={{ label: messages.common.back, onBack, disabled: busy }}
-    actions={<HubButton variant="primary" busy={busy} disabled={settings === null || busy} onClick={() => void continueStep()}>{messages.onboarding.continue}</HubButton>}>
+    actions={<HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} disabled={settings === null || busy} onClick={() => void continueStep()}>{messages.onboarding.continue}</HubButton>}>
     <ConnectionPrivacyCards value={value} onChange={setDraft} disabled={busy} labelledBy="connection-privacy-title" />
     <p className="connection-privacy-footer">{copy.footer}</p>
     {error !== null && (

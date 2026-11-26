@@ -58,7 +58,7 @@ export function ScopedSpaceIconPicker({
         }}
       />
       {previewUrl !== null && (
-        <HubButton type="button" variant="quiet" size="sm" disabled={disabled} onClick={onRemove}>
+        <HubButton type="button" variant="ghost" size="sm" disabled={disabled} onClick={onRemove}>
           <Trash2 aria-hidden="true" size={14} />
           {form.iconRemove}
         </HubButton>

@@ -169,6 +169,8 @@ pub(super) enum Event {
     Download,
     PageStarted,
     PageFinished,
+    /// The view's renderer crashed or the system took it.
+    RendererGone,
 }
 
 impl Event {
@@ -179,6 +181,7 @@ impl Event {
             2 => Some(Self::Download),
             3 => Some(Self::PageStarted),
             4 => Some(Self::PageFinished),
+            5 => Some(Self::RendererGone),
             _ => None,
         }
     }
@@ -189,11 +192,16 @@ pub(super) fn event(generation: u64, event: Event, url: String) {
     let Some((_, host)) = view_of(generation) else {
         return;
     };
+    if event == Event::RendererGone {
+        super::mark_renderer_gone(&host);
+        return;
+    }
     record(&host, move |meta| match event {
         Event::NewWindow => push_unique(&mut meta.refused_new_windows, url),
         Event::Download => push_unique(&mut meta.refused_downloads, url),
         Event::PageStarted => push_unique(&mut meta.page_loads, format!("started:{url}")),
         Event::PageFinished => push_unique(&mut meta.page_loads, format!("finished:{url}")),
+        Event::RendererGone => {}
     });
 }
 
@@ -278,7 +286,8 @@ mod tests {
         assert_eq!(Event::from_code(3), Some(Event::PageStarted));
         assert_eq!(Event::from_code(4), Some(Event::PageFinished));
         assert_eq!(Event::from_code(0), None);
-        assert_eq!(Event::from_code(5), None);
+        assert_eq!(Event::from_code(5), Some(Event::RendererGone));
+        assert_eq!(Event::from_code(6), None);
     }
 
     #[tokio::test]

@@ -316,7 +316,7 @@ export function ScopedMessageAttachmentView({
           type="button"
           variant="secondary"
           size="sm"
-          busy={retrying}
+          state={Boolean(retrying) ? "busy" : "idle"}
           busyLabel={text.attachmentRetry}
           disabled={retrying || waitRetrying}
           onClick={() => void retryWait()}

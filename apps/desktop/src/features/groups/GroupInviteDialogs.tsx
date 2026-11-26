@@ -195,9 +195,9 @@ export function GroupLinkDialog({ info, admin, isCurrent, onClose }: {
                 : number.format(link.maxUses)}</span>
               <small>{link.expiresAtMs === null ? copy.never : when.format(link.expiresAtMs)}</small>
             </span>
-            {link.own && <HubButton size="sm" variant="quiet" icon={<Copy size={16} aria-hidden="true" />}
+            {link.own && <HubButton size="sm" variant="ghost" icon={<Copy size={16} aria-hidden="true" />}
               onClick={() => void copyLink(link)}>{copy.copy}</HubButton>}
-            {admin && <HubButton size="sm" variant="quiet" onClick={() => void revoke(link)}>
+            {admin && <HubButton size="sm" variant="ghost" onClick={() => void revoke(link)}>
               {copy.revoke}</HubButton>}
           </li>)}</ul>
         </section>}
@@ -249,7 +249,7 @@ export function GroupRequestsDialog({ info, requests, contacts, isCurrent, onDon
         </div>
         <HubButton size="sm" variant="primary" disabled={busy}
           onClick={() => void decide(request, true)}>{copy.approve}</HubButton>
-        <HubButton size="sm" variant="quiet" disabled={busy}
+        <HubButton size="sm" variant="ghost" disabled={busy}
           onClick={() => void decide(request, false)}>{copy.deny}</HubButton>
       </li>;
     })}</ul>

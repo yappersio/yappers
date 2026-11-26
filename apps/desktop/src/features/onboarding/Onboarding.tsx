@@ -364,7 +364,7 @@ export function Onboarding({
             <HubButton
               size="lg"
               icon={<Link2 aria-hidden="true" size={18} />}
-              busy={pending === "pair"}
+              state={Boolean(pending === "pair") ? "busy" : "idle"}
               disabled={busy}
               onClick={choosePairing}
             >

@@ -65,7 +65,7 @@
 //!
 //! ## Kept codes
 //!
-//! This device keeps what it shares in `short-codes` in the data
+//! This device keeps what it shares in `short-codes.v1` in the data
 //! directory, replaced whole and synced on every change: the publisher key,
 //! the friend invite with its codes, and at most [`MAX_SPACE_CODES`] Space
 //! codes with their ticket and expiry. A Space code is a lookup code
@@ -175,19 +175,19 @@ const SHORT_CODE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// pass, which gets the same again.
 const SHORT_CODE_RETRIES: u32 = 10;
 /// The file the kept codes live in, in the data directory.
-const BOOK_FILE: &str = "short-codes";
+const BOOK_FILE: &str = "short-codes.v1";
 /// How long a friend code's records, once published, are taken as held by
 /// the registry when the code is asked for: the operator's pkarr relay keeps
 /// a record for days, so a code published within the last day is handed out
 /// at once instead of being published again.
 const FRIEND_CODE_HELD_FOR_MS: u64 = 24 * 60 * 60 * 1_000;
 /// The file the held friend codes are noted in, in the data directory.
-const HELD_FILE: &str = "short-codes-held";
-const HELD_MAGIC: &[u8; 6] = b"hubsh2";
+const HELD_FILE: &str = "short-codes-held.v1";
+const HELD_MAGIC: &[u8; 6] = b"hubsh1";
 /// The held-codes file: the magic, then for each friend code -- short,
 /// permanent and member -- a flag, the fingerprint and when it was published.
 const HELD_BYTES: usize = HELD_MAGIC.len() + 3 * (1 + 32 + 8);
-const BOOK_MAGIC: &[u8; 6] = b"hubsc5";
+const BOOK_MAGIC: &[u8; 6] = b"hubsc1";
 /// A kept short code's bytes: the code, its secret and its expiry.
 const KEPT_SHORT_BYTES: usize = SHORT_CODE_CHARS + SHORT_CODE_SECRET_BYTES + 8;
 /// The largest kept-codes file: the magic, the publisher, the friend entry

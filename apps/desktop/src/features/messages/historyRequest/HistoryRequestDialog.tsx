@@ -140,7 +140,7 @@ export function HistoryRequestDialog({
         <HubButton
           type="button"
           variant="primary"
-          busy={busy}
+          state={Boolean(busy) ? "busy" : "idle"}
           onClick={() => void ask()}
         >
           {text.ask(name)}
@@ -170,7 +170,7 @@ export function HistoryRequestDialog({
         <HubButton
           type="button"
           variant="primary"
-          busy={busy}
+          state={Boolean(busy) ? "busy" : "idle"}
           onClick={() => void ask()}
         >
           {text.askAgain}

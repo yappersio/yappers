@@ -27,10 +27,8 @@ export interface HubFieldProps {
   label: string;
   /** Keep the accessible name without repeating a self-explanatory dialog title. */
   labelHidden?: boolean;
-  /** The field's helper text (design-system 6.10); the canonical name. */
+  /** The field's helper text (design-system 6.10). */
   description?: string;
-  /** Legacy name for `description`, kept for existing callers. */
-  hint?: string;
   error?: string | null;
   required?: boolean;
   /** An "Optional" tag shown instead of a required marker; ignored when `required` is true. */
@@ -76,7 +74,6 @@ export function HubField({
   label,
   labelHidden = false,
   description,
-  hint,
   error,
   required,
   optionalLabel,
@@ -90,7 +87,7 @@ export function HubField({
   const labelId = useId();
   const messageId = useId();
   const counterId = useId();
-  const resolvedDescription = description ?? hint;
+  const resolvedDescription = description;
   const invalid = typeof error === "string" && error.length > 0;
   const messageText = invalid ? error : resolvedDescription;
   const [rootRef, measureRef, measuredLines] = useMeasuredLines(

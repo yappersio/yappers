@@ -11,12 +11,19 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import { productLocationState } from "../../app/router/routeDescriptors";
+import { encodeBase64 } from "../../bridge/base64";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
+  listenWebxdcImportRequest,
+  listenWebxdcInstanceEvent,
   listenWebxdcRealtime,
   listenWebxdcSendRefused,
+  WEBXDC_STORAGE_FULL_EVENT,
+  WEBXDC_UNRESPONSIVE_EVENT,
+  webxdcImportAnswer,
   webxdcSetBounds,
   webxdcSetVisible,
+  type WebxdcImportRequest,
 } from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -217,6 +224,76 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
     };
   }, [instance.instance, locale]);
 
+  // The host's watchdog closed a Yapp that stopped responding (a loop, a crash, its renderer
+  // gone): the pane says so in one line and offers Reload and Close. The view is already gone.
+  useEffect(() => {
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    void listenWebxdcInstanceEvent(WEBXDC_UNRESPONSIVE_EVENT, (gone) => {
+      if (gone !== instance.instance) return;
+      opened.current = null;
+      setWebxdcRunnerPhase(instance.instance, "stopped");
+    }).then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    }, () => undefined);
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  }, [instance.instance]);
+
+  // The Yapp's stored updates reached their quota: new changes are no longer saved here.
+  const [storageFull, setStorageFull] = useState(false);
+  useEffect(() => {
+    setStorageFull(false);
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    void listenWebxdcInstanceEvent(WEBXDC_STORAGE_FULL_EVENT, (full) => {
+      if (full === instance.instance) setStorageFull(true);
+    }).then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    }, () => undefined);
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  }, [instance.instance]);
+
+  // A phone's importFiles: the Yapp asks, the person picks with the system file input here.
+  const [importRequest, setImportRequest] = useState<WebxdcImportRequest | null>(null);
+  const importInput = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    setImportRequest(null);
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    void listenWebxdcImportRequest((request) => {
+      if (request.instance === instance.instance) setImportRequest(request);
+    }).then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    }, () => undefined);
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  }, [instance.instance]);
+  const answerImport = useCallback(async (request: WebxdcImportRequest, files: readonly File[]) => {
+    setImportRequest(null);
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    const fits = files.length <= request.maxFiles && total <= request.maxTotalBytes
+      && files.every((file) => file.size <= request.maxFileBytes);
+    if (!fits) toast.show({ tone: "warning", title: text.importTooLarge });
+    const picked = fits
+      ? await Promise.all(files.map(async (file) => ({
+        name: file.name,
+        data: encodeBase64(new Uint8Array(await file.arrayBuffer())),
+      })))
+      : [];
+    await webxdcImportAnswer(request.instance, request.id, picked).catch(() => undefined);
+  }, [text.importTooLarge]);
+
   // Leaving the pane (another app replaces it, or the account swaps) closes the view it opened.
   useEffect(() => () => {
     if (opened.current !== null) void closeIfShowing(opened.current);
@@ -274,10 +351,51 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       >
         {text.paneWarning}
       </p>
+      {storageFull && (
+        <p data-scope="webxdc-pane" data-part="notice" data-type="caption" role="status"
+          className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-notice"
+        >
+          {text.paneStorageFull}
+        </p>
+      )}
+      {importRequest !== null && phase === "open" && (
+        <div data-scope="webxdc-pane" data-part="import" role="group" aria-label={text.importTitle(name)}
+          className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-import"
+        >
+          <span data-type="caption" dir="auto">{text.importTitle(name)}</span>
+          <HubButton variant="secondary" size="sm"
+            onClick={() => void answerImport(importRequest, [])}
+          >
+            {messages.common.cancel}
+          </HubButton>
+          <HubButton variant="primary" size="sm" onClick={() => importInput.current?.click()}>
+            {text.importChoose}
+          </HubButton>
+          <input ref={importInput} type="file" hidden tabIndex={-1}
+            accept={importRequest.accept.join(",") || undefined} multiple={importRequest.multiple}
+            onChange={(event) => {
+              const files = Array.from(event.currentTarget.files ?? []);
+              event.currentTarget.value = "";
+              void answerImport(importRequest, files);
+            }}
+          />
+        </div>
+      )}
       <div ref={view} data-scope="webxdc-pane" data-part="view" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-view">
         {/* Under the native view; seen only while a host layer hides the app. */}
         {phase === "open" && <WebxdcAppIcon />}
         {phase === "opening" && <HubLoading size="panel" label={text.paneOpening} step={text.paneOpening} />}
+        {phase === "stopped" && (
+          <div data-scope="webxdc-pane" data-part="stopped" role="alert"
+            className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-stopped"
+          >
+            <p data-type="label">{text.paneStopped}</p>
+            <HubButton variant="secondary" size="sm" onClick={() => void closeWebxdcRunner()}>
+              {text.paneClose}
+            </HubButton>
+            <HubButton variant="primary" size="sm" onClick={retryWebxdcOpen}>{text.paneReload}</HubButton>
+          </div>
+        )}
         {phase === "failed" && (
           <div data-scope="webxdc-pane" data-part="failed" role="alert"
             className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-failed"

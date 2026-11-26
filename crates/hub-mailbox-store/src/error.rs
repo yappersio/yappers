@@ -15,7 +15,9 @@ pub enum StoreError {
     #[error("mailbox does not allow this account")]
     AccountNotAllowed,
     /// Store format is unreadable by this implementation; preserve the files.
-    #[error("mailbox store format is unsupported")]
+    #[error(
+        "mailbox store format is unsupported; move mailbox.redb and admission.redb aside and start with an empty data directory (this build never deletes them)"
+    )]
     Format,
     /// Image was written by a newer server; preserve it and run that server.
     #[error(
@@ -27,9 +29,9 @@ pub enum StoreError {
         /// Format this server writes.
         current: u32,
     },
-    /// An older image has no ladder step to the current format; preserve it.
+    /// An older image is not read at all; preserve it and start fresh.
     #[error(
-        "mailbox store format {found} cannot be migrated to {current}; move mailbox.redb and admission.redb aside and start with an empty data directory (this build never deletes them)"
+        "mailbox store format {found} is older than this server supports ({current}); move mailbox.redb and admission.redb aside and start with an empty data directory (this build never deletes them)"
     )]
     UnsupportedFormat {
         /// Format marker found in the image.

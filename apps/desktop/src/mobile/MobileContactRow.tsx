@@ -28,7 +28,7 @@ export function MobileContactRow({ contact, name, status, presence, busy, action
     <span className="mobile-contact-actions mobile-list-tail">
       {onMessage && <HubIconButton label={messages.people.messagePerson(shownName)} icon={<MessageCircle size={20} />} onClick={onMessage} disabled={busy} />}
       {onAccept && <HubIconButton label={messages.people.acceptPerson(shownName)} icon={busy ? <HubSpinner size={20} /> : <Check size={20} />} onClick={onAccept} disabled={busy} />}
-      {onUnblock && <HubButton className="mobile-contact-unblock" variant="quiet" size="sm" aria-label={messages.people.unblockPerson(shownName)} onClick={onUnblock} disabled={busy}>{messages.people.unblock}</HubButton>}
+      {onUnblock && <HubButton className="mobile-contact-unblock" variant="ghost" size="sm" aria-label={messages.people.unblockPerson(shownName)} onClick={onUnblock} disabled={busy}>{messages.people.unblock}</HubButton>}
       {menu.length > 0 && <HubMenu label={messages.people.moreActions(shownName)} items={[...menu]}
         trigger={{ kind: "custom", render: props => <button {...props} type="button" className="mobile-contact-menu"
           aria-label={messages.people.moreActions(shownName)} data-focus-origin="people-row-actions-trigger" data-focus-target={`person:${contact.accountId}`}>

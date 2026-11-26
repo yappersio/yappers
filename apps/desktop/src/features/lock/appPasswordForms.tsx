@@ -141,7 +141,7 @@ export function SetPasswordForm({ onDone }: { onDone(message: string): void }) {
       <div data-scope="app-password" data-part="actions"
         className="hub-has-scope hub-scope-app-password hub-has-part hub-part-actions"
       >
-        <HubButton type="submit" variant="primary" busy={pending} disabled={outcome.waitMs > 0}>
+        <HubButton type="submit" variant="primary" state={Boolean(pending) ? "busy" : "idle"} disabled={outcome.waitMs > 0}>
           {text.settings.setAction}
         </HubButton>
       </div>
@@ -212,7 +212,7 @@ export function ChangePasswordForm({ onDone }: { onDone(message: string): void }
       <div data-scope="app-password" data-part="actions"
         className="hub-has-scope hub-scope-app-password hub-has-part hub-part-actions"
       >
-        <HubButton type="submit" variant="primary" busy={pending} disabled={outcome.waitMs > 0}>
+        <HubButton type="submit" variant="primary" state={Boolean(pending) ? "busy" : "idle"} disabled={outcome.waitMs > 0}>
           {text.settings.changeAction}
         </HubButton>
       </div>
@@ -258,7 +258,7 @@ export function RemovePasswordForm({ onDone }: { onDone(message: string): void }
       <div data-scope="app-password" data-part="actions"
         className="hub-has-scope hub-scope-app-password hub-has-part hub-part-actions"
       >
-        <HubButton type="submit" variant="danger" busy={pending} disabled={outcome.waitMs > 0}>
+        <HubButton type="submit" variant="danger" state={Boolean(pending) ? "busy" : "idle"} disabled={outcome.waitMs > 0}>
           {text.settings.removeAction}
         </HubButton>
       </div>

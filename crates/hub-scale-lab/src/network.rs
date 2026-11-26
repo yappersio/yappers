@@ -1902,7 +1902,7 @@ fn record_operation_frame_traces(
                     2 => "ROLLED",
                     3 => "REPAIRED",
                     5 => "ANCHORED",
-                    6 => "KEYS_SEALED_V2",
+                    6 => "KEYS_SEALED",
                     _ => "unknown",
                 }
             });
@@ -2987,7 +2987,7 @@ mod dependency_frame_trace_tests {
             reader,
             operation: previous,
             previous: None,
-            subtype: "KEYS_SEALED_V2",
+            subtype: "KEYS_SEALED",
             frame: "GossipPush",
             written_at: at + Duration::from_millis(400),
         };
@@ -3000,7 +3000,7 @@ mod dependency_frame_trace_tests {
             &[],
             AccountId::from_bytes([176; 32]),
         );
-        assert!(shown.contains("KEYS_SEALED_V2"));
+        assert!(shown.contains("KEYS_SEALED"));
         assert!(shown.contains("predecessor write completed 400 ms after message"));
         assert!(shown.contains("write_complete_to_release_observed 105 ms"));
         let wrong_reader = IrohEndpointId::from_bytes([175; 32]);

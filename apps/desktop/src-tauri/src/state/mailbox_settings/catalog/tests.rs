@@ -108,8 +108,18 @@ fn local_file_loading_distinguishes_missing_configuration_and_keeps_exact_source
     let path = directory.path().join("mailbox-catalog.json");
     assert!(read(&path).unwrap().is_none());
     let expected = BoundedVec::new(vec![source(41)]).unwrap();
-    std::fs::write(&path, serde_json::to_vec(&expected).unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "version": CATALOG_FILE_VERSION,
+            "value": &expected,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     assert!(read(&path).unwrap() == Some(expected));
+    std::fs::write(&path, serde_json::to_vec(&vec![source(42)]).unwrap()).unwrap();
+    assert!(matches!(read(&path), Err(CatalogFileError::Version)));
     std::fs::write(&path, vec![0; MAX_CATALOG_FILE_BYTES + 1]).unwrap();
     assert!(matches!(read(&path), Err(CatalogFileError::Limit)));
 }

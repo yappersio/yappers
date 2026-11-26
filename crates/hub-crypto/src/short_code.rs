@@ -109,9 +109,9 @@
 //!
 //! Every key comes from BLAKE3 `derive_key`. A short code's 32-byte record
 //! root is Argon2id over the code's ASCII text (see "The short code"); its
-//! record `i`'s Ed25519 signing seed is under `"hub.short-code.v3.sign"`
+//! record `i`'s Ed25519 signing seed is under `"hub.short-code.v1.sign"`
 //! over the root followed by the byte `i`, and its XChaCha20-Poly1305 key
-//! under `"hub.short-code.v3.seal"` over the root. A lookup code's keys are
+//! under `"hub.short-code.v1.seal"` over the root. A lookup code's keys are
 //! under `"yappers.code.v1.sign"` over the fingerprint followed by `i`, and
 //! `"yappers.code.v1.seal"` over the fingerprint: its 128 bits already make
 //! an offline guess impractical.
@@ -125,9 +125,9 @@
 //! [`SHORT_CODE_LABEL_BYTES`]), the extension region
 //! ([`hub_core::request_work::ShortTicketExt`], one zero byte when empty: a
 //! friend ticket's proof-of-work difficulty, backlog item 7h), then the
-//! ticket's binary form. The signature covers `"hub.short-code.v2.ticket"`,
+//! ticket's binary form. The signature covers `"hub.short-code.v1.ticket"`,
 //! the code form (short or lookup), and every other field. The ciphertext is sealed once, as nonce ||
-//! ciphertext || tag, with `"hub.short-code.v2"`, the code form and the
+//! ciphertext || tag, with `"hub.short-code.v1"`, the code form and the
 //! chunk count as associated data. It is then split into at most
 //! [`SHORT_CODE_MAX_CHUNKS`] chunks of at most [`SHORT_CODE_CHUNK_BYTES`]
 //! bytes, each led by the chunk count. One pkarr packet carries at most
@@ -275,15 +275,15 @@ impl CodeSubject {
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v3.sign";
-const SHORT_SEAL_CONTEXT: &str = "hub.short-code.v3.seal";
+const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v1.sign";
+const SHORT_SEAL_CONTEXT: &str = "hub.short-code.v1.seal";
 const PERMANENT_FINGERPRINT_CONTEXT: &str = "yappers.code.v1.fingerprint";
 const PERMANENT_SIGN_CONTEXT: &str = "yappers.code.v1.sign";
 const PERMANENT_SEAL_CONTEXT: &str = "yappers.code.v1.seal";
-const AAD_PREFIX: &[u8] = b"hub.short-code.v2";
-const SIGNATURE_PREFIX: &[u8] = b"hub.short-code.v2.ticket";
+const AAD_PREFIX: &[u8] = b"hub.short-code.v1";
+const SIGNATURE_PREFIX: &[u8] = b"hub.short-code.v1.ticket";
 /// The binding salt: this prefix, then the expiry day (big endian).
-const BINDING_SALT_PREFIX: &[u8; 8] = b"hubsc2.d";
+const BINDING_SALT_PREFIX: &[u8; 8] = b"hubsc1.d";
 const BINDING_MEMORY_KIB: u32 = 8 * 1024;
 const BINDING_PASSES: u32 = 2;
 /// The memory-hard step behind a short code's record keys: the same order as
@@ -294,8 +294,8 @@ pub const SHORT_CODE_RECORD_MEMORY_KIB: u32 = 32 * 1024;
 pub const SHORT_CODE_RECORD_PASSES: u32 = 3;
 /// The fixed salt of a short code's record root: the code text is the
 /// password, so the salt separates this use from every other Argon2id.
-const RECORD_ROOT_SALT: &[u8] = b"hub.short-code.v3.records";
-const BODY_VERSION: u8 = 4;
+const RECORD_ROOT_SALT: &[u8] = b"hub.short-code.v1.records";
+const BODY_VERSION: u8 = 1;
 const NONCE_BYTES: usize = 24;
 const TAG_BYTES: usize = 16;
 const SEAL_OVERHEAD: usize = NONCE_BYTES + TAG_BYTES;

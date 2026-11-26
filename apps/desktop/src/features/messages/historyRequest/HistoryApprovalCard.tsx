@@ -104,7 +104,7 @@ export function HistoryApprovalCard({
         >
           <HubButton
             type="button"
-            variant="quiet"
+            variant="ghost"
             size="sm"
             onClick={() =>
               void quietly(store.decline(accountId, peerAccountId, incoming.requestId))
@@ -116,7 +116,7 @@ export function HistoryApprovalCard({
             type="button"
             variant="primary"
             size="sm"
-            busy={busy}
+            state={Boolean(busy) ? "busy" : "idle"}
             icon={<Send aria-hidden="true" />}
             onClick={() => {
               setBusy(true);

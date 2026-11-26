@@ -126,7 +126,7 @@ export function LockGroup({ passwordSet, revision = 0 }: { passwordSet: boolean;
         closeLabel={messages.common.close}
         footer={<>
           <HubButton variant="secondary" onClick={() => setChange(null)}>{messages.common.cancel}</HubButton>
-          <HubButton variant="primary" busy={busy} disabled={typed === ""} onClick={() => void confirm()}>{text.reauthAction}</HubButton>
+          <HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} disabled={typed === ""} onClick={() => void confirm()}>{text.reauthAction}</HubButton>
         </>}
       >
         <form onSubmit={(event) => { event.preventDefault(); void confirm(); }}>

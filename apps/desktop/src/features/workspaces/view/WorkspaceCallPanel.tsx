@@ -269,8 +269,8 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLay
           {status !== "" && <span className="workspace-window-subtitle" data-type="caption">{status}</span>}
         </div>
         <div className="workspace-window-actions">
-          <HubIconButton size="compact" label={messages.common.close} data-workspace-call="close"
-            onClick={onHide}><X size={14} aria-hidden="true" /></HubIconButton>
+          <HubIconButton size="sm" label={messages.common.close} data-workspace-call="close"
+            onClick={onHide} icon={<X size={14} aria-hidden="true" />} />
         </div>
       </header>
       <div ref={body} className="workspace-window-body" data-workspace-body="true">

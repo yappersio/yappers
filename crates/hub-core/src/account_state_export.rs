@@ -15,7 +15,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const ACCOUNT_STATE_EXPORT_SCHEMA: u32 = 3;
+pub const ACCOUNT_STATE_EXPORT_SCHEMA: u32 = 1;
 
 crate::codec::extensions! {
     /// Optional fields of an account-state export, inside the encrypted backup.
@@ -198,7 +198,7 @@ impl CanonicalBody for AccountStateExport {
         Ok(())
     }
 
-    const BODY_NAME: &'static str = "account-state-export-v3";
+    const BODY_NAME: &'static str = "account-state-export-v1";
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_STATE_EXPORT_BYTES;
     const MAX_EXTENSION_BYTES: usize = 4096
         + MAX_EXPORT_CONTACT_NAME_BYTES

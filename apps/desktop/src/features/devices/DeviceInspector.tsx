@@ -171,7 +171,7 @@ export function DeviceInspector({
                     type="button"
                     size="sm"
                     variant="secondary"
-                    busy={retryingRemoval}
+                    state={Boolean(retryingRemoval) ? "busy" : "idle"}
                     disabled={retryingRemoval}
                     onClick={() => void retryRemoval()}
                   >

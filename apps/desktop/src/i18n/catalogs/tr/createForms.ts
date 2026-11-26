@@ -82,7 +82,7 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
       case "announcement":
         return "Herkes okur, seçilenler yazar";
       case "app":
-        return "Buradaki herkes için tek mini uygulama";
+        return "Buradaki herkes için tek Yapp";
     }
   },
   writersLegend: "Kimler yazabilir",
