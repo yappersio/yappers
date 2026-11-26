@@ -293,6 +293,14 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
+        "friend_safety_words",
+        "the friendship's comparison words from both identity keys; no message content is read.",
+    ),
+    (
+        "set_friend_safety_verified",
+        "marks the friendship verified; no message content is read or changed.",
+    ),
+    (
         "block_contact",
         "relationship state only; no message content is read or changed.",
     ),
@@ -1102,7 +1110,18 @@ pub(crate) const FREE: &[&str] = &[
     "voice_devices_changed",
     "web_storage_purge_ack",
     "web_storage_purge_pending",
-    "webxdc_catalog_download",
+    "my_yapps_add_catalog",
+    "my_yapps_add_file",
+    "my_yapps_bundle",
+    "my_yapps_link_add",
+    "my_yapps_link_preview",
+    "my_yapps_list",
+    "my_yapps_remove",
+    "my_yapps_update",
+    "friend_safety_words",
+    "set_friend_safety_verified",
+    "webxdc_manifest",
+    "webxdc_import_answer",
     "webxdc_catalog_fetch",
     "webxdc_close",
     "webxdc_e2e_deliver_update",
