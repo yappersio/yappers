@@ -3463,3 +3463,290 @@ fn a_reader_without_the_history_root_does_not_follow_the_link() {
         "without the history root the link does not open"
     );
 }
+
+/// ROOM-D01 holders: a 65-reader private channel whose owner seals bundle
+/// epochs. Returns the owner, the 64 readers, the room and the channel.
+fn bundle_holder_fixture(tag: &str) -> (TestAccount, Vec<TestAccount>, RoomId, RoomChannelId) {
+    let owner = TestAccount::create(&format!("{tag}-owner"));
+    let members: Vec<_> = (0..64)
+        .map(|index| TestAccount::create(&format!("{tag}-{index}")))
+        .collect();
+    let refs: Vec<_> = members.iter().collect();
+    let (room, _public) = room_with_members(&owner, &refs, 1000);
+    let before = space_state(&owner, room);
+    let access: Vec<_> = members
+        .iter()
+        .map(|member| {
+            (
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: before
+                        .membership(member.account_id())
+                        .expect("a current member"),
+                },
+                RoomChannelAccessMode::READ_WRITE,
+            )
+        })
+        .collect();
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(owner.device(), room, "holders-65", &access, 1_100)
+        .expect("create a private channel for the 64 readers");
+    (owner, members, room, channel)
+}
+
+/// The owner seals and commits a new bundle epoch of `channel`; returns its
+/// epoch id and bundle hash.
+fn seal_bundle_epoch(
+    owner: &TestAccount,
+    room: RoomId,
+    channel: RoomChannelId,
+    now_ms: u64,
+) -> (ChannelKeyEpochId, [u8; 32]) {
+    let rooms = owner.app.scoped_rooms();
+    let authority = rooms.local_account_authority(room).unwrap();
+    let state = governance::state(&owner.app, room).unwrap();
+    let prepared = rooms
+        .author_channel_epoch_with_bundles(
+            owner.device(),
+            &authority,
+            &state,
+            channel,
+            &[],
+            now_ms,
+            true,
+        )
+        .unwrap();
+    assert_eq!(prepared.operations.len(), 1, "a bundle, no inline seals");
+    let DecodedRoomScopedControlAction::ChannelKeyEpoch(action) =
+        decode_room_scoped_control_action(&prepared.operations[0]).unwrap()
+    else {
+        panic!("announcement");
+    };
+    let hash = action.ext.key_bundle.unwrap().hash;
+    let epoch = prepared.epoch_id;
+    let mut authorities = std::collections::BTreeMap::new();
+    authorities.insert((room, owner.account_id()), authority);
+    rooms
+        .commit_operations(
+            room,
+            prepared.operations,
+            Vec::new(),
+            &authorities,
+            Vec::new(),
+        )
+        .unwrap();
+    (epoch, hash)
+}
+
+/// Turns `account` into a mirror of `room`: a holder of its bundles.
+fn make_mirror(account: &TestAccount, room: RoomId) {
+    account.app.scoped_room_runtime.cached_mirrors().configure(
+        (
+            account.account_id(),
+            account.device().device_id(),
+            account.device().generation(),
+        ),
+        1,
+        [room].into_iter().collect(),
+    );
+}
+
+/// Runs `asker`'s bundle requests against `source` until it asks no more;
+/// returns how many fetch frames it sent.
+fn serve_until_done(
+    asker: &TestAccount,
+    source: &TestAccount,
+    room: RoomId,
+    probe: &mut super::sync::BundleReadProbe,
+    queue: &super::sync::WriterQueue,
+    requested: &mut tokio::sync::mpsc::UnboundedReceiver<super::writer::QueuedFrame>,
+) -> usize {
+    use hub_core::room_scoped_session::RoomScopedFrameKind;
+    let (serve_queue, mut served) = super::sync::WriterQueue::new_for_test();
+    let mut fetches = 0;
+    while let Ok(frame) = requested.try_recv() {
+        let RoomScopedFrameKind::KeyBundleFetch { hash, parts } = frame.frame.kind else {
+            continue;
+        };
+        fetches += 1;
+        super::sync::serve_bundle_parts_for_test(
+            &source.app,
+            room,
+            asker.account_id(),
+            &serve_queue,
+            hash,
+            parts.as_slice(),
+        )
+        .unwrap();
+        while let Ok(reply) = served.try_recv() {
+            let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } = reply.frame.kind else {
+                continue;
+            };
+            probe
+                .receive(
+                    &asker.app,
+                    room,
+                    asker.device(),
+                    queue,
+                    hash,
+                    index,
+                    bytes.as_slice(),
+                )
+                .unwrap();
+        }
+        assert!(fetches < 1_000, "a bounded fetch");
+    }
+    fetches
+}
+
+/// ROOM-D01 holders: a mirror fetches the whole bundle from the sealer in
+/// batches, keeps its own part from it, and then serves a reader while the
+/// sealer is offline (never asked again). The fetch costs one header ask
+/// and one ask per batch of chunks: linear in the bundle.
+#[test]
+fn a_holder_serves_a_reader_while_the_sealer_is_offline() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-holder");
+    let (epoch, hash) = seal_bundle_epoch(&owner, room, channel, 10_000);
+    let holder = &members[1];
+    let reader = &members[2];
+    for account in [holder, reader] {
+        import_scope(
+            &owner,
+            account,
+            room,
+            authoring::channel_scope(room, channel),
+        );
+    }
+    make_mirror(holder, room);
+
+    let (holder_queue, mut holder_requested) = super::sync::WriterQueue::new_for_test();
+    let mut holder_probe = super::sync::BundleReadProbe::new();
+    holder_probe
+        .request(&holder.app, room, &holder_queue)
+        .unwrap();
+    let fetches = serve_until_done(
+        holder,
+        &owner,
+        room,
+        &mut holder_probe,
+        &holder_queue,
+        &mut holder_requested,
+    );
+    let chunks = {
+        let header = owner
+            .app
+            .store()
+            .room_scoped_key_bundle_part(&hash, 0)
+            .unwrap()
+            .unwrap();
+        hub_core::codec::decode_canonical_body::<hub_core::key_bundle::KeyBundleHeader>(&header)
+            .unwrap()
+            .chunks
+            .len()
+    };
+    assert_eq!(
+        fetches,
+        1 + chunks.div_ceil(hub_core::limits::ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS),
+        "one header ask and one ask per batch of chunks"
+    );
+    for part in 0..=chunks {
+        let part = u16::try_from(part).unwrap();
+        assert_eq!(
+            holder
+                .app
+                .store()
+                .room_scoped_key_bundle_part(&hash, part)
+                .unwrap(),
+            owner
+                .app
+                .store()
+                .room_scoped_key_bundle_part(&hash, part)
+                .unwrap(),
+            "the holder keeps the whole bundle"
+        );
+    }
+    assert!(
+        holder
+            .app
+            .store()
+            .room_scoped_key_part(room, channel, epoch)
+            .unwrap()
+            .is_some(),
+        "the holder keeps its own part from the bundle it holds"
+    );
+
+    // The sealer is offline from here on: only the holder serves.
+    let (reader_queue, mut reader_requested) = super::sync::WriterQueue::new_for_test();
+    let mut reader_probe = super::sync::BundleReadProbe::new();
+    reader_probe
+        .request(&reader.app, room, &reader_queue)
+        .unwrap();
+    let asked = serve_until_done(
+        reader,
+        holder,
+        room,
+        &mut reader_probe,
+        &reader_queue,
+        &mut reader_requested,
+    );
+    assert_eq!(asked, 2, "a reader asks for the header and its own chunk");
+    assert!(
+        reader
+            .app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room, channel, reader.device(), epoch)
+            .unwrap()
+            .is_some(),
+        "the reader opens its key from the holder alone"
+    );
+}
+
+/// ROOM-D01 holders: a holder keeps only the newest bundles of a line; a
+/// superseded one leaves when the next rotation's bundle arrives.
+#[test]
+fn a_holder_drops_superseded_bundles() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-drop");
+    let holder = &members[1];
+    make_mirror(holder, room);
+    let mut hashes = Vec::new();
+    for round in 0..3_u64 {
+        let (_, hash) = seal_bundle_epoch(&owner, room, channel, 10_000 + round * 1_000);
+        hashes.push(hash);
+        import_scope(
+            &owner,
+            holder,
+            room,
+            authoring::channel_scope(room, channel),
+        );
+        let (queue, mut requested) = super::sync::WriterQueue::new_for_test();
+        let mut probe = super::sync::BundleReadProbe::new();
+        probe.request(&holder.app, room, &queue).unwrap();
+        serve_until_done(holder, &owner, room, &mut probe, &queue, &mut requested);
+        assert!(
+            holder
+                .app
+                .store()
+                .room_scoped_key_bundle_part(&hash, 0)
+                .unwrap()
+                .is_some(),
+            "round {round}: the holder fetched the current bundle"
+        );
+    }
+    let held = holder
+        .app
+        .store()
+        .room_scoped_key_bundles_of_line(room, channel)
+        .unwrap();
+    assert_eq!(held, vec![hashes[2], hashes[1]], "the two newest only");
+    assert!(
+        holder
+            .app
+            .store()
+            .room_scoped_key_bundle_part(&hashes[0], 1)
+            .unwrap()
+            .is_none(),
+        "the superseded bundle's chunks are gone"
+    );
+}

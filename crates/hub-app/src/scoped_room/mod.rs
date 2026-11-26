@@ -170,6 +170,7 @@ mod history_backfill;
 #[cfg(test)]
 mod hostile_receiver_tests;
 mod key_bundle;
+mod key_bundle_holders;
 mod key_bundle_sources;
 // ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
 // PlumTree over the room's sessions, the only live fan-out since M11d.
