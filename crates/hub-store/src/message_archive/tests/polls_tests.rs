@@ -27,7 +27,7 @@ pub(super) fn poll_packet(
         .unwrap_or(1);
     let mut packet = envelope(device, account, peer, direction, marker);
     packet.content_type = ContentType::new(content_type.to_owned()).unwrap();
-    packet.delivery_id = DeliveryId::from_bytes(delivery);
+    packet.delivery_id = fixture_delivery(packet.from_account, content_type, delivery);
     packet.created_at_ms = created_at_ms;
     refresh_packet_id(&mut packet);
     packet
@@ -48,7 +48,7 @@ pub(super) fn admit(
         account,
         direction,
         packet,
-        plaintext,
+        &salted_for(packet, plaintext),
         admitted_at_ms,
         &mut TestEntropy(91),
     )
@@ -178,7 +178,7 @@ fn poll_definition_waits_for_its_message_and_applies_after() {
     let account = test_account(1);
     let peer = test_account(2);
     let delivery = [21; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     let question = "Which one?";
 
     let before = poll_packet(
@@ -275,7 +275,7 @@ fn poll_definition_with_another_question_is_refused() {
     let account = test_account(3);
     let peer = test_account(4);
     let delivery = [41; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     insert_poll_message(
         &store,
         &device,
@@ -323,7 +323,7 @@ fn poll_vote_before_definition_waits_then_changes_and_removes() {
     let account = test_account(5);
     let peer = test_account(6);
     let delivery = [51; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     insert_poll_message(
         &store,
         &device,
@@ -473,7 +473,7 @@ fn poll_same_time_tie_is_won_by_the_later_delivery() {
     let account = test_account(7);
     let peer = test_account(8);
     let delivery = [61; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     insert_poll_message(
         &store,
         &device,
@@ -574,7 +574,7 @@ fn poll_vote_bits_must_fit_the_definition() {
     let account = test_account(9);
     let peer = test_account(10);
     let delivery = [71; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     insert_poll_message(
         &store,
         &device,
@@ -642,7 +642,7 @@ fn poll_earliest_end_wins_and_closes_late_votes() {
     let account = test_account(11);
     let peer = test_account(12);
     let delivery = [81; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     insert_poll_message(
         &store,
         &device,
@@ -841,7 +841,7 @@ fn poll_tally_moves_by_the_old_new_difference() {
     let account = test_account(13);
     let peer = test_account(14);
     let delivery = [91; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     insert_poll_message(
         &store,
         &device,
@@ -907,7 +907,7 @@ fn poll_target_removal_deletes_every_poll_row_and_subject() {
     let account = test_account(15);
     let peer = test_account(16);
     let delivery = [111; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     insert_poll_message(
         &store,
         &device,
@@ -1051,7 +1051,7 @@ fn dm_tally_after(order: [usize; 3]) -> ([u32; 10], u32, u16) {
     let account = test_account(41);
     let peer = test_account(42);
     let delivery = [141; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     insert_poll_message(
         &store,
         &device,
@@ -1146,7 +1146,7 @@ fn poll_change_after_a_smaller_definition_does_not_underflow() {
     let account = test_account(43);
     let peer = test_account(44);
     let delivery = [151; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(peer, delivery);
     insert_poll_message(
         &store,
         &device,

@@ -537,8 +537,12 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
             b_id,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("mutual stale authority", None)
-                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "mutual stale authority",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             now_ms().unwrap(),
             &mut OsEntropy,
         )
@@ -895,6 +899,7 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
             &hub_core::direct_message::DirectMessage::encode_text(
                 "delivery resumes after peer governance catches up",
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             now_ms().unwrap(),

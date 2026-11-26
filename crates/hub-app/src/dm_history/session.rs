@@ -620,6 +620,7 @@ mod bounds_tests {
                 hub_core::ids::AccountId::from_bytes([2; 32]),
                 &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
                     target: hub_core::ids::DeliveryId::from_bytes([3; 16]),
+                    direction: hub_core::wire::ActivityDirection::SENT,
                     deleted_at_ms: 128 + index as u64,
                     ext: Default::default(),
                 }),

@@ -73,7 +73,12 @@ async fn a_visible_edit_can_be_replaced_after_correcting_a_fast_clock() {
             friend,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("original", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "original",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             now + 2,
             &mut OsEntropy,
         )

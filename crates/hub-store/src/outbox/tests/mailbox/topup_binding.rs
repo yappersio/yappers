@@ -18,11 +18,14 @@ use hub_core::{
 
 fn frozen(wrong_subject: bool) -> (CurrentFixture, SendKey, ClientSendRow, Vec<u8>) {
     let f = CurrentFixture::new();
-    let subject = DeliveryId::from_bytes([31; 16]);
+    let subject = crate::dm_id_fixtures::bound_id(f.local.account(), 31);
     let packet_id = PacketId::from_bytes([32; 32]);
-    let plaintext =
-        hub_core::direct_message::DirectMessage::encode_text("held ordinary history", None)
-            .unwrap();
+    let plaintext = hub_core::direct_message::DirectMessage::encode_text(
+        "held ordinary history",
+        None,
+        crate::dm_id_fixtures::fixture_salt(31),
+    )
+    .unwrap();
     f.store
         .message_archive()
         .admit_copied(

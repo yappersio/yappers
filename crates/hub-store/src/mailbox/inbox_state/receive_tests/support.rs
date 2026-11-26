@@ -32,14 +32,25 @@ pub(super) fn metadata(id: u8, content: &str) -> PacketMetadata {
         payload_class: PayloadClass::INLINE,
     }
 }
+/// [`metadata`] whose delivery id `author`'s fixture salt `id` binds (A1).
+pub(super) fn bound_metadata(author: AccountId, id: u8, content: &str) -> PacketMetadata {
+    let mut metadata = metadata(id, content);
+    metadata.delivery_id = crate::dm_id_fixtures::fixture_delivery(author, content, [id; 16]);
+    metadata
+}
 impl PacketCase {
     pub(super) fn new(f: &Fixture, id: u8, content: &str, plaintext: &[u8]) -> Self {
+        // A1: a peer's message carries the id its fixture salt binds to the peer.
+        let mut metadata = metadata(id, content);
+        metadata.delivery_id =
+            crate::dm_id_fixtures::fixture_delivery(f.peer.account(), content, [id; 16]);
+        let plaintext = crate::dm_id_fixtures::salted(metadata.delivery_id, content, plaintext);
         let packet = encrypt_mailbox_packet(
             &f.peer.device,
             f.peer.manifest(),
             f.local.manifest(),
-            metadata(id, content),
-            plaintext,
+            metadata,
+            &plaintext,
             &mut Entropy(id),
         )
         .unwrap();

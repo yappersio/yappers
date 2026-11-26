@@ -21,7 +21,7 @@ use hub_core::{
         DM_SIBLING_COPY_CONTENT_TYPE, DecodedDmHistoryEntry, DmHistoryEntryKind, DmSiblingCopy,
     },
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId, PacketId},
+    ids::{AccountId, DeviceId, IrohEndpointId, PacketId},
     limits::DM_HISTORY_PAGE_BODY_BYTES,
     manifest::DeviceManifest,
     wire::{ContentType, PacketKind, PayloadClass, WireVersion},
@@ -390,15 +390,20 @@ fn incoming(
                 sibling_device_generation: 1,
                 peer_account_id: peer,
                 direction: LocalMessageDirection::Incoming,
-                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                delivery_id: hub_store::dm_id_fixtures::bound_id_with_salt(peer, [marker; 16]),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms: 1_000 + u64::from(marker),
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &hub_core::direct_message::DirectMessage::encode_text(
-                    "carrier test message",
-                    None,
-                )
-                .unwrap(),
+                body: &hub_store::dm_id_fixtures::salted(
+                    hub_store::dm_id_fixtures::bound_id_with_salt(peer, [marker; 16]),
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &hub_core::direct_message::DirectMessage::encode_text(
+                        "carrier test message",
+                        None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                    )
+                    .unwrap(),
+                ),
             },
             2_000,
             &mut Entropy(marker),
@@ -816,7 +821,12 @@ async fn single_device_account_writes_and_submits_nothing() {
     // With the sibling still active, a sent DM notes its intent.
     send(
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("two devices", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "two devices",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         3_000,
         1,
     );
@@ -851,7 +861,12 @@ async fn single_device_account_writes_and_submits_nothing() {
 
     let second = send(
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("one device", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "one device",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         3_100,
         2,
     );
@@ -1587,12 +1602,20 @@ async fn a_future_own_marker_remains_pending_until_the_carrier_clock_catches_up(
                 sibling_device_generation: 1,
                 peer_account_id: PEER,
                 direction: LocalMessageDirection::Incoming,
-                delivery_id: DeliveryId::from_bytes([213; 16]),
+                delivery_id: hub_store::dm_id_fixtures::bound_id_with_salt(PEER, [213; 16]),
                 packet_id: PacketId::from_bytes([213; 32]),
                 created_at_ms: marker_at,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &hub_core::direct_message::DirectMessage::encode_text("future marker", None)
+                body: &hub_store::dm_id_fixtures::salted(
+                    hub_store::dm_id_fixtures::bound_id_with_salt(PEER, [213; 16]),
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &hub_core::direct_message::DirectMessage::encode_text(
+                        "future marker",
+                        None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                    )
                     .unwrap(),
+                ),
             },
             marker_at,
             &mut Entropy(213),
@@ -1663,7 +1686,7 @@ async fn a_pin_reaches_an_offline_sibling_through_the_own_mailbox_carrier() {
     let account = fixture.local.account_id();
     let peer = fixture.peer.account_id();
     let device = fixture.local.device(0);
-    let target = DeliveryId::from_bytes([41; 16]);
+    let target = hub_store::dm_id_fixtures::bound_id(peer, 41);
     incoming(&fixture.app, &device, account, peer, 41);
     let authority = fixture
         .app
@@ -1746,7 +1769,12 @@ fn a_reaction_after_clock_correction_supersedes_the_observed_emoji_winner() {
     };
     let target = send(
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("clock", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "clock",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         3_000,
         80,
     )

@@ -729,6 +729,7 @@ async fn a_send_right_after_an_evidence_write_waits_for_the_rebuilt_view() {
             &hub_core::direct_message::DirectMessage::encode_text(
                 "right after the evidence write",
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             3_000,
@@ -1174,6 +1175,7 @@ async fn ordinary_dm_authoring_uses_no_full_checkpoint_decode() {
             &hub_core::direct_message::DirectMessage::encode_text(
                 "indexed contact authorization",
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             2_000,

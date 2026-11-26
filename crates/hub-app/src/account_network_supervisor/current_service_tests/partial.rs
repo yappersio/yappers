@@ -95,6 +95,7 @@ async fn pairing_during_a_store_outage_still_submits_an_offline_dm_to_the_health
             &hub_core::direct_message::DirectMessage::encode_text(
                 "offline while one store is down",
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             now(),

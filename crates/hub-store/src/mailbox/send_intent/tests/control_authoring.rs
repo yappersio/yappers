@@ -32,7 +32,12 @@ fn build(
         hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE
     };
     let body = if archive {
-        hub_core::direct_message::DirectMessage::encode_text("control source", None).unwrap()
+        hub_core::direct_message::DirectMessage::encode_text(
+            "control source",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap()
     } else {
         b"control source".to_vec()
     };
@@ -175,9 +180,11 @@ fn archived_effect_still_commits_history_and_compact_intent_together() {
                 peer: f.peer.account(),
                 expected_frontier: &frontier,
                 local_device: &f.local.device,
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
                 plaintext: &hub_core::direct_message::DirectMessage::encode_text(
                     "control source",
                     None,
+                    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
                 )
                 .unwrap(),
                 admitted_at_ms: 1000,

@@ -1344,7 +1344,9 @@ fn dm_with_unknown_field(text: &str, field: u16) -> Result<Vec<u8>, CmdError> {
     if field == 0 || field > 0x7f {
         return Err(CmdError::bad_args("field must be 1..=127"));
     }
-    let mut bytes = hub_core::direct_message::DirectMessage::encode_text(text, None)
+    let id_salt = hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy)
+        .map_err(|_| CmdError::bad_args("no entropy for the DM id"))?;
+    let mut bytes = hub_core::direct_message::DirectMessage::encode_text(text, None, id_salt)
         .map_err(|error| CmdError::bad_args(format!("DM text: {error:?}")))?;
     // One region entry: the field's varint, the value's length, the value.
     let value = [0x42_u8];

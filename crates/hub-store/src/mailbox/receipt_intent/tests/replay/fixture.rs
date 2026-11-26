@@ -44,8 +44,12 @@ pub(super) fn accepted(f: &Fixture, future: bool) -> Case {
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },
-        &hub_core::direct_message::DirectMessage::encode_text("original outgoing body", None)
-            .unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "original outgoing body",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         &mut Entropy(161),
     )
     .unwrap();

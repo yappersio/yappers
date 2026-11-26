@@ -224,6 +224,7 @@ async fn only_the_author_defines_and_ends_and_choices_stay_inside_the_poll() {
 
     let peer_fallback = DirectMessage {
         version: WireVersion::new(),
+        id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         reply_to: None,
         text: DirectMessageText::new(poll_fallback_text("Peer")).unwrap(),
         ext: hub_core::direct_message::DirectMessageExt {

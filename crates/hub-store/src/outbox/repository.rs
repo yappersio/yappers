@@ -101,6 +101,7 @@ impl<'store> OutboxRepository<'store> {
         to_account: AccountId,
         expected_frontier: &[GovernanceOpId],
         local_device: &DeviceKeyBundle,
+        content_type: &str,
         plaintext: &[u8],
         admitted_at_ms: u64,
         entropy: &mut E,
@@ -115,6 +116,7 @@ impl<'store> OutboxRepository<'store> {
             to_account,
             expected_frontier,
             local_device,
+            content_type,
             plaintext,
             admitted_at_ms,
             None,
@@ -141,6 +143,7 @@ impl<'store> OutboxRepository<'store> {
         to_account: AccountId,
         expected_frontier: &[GovernanceOpId],
         local_device: &DeviceKeyBundle,
+        content_type: &str,
         plaintext: &[u8],
         admitted_at_ms: u64,
         completes: Option<crate::PendingSendRequest>,
@@ -171,6 +174,7 @@ impl<'store> OutboxRepository<'store> {
                 archive: Some(MessageArchiveHook {
                     own_history: None,
                     local_device,
+                    content_type,
                     plaintext,
                     admitted_at_ms,
                     completes,
@@ -391,7 +395,30 @@ impl<'store> OutboxRepository<'store> {
             if usage.count >= MAX_PENDING_DELIVERIES {
                 return Err(OutboxStoreError::CountQuotaExceeded);
             }
-            let delivery_id = allocate_delivery_id(&outbox, entropy)?;
+            // A1: a message-creating DM's delivery id is the one its salt and this author
+            // commit to; every other packet takes a random id.
+            let bound = message_archive
+                .map(|hook| {
+                    hub_core::direct_message::bound_delivery_id(
+                        hook.content_type,
+                        sender.account_id,
+                        hook.plaintext,
+                    )
+                })
+                .transpose()
+                .map_err(|_| {
+                    OutboxStoreError::MessageArchive(
+                        crate::MessageArchiveStoreError::InvalidPlaintext,
+                    )
+                })?
+                .flatten();
+            let delivery_id = match bound {
+                Some(id) if outbox.get(id.as_bytes().as_slice())?.is_some() => {
+                    return Err(OutboxStoreError::DeliveryIdCollision);
+                }
+                Some(id) => id,
+                None => allocate_delivery_id(&outbox, entropy)?,
+            };
             let packet_seq = next_packet_seq(persisted_allocator.unwrap_or(0))?;
             let mut nonce = [0_u8; 24];
             entropy.fill(&mut nonce)?;

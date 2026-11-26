@@ -182,7 +182,12 @@ async fn run(service: CurrentService) {
         (&alice, &a, bob_id, "Alice DM"),
         (&bob, &b, alice_id, "Bob DM"),
     ] {
-        let bytes = hub_core::direct_message::DirectMessage::encode_text(text, None).unwrap();
+        let bytes = hub_core::direct_message::DirectMessage::encode_text(
+            text,
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap();
         let runtime = network.active_runtime().unwrap();
         let packet = app
             .friend_packet_authoring()
@@ -217,6 +222,7 @@ async fn run(service: CurrentService) {
             &hub_core::direct_message::DirectMessage::encode_text(
                 "both recipient devices offline",
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             now(),

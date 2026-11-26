@@ -368,8 +368,12 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
             peer.root.account_id(),
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("C20 exact queued bytes", None)
-                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "C20 exact queued bytes",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             clock(),
             &mut OsEntropy,
         )

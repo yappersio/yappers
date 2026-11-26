@@ -34,7 +34,7 @@ fn poll_restart_audit_recounts_and_quarantines_unreadable_votes() {
     let account = test_account(21);
     let peer = test_account(22);
     let delivery = [121; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     super::polls_tests::insert_poll_message(
         &store,
         &device,
@@ -168,7 +168,7 @@ fn copied_poll_history_applies_definition_vote_and_end() {
         admitted_at_ms: 100_000,
     };
     let delivery = [131; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     super::polls_tests::insert_poll_message(
         &store,
         &device,
@@ -283,7 +283,7 @@ fn friend_shared_poll_rows_admit_through_the_public_copied_repository() {
     let account = test_account(31);
     let peer = test_account(32);
     let delivery = [141; 16];
-    let target = DeliveryId::from_bytes(delivery);
+    let target = bound_id_with_salt(account, delivery);
     super::polls_tests::insert_poll_message(
         &store,
         &device,

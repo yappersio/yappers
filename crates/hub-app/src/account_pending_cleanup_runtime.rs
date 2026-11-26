@@ -169,7 +169,7 @@ mod tests {
         let account = AccountId::from_bytes([1; 32]);
         let peer = AccountId::from_bytes([2; 32]);
         let foreign = AccountId::from_bytes([3; 32]);
-        let target = DeliveryId::from_bytes([77; 16]);
+        let target = hub_store::dm_id_fixtures::bound_id(account, 77);
         let device = DeviceKeyBundle::generate(1, &mut Entropy(51)).unwrap();
         app.store()
             .message_archive()
@@ -245,8 +245,16 @@ mod tests {
                     packet_id: PacketId::from_bytes([77; 32]),
                     created_at_ms: 1000,
                     content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                    body: &hub_core::direct_message::DirectMessage::encode_text("valid", None)
+                    body: &hub_store::dm_id_fixtures::salted(
+                        target,
+                        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                        &hub_core::direct_message::DirectMessage::encode_text(
+                            "valid",
+                            None,
+                            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                        )
                         .unwrap(),
+                    ),
                 },
                 2000,
                 &mut Entropy(72),
@@ -285,6 +293,7 @@ mod tests {
         );
         let late = DmHistoryDelete {
             target,
+            direction: hub_core::wire::ActivityDirection::SENT,
             deleted_at_ms: 3000,
             ext: Default::default(),
         };

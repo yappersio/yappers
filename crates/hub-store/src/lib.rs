@@ -83,6 +83,8 @@ mod account_backup_test_vectors;
 mod account_blocks;
 mod account_evidence;
 mod account_export_destination;
+#[cfg(any(test, feature = "test-support"))]
+pub mod dm_id_fixtures;
 pub use account_export_destination::{
     AccountExportDestinationError, AdmittedAccountExportDestination,
     admit_account_export_destination,

@@ -98,7 +98,7 @@ pub use content::{
 };
 pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use endpoint_secret::IrohEndpointSecret;
-pub use entropy::{EntropySource, OsEntropy};
+pub use entropy::{EntropySource, OsEntropy, new_delivery_id_salt};
 #[cfg(any(test, feature = "internal-test-hooks"))]
 pub use envelope::decrypt_packet;
 #[cfg(feature = "internal-test-hooks")]

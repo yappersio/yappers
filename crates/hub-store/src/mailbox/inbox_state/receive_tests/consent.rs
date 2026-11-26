@@ -8,8 +8,12 @@ fn pending_consent_has_no_ack_and_the_original_packet_is_visible_after_acceptanc
         &f,
         145,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("arrived before decision", None)
-            .unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "arrived before decision",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     let attempt = || {
         f.store.mailbox().prepare_receive(
@@ -76,8 +80,12 @@ fn pending_consent_cannot_ack_a_sibling_only_packet_as_not_addressed() {
         std::slice::from_ref(target),
         metadata(147, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
         hub_core::wire::PacketNonce::from_bytes([7; 24]),
-        &hub_core::direct_message::DirectMessage::encode_text("sibling only before decision", None)
-            .unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "sibling only before decision",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         &mut Entropy(148),
     )
     .unwrap();

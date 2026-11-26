@@ -752,9 +752,26 @@ fn queue_dm(from: &LocalAccount, to: &LocalAccount, text: &str, at_ms: u64) -> O
         from,
         to,
         ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
-        &hub_core::direct_message::DirectMessage::encode_text(text, None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(text, None, low_id_salt(from, at_ms))
+            .unwrap(),
         at_ms,
     )
+}
+
+/// A1: a salt, seeded by `at_ms`, whose bound delivery id starts with a zero byte, so these
+/// DMs sort before a pending control whose id the fixture entropy fills with a high byte.
+fn low_id_salt(from: &LocalAccount, at_ms: u64) -> hub_core::direct_message::DeliveryIdSalt {
+    (0_u64..)
+        .map(|attempt| {
+            let mut salt = [0; 16];
+            salt[..8].copy_from_slice(&at_ms.to_be_bytes());
+            salt[8..].copy_from_slice(&attempt.to_be_bytes());
+            salt
+        })
+        .find(|salt| {
+            hub_core::direct_message::dm_delivery_id(from.account_id, salt).as_bytes()[0] == 0
+        })
+        .unwrap()
 }
 
 /// `from` queues a packet of `content_type` to `to` written at `at_ms`, as its outbox holds it.
@@ -2392,8 +2409,12 @@ fn send_dm(
             to.account_id,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("sent through a burst", None)
-                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "sent through a burst",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             at_ms,
             &mut PatternEntropy(u8::try_from(at_ms % 251).unwrap()),
         )

@@ -43,7 +43,7 @@ fn own_history_commits_once_acks_both_stores_and_never_owes_a_receipt() {
     let message = fixture
         .store
         .message_archive()
-        .message(account, DeliveryId::from_bytes([61; 16]))
+        .message(account, crate::dm_id_fixtures::bound_id(account, 61))
         .unwrap()
         .unwrap();
     assert_eq!(message.packet_id(), PacketId::from_bytes([62; 32]));
@@ -115,7 +115,7 @@ fn an_ack_capacity_failure_rolls_back_the_prepared_history_effect() {
         fixture
             .store
             .message_archive()
-            .message(account, DeliveryId::from_bytes([61; 16]))
+            .message(account, crate::dm_id_fixtures::bound_id(account, 61))
             .unwrap()
             .is_none()
     );
@@ -182,7 +182,7 @@ fn decrypted_future_history_is_parked_exactly_and_acknowledged_without_interpret
         fixture
             .store
             .message_archive()
-            .message(account, DeliveryId::from_bytes([61; 16]))
+            .message(account, crate::dm_id_fixtures::bound_id(account, 61))
             .unwrap()
             .is_none()
     );

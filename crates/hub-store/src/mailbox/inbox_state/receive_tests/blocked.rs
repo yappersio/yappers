@@ -135,8 +135,12 @@ fn block_arriving_after_prepare_fences_edits_deletes_and_reactions_in_the_writer
             &f,
             110,
             hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-            &hub_core::direct_message::DirectMessage::encode_text("keep this original", None)
-                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "keep this original",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
         );
         let prepared = f
             .store

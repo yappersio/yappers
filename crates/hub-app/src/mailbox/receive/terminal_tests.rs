@@ -17,7 +17,12 @@ fn quarantined(error: MailboxError) {
         1,
         101,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("terminal evidence", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "terminal evidence",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     )
     .remove(0);
     let source = Fixture::stores()[0];
@@ -79,7 +84,12 @@ fn lost_race_is_retried_and_lands(error: MailboxError) {
         1,
         101,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("a friend's message", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "a friend's message",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     )
     .remove(0);
     let source = Fixture::stores()[0];
@@ -172,7 +182,12 @@ async fn unaccepted_contact_two_copies_are_rejected_once_without_another_body_do
         1,
         102,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("removed contact", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "removed contact",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
     let mut receiver = RepositoryFetchReceiver::new(
@@ -241,7 +256,12 @@ async fn a_copy_of_a_contact_at_its_full_share_is_deferred_not_rejected() {
         1,
         103,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("one too many", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "one too many",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
     let mut receiver = RepositoryFetchReceiver::new(
@@ -297,8 +317,12 @@ fn a_rebuilding_view_does_not_reject_an_accepted_contacts_full_share_copy() {
         1,
         105,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("held while rebuilding", None)
-            .unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "held while rebuilding",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     )
     .remove(0);
     let id = copy.decode().unwrap().header.decode().unwrap().copy_id;
@@ -337,7 +361,12 @@ fn a_full_peer_share_still_rejects_a_non_contact() {
         1,
         104,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("not a contact", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "not a contact",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     )
     .remove(0);
     let id = copy.decode().unwrap().header.decode().unwrap().copy_id;

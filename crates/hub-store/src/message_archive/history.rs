@@ -836,27 +836,31 @@ impl HistoryEntryTables {
                 let legacy = self
                     .tombstones
                     .get(delivery_index_key(account_id, target).as_slice())?;
-                let (stored_peer, deleted_at_ms, entry_bytes) = if let Some(value) = legacy {
-                    let tombstone = decode_tombstone(value.value())?;
-                    (
-                        tombstone.peer_account_id,
-                        tombstone.deleted_at_ms,
-                        value.value().len(),
-                    )
-                } else {
-                    let value = self
-                        .copied_tombstones
-                        .get(delivery_index_key(account_id, target).as_slice())?
-                        .ok_or(MessageArchiveStoreError::Corrupt(
-                            "history log names a delete the archive does not hold",
-                        ))?;
-                    let tombstone = super::sibling_changes::decode_copied_tombstone(value.value())?;
-                    (
-                        tombstone.peer_account_id,
-                        tombstone.deleted_at_ms,
-                        value.value().len(),
-                    )
-                };
+                let (stored_peer, author_account_id, deleted_at_ms, entry_bytes) =
+                    if let Some(value) = legacy {
+                        let tombstone = decode_tombstone(value.value())?;
+                        (
+                            tombstone.peer_account_id,
+                            tombstone.author_account_id,
+                            tombstone.deleted_at_ms,
+                            value.value().len(),
+                        )
+                    } else {
+                        let value = self
+                            .copied_tombstones
+                            .get(delivery_index_key(account_id, target).as_slice())?
+                            .ok_or(MessageArchiveStoreError::Corrupt(
+                                "history log names a delete the archive does not hold",
+                            ))?;
+                        let tombstone =
+                            super::sibling_changes::decode_copied_tombstone(value.value())?;
+                        (
+                            tombstone.peer_account_id,
+                            tombstone.author_account_id,
+                            tombstone.deleted_at_ms,
+                            value.value().len(),
+                        )
+                    };
                 if stored_peer != peer_account_id {
                     return Err(MessageArchiveStoreError::Corrupt(
                         "history log row does not match its tombstone",
@@ -866,6 +870,7 @@ impl HistoryEntryTables {
                     MessageArchiveHistoryEntry::Delete {
                         history_seq,
                         peer_account_id,
+                        author_account_id,
                         target,
                         deleted_at_ms,
                     },
