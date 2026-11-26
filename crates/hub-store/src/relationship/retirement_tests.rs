@@ -676,40 +676,53 @@ fn fair_inbound_eviction_spares_a_single_sender_and_keeps_the_earliest_real_requ
     let account = AccountId::from_bytes([1; 32]);
     let real = AccountId::from_bytes([2; 32]);
     let newcomer = AccountId::from_bytes([3; 32]);
-    let real_source = [8; 32];
+    let real_source = [0x50; 32];
 
     let peer = |index: usize| {
         let mut bytes = [0_u8; 32];
         bytes[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
         AccountId::from_bytes(bytes)
     };
-    let write = crate::durable_write(&store.database()).unwrap();
-    let mut order = write
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER)
-        .unwrap();
-    let mut peers = write
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)
-        .unwrap();
-    let mut sources = write
-        .open_table(schema::RELATIONSHIP_INBOUND_SOURCES)
-        .unwrap();
-    let mut insert = |sequence: u64, peer: AccountId, source: [u8; 32]| {
+    let insert = |sequence: u64, peer: AccountId, source: [u8; 32]| {
+        let write = crate::durable_write(&store.database()).unwrap();
         let mut key = account.as_bytes().to_vec();
         key.extend(sequence.to_be_bytes());
         let mut value = peer.as_bytes().to_vec();
         value.extend([sequence as u8; 16]);
         value.extend([sequence as u8; 32]);
-        order.insert(key.as_slice(), value.as_slice()).unwrap();
+        write
+            .open_table(schema::RELATIONSHIP_INBOUND_ORDER)
+            .unwrap()
+            .insert(key.as_slice(), value.as_slice())
+            .unwrap();
         let mut peer_key = account.as_bytes().to_vec();
         peer_key.extend(peer.as_bytes());
         let mut binding = sequence.to_be_bytes().to_vec();
         binding.extend(&value[32..]);
-        peers
+        write
+            .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)
+            .unwrap()
             .insert(peer_key.as_slice(), binding.as_slice())
             .unwrap();
-        sources
+        write
+            .open_table(schema::RELATIONSHIP_INBOUND_SOURCES)
+            .unwrap()
             .insert(peer_key.as_slice(), source.as_slice())
             .unwrap();
+        write.commit().unwrap();
+    };
+    let resident = |sequence: u64| {
+        let mut key = account.as_bytes().to_vec();
+        key.extend(sequence.to_be_bytes());
+        store
+            .database()
+            .begin_read()
+            .unwrap()
+            .open_table(schema::RELATIONSHIP_INBOUND_ORDER)
+            .unwrap()
+            .get(key.as_slice())
+            .unwrap()
+            .is_some()
     };
     // The earliest real request arrives first, then 1,000 strangers from three sources.
     insert(1, real, real_source);
@@ -717,10 +730,6 @@ fn fair_inbound_eviction_spares_a_single_sender_and_keeps_the_earliest_real_requ
         let source = [7_u8 + (index % 3) as u8; 32];
         insert(index as u64 + 2, peer(index), source);
     }
-    drop(order);
-    drop(peers);
-    drop(sources);
-    write.commit().unwrap();
 
     let victim = store
         .relationships()
@@ -739,19 +748,31 @@ fn fair_inbound_eviction_spares_a_single_sender_and_keeps_the_earliest_real_requ
             .unwrap(),
         Some([233_u8; 16])
     );
-    let read = store.database().begin_read().unwrap();
-    let mut real_key = account.as_bytes().to_vec();
-    real_key.extend(1_u64.to_be_bytes());
+    assert!(resident(1), "the earliest real request stays");
+
+    // A later real request through its own source takes the freed room, and the flood keeps
+    // coming: every further stranger evicts a flood request, never a real one.
+    let later_real = AccountId::from_bytes([4; 32]);
+    insert(1_002, later_real, [0x51; 32]);
+    for index in 1_000..1_300 {
+        let stranger = peer(index);
+        assert!(
+            store
+                .relationships()
+                .evict_newest_pending_from_hot_source(account, stranger)
+                .unwrap()
+                .is_some_and(|evicted| evicted != real && evicted != later_real)
+        );
+        insert(index as u64 + 3, stranger, [7_u8 + (index % 3) as u8; 32]);
+    }
+    assert!(resident(1), "the earliest real request survives the flood");
+    assert!(resident(1_002), "the later real request survives the flood");
     assert!(
-        read.open_table(schema::RELATIONSHIP_INBOUND_ORDER)
+        store
+            .database()
+            .begin_read()
             .unwrap()
-            .get(real_key.as_slice())
-            .unwrap()
-            .is_some(),
-        "the earliest real request stays"
-    );
-    assert!(
-        read.open_table(schema::RELATIONSHIP_RETIREMENTS)
+            .open_table(schema::RELATIONSHIP_RETIREMENTS)
             .unwrap()
             .iter()
             .unwrap()
@@ -759,42 +780,6 @@ fn fair_inbound_eviction_spares_a_single_sender_and_keeps_the_earliest_real_requ
             .is_none(),
         "no signed retirement is written"
     );
-    drop(read);
-
-    // A later real request is admitted and the earliest real one is still present.
-    let later_real = AccountId::from_bytes([4; 32]);
-    let write = crate::durable_write(&store.database()).unwrap();
-    let mut order = write
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER)
-        .unwrap();
-    let mut key = account.as_bytes().to_vec();
-    key.extend(1_002_u64.to_be_bytes());
-    let mut value = later_real.as_bytes().to_vec();
-    value.extend([2_u8; 16]);
-    value.extend([2_u8; 32]);
-    order.insert(key.as_slice(), value.as_slice()).unwrap();
-    let mut peer_key = account.as_bytes().to_vec();
-    peer_key.extend(later_real.as_bytes());
-    let mut binding = 1_002_u64.to_be_bytes().to_vec();
-    binding.extend(&value[32..]);
-    write
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)
-        .unwrap()
-        .insert(peer_key.as_slice(), binding.as_slice())
-        .unwrap();
-    write
-        .open_table(schema::RELATIONSHIP_INBOUND_SOURCES)
-        .unwrap()
-        .insert(peer_key.as_slice(), real_source.as_slice())
-        .unwrap();
-    drop(order);
-    write.commit().unwrap();
-    let read = store.database().begin_read().unwrap();
-    let rows = read.open_table(schema::RELATIONSHIP_INBOUND_ORDER).unwrap();
-    let mut earliest = account.as_bytes().to_vec();
-    earliest.extend(1_u64.to_be_bytes());
-    assert!(rows.get(earliest.as_slice()).unwrap().is_some());
-    assert!(rows.get(key.as_slice()).unwrap().is_some());
 }
 
 mod current_node;

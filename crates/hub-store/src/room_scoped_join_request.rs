@@ -537,7 +537,7 @@ fn evict_from_hot_source(
     let now_ms = hub_core::time::unix_now_ms_saturating();
     let (start, end) = room_prefix_range(room_id);
     let mut requests = write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
-    let mut groups = std::collections::BTreeMap::<[u8; 32], Vec<(u64, Vec<u8>)>>::new();
+    let mut entries = Vec::<([u8; 32], u64, Vec<u8>)>::new();
     for entry in requests.range(start.as_slice()..=end.as_slice())? {
         let (key, value) = entry?;
         let Some(account) = account_id_from_key(key.value()).ok() else {
@@ -555,27 +555,17 @@ fn evict_from_hot_source(
         let source = request
             .link_operation_id
             .map_or([0_u8; 32], |link| *link.as_bytes());
-        groups
-            .entry(source)
-            .or_default()
-            .push((at, key.value().to_vec()));
+        entries.push((source, at, key.value().to_vec()));
     }
-    let Some((_, entries)) = groups
-        .into_iter()
-        .filter(|(_, entries)| entries.len() > 1)
-        .max_by(|left, right| {
-            left.1
-                .len()
-                .cmp(&right.1.len())
-                .then_with(|| right.0.cmp(&left.0))
-        })
-    else {
-        return Ok(false);
-    };
-    let Some((_, key)) = entries
-        .into_iter()
-        .max_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)))
-    else {
+    // The shared request-window rule (the mailbox pools and the friend window use it too):
+    // the link holding the most pending requests loses its newest one, equal times falling to
+    // the smaller key. A link's only request is never dropped.
+    let victim = hub_core::request_fairness::flood_victim(
+        &entries,
+        |entry| (entry.0, (entry.1, std::cmp::Reverse(entry.2.clone()))),
+        |_| Ok::<_, RoomScopedJoinRequestError>(hub_core::request_fairness::Custody::Local),
+    )?;
+    let Some((_, _, key)) = victim.and_then(|index| entries.get(index)) else {
         return Ok(false);
     };
     requests.remove(key.as_slice())?;
@@ -1033,10 +1023,45 @@ mod tests {
             held.iter()
                 .any(|request| request.requester_account_id == later_real)
         );
+
+        // The flood keeps coming after both real requests: it only churns its own links.
+        for index in 1_000..1_300_usize {
+            let link = if index % 2 == 0 {
+                [0x72; 32]
+            } else {
+                [0x73; 32]
+            };
+            let request = signed_via(
+                room_id,
+                nth_account(index),
+                base + 30_000 + index as u64,
+                "Flood",
+                link,
+            );
+            let _ = store.put_signed_room_scoped_join_request(room_id, &request);
+        }
+        let held = store.room_scoped_join_requests(room_id).unwrap();
+        assert!(
+            held.iter()
+                .any(|request| request.requester_account_id == real),
+            "the earliest real request survives the flood"
+        );
+        assert!(
+            held.iter()
+                .any(|request| request.requester_account_id == later_real),
+            "the later real request survives the flood"
+        );
         assert_eq!(
             store.room_scoped_join_denial(room_id, real).unwrap(),
             None,
             "a flood drop writes no denial"
+        );
+        assert_eq!(
+            store
+                .room_scoped_join_denial(room_id, nth_account(999))
+                .unwrap(),
+            None,
+            "a flood drop writes no denial for the dropped requester either"
         );
         assert_eq!(
             store.room_scoped_join_refusals(room_id).unwrap(),

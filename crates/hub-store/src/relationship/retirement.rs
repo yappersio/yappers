@@ -446,8 +446,7 @@ impl RelationshipRepository<'_> {
         start.extend(0_u64.to_be_bytes());
         let mut end = account.as_bytes().to_vec();
         end.extend(u64::MAX.to_be_bytes());
-        let mut groups =
-            std::collections::BTreeMap::<[u8; 32], Vec<(u64, AccountId, [u8; 16])>>::new();
+        let mut entries = Vec::<([u8; 32], u64, AccountId, [u8; 16])>::new();
         for entry in order.range(start.as_slice()..=end.as_slice())? {
             let (key, value) = entry?;
             if key.value().len() != 40 || value.value().len() != 80 {
@@ -471,24 +470,17 @@ impl RelationshipRepository<'_> {
                     source
                 },
             );
-            groups
-                .entry(source)
-                .or_default()
-                .push((sequence, peer, request));
+            entries.push((source, sequence, peer, request));
         }
-        let Some((_source, entries)) = groups
-            .into_iter()
-            .filter(|(_, entries)| entries.len() > 1)
-            .max_by(|left, right| {
-                left.1
-                    .len()
-                    .cmp(&right.1.len())
-                    .then_with(|| right.0.cmp(&left.0))
-            })
-        else {
-            return Ok(None);
-        };
-        let Some((sequence, peer, request)) = entries.into_iter().max_by_key(|entry| entry.0)
+        // The shared request-window rule (the mailbox pools use it too): the source holding
+        // the most pending requests loses its newest one. A pending row is the only copy but
+        // its sender may ask again, so a source's only request is never dropped.
+        let victim = hub_core::request_fairness::flood_victim(
+            &entries,
+            |entry| (entry.0, entry.1),
+            |_| Ok::<_, RelationshipStoreError>(hub_core::request_fairness::Custody::Local),
+        )?;
+        let Some(&(_, sequence, peer, request)) = victim.and_then(|index| entries.get(index))
         else {
             return Ok(None);
         };
