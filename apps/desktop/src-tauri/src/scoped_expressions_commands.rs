@@ -63,14 +63,14 @@ pub async fn expressions_import(
     }
 }
 
-/// Stores one sticker of a pack bundled with the app so it sends like a
-/// personal sticker; `bytes` must already be canonical.
+/// Stores sticker bytes the renderer holds (a built-in, received or linked
+/// pack's sticker) as a personal sticker, through the import pipeline.
 #[tauri::command]
-pub async fn expressions_store_builtin(
+pub async fn expressions_store_sticker(
     bytes: Vec<u8>,
     state: Active,
 ) -> Result<ExpressionsStickerDto, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || state.expressions_store_builtin(&bytes))
+    tauri::async_runtime::spawn_blocking(move || state.expressions_store_sticker(&bytes))
         .await
         .map_err(|_| {
             CommandError::from(crate::state::DesktopStateError::Scoped(
@@ -78,6 +78,40 @@ pub async fn expressions_store_builtin(
             ))
         })?
         .map_err(Into::into)
+}
+
+/// The manifest of the sticker pack a link names (see `sticker_pack_link.rs`).
+#[tauri::command]
+pub async fn sticker_pack_link_preview(
+    link: String,
+    _state: Active,
+) -> Result<crate::sticker_pack_link::PackLinkPreview, CommandError> {
+    let source = crate::sticker_pack_link::HttpsPackSource::new()
+        .map_err(|error| CommandError::from_code(error.code()))?;
+    crate::sticker_pack_link::fetch_manifest(&source, &link)
+        .await
+        .map(
+            |(url, manifest)| crate::sticker_pack_link::PackLinkPreview {
+                host: url.host_str().unwrap_or_default().to_owned(),
+                manifest,
+            },
+        )
+        .map_err(|error| CommandError::from_code(error.code()))
+}
+
+/// One image of the pack a link names, converted into a canonical sticker.
+#[tauri::command]
+pub async fn sticker_pack_link_sticker(
+    link: String,
+    file: String,
+    _state: Active,
+) -> Result<Vec<u8>, CommandError> {
+    let source = crate::sticker_pack_link::HttpsPackSource::new()
+        .map_err(|error| CommandError::from_code(error.code()))?;
+    crate::sticker_pack_link::fetch_sticker(&source, &link, &file)
+        .await
+        .map(|sticker| sticker.bytes)
+        .map_err(|error| CommandError::from_code(error.code()))
 }
 
 #[tauri::command]

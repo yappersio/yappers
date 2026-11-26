@@ -138,21 +138,20 @@ impl DesktopState {
         self.store_sticker(&sticker)
     }
 
-    /// Stores one sticker of a pack bundled with the app, so it sends like a
-    /// personal sticker: `bytes` must already be a canonical sticker (the
-    /// import pipeline gives them back unchanged), so what the picker shows
-    /// is exactly what is sent. Blocking: a command runs it off the executor.
-    pub fn expressions_store_builtin(
+    /// Stores sticker `bytes` the renderer already holds -- a built-in
+    /// pack's, a received sticker's, or a linked pack's converted image --
+    /// as a personal sticker, through the same import pipeline as a picked
+    /// file. A canonical sticker comes back unchanged, so a built-in sticker
+    /// is sent exactly as the picker shows it. Blocking: a command runs it
+    /// off the executor.
+    pub fn expressions_store_sticker(
         &self,
         bytes: &[u8],
     ) -> Result<ExpressionsStickerDto, DesktopStateError> {
-        if bytes.is_empty() || bytes.len() as u64 > STICKER_MAX_BYTES {
+        if bytes.is_empty() || bytes.len() as u64 > STICKER_SOURCE_MAX_BYTES {
             return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerTooLarge));
         }
         let sticker = import_sticker(bytes, "").map_err(sticker_import_error)?;
-        if sticker.bytes != bytes {
-            return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerInvalid));
-        }
         self.store_sticker(&sticker)
     }
 
@@ -637,7 +636,7 @@ mod tests {
 
     /// Every sticker of every pack bundled with the app is already a
     /// canonical sticker, so it is stored and sent exactly as the picker
-    /// shows it; a non-canonical file is refused rather than rewritten.
+    /// shows it; a file with metadata is stored as its clean form.
     #[test]
     fn every_bundled_sticker_is_canonical_and_stores_as_it_is() {
         let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/assets/stickers");
@@ -652,7 +651,7 @@ mod tests {
                 }
                 let bytes = std::fs::read(&path).unwrap();
                 let stored = state
-                    .expressions_store_builtin(&bytes)
+                    .expressions_store_sticker(&bytes)
                     .unwrap_or_else(|error| {
                         panic!("{} is not canonical: {error:?}", path.display())
                     });
@@ -672,7 +671,11 @@ mod tests {
         metadata.extend_from_slice(b"EXIF\x04\0\0\0meta");
         let riff = u32::try_from(metadata.len() - 8).unwrap();
         metadata[4..8].copy_from_slice(&riff.to_le_bytes());
-        assert!(state.expressions_store_builtin(&metadata).is_err());
+        let cleaned = state.expressions_store_sticker(&metadata).unwrap();
+        assert_ne!(
+            cleaned.sticker_id,
+            crate::state::encode_id(blake3::hash(&metadata).as_bytes())
+        );
     }
 
     #[test]

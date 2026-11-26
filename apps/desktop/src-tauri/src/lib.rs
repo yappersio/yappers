@@ -119,6 +119,7 @@ mod soundboard_pack;
 mod startup_notice_commands;
 mod startup_recovery;
 mod state;
+mod sticker_pack_link;
 mod storage_compaction_commands;
 /// Headless access for the bot swarm test harness (`apps/yappers-swarm`); test-only.
 #[cfg(feature = "swarm-hooks")]
@@ -855,7 +856,9 @@ pub fn run() {
             scoped_expressions_commands::scoped_giphy_rating,
             scoped_expressions_commands::scoped_giphy_rating_set,
             scoped_expressions_commands::expressions_import,
-            scoped_expressions_commands::expressions_store_builtin,
+            scoped_expressions_commands::expressions_store_sticker,
+            scoped_expressions_commands::sticker_pack_link_preview,
+            scoped_expressions_commands::sticker_pack_link_sticker,
             scoped_expressions_commands::expressions_delete,
             scoped_expressions_commands::expressions_sticker_bytes,
             scoped_commands::scoped_edit_message,
