@@ -154,6 +154,9 @@ fn history_readable(
     state.is_member(account)
         && !state.is_archived()
         && !state.is_channel_archived(channel)
+        // Yapps lane 2: an app room is never a backfill target, cursor or mirror-walk step;
+        // its lanes come through ordinary sync (`lane_source`).
+        && state.channel_type(channel) != Some(hub_core::room_scoped_control::RoomChannelType::APP)
         && state.channel_lane_basis(channel, account).is_some()
         && state
             .channel_permissions(account, channel)
@@ -1263,8 +1266,10 @@ impl Book {
         room_id: RoomId,
         topic: RoomScopeId,
     ) -> Result<LaneSource, ScopedSyncError> {
-        // Webxdc S6r2: an app room not opened yet is no history target; its lanes wait.
-        if super::app_room::app_room_topic_deferred(app, room_id, topic)? {
+        // Yapps lane 2 (review 5.3): an app room is never ranged history. Opened (or
+        // mirrored), ordinary sync holds every chain of its epoch from the start whatever the
+        // window, so a windowed member sees the same state; not opened, its lanes wait.
+        if super::app_room::is_app_room_topic(app, room_id, topic)? {
             return Ok(LaneSource::Ordinary);
         }
         let store = app.store();

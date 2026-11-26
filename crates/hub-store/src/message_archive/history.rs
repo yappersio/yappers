@@ -1161,6 +1161,26 @@ pub(crate) fn remove_app_update_in_write(
     Ok(())
 }
 
+/// Yapps lane 2: appends the DM history row of one stored mini app update inside the
+/// update's own write (`crate::webxdc_state::append_update_in_write`).
+pub(crate) fn append_app_update_log_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    instance: hub_core::webxdc::WebxdcInstanceId,
+    local_serial: u64,
+) -> Result<u64, MessageArchiveStoreError> {
+    append_log_in_write(
+        write,
+        LogSubject::AppUpdate {
+            account_id,
+            peer_account_id,
+            instance,
+            local_serial,
+        },
+    )
+}
+
 /// #182: appends a share decision inside a caller's write, beside its incoming row.
 pub(crate) fn append_dm_history_share_decision_in_write(
     write: &redb::WriteTransaction,
@@ -1294,13 +1314,14 @@ impl MessageArchiveRepository<'_> {
             crate::webxdc_state::instance_key(account, instance).as_slice(),
             crate::webxdc_state::encode_instance(&fresh)?.as_slice(),
         )?;
+        // The append above wrote the update's history row; this device authored it, so its
+        // siblings are owed a carrier copy.
         let subject = LogSubject::AppUpdate {
             account_id: account,
             peer_account_id: peer,
             instance: *instance,
             local_serial: serial,
         };
-        append_log_in_write(&write, subject)?;
         super::carrier::note_subject_in_write(&write, mark, subject, created_at_ms)?;
         let update = {
             let table = write.open_table(schema::WEBXDC_UPDATES)?;
