@@ -5264,9 +5264,6 @@ impl<'a> Ctx<'a> {
                 Ok(GovernanceVerdict::Effective)
             }
             Action::ChannelPermissionSyncSet(sync) => {
-                // ADR 0066: the sync commits the moment the category's
-                // reductions begin to reach this channel, so it always signs
-                // its own frontier.
                 let Some(channel) = self.record(node).channel() else {
                     return Ok(reject(Reason::InvalidPayload));
                 };

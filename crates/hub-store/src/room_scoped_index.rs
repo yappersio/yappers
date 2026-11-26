@@ -121,6 +121,28 @@ pub fn chain_positions_key(
     ])
 }
 
+/// One [`RoomScopedIndexTable::ChainTimes`] key's length: lane chain(68) ++
+/// signed time(8) ++ seq(8).
+pub const CHAIN_TIMES_KEY_BYTES: usize = LANE_CHAIN_KEY_BYTES + 8 + 8;
+/// ADR 0066: `lane chain(68) ++ created_at_ms(8, big-endian) ++ seq(8,
+/// big-endian)`, one row for each stored position of the chain signed later
+/// than every stored position below it. Ordered by time, the rows ascend by
+/// position too, so the first row after a time names the lowest stored
+/// position signed after it.
+pub fn chain_times_key(
+    lane_scope: RoomScopeId,
+    device: DeviceId,
+    generation: u32,
+    created_at_ms: u64,
+    seq: u64,
+) -> [u8; CHAIN_TIMES_KEY_BYTES] {
+    concat_key(&[
+        &lane_chain_key(lane_scope, device, generation),
+        &created_at_ms.to_be_bytes(),
+        &seq.to_be_bytes(),
+    ])
+}
+
 /// P-SPACE-AUTHZ (schema 84): each writer lane chain's `ANCHORED`
 /// operations, keyed as [`chain_positions_key`] keys a position: lane
 /// chain(68) ++ seq(8) ++ op(32), its anchor the value. Written when one is
@@ -872,6 +894,8 @@ pub(crate) const GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
 pub enum RoomScopedIndexTable {
     /// Admission-time text policy marker; retained across content-index rebuilds.
     ChainPositions,
+    /// ADR 0066: [`chain_times_key`], each chain's record-time positions.
+    ChainTimes,
     /// P-SPACE-AUTHZ (schema 84): [`LANE_ANCHORS`].
     LaneAnchors,
     /// P-RANGED-HISTORY (2026-11-16): [`ANCHOR_TIMES`].
@@ -942,7 +966,7 @@ impl RoomScopedIndexTable {
     /// and write of its rows goes through the returned [`PhysicalTable`].
     pub(crate) fn physical(self) -> PhysicalTable {
         use physical::{
-            CHAIN_POSITION, CHAIN_ROWS, CHAIN_STATE, OP_CONTENT, OP_MESSAGES, OP_ROWS,
+            CHAIN_POSITION, CHAIN_ROWS, CHAIN_STATE, CHAIN_TIME, OP_CONTENT, OP_MESSAGES, OP_ROWS,
             POSTING_APP_UPDATE_QUEUE, POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE,
             POSTING_UNREAD_COUNTERS, POSTINGS,
         };
@@ -955,6 +979,7 @@ impl RoomScopedIndexTable {
             Self::EpochContent => PhysicalTable::tagged(POSTINGS, POSTING_EPOCH_CONTENT),
             Self::AppUpdateQueue => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATE_QUEUE),
             Self::ChainPositions => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_POSITION),
+            Self::ChainTimes => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_TIME),
             Self::Chains => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_STATE),
             Self::LaneAnchors => PhysicalTable::alone(LANE_ANCHORS),
             Self::AnchorTimes => PhysicalTable::alone(ANCHOR_TIMES),

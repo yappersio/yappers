@@ -1950,8 +1950,8 @@ fn profile_equals_per_op_judgment_over_the_subject_model() {
         let (room, history) = random_mixed_history(&cast, seed, true, true, true, false, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
-        let snapshot = evaluate(&derivation.inputs).snapshot();
-        assert_profile_equals_per_op_judgment(&*snapshot, &state, &history, seed);
+        let governed = evaluate(&derivation.inputs).state();
+        assert_profile_equals_per_op_judgment(&governed, &state, &history, seed);
     }
 }
 

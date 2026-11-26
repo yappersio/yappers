@@ -1,4 +1,5 @@
-//! The shared loss judge: latest-state time intervals and the expressions rule.
+//! The shared loss judge (ADR 0066): latest-state loss and grant intervals,
+//! chain time, anchors, and the expressions rule.
 
 #[cfg(test)]
 mod tests {
@@ -12,15 +13,30 @@ mod tests {
 
     use super::super::judge::{
         AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss,
-        GrantLosses, LaneChainId, LanePosition, PermissionLayer, StatementReading, need_verdicts,
+        GrantLosses, LaneChainId, LanePosition, PermissionLayer, StatementReading,
+        lane_time_thresholds, loss_refuses, need_verdicts,
     };
 
     struct MembershipView {
         membership: RoomOperationId,
         expressions: bool,
         mask: RoomPermissions,
-        loss: Option<(RoomOperationId, u64)>,
         losses: Vec<GrantLoss>,
+        grants: Vec<GrantLosses>,
+        times: BTreeMap<RoomOperationId, u64>,
+    }
+
+    impl MembershipView {
+        fn new(membership: RoomOperationId, mask: RoomPermissions) -> Self {
+            Self {
+                membership,
+                expressions: false,
+                mask,
+                losses: Vec::new(),
+                grants: Vec::new(),
+                times: BTreeMap::new(),
+            }
+        }
     }
 
     impl GovernanceView for MembershipView {
@@ -76,7 +92,7 @@ mod tests {
             _account_id: AccountId,
             _membership: RoomOperationId,
         ) -> impl Iterator<Item = &GrantLosses> {
-            std::iter::empty()
+            self.grants.iter()
         }
 
         fn access_sources(
@@ -88,6 +104,7 @@ mod tests {
             vec![AccessSource {
                 level: AccessLevel::Write,
                 losses: Vec::new(),
+                granted_by: Vec::new(),
             }]
         }
 
@@ -113,10 +130,8 @@ mod tests {
             true
         }
 
-        fn loss_created_at(&self, loss_id: RoomOperationId) -> Option<u64> {
-            self.loss
-                .filter(|(loss, _)| *loss == loss_id)
-                .map(|(_, at)| at)
+        fn record_created_at(&self, operation_id: RoomOperationId) -> Option<u64> {
+            self.times.get(&operation_id).copied()
         }
     }
 
@@ -136,40 +151,51 @@ mod tests {
         }
     }
 
+    fn anchored() -> ChainAnchors {
+        ChainAnchors {
+            anchored_from: Some(1),
+            ..ChainAnchors::default()
+        }
+    }
+
+    /// Every need's verdict for position 2 of `chain`, signed at `at_ms`.
     fn judged_at(
         view: &MembershipView,
         chain: LaneChainId,
         at_ms: u64,
     ) -> Vec<crate::ScopedAuthorization> {
-        let anchors = ChainAnchors {
-            anchored_from: Some(1),
-            holds_from: BTreeMap::new(),
-            loss_cutoffs: BTreeMap::new(),
-        };
         let position = LanePosition {
             chain,
             author_seq: 2,
-            operation: Some(RoomOperationId::from_bytes([11; 32])),
-            created_at_ms: at_ms,
+            created_at_ms: Some(at_ms),
         };
-        need_verdicts(view, &anchors, &position, StatementReading::Reach).to_vec()
+        need_verdicts(view, &anchored(), &position, StatementReading::Reach).to_vec()
     }
 
+    fn sends(verdicts: &[crate::ScopedAuthorization]) -> bool {
+        verdicts[ContentNeed::WriteSend.index()] == crate::ScopedAuthorization::Admit
+    }
+
+    const LOSS: RoomOperationId = RoomOperationId::from_bytes([12; 32]);
+
+    /// A member whose Everyone mask lost `send_message` at `loss_at`.
     fn verdicts_with_loss(loss_at: u64) -> (MembershipView, LaneChainId) {
         let membership = RoomOperationId::from_bytes([8; 32]);
-        let loss = RoomOperationId::from_bytes([12; 32]);
-        let view = MembershipView {
-            membership,
-            expressions: false,
-            mask: member_mask(),
-            loss: Some((loss, loss_at)),
-            losses: vec![GrantLoss {
-                revocation_id: loss,
-                bits: RoomPermissions::SEND_MESSAGE,
-                reduction: true,
-            }],
-        };
+        let mut view = MembershipView::new(membership, member_mask());
+        view.losses = vec![GrantLoss {
+            revocation_id: LOSS,
+            bits: RoomPermissions::SEND_MESSAGE,
+            reduction: true,
+        }];
+        view.times.insert(LOSS, loss_at);
         (view, chain(membership))
+    }
+
+    #[test]
+    fn the_window_is_the_shared_clock_skew() {
+        assert!(!loss_refuses(1_000, 1_000 + ALLOWED_CLOCK_SKEW_MS));
+        assert!(loss_refuses(1_000, 1_000 + ALLOWED_CLOCK_SKEW_MS + 1));
+        assert!(!loss_refuses(u64::MAX, u64::MAX));
     }
 
     #[test]
@@ -180,49 +206,150 @@ mod tests {
             verdicts[ContentNeed::WriteSend.index()],
             crate::ScopedAuthorization::NoEffect(_)
         ));
+        assert_eq!(
+            verdicts[ContentNeed::Read.index()],
+            crate::ScopedAuthorization::Admit,
+            "reading stays: the loss took send_message alone"
+        );
     }
 
     #[test]
     fn a_pre_loss_post_inside_the_window_is_kept() {
         let (view, chain) = verdicts_with_loss(1_000);
-        let verdicts = judged_at(&view, chain, 900);
-        assert_eq!(
-            verdicts[ContentNeed::WriteSend.index()],
-            crate::ScopedAuthorization::Admit
-        );
-        let inside = judged_at(&view, chain, 1_000 + ALLOWED_CLOCK_SKEW_MS);
-        assert_eq!(
-            inside[ContentNeed::WriteSend.index()],
-            crate::ScopedAuthorization::Admit
-        );
+        assert!(sends(&judged_at(&view, chain, 900)));
+        assert!(sends(&judged_at(
+            &view,
+            chain,
+            1_000 + ALLOWED_CLOCK_SKEW_MS
+        )));
     }
 
+    /// A profile judges positions without their own time: the chain's
+    /// first position signed after the window decides, and a later position
+    /// signed earlier again cannot move back across the loss.
     #[test]
-    fn a_regrant_after_the_loss_allows_a_post() {
-        let membership = RoomOperationId::from_bytes([21; 32]);
-        let view = MembershipView {
-            membership,
-            expressions: false,
-            mask: member_mask(),
-            loss: None,
-            losses: Vec::new(),
-        };
-        let verdicts = judged_at(&view, chain(membership), 1_000_000);
+    fn a_profile_position_reads_the_chain_time() {
+        let (view, chain) = verdicts_with_loss(1_000);
+        let after = 1_000 + ALLOWED_CLOCK_SKEW_MS;
         assert_eq!(
-            verdicts[ContentNeed::WriteSend.index()],
-            crate::ScopedAuthorization::Admit
+            lane_time_thresholds(&view, &chain)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![after]
+        );
+        let anchors = ChainAnchors {
+            signed_after: BTreeMap::from([(after, 3)]),
+            ..anchored()
+        };
+        let at = |author_seq: u64, created_at_ms: Option<u64>| {
+            let position = LanePosition {
+                chain,
+                author_seq,
+                created_at_ms,
+            };
+            sends(&need_verdicts(
+                &view,
+                &anchors,
+                &position,
+                StatementReading::Reach,
+            ))
+        };
+        assert!(at(2, None), "before the first late position");
+        assert!(!at(3, None), "the first late position");
+        assert!(!at(4, Some(10)), "signed early again after a late position");
+        assert!(at(2, Some(after)), "inside the window");
+        assert!(!at(2, Some(after + 1)), "its own time is late");
+        let lowered = anchors.clone().with_position(2, after + 1);
+        assert_eq!(lowered.signed_after.get(&after), Some(&2));
+        let unchanged = anchors.with_position(2, after);
+        assert_eq!(unchanged.signed_after.get(&after), Some(&3));
+    }
+
+    /// A subject whose lane anchor already holds the loss had seen it: what
+    /// it signs there is refused even inside the window.
+    #[test]
+    fn an_anchor_holding_the_loss_refuses_inside_the_window() {
+        let (view, chain) = verdicts_with_loss(1_000);
+        let anchors = ChainAnchors {
+            holds_from: BTreeMap::from([(LOSS, 2)]),
+            ..anchored()
+        };
+        let position = LanePosition {
+            chain,
+            author_seq: 2,
+            created_at_ms: Some(1_001),
+        };
+        assert!(!sends(&need_verdicts(
+            &view,
+            &anchors,
+            &position,
+            StatementReading::Reach
+        )));
+    }
+
+    /// A role removed and given again: what the member signed while it held
+    /// the role stands, the gap between the loss and the re-grant stays
+    /// refused, and what it signs after the re-grant stands again.
+    #[test]
+    fn a_regrant_starts_a_new_interval() {
+        let membership = RoomOperationId::from_bytes([21; 32]);
+        let role = RoomOperationId::from_bytes([22; 32]);
+        let (first, removal, second) = (
+            RoomOperationId::from_bytes([23; 32]),
+            RoomOperationId::from_bytes([24; 32]),
+            RoomOperationId::from_bytes([25; 32]),
+        );
+        let mut view = MembershipView::new(membership, RoomPermissions::VIEW_CHANNEL);
+        let grant = |grant_operation_id, losses| GrantLosses {
+            grant_operation_id,
+            role_id: Some(role),
+            membership_operation_id: membership,
+            standing: RoomPermissions::SEND_MESSAGE,
+            had: RoomPermissions::SEND_MESSAGE,
+            losses,
+        };
+        view.grants = vec![
+            grant(
+                first,
+                vec![GrantLoss {
+                    revocation_id: removal,
+                    bits: RoomPermissions::SEND_MESSAGE,
+                    reduction: false,
+                }],
+            ),
+            grant(second, Vec::new()),
+        ];
+        let day = 86_400_000;
+        view.times.insert(first, day);
+        view.times.insert(removal, 2 * day);
+        view.times.insert(second, 4 * day);
+        let chain = chain(membership);
+        assert!(
+            sends(&judged_at(&view, chain, day + 1)),
+            "under the first grant"
+        );
+        assert!(
+            !sends(&judged_at(&view, chain, 3 * day)),
+            "in the gap: the re-grant does not reach back"
+        );
+        assert!(
+            !sends(&judged_at(&view, chain, day - ALLOWED_CLOCK_SKEW_MS - 1)),
+            "before any grant"
+        );
+        assert!(
+            sends(&judged_at(&view, chain, 4 * day - ALLOWED_CLOCK_SKEW_MS)),
+            "the re-grant reaches the clock skew back"
+        );
+        assert!(
+            sends(&judged_at(&view, chain, 5 * day)),
+            "after the re-grant"
         );
     }
 
     fn verdicts(expressions: bool) -> Vec<crate::ScopedAuthorization> {
         let membership = RoomOperationId::from_bytes([8; 32]);
-        let view = MembershipView {
-            membership,
-            expressions,
-            mask: member_mask(),
-            loss: None,
-            losses: Vec::new(),
-        };
+        let mut view = MembershipView::new(membership, member_mask());
+        view.expressions = expressions;
         judged_at(&view, chain(membership), 1)
     }
 
@@ -257,13 +384,11 @@ mod tests {
     #[test]
     fn a_moderator_removes_a_pack_item_without_manage_expressions() {
         let membership = RoomOperationId::from_bytes([31; 32]);
-        let view = MembershipView {
+        let mut view = MembershipView::new(
             membership,
-            expressions: true,
-            mask: member_mask().union(RoomPermissions::DELETE_OTHERS_MESSAGES),
-            loss: None,
-            losses: Vec::new(),
-        };
+            member_mask().union(RoomPermissions::DELETE_OTHERS_MESSAGES),
+        );
+        view.expressions = true;
         let verdicts = judged_at(&view, chain(membership), 1);
         assert_eq!(
             verdicts[ContentNeed::ModDelete.index()],

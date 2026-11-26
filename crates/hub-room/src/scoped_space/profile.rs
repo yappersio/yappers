@@ -141,7 +141,6 @@ pub fn lane_profile<G: GovernanceView>(
     let (membership, device_id, device_generation) = chain.cutoff_chain();
     let mut breakpoints = BTreeSet::from([1]);
     breakpoints.extend(anchors.breakpoints());
-    breakpoints.extend(anchors.loss_cutoffs.values().copied());
     let mut tips = Vec::new();
     for loss_id in lane_losses(view, &chain) {
         let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {

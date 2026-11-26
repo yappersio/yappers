@@ -21,7 +21,6 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-sparse-merkle-tree.workspace = true
 # The crate's own integration tests read the joint fold too.
 hub-room = { path = ".", features = ["fold-oracle"] }
 # Test fixtures revoke a device without relationship lanes through

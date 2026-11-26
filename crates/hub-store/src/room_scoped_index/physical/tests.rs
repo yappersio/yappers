@@ -12,7 +12,7 @@ use super::*;
 use crate::{RoomScopedIndexDelta, RoomScopedIndexTable, Store};
 
 /// The consolidated tables and their logical key lengths.
-const MAPPED: [(RoomScopedIndexTable, usize); 9] = [
+const MAPPED: [(RoomScopedIndexTable, usize); 10] = [
     (RoomScopedIndexTable::Content, 32),
     (RoomScopedIndexTable::Messages, 32),
     (RoomScopedIndexTable::Timeline, 72),
@@ -21,6 +21,7 @@ const MAPPED: [(RoomScopedIndexTable, usize); 9] = [
     (RoomScopedIndexTable::EpochContent, 64),
     (RoomScopedIndexTable::AppUpdateQueue, 72),
     (RoomScopedIndexTable::ChainPositions, 108),
+    (RoomScopedIndexTable::ChainTimes, 84),
     (RoomScopedIndexTable::Chains, 68),
 ];
 
@@ -464,6 +465,7 @@ fn every_logical_table_has_its_own_place() {
     use RoomScopedIndexTable as T;
     let all = [
         T::ChainPositions,
+        T::ChainTimes,
         T::LaneAnchors,
         T::AnchorTimes,
         T::Content,
@@ -533,6 +535,7 @@ fn every_logical_table_has_its_own_place() {
         (T::MessageIds, "room_scoped_postings", 0x12),
         (T::EpochContent, "room_scoped_postings", 0x20),
         (T::ChainPositions, "room_scoped_chain_rows", 0x10),
+        (T::ChainTimes, "room_scoped_chain_rows", 0x11),
         (T::Chains, "room_scoped_chain_rows", 0x20),
     ] {
         assert_eq!(place(table), (name.to_owned(), Some(tag)), "{table:?}");

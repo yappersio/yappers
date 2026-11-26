@@ -3296,7 +3296,6 @@ dependencies = [
  "hub-crypto",
  "hub-room",
  "hub-viewbase",
- "sparse-merkle-tree",
  "thiserror 2.0.18",
  "tracing",
 ]

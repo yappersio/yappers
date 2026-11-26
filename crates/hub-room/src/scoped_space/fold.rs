@@ -513,7 +513,7 @@ use hub_core::{
 use super::{
     judge::{
         ChainAnchors, ChannelAccess, RecordVerdict, Standing, both, channel_access,
-        lane_permission_at,
+        lane_permission_at, lane_time_thresholds,
     },
     profile::lane_losses,
     *,
@@ -6752,6 +6752,7 @@ impl GovernanceView for ScopedSpaceState {
                     .iter()
                     .map(|loss| loss.revocation_id)
                     .collect(),
+                granted_by: vec![appointment.grant_operation_id],
             })
             .collect();
         let member = RoomChannelAccessGrantee::Member {
@@ -6782,16 +6783,22 @@ impl GovernanceView for ScopedSpaceState {
                         let mut losses = revocations_of(grant_id);
                         let removals = assignment.losses.iter().filter(|loss| !loss.reduction);
                         losses.extend(removals.map(|loss| loss.revocation_id));
-                        sources.push(AccessSource { level, losses });
+                        sources.push(AccessSource {
+                            level,
+                            losses,
+                            granted_by: vec![*grant_id, assignment.grant_operation_id],
+                        });
                     }
                 }
                 RoomChannelAccessGrantee::Everyone => sources.push(AccessSource {
                     level,
                     losses: revocations_of(grant_id),
+                    granted_by: vec![*grant_id],
                 }),
                 grantee if grantee == member => sources.push(AccessSource {
                     level,
                     losses: revocations_of(grant_id),
+                    granted_by: vec![*grant_id],
                 }),
                 RoomChannelAccessGrantee::Member { .. } => {}
             }
@@ -6826,28 +6833,10 @@ impl GovernanceView for ScopedSpaceState {
         })
     }
 
-    fn operation_precedes(
-        &self,
-        ancestor: RoomOperationId,
-        descendant: RoomOperationId,
-    ) -> Option<bool> {
-        if ancestor == descendant {
-            return Some(true);
-        }
-        let mut current = descendant;
-        for _ in 0..=crate::MAX_SCOPED_LOG_ACTIONS {
-            let operation = self.admitted.get(&current)?;
-            let previous = operation.unsigned.id_body.previous_operation_id?;
-            if previous == ancestor {
-                return Some(true);
-            }
-            current = previous;
-        }
-        Some(false)
-    }
-
-    fn operation_known(&self, operation: RoomOperationId) -> bool {
-        self.admitted.contains_key(&operation)
+    fn record_created_at(&self, operation_id: RoomOperationId) -> Option<u64> {
+        self.admitted
+            .get(&operation_id)
+            .map(|operation| operation.unsigned.id_body.created_at_ms)
     }
 }
 
@@ -6970,9 +6959,13 @@ fn channel_standing(
     let position = ChainPosition::of(operation, channel_id);
     let verdict = |revocation_id: RoomOperationId| position.verdict(state, revocation_id);
     let access_of = |founding: RoomOperationId| {
+        // A channel-scope record rests on the grants in its causal past,
+        // as the governance evaluator judges it; only lane content reads a
+        // grant's time (ADR 0066).
         channel_access(
             &state.access_sources(channel_id, author, founding),
             &verdict,
+            &|_| true,
         )
     };
     let lost = || {
@@ -8113,23 +8106,20 @@ fn chain_anchors(
     let mut anchors = ChainAnchors {
         anchored_from: anchored.first().map(|(author_seq, _)| *author_seq),
         holds_from: BTreeMap::new(),
-        loss_cutoffs: BTreeMap::new(),
+        signed_after: BTreeMap::new(),
     };
-    for loss_id in lane_losses(state, chain) {
-        let Some(loss) = state.admitted.get(&loss_id) else {
-            continue;
-        };
-        let after = loss
-            .unsigned
-            .id_body
-            .created_at_ms
-            .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-        let cutoff = chain_operations
+    // ADR 0066: for each latest-state time, the lowest position on the
+    // chain signed after it -- the judged operation's own path, itself
+    // included, as the content index reads every stored position.
+    for threshold in lane_time_thresholds(state, chain) {
+        if let Some(author_seq) = chain_operations
             .iter()
-            .filter(|(_, created_at)| *created_at > after)
-            .min_by_key(|(author_seq, _)| *author_seq)
-            .map_or(u64::MAX, |(author_seq, _)| *author_seq);
-        anchors.loss_cutoffs.insert(loss_id, cutoff);
+            .filter(|(_, created_at_ms)| *created_at_ms > threshold)
+            .map(|(author_seq, _)| *author_seq)
+            .min()
+        {
+            anchors.signed_after.insert(threshold, author_seq);
+        }
     }
     for loss_id in lane_losses(state, chain) {
         let first = anchored.iter().find(|(_, heads)| {

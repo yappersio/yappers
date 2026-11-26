@@ -72,6 +72,9 @@ pub(crate) const CHAIN_ROWS: TableDefinition<&[u8], &[u8]> =
 /// `RoomScopedIndexTable::ChainPositions`'s tag in [`CHAIN_ROWS`]:
 /// `device ++ generation ++ seq ++ op` after the lane scope.
 pub(crate) const CHAIN_POSITION: u8 = 0x10;
+/// `RoomScopedIndexTable::ChainTimes`'s tag in [`CHAIN_ROWS`]: `device ++
+/// generation ++ created_at ++ seq` after the lane scope.
+pub(crate) const CHAIN_TIME: u8 = 0x11;
 /// `RoomScopedIndexTable::Chains`'s tag in [`CHAIN_ROWS`]: `device ++
 /// generation` after the lane scope.
 pub(crate) const CHAIN_STATE: u8 = 0x20;

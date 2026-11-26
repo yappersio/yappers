@@ -1331,9 +1331,6 @@ impl Graph {
     /// other record under each subject it writes.
     fn index_stub_writers(&mut self, node: NodeId, add: bool) {
         let record = &self.nodes[node];
-        // ADR 0066: neither a record carrying a signed frontier nor the
-        // operation its opening names as the tip is replaced by a stub; a
-        // checkpoint keeps both whole so the cut stays judgeable.
         if super::checkpoint::replaceable(&record.action) {
             let (chain, seq) = (record.chain, record.seq());
             let by_seq = self.replaceable_by_chain.entry(chain).or_default();

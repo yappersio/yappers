@@ -3583,8 +3583,8 @@ impl GovernanceView for GovernanceState {
         self.view.statement(loss_id, channel_id, account_id)
     }
 
-    fn loss_created_at(&self, loss_id: RoomOperationId) -> Option<u64> {
-        self.created_at(loss_id)
+    fn record_created_at(&self, operation_id: RoomOperationId) -> Option<u64> {
+        self.created_at(operation_id)
     }
 
     fn statement_free(&self, loss_id: RoomOperationId) -> bool {

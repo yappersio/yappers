@@ -91,7 +91,7 @@ pub use judge::{
     AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
     LaneChainId, LanePosition, LaneStanding, PermissionLayer, PermissionOverrideLayer,
     PermissionOverrideLoss, StatementReading, lane_holds_at, lane_role_holds_at, lane_standing_at,
-    loss_refuses,
+    lane_time_thresholds, loss_refuses, loss_takes,
 };
 pub use profile::{
     LaneChainOperations, LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict,
