@@ -19,6 +19,7 @@ import {
   scopedDeleteChannel,
   scopedDeleteSpace,
   scopedRenameSpace,
+  scopedSetChannelChat,
   scopedUpdateChannel,
   type ScopedChannelUpdate,
 } from "../../bridge/scopedSpacesBridge";
@@ -83,6 +84,22 @@ export async function updateScopedChannelAction(
 ): Promise<ScopedActionResult> {
   try {
     await scopedUpdateChannel(spaceId, channelId, update);
+    await fetchScopedSpaceChannels(store, spaceId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** #214: sets or clears a voice or app channel's own chat, then reads the channel list again. */
+export async function setScopedChannelChatAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  chat: string | null,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedSetChannelChat(spaceId, channelId, chat);
     await fetchScopedSpaceChannels(store, spaceId);
     return { ok: true };
   } catch (error) {

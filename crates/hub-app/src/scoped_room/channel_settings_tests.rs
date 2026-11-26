@@ -432,7 +432,7 @@ fn setting_a_voice_chat_to_a_voice_or_missing_channel_is_refused_locally() {
         .expect("create the text channel");
 
     rooms
-        .set_voice_channel_chat(device, room_id, voice, Some(text), 1_040)
+        .set_channel_chat(device, room_id, voice, Some(text), 1_040)
         .expect("pair the voice channel");
     assert_eq!(
         listed_channel(&owner, room_id, voice)
@@ -441,7 +441,7 @@ fn setting_a_voice_chat_to_a_voice_or_missing_channel_is_refused_locally() {
         Some(text)
     );
     rooms
-        .set_voice_channel_chat(device, room_id, voice, None, 1_050)
+        .set_channel_chat(device, room_id, voice, None, 1_050)
         .expect("clear the pairing");
     assert_eq!(
         listed_channel(&owner, room_id, voice)
@@ -456,8 +456,8 @@ fn setting_a_voice_chat_to_a_voice_or_missing_channel_is_refused_locally() {
     ] {
         assert!(
             matches!(
-                rooms.set_voice_channel_chat(device, room_id, channel, chat, 1_060),
-                Err(ScopedRoomError::InvalidVoiceChatTarget)
+                rooms.set_channel_chat(device, room_id, channel, chat, 1_060),
+                Err(ScopedRoomError::InvalidChannelChatTarget)
             ),
             "{channel:?} {chat:?}"
         );
@@ -508,7 +508,7 @@ fn the_channel_summary_names_the_effective_chat() {
         None
     );
     rooms
-        .set_voice_channel_chat(device, room_id, voice, Some(text), 1_030)
+        .set_channel_chat(device, room_id, voice, Some(text), 1_030)
         .expect("pair the voice channel");
     assert_eq!(
         listed_channel(&owner, room_id, voice)
@@ -1342,4 +1342,86 @@ fn a_channel_created_or_granted_from_a_peer_wakes_the_space_list() {
         member_rooms.list_spaces().expect("list spaces")[0].channel_count,
         1
     );
+}
+
+/// Yapps round C: an app channel's chat is the same #214 link. A channel
+/// manager turns it on by naming a text channel and off by clearing it; the
+/// channel list then carries it or nothing, and with it off the app channel
+/// has no chat (`sendToChat` is refused `webxdc_draft_no_chat` there).
+#[test]
+fn an_app_channel_chat_turns_on_and_off_like_a_voice_chat() {
+    let owner = TestAccount::create("round-c-app-chat-owner");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let room_id = rooms
+        .create_space(device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let everyone = [(
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+    )];
+    let app = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "games",
+            RoomChannelType::APP,
+            None,
+            &everyone,
+            1_010,
+        )
+        .expect("create the app channel");
+    let text = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "games-chat",
+            RoomChannelType::TEXT,
+            None,
+            &everyone,
+            1_020,
+        )
+        .expect("create the text channel");
+    assert_eq!(
+        listed_channel(&owner, room_id, app)
+            .expect("listed")
+            .chat_channel_id,
+        None,
+        "an app channel starts with its chat off"
+    );
+    rooms
+        .set_channel_chat(device, room_id, app, Some(text), 1_030)
+        .expect("turn the chat on");
+    assert_eq!(
+        listed_channel(&owner, room_id, app)
+            .expect("listed")
+            .chat_channel_id,
+        Some(text)
+    );
+    rooms
+        .set_channel_chat(device, room_id, app, None, 1_040)
+        .expect("turn the chat off");
+    assert_eq!(
+        listed_channel(&owner, room_id, app)
+            .expect("listed")
+            .chat_channel_id,
+        None
+    );
+    // An app channel is not a chat for another one.
+    let other_app = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "board",
+            RoomChannelType::APP,
+            None,
+            &everyone,
+            1_050,
+        )
+        .expect("create another app channel");
+    assert!(matches!(
+        rooms.set_channel_chat(device, room_id, app, Some(other_app), 1_060),
+        Err(ScopedRoomError::InvalidChannelChatTarget)
+    ));
 }

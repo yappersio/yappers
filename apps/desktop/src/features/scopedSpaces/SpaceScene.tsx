@@ -971,7 +971,11 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       />
     );
   } else if (channel !== null && channel.channelType === "app") {
-    // Webxdc S6: an app room opens straight into its app.
+    // Webxdc S6: an app room opens straight into its app. Its chat (#214, 4.8) is the text
+    // channel it names, shown beside the running Yapp; none when a channel manager turned it off.
+    const appChat = channel.chatChannelId === undefined
+      ? null
+      : (channels.find((candidate) => candidate.channelId === channel.chatChannelId) ?? null);
     stage = (
       <WebxdcAppRoom
         key={channel.channelId}
@@ -981,6 +985,14 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         selfName={scopedAuthor(accountId, naming).name}
         nameOf={(member) => scopedAuthor(member, naming).name}
         version={messagesEntry}
+        chat={appChat === null ? null : (
+          <CallChat accountId={accountId} spaceId={spaceId} spaceName={name} place={place}
+            channel={appChat} localName={localName} contacts={contacts}
+            ownerAccountId={space?.ownerAccountId ?? null}
+            members={membersEntry?.kind === "members" ? membersEntry.members : null}
+            roles={rolesEntry?.kind === "roles" ? rolesEntry.roles : null}
+            canDeleteOthers={canDeleteOthers} spacePermissions={permissions} />
+        )}
       />
     );
   } else if (channel !== null && channel.channelType === "voice") {

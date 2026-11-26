@@ -137,6 +137,28 @@
   padding-block-end: env(safe-area-inset-bottom, 0px);
 }
 
+/* Full screen (4.8): only the Yapp, under its host bar, over the whole window. */
+.hub-scope-webxdc-pane.hub-part-root[data-mode="full"] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--hub-layer-inspector);
+  border-inline-start: 0;
+}
+
+/* A phone shows the chat as a drawer under the Yapp: the sheet gives up the lower part of the
+   window to the conversation the route shows there, its composer included. */
+.hub-scope-webxdc-pane.hub-part-root[data-mode="sheet"][data-chat="shown"] {
+  inset-block-end: 45dvh;
+  border-block-end: 1px solid var(--hub-border-subtle);
+  box-shadow: var(--hub-shadow-raised);
+}
+
+/* The host's own mark: full screen the bar always says this is a Yapp, above the app's frame
+   where the app cannot paint. */
+.hub-scope-webxdc-pane.hub-part-mark {
+  display: inline-flex;
+}
+
 /* On a phone the system bars own the outer insets: the sheet's chrome sits under the status bar
    and the app's box ends above the gesture bar, like every other full-screen mobile surface. */
 :root[data-mobile-runtime] .hub-scope-webxdc-pane.hub-part-root[data-mode="sheet"] {
@@ -155,7 +177,9 @@
 
 .hub-scope-webxdc-pane.hub-part-chrome {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-auto-columns: auto;
+  grid-auto-flow: column;
   align-items: center;
   gap: var(--hub-space-1) var(--hub-space-2);
   padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-1) var(--hub-space-3);
