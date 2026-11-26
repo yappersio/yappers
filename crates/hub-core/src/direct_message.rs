@@ -611,9 +611,16 @@ extensions! {
         /// The mini app instance this DM starts (note 33, S3): one of its
         /// files is the bundle, named by the BLAKE3 hash of its plaintext bytes.
         /// Even: a build that does not know it keeps the DM and shows the bundle
-        /// as a plain attachment. Field 6 and above stay reserved for future
-        /// app metadata.
+        /// as a plain attachment.
         4 => app: crate::webxdc::WebxdcAppMeta,
+        /// The instance's mode (Yapps contract 4.2): host mode, whose host is this DM's
+        /// sender. Only with `app`. Even: a build that does not know it shows the app as
+        /// shared, which only the host's own writes can change.
+        6 => app_mode: crate::webxdc_records::AppModeMeta,
+        /// Compaction: a second attachment of this DM is the state the instance starts from
+        /// (its first update). Only with `app`. Field 10 and above stay reserved for future
+        /// app metadata.
+        8 => app_carry: crate::webxdc_records::AppCarryRef,
     }
 }
 
@@ -748,6 +755,27 @@ impl DirectMessageAttachments {
             if !attachments
                 .iter()
                 .any(|attachment| attachment.content_id == app.content_id)
+            {
+                return Err(DirectMessageAttachmentsError::InvalidApp);
+            }
+        }
+        // A DM host needs no host key: its requests ride friend packets sealed to the peer.
+        if let Some(mode) = &self.ext.app_mode
+            && (self.ext.app.is_none() || mode.validate_shape().is_err() || mode.host_key.is_some())
+        {
+            return Err(DirectMessageAttachmentsError::InvalidApp);
+        }
+        if let Some(carry) = &self.ext.app_carry {
+            let carried = attachments
+                .iter()
+                .find(|attachment| attachment.content_id == carry.content_id);
+            if carry.validate_shape().is_err()
+                || self
+                    .ext
+                    .app
+                    .as_ref()
+                    .is_none_or(|app| app.content_id == carry.content_id)
+                || carried.is_none_or(|file| file.plaintext_bytes != carry.size)
             {
                 return Err(DirectMessageAttachmentsError::InvalidApp);
             }

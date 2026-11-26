@@ -51,18 +51,6 @@ pub const WEBXDC_MAX_SEEN: usize = 64;
 /// The longest manifest name an instance message carries.
 pub const WEBXDC_MAX_MANIFEST_NAME_BYTES: usize = 80;
 
-/// The pace a remote author's DM app updates keep (HUNT-apps-1/2): one
-/// device's update of sequence `s`, signed at `t`, is admitted only while `s`
-/// is at most [`WEBXDC_UPDATE_BURST`] plus one per
-/// [`WEBXDC_UPDATE_SPACING_MS`] since the instance's signed creation. It reads
-/// only signed data, so every device judges every update the same way in any
-/// arrival order, and the author's host refuses a write past it before
-/// anything is sent ([`webxdc_update_paced`]).
-pub const WEBXDC_UPDATE_BURST: u64 = 60;
-
-/// See [`WEBXDC_UPDATE_BURST`].
-pub const WEBXDC_UPDATE_SPACING_MS: u64 = 1_000;
-
 /// The most stored updates one read of an instance returns.
 pub const WEBXDC_UPDATE_PAGE: usize = 2_000;
 
@@ -78,33 +66,6 @@ pub const WEBXDC_UPDATE_BYTES_PER_INSTANCE: u64 = 32 * 1024 * 1024;
 /// vector names. Even, so ignorable: a host that does not know it keeps every row, which is
 /// always safe. No host writes or reads it yet; a later build adds the rule additively.
 pub const WEBXDC_UPDATE_EXT_CHECKPOINT: u16 = 4;
-
-/// Whether an update of per-device `sequence`, signed at `signed_at_ms`, keeps
-/// the pace of an instance created at `anchor_ms` (see
-/// [`WEBXDC_UPDATE_BURST`]).
-#[must_use]
-pub fn webxdc_update_paced(sequence: u64, signed_at_ms: u64, anchor_ms: u64) -> bool {
-    sequence <= webxdc_paced_sequences(signed_at_ms, anchor_ms)
-}
-
-/// The highest per-device sequence an update signed at `signed_at_ms` may carry
-/// in an instance created at `anchor_ms`.
-#[must_use]
-pub fn webxdc_paced_sequences(signed_at_ms: u64, anchor_ms: u64) -> u64 {
-    WEBXDC_UPDATE_BURST
-        .saturating_add(signed_at_ms.saturating_sub(anchor_ms) / WEBXDC_UPDATE_SPACING_MS)
-}
-
-/// When an update of per-device `sequence` first keeps the pace of an instance
-/// created at `anchor_ms`.
-#[must_use]
-pub fn webxdc_paced_at_ms(sequence: u64, anchor_ms: u64) -> u64 {
-    anchor_ms.saturating_add(
-        sequence
-            .saturating_sub(WEBXDC_UPDATE_BURST)
-            .saturating_mul(WEBXDC_UPDATE_SPACING_MS),
-    )
-}
 
 /// HUNT-apps-6: a DM app's instance id is bound to its conversation: the
 /// sender derives it from the two accounts and the instance salt, and every
@@ -194,12 +155,9 @@ pub type WebxdcSalt = [u8; WEBXDC_SALT_BYTES];
 /// older build ignores it and shows the bundle as a plain attachment.
 /// `content_id` names which of the DM's files is the bundle.
 ///
-/// Reservations (B4, 2026-11-23): `webxdc.yappers.request` and
-/// `YappersRequestError` are reserved names; `[yappers]` table schema v1 is the
-/// only manifest table; DM extension fields 6+ and channel extension fields 16+
-/// are reserved for future app metadata; `DirectMessageAppUpdate.ext` field 2
-/// is reserved for host attestations; the HKDF salt `hub.miniapp-wallet.v1` is
-/// reserved for the future wallet seed. None of these exists in the 0.0.2 host.
+/// Beside it ride the instance's mode and carried state (DM fields 6 and 8,
+/// channel fields 16 and 18, `crate::webxdc_records`); every number is listed in
+/// `docs/design/webxdc-extensions.md`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebxdcAppMeta {
     pub instance: WebxdcInstanceId,

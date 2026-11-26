@@ -141,6 +141,7 @@ pub mod voice_link;
 pub mod voice_state;
 pub mod webxdc;
 pub mod webxdc_realtime;
+pub mod webxdc_records;
 pub mod wire;
 
 pub use limits::FORMAT_LEVEL;

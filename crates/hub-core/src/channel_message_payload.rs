@@ -247,9 +247,21 @@ extensions! {
         /// The mini app (webxdc) instance this message starts: one of its
         /// attachments is the bundle, named by the BLAKE3 hash of its plaintext
         /// bytes. Even: an older build shows the bundle as a plain file. Usable
-        /// only through [`ChannelMessagePayload::app`]. Field 16 and above stay
-        /// reserved for future app metadata.
+        /// only through [`ChannelMessagePayload::app`].
         14 => app: crate::webxdc::WebxdcAppMeta,
+        /// The instance's mode (Yapps contract 4.2); a host instance names its host key.
+        /// Usable only through [`ChannelMessagePayload::app_mode`].
+        16 => app_mode: crate::webxdc_records::AppModeMeta,
+        /// Compaction: another attachment of this message is the state the instance starts
+        /// from. Usable only through [`ChannelMessagePayload::app_carry`].
+        18 => app_carry: crate::webxdc_records::AppCarryRef,
+        /// On an ordinary text message: it is a slash command whose ledger entry is the named
+        /// update. A reader that ignores it shows the text.
+        20 => app_command: crate::webxdc_records::AppCommandRef,
+        /// On an ordinary text message: the keeper's answer to a command. A reader that
+        /// ignores it shows the text. Field 24 and above stay reserved for future app
+        /// metadata.
+        22 => app_result: crate::webxdc_records::AppResultRef,
     }
 }
 
@@ -595,6 +607,57 @@ impl ChannelMessagePayload {
                 .iter()
                 .any(|attachment| attachment.content_id == app.content_id))
         .then_some(app)
+    }
+
+    /// The mode of the instance this message starts: `None` for a shared instance, for a
+    /// message that starts none, and for a mode that does not validate (a host instance
+    /// needs its host key). A mode with bits this build does not know is returned, so the
+    /// reader can say the app needs a newer Yappers.
+    #[must_use]
+    pub fn app_mode(&self) -> Option<&crate::webxdc_records::AppModeMeta> {
+        self.app()?;
+        let mode = self.ext.app_mode.as_ref()?;
+        (mode.validate_shape().is_ok() && (!mode.flags.is_host() || mode.host_key.is_some()))
+            .then_some(mode)
+    }
+
+    /// Whether the message names an instance mode that is unusable: an app reader must not
+    /// run it as a shared instance (it is refused with `webxdc_mode_mismatch`).
+    #[must_use]
+    pub fn app_mode_is_invalid(&self) -> bool {
+        self.app().is_some() && self.ext.app_mode.is_some() && self.app_mode().is_none()
+    }
+
+    /// The carried state the instance this message starts begins with: an attachment of
+    /// this message other than the bundle, whose size the reference repeats. `None`
+    /// otherwise.
+    #[must_use]
+    pub fn app_carry(&self) -> Option<&crate::webxdc_records::AppCarryRef> {
+        let app = self.app()?;
+        let carry = self.ext.app_carry.as_ref()?;
+        (carry.validate_shape().is_ok()
+            && carry.content_id != app.content_id
+            && self.attachments.as_slice().iter().any(|attachment| {
+                attachment.content_id == carry.content_id
+                    && attachment.plaintext_bytes == carry.size
+            }))
+        .then_some(carry)
+    }
+
+    /// The ledger entry this ordinary message is a slash command for, when it names a
+    /// well-formed one and starts no app.
+    #[must_use]
+    pub fn app_command(&self) -> Option<&crate::webxdc_records::AppCommandRef> {
+        let command = self.ext.app_command.as_ref()?;
+        (self.ext.app.is_none() && command.validate_shape().is_ok()).then_some(command)
+    }
+
+    /// The keeper's answer this ordinary message carries, when it names a well-formed one
+    /// and starts no app.
+    #[must_use]
+    pub fn app_result(&self) -> Option<&crate::webxdc_records::AppResultRef> {
+        let result = self.ext.app_result.as_ref()?;
+        (self.ext.app.is_none() && result.validate_shape().is_ok()).then_some(result)
     }
 }
 
