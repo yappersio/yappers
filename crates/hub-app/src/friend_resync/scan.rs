@@ -1,5 +1,6 @@
 //! Select current request nodes and retain signed lane history for re-sync.
 use super::*;
+use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
 /// The newest request `peer` sent this account, recent, that nothing answered yet, while the
 /// contact is accepted (not blocked, not removed) and its accepted request is another one;
 /// with the peer account's own older events this document holds, which a restored device of
@@ -100,13 +101,11 @@ pub(super) fn crossed_request(
     now_ms: u64,
 ) -> Result<Option<(FriendRequestId, RequestPlain)>, ResyncError> {
     let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
-    if !contacts
+    if contacts
         .binary_search_by_key(&peer, |contact| contact.peer_account)
         .ok()
         .and_then(|index| contacts.get(index))
-        .is_some_and(|contact| {
-            contact.state == ContactState::PENDING && contact.is_pending_inbound()
-        })
+        .is_none_or(|contact| contact.state != ContactState::PENDING)
     {
         return Ok(None);
     }
@@ -129,7 +128,7 @@ pub(super) fn crossed_request(
             && decode_canonical_body::<RequestPlain>(record.value.as_slice()).is_ok_and(|request| {
                 request.sender == local
                     && request.recipient == peer
-                    && request.created_at > generation_start
+                    && request_is_after_generation(request.created_at, generation_start)
             })
     });
     if !has_outgoing {
@@ -175,7 +174,7 @@ pub(super) fn crossed_request(
     let restored_ignores = app.store().restored_ignores(local)?;
     let live_own_request = outgoing.iter().any(|(id, created_at)| {
         !answered.contains(id)
-            && *created_at > generation_start
+            && request_is_after_generation(*created_at, generation_start)
             && created_at
                 .checked_add(hub_crypto::mailbox::REQUEST_LIFETIME_MS)
                 .is_some_and(|deadline| now_ms < deadline)
@@ -190,15 +189,22 @@ pub(super) fn crossed_request(
     Ok(incoming
         .into_iter()
         .filter(|(id, _)| !answered.contains(id))
-        .filter(|(_, request)| request.created_at > generation_start)
+        .filter(|(_, request)| request_is_after_generation(request.created_at, generation_start))
         .filter(|(_, request)| request.created_at >= cutoff)
         .max_by_key(|(_, request)| request.created_at))
 }
 
+/// Whether a request signed at `created_at_ms` belongs to the generation that began at
+/// `generation_start`. The peer's clock may be behind ours, so the request gets the shared
+/// clock-skew allowance; a request signed well before the boundary stays in the old generation.
+fn request_is_after_generation(created_at_ms: u64, generation_start: u64) -> bool {
+    created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS) > generation_start
+}
+
 /// The signed time at which the pair's current request generation began: after its latest
-/// block, unblock, or removal. The contact projection applies the same rule to requests the
-/// operations did not name (a device was offline while they were signed). A crossed request
-/// pairs only inside one generation.
+/// block, unblock, or removal. The contact projection applies the same rule, including the
+/// shared clock-skew allowance, to requests the operations did not name (a device was offline
+/// while they were signed). A crossed request pairs only inside one generation.
 fn request_generation_start(
     app: &HubApp,
     local: AccountId,

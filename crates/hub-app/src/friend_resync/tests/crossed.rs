@@ -238,7 +238,13 @@ fn crossing_attempt(block_after: bool, attempt: u8) -> Option<Crossing> {
         );
         crate::friend_test_support::know_peer(&local.app, &peer.app);
     }
-    let created_at = now - 10_000;
+    // A block after the own request must leave that request outside the skew window of the
+    // later unblock; otherwise the allowance would revive its old consent.
+    let created_at = if block_after {
+        now - 600_000
+    } else {
+        now - 10_000
+    };
     let outgoing = alice
         .app
         .friend_authoring()
@@ -256,12 +262,12 @@ fn crossing_attempt(block_after: bool, attempt: u8) -> Option<Crossing> {
         alice
             .app
             .friend_private_decisions()
-            .block(alice.device.as_ref(), bob.account_id, now - 5_000)
+            .block(alice.device.as_ref(), bob.account_id, now - 300_000)
             .unwrap();
         alice
             .app
             .friend_private_decisions()
-            .unblock(alice.device.as_ref(), bob.account_id, now - 4_000)
+            .unblock(alice.device.as_ref(), bob.account_id, now - 200_000)
             .unwrap();
     }
     let request = bob
@@ -368,9 +374,11 @@ fn renewal() -> Renewal {
         );
         crate::friend_test_support::know_peer(&local.app, &peer.app);
     }
-    let blocked_at = now - 20_000;
-    let unblocked_at = now - 10_000;
-    // Signed before the block, admitted only after the renewal: the block never saw it.
+    let blocked_at = now - 1_300_000;
+    let unblocked_at = now - 900_000;
+    // Signed before the block, admitted only after the renewal: the block never saw it, and
+    // the request is more than the skew window older than the unblock.
+
     let old = bob
         .app
         .friend_authoring()
@@ -403,7 +411,7 @@ fn renewal() -> Renewal {
             &alice.card,
             &bob.card,
             FriendDisplayName::new("Alice".to_owned()).unwrap(),
-            unblocked_at + 1_000,
+            unblocked_at - 4 * 60 * 1_000,
             &mut PatternEntropy(91),
         )
         .unwrap();
@@ -488,6 +496,54 @@ async fn a_renewed_request_does_not_pair_with_a_pre_unblock_request() {
     )
     .unwrap()
     .expect("requests made after the unblock cross");
+    assert_eq!(paired.0, fresh.request_id);
+}
+
+/// The peer's clock four minutes behind signs a fresh request before the unblock by its own
+/// clock. It is hidden behind this account's newer outgoing row, but it is still in the skew
+/// window, so resync must find and pair it rather than leave the crossing open.
+#[tokio::test]
+async fn a_four_minute_slow_peer_request_after_an_unblock_still_crosses() {
+    let renewal = renewal();
+    let now = renewal.boundary_ms + 2_000;
+    let fresh = renewal
+        .bob
+        .app
+        .friend_authoring()
+        .request_with_work(
+            renewal.bob.device.as_ref(),
+            renewal.bob.authority.clone(),
+            &renewal.bob.card,
+            &renewal.alice.card,
+            FriendDisplayName::new("Bob".to_owned()).unwrap(),
+            None,
+            true,
+            renewal.boundary_ms - 3 * 60 * 1_000,
+            &mut PatternEntropy(251),
+        )
+        .unwrap();
+    crate::friend_test_support::admit_request(
+        &renewal.alice.app,
+        &renewal.alice.device,
+        &fresh.request,
+        renewal.bob.authority.operations(),
+        now,
+    )
+    .unwrap();
+    let (view, _) = renewal
+        .alice
+        .app
+        .friend_view(renewal.alice.account_id, SettleWait::Wait)
+        .unwrap();
+    let paired = crate::friend_resync::scan::crossed_request(
+        &renewal.alice.app,
+        view.checkpoint(),
+        renewal.alice.account_id,
+        renewal.bob.account_id,
+        now,
+    )
+    .unwrap()
+    .expect("a request inside the skew window crosses");
     assert_eq!(paired.0, fresh.request_id);
 }
 

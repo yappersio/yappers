@@ -4,6 +4,7 @@ use hub_core::{
         DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
     },
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, RelationshipEventId, ScopeId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RequestExpired,
@@ -34,10 +35,10 @@ use crate::{
 fn a_block_that_named_no_request_still_ends_the_old_friendship() {
     let local = account(1);
     let peer = account(2);
-    let request = requested(peer, local, 1);
+    let request = requested_at(peer, local, 1, 1_000);
     let acceptance = accepted(local, peer, &request, 2);
     let friends = pair(local, peer, vec![acceptance], vec![request.clone()]);
-    let block = block(local, peer, 3, vec![]);
+    let block = block_at(local, peer, 3, 400_000, vec![]);
 
     let blocked = project(&friends, policies(local, peer, &[&block], &friends));
     let blocked_contact = blocked.contact().unwrap();
@@ -47,7 +48,7 @@ fn a_block_that_named_no_request_still_ends_the_old_friendship() {
         Some(operation_id(&block))
     );
 
-    let unblock = unblock(local, peer, 4, operation_id(&block));
+    let unblock = unblock_at(local, peer, 4, 500_000, operation_id(&block));
     let restored = project(
         &friends,
         policies(local, peer, &[&unblock, &block], &friends),
@@ -57,7 +58,7 @@ fn a_block_that_named_no_request_still_ends_the_old_friendship() {
         "a block a device signed without the request still ends the old generation"
     );
 
-    let renewed = requested(local, peer, 5);
+    let renewed = requested_at(local, peer, 5, 600_000);
     let renewed_pair = pair(local, peer, vec![renewed.clone()], vec![request]);
     let pending = project(
         &renewed_pair,
@@ -126,8 +127,8 @@ fn unblocking_a_block_that_saw_the_request_leaves_no_contact() {
 fn a_block_ends_every_crossing_request_even_when_it_named_one() {
     let local = account(1);
     let peer = account(2);
-    let from_peer = requested(peer, local, 1);
-    let from_local = requested(local, peer, 2);
+    let from_peer = requested_at(peer, local, 1, 1_000);
+    let from_local = requested_at(local, peer, 2, 2_000);
     let acceptance = accepted(peer, local, &from_local, 3);
     let crossing = pair(
         local,
@@ -135,10 +136,11 @@ fn a_block_ends_every_crossing_request_even_when_it_named_one() {
         vec![from_local.clone()],
         vec![from_peer.clone(), acceptance],
     );
-    let block_naming = |marker: u8, requests: Vec<RelationshipEventId>| {
-        policy(
+    let block_naming = |marker: u8, created_at_ms: u64, requests: Vec<RelationshipEventId>| {
+        policy_at(
             local,
             marker,
+            created_at_ms,
             PrivateRelationshipPolicyCode::BLOCK,
             encode_canonical_body(&ContactBlocked {
                 ext: Default::default(),
@@ -152,8 +154,8 @@ fn a_block_ends_every_crossing_request_even_when_it_named_one() {
         )
     };
 
-    let partial = block_naming(4, vec![event_id(&from_peer)]);
-    let partial_unblock = unblock(local, peer, 5, operation_id(&partial));
+    let partial = block_naming(4, 400_000, vec![event_id(&from_peer)]);
+    let partial_unblock = unblock_at(local, peer, 5, 500_000, operation_id(&partial));
     let restored = project(
         &crossing,
         policies(local, peer, &[&partial_unblock, &partial], &crossing),
@@ -163,8 +165,12 @@ fn a_block_ends_every_crossing_request_even_when_it_named_one() {
         "the request the partial block did not name is still of the ended generation"
     );
 
-    let complete = block_naming(6, vec![event_id(&from_peer), event_id(&from_local)]);
-    let complete_unblock = unblock(local, peer, 7, operation_id(&complete));
+    let complete = block_naming(
+        6,
+        600_000,
+        vec![event_id(&from_peer), event_id(&from_local)],
+    );
+    let complete_unblock = unblock_at(local, peer, 7, 700_000, operation_id(&complete));
     let blocked = project(&crossing, policies(local, peer, &[&complete], &crossing));
     assert_eq!(blocked.contact().unwrap().state, ContactState::BLOCKED);
     let unblocked = project(
@@ -206,6 +212,7 @@ fn descendant_block_through_non_policy_source_op_does_not_revive_ancestor() {
         1,
         None,
         1,
+        1,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
             ext: Default::default(),
@@ -218,12 +225,13 @@ fn descendant_block_through_non_policy_source_op_does_not_revive_ancestor() {
         vec![],
     );
     let middle =
-        source_operation_on_source(local, 10, 2, Some(operation_id(&first)), 2, vec![0xff]);
+        source_operation_on_source(local, 10, 2, Some(operation_id(&first)), 2, 2, vec![0xff]);
     let second = policy_on_source(
         local,
         10,
         3,
         Some(operation_id(&middle)),
+        3,
         3,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
@@ -477,9 +485,20 @@ fn block(
     marker: u8,
     operation_parents: Vec<OperationId>,
 ) -> AcceptedSourceOperation {
-    policy(
+    block_at(local, peer, marker, u64::from(marker), operation_parents)
+}
+
+fn block_at(
+    local: AccountId,
+    peer: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+    operation_parents: Vec<OperationId>,
+) -> AcceptedSourceOperation {
+    policy_at(
         local,
         marker,
+        created_at_ms,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
             ext: Default::default(),
@@ -499,9 +518,20 @@ fn unblock(
     marker: u8,
     blocked_operation_id: OperationId,
 ) -> AcceptedSourceOperation {
-    policy(
+    unblock_at(local, peer, marker, u64::from(marker), blocked_operation_id)
+}
+
+fn unblock_at(
+    local: AccountId,
+    peer: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+    blocked_operation_id: OperationId,
+) -> AcceptedSourceOperation {
+    policy_at(
         local,
         marker,
+        created_at_ms,
         PrivateRelationshipPolicyCode::UNBLOCK,
         encode_canonical_body(&ContactUnblocked {
             ext: Default::default(),
@@ -570,12 +600,33 @@ fn policy(
     operation_parents: Vec<OperationId>,
     relationship_parents: Vec<RelationshipEventId>,
 ) -> AcceptedSourceOperation {
+    policy_at(
+        local,
+        marker,
+        u64::from(marker),
+        policy_kind,
+        body,
+        operation_parents,
+        relationship_parents,
+    )
+}
+
+fn policy_at(
+    local: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+    policy_kind: PrivateRelationshipPolicyCode,
+    body: Vec<u8>,
+    operation_parents: Vec<OperationId>,
+    relationship_parents: Vec<RelationshipEventId>,
+) -> AcceptedSourceOperation {
     policy_on_source(
         local,
         marker,
         1,
         None,
         marker,
+        created_at_ms,
         policy_kind,
         body,
         operation_parents,
@@ -590,6 +641,7 @@ fn policy_on_source(
     source_seq: u64,
     previous_operation_id: Option<OperationId>,
     marker: u8,
+    created_at_ms: u64,
     policy_kind: PrivateRelationshipPolicyCode,
     body: Vec<u8>,
     mut operation_parents: Vec<OperationId>,
@@ -611,6 +663,7 @@ fn policy_on_source(
         source_seq,
         previous_operation_id,
         marker,
+        created_at_ms,
         encode_canonical_body(&payload).unwrap(),
     )
 }
@@ -621,6 +674,7 @@ fn source_operation_on_source(
     source_seq: u64,
     previous_operation_id: Option<OperationId>,
     marker: u8,
+    created_at_ms: u64,
     payload: Vec<u8>,
 ) -> AcceptedSourceOperation {
     let id_body = OperationIdBody {
@@ -634,7 +688,7 @@ fn source_operation_on_source(
         author_manifest_id: ManifestId::from_bytes([13; 32]),
         source_seq,
         previous_operation_id,
-        created_at_ms: u64::from(marker),
+        created_at_ms,
         carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: DomainOperationPayload::new(payload).unwrap(),
@@ -673,8 +727,8 @@ fn pair(
 }
 
 use crate::relationship_test_support::{
-    accepted, accepted_after, account, direction, event_id, removed, removed_after, request_id,
-    requested, requested_at, withdrawn,
+    accepted, accepted_after, account, direction, event_id, removed, removed_after, removed_at,
+    request_id, requested, requested_at, withdrawn,
 };
 
 /// The pair reduction and the projection share one definition of closed: a removal that rests
@@ -768,11 +822,11 @@ fn accepting_a_crossed_request_releases_its_pending_inbound_slot() {
 fn a_block_and_unblock_end_requests_the_policy_did_not_name() {
     let local = account(1);
     let peer = account(2);
-    let old_inbound = requested_at(peer, local, 9, 1);
-    let old_outbound = requested_at(local, peer, 8, 8);
-    let block = block(local, peer, 10, vec![]);
-    let unblock = unblock(local, peer, 11, operation_id(&block));
-    let renewed = requested_at(peer, local, 1, 12);
+    let old_inbound = requested_at(peer, local, 9, 1_000);
+    let old_outbound = requested_at(local, peer, 8, 8_000);
+    let block = block_at(local, peer, 10, 400_000, vec![]);
+    let unblock = unblock_at(local, peer, 11, 500_000, operation_id(&block));
+    let renewed = requested_at(peer, local, 1, 600_000);
     let pair = pair(
         local,
         peer,
@@ -795,11 +849,11 @@ fn a_block_and_unblock_end_requests_the_policy_did_not_name() {
 fn an_ignore_before_a_block_does_not_silence_the_new_generation() {
     let local = account(1);
     let peer = account(2);
-    let old = requested_at(peer, local, 9, 1);
+    let old = requested_at(peer, local, 9, 1_000);
     let ignore = ignore(local, peer, &old, 2);
-    let block = block(local, peer, 3, vec![]);
-    let unblock = unblock(local, peer, 4, operation_id(&block));
-    let renewed = requested_at(peer, local, 1, 5);
+    let block = block_at(local, peer, 3, 400_000, vec![]);
+    let unblock = unblock_at(local, peer, 4, 500_000, operation_id(&block));
+    let renewed = requested_at(peer, local, 1, 600_000);
     let pair = pair(local, peer, vec![], vec![old, renewed.clone()]);
 
     let projection = project(
@@ -818,11 +872,11 @@ fn an_ignore_before_a_block_does_not_silence_the_new_generation() {
 fn a_removal_ends_the_pairs_earlier_request_generation() {
     let local = account(1);
     let peer = account(2);
-    let first = requested_at(local, peer, 9, 1);
-    let old_inbound = requested_at(peer, local, 8, 1);
+    let first = requested_at(local, peer, 9, 1_000);
+    let old_inbound = requested_at(peer, local, 8, 1_000);
     let acceptance = accepted(peer, local, &first, 2);
-    let removal = removed(peer, local, &acceptance, 3);
-    let renewed = requested_at(local, peer, 1, 8);
+    let removal = removed_at(peer, local, &acceptance, 3, 400_000);
+    let renewed = requested_at(local, peer, 1, 600_000);
     let pair = pair(
         local,
         peer,
@@ -836,5 +890,67 @@ fn a_removal_ends_the_pairs_earlier_request_generation() {
         .expect("the renewed request is pending");
     assert_eq!(contact.state, ContactState::PENDING);
     assert_eq!(contact.request_id, Some(request_id(&renewed)));
+    assert!(!projection.pending_inbound());
+}
+
+/// A peer four minutes behind our clock still signed this request after our unblock: the
+/// shared skew allowance makes it current, and the friendship stands.
+#[test]
+fn a_four_minute_slow_peer_request_after_the_unblock_is_current() {
+    let local = account(1);
+    let peer = account(2);
+    let unblock_ms = 10 * ALLOWED_CLOCK_SKEW_MS;
+    let block_ms = unblock_ms - 2 * ALLOWED_CLOCK_SKEW_MS;
+    let request = requested_at(peer, local, 1, unblock_ms - 4 * 60 * 1_000);
+    let acceptance = accepted(local, peer, &request, 2);
+    let block = block_at(local, peer, 3, block_ms, vec![]);
+    let unblock = unblock_at(local, peer, 4, unblock_ms, operation_id(&block));
+    let pair = pair(local, peer, vec![acceptance], vec![request.clone()]);
+
+    let projection = project(&pair, policies(local, peer, &[&unblock, &block], &pair));
+    let contact = projection.contact().expect("the fresh request is current");
+    assert_eq!(contact.state, ContactState::ACCEPTED);
+    assert_eq!(contact.request_id, Some(request_id(&request)));
+}
+
+/// A request signed twenty minutes before the unblock is outside the skew window and stays in
+/// the ended generation.
+#[test]
+fn a_twenty_minute_old_request_before_the_unblock_is_not_current() {
+    let local = account(1);
+    let peer = account(2);
+    let unblock_ms = 10 * ALLOWED_CLOCK_SKEW_MS;
+    let block_ms = unblock_ms - 25 * 60 * 1_000;
+    let request = requested_at(peer, local, 1, unblock_ms - 20 * 60 * 1_000);
+    let block = block_at(local, peer, 2, block_ms, vec![]);
+    let unblock = unblock_at(local, peer, 3, unblock_ms, operation_id(&block));
+    let pair = pair(local, peer, vec![], vec![request]);
+
+    let projection = project(&pair, policies(local, peer, &[&unblock, &block], &pair));
+    assert!(
+        projection.contact().is_none(),
+        "a request twenty minutes before the unblock is of the ended generation"
+    );
+    assert!(!projection.pending_inbound());
+}
+
+/// While a block stands, even a request inside the skew window stays hidden; the allowance
+/// applies only after the unblock.
+#[test]
+fn an_active_block_hides_a_request_inside_the_skew_window() {
+    let local = account(1);
+    let peer = account(2);
+    let block_ms = 10 * ALLOWED_CLOCK_SKEW_MS;
+    let request = requested_at(peer, local, 1, block_ms - 4 * 60 * 1_000);
+    let block = block_at(local, peer, 2, block_ms, vec![]);
+    let pair = pair(local, peer, vec![], vec![request]);
+
+    let projection = project(&pair, policies(local, peer, &[&block], &pair));
+    let contact = projection.contact().unwrap();
+    assert_eq!(contact.state, ContactState::BLOCKED);
+    assert_eq!(
+        contact.private_policy_operation_id,
+        Some(operation_id(&block))
+    );
     assert!(!projection.pending_inbound());
 }

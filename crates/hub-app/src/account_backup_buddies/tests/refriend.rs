@@ -369,6 +369,69 @@ async fn a_blocked_account_can_ask_again_after_an_unblock() {
     bounded(bob_server.shutdown()).await;
 }
 
+/// Bob's clock is four minutes behind Alice's. His request is sent right after her unblock but
+/// is signed before it by his clock; the skew allowance keeps it current, so Alice lists,
+/// accepts, and both sides become friends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_four_minutes_behind_can_refriend_after_an_unblock() {
+    let (alice, _alice_dir) = account();
+    let (bob, _bob_dir) = account();
+    let alice_server = bounded(BuddyServer::start(alice.clone())).await;
+    let bob_server = bounded(BuddyServer::start(bob.clone())).await;
+    let local = alice_server.account();
+    let peer = bob_server.account();
+    befriend(&alice, &alice_server, &bob, &bob_server).await;
+    let base = now_ms();
+
+    let blocked = alice
+        .friend_private_decisions()
+        .block_ending_friendship(alice_server.node.signing_device(), peer, base + 1_000)
+        .unwrap();
+    deliver_removals(&alice, &alice_server, &bob_server, blocked.ended).await;
+    alice
+        .friend_private_decisions()
+        .unblock(alice_server.node.signing_device(), peer, base + 2_000)
+        .unwrap();
+
+    let renewed = ask(
+        &bob,
+        &bob_server,
+        &alice,
+        &alice_server,
+        base + 3_000 - 4 * 60 * 1_000,
+        false,
+        13,
+    );
+    admit(
+        &alice,
+        &alice_server,
+        &bob,
+        &bob_server,
+        &renewed,
+        base + 3_001,
+    );
+
+    let listed = contact(&alice, local, peer).expect("the renewed request is listed");
+    assert_eq!(listed.state, AccountContactState::Pending);
+    assert!(
+        listed.can_accept,
+        "the slow peer's request is acceptable: {listed:?}"
+    );
+    assert_eq!(listed.request_id, Some(renewed.request_id));
+
+    accept(&alice, &alice_server, &bob_server, &renewed, base + 3_002).await;
+    assert_eq!(
+        state(&alice, local, peer),
+        Some(AccountContactState::Accepted)
+    );
+    assert_eq!(
+        state(&bob, peer, local),
+        Some(AccountContactState::Accepted)
+    );
+    bounded(alice_server.shutdown()).await;
+    bounded(bob_server.shutdown()).await;
+}
+
 /// Old pending requests on both sides, and one device of each account offline through the
 /// unblock, do not hide the renewed request: the newest request is the one the peer accepts,
 /// and every device converges on the friendship after it syncs.

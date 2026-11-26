@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
     view::ContactView,
     wire::{ContactState, WireVersion},
 };
@@ -156,8 +157,9 @@ impl RequestEvent {
 /// The signed time at which the pair's current request generation began: after its latest
 /// block, unblock, or removal. Those operations end the pair's earlier request state even when
 /// they did not name it -- a device was offline while the request or the operation was signed --
-/// so only a request signed after this time may stand. The rule reads signed evidence only, so
-/// every device reduces the same history to the same state whatever order it arrived in.
+/// so a request must be signed after this time, within the shared clock-skew allowance below, to
+/// stand. The rule reads signed evidence only, so every device reduces the same history to the
+/// same state whatever order it arrived in.
 fn request_generation_start(
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
@@ -181,6 +183,16 @@ fn request_generation_start(
         .unwrap_or(0)
 }
 
+/// Whether a request signed at `created_at_ms` belongs to the generation that began at
+/// `generation_start`. The times are on different devices' clocks, so the request gets the
+/// shared clock-skew allowance: a peer four minutes behind still signed its request after our
+/// unblock. A request outside that window, such as one signed twenty minutes earlier, stays in
+/// the ended generation. A request node is a mailbox record with no causal parents (its signed
+/// body carries only its creation time), so there is no sequence or anchor to compare instead.
+fn request_is_after_generation(created_at_ms: u64, generation_start: u64) -> bool {
+    created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS) > generation_start
+}
+
 /// Whether `requested` is a request of the pair's current generation.
 fn request_is_current(
     requested: RelationshipEventId,
@@ -189,7 +201,7 @@ fn request_is_current(
 ) -> bool {
     public.get(&requested).is_some_and(|request| {
         request.kind == PublicRelationshipEventKind::Requested
-            && request.created_at_ms > generation_start
+            && request_is_after_generation(request.created_at_ms, generation_start)
     })
 }
 
