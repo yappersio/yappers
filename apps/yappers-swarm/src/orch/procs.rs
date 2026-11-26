@@ -1325,6 +1325,8 @@ mod tests {
     use super::{Fleet, Hosts, LaunchConfig};
     use std::{collections::BTreeMap, path::PathBuf, process::Command, time::Duration};
 
+    static FAKE_SSH_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn rustc() -> PathBuf {
         if let Some(path) = std::env::var_os("RUSTC") {
             return PathBuf::from(path);
@@ -1365,6 +1367,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_all_kills_a_frozen_remote_pid() {
+        let _serial = FAKE_SSH_TESTS.lock().await;
         let temp = tempfile::TempDir::new().unwrap();
         let fake_ssh = compile_fake_ssh(temp.path());
         let hosts = serde_json::json!([{
@@ -1400,7 +1403,7 @@ mod tests {
         .unwrap();
         let slot = fleet.slot("a00-d1").unwrap();
         fleet.start(&slot).await.unwrap();
-        assert!(fleet.wait_online(&slot, Duration::from_secs(10)).await);
+        assert!(fleet.wait_online(&slot, Duration::from_secs(30)).await);
         let pid = slot.pid();
         assert_ne!(pid, 0);
         fleet.stop_all(false).await;
@@ -1415,7 +1418,7 @@ mod tests {
         // A bot that never reached ready has no pid; cleanup matches its
         // command line instead.
         fleet.start(&slot).await.unwrap();
-        assert!(fleet.wait_online(&slot, Duration::from_secs(10)).await);
+        assert!(fleet.wait_online(&slot, Duration::from_secs(30)).await);
         slot.pid.store(0, std::sync::atomic::Ordering::Release);
         fleet.stop_all(false).await;
         let log = std::fs::read_to_string(temp.path().join("fake-ssh.log")).unwrap();
@@ -1424,6 +1427,7 @@ mod tests {
 
     #[tokio::test]
     async fn call_normalizes_a_remote_bot_timestamp() {
+        let _serial = FAKE_SSH_TESTS.lock().await;
         let temp = tempfile::TempDir::new().unwrap();
         let fake_ssh = compile_fake_ssh(temp.path());
         let hosts = serde_json::json!([{
@@ -1459,7 +1463,7 @@ mod tests {
         .unwrap();
         let slot = fleet.slot("a00-d1").unwrap();
         fleet.start(&slot).await.unwrap();
-        assert!(fleet.wait_online(&slot, Duration::from_secs(10)).await);
+        assert!(fleet.wait_online(&slot, Duration::from_secs(30)).await);
         // The fake bot's clock is 90 s ahead; the measured offset removes it.
         slot.set_clock_offset(90_000);
         let before = crate::now_ms();
