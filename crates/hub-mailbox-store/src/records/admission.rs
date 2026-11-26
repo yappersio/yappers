@@ -208,10 +208,11 @@ impl Store {
             .record_bytes
             .checked_add(charge)
             .ok_or(StoreError::Full)?;
-        usage.record_bytes = usage
+        let charged = usage
             .record_bytes
             .checked_add(charge)
             .ok_or(StoreError::Full)?;
+        counters::set_record_bytes(&mut global, &mut usage, charged)?;
         counters::put_global(tx, &global)?;
         counters::put_allocation_usage(tx, allocation, &usage)?;
         tables::put(
@@ -245,10 +246,11 @@ impl Store {
             .record_bytes
             .checked_add(charge)
             .ok_or(StoreError::Full)?;
-        usage.record_bytes = usage
+        let charged = usage
             .record_bytes
             .checked_add(charge)
             .ok_or(StoreError::Full)?;
+        counters::set_record_bytes(&mut global, &mut usage, charged)?;
         usage.record_candidates = usage
             .record_candidates
             .checked_add(1)

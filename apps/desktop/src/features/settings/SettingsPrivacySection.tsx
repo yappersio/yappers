@@ -11,9 +11,11 @@ import { SettingsPage } from "./SettingsPage";
 import { SettingsAccountBackupGroup } from "./SettingsAccountBackupGroup";
 import { SettingsFriendRequestsGroup } from "./SettingsFriendRequestsGroup";
 import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
+import { SettingsReceiptsGroup } from "./SettingsReceiptsGroup";
 
 /**
- * This device's presence choices (`SettingsPresenceGroup`), who may send friend requests
+ * This device's presence choices (`SettingsPresenceGroup`), read receipts
+ * (`SettingsReceiptsGroup`), who may send friend requests
  * (`SettingsFriendRequestsGroup`, backlog item 7h), what a message's links can do
  * (`SettingsLinkPreviewsGroup`, test round 1, T6 and T16), its app password (`AppPasswordGroups`,
  * test round 1, T30), the panic and deadhand triggers that need that password (`DeadhandGroups`,
@@ -33,6 +35,7 @@ export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId
       </HubButton>}
       <SettingsConnectionPrivacyGroup />
       <SettingsPresenceGroup />
+      <SettingsReceiptsGroup />
       <SettingsFriendRequestsGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />

@@ -53,10 +53,21 @@ const MAX_CHAT_TEXT_BYTES: usize = 16_000;
 const MAX_CHAT_FILE_NAME_BYTES: usize = 255;
 /// Only one app file may be arriving at a time; a newer one ends the oldest.
 const MAX_CHAT_DRAFTS: usize = 1;
-/// `importFiles` returns at most what one message may carry.
+/// `importFiles` picks at most this many files.
 const MAX_IMPORT_FILES: usize = 8;
+/// A phone hands its picks to the view whole, from the main window: they stay small.
 const MAX_IMPORT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_IMPORT_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+/// A desktop streams its picks into the view in chunks (`stream_import`), never holding more
+/// than one chunk: a film of several gigabytes fits.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+const MAX_DESKTOP_IMPORT_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+const MAX_DESKTOP_IMPORT_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+/// One streamed piece: the view turns each into a `Blob` part at once, so neither side holds
+/// the whole file.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+const IMPORT_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IMPORT_FILTERS: usize = 32;
 const CHAT_DRAFT_EVENT: &str = "webxdc-draft";
 /// Mobile `importFiles`: the main window shows the request, the person picks there.
@@ -1369,13 +1380,109 @@ fn start_import(
         if !lock_bridge(&bridge).take_import(&id) {
             return;
         }
-        let answer = match &picked {
-            Ok(files) => Ok(files.as_slice()),
-            Err(code) => Err(*code),
-        };
-        let script = import_answer_script(&id, answer);
-        let _ = crate::webxdc::runner::evaluate_in_view(&app, instance, script).await;
+        match picked {
+            Ok(files) if !files.is_empty() => stream_import(&app, &instance, &id, &files).await,
+            // A cancelled pick is an empty list; a refusal rejects the app's promise.
+            Ok(_) => answer_now(&app, instance, import_answer_script(&id, Ok(&[]))).await,
+            Err(code) => answer_now(&app, instance, import_answer_script(&id, Err(code))).await,
+        }
     });
+}
+
+async fn answer_now(app: &AppHandle, instance: String, script: String) {
+    let _ = crate::webxdc::runner::evaluate_in_view(app, instance, script).await;
+}
+
+/// One desktop pick: its name, its file and the size it had when it was checked.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PickedFile {
+    pub(crate) name: String,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) size: u64,
+}
+
+/// The script that starts a streamed answer: the files' names and sizes.
+pub(crate) fn import_begin_script(id: &str, files: &[PickedFile]) -> String {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|file| serde_json::json!({ "name": file.name, "size": file.size }))
+        .collect();
+    format!(
+        "window.__webxdcImportBegin && window.__webxdcImportBegin({}, {});",
+        js::json_for_script(&id.to_owned()),
+        js::json_for_script(&files)
+    )
+}
+
+/// The script that hands the view one piece of file `index`.
+pub(crate) fn import_chunk_script(id: &str, index: usize, bytes: &[u8]) -> String {
+    format!(
+        "window.__webxdcImportChunk && window.__webxdcImportChunk({}, {index}, \"{}\");",
+        js::json_for_script(&id.to_owned()),
+        BASE64.encode(bytes)
+    )
+}
+
+/// The script that ends a streamed answer: the files are complete, or `error` says why not.
+pub(crate) fn import_end_script(id: &str, error: Option<&str>) -> String {
+    let error = error.map_or_else(
+        || "null".to_owned(),
+        |error| js::json_for_script(&error.to_owned()),
+    );
+    format!(
+        "window.__webxdcImportEnd && window.__webxdcImportEnd({}, {error});",
+        js::json_for_script(&id.to_owned())
+    )
+}
+
+/// Streams `files` into the view, a chunk at a time, each written only after the view took the
+/// last: memory stays one chunk whatever the files weigh. A file that changed size since it was
+/// checked, or a read that fails, ends the answer with a refusal; a view that went away ends it
+/// quietly.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+async fn stream_import(app: &AppHandle, instance: &str, id: &str, files: &[PickedFile]) {
+    use tokio::io::AsyncReadExt;
+
+    let evaluate =
+        |script: String| crate::webxdc::runner::evaluate_in_view(app, instance.to_owned(), script);
+    if evaluate(import_begin_script(id, files)).await.is_err() {
+        return;
+    }
+    let mut buffer = vec![0_u8; IMPORT_CHUNK_BYTES];
+    for (index, file) in files.iter().enumerate() {
+        let Ok(mut reader) = tokio::fs::File::open(&file.path).await else {
+            let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
+            return;
+        };
+        let mut sent = 0_u64;
+        loop {
+            let read = match reader.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(_) => {
+                    let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
+                    return;
+                }
+            };
+            sent += read as u64;
+            if sent > file.size {
+                let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
+                return;
+            }
+            if evaluate(import_chunk_script(id, index, &buffer[..read]))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        if sent != file.size {
+            let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
+            return;
+        }
+    }
+    let _ = evaluate(import_end_script(id, None)).await;
 }
 
 /// The files a person picked on a phone, checked against the same bounds as the desktop picker.
@@ -1443,7 +1550,7 @@ fn pick_import_files(
     app: &AppHandle,
     extensions: &[String],
     multiple: bool,
-) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
+) -> Result<Vec<PickedFile>, &'static str> {
     use tauri_plugin_dialog::DialogExt;
 
     let extensions: Vec<&str> = extensions.iter().map(String::as_str).collect();
@@ -1463,20 +1570,26 @@ fn pick_import_files(
         .into_iter()
         .map(|path| path.into_path().map_err(|_| "webxdc_import_failed"))
         .collect::<Result<Vec<_>, _>>()?;
-    read_import_files(&paths)
+    check_import_paths(
+        &paths,
+        MAX_DESKTOP_IMPORT_FILE_BYTES,
+        MAX_DESKTOP_IMPORT_TOTAL_BYTES,
+    )
 }
 
-/// Read picked files within the bounds. Every size comes from the file's metadata before a byte
-/// is read, and each read stops one byte past the per-file bound, so a huge file (or one that grows
-/// after it was measured) never reaches memory whole.
+/// Checks picked files against the bounds by their metadata, before a byte is read: each a
+/// regular file with a usable name, within `max_file` and, all together, `max_total`. The
+/// stream then reads no more than the size checked here.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
-fn read_import_files(paths: &[std::path::PathBuf]) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
-    use std::io::Read;
-
+fn check_import_paths(
+    paths: &[std::path::PathBuf],
+    max_file: u64,
+    max_total: u64,
+) -> Result<Vec<PickedFile>, &'static str> {
     if paths.len() > MAX_IMPORT_FILES {
         return Err("webxdc_import_too_many");
     }
-    let mut named = Vec::with_capacity(paths.len());
+    let mut picked = Vec::with_capacity(paths.len());
     let mut total = 0_u64;
     for path in paths {
         let name = path
@@ -1489,30 +1602,20 @@ fn read_import_files(paths: &[std::path::PathBuf]) -> Result<Vec<(String, Vec<u8
         if !metadata.is_file() {
             return Err("webxdc_import_invalid");
         }
-        if metadata.len() > MAX_IMPORT_FILE_BYTES {
+        if metadata.len() > max_file {
             return Err("webxdc_import_too_large");
         }
         total = total.saturating_add(metadata.len());
-        if total > MAX_IMPORT_TOTAL_BYTES {
+        if total > max_total {
             return Err("webxdc_import_too_large");
         }
-        named.push((name, path));
+        picked.push(PickedFile {
+            name,
+            path: path.clone(),
+            size: metadata.len(),
+        });
     }
-    let mut files = Vec::with_capacity(named.len());
-    let mut read_total = 0_u64;
-    for (name, path) in named {
-        let file = std::fs::File::open(path).map_err(|_| "webxdc_import_failed")?;
-        let mut bytes = Vec::new();
-        file.take(MAX_IMPORT_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "webxdc_import_failed")?;
-        read_total = read_total.saturating_add(bytes.len() as u64);
-        if bytes.len() as u64 > MAX_IMPORT_FILE_BYTES || read_total > MAX_IMPORT_TOTAL_BYTES {
-            return Err("webxdc_import_too_large");
-        }
-        files.push((name, bytes));
-    }
-    Ok(files)
+    Ok(picked)
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1520,7 +1623,7 @@ fn pick_import_files(
     _app: &AppHandle,
     _extensions: &[String],
     _multiple: bool,
-) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
+) -> Result<Vec<PickedFile>, &'static str> {
     // Never reached: a phone answers through the main window (`IMPORT_REQUEST_EVENT`).
     Err("webxdc_import_failed")
 }
@@ -2192,20 +2295,24 @@ mod tests {
     fn import_file_over_limit_is_refused_before_read() {
         let directory = tempfile::tempdir().unwrap();
         let huge = directory.path().join("huge.mov");
-        // A sparse file: its size is past the bound, and nothing of it is ever read.
+        // Its size is past the bound, and nothing of it is ever read.
         std::fs::File::create(&huge)
             .unwrap()
-            .set_len(MAX_IMPORT_FILE_BYTES + 1)
+            .set_len(1_001)
             .unwrap();
         assert_eq!(
-            read_import_files(std::slice::from_ref(&huge)),
+            check_import_paths(std::slice::from_ref(&huge), 1_000, 4_000),
             Err("webxdc_import_too_large")
         );
         let small = directory.path().join("note.txt");
         std::fs::write(&small, b"hello").unwrap();
         assert_eq!(
-            read_import_files(std::slice::from_ref(&small)).unwrap(),
-            vec![("note.txt".to_owned(), b"hello".to_vec())]
+            check_import_paths(std::slice::from_ref(&small), 1_000, 4_000).unwrap(),
+            vec![PickedFile {
+                name: "note.txt".to_owned(),
+                path: small.clone(),
+                size: 5,
+            }]
         );
         // Three files under the per-file bound but past the total are refused by their sizes too.
         let parts: Vec<_> = (0..3)
@@ -2213,16 +2320,51 @@ mod tests {
                 let path = directory.path().join(format!("part{index}.bin"));
                 std::fs::File::create(&path)
                     .unwrap()
-                    .set_len(MAX_IMPORT_FILE_BYTES)
+                    .set_len(1_000)
                     .unwrap();
                 path
             })
             .collect();
-        assert_eq!(read_import_files(&parts), Err("webxdc_import_too_large"));
+        assert_eq!(
+            check_import_paths(&parts, 1_000, 2_500),
+            Err("webxdc_import_too_large")
+        );
         // A folder is not a file.
         assert_eq!(
-            read_import_files(&[directory.path().to_path_buf()]),
+            check_import_paths(&[directory.path().to_path_buf()], 1_000, 4_000),
             Err("webxdc_import_invalid")
+        );
+        // The desktop bounds take a film of several gigabytes; a phone's stay small.
+        const _: () = assert!(MAX_DESKTOP_IMPORT_FILE_BYTES >= 8 * 1024 * 1024 * 1024);
+        const _: () = assert!(MAX_IMPORT_FILE_BYTES <= 32 * 1024 * 1024);
+    }
+
+    /// Yapps round C: a desktop pick reaches the view in pieces, each a script of its own, so
+    /// neither side ever holds the whole file.
+    #[test]
+    fn a_streamed_import_is_a_begin_bounded_chunks_and_an_end() {
+        let file = PickedFile {
+            name: "film \"one\".mp4".to_owned(),
+            path: std::path::PathBuf::from("film.mp4"),
+            size: 3,
+        };
+        let begin = import_begin_script("abc", std::slice::from_ref(&file));
+        assert!(begin.starts_with("window.__webxdcImportBegin && window.__webxdcImportBegin("));
+        assert!(begin.contains("\"size\":3"));
+        assert!(
+            !begin.contains("film.mp4\""),
+            "the path never reaches the view"
+        );
+        let chunk = import_chunk_script("abc", 0, b"hey");
+        assert!(chunk.ends_with("(\"abc\", 0, \"aGV5\");"));
+        assert!(
+            import_chunk_script("abc", 0, &vec![7; IMPORT_CHUNK_BYTES]).len()
+                < IMPORT_CHUNK_BYTES * 4 / 3 + 200
+        );
+        assert!(import_end_script("abc", None).ends_with("(\"abc\", null);"));
+        assert!(
+            import_end_script("abc", Some("webxdc_import_failed"))
+                .ends_with("(\"abc\", \"webxdc_import_failed\");")
         );
     }
 

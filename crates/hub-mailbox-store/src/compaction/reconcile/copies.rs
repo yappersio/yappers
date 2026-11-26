@@ -103,6 +103,14 @@ pub(super) fn verify(
                 return Err(StoreError::Integrity);
             }
         }
+        if row.pool != PoolKind::ORDINARY {
+            let sender = row.ext.sender.ok_or(StoreError::Integrity)?;
+            if tables::raw_get(tx, schema::RATES, &crate::pools::share_key(&row, &sender)?)?
+                .is_none()
+            {
+                return Err(StoreError::Integrity);
+            }
+        }
         add(&mut count, 1)
     })?;
     for (position, (slot, expected)) in &slots {

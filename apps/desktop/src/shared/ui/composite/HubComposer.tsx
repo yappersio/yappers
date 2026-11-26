@@ -104,17 +104,10 @@ export interface HubComposerLabels {
   retry: string;
   /** The attach button's name (needed with `onAttach`). */
   attach?: string;
-  /** The Files entry of the attach menu, when `attachExtras` turns the button into one. */
+  /** The Files entry of the attach menu, when Create poll turns the button into one. */
   attachFiles?: string;
   /** The counter's text, formatted for the locale ("3,712 / 4,000"); default: the runtime locale's numbers. */
   counter?(value: number, max: number): string;
-}
-
-export interface ComposerAttachExtra {
-  id: string;
-  label: string;
-  icon: ReactNode;
-  onSelect(): void;
 }
 
 export interface HubComposerProps {
@@ -130,11 +123,6 @@ export interface HubComposerProps {
   /** Picked file chips; null or absent when nothing is picked (a picked file counts as content). */
   attachments?: ReactNode;
   onAttach?(): void;
-  /**
-   * More things the attach button adds besides files (a mini app): the button then opens a menu
-   * of Files and these, on the desktop as on a phone.
-   */
-  attachExtras?: readonly ComposerAttachExtra[];
   /** Polls: present where the reader may create one; the plus becomes a menu. */
   onCreatePoll?(): void;
   /** Polls: the menu's create item, and the plus's name when the menu opens. */
@@ -196,7 +184,6 @@ export function HubComposer({
   context,
   attachments,
   onAttach,
-  attachExtras,
   onCreatePoll,
   createPollLabel,
   onPickedFiles,
@@ -578,7 +565,7 @@ export function HubComposer({
               label={attachBlockedReason ?? labels.attach ?? ""}
               onCreatePoll={onCreatePoll}
               createPollLabel={createPollLabel}
-              onFiles={onPickedFiles} extras={attachExtras} /> : onCreatePoll === undefined && (attachExtras ?? []).length === 0 ? <HubIconButton
+              onFiles={onPickedFiles} /> : onCreatePoll === undefined ? <HubIconButton
               label={attachBlockedReason ?? labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
               aria-disabled={readOnly || sending || attachBusy || attachBlockedReason !== null || undefined}
@@ -591,7 +578,6 @@ export function HubComposer({
               items={[
                 { id: "attach", label: attachBlockedReason ?? labels.attachFiles ?? labels.attach ?? "", icon: attachIcon ?? <Paperclip size={18} aria-hidden="true" />, disabled: readOnly || sending || attachBusy || attachBlockedReason !== null, onSelect: onAttach },
                 ...(onCreatePoll === undefined ? [] : [{ id: "create-poll", label: createPollLabel ?? "", icon: <Plus size={18} aria-hidden="true" />, disabled: readOnly || sending, onSelect: onCreatePoll }]),
-                ...(attachExtras ?? []).map((extra) => ({ ...extra, disabled: readOnly || sending || attachBusy || attachBlockedReason !== null })),
               ]}
               trigger={{ kind: "custom", render: (props) => <button {...props} type="button"
                 className="hub-icon-button hub-icon-button-default"

@@ -68,6 +68,7 @@ mod attachment_safety;
 mod attachment_swarm;
 mod attachment_thumbnail;
 mod attachment_upload_progress;
+mod read_receipts;
 pub use attachment_upload_progress::AttachmentUploadProgress;
 mod audio_control_authoring;
 mod audio_runtime;
@@ -586,6 +587,7 @@ pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLi
 pub use scoped_link_display_hint::ScopedLinkDisplayHint;
 pub use scoped_room::ScopedMirrorStatus;
 pub use scoped_room::app_bundle_hash;
+pub use scoped_room::{APP_LIVE_INBOX_FRAMES, ScopedAppLiveChannel, ScopedAppLiveError};
 pub use scoped_room::{
     APP_REALTIME_INBOX_FRAMES, ScopedAppRealtimeChannel, ScopedAppRealtimeError,
 };

@@ -6,13 +6,22 @@ use super::*;
 use crate::{
     ClockSample, counters,
     group::tests::put,
+    put::Placement,
     records::fixtures::{publication, publish},
     test_support::Fixture,
 };
-use hub_core::mailbox::{
-    copy::SizeClass,
-    records::{MAX_RECORD_PAGE_BYTES, RecordKind},
-    storage_types::{control_rows::ControlUsage, record_rows::RecordPointerRow, slots::SlotRecord},
+use hub_core::{
+    bounded::BoundedBytes,
+    codec::CanonicalBytes,
+    mailbox::{
+        copy::{Copy, CopyHeader, SizeClass, Wake},
+        ids::{CopyId, GrantId},
+        records::{MAX_RECORD_PAGE_BYTES, RecordKind},
+        storage_types::{
+            control_rows::ControlUsage, data_rows::PoolKind, record_rows::RecordPointerRow,
+            slots::SlotRecord,
+        },
+    },
 };
 
 const DAY_MS: u64 = 86_400_000;
@@ -280,6 +289,100 @@ fn an_orphan_evictable_index_cannot_be_certified_even_with_matching_totals() {
         .into_outcome();
     assert!(matches!(
         reconcile::verify(&f.store.db, &f.store.ledger, f.store.config()),
+        Err(StoreError::Integrity)
+    ));
+}
+
+/// Admits one real public pool row directly, bypassing only its work gate.
+fn admit_public(f: &Fixture, id: u8) -> [u8; 32] {
+    let sender = [id; 32];
+    let copy = Copy {
+        header: CanonicalBytes::from_value(&CopyHeader {
+            copy_id: CopyId::from_bytes([id; 32]),
+            grant_id: GrantId::from_bytes([9; 16]),
+            epoch: 1,
+            not_after: f.clock.wall_ms + 3_600_000,
+            wake: Wake::NONE,
+            size_class: SizeClass::KIB_4,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        enc: [3; 32],
+        ciphertext: BoundedBytes::new(vec![id; 4096]).unwrap(),
+        ext: Default::default(),
+    };
+    let frozen = CanonicalBytes::<Copy, 278_762>::from_value(&copy).unwrap();
+    f.store
+        .write(f.clock, true, |tx, now| {
+            let plan = f.roster.plan.decode().unwrap();
+            f.store
+                .admit_copy_tx(
+                    tx,
+                    &frozen,
+                    Placement {
+                        allocation: f.allocation,
+                        plan: &plan,
+                        epoch: 1,
+                        author_slot: None,
+                        grant: None,
+                        pool: PoolKind::PUBLIC,
+                        sender: Some(sender),
+                    },
+                    now,
+                )
+                .map(|_| ())
+        })
+        .unwrap()
+        .into_outcome();
+    sender
+}
+
+/// A pool row and its exact sender index are both required: a missing forward
+/// entry or an orphan reverse entry refuses certification.
+#[test]
+fn a_pool_request_needs_its_exact_sender_index_in_both_directions() {
+    let f = Fixture::new(1);
+    admit_public(&f, 1);
+    reconcile::verify(&f.store.db, &f.store.ledger, f.store.config()).unwrap();
+    let key = f
+        .store
+        .read(|tx| {
+            let rows = tables::scan_prefix(tx, schema::RATES, &[0xba], None, 8, 4096)?;
+            Ok(rows.into_iter().map(|(key, _)| key).collect::<Vec<_>>())
+        })
+        .unwrap();
+    assert_eq!(key.len(), 1);
+    f.store
+        .write(f.clock, false, |tx, _| {
+            tables::delete(tx, schema::RATES, &key[0])
+        })
+        .unwrap()
+        .into_outcome();
+    assert!(matches!(
+        reconcile::verify(&f.store.db, &f.store.ledger, f.store.config()),
+        Err(StoreError::Integrity)
+    ));
+    let g = Fixture::new(1);
+    admit_public(&g, 1);
+    let orphan = g
+        .store
+        .read(|tx| {
+            let rows = tables::scan_prefix(tx, schema::RATES, &[0xba], None, 8, 4096)?;
+            Ok(rows.into_iter().map(|(key, _)| key).collect::<Vec<_>>())
+        })
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut orphan = orphan;
+    orphan[78..110].copy_from_slice(&[0xee; 32]);
+    g.store
+        .write(g.clock, false, |tx, _| {
+            tables::raw_put(tx, schema::RATES, &orphan, &[])
+        })
+        .unwrap()
+        .into_outcome();
+    assert!(matches!(
+        reconcile::verify(&g.store.db, &g.store.ledger, g.store.config()),
         Err(StoreError::Integrity)
     ));
 }

@@ -86,10 +86,12 @@ pub(super) const MAX_ENDPOINT_OPERATIONS: usize = 2;
 pub(super) const MAINTENANCE_BACKOFF: Duration = Duration::from_secs(1);
 pub(super) const DESCRIPTOR_REFRESH_MARGIN_MS: u64 = 300_000;
 pub(super) const WORK_OFFER_LIFETIME_MS: u64 = 120_000;
-// Disposable pre-Argon2 refusal state; live entries are never evicted to admit new nonces.
+// Disposable refusal state is bounded per endpoint and evicts the oldest failed
+// entry instead of letting one sender refuse every new nonce.
 pub(super) const MAX_WORK_ATTEMPTS: usize = 4_096;
 // Preserve each isolated verification lane's share when the other purpose is attacked.
 pub(super) const MAX_WORK_ATTEMPTS_PER_PURPOSE: usize = MAX_WORK_ATTEMPTS / 2;
+pub(super) const MAX_WORK_ATTEMPTS_PER_ENDPOINT: usize = 64;
 pub(super) const MAX_INVALID_SOLUTIONS: u8 = 3;
 
 #[cfg(test)]

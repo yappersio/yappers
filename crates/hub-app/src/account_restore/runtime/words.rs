@@ -129,6 +129,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 (status.account_id, status.endpoint_id),
                 nonce,
                 RESTORE_LOCATOR_LIFETIME_MS,
+                None,
             )
             .await
         })
@@ -208,7 +209,12 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 },
                 if early_locator.is_some() => {
                     early_locator = None;
-                    listen_until = published;
+                    // The restored account continues at the generation its friends are on, so
+                    // its own later grants never fall back to one a former friend can read.
+                    if let Some((_, generation)) = published {
+                        let _ = app.store().raise_restore_seal_generation(generation);
+                    }
+                    listen_until = published.map(|(until, _)| until);
                     if let (Some(end), Some(until)) = (fallback_end.as_mut(), listen_until) {
                         *end = (*end).max(until);
                     }
@@ -246,7 +252,13 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         expected: None,
                         after: None,
                         limit: 512,
-                        ext: Default::default(),
+                        ext: hub_core::friend_recovery::RecoveryReadExt {
+                            expires_at_ms: Some(
+                                hub_core::time::unix_now_ms_saturating()
+                                    + hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS,
+                            ),
+                            ..Default::default()
+                        },
                     };
                     let signed = keys
                         .root

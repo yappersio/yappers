@@ -41,13 +41,13 @@ export const peopleMessages = {
   moreActions: (name: string) => `Weitere Aktionen für ${name}`,
   blockContactTitle: "Person blockieren",
   blockContactDetail: (name: string) =>
-    `${name} blockieren? Anfragen und Nachrichten dieser Person werden abgelehnt.`,
+    `${name} blockieren? Anfragen und Nachrichten dieser Person werden abgelehnt. In einem gemeinsamen Space kann sie deine Nachrichten weiterhin sehen und dich über andere Mitglieder hören.`,
   blockContactBoundary:
     "Dein bisheriger Nachrichtenverlauf bleibt erhalten.",
   unblock: "Blockierung aufheben",
   blockMemberTitle: (name: string) => `${name} blockieren?`,
   blockMemberDetail:
-    "Die Nachrichten werden eingeklappt, du hörst nichts mehr von der Person, und eine bestehende Freundschaft endet. Die Person wird nicht darüber informiert.",
+    "Die Nachrichten werden eingeklappt, du hörst nichts mehr von der Person, und eine bestehende Freundschaft endet. Die Person wird nicht darüber informiert. In einem gemeinsamen Space kann sie deine Nachrichten weiterhin sehen und dich über andere Mitglieder hören.",
   blockMemberAlready: "Diese Person ist bereits blockiert.",
   unblockPerson: (name: string) => `Blockierung von ${name} aufheben`,
   unblockTitle: (name: string) => `Blockierung von ${name} aufheben?`,
@@ -124,7 +124,7 @@ export const peopleMessages = {
     bannedBefore: "Hier zuvor gesperrt",
     removedBefore: "Hier zuvor entfernt",
     noteLabel: "Notiz über die Person",
-    notFriendLabel: (name: string) => `Anderes Konto — nicht dein Freund ${name}`,
+    notFriendLabel: (name: string) => `Anderes Konto — gleicher Name wie dein Freund ${name}`,
     sameNameMember: "Gleicher Name wie ein Mitglied hier",
   },
   contextEmpty: "Wähle eine Person, um ihr Profil hier zu sehen.",

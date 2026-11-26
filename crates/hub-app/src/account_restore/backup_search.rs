@@ -717,6 +717,7 @@ impl PreparedRestoreBackupSearch {
                 identity,
                 device,
                 prepared: self,
+                seal: None,
             },
             cancel.clone(),
         ));
@@ -750,25 +751,55 @@ struct Search {
     /// Signs the re-link friend requests (REC-11).
     device: Arc<hub_crypto::DeviceKeyBundle>,
     prepared: PreparedRestoreBackupSearch,
+    /// The seal generation the locator goes out at, once learned, with the admitted holder
+    /// count and the time it last changed or stepped down.
+    seal: Option<(u32, u64, Instant)>,
 }
+
+/// How long the search waits without any friend answering before it seals its locator one
+/// generation lower. A friend whose grant of the newest generation never arrived (the owner's
+/// last device went silent first) still opens it then; a former friend of a generation above
+/// it never does.
+pub(crate) const STEP_DOWN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl Search {
     /// Publishes the locator; when it stops being live.
-    async fn publish(&self) -> Option<Instant> {
+    async fn publish(&mut self) -> Option<Instant> {
         let registry = self.registry.as_ref()?;
-        super::runtime::publish_locator(
+        let admitted = self.prepared.handler.admitted();
+        let generation = self.seal.map(|(generation, seen, since)| {
+            if seen != admitted {
+                self.seal = Some((generation, admitted, Instant::now()));
+                generation
+            } else if since.elapsed() >= STEP_DOWN_AFTER && generation > 0 {
+                tracing::info!(
+                    generation = generation - 1,
+                    "restore: no friend answered; sealing the locator one generation lower"
+                );
+                self.seal = Some((generation - 1, admitted, Instant::now()));
+                generation - 1
+            } else {
+                generation
+            }
+        });
+        let (until, generation) = super::runtime::publish_locator(
             registry.as_ref(),
             &self.prepared.secrets,
             &self.endpoint,
             (self.identity.account_id(), self.identity.iroh_endpoint_id()),
             self.prepared.nonce,
             RESTORE_LOCATOR_MAX_LIFETIME_MS,
+            generation,
         )
-        .await
+        .await?;
+        if self.seal.is_none() {
+            self.seal = Some((generation, admitted, Instant::now()));
+        }
+        Some(until)
     }
 
     /// Publishes the locator; when to publish it next.
-    async fn renew(&self) -> Instant {
+    async fn renew(&mut self) -> Instant {
         let next = match self.publish().await {
             Some(_) => friends::lookup_delay(RENEW_EVERY, &mut hub_crypto::OsEntropy),
             None => PUBLISH_RETRY,
@@ -1790,6 +1821,7 @@ mod tests {
             identity,
             device: node.shared_signing_device(),
             registry: None,
+            seal: None,
         };
         // RS-2/M18: the search stays open after an install; it is stopped here once installed.
         let cancel = CancellationToken::new();
@@ -1831,6 +1863,7 @@ mod tests {
             identity,
             device: node.shared_signing_device(),
             registry: None,
+            seal: None,
         };
         assert!(
             matches!(app.restore_backup_search_status(), Some(RestoreBackupSearchStatus::ConfirmInstall { holder_account: None, version: found, .. }) if found == version)
@@ -1985,6 +2018,7 @@ mod tests {
             (secrets.account_id(), claimant),
             [7; 32],
             RESTORE_LOCATOR_MAX_LIFETIME_MS,
+            None,
         )
         .await
         .unwrap();

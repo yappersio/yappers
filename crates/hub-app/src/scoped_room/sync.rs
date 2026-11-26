@@ -630,9 +630,9 @@ use opening::Opening;
 pub(crate) use opening::OpeningStatus;
 
 use super::{
-    EstablishedScopedSession, ScopedRoomError, admission, attachment_holders, authoring, delivery,
-    gossip, governance, index, join_request_relay, member_profiles, mention_notice, objects,
-    registry,
+    EstablishedScopedSession, ScopedRoomError, admission, app_live, attachment_holders, authoring,
+    delivery, gossip, governance, index, join_request_relay, member_profiles, mention_notice,
+    objects, registry,
     repair::{PullClaim, RepairSession},
     space_presence, viewing, voice_presence,
     writer::{SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES, WriterCut},
@@ -2094,10 +2094,14 @@ async fn run_scoped_sync_loop(
                 &gossip,
                 &queue,
             );
-            Ok((gossip, voice, presence, profiles, viewing, holders))
+            let app_live =
+                app_live::SessionAppLive::join(app, room_id, peer_account_id, &gossip, &queue);
+            Ok((
+                gossip, voice, presence, profiles, viewing, holders, app_live,
+            ))
         });
     let (registrations, result) = match joined {
-        Ok((gossip, voice, presence, profiles, viewing, holders)) => {
+        Ok((gossip, voice, presence, profiles, viewing, holders, app_live)) => {
             // Backpressure can suspend frame handling outside the loop's select.
             let result = tokio::select! {
                 biased;
@@ -2124,13 +2128,16 @@ async fn run_scoped_sync_loop(
                 &profiles,
                 &viewing,
                 &holders,
+                &app_live,
                 opening,
                 serving,
             )
                 => result,
             };
             (
-                Some((gossip, voice, presence, profiles, viewing, holders)),
+                Some((
+                    gossip, voice, presence, profiles, viewing, holders, app_live,
+                )),
                 result,
             )
         }
@@ -2178,6 +2185,7 @@ async fn run_scoped_sync_loop_body(
     profiles: &member_profiles::SessionMemberProfiles,
     viewing: &viewing::SessionViewing,
     holders: &attachment_holders::SessionHolders,
+    app_live: &app_live::SessionAppLive,
     opening: Opening,
     serving: ServingWindow,
 ) -> Result<(), ScopedSyncError> {
@@ -2256,6 +2264,8 @@ async fn run_scoped_sync_loop_body(
     // P-PRESENCE-SCALE D2 and D4: the channel this device views, and the
     // mention notices waiting for this peer.
     viewing.tell(queue);
+    // Yapps realtime: the instances this device is live in, and who else is.
+    app_live.tell(queue);
     // Soundboard: the Space sound clips this device holds.
     holders.tell_sounds(queue);
     mention_notice::session_started(app, room_id, peer_account_id, queue)?;
@@ -2588,6 +2598,8 @@ async fn run_scoped_sync_loop_body(
                 profiles.retry(queue);
                 // P-PRESENCE-SCALE D2: the viewing notice, renewed.
                 viewing.tell(queue);
+                // Yapps realtime: live notices renewed, cover asked again.
+                app_live.tell(queue);
             }
             LoopStep::Frame(next) => {
                 let RoomScopedFrameRead {
@@ -2639,6 +2651,7 @@ async fn run_scoped_sync_loop_body(
                     profiles,
                     viewing,
                     holders,
+                    app_live,
                 )
                 .await?;
                 match outcome {
@@ -2776,6 +2789,7 @@ async fn run_scoped_sync_loop_body(
                     Some(&gained),
                 );
                 viewing.tell(queue);
+                app_live.tell(queue);
                 // ADR 0055 plan slice S46g: the peer's newly readable topics
                 // are compared by digest, or pulled whole while this device
                 // holds nothing of them.
@@ -2840,6 +2854,7 @@ async fn handle_inbound_frame(
     profiles: &member_profiles::SessionMemberProfiles,
     viewing: &viewing::SessionViewing,
     holders: &attachment_holders::SessionHolders,
+    app_live: &app_live::SessionAppLive,
 ) -> Result<LoopControl, ScopedSyncError> {
     #[cfg(test)]
     repair.note_frame(&frame);
@@ -3343,6 +3358,33 @@ async fn handle_inbound_frame(
         }
         RoomScopedFrameKind::Viewers { topic, viewers } => {
             viewing.answered(topic, viewers.into_inner());
+            Ok(LoopControl::Continue)
+        }
+        // Yapps realtime: live notices, their questions and answers, and the
+        // frames of a live session (`app_live`'s module doc).
+        RoomScopedFrameKind::AppLive {
+            channel,
+            instance,
+            live_id,
+            on,
+        } => {
+            app_live.live(channel, instance, live_id, on);
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::AppLiveQuery { channel, instance } => {
+            app_live.queried(channel, instance, queue);
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::AppLivePeers {
+            channel,
+            instance,
+            accounts,
+        } => {
+            app_live.answered(channel, instance, accounts.into_inner());
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::AppLiveData(data) => {
+            app_live.data(data);
             Ok(LoopControl::Continue)
         }
         // Plan slice S47b: member names (see the module doc's step 10).

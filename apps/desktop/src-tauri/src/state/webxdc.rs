@@ -111,10 +111,22 @@ pub(crate) enum WebxdcHostError {
     NeedsNewerApp,
 }
 
-/// Note 33, S7r2: a joined realtime channel: whether it is an app room's
-/// live session, and the frames it receives.
+/// Which path a view's realtime channel rides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RealtimeCarrier {
+    /// A DM's live friend link.
+    Dm,
+    /// An app room's live session (a voice session with silent media).
+    AppRoom,
+    /// A group or Space text channel's live session over the room's sync
+    /// sessions (`ScopedRoomUseCases::join_app_live`).
+    Channel,
+}
+
+/// Note 33, S7r2: a joined realtime channel: the path it rides, and the
+/// frames it receives.
 pub(crate) struct RealtimeJoined {
-    pub(crate) room: bool,
+    pub(crate) carrier: RealtimeCarrier,
     pub(crate) frames: tokio::sync::mpsc::Receiver<Vec<u8>>,
 }
 
@@ -125,9 +137,6 @@ pub(crate) enum RealtimeRefusal {
     Busy,
     /// The live session is past its capacity.
     Full,
-    /// A group text channel's app: no live session in 0.0.2 (only DMs and
-    /// app rooms have one).
-    Unsupported,
     Unavailable,
 }
 
@@ -137,7 +146,6 @@ impl RealtimeRefusal {
         match self {
             Self::Busy => "busy",
             Self::Full => "full",
-            Self::Unsupported => "unsupported",
             Self::Unavailable => "unavailable",
         }
     }
@@ -145,9 +153,10 @@ impl RealtimeRefusal {
 
 impl DesktopState {
     /// Note 33, S7/S7r2: join `instance`'s realtime channel for `account`,
-    /// the account this window serves: a DM's live link, or an app room's live
-    /// session (a voice session with silent media). Refused under the app
-    /// lock and the chat lock; an app room's session is refused busy while
+    /// the account this window serves: a DM's live link, an app room's live
+    /// session (a voice session with silent media), or a group or Space text
+    /// channel's live session over the room's sync sessions. Refused under the
+    /// app lock and the chat lock; an app room's session is refused busy while
     /// this device is in a voice or DM call, and full past its capacity.
     pub(crate) async fn webxdc_realtime_join(
         &self,
@@ -174,7 +183,7 @@ impl DesktopState {
                 .app
                 .join_webxdc_realtime(account, instance)
                 .map(|channel| RealtimeJoined {
-                    room: false,
+                    carrier: RealtimeCarrier::Dm,
                     frames: channel.frames,
                 })
                 .map_err(|_| RealtimeRefusal::Unavailable),
@@ -204,7 +213,7 @@ impl DesktopState {
                     .map_err(|_| RealtimeRefusal::Busy)?;
                 match joined {
                     Ok(channel) => Ok(RealtimeJoined {
-                        room: true,
+                        carrier: RealtimeCarrier::AppRoom,
                         frames: channel.frames,
                     }),
                     Err(hub_app::ScopedAppRealtimeError::Busy) => Err(RealtimeRefusal::Busy),
@@ -212,7 +221,14 @@ impl DesktopState {
                     Err(_) => Err(RealtimeRefusal::Unavailable),
                 }
             }
-            hub_store::WebxdcPlace::Channel { .. } => Err(RealtimeRefusal::Unsupported),
+            hub_store::WebxdcPlace::Channel {
+                room_id,
+                channel_id,
+                ..
+            } => {
+                self.webxdc_channel_realtime_join(room_id, channel_id, instance)
+                    .await
+            }
         }
     }
 
@@ -222,12 +238,14 @@ impl DesktopState {
         &self,
         account: AccountId,
         instance: hub_core::webxdc::WebxdcInstanceId,
-        room: bool,
+        carrier: RealtimeCarrier,
     ) {
-        if room {
-            let _ = self.app.scoped_rooms().leave_app_realtime();
-        } else {
-            self.app.leave_webxdc_realtime(account, instance);
+        match carrier {
+            RealtimeCarrier::Dm => self.app.leave_webxdc_realtime(account, instance),
+            RealtimeCarrier::AppRoom => {
+                let _ = self.app.scoped_rooms().leave_app_realtime();
+            }
+            RealtimeCarrier::Channel => self.app.scoped_rooms().leave_app_live(instance),
         }
     }
 

@@ -144,9 +144,9 @@ pub struct ScopedSpaceChannel {
     pub topic: Option<RoomChannelTopic>,
     /// The icon shown before its name; `None` for none.
     pub icon: Option<RoomIconId>,
-    /// #214: the text channel this voice channel names as its own chat,
-    /// declared; `None` for none. Whether it is effective for a reader is
-    /// [`GovernanceState::voice_chat`]'s answer.
+    /// #214: the text channel this voice or app channel names as its own
+    /// chat, declared; `None` for none. Whether it is effective for a reader
+    /// is [`GovernanceState::channel_chat`]'s answer.
     pub chat: Option<RoomChannelId>,
     pub channel_type: RoomChannelType,
     /// The channel is the hidden expressions channel that holds the Space

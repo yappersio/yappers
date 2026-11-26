@@ -37,6 +37,8 @@ pub(crate) struct SlotAccess {
 }
 pub(crate) struct RecordAccess {
     pub(crate) allocation: AllocationId,
+    /// Public authority-read grant and the plan's snapshot byte allowance.
+    pub(crate) public_read: Option<(GrantId, u64)>,
 }
 pub(crate) struct WriteAccess {
     pub(crate) allocation: AllocationId,
@@ -212,8 +214,10 @@ impl Store {
                 decode_canonical_body(update.payload.as_slice()).map_err(|_| StoreError::Denied)?;
             verify_record_get(&grant, request, &ctx.exporter, &ctx.request_id)
                 .map_err(|_| StoreError::Denied)?;
+            let limit = u64::from(roster.plan.decode()?.authority_budget_bytes);
             return Ok(RecordAccess {
                 allocation: row.allocation,
+                public_read: Some((proof.grant_id, limit)),
             });
         }
         let actor = actor.ok_or(StoreError::Auth)?;
@@ -224,6 +228,7 @@ impl Store {
         self.current_allocation(tx, actor.allocation)?;
         Ok(RecordAccess {
             allocation: actor.allocation,
+            public_read: None,
         })
     }
 

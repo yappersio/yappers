@@ -14,11 +14,12 @@ describe("the Space relay trust row", () => {
     expect(spaceRelayTrustRow(relays, "off", "private").checked).toBe(false);
     expect(spaceRelayTrustRow(relays, "changed", "private").checked).toBe(false);
   });
-  it("says a changed relay needs trust again, else explains itself only in privacy mode", () => {
+  it("says a changed relay needs trust again, else explains the choice in every mode", () => {
     expect(spaceRelayTrustRow(relays, "changed", "standard").note).toBe("changed");
     expect(spaceRelayTrustRow(relays, "changed", "private").note).toBe("changed");
     expect(spaceRelayTrustRow(relays, "off", "private").note).toBe("hint");
-    expect(spaceRelayTrustRow(relays, "trusted", "standard").note).toBe(null);
-    expect(spaceRelayTrustRow(relays, "off", null).note).toBe(null);
+    expect(spaceRelayTrustRow(relays, "off", "standard").note).toBe("hint");
+    expect(spaceRelayTrustRow(relays, "trusted", "standard").note).toBe("hint");
+    expect(spaceRelayTrustRow(relays, "off", null).note).toBe("hint");
   });
 });

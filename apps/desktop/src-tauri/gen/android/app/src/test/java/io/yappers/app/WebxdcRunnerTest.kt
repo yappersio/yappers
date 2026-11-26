@@ -2,7 +2,9 @@ package io.yappers.app
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WebxdcRunnerTest {
@@ -47,5 +49,18 @@ class WebxdcRunnerTest {
   @Test fun aCssBoxBecomesDevicePixelsOverTheMainView() {
     assertEquals(WebxdcBox(10 + 30, 20 + 90, 750, 1500), WebxdcBox.of(12.0, 36.0, 300.0, 600.0, 2.5f, 10, 20))
     assertEquals(WebxdcBox(0, 0, 1, 1), WebxdcBox.of(0.0, 0.0, 0.1, 0.1, 1f, 0, 0))
+  }
+
+  @Test fun aServedBodyIsReadWholeButNeverPastItsBound() {
+    val body = ByteArray(200_000) { (it % 251).toByte() }
+    assertArrayEquals(body, YappIpc.readBounded(body.inputStream(), body.size))
+    assertNull(YappIpc.readBounded(body.inputStream(), body.size - 1))
+    assertArrayEquals(ByteArray(0), YappIpc.readBounded(ByteArray(0).inputStream(), 0))
+  }
+
+  @Test fun yappsNeedAndroidElevenForTheirOwnProcess() {
+    assertFalse(YappIpc.supported(29))
+    assertTrue(YappIpc.supported(30))
+    assertTrue(YappIpc.supported(36))
   }
 }

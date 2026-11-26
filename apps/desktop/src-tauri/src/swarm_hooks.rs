@@ -68,6 +68,7 @@ use std::{
 
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 
+pub mod app_live;
 pub mod coverage;
 pub mod faults;
 mod soundboard_log;
@@ -573,10 +574,9 @@ pub async fn webxdc_room_realtime_join(
         }
         Err(crate::state::webxdc::RealtimeRefusal::Busy) => Ok("busy"),
         Err(crate::state::webxdc::RealtimeRefusal::Full) => Ok("full"),
-        Err(
-            crate::state::webxdc::RealtimeRefusal::Unavailable
-            | crate::state::webxdc::RealtimeRefusal::Unsupported,
-        ) => Err(DesktopStateError::Webxdc("webxdc_unavailable")),
+        Err(crate::state::webxdc::RealtimeRefusal::Unavailable) => {
+            Err(DesktopStateError::Webxdc("webxdc_unavailable"))
+        }
     }
 }
 
@@ -614,7 +614,11 @@ pub async fn webxdc_room_realtime_leave(
 ) -> Result<(), DesktopStateError> {
     let (account, instance) = room_instance(state, space_id, channel_id).await?;
     room_realtime().remove(&account);
-    state.webxdc_realtime_leave(account, instance, true);
+    state.webxdc_realtime_leave(
+        account,
+        instance,
+        crate::state::webxdc::RealtimeCarrier::AppRoom,
+    );
     Ok(())
 }
 

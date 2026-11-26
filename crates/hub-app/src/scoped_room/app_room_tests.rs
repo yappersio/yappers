@@ -8,6 +8,10 @@ use hub_core::content::ContentFileName;
 use super::*;
 use crate::scoped_room::{ChannelAppPinRequest, ScopedOutgoingAttachment, app_bundle_hash};
 
+/// Yapps lane 2: catch-up of app rooms by windowed members and mirrors.
+#[path = "app_mirror_tests.rs"]
+mod app_mirror_tests;
+
 /// The bundle stand-in of version `version`: different bytes per version.
 fn bundle_bytes(version: u8) -> Vec<u8> {
     let mut bytes = b"PK\x05\x06 an app room bundle v".to_vec();

@@ -681,14 +681,6 @@ export interface WebxdcCatalog {
   keyFingerprint: string;
 }
 
-export interface WebxdcCatalogBundle {
-  id: string;
-  name: WebxdcCatalogText;
-  version: string;
-  sha256: string;
-  size: number;
-  bytes: Uint8Array;
-}
 
 function localized(value: unknown, field: string): WebxdcCatalogText {
   const dto = record(value, field);
@@ -742,22 +734,3 @@ export async function webxdcCatalogFetch(acknowledgeIp: boolean): Promise<Webxdc
 }
 
 /** Download one app of the verified catalog; the host checks its signed size and SHA-256. */
-export async function webxdcCatalogDownload(appId: string): Promise<WebxdcCatalogBundle> {
-  const dto = record(await invoke<unknown>("webxdc_catalog_download", { request: { appId } }), "Catalog bundle");
-  assertText(dto.id, "Catalog bundle id");
-  assertText(dto.version, "Catalog bundle version");
-  if (typeof dto.sha256 !== "string" || !SHA256.test(dto.sha256)) throw new BridgeValidationError("Catalog bundle sha256 is invalid");
-  assertSafeCount(dto.size, "Catalog bundle size");
-  const bytes = array(dto.bytes, "Catalog bundle bytes");
-  if (bytes.length !== dto.size || !bytes.every((byte) => typeof byte === "number" && Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
-    throw new BridgeValidationError("Catalog bundle bytes are invalid");
-  }
-  return {
-    id: dto.id,
-    name: localized(dto.name, "Catalog bundle name"),
-    version: dto.version,
-    sha256: dto.sha256,
-    size: dto.size,
-    bytes: Uint8Array.from(bytes as number[]),
-  };
-}

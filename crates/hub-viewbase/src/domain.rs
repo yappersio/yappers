@@ -115,6 +115,7 @@ pub enum DecodedDomainBody {
     SiblingWakeState(hub_core::sibling_wake::SiblingWakeState),
     SiblingWakeReads(hub_core::sibling_wake::SiblingWakeReads),
     RingHolds(hub_core::ring_holds::RingHolds),
+    ReadReceipts(hub_core::read_receipts::ReadReceipts),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -454,6 +455,8 @@ fn decode_one(
         DecodedDomainBody::DeviceFeatures(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::RING_HOLDS {
         DecodedDomainBody::RingHolds(decode_selected(bytes)?)
+    } else if payload.operation_kind == AccountOperationKind::READ_RECEIPTS {
+        DecodedDomainBody::ReadReceipts(decode_selected(bytes)?)
     } else {
         return Err(DomainOperationRejectionReason::InvalidPayload);
     };

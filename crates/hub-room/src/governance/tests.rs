@@ -13586,7 +13586,7 @@ fn the_latest_chat_update_wins_like_any_channel_setting() {
     let _set_second = story.set_channel_chat(0, voice, Some(second), vec![set_first]);
     let mut state = evaluate(&story.inputs());
     let state = state.current_state();
-    assert_eq!(state.voice_chat(OWNER, voice), Some(second));
+    assert_eq!(state.channel_chat(OWNER, voice), Some(second));
     assert!(first_creation != second_creation);
     let _ = (first_creation, second_creation);
 }
@@ -13604,7 +13604,7 @@ fn a_cleared_chat_is_none() {
     let mut state = evaluate(&story.inputs());
     let state = state.current_state();
     assert_eq!(state.channel(voice).unwrap().chat, None);
-    assert_eq!(state.voice_chat(OWNER, voice), None);
+    assert_eq!(state.channel_chat(OWNER, voice), None);
     assert!(state.is_effective(clear));
 }
 
@@ -13619,15 +13619,34 @@ fn a_chat_is_effective_only_for_a_voice_channel_naming_a_live_text_channel() {
     let (text, text_creation) = story.create_channel(0);
     let set = story.set_channel_chat(0, voice, Some(text), vec![voice_creation]);
     let mut paired = evaluate(&story.inputs());
-    assert_eq!(paired.current_state().voice_chat(OWNER, voice), Some(text));
+    assert_eq!(
+        paired.current_state().channel_chat(OWNER, voice),
+        Some(text)
+    );
     let unknown = RoomChannelId::from_bytes([0x77; 32]);
     let set_unknown = story.set_channel_chat(0, voice, Some(unknown), vec![set]);
     let mut state = evaluate(&story.inputs());
     let state = state.current_state();
-    assert_eq!(state.voice_chat(OWNER, voice), None);
-    assert_eq!(state.voice_chat(OWNER, text), None);
-    assert_eq!(state.voice_chat(OWNER, unknown), None);
+    assert_eq!(state.channel_chat(OWNER, voice), None);
+    assert_eq!(state.channel_chat(OWNER, text), None);
+    assert_eq!(state.channel_chat(OWNER, unknown), None);
     let _ = (set_unknown, text_creation);
+}
+
+/// Yapps round C: an app channel names its chat the same way; a text channel
+/// cannot, and clearing it turns the app channel's chat off.
+#[test]
+fn an_app_channel_has_a_chat_only_while_it_names_one() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 240, member_bits());
+    let (app, app_creation) = story.create_channel_of_type(0, RoomChannelType::APP, "games");
+    let (text, _) = story.create_channel(0);
+    let set = story.set_channel_chat(0, app, Some(text), vec![app_creation]);
+    let mut paired = evaluate(&story.inputs());
+    assert_eq!(paired.current_state().channel_chat(OWNER, app), Some(text));
+    let _cleared = story.set_channel_chat(0, app, None, vec![set]);
+    let mut state = evaluate(&story.inputs());
+    assert_eq!(state.current_state().channel_chat(OWNER, app), None);
 }
 
 /// #214: an archived text channel ends the pairing at read time; the voice
@@ -13653,7 +13672,7 @@ fn archiving_the_text_channel_ends_the_pairing_without_a_record() {
     let mut state = evaluate(&story.inputs());
     let state = state.current_state();
     assert_eq!(state.channel(voice).unwrap().chat, Some(text));
-    assert_eq!(state.voice_chat(OWNER, voice), None);
+    assert_eq!(state.channel_chat(OWNER, voice), None);
     assert!(state.is_channel_archived(text));
     let _ = (set, archive);
 }
@@ -13671,7 +13690,7 @@ fn a_chat_naming_an_unknown_channel_is_folded_and_not_effective() {
     let state = state.current_state();
     assert!(state.is_effective(set));
     assert_eq!(state.channel(voice).unwrap().chat, Some(unknown));
-    assert_eq!(state.voice_chat(OWNER, voice), None);
+    assert_eq!(state.channel_chat(OWNER, voice), None);
 }
 
 /// #214: a reader who cannot read the named text channel has no voice chat;
@@ -13694,7 +13713,7 @@ fn a_reader_who_cannot_read_the_text_channel_has_no_voice_chat() {
     );
     let set = story.set_channel_chat(0, voice, Some(text), vec![voice_grant]);
     let mut state = evaluate(&story.inputs());
-    assert_eq!(state.current_state().voice_chat(MEMBER, voice), None);
+    assert_eq!(state.current_state().channel_chat(MEMBER, voice), None);
     let text_grant = story.grant(
         0,
         text,
@@ -13705,7 +13724,10 @@ fn a_reader_who_cannot_read_the_text_channel_has_no_voice_chat() {
         vec![text_creation],
     );
     let mut state = evaluate(&story.inputs());
-    assert_eq!(state.current_state().voice_chat(MEMBER, voice), Some(text));
+    assert_eq!(
+        state.current_state().channel_chat(MEMBER, voice),
+        Some(text)
+    );
     let _ = (set, text_grant);
 }
 

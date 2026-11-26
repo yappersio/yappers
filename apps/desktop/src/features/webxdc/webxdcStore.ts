@@ -63,6 +63,8 @@ export interface WebxdcRunner {
 
 /** The host's code for an Android System WebView without the features a mini app view needs. */
 export const WEBVIEW_OUTDATED = "webview_outdated";
+/** Android older than 11: a Yapp's own process is not possible there. */
+export const ANDROID_OUTDATED = "android_outdated";
 
 /** Android System WebView on Google Play, where the user updates it. */
 export const WEBVIEW_PLAY_URL = "https://play.google.com/store/apps/details?id=com.google.android.webview";
@@ -104,6 +106,8 @@ export interface WebxdcState {
   addTo: WebxdcChat | null;
   /** S6: how Add app pins when `addTo` is an app room. */
   addPin: WebxdcPinOptions;
+  /** An add link (`yappers://yapps/add?src=`) waiting for the person's confirmation. */
+  linkAdd: string | null;
 }
 
 const EMPTY: Omit<WebxdcState, "accountId"> = {
@@ -117,6 +121,7 @@ const EMPTY: Omit<WebxdcState, "accountId"> = {
   info: null,
   addTo: null,
   addPin: { resetState: false, ledger: false },
+  linkAdd: null,
 };
 
 /** S6: the key of one app room in `appRooms`. */
@@ -469,4 +474,13 @@ export function openWebxdcAdd(chat: WebxdcChat, pin: WebxdcPinOptions = { resetS
 
 export function closeWebxdcAdd(): void {
   webxdcStore.setState({ addTo: null });
+}
+
+/** Show the confirm sheet for an add link; nothing is fetched before the person agrees. */
+export function openYappLinkAdd(src: string): void {
+  webxdcStore.setState({ linkAdd: src });
+}
+
+export function closeYappLinkAdd(): void {
+  webxdcStore.setState({ linkAdd: null });
 }
