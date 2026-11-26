@@ -50,10 +50,9 @@ use crate::{
         ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
         ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES, ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES,
-        ROOM_OWNERSHIP_OFFERED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
-        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
-        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS,
+        ROOM_OWNERSHIP_OFFERED_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
+        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
         ROOM_SCOPED_CONTROL_ACTION_BYTES, ROOM_SCOPED_CONTROL_BODY_BYTES,
         ROOM_SCOPED_CONTROL_EXTENSION_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
         ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
@@ -150,15 +149,11 @@ macro_rules! open_kind {
 open_kind!(
     RoomScopedControlKind,
     // Retired codes: they never decode and are never reused (17, 26 and 34, below).
-    reserved[17, 26, 34],
+    // Code 3 (REVOCATION_CUTOFF, a channel's record of a loss) is retired:
+    // ADR 0066 judges a loss by its signed time alone.
+    reserved[3, 17, 26, 34],
     DENIAL = 1,
     OBSERVED_UNBAN = 2,
-    // ADR 0055 owner decisions 28 and 33: one channel's record of one
-    // revocation -- a denial, a role or Admin removal, a role deletion or a
-    // mask reduction in the Space scope, or since plan slice S34c an access
-    // revocation of that channel's own -- for one of its subjects, in that
-    // channel's own CHANNEL_AUTHORITY scope.
-    REVOCATION_CUTOFF = 3,
     CHANNEL_ACCESS_GRANTED = 4,
     TARGET_INVITE_CREATED = 5,
     TARGET_INVITE_ACCEPTED = 6,
@@ -229,8 +224,8 @@ open_kind!(
     // ADR 0063: the owner offers the Space to another member, in
     // SPACE_GOVERNANCE beside the Admin controls only the owner authors; the
     // heir's OWNERSHIP_ACCEPTED (59) moves it, and either side closes the
-    // offer (61). Each channel records what an acceptance takes from the old
-    // owner through a REVOCATION_CUTOFF naming it, as for an Admin removal.
+    // offer (61). What an acceptance takes from the old owner is judged by
+    // its signed time (ADR 0066), as for an Admin removal.
     // Odd codes: they change who owns the Space.
     OWNERSHIP_OFFERED = 35,
     // Test round 1, T34: the Space's word filter -- its settings and its
@@ -390,11 +385,6 @@ canonical!(
     RoomObservedUnbanAction,
     "room-observed-unban-action-v1",
     ROOM_OBSERVED_UNBAN_ACTION_BYTES
-);
-canonical!(
-    RoomRevocationCutoffAction,
-    "room-revocation-cutoff-action-v1",
-    ROOM_REVOCATION_CUTOFF_ACTION_BYTES
 );
 canonical!(
     RoomDevicePastFixedAction,
@@ -631,28 +621,6 @@ impl CanonicalBody for RoomScopedGenesisIdBody {
             .map_err(|error| control_shape_error(error, "invalid space genesis id body"))
     }
 }
-/// Whether `action` may be a statement-free loss (P-SPACE-AUTHZ section 6):
-/// a role update, deletion or unassignment, an Admin removal, a channel
-/// access revocation, an ownership transfer, or a leave.
-fn takes_statement_free(action: &DecodedRoomScopedControlAction) -> bool {
-    match action {
-        DecodedRoomScopedControlAction::RoleUpdated(_)
-        | DecodedRoomScopedControlAction::RoleDeleted(_)
-        | DecodedRoomScopedControlAction::RoleUnassigned(_)
-        | DecodedRoomScopedControlAction::AdminRemoved(_)
-        | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-        | DecodedRoomScopedControlAction::OwnershipAccepted(_)
-        | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
-        | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
-        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
-        | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_) => true,
-        DecodedRoomScopedControlAction::Denial(denial) => {
-            denial.kind == RoomScopedDenialKind::MEMBER_LEFT
-        }
-        _ => false,
-    }
-}
-
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
@@ -664,14 +632,12 @@ impl CanonicalBody for RoomScopedControlAction {
     }
 
     /// An action this build does not know leaves the wrapper well formed:
-    /// [`RoomScopedControlAction::decode`] reports it. A known one carries
-    /// the statement-free flag only as a loss that may.
+    /// [`RoomScopedControlAction::decode`] reports it.
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        let decoded = match self.decode() {
-            Ok(decoded) => Some(decoded),
-            Err(CanonicalWireError::Unknown(_)) => None,
+        match self.decode() {
+            Ok(_) | Err(CanonicalWireError::Unknown(_)) => {}
             Err(_) => return Err(CanonicalShapeError::new("invalid scoped control wrapper")),
-        };
+        }
         if self
             .ext
             .anchor
@@ -679,15 +645,6 @@ impl CanonicalBody for RoomScopedControlAction {
             .is_some_and(|anchor| anchor.validate_shape().is_err())
         {
             return Err(CanonicalShapeError::new("invalid scoped control anchor"));
-        }
-        if self.ext.statement_free.is_some()
-            && decoded
-                .as_ref()
-                .is_some_and(|action| !takes_statement_free(action))
-        {
-            return Err(CanonicalShapeError::new(
-                "only a loss without channel records is statement-free",
-            ));
         }
         Ok(())
     }

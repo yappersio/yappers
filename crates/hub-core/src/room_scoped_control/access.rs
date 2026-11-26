@@ -1,87 +1,10 @@
 use super::*;
 
-/// The last accepted position of one author chain of a denial's or a
-/// revocation cutoff record's subject (ADR 0055 owner decisions 28 and 33):
-/// its author states exactly what it had admitted, chain by chain, instead of
-/// committing to a map a receiver would have to reconstruct.
-/// `writer_membership_operation_id` absent names the subject's chain in the
-/// enclosing operation's own scope -- its Space-scope chain in a denial, its
-/// channel-authority chain in a channel's cutoff record; present, it names the
-/// subject's writer lane under that membership incarnation in the record's
-/// own channel (owner decision 31). A chain a list leaves out has cutoff 0
-/// (nothing of it is accepted), so a listed chain always keeps at least its
-/// first operation and one set of cutoffs has exactly one encoding.
-///
-/// `last_operation_id` names the chain's operation at `author_seq`, the tip
-/// the author had admitted (ADR 0055 plan slice S46b): a device that forks
-/// its chain signs two operations at one position, and only the tip's
-/// predecessor path tells which of them the author kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomScopedChainCutoff {
-    pub writer_membership_operation_id: Option<RoomOperationId>,
-    pub device_id: DeviceId,
-    pub device_generation: u32,
-    /// The chain's last accepted `author_seq`: an operation of the chain at
-    /// or below it is judged with the permission it had, one above it loses
-    /// that permission.
-    pub author_seq: u64,
-    /// The chain's operation at `author_seq`, the kept tip.
-    pub last_operation_id: RoomOperationId,
-}
-
-impl RoomScopedChainCutoff {
-    /// The chain this cutoff names; a list is strictly ascending by it.
-    #[must_use]
-    pub fn chain(&self) -> (Option<RoomOperationId>, DeviceId, u32) {
-        (
-            self.writer_membership_operation_id,
-            self.device_id,
-            self.device_generation,
-        )
-    }
-
-    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self
-            .writer_membership_operation_id
-            .is_some_and(|membership| membership.as_bytes() == &[0; 32])
-            || self.device_id.as_bytes() == &[0; 32]
-            || self.device_generation == 0
-            || self.author_seq == 0
-            || self.last_operation_id.as_bytes() == &[0; 32]
-        {
-            return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
-        }
-        Ok(())
-    }
-}
-
-/// A denial's or a revocation cutoff record's chain cutoffs: at most
-/// [`ROOM_SCOPED_CHAIN_CUTOFFS`] entries, strictly ascending by
-/// [`RoomScopedChainCutoff::chain`].
-pub type RoomScopedChainCutoffs = BoundedVec<RoomScopedChainCutoff, ROOM_SCOPED_CHAIN_CUTOFFS>;
-
-pub(super) fn validate_chain_cutoffs(
-    cutoffs: &RoomScopedChainCutoffs,
-) -> Result<(), RoomScopedControlShapeError> {
-    let cutoffs = cutoffs.as_slice();
-    for cutoff in cutoffs {
-        cutoff.validate_shape()?;
-    }
-    if cutoffs
-        .windows(2)
-        .any(|pair| pair[0].chain() >= pair[1].chain())
-    {
-        return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
-    }
-    Ok(())
-}
-
 /// Ends a subject's standing in the Space (ADR 0055 owner decision 28): a
 /// kick (`GRANT_REVOKED`) or a leave (`MEMBER_LEFT`) ends the membership
 /// incarnation it names, a ban (`ACCOUNT_BANNED`) names none and holds until
-/// an unban observes it. In the Space scope `cutoffs` lists only the
-/// subject's own Space-scope chains -- no channel id, lane or count, which
-/// only the channel's own [`RoomRevocationCutoffAction`] carries.
+/// an unban observes it. What the subject signed after it is refused by
+/// its signed time (ADR 0066); it names no chain.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedDenialAction {
     pub version: WireVersion,
@@ -90,7 +13,6 @@ pub struct RoomScopedDenialAction {
     /// The membership incarnation a kick or a leave ends: the subject's
     /// `TARGET_INVITE_ACCEPTED` operation.
     pub grant_operation_id: Option<RoomOperationId>,
-    pub cutoffs: RoomScopedChainCutoffs,
     pub ext: OpaqueExtensions,
 }
 
@@ -99,23 +21,6 @@ pub struct RoomObservedUnbanAction {
     pub version: WireVersion,
     pub subject_account_id: AccountId,
     pub observed_ban_ids: BoundedVec<RoomOperationId, ROOM_SCOPED_OBSERVED_BANS>,
-    pub ext: OpaqueExtensions,
-}
-
-/// One channel's cutoff record of a revocation for one of its subjects (ADR
-/// 0055 owner decisions 28 and 33), in that channel's own scope so only its
-/// members ever see it: the subject's channel-authority chains and writer
-/// lanes in this channel, as the record's author had admitted them. The
-/// revocation is a Space-scope denial of the subject, or a loss of something
-/// the subject held: an unassignment or Admin removal of one of its grants, a
-/// deletion or mask reduction of a role it holds, or (plan slice S34c) a
-/// revocation of an access grant of this channel that gave it access.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomRevocationCutoffAction {
-    pub version: WireVersion,
-    pub revocation_id: RoomOperationId,
-    pub subject_account_id: AccountId,
-    pub cutoffs: RoomScopedChainCutoffs,
     pub ext: OpaqueExtensions,
 }
 

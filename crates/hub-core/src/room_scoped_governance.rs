@@ -271,13 +271,6 @@ pub enum SubjectKey {
         channel_id: RoomChannelId,
         epoch_id: ChannelKeyEpochId,
     },
-    /// `RECORD(loss, channel, subject)`: one channel's `REVOCATION_CUTOFF`
-    /// record for one loss and one subject account.
-    Record {
-        loss_operation_id: RoomOperationId,
-        channel_id: RoomChannelId,
-        subject_account_id: AccountId,
-    },
     /// `PIN(channel, message)`: one pinned message, keyed by the pinned
     /// message's create operation id.
     Pin {
@@ -417,15 +410,6 @@ impl SubjectKey {
                 reject_zero_id(channel_id.as_bytes())?;
                 reject_zero_id(epoch_id.as_bytes())
             }
-            Self::Record {
-                loss_operation_id,
-                channel_id,
-                subject_account_id,
-            } => {
-                reject_zero_id(loss_operation_id.as_bytes())?;
-                reject_zero_id(channel_id.as_bytes())?;
-                reject_zero_id(subject_account_id.as_bytes())
-            }
             Self::Pin {
                 channel_id,
                 message_create_operation_id,
@@ -552,14 +536,6 @@ impl Serialize for SubjectKey {
             } => {
                 tuple.serialize_element(&15_u16)?;
                 tuple.serialize_element(&(channel_id, epoch_id))?;
-            }
-            Self::Record {
-                loss_operation_id,
-                channel_id,
-                subject_account_id,
-            } => {
-                tuple.serialize_element(&16_u16)?;
-                tuple.serialize_element(&(loss_operation_id, channel_id, subject_account_id))?;
             }
             Self::Pin {
                 channel_id,
@@ -706,15 +682,6 @@ impl<'de> Deserialize<'de> for SubjectKey {
                         SubjectKey::Epoch {
                             channel_id,
                             epoch_id,
-                        }
-                    }
-                    16 => {
-                        let (loss_operation_id, channel_id, subject_account_id) =
-                            next!(sequence, (RoomOperationId, RoomChannelId, AccountId));
-                        SubjectKey::Record {
-                            loss_operation_id,
-                            channel_id,
-                            subject_account_id,
                         }
                     }
                     17 => {

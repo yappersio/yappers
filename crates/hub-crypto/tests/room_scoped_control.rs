@@ -88,7 +88,6 @@ fn scoped_control_signatures_match_independent_transcripts_and_ed25519_vectors()
         "revoke",
         "leave",
         "unban",
-        "cutoff",
         "access_member",
         "access_role",
         "access_everyone",
@@ -351,8 +350,8 @@ fn target_invite_signatures_bind_actor_target_nonce_window_and_permission_proof(
 }
 
 #[test]
-fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_set() {
-    for name in ["ban", "revoke", "leave", "unban", "cutoff"] {
+fn scoped_control_signature_rejects_rebound_denial_subject_and_observed_set() {
+    for name in ["ban", "revoke", "leave", "unban"] {
         let (device, signed) = signed(name);
         for change_subject in [false, true] {
             let changed = match decode_room_scoped_control_action(&signed).unwrap() {
@@ -362,9 +361,8 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                     } else if body.grant_operation_id.is_some() {
                         body.grant_operation_id = Some(RoomOperationId::from_bytes([20; 32]));
                     } else {
-                        // Admitting nothing of the subject is a different,
-                        // equally valid cutoff list.
-                        body.cutoffs = hub_core::bounded::BoundedVec::new(Vec::new()).unwrap();
+                        // A ban names nothing else to rebind.
+                        continue;
                     }
                     RoomScopedControlAction::denial(&body).unwrap()
                 }
@@ -379,14 +377,6 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                             .unwrap();
                     }
                     RoomScopedControlAction::observed_unban(&body).unwrap()
-                }
-                DecodedRoomScopedControlAction::RevocationCutoff(mut body) => {
-                    if change_subject {
-                        body.subject_account_id = AccountId::from_bytes([20; 32]);
-                    } else {
-                        body.revocation_id = RoomOperationId::from_bytes([20; 32]);
-                    }
-                    RoomScopedControlAction::revocation_cutoff(&body).unwrap()
                 }
                 DecodedRoomScopedControlAction::ChannelAccessGranted(_) => {
                     unreachable!("this regression selects only denial vectors")
@@ -743,7 +733,6 @@ fn print_room_scoped_control_signature_vectors() {
         "revoke",
         "leave",
         "unban",
-        "cutoff",
         "access_member",
         "access_role",
         "access_everyone",

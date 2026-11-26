@@ -266,16 +266,6 @@ pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
 /// is the first count that needs a second varint byte) + that many 32-byte
 /// ban ids = 1 + 32 + 2 + 128 * 32 = 4,131.
 pub const ROOM_OBSERVED_UNBAN_ACTION_BYTES: usize = 1 + 32 + 2 + ROOM_SCOPED_OBSERVED_BANS * 32;
-/// ADR 0055 owner decision 28: bound on the chain cutoffs one denial or one
-/// channel's revocation cutoff record lists -- two chains for every active
-/// device of the subject: its chain in the enclosing scope and, in a channel,
-/// its writer lane under one membership incarnation (owner decision 31).
-pub const ROOM_SCOPED_CHAIN_CUTOFFS: usize = 2 * ACTIVE_DEVICES;
-/// Exact maximum canonical `RoomScopedChainCutoff` (ADR 0055 owner decision
-/// 28, plan slice S46b): Option tag byte + 32-byte writer lane membership
-/// incarnation id + 32-byte device id + maximum u32 varint (5) + maximum u64
-/// varint (10) + 32-byte tip operation id = 112.
-pub const ROOM_SCOPED_CHAIN_CUTOFF_BYTES: usize = 1 + 32 + 32 + 5 + 10 + 32;
 /// P-SPACE-AUTHZ: the most heads each part of an operation's anchor names,
 /// the newest when its author holds more.
 pub const ROOM_SCOPED_ANCHOR_HEADS: usize = 4;
@@ -284,8 +274,8 @@ pub const ROOM_SCOPED_ANCHOR_HEADS: usize = 4;
 /// `ROOM_SCOPED_ANCHOR_HEADS` 32-byte operation ids = 2 * (1 + 4 * 32) = 258.
 pub const ROOM_SCOPED_ANCHOR_BYTES: usize = 2 * (1 + ROOM_SCOPED_ANCHOR_HEADS * 32);
 /// The extension region of a governance action's wrapper (P-SPACE-AUTHZ):
-/// its anchor and its `statement_free` flag, each in its entry's framing,
-/// with room for the small fields a later build adds.
+/// its anchor in its entry's framing, with room for the small fields a later
+/// build adds.
 pub const ROOM_SCOPED_CONTROL_EXTENSION_BYTES: usize =
     ROOM_SCOPED_ANCHOR_BYTES + SMALL_EXTENSION_BYTES;
 /// The most a canonical `RoomScopedControlAction` encodes to: its own body, the one-byte tag
@@ -299,19 +289,8 @@ pub const ROOM_SCOPED_CONTROL_ACTION_BYTES: usize =
 pub const ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES: usize = 1 + 1 + ROOM_SCOPED_ANCHOR_BYTES;
 /// Exact maximum canonical `DENIAL` body (ADR 0055 owner decision 28): V1
 /// byte + closed denial kind byte + 32-byte subject + Option tag byte and
-/// 32-byte membership incarnation + one-byte Postcard varint length prefix
-/// (`ROOM_SCOPED_CHAIN_CUTOFFS`, 64, stays inside the one-byte varint range),
-/// then that many maximal chain cutoffs = 1 + 1 + 32 + 33 + 1 + 64 * 112 =
-/// 7,236.
-pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize =
-    1 + 1 + 32 + 33 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
-/// Exact maximum canonical `REVOCATION_CUTOFF` body, a channel's cutoff
-/// record of one Space revocation for one subject (ADR 0055 owner decisions
-/// 28 and 33): V1 byte + 32-byte revocation id + 32-byte subject + one-byte
-/// length prefix + that many maximal chain cutoffs = 1 + 32 + 32 + 1 + 64 *
-/// 112 = 7,234.
-pub const ROOM_REVOCATION_CUTOFF_ACTION_BYTES: usize =
-    1 + 32 + 32 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
+/// 32-byte membership incarnation = 1 + 1 + 32 + 33 = 67.
+pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize = 1 + 1 + 32 + 33;
 /// ADR 0062 R3: the chain tops one `DEVICE_PAST_FIXED` names. A sibling authors one fix per
 /// removed device and Space, so a removed device's chains past this many in one Space keep
 /// nothing (an accepted residual of the ADR).
@@ -326,16 +305,8 @@ const _: () = assert!(
     "a device's past fix must fit the scoped control body budget"
 );
 const _: () = assert!(
-    ROOM_SCOPED_CHAIN_CUTOFFS < 128,
-    "a chain cutoff list's length prefix must stay one Postcard varint byte"
-);
-const _: () = assert!(
     ROOM_SCOPED_DENIAL_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "denial action must fit the scoped control body budget"
-);
-const _: () = assert!(
-    ROOM_REVOCATION_CUTOFF_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
-    "revocation cutoff record must fit the scoped control body budget"
 );
 const _: () = assert!(
     ROOM_OBSERVED_UNBAN_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,

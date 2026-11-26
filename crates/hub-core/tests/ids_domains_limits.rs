@@ -1062,10 +1062,7 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS, 33);
     assert_eq!(limits::CHANNEL_KEY_EPOCH_ID_BODY_BYTES, 171);
     assert_eq!(limits::CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, 238);
-    assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFFS, 64);
-    assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFF_BYTES, 112);
-    assert_eq!(limits::ROOM_SCOPED_DENIAL_ACTION_BYTES, 7_236);
-    assert_eq!(limits::ROOM_REVOCATION_CUTOFF_ACTION_BYTES, 7_234);
+    assert_eq!(limits::ROOM_SCOPED_DENIAL_ACTION_BYTES, 67);
     assert_eq!(limits::ROOM_OWNERSHIP_OFFERED_ACTION_BYTES, 129);
     assert_eq!(limits::ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES, 97);
     assert_eq!(limits::ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES, 97);
