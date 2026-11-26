@@ -26,6 +26,29 @@ pub struct ConnectedEndpointObservation {
     pub rtt_ms: Option<u32>,
 }
 
+/// The selected route of the live connections to one peer: direct, relayed,
+/// or both, with the relay URLs that served a relay path, and whether any
+/// candidate path is a direct IP path (not only the selected one).
+#[cfg(feature = "swarm-hooks")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointConnectionRoute {
+    pub direct: bool,
+    pub relay: bool,
+    pub any_direct: bool,
+    pub relay_urls: Vec<iroh::RelayUrl>,
+    pub rtt_ms: Option<u32>,
+    pub connection_count: u16,
+}
+
+/// One relay the endpoint names as a home relay, with its current state.
+#[cfg(feature = "swarm-hooks")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointHomeRelay {
+    pub url: iroh::RelayUrl,
+    pub connected: bool,
+    pub last_error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointConnectionSnapshot {
     pub peers: Vec<ConnectedEndpointObservation>,
@@ -179,6 +202,63 @@ impl ConnectionObserver {
             partial,
         }
     }
+
+    #[cfg(feature = "swarm-hooks")]
+    fn route(&self, remote: EndpointId) -> Option<EndpointConnectionRoute> {
+        let handles = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state
+                .entries
+                .iter()
+                .map(|entry| entry.connection.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut route = EndpointConnectionRoute {
+            direct: false,
+            relay: false,
+            any_direct: false,
+            relay_urls: Vec::new(),
+            rtt_ms: None,
+            connection_count: 0,
+        };
+        for handle in handles {
+            let Some(connection) = handle
+                .upgrade()
+                .filter(|connection| connection.close_reason().is_none())
+            else {
+                continue;
+            };
+            if connection.remote_id() != remote {
+                continue;
+            }
+            route.connection_count = route.connection_count.saturating_add(1);
+            let paths = connection.paths();
+            if paths.iter().any(|path| path.is_ip()) {
+                route.any_direct = true;
+            }
+            let Some(selected) = paths.iter().find(|path| path.is_selected()) else {
+                continue;
+            };
+            if selected.is_ip() {
+                route.direct = true;
+            } else if selected.is_relay() {
+                route.relay = true;
+                if let iroh::TransportAddr::Relay(url) = selected.remote_addr()
+                    && !route.relay_urls.contains(url)
+                {
+                    route.relay_urls.push(url.clone());
+                }
+            }
+            let rtt_ms = connection
+                .rtt(selected.id())
+                .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX));
+            route.rtt_ms = match (route.rtt_ms, rtt_ms) {
+                (Some(left), Some(right)) => Some(left.min(right)),
+                (left, right) => left.or(right),
+            };
+        }
+        (route.connection_count > 0).then_some(route)
+    }
 }
 
 /// Current connections of the newly bound endpoint with this local identity.
@@ -187,15 +267,57 @@ impl ConnectionObserver {
 pub fn endpoint_connection_snapshot(
     local_endpoint: EndpointId,
 ) -> Option<EndpointConnectionSnapshot> {
-    let observer = {
-        let mut registries = REGISTRIES
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        registries.retain(|_, observer| observer.strong_count() > 0);
-        registries.get(&local_endpoint)?.upgrade()?
-    };
-    Some(observer.snapshot())
+    Some(observer_for(local_endpoint)?.snapshot())
+}
+
+/// The selected route of this endpoint's live connections to `remote`:
+/// direct, relayed (with the relay URLs), or both. `None` when no connection
+/// is observed.
+#[cfg(feature = "swarm-hooks")]
+#[must_use]
+pub fn endpoint_connection_route(
+    local_endpoint: EndpointId,
+    remote: EndpointId,
+) -> Option<EndpointConnectionRoute> {
+    observer_for(local_endpoint)?.route(remote)
+}
+
+/// [`endpoint_connection_route`] for a protocol-side endpoint id.
+#[cfg(feature = "swarm-hooks")]
+#[must_use]
+pub fn endpoint_connection_route_to(
+    local_endpoint: EndpointId,
+    remote: hub_core::ids::IrohEndpointId,
+) -> Option<EndpointConnectionRoute> {
+    let remote = EndpointId::from_bytes(remote.as_bytes()).ok()?;
+    endpoint_connection_route(local_endpoint, remote)
+}
+
+/// The home relays the endpoint currently names, connected or not.
+#[cfg(feature = "swarm-hooks")]
+#[must_use]
+pub fn endpoint_home_relays(endpoint: &iroh::Endpoint) -> Vec<EndpointHomeRelay> {
+    use iroh::Watcher;
+
+    endpoint
+        .home_relay_status()
+        .get()
+        .into_iter()
+        .map(|status| EndpointHomeRelay {
+            url: status.url().clone(),
+            connected: status.is_connected(),
+            last_error: status.last_error().map(ToString::to_string),
+        })
+        .collect()
+}
+
+fn observer_for(local_endpoint: EndpointId) -> Option<Arc<ConnectionObserver>> {
+    let mut registries = REGISTRIES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    registries.retain(|_, observer| observer.strong_count() > 0);
+    registries.get(&local_endpoint)?.upgrade()
 }
 
 /// The protocols whose open connections a relay change must not break while they run on
@@ -294,6 +416,104 @@ mod tests {
                 .await
                 .unwrap();
         (outgoing.unwrap(), accepted)
+    }
+
+    #[cfg(feature = "swarm-hooks")]
+    #[tokio::test]
+    async fn a_direct_connection_maps_to_a_direct_route() {
+        let client = endpoint(0x8e).await;
+        let server = endpoint(0x8f).await;
+        server.set_alpns(vec![b"route/direct".to_vec()]);
+        let (outgoing, incoming) = connect(&client, &server, b"route/direct").await;
+        let route = endpoint_connection_route(client.id(), server.id())
+            .expect("the direct connection is observed");
+        assert!(route.direct);
+        assert!(!route.relay);
+        assert!(route.any_direct);
+        assert!(route.relay_urls.is_empty());
+        assert_eq!(route.connection_count, 1);
+        assert!(
+            endpoint_connection_route_to(
+                client.id(),
+                hub_core::ids::IrohEndpointId::from_bytes(*server.id().as_bytes())
+            )
+            .is_some()
+        );
+        outgoing.close(VarInt::from_u32(0), b"done");
+        drop(incoming);
+        client.close().await;
+        server.close().await;
+    }
+
+    #[cfg(feature = "swarm-hooks")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_relayed_connection_maps_to_the_relay_url_and_home() {
+        use iroh::test_utils::run_relay_server;
+
+        let (_map, url, relay_server) = run_relay_server().await.expect("start a local test relay");
+        let choice = crate::RelayChoice::Custom(
+            crate::CustomRelays::parse(&[url.as_str()]).expect("the test relay URL"),
+        );
+        let bind = |marker: u8| {
+            let choice = choice.clone();
+            async move {
+                crate::EndpointConfig::new(
+                    SecretKey::from_bytes(&[marker; 32]),
+                    EndpointMode::RelayOnly,
+                )
+                .relays(choice)
+                .insecure_test_relays()
+                .test_lan_bindings(Vec::new())
+                .test_pkarr_relays(Vec::new())
+                .bind()
+                .await
+                .expect("bind a relay-only endpoint")
+            }
+        };
+        let client = bind(0x8c).await;
+        let server = bind(0x8d).await;
+        timeout(Duration::from_secs(30), async {
+            tokio::join!(client.online(), server.online())
+        })
+        .await
+        .expect("both relay-only endpoints come online");
+        let alpn: &'static [u8] = b"route/relay";
+        server.set_alpns(vec![alpn.to_vec()]);
+        let (outgoing, incoming) = connect(&client, &server, alpn).await;
+        let route = match timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(route) = endpoint_connection_route(client.id(), server.id()) {
+                    return route;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        {
+            Ok(route) => route,
+            Err(_) => panic!(
+                "the relayed connection is not observed: snapshot {:?}",
+                endpoint_connection_snapshot(client.id())
+            ),
+        };
+        assert!(route.relay, "selected path is relay: {route:?}");
+        assert!(!route.direct, "selected path is not direct: {route:?}");
+        assert!(!route.any_direct, "relay-only has no IP path: {route:?}");
+        assert!(
+            route.relay_urls.iter().any(|relay| relay == &url),
+            "the selected relay URL is reported: {:?}",
+            route.relay_urls
+        );
+        let home = endpoint_home_relays(&client);
+        assert!(
+            home.iter().any(|relay| relay.url == url && relay.connected),
+            "the test relay is the home relay: {home:?}"
+        );
+        outgoing.close(VarInt::from_u32(0), b"done");
+        drop(incoming);
+        client.close().await;
+        server.close().await;
+        relay_server.shutdown().await.expect("stop the test relay");
     }
 
     #[tokio::test]

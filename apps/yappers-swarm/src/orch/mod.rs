@@ -17,9 +17,11 @@ mod mirror;
 mod moderation;
 mod plan;
 pub(crate) mod procs;
+pub mod relay_route_role;
 mod report;
 mod resources;
 mod spam;
+pub mod speed;
 mod verify;
 mod voice;
 mod voice_policy;
@@ -32,7 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
 use self::{
@@ -187,6 +189,9 @@ pub struct SwarmArgs {
     /// Overrides `network.mode`: `public` or `local_only`.
     #[arg(long)]
     pub network: Option<String>,
+    /// Overrides `space_relay`: the public relay the `relay_route` probe pins.
+    #[arg(long)]
+    pub space_relay: Option<String>,
     /// Overrides `network.pkarr`: `local` (the run's own pkarr relay, the
     /// default) or `public` (the operator's).
     #[arg(long, value_parser = ["local", "public"])]
@@ -241,6 +246,18 @@ pub struct SwarmArgs {
         conflicts_with_all = ["smoke", "spam_smoke", "faults", "chaos", "mirror_smoke", "plan_only"]
     )]
     pub infra_off: bool,
+    /// The file download speed probe (`speed --role seed|fetch ...`).
+    #[command(subcommand)]
+    pub command: Option<SwarmCommand>,
+}
+
+/// The orchestrator's subcommands.
+#[derive(Clone, Debug, Subcommand)]
+pub enum SwarmCommand {
+    /// Measure one file's download from one to four seeders over a real network.
+    Speed(speed::SpeedArgs),
+    /// Prove one Space's real relay route across two machines.
+    RelayRoute(relay_route_role::RoleArgs),
 }
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -525,7 +542,21 @@ fn validate_coverage(config: &Config, infra_off: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The relay-route probe needs a public network: loopback has no relays.
+fn relay_route_network_ok(config: &Config) -> Result<(), String> {
+    if config.coverage.contains(&56) && config.local_only() {
+        return Err("coverage rank 56 (relay-route) requires --network public".to_owned());
+    }
+    Ok(())
+}
+
 async fn run(args: SwarmArgs) -> ExitCode {
+    if let Some(command) = args.command.clone() {
+        return match command {
+            SwarmCommand::Speed(speed) => speed::run(speed).await,
+            SwarmCommand::RelayRoute(role) => relay_route_role::run(role).await,
+        };
+    }
     if let [before, after] = args.compare_scaling.as_slice() {
         return compare_scaling(before, after);
     }
@@ -600,6 +631,13 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     if let Some(network) = &args.network {
         config.network.mode.clone_from(network);
+    }
+    if let Some(space_relay) = &args.space_relay {
+        config.space_relay.clone_from(space_relay);
+    }
+    if let Err(message) = relay_route_network_ok(&config) {
+        eprintln!("{message}");
+        return ExitCode::from(2);
     }
     if let Some(pkarr) = &args.pkarr {
         config.network.pkarr.clone_from(pkarr);

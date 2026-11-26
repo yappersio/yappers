@@ -38,6 +38,7 @@ use std::{
         Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 /// Skip the composer's pacing refusal (see the module doc).
@@ -199,6 +200,120 @@ pub fn relationship_lane_evidence(
 /// Whether this process skips the refusal `flag` names.
 pub(crate) fn skips(flag: u8) -> bool {
     modified_client() & flag != 0
+}
+
+/// One sample of a running attachment swarm: the GETs in flight and the
+/// bytes they cover but have not received yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmSample {
+    pub elapsed_ms: u64,
+    pub gets: u32,
+    pub window_bytes: u64,
+}
+
+struct SwarmTrace {
+    last_ms: u64,
+    samples: Vec<SwarmSample>,
+    enabled: bool,
+}
+
+static SWARM_TRACE: Mutex<Option<SwarmTrace>> = Mutex::new(None);
+
+/// Starts a fresh in-flight trace for the next fetch this process runs.
+pub fn start_swarm_trace() {
+    *SWARM_TRACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(SwarmTrace {
+        last_ms: 0,
+        samples: Vec::new(),
+        enabled: true,
+    });
+}
+
+/// Records the swarm's state at `elapsed`; at most one sample per 25 ms.
+pub(crate) fn note_swarm_state(elapsed: Duration, gets: usize, window_bytes: u64) {
+    let mut trace = SWARM_TRACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(trace) = trace.as_mut().filter(|trace| trace.enabled) else {
+        return;
+    };
+    let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    if !trace.samples.is_empty() && elapsed_ms < trace.last_ms.saturating_add(25)
+        || trace.samples.len() >= 2_000
+    {
+        return;
+    }
+    trace.last_ms = elapsed_ms;
+    trace.samples.push(SwarmSample {
+        elapsed_ms,
+        gets: u32::try_from(gets).unwrap_or(u32::MAX),
+        window_bytes,
+    });
+}
+
+/// The samples of the last traced fetch, and stops tracing.
+#[must_use]
+pub fn swarm_trace() -> Vec<SwarmSample> {
+    let mut trace = SWARM_TRACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(trace) = trace.as_mut() else {
+        return Vec::new();
+    };
+    trace.enabled = false;
+    trace.samples.clone()
+}
+
+/// The path a DM file fetch used: direct, relayed, or both over its sources,
+/// and the least round trip seen on a selected path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmTransferPath {
+    pub direct: bool,
+    pub relayed: bool,
+    pub rtt_ms: Option<u32>,
+}
+
+static DM_TRANSFER_PATH: Mutex<Option<DmTransferPath>> = Mutex::new(None);
+
+/// Clears the path the last DM fetch used.
+pub fn reset_dm_transfer_path() {
+    *DM_TRANSFER_PATH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+/// The path the last DM fetch used, when one finished.
+#[must_use]
+pub fn dm_transfer_path() -> Option<DmTransferPath> {
+    *DM_TRANSFER_PATH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Notes the selected path and its round trip after a DM source delivered.
+pub(crate) fn note_dm_transfer(connection: &iroh::endpoint::Connection) {
+    let paths = connection.paths();
+    let selected = paths.iter().find(|path| path.is_selected());
+    let rtt = selected
+        .as_ref()
+        .and_then(|path| connection.rtt(path.id()))
+        .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX));
+    let mut guard = DM_TRANSFER_PATH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stats = guard.get_or_insert_default();
+    match &selected {
+        Some(path) if path.is_ip() => stats.direct = true,
+        Some(path) if path.is_relay() => stats.relayed = true,
+        _ => {}
+    }
+    stats.rtt_ms = match (stats.rtt_ms, rtt) {
+        (Some(known), Some(new)) => Some(known.min(new)),
+        (known, new) => known.or(new),
+    };
 }
 
 static CORRUPT_BACKUP_OFFERS: AtomicBool = AtomicBool::new(false);
@@ -536,3 +651,18 @@ pub fn effective_space_relays(
 mod network_restart;
 pub(crate) use network_restart::fail_network_start;
 pub use network_restart::{arm_network_start_failure, network_start_attempts};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_trace_sample_is_kept() {
+        start_swarm_trace();
+        note_swarm_state(Duration::from_millis(5), 1, 64 * 1024);
+        let samples = swarm_trace();
+        assert_eq!(samples.len(), 1, "a fast first sample is not skipped");
+        assert_eq!(samples[0].gets, 1);
+        assert_eq!(samples[0].window_bytes, 64 * 1024);
+    }
+}
