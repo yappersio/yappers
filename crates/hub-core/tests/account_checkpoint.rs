@@ -395,9 +395,9 @@ fn checkpoint_rides_the_account_operation_payload_and_an_older_reader_stores_it_
         payload
     );
     // A build that does not know the kind yet reads the same bytes as an unknown kind.
-    encoded[1] = 22;
+    encoded[1] = 127;
     assert!(matches!(
         decode_canonical_body::<AccountOperationPayload>(&encoded),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(22)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(127)))
     ));
 }
