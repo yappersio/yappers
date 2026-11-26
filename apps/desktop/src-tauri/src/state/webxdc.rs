@@ -861,9 +861,9 @@ impl DesktopState {
             .channel_app_pin(room_id, channel_id)
             .map_err(super::scoped_spaces::map_scoped_room_error)?
         {
-            let reason = if pin.ledger && change.reset_state {
+            let reason = if pin.flags.is_ledger() && change.reset_state {
                 Some(hub_app::ScopedRejectReason::LedgerModeEpochDenied)
-            } else if !change.reset_state && pin.ledger != change.ledger {
+            } else if !change.reset_state && pin.flags.is_ledger() != change.ledger {
                 Some(hub_app::ScopedRejectReason::LedgerModeChangeDenied)
             } else {
                 None
@@ -893,7 +893,16 @@ impl DesktopState {
             name: change.name,
             icon_hash: change.icon_hash,
             reset_state: change.reset_state,
-            ledger: change.ledger,
+            // A ledger pin names a host key: the current pin's, until the host key lane
+            // gives this device its own.
+            flags: if change.ledger {
+                hub_core::room_app_controls::RoomChannelAppFlags::LEDGER
+            } else {
+                hub_core::room_app_controls::RoomChannelAppFlags::OFF
+            },
+            host_key: None,
+            delegates: Vec::new(),
+            carry: None,
         };
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -1291,6 +1300,7 @@ fn probe_record(
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
+        mode: Default::default(),
     })
 }
 

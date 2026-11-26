@@ -655,7 +655,7 @@ impl WebxdcAppRoomPinDto {
             bundle_hash: data_encoding::HEXLOWER.encode(&pin.bundle_hash),
             bundle_bytes: pin.size,
             state_epoch: pin.state_epoch,
-            ledger: pin.ledger,
+            ledger: pin.flags.is_ledger(),
             pinned_by: crate::state::encode_id(pin.pinned_by.as_bytes()),
             pinned_at_ms: pin.pinned_at_ms,
             instance: bundle.as_ref().map(|(instance, _, _)| instance.clone()),
@@ -984,6 +984,10 @@ pub(crate) async fn webxdc_remove_instance(
         .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
     if state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record)) {
         return Err(CommandError::from_code("chat_locked"));
+    }
+    // Review 5.8: an app room's Yapp follows its pin and is never removed from one device.
+    if matches!(record.place, hub_store::WebxdcPlace::AppRoom { .. }) {
+        return Err(CommandError::from_code("webxdc_invalid_request"));
     }
     if status_slot().runner.status().instance.as_deref() == Some(instance.as_str()) {
         let _ = status_slot().runner.close(&app).await;

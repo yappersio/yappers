@@ -81,7 +81,14 @@ fn pin_request(
         name: "Game".to_owned(),
         icon_hash: None,
         reset_state,
-        ledger,
+        flags: if ledger {
+            hub_core::room_app_controls::RoomChannelAppFlags::LEDGER
+        } else {
+            hub_core::room_app_controls::RoomChannelAppFlags::OFF
+        },
+        host_key: ledger.then_some([9; 32]),
+        delegates: Vec::new(),
+        carry: None,
     }
 }
 
@@ -513,7 +520,15 @@ async fn ledger_order_and_sender_cannot_be_forged() {
     .unwrap();
     bob.app
         .scoped_rooms()
-        .author_app_update(&bob.device, room_id, channel_id, lane_id, &forged, 2_400)
+        .author_app_object(
+            &bob.device,
+            room_id,
+            channel_id,
+            lane_id,
+            hub_core::channel_publication::ChannelPublicationKind::APP_UPDATE,
+            &forged,
+            2_400,
+        )
         .expect("the modified client signs");
     import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
     let owner_app = owner
@@ -536,7 +551,7 @@ async fn ledger_order_and_sender_cannot_be_forged() {
         .unwrap();
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].payload, br#"{"points":5}"#);
-    assert_eq!(delivered[0].ledger_time_ms, Some(2_200));
+    assert!(!delivered[0].carry);
     let address = hub_crypto::WebxdcAddressKey::for_instance_salt(&owner_app.salt);
     assert_eq!(
         delivered[0].sender.addr,

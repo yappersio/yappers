@@ -265,7 +265,6 @@ fn hold_instance(account: &TestAccount, room_id: RoomId, channel_id: RoomChannel
             bundle_hash: [3; 32],
             bundle_create: RoomOperationId::from_bytes([4; 32]),
             bundle_origin: RoomOperationId::from_bytes([5; 32]),
-            ledger: false,
         },
         salt: [6; 32],
         manifest_name: "Board".to_owned(),
@@ -284,6 +283,7 @@ fn hold_instance(account: &TestAccount, room_id: RoomId, channel_id: RoomChannel
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
+        mode: Default::default(),
     };
     let key = hub_crypto::WebxdcStorageKey::for_device(&account.device);
     account
