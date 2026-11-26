@@ -73,7 +73,6 @@ pub(crate) fn text_of_bytes(prefix: &str, bytes: usize) -> String {
     text
 }
 
-/// Drives the permission worker and its trailing admission pass in synchronous fixtures.
 thread_local! {
     /// Test-only: authoring skips its own content check, as a modified
     /// client would, so a test can sign what an honest device refuses and
@@ -82,6 +81,7 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
+/// Drives the permission worker and its trailing admission pass in synchronous fixtures.
 pub(super) fn finish_deferred_index(app: &Arc<HubApp>, room: RoomId) {
     let lock = app.scoped_rooms().room_owner(room).unwrap();
     for _ in 0..128 {

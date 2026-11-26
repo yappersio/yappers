@@ -269,8 +269,12 @@ fn a_kick_holder_cannot_kick_an_admin_even_with_valid_kick_authority() {
     }
 }
 
+/// ADR 0066 section 2: a message the kicked member's stale device signs
+/// past the kick's window is refused. A message it dates before the kick is
+/// not refused by the signed-time rule (see the ADR's "Open": a lane has no
+/// witness yet); this test proves the window, not a backdate bound.
 #[test]
-fn a_backdated_message_cannot_cross_an_observed_kick_cutoff() {
+fn a_message_signed_past_the_kick_window_is_refused() {
     let w = World::new();
     let kept = w.send(ACTOR, "g1 observed before kick", 2000);
     w.copy_to_all(ACTOR);

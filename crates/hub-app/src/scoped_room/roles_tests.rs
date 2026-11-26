@@ -3314,6 +3314,63 @@ fn a_late_tombstone_dated_before_its_target_is_refused_in_every_arrival_order() 
     );
 }
 
+/// ADR 0066 section 7: the owner voids a kick it regrets. The kicked
+/// member's membership and what its stale device posted after the kick
+/// stand again, whether a member holds the void before or after the post.
+#[test]
+fn the_owners_void_restores_a_kicked_members_posts_in_every_arrival_order() {
+    let owner = TestAccount::create("void-owner");
+    let bob = TestAccount::create("void-bob");
+    let early = TestAccount::create("void-early");
+    let late = TestAccount::create("void-late");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob, &early, &late], 1_000);
+    let rooms = bob.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+        .unwrap();
+    let kick = owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob_account, 2_000)
+        .expect("kick bob");
+    let after = rooms
+        .send_text(bob.device(), room_id, general, "after the kick", 400_000)
+        .unwrap()
+        .operation_id;
+    let lane = lane_of(&bob, room_id, general, bob_account);
+    // `early` takes the kick and the post before the void.
+    import_space(&owner, &early, room_id);
+    import_scope(&bob, &early, room_id, lane);
+    assert!(refused(standing_of(&early, room_id, after)));
+    assert!(matches!(
+        bob.app
+            .scoped_rooms()
+            .void_loss(bob.device(), room_id, kick, 500_000),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::LossVoidNotOwner
+        )) | Err(ScopedRoomError::NotSpaceMember { .. })
+    ));
+    owner
+        .app
+        .scoped_rooms()
+        .void_loss(owner.device(), room_id, kick, 500_000)
+        .expect("the owner voids the kick");
+    import_space(&owner, &early, room_id);
+    import_space(&owner, &late, room_id);
+    import_scope(&bob, &late, room_id, lane);
+    import_scope(&bob, &owner, room_id, lane);
+    for holder in [&owner, &early, &late] {
+        assert!(space_state(holder, room_id).is_member(bob_account));
+        assert_eq!(
+            standing_of(holder, room_id, after),
+            EFFECTIVE,
+            "the void did not restore"
+        );
+    }
+    assert_same_everywhere(&[&owner, &early, &late], room_id, &[after], "void");
+}
+
 /// A loss takes only the bits it took: after an Everyone reduction that
 /// drops `attach_files`, a member's later text post still stands.
 #[test]

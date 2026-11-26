@@ -42,6 +42,9 @@ pub struct ScopedModerationLogRow {
     pub channel_id: Option<RoomChannelId>,
     pub target_operation_id: Option<RoomOperationId>,
     pub role_id: Option<RoomOperationId>,
+    /// ADR 0066 section 7: whether the local account, the Space's owner,
+    /// may void this loss.
+    pub voidable: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +101,7 @@ fn row(operation: &SignedRoomScopedOperation) -> ScopedModerationLogRow {
         channel_id: body.scope.channel_id,
         target_operation_id: None,
         role_id: None,
+        voidable: false,
     }
 }
 
@@ -363,6 +367,7 @@ impl ScopedRoomUseCases {
             return Ok(None);
         };
         let mut entry = row(operation);
+        let action_kind = action.clone();
         entry.action = match action {
             Action::Denial(value) if value.kind == RoomScopedDenialKind::GRANT_REVOKED => {
                 entry.target_account_id = Some(value.subject_account_id);
@@ -452,6 +457,15 @@ impl ScopedRoomUseCases {
                 "member_purged"
             }
             Action::ContentPruned(_) => "content_pruned",
+            // ADR 0066 section 7: a mask change can take bits from every
+            // member, and the owner's void names the loss it undoes.
+            Action::SpaceEveryonePermissionsSet(_)
+            | Action::ChannelPermissionOverrideSet(_)
+            | Action::CategoryPermissionOverrideSet(_) => "permissions_changed",
+            Action::LossVoided(value) => {
+                entry.target_operation_id = Some(value.loss_operation_id);
+                "loss_voided"
+            }
             Action::ChannelSlowModeSet(_) => "slow_mode_set",
             Action::NewMemberWaitSet(_) => "new_member_wait_set",
             // Soundboard: a sound pack record names its sound, the add's own
@@ -484,6 +498,9 @@ impl ScopedRoomUseCases {
         } else if !state.is_effective(entry.operation_id) {
             entry.status = "without_effect";
             entry.reason = Some("rules_without_effect");
+        } else {
+            entry.voidable =
+                state.owner_account_id() == Some(local) && hub_room::is_voidable(&action_kind);
         }
         Ok(Some(entry))
     }

@@ -331,6 +331,56 @@ impl ScopedRoomUseCases {
         self.author_space_setting(device, room_id, &control, invalidations, now_ms)
     }
 
+    /// ADR 0066 section 7: the Space owner voids the loss
+    /// `loss_operation_id` -- a kick, a ban, a role or Admin removal, a role
+    /// or mask reduction, an access revocation -- which then takes nothing
+    /// on any member, as if never signed. Refused for anyone but the owner,
+    /// and for a member's own leave or an ownership acceptance.
+    pub fn void_loss(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        loss_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        if state.owner_account_id() != Some(self.local_account_id()?) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::LossVoidNotOwner,
+            ));
+        }
+        let loss = authoring::find_scope_operation(
+            self.app.store(),
+            authoring::space_scope(room_id),
+            loss_operation_id,
+        )?
+        .and_then(|operation| {
+            hub_core::room_scoped_control::decode_room_scoped_control_action(&operation).ok()
+        });
+        if !loss.is_some_and(|action| hub_room::is_voidable(&action)) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::LossNotVoidable,
+            ));
+        }
+        let action = hub_core::room_scoped_control::RoomLossVoidedAction {
+            version: WireVersion::new(),
+            loss_operation_id,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::loss_voided(&action)?;
+        let mut invalidations = vec![
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::Space { room_id },
+        ];
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
+            invalidations.push(StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            });
+        }
+        self.author_space_setting(device, room_id, &control, invalidations, now_ms)
+    }
+
     /// The body of [`Self::update_channel`] and [`Self::archive_channel`]:
     /// under the room lock, refuses per the module doc, a deleted channel
     /// before a missing permission -- `denied` naming the reducer's own
