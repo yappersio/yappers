@@ -1260,7 +1260,7 @@ mod tests {
         let secrets = mnemonic.derive_restore_rendezvous().unwrap();
         let key = secrets.locator_key();
         let packet = secrets
-            .sign_locator_packet(&body, &mut hub_crypto::OsEntropy)
+            .sign_locator_packet(&body, 0, &mut hub_crypto::OsEntropy)
             .unwrap();
         let registry = MemoryShortCodeRegistry::default();
         registry.publish_packet(&packet).await.unwrap();

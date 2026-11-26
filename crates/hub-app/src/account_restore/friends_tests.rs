@@ -1004,7 +1004,7 @@ async fn a_root_device_hands_each_friend_one_grant_that_the_friend_keeps() {
     assert_eq!(
         kept,
         secrets(ALICE_WORDS)
-            .grant_for_until(bob.account_id, kept.expires_at_ms)
+            .grant_for_until(bob.account_id, kept.expires_at_ms, 0)
             .unwrap()
     );
     assert_ne!(&kept.locator_key, alice.account_id.as_bytes());
@@ -1041,7 +1041,7 @@ async fn a_keystore_root_signs_the_due_grants_at_the_start_and_only_while_one_is
         held_by_bob(&bob, &alice),
         Some(
             secrets(ALICE_WORDS)
-                .grant_for_until(bob.account_id, kept.expires_at_ms)
+                .grant_for_until(bob.account_id, kept.expires_at_ms, 0)
                 .unwrap()
         )
     );
@@ -1206,6 +1206,136 @@ async fn an_owner_who_removes_a_friend_does_not_renew_the_restore_grant() {
     );
 }
 
+/// Round 3: an unfriend or a block revokes the former friend's grant at the owner's next grant
+/// pass. The account moves to the next seal generation and parks its locator key at it, so a
+/// restore from the words alone -- after every device is gone -- seals its locator for the
+/// current friends only: the former friend's kept grant never opens it, even long before the
+/// grant expires, while a current friend whose grant was renewed 120 days earlier finds the
+/// restore and its hint is admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_former_friend_cannot_open_a_later_restore_locator_but_a_current_one_can() {
+    for block in [false, true] {
+        let Friends { alice, bob } = friends().await;
+        let root = alice_root(&alice);
+        let mut issuer = GrantIssuer::prepare(&alice.app, alice.account_id, &root).unwrap();
+        let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 2_000);
+        try_deliver(&alice, &bob, &queued[0]).unwrap();
+        // Bob keeps the grant whatever happens next: he never runs his own prune.
+        let kept = held_by_bob(&bob, &alice).unwrap();
+        assert_eq!(kept.generation, 0);
+        if block {
+            alice
+                .app
+                .friend_private_decisions()
+                .block(&alice.device, bob.account_id, 3_300)
+                .unwrap();
+        } else {
+            alice
+                .app
+                .friend_private_decisions()
+                .remove_friend(&alice.device, bob.account_id, 3_300)
+                .unwrap();
+        }
+        assert!(GrantIssuer::prepare(&alice.app, alice.account_id, &root).is_none());
+        assert_eq!(
+            alice.app.store().restore_seal_generation().unwrap(),
+            1,
+            "block={block}: the next grant pass moves to a new generation"
+        );
+        let parked = alice
+            .app
+            .store()
+            .restore_parked_packet()
+            .unwrap()
+            .expect("the new generation is parked");
+
+        // Every device of Alice is gone; a new one restores from her words alone.
+        let registry: Arc<dyn ShortCodeRegistry> = Arc::new(MemoryShortCodeRegistry::default());
+        registry.publish_packet(&parked).await.unwrap();
+        let claimant = hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[0x66; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let words = secrets(ALICE_WORDS);
+        let (_, generation) = crate::account_restore::runtime::publish_locator(
+            registry.as_ref(),
+            &words,
+            &claimant,
+            (
+                words.account_id(),
+                IrohEndpointId::from_bytes(*claimant.id().as_bytes()),
+            ),
+            [7; 32],
+            RESTORE_LOCATOR_LIFETIME_MS,
+            None,
+        )
+        .await
+        .expect("the locator was published");
+        assert_eq!(generation, 1, "the restore seals at the parked generation");
+        assert!(kept.expires_at_ms > unix_now_ms_saturating());
+        assert!(
+            live_locator(Arc::clone(&registry), &kept).await.is_err(),
+            "block={block}: the former friend learns nothing of the restore"
+        );
+
+        // A current friend, its grant last renewed 120 days ago, finds the restore.
+        let now = unix_now_ms_saturating();
+        let renewed_at = now - 120 * 24 * 60 * 60 * 1_000;
+        let current = words
+            .grant_for_until(
+                peer(9),
+                renewed_at + hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS,
+                1,
+            )
+            .unwrap();
+        let locator = live_locator(Arc::clone(&registry), &current)
+            .await
+            .unwrap()
+            .expect("a current friend opens the locator");
+        assert_eq!(locator.account_id, alice.account_id);
+        let hint = holder_hint(
+            &current,
+            &locator,
+            endpoint_id(0x67),
+            (
+                DirectAddresses::new(vec![]).unwrap(),
+                RelayUrls::new(vec![]).unwrap(),
+            ),
+        );
+        assert!(words.verify_holder_hint(&hint, locator.claimant_endpoint_id, now));
+        claimant.close().await;
+    }
+}
+
+/// A friend that looks the locator key up while no restore runs republishes the owner's
+/// parked record, so it stays on the relays after the owner's last device went silent.
+#[tokio::test]
+async fn a_friend_republishes_the_parked_record_it_finds() {
+    let words = secrets(ALICE_WORDS);
+    let grant = words.grant_for(peer(9)).unwrap();
+    let parked = words
+        .sign_generation_packet(0, unix_now_ms_saturating())
+        .unwrap();
+    let registry = Arc::new(CountingRegistry::default());
+    registry.memory.publish_packet(&parked).await.unwrap();
+    let published = registry.published.load(AtomicOrdering::SeqCst);
+    assert_eq!(
+        live_locator(Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>, &grant)
+            .await
+            .unwrap(),
+        None,
+        "a parked record is no restore"
+    );
+    assert_eq!(
+        registry.published.load(AtomicOrdering::SeqCst),
+        published + 1,
+        "the friend republished it"
+    );
+}
+
 /// An expired grant is renewed while the friendship lasts.
 #[tokio::test]
 async fn an_expired_grant_is_renewed_for_a_current_friend() {
@@ -1230,6 +1360,7 @@ async fn an_expired_grant_is_renewed_for_a_current_friend() {
 struct CountingRegistry {
     memory: MemoryShortCodeRegistry,
     lookups: AtomicUsize,
+    published: AtomicUsize,
     hangs: bool,
 }
 
@@ -1268,6 +1399,17 @@ impl ShortCodeRegistry for CountingRegistry {
             return Box::pin(std::future::pending());
         }
         self.memory.resolve_packet(key)
+    }
+
+    fn publish_packet<'a>(
+        &'a self,
+        packet: &'a [u8],
+    ) -> hub_net::short_code_registry::ShortCodeRegistryFuture<
+        'a,
+        Result<hub_net::short_code_registry::ShortCodePublishReport, ShortCodeRegistryError>,
+    > {
+        self.published.fetch_add(1, AtomicOrdering::SeqCst);
+        self.memory.publish_packet(packet)
     }
 }
 
@@ -1546,6 +1688,7 @@ async fn publish_live_locator(registry: &dyn ShortCodeRegistry, claimant: &IrohE
         ),
         [7; 32],
         RESTORE_LOCATOR_LIFETIME_MS,
+        None,
     )
     .await
     .expect("the locator was published");

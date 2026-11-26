@@ -166,8 +166,9 @@ pub use recovery::{
     verify_recovery_claim_page_proof, verify_recovery_probe_proof,
 };
 pub use restore_rendezvous::{
-    RestoreRendezvousSecrets, SealedRendezvousGrant, open_rendezvous_grant, open_restore_locator,
-    restore_holder_proof, seal_rendezvous_grant, verify_restore_rendezvous_grant,
+    RestoreRecordKind, RestoreRendezvousSecrets, SealedRendezvousGrant, open_rendezvous_grant,
+    open_restore_locator, restore_holder_proof, restore_record_kind, seal_rendezvous_grant,
+    verify_restore_rendezvous_grant,
 };
 pub use room_join_link::{
     RoomJoinLinkKey, RoomJoinLinkSeal, RoomJoinLinkSealScope, open_join_link_key,

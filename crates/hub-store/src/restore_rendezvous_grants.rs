@@ -9,9 +9,14 @@
 //!   grant goes once its owner is no longer an accepted, unblocked contact
 //!   ([`Store::prune_restore_rendezvous_grants_held`]). This device looks a friend's restore
 //!   locator up only with the grant held here.
-//! - `restore_rendezvous_grants_sent`, keyed by contact account: the locator key of the grant
-//!   this device queued for that contact, so a grant goes once per friendship, again only when
-//!   the key changes, and again after the contact is forgotten and accepted anew.
+//! - `restore_rendezvous_grants_sent`, keyed by contact account: the expiry of the grant this
+//!   device queued for that contact, so a grant goes once per friendship, again before it
+//!   expires, and again after the contact is forgotten and accepted anew. Two short keys beside
+//!   the contact rows hold the account's current seal generation ([`SEAL_GENERATION_KEY`]) and
+//!   the signed packet that parks the locator key at it ([`PARKED_PACKET_KEY`]). An unfriend or
+//!   block of a granted contact moves the account to the next generation and forgets every sent
+//!   row, so each remaining friend is sent a grant of the new generation
+//!   ([`Store::rotate_restore_seal_generation`]).
 //!
 //! Each holds one row per contact under [`MAX_RESTORE_RENDEZVOUS_GRANTS`]. A row that does not
 //! read back is treated as absent: at worst a grant is sent again or a lookup is skipped.
@@ -29,8 +34,13 @@ pub const MAX_RESTORE_RENDEZVOUS_GRANTS: usize = 4 * hub_core::limits::MAX_RELAT
 
 const HELD_VALUE_VERSION: u16 = 2;
 /// version(2) + holder(32) + device(32) + generation(4) + locator key(32) + expiry(8)
-/// + two sealed secrets, each an encapsulated key (32) and a ciphertext (48).
-const HELD_VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 8 + 2 * (32 + 48);
+/// + seal generation(4) + two sealed secrets, each an encapsulated key (32) and a
+/// ciphertext (48).
+const HELD_VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 8 + 4 + 2 * (32 + 48);
+/// The sent table's row of the account's current seal generation (never a 32-byte contact key).
+const SEAL_GENERATION_KEY: &[u8] = b"seal-generation";
+/// The sent table's row of the signed packet parking the locator key at that generation.
+const PARKED_PACKET_KEY: &[u8] = b"parked-packet";
 
 impl Store {
     /// The sealed grant `owner` gave the local account `local`, if this store holds one.
@@ -203,6 +213,92 @@ impl Store {
         Ok(true)
     }
 
+    /// The account's current restore seal generation (0 before any revocation).
+    pub fn restore_seal_generation(&self) -> StoreResult<u32> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+        Ok(table
+            .get(SEAL_GENERATION_KEY)?
+            .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
+            .map_or(0, u32::from_be_bytes))
+    }
+
+    /// Revokes every grant sent so far: moves the account to the next seal generation (the
+    /// last one stays), forgets every sent row so each remaining friend is sent a grant of the
+    /// new generation, and drops the parked packet of the old one. Returns the new generation.
+    pub fn rotate_restore_seal_generation(&self) -> StoreResult<u32> {
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        let next = {
+            let mut table = write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+            let current = table
+                .get(SEAL_GENERATION_KEY)?
+                .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
+                .map_or(0, u32::from_be_bytes);
+            let next = current
+                .saturating_add(1)
+                .min(hub_core::restore_locator::RESTORE_SEAL_GENERATIONS - 1);
+            table.retain(|_, _| false)?;
+            table.insert(SEAL_GENERATION_KEY, next.to_be_bytes().as_slice())?;
+            next
+        };
+        write.commit()?;
+        Ok(next)
+    }
+
+    /// Raises the account's seal generation to at least `generation`, as a device restored
+    /// from the words learns it from the parked record; returns the generation now kept.
+    pub fn raise_restore_seal_generation(&self, generation: u32) -> StoreResult<u32> {
+        let generation = generation.min(hub_core::restore_locator::RESTORE_SEAL_GENERATIONS - 1);
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        let kept = {
+            let mut table = write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+            let current = table
+                .get(SEAL_GENERATION_KEY)?
+                .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
+                .map_or(0, u32::from_be_bytes);
+            if generation > current {
+                table.insert(SEAL_GENERATION_KEY, generation.to_be_bytes().as_slice())?;
+                table.remove(PARKED_PACKET_KEY)?;
+            }
+            current.max(generation)
+        };
+        write.commit()?;
+        Ok(kept)
+    }
+
+    /// The signed packet parking the locator key at the current generation, once signed.
+    pub fn restore_parked_packet(&self) -> StoreResult<Option<Vec<u8>>> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+        Ok(table
+            .get(PARKED_PACKET_KEY)?
+            .map(|value| value.value().to_vec()))
+    }
+
+    /// Keeps `packet`, the signed parked record of `generation`, unless the account moved past
+    /// that generation meanwhile; returns whether it was kept.
+    pub fn keep_restore_parked_packet(&self, generation: u32, packet: &[u8]) -> StoreResult<bool> {
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        let kept = {
+            let mut table = write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+            let current = table
+                .get(SEAL_GENERATION_KEY)?
+                .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
+                .map_or(0, u32::from_be_bytes);
+            if current == generation {
+                table.insert(PARKED_PACKET_KEY, packet)?;
+                true
+            } else {
+                false
+            }
+        };
+        write.commit()?;
+        Ok(kept)
+    }
+
     /// Forgets the sent rows of `peers`; returns how many went.
     pub fn forget_restore_rendezvous_grants_sent(&self, peers: &[AccountId]) -> StoreResult<usize> {
         let mut write = self.database().begin_write()?;
@@ -254,6 +350,7 @@ fn encode_held(sealed: &SealedRendezvousGrant) -> [u8; HELD_VALUE_BYTES] {
     put(&sealed.device_generation.to_be_bytes());
     put(&sealed.locator_key);
     put(&sealed.expires_at_ms.to_be_bytes());
+    put(&sealed.generation.to_be_bytes());
     put(&sealed.seal_key.0);
     put(&sealed.seal_key.1);
     put(&sealed.holder_secret.0);
@@ -279,6 +376,7 @@ fn decode_held(owner: AccountId, value: &[u8]) -> Option<SealedRendezvousGrant> 
     let device_generation = u32::from_be_bytes(take(4).try_into().ok()?);
     let locator_key = take(32).try_into().ok()?;
     let expires_at_ms = u64::from_be_bytes(take(8).try_into().ok()?);
+    let generation = u32::from_be_bytes(take(4).try_into().ok()?);
     let seal_key = (take(32).try_into().ok()?, take(48).try_into().ok()?);
     let holder_secret = (take(32).try_into().ok()?, take(48).try_into().ok()?);
     Some(SealedRendezvousGrant {
@@ -286,6 +384,7 @@ fn decode_held(owner: AccountId, value: &[u8]) -> Option<SealedRendezvousGrant> 
         holder,
         locator_key,
         expires_at_ms,
+        generation,
         device_id,
         device_generation,
         seal_key,
@@ -321,6 +420,7 @@ mod tests {
             seal_key: [key.wrapping_add(0x40); 32],
             holder_secret: [key.wrapping_add(0x80); 32],
             expires_at_ms: 10_000,
+            generation: 0,
             ext: OpaqueExtensions::default(),
         }
     }
@@ -474,5 +574,39 @@ mod tests {
             store.restore_rendezvous_grants_sent().unwrap(),
             BTreeMap::from([(first, 8)])
         );
+    }
+
+    #[test]
+    fn a_rotation_forgets_every_sent_grant_and_the_parked_packet() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let friend = AccountId::from_bytes([3; 32]);
+        assert_eq!(store.restore_seal_generation().unwrap(), 0);
+        store
+            .record_restore_rendezvous_grant_sent(friend, 7)
+            .unwrap();
+        assert!(store.keep_restore_parked_packet(0, b"parked").unwrap());
+        assert!(
+            !store.keep_restore_parked_packet(1, b"later").unwrap(),
+            "a packet of another generation is not kept"
+        );
+        assert_eq!(
+            store.restore_parked_packet().unwrap().as_deref(),
+            Some(&b"parked"[..])
+        );
+        assert_eq!(
+            store.restore_rendezvous_grants_sent().unwrap(),
+            BTreeMap::from([(friend, 7)]),
+            "the generation rows are not contacts"
+        );
+
+        assert_eq!(store.rotate_restore_seal_generation().unwrap(), 1);
+        assert_eq!(store.restore_seal_generation().unwrap(), 1);
+        assert!(store.restore_rendezvous_grants_sent().unwrap().is_empty());
+        assert_eq!(store.restore_parked_packet().unwrap(), None);
+
+        assert_eq!(store.raise_restore_seal_generation(0).unwrap(), 1);
+        assert_eq!(store.raise_restore_seal_generation(5).unwrap(), 5);
+        assert_eq!(store.restore_seal_generation().unwrap(), 5);
     }
 }
