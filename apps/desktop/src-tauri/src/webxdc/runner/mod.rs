@@ -261,7 +261,6 @@ impl RunnerSlot {
             input.self_name.clone(),
             input.context.as_str().to_owned(),
             input.can_write,
-            prepared.record.is_ledger(),
             prepared.local.clone(),
         );
         // Cost item (hunt 2026-11-21): nothing of the update log is read at open. The page
@@ -295,7 +294,6 @@ impl RunnerSlot {
             instance: input.instance.clone(),
             lock: prepared.lock,
             can_write: input.can_write,
-            ledger: prepared.record.is_ledger(),
             key: Arc::clone(&key),
             state: Arc::clone(&state),
             app: Some(app.clone()),

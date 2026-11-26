@@ -332,28 +332,6 @@ pub fn app_update_queue_key(
     ])
 }
 
-/// One [`RoomScopedIndexTable::AppRecordQueue`] (or `AppRecordLog`) key's length: instance
-/// op(32) ++ kind(2) ++ created(8) ++ op(32).
-pub const APP_RECORD_QUEUE_KEY_BYTES: usize = 32 + 2 + 8 + 32;
-/// `instance op(32) ++ publication kind(2, big-endian) ++ created_at_ms(8, big-endian) ++
-/// op(32)`: a Yapps app record (contract 4.3: request, response, host key, sequence,
-/// checkpoint) this device stored, under the instance its publication names, one queue per
-/// kind. Written in [`RoomScopedIndexTable::AppRecordLog`] for good and in
-/// [`RoomScopedIndexTable::AppRecordQueue`] until the lane that reads that kind judged it.
-pub fn app_record_queue_key(
-    instance: RoomOperationId,
-    kind: u16,
-    created_at_ms: u64,
-    op: RoomOperationId,
-) -> [u8; APP_RECORD_QUEUE_KEY_BYTES] {
-    concat_key(&[
-        instance.as_bytes(),
-        &kind.to_be_bytes(),
-        &created_at_ms.to_be_bytes(),
-        op.as_bytes(),
-    ])
-}
-
 /// One [`RoomScopedIndexTable::AppBlockHeld`] key's length: instance(32) ++ author(32) ++
 /// created(8) ++ op(32).
 pub const APP_BLOCK_HELD_KEY_BYTES: usize = 32 + 32 + 8 + 32;
@@ -372,20 +350,18 @@ pub fn app_block_held_key(
     ])
 }
 
-/// One [`RoomScopedIndexTable::AppPace`] key's length: lane chain(68) ++ class(1) ++
-/// paced(1) ++ seq(8).
-pub const APP_PACE_KEY_BYTES: usize = LANE_CHAIN_KEY_BYTES + 1 + 1 + 8;
-/// `lane chain(68) ++ pace class(1) ++ paced(1) ++ author seq(8, big-endian)`: one app
-/// record of a writer lane. An effective one (`paced` 0) holds its signed time, so the next
-/// record's verdict reads at most a burst of rows; a paced one (`paced` 1) only remembers its
-/// verdict, so a record judged again is judged the same.
+/// One [`RoomScopedIndexTable::AppPace`] key's length: lane chain(68) ++ paced(1) ++ seq(8).
+pub const APP_PACE_KEY_BYTES: usize = LANE_CHAIN_KEY_BYTES + 1 + 8;
+/// `lane chain(68) ++ paced(1) ++ author seq(8, big-endian)`: one app update of a writer
+/// lane. An effective one (`paced` 0) holds its signed time, so the next update's verdict
+/// reads at most a burst of rows; a paced one (`paced` 1) only remembers its verdict, so an
+/// update judged again is judged the same.
 pub fn app_pace_key(
     chain: &[u8; LANE_CHAIN_KEY_BYTES],
-    class: u8,
     paced: bool,
     seq: u64,
 ) -> [u8; APP_PACE_KEY_BYTES] {
-    concat_key(&[chain, &[class, u8::from(paced)], &seq.to_be_bytes()])
+    concat_key(&[chain, &[u8::from(paced)], &seq.to_be_bytes()])
 }
 
 pub(crate) const KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
@@ -948,16 +924,11 @@ pub enum RoomScopedIndexTable {
     /// Yapps rescan (review 5.8): every stored `APP_UPDATE` of an instance by
     /// [`app_update_queue_key`], never consumed, so a rebuilt instance row queues them again.
     AppUpdateLog,
-    /// Yapps app records waiting for their reader, by [`app_record_queue_key`].
-    AppRecordQueue,
-    /// Every stored Yapps app record of an instance by [`app_record_queue_key`], never
-    /// consumed.
-    AppRecordLog,
     /// Review 5.13: queued app updates of an account the local account blocks, by
     /// [`app_block_held_key`], moved out of the queue so a pass never reads them again
     /// until the block is lifted.
     AppBlockHeld,
-    /// Contract 4.5: each writer lane's app records by pace class, by [`app_pace_key`]: the
+    /// Contract 4.5: each writer lane's app updates, by [`app_pace_key`]: the
     /// effective ones with their signed time, and the verdict of each one judged paced.
     AppPace,
     /// ADR 0055 plan slice S46a: [`KEY_GRANTS`] and [`SEAL_RECIPIENTS`].
@@ -1014,10 +985,9 @@ impl RoomScopedIndexTable {
     pub(crate) fn physical(self) -> PhysicalTable {
         use physical::{
             CHAIN_POSITION, CHAIN_ROWS, CHAIN_STATE, OP_CONTENT, OP_MESSAGES, OP_ROWS,
-            POSTING_APP_BLOCK_HELD, POSTING_APP_PACE, POSTING_APP_RECORD_LOG,
-            POSTING_APP_RECORD_QUEUE, POSTING_APP_UPDATE_LOG, POSTING_APP_UPDATE_QUEUE,
-            POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE, POSTING_UNREAD_COUNTERS,
-            POSTINGS,
+            POSTING_APP_BLOCK_HELD, POSTING_APP_PACE, POSTING_APP_UPDATE_LOG,
+            POSTING_APP_UPDATE_QUEUE, POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE,
+            POSTING_UNREAD_COUNTERS, POSTINGS,
         };
         match self {
             Self::Content => PhysicalTable::tagged(OP_ROWS, OP_CONTENT),
@@ -1028,8 +998,6 @@ impl RoomScopedIndexTable {
             Self::EpochContent => PhysicalTable::tagged(POSTINGS, POSTING_EPOCH_CONTENT),
             Self::AppUpdateQueue => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATE_QUEUE),
             Self::AppUpdateLog => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATE_LOG),
-            Self::AppRecordQueue => PhysicalTable::tagged(POSTINGS, POSTING_APP_RECORD_QUEUE),
-            Self::AppRecordLog => PhysicalTable::tagged(POSTINGS, POSTING_APP_RECORD_LOG),
             Self::AppBlockHeld => PhysicalTable::tagged(POSTINGS, POSTING_APP_BLOCK_HELD),
             Self::AppPace => PhysicalTable::tagged(POSTINGS, POSTING_APP_PACE),
             Self::ChainPositions => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_POSITION),

@@ -133,12 +133,7 @@ export const webxdcMessages = {
   roomStart: "Başlat",
   roomVersion: (version: string) => `Sürüm ${version}`,
   roomSetBy: (name: string, date: string) => `${name} ayarladı · ${date}`,
-  roomLedger: "Defter",
-  roomLedgerTipLabel: "Defter odası nedir?",
-  roomLedgerTip:
-    "Her güncelleme, kimin ne zaman gönderdiğiyle birlikte saklanır. Kimse geçmiş güncellemeleri silemez ya da uygulamayı baştan başlatamaz.",
   roomSet: "Uygulama seç",
-  roomSetLedger: "Defter olarak uygulama seç",
   roomChange: "Uygulamayı değiştir",
   roomUpdate: "Uygulamayı güncelle, verisi kalsın",
   roomReplace: "Uygulamayı değiştir, sıfırdan başlat",

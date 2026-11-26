@@ -33,10 +33,9 @@ export type WebxdcChat =
   | { kind: "channel"; roomId: string; channelId: string; name: string }
   | { kind: "room"; roomId: string; channelId: string; name: string };
 
-/** S6: how "Set app / Change app" pins into an app room: keep its data or start fresh, ledger or not. */
+/** S6: how "Set app / Change app" pins into an app room: keep its data or start fresh. */
 export interface WebxdcPinOptions {
   resetState: boolean;
-  ledger: boolean;
 }
 
 /** The chat-lock key of `chat` (`chatLockStore`): the DM, or the channel's Space or group. */
@@ -120,7 +119,7 @@ const EMPTY: Omit<WebxdcState, "accountId"> = {
   gate: null,
   info: null,
   addTo: null,
-  addPin: { resetState: false, ledger: false },
+  addPin: { resetState: false },
   linkAdd: null,
 };
 
@@ -469,7 +468,7 @@ export function closeWebxdcInfo(): void {
   webxdcStore.setState({ info: null });
 }
 
-export function openWebxdcAdd(chat: WebxdcChat, pin: WebxdcPinOptions = { resetState: false, ledger: false }): void {
+export function openWebxdcAdd(chat: WebxdcChat, pin: WebxdcPinOptions = { resetState: false }): void {
   webxdcStore.setState({ addTo: chat, addPin: pin });
 }
 

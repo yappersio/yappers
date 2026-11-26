@@ -264,10 +264,6 @@ export const helpMessages = {
           q: "Si la app de la sala cambia",
           a: "Actualizar conserva los datos de todos. Reemplazar empieza la app de cero, así que lo que todos hicieron antes deja de mostrarse.",
         },
-        ledger: {
-          q: "Si una sala es un registro",
-          a: "Cada actualización se conserva con quién la envió y cuándo. Nadie puede quitar actualizaciones pasadas ni empezar la app de nuevo.",
-        },
         appArriving: {
           q: "Si la app de una sala aún está en camino",
           a: "Cada dispositivo comprueba que el archivo de la app coincide con el que se configuró, así todos ejecutan la misma app. Llega con la sala.",

@@ -83,9 +83,6 @@ fn pin_request(bytes: &[u8], message: RoomOperationId, reset_state: bool) -> Cha
         name: "Game".to_owned(),
         icon_hash: None,
         reset_state,
-        flags: hub_core::room_app_controls::RoomChannelAppFlags::OFF,
-        host_key: None,
-        delegates: Vec::new(),
         carry: None,
     }
 }
@@ -192,23 +189,18 @@ fn pin_action(
     bytes: &[u8],
     message: RoomOperationId,
     state_epoch: u32,
-    ledger: bool,
+    mode: u8,
 ) -> hub_core::room_app_controls::RoomChannelAppSetAction {
     hub_core::room_app_controls::RoomChannelAppSetAction {
         version: hub_core::wire::WireVersion::new(),
         bundle: hub_core::ids::CiphertextBlobHash::from_bytes(app_bundle_hash(bytes)),
         size: bytes.len() as u64,
         state_epoch,
-        flags: if ledger {
-            hub_core::room_app_controls::RoomChannelAppFlags::LEDGER
-        } else {
-            hub_core::room_app_controls::RoomChannelAppFlags::OFF
-        },
+        mode: hub_core::room_app_controls::AppMode::from_code(mode),
         name: hub_core::room_channel::RoomChannelName::new("Game".to_owned()).unwrap(),
         icon_hash: None,
         ext: hub_core::room_app_controls::RoomChannelAppSetExt {
             bundle_message: Some(message),
-            host_key: ledger.then_some([9; 32]),
             ..Default::default()
         },
     }
@@ -327,7 +319,7 @@ async fn a_pin_never_moves_the_epoch_back() {
         &owner,
         room_id,
         channel_id,
-        &pin_action(&bytes, message, 1, false),
+        &pin_action(&bytes, message, 1, 0),
         4_000,
     );
     assert!(
@@ -418,63 +410,13 @@ async fn a_deleted_app_message_leaves_no_queued_updates_behind() {
     );
 }
 
-/// HUNT-apps-10: ledger mode is fixed for the life of its epoch, and a ledger
-/// epoch never ends: the two-step bypass (the same epoch with ledger off, then
-/// a reset) is refused at its first step, by the client and by the fold.
+/// Forward rule (HUNT-apps-10/11 kept for every mode): a room's mode changes only with a new
+/// epoch, so whether an update counts never depends on when a member opened the room. A pin
+/// in a mode this build does not run (a later Yappers's) is kept on every member and never
+/// runs: the rows read as needing a newer version, nothing is written into them, and the
+/// updates of the earlier epoch are not carried into it.
 #[tokio::test]
-async fn a_ledger_room_cannot_be_reset_by_turning_ledger_off_first() {
-    let owner = TestAccount::create("hunt10-owner").await;
-    let (room_id, channel_id) = room_with_members_in(&owner, &[], 1_000, RoomChannelType::APP);
-    let bytes = b"PK the ledger app room bundle".to_vec();
-    let message = post_bundle(&owner, room_id, channel_id, &bytes, false, 2_000).await;
-    let mut request = pin_request(&bytes, message, false);
-    request.flags = hub_core::room_app_controls::RoomChannelAppFlags::LEDGER;
-    request.host_key = Some([9; 32]);
-    pin(&owner, room_id, channel_id, &request, 2_100).expect("pin in ledger mode");
-    let ledger = open_room(&owner, room_id, channel_id).unwrap().unwrap();
-    owner
-        .app
-        .scoped_rooms()
-        .send_channel_app_update(&owner.device, &ledger, r#"{"vote":"a"}"#, "", 2_200)
-        .unwrap();
-    request.flags = hub_core::room_app_controls::RoomChannelAppFlags::OFF;
-    request.host_key = None;
-    assert!(matches!(
-        pin(&owner, room_id, channel_id, &request, 2_300),
-        Err(ScopedRoomError::Rejected(
-            ScopedRejectReason::LedgerModeChangeDenied
-        ))
-    ));
-    assert!(matches!(
-        sign_pin_as_is(
-            &owner,
-            room_id,
-            channel_id,
-            &pin_action(&bytes, message, 1, false),
-            2_350
-        ),
-        Err(ScopedRoomError::Rejected(
-            ScopedRejectReason::LedgerModeChangeDenied
-        ))
-    ));
-    request.reset_state = true;
-    assert!(matches!(
-        pin(&owner, room_id, channel_id, &request, 2_400),
-        Err(ScopedRoomError::Rejected(
-            ScopedRejectReason::LedgerModeEpochDenied
-        ))
-    ));
-    let kept = open_room(&owner, room_id, channel_id).unwrap().unwrap();
-    assert!(kept.is_ledger());
-    assert_eq!(payloads(&owner, &kept), [r#"{"vote":"a"}"#]);
-}
-
-/// HUNT-apps-11: ledger mode turns on only with a new epoch, so whether an
-/// update counts never depends on when a member opened the room: a same-epoch
-/// pin switching it on is refused, and the switch with a reset starts the
-/// ledger empty on every member.
-#[tokio::test]
-async fn members_agree_on_the_ledger_after_it_is_switched_on() {
+async fn members_keep_a_room_in_a_mode_this_build_does_not_run_and_never_run_it() {
     let owner = TestAccount::create("hunt11-owner").await;
     let bob = TestAccount::create("hunt11-bob").await;
     let carol = TestAccount::create("hunt11-carol").await;
@@ -482,8 +424,8 @@ async fn members_agree_on_the_ledger_after_it_is_switched_on() {
         room_with_members_in(&owner, &[&bob, &carol], 1_000, RoomChannelType::APP);
     let bytes = b"PK the switched app room bundle".to_vec();
     let message = post_bundle(&owner, room_id, channel_id, &bytes, false, 2_000).await;
-    let mut request = pin_request(&bytes, message, false);
-    pin(&owner, room_id, channel_id, &request, 2_100).expect("pin without ledger");
+    let request = pin_request(&bytes, message, false);
+    pin(&owner, room_id, channel_id, &request, 2_100).expect("pin in the shared mode");
     share_room(&owner, &bob, room_id, channel_id);
     let bob_app = open_room(&bob, room_id, channel_id).unwrap().unwrap();
     bob.app
@@ -495,7 +437,7 @@ async fn members_agree_on_the_ledger_after_it_is_switched_on() {
             "",
             2_200,
         )
-        .expect("outside ledger mode the field is the app's");
+        .expect("the field is the app's");
     let bob_lane = lane(&bob, room_id, channel_id);
     import_scope(&bob, &owner, room_id, bob_lane);
     assert_eq!(
@@ -507,35 +449,67 @@ async fn members_agree_on_the_ledger_after_it_is_switched_on() {
         1
     );
 
-    request.flags = hub_core::room_app_controls::RoomChannelAppFlags::LEDGER;
-    request.host_key = Some([9; 32]);
-    assert!(matches!(
-        pin(&owner, room_id, channel_id, &request, 2_300),
-        Err(ScopedRoomError::Rejected(
-            ScopedRejectReason::LedgerModeChangeDenied
-        ))
-    ));
     assert!(matches!(
         sign_pin_as_is(
             &owner,
             room_id,
             channel_id,
-            &pin_action(&bytes, message, 1, true),
+            &pin_action(&bytes, message, 1, 1),
             2_350
         ),
         Err(ScopedRoomError::Rejected(
-            ScopedRejectReason::LedgerModeChangeDenied
+            ScopedRejectReason::AppModeChangeDenied
         ))
     ));
-    request.reset_state = true;
-    pin(&owner, room_id, channel_id, &request, 2_400).expect("ledger mode with a new epoch");
+    sign_pin_as_is(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_action(&bytes, message, 2, 1),
+        2_400,
+    )
+    .expect("a later mode with a new epoch");
     share_room(&owner, &carol, room_id, channel_id);
     import_scope(&bob, &carol, room_id, bob_lane);
     let owner_app = open_room(&owner, room_id, channel_id).unwrap().unwrap();
     let carol_app = open_room(&carol, room_id, channel_id).unwrap().unwrap();
-    assert!(owner_app.is_ledger() && carol_app.is_ledger());
+    for held in [&owner_app, &carol_app] {
+        assert_eq!(held.mode.mode, 1);
+        assert!(!held.runs_in_this_build());
+    }
     assert!(payloads(&owner, &owner_app).is_empty());
     assert_eq!(payloads(&owner, &owner_app), payloads(&carol, &carol_app));
+    assert!(matches!(
+        owner.app.scoped_rooms().send_channel_app_update(
+            &owner.device,
+            &owner_app,
+            r#"{"vote":1}"#,
+            "",
+            2_500
+        ),
+        Err(ScopedRoomError::InvalidAppUpdate)
+    ));
+    // A pin of that epoch cannot turn the room shared; a new epoch can, and it runs again.
+    assert!(matches!(
+        pin(&owner, room_id, channel_id, &request, 2_600),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::AppModeChangeDenied
+        ))
+    ));
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, message, true),
+        2_700,
+    )
+    .expect("the shared mode with a new epoch");
+    assert!(
+        open_room(&owner, room_id, channel_id)
+            .unwrap()
+            .unwrap()
+            .runs_in_this_build()
+    );
 }
 
 /// Unproven item (hunt 2026-11-21): a moderator deleting the pinned bundle's

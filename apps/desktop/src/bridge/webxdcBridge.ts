@@ -141,7 +141,6 @@ export interface WebxdcAppRoomPin {
   bundleHash: string;
   bundleBytes: number;
   stateEpoch: number;
-  ledger: boolean;
   /** Forward behaviour: the pin names a mode this build does not run. */
   needsNewer: boolean;
   pinnedBy: string;
@@ -161,7 +160,7 @@ export interface WebxdcAppRoom {
 }
 
 const APP_ROOM_PIN_KEYS = [
-  "name", "bundleHash", "bundleBytes", "stateEpoch", "ledger", "needsNewer", "pinnedBy", "pinnedAtMs", "instance",
+  "name", "bundleHash", "bundleBytes", "stateEpoch", "needsNewer", "pinnedBy", "pinnedAtMs", "instance",
   "bundleOperationId", "bundleOriginId", "bundleFileName", "bundleMediaType", "bundleCiphertextBytes",
 ] as const;
 
@@ -177,7 +176,6 @@ export function parseWebxdcAppRoom(value: unknown): WebxdcAppRoom {
     throw new BridgeValidationError("App room bundle hash is invalid");
   }
   for (const field of ["bundleBytes", "stateEpoch", "pinnedAtMs"] as const) assertSafeCount(pin[field], `App room ${field}`);
-  assertBoolean(pin.ledger, "App room ledger");
   assertBoolean(pin.needsNewer, "App room needsNewer");
   assertScopedId(pin.pinnedBy, "App room pinnedBy");
   const resolved = pin.instance !== null;
@@ -368,12 +366,12 @@ export async function webxdcSetChannelApp(
   channelId: string,
   fileName: string,
   bundle: Uint8Array,
-  options: { resetState: boolean; ledger: boolean },
+  options: { resetState: boolean },
 ): Promise<string> {
   assertScopedId(roomId, "roomId");
   assertScopedId(channelId, "channelId");
   const operation = await invoke<unknown>("webxdc_set_channel_app", {
-    request: { roomId, channelId, fileName, bundle: Array.from(bundle), resetState: options.resetState, ledger: options.ledger },
+    request: { roomId, channelId, fileName, bundle: Array.from(bundle), resetState: options.resetState },
   });
   assertScopedId(operation, "App room pin operation");
   return operation;

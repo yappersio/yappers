@@ -304,15 +304,14 @@ fn channel_object_naming_a_newer_kind_or_suite_decodes_as_unknown() {
     base.validate_shape().unwrap();
 
     let mut identity_kind = identity(ChannelObjectKind::ATTACHMENT);
-    // 5 is the mini app update (webxdc S5), 6 to 10 the Yapps app records; 11 is the next
-    // unknown kind.
-    identity_kind.kind = ChannelObjectKind::from_code(11).unwrap();
+    // 5 is the mini app update (webxdc S5); 6 is the next unknown kind.
+    identity_kind.kind = ChannelObjectKind::from_code(6).unwrap();
     assert!(!identity_kind.kind.is_known());
     assert!(matches!(
         decode_canonical_body::<ChannelObjectIdentity>(
             &postcard::to_allocvec(&identity_kind).unwrap()
         ),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(11)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(6)))
     ));
 
     let mut content_kind = base.clone();

@@ -104,7 +104,7 @@ describe("forward behaviour", () => {
     const room = parseWebxdcAppRoom({
       canInstall: true,
       pin: {
-        name: "Points", bundleHash: "f".repeat(64), bundleBytes: 10, stateEpoch: 1, ledger: true,
+        name: "Points", bundleHash: "f".repeat(64), bundleBytes: 10, stateEpoch: 1,
         needsNewer: true, pinnedBy: "e".repeat(64), pinnedAtMs: 1, instance: null,
         bundleOperationId: null, bundleOriginId: null, bundleFileName: null, bundleMediaType: null,
         bundleCiphertextBytes: null,

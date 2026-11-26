@@ -144,11 +144,11 @@ use hub_room::{
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
     Store, anchor_times_key, anchor_times_value, app_block_held_key, app_pace_key,
-    app_record_queue_key, app_update_queue_key, chain_positions_key, chain_touches_key,
-    content_key, epoch_content_key, fallout_key, fingerprints_key, held_chains_key, index_meta_key,
-    key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
-    loss_snapshots_key, mentions_key, message_ids_key, messages_key, refusals_key,
-    seal_holders_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key,
+    app_update_queue_key, chain_positions_key, chain_touches_key, content_key, epoch_content_key,
+    fallout_key, fingerprints_key, held_chains_key, index_meta_key, key_grants_key, lane_chain_key,
+    lanes_key, late_unread_key, late_unread_range, loss_snapshots_key, mentions_key,
+    message_ids_key, messages_key, refusals_key, seal_holders_key, seal_recipients_key,
+    timeline_key, touches_key, unread_counters_key,
 };
 
 use super::{
@@ -543,9 +543,6 @@ pub(super) enum ContentKind {
     /// A mini app state update (webxdc): judged as a message, listed
     /// nowhere; it waits in its instance's queue ([`Table::AppUpdateQueue`]).
     AppUpdate,
-    /// A Yapps app record (contract 4.3): judged as a message, listed nowhere; it waits in
-    /// its instance's per-kind queue ([`Table::AppRecordQueue`]) for the lane that reads it.
-    AppRecord,
 }
 
 impl ContentKind {
@@ -566,7 +563,6 @@ impl ContentKind {
             Self::Unknown => 7,
             Self::Anchored => 8,
             Self::AppUpdate => 9,
-            Self::AppRecord => 10,
         }
     }
 
@@ -581,7 +577,6 @@ impl ContentKind {
             7 => Ok(Self::Unknown),
             8 => Ok(Self::Anchored),
             9 => Ok(Self::AppUpdate),
-            10 => Ok(Self::AppRecord),
             _ => Err(corrupt()),
         }
     }
@@ -591,7 +586,7 @@ impl ContentKind {
         match self {
             Self::Opened | Self::Unknown | Self::Anchored => ContentNeed::Lane,
             Self::KeysSealed => ContentNeed::Read,
-            Self::Create | Self::Edit | Self::AppUpdate | Self::AppRecord => ContentNeed::WriteSend,
+            Self::Create | Self::Edit | Self::AppUpdate => ContentNeed::WriteSend,
             Self::Attachment => ContentNeed::WriteAttach,
             Self::Tombstone => ContentNeed::Tombstone,
         }
@@ -1394,7 +1389,6 @@ impl ParsedContent {
                     ChannelPublicationKind::MESSAGE_EDITED => ContentKind::Edit,
                     ChannelPublicationKind::ATTACHMENT => ContentKind::Attachment,
                     ChannelPublicationKind::APP_UPDATE => ContentKind::AppUpdate,
-                    kind if kind.is_app_record() => ContentKind::AppRecord,
                     _ => return Err(ScopedRejectReason::Unsupported),
                 };
                 let message_id = publication
@@ -3497,7 +3491,6 @@ impl<'a> IndexBatch<'a> {
             }
             ContentKind::KeysSealed => self.write_seal(operation, &row)?,
             ContentKind::AppUpdate => self.store_app_update(operation, &row)?,
-            ContentKind::AppRecord => self.store_app_record(operation, &row)?,
             ContentKind::Attachment
             | ContentKind::Opened
             | ContentKind::Unknown
@@ -3909,7 +3902,6 @@ impl<'a> IndexBatch<'a> {
             | ContentKind::Create
             | ContentKind::Attachment
             | ContentKind::AppUpdate
-            | ContentKind::AppRecord
             | ContentKind::KeysSealed
             | ContentKind::Unknown
             | ContentKind::Anchored => false,
@@ -4426,14 +4418,6 @@ impl<'a> IndexBatch<'a> {
                     self.store_app_update(&operation, &row)?;
                 }
             }
-            ContentKind::AppRecord => {
-                if !was_effective && standing == ContentStanding::Effective {
-                    let operation = self
-                        .operation(row.chain.lane_scope, operation_id)?
-                        .ok_or_else(corrupt)?;
-                    self.store_app_record(&operation, &row)?;
-                }
-            }
             ContentKind::Opened
             | ContentKind::Attachment
             | ContentKind::Unknown
@@ -4467,7 +4451,7 @@ impl<'a> IndexBatch<'a> {
             return Ok(());
         }
         // Contract 4.5: past its author's pace an update has no effect on any reader.
-        if self.app_paced(row, ChannelPublicationKind::APP_UPDATE)? {
+        if self.app_paced(row)? {
             return Ok(());
         }
         let key = app_update_queue_key(
@@ -4480,33 +4464,27 @@ impl<'a> IndexBatch<'a> {
         Ok(())
     }
 
-    /// Contract 4.5: whether the app object stored as `row`, of publication `kind`, is past
-    /// its author's pace. Judged once per lane position, in lane order (a lane arrives in
-    /// order and never changes), from the signed times of the same lane's earlier effective
-    /// records of its class: at most a burst of point reads, the same verdict on every device
-    /// in any arrival order. A judged record is judged the same again. No author is exempt.
-    fn app_paced(
-        &mut self,
-        row: &ContentRow,
-        kind: ChannelPublicationKind,
-    ) -> Result<bool, ScopedRoomError> {
-        let Some((class, pace)) = hub_core::webxdc_records::app_pace_class(kind) else {
-            return Ok(false);
-        };
+    /// Contract 4.5: whether the app update stored as `row` is past its author's pace. Judged
+    /// once per lane position, in lane order (a lane arrives in order and never changes), from
+    /// the signed times of the same lane's earlier effective updates: at most a burst of point
+    /// reads, the same verdict on every device in any arrival order. A judged update is judged
+    /// the same again. No author is exempt.
+    fn app_paced(&mut self, row: &ContentRow) -> Result<bool, ScopedRoomError> {
+        let pace = hub_core::webxdc_records::APP_UPDATE_PACE;
         // An inactive mirror read writes no queue to judge for.
         if self.rows.mirror.is_some() {
             return Ok(false);
         }
         let chain = row.chain.key();
-        let effective = app_pace_key(&chain, class, false, row.seq);
-        let paced = app_pace_key(&chain, class, true, row.seq);
+        let effective = app_pace_key(&chain, false, row.seq);
+        let paced = app_pace_key(&chain, true, row.seq);
         if self.rows.get(Table::AppPace, &effective)?.is_some() {
             return Ok(false);
         }
         if self.rows.get(Table::AppPace, &paced)?.is_some() {
             return Ok(true);
         }
-        let start = app_pace_key(&chain, class, false, 0);
+        let start = app_pace_key(&chain, false, 0);
         let mut ceiling = before(&effective);
         let mut previous = Vec::with_capacity(pace.burst);
         while previous.len() < pace.burst && ceiling.as_slice() >= start.as_slice() {
@@ -4529,32 +4507,6 @@ impl<'a> IndexBatch<'a> {
             );
         }
         Ok(verdict)
-    }
-
-    /// Queues `operation`, a Yapps app record stored as `row`, under the instance and kind its
-    /// publication names, and logs it for a rescan ([`queued_app_records`]). Written whatever
-    /// the row's standing; its reader judges the row.
-    fn store_app_record(
-        &mut self,
-        operation: &SignedRoomScopedOperation,
-        row: &ContentRow,
-    ) -> Result<(), ScopedRoomError> {
-        let publication = decode_scoped_channel_publication(operation).map_err(|_| corrupt())?;
-        let instance = publication
-            .original_create_operation_id
-            .ok_or_else(corrupt)?;
-        if self.app_paced(row, publication.kind)? {
-            return Ok(());
-        }
-        let key = app_record_queue_key(
-            instance,
-            publication.kind.code(),
-            row.created_at_ms,
-            operation.unsigned.operation_id,
-        );
-        self.rows.put(Table::AppRecordQueue, &key, Vec::new());
-        self.rows.put(Table::AppRecordLog, &key, Vec::new());
-        Ok(())
     }
 
     /// Writes the rows of `operation`, a `KEYS_SEALED` stored as `row`
@@ -6154,7 +6106,6 @@ impl<'a> IndexBatch<'a> {
             | ContentKind::Create
             | ContentKind::Attachment
             | ContentKind::AppUpdate
-            | ContentKind::AppRecord
             | ContentKind::KeysSealed
             | ContentKind::Unknown
             | ContentKind::Anchored => {}
@@ -6729,7 +6680,6 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Opened
             | ContentKind::Attachment
             | ContentKind::AppUpdate
-            | ContentKind::AppRecord
             | ContentKind::Tombstone
             | ContentKind::KeysSealed
             | ContentKind::Unknown
@@ -8988,7 +8938,7 @@ pub(super) fn mirror_indexed_attachment(
     }))
 }
 
-/// The most queued app updates or records one pass reads (review 5.7): a pass materializes a
+/// The most queued app updates one pass reads (review 5.7): a pass materializes a
 /// page, writes it, publishes it, and reads the next.
 pub(crate) const APP_QUEUE_PAGE: usize = 512;
 
@@ -8998,14 +8948,13 @@ fn app_queue_rows(
     start: &[u8],
     end: &[u8],
     limit: usize,
-    prefix_len: usize,
 ) -> Result<Vec<(u64, RoomOperationId)>, ScopedRoomError> {
     store
         .room_scoped_index_range(table, start, end, limit)?
         .into_iter()
         .map(|(key, _)| {
-            let rest = key.get(prefix_len..).ok_or_else(corrupt)?;
-            let mut input = RowReader(rest);
+            let mut input = RowReader(&key);
+            input.id()?;
             let created_at_ms = input.u64()?;
             let operation_id = RoomOperationId::from_bytes(input.id()?);
             input.finish()?;
@@ -9074,20 +9023,6 @@ fn app_update_range(instance: RoomOperationId) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
-fn app_record_range(instance: RoomOperationId, kind: Option<u16>) -> (Vec<u8>, Vec<u8>) {
-    let (low, high) = kind.map_or((0, u16::MAX), |kind| (kind, kind));
-    (
-        app_record_queue_key(instance, low, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec(),
-        app_record_queue_key(
-            instance,
-            high,
-            u64::MAX,
-            RoomOperationId::from_bytes(MAX_ID),
-        )
-        .to_vec(),
-    )
-}
-
 /// The mini app updates waiting in the queue of the instance `instance_create` (an instance
 /// message's create, or an app room's epoch lane id), oldest first (by signed time, then id),
 /// at most `limit`, each as `(created_at_ms, operation id)`: one prefix range, whatever their
@@ -9105,7 +9040,7 @@ pub(crate) fn queued_app_updates(
         start = app_update_queue_key(instance_create, created_at_ms, operation_id).to_vec();
         start.push(0);
     }
-    app_queue_rows(store, Table::AppUpdateQueue, &start, &end, limit, 32)
+    app_queue_rows(store, Table::AppUpdateQueue, &start, &end, limit)
 }
 
 /// Review 5.13: moves the queued updates `held`, each `(author, created_at_ms, operation id)`
@@ -9254,7 +9189,7 @@ pub(crate) fn requeue_app_updates(
     )
 }
 
-/// Drops the update queue, the update log and every record queue and log of
+/// Drops the update queue, the update log and the held updates of
 /// `instance_create` in `room_id`: its instance message is gone, or it is an earlier app room
 /// epoch. Nothing reads them again (HUNT-apps-8).
 pub(crate) fn drop_app_update_queue(
@@ -9264,10 +9199,6 @@ pub(crate) fn drop_app_update_queue(
 ) -> Result<(), ScopedRoomError> {
     let (start, end) = app_update_range(instance_create);
     for table in [Table::AppUpdateQueue, Table::AppUpdateLog] {
-        drop_app_rows(store, room_id, table, &start, &end)?;
-    }
-    let (start, end) = app_record_range(instance_create, None);
-    for table in [Table::AppRecordQueue, Table::AppRecordLog] {
         drop_app_rows(store, room_id, table, &start, &end)?;
     }
     let start = app_block_held_key(
@@ -9285,78 +9216,18 @@ pub(crate) fn drop_app_update_queue(
     drop_app_rows(store, room_id, Table::AppBlockHeld, &start, &end)
 }
 
-/// The Yapps app records of kind `kind` waiting for their reader under `instance`, oldest
-/// signed first, at most `limit`, each as `(created_at_ms, operation id)`. The lanes that read
-/// records (host, ledger) consume them through this and [`dequeue_app_records`]; each judges a
-/// record with [`indexed_app_record`].
-// Read by the host and ledger lanes (Yapps contract 4.3).
-#[allow(dead_code)]
-pub(crate) fn queued_app_records(
-    store: &Store,
-    instance: RoomOperationId,
-    kind: ChannelPublicationKind,
-    limit: usize,
-) -> Result<Vec<(u64, RoomOperationId)>, ScopedRoomError> {
-    let (start, end) = app_record_range(instance, Some(kind.code()));
-    app_queue_rows(store, Table::AppRecordQueue, &start, &end, limit, 34)
-}
-
-/// Removes the judged records `done` of kind `kind` from `instance`'s queue, in one write.
-// Read by the host and ledger lanes (Yapps contract 4.3).
-#[allow(dead_code)]
-pub(crate) fn dequeue_app_records(
-    store: &Store,
-    room_id: RoomId,
-    instance: RoomOperationId,
-    kind: ChannelPublicationKind,
-    done: &[(u64, RoomOperationId)],
-) -> Result<(), ScopedRoomError> {
-    if done.is_empty() {
-        return Ok(());
-    }
-    let mut delta = RoomScopedIndexDelta::for_room(room_id);
-    for (created_at_ms, operation_id) in done {
-        delta.delete(
-            Table::AppRecordQueue,
-            &app_record_queue_key(instance, kind.code(), *created_at_ms, *operation_id),
-        );
-    }
-    store.commit_room_scoped_index(&delta)?;
-    Ok(())
-}
-
-/// Queues every stored app record of `instance`, every kind, again (after an authority change
-/// or a rebuilt instance row), a page per write. Returns how many it queued.
-pub(crate) fn requeue_app_records(
-    store: &Store,
-    room_id: RoomId,
-    instance: RoomOperationId,
-) -> Result<usize, ScopedRoomError> {
-    let (start, end) = app_record_range(instance, None);
-    copy_app_rows(
-        store,
-        room_id,
-        (Table::AppRecordLog, Table::AppRecordQueue),
-        &start,
-        &end,
-    )
-}
-
-/// Contract 4.5, the author's side: when the next app object of publication `kind` this
-/// device signs in the writer lane `lane` has effect again, if one signed now would have none
-/// (read before anything is signed). `None` while the lane holds fewer than a burst.
+/// Contract 4.5, the author's side: when the next app update this device signs in the writer
+/// lane `lane` has effect again, if one signed now would have none (read before anything is
+/// signed). `None` while the lane holds fewer than a burst.
 pub(crate) fn app_pace_free_at(
     store: &Store,
     room_id: RoomId,
     lane: LaneChainId,
-    kind: ChannelPublicationKind,
 ) -> Result<Option<u64>, ScopedRoomError> {
-    let Some((class, pace)) = hub_core::webxdc_records::app_pace_class(kind) else {
-        return Ok(None);
-    };
+    let pace = hub_core::webxdc_records::APP_UPDATE_PACE;
     let chain = IndexChain::of(room_id, lane)?.key();
-    let start = app_pace_key(&chain, class, false, 0);
-    let end = app_pace_key(&chain, class, false, u64::MAX);
+    let start = app_pace_key(&chain, false, 0);
+    let end = app_pace_key(&chain, false, u64::MAX);
     let previous = store
         .room_scoped_index_range_reverse(Table::AppPace, &start, &end, pace.burst)?
         .into_iter()
@@ -9370,7 +9241,7 @@ pub(crate) fn app_pace_free_at(
     Ok(pace.free_at(&previous))
 }
 
-/// What the reader of a channel mini app makes of one queued update or record.
+/// What the reader of a channel mini app makes of one queued update.
 pub(crate) enum AppUpdateRead {
     /// Stored with effect in the app's channel: apply it.
     Shown(Box<SignedRoomScopedOperation>),
@@ -9391,31 +9262,11 @@ pub(crate) fn indexed_app_update(
     channel_id: RoomChannelId,
     operation_id: RoomOperationId,
 ) -> Result<AppUpdateRead, ScopedRoomError> {
-    indexed_app_object(store, channel_id, operation_id, ContentKind::AppUpdate)
-}
-
-/// [`AppUpdateRead`] for the queued app record `operation_id` of `channel_id`.
-// Read by the host and ledger lanes (Yapps contract 4.3).
-#[allow(dead_code)]
-pub(crate) fn indexed_app_record(
-    store: &Store,
-    channel_id: RoomChannelId,
-    operation_id: RoomOperationId,
-) -> Result<AppUpdateRead, ScopedRoomError> {
-    indexed_app_object(store, channel_id, operation_id, ContentKind::AppRecord)
-}
-
-fn indexed_app_object(
-    store: &Store,
-    channel_id: RoomChannelId,
-    operation_id: RoomOperationId,
-    kind: ContentKind,
-) -> Result<AppUpdateRead, ScopedRoomError> {
     let Some(raw) = store.room_scoped_index_get(Table::Content, &content_key(operation_id))? else {
         return Ok(AppUpdateRead::Later);
     };
     let row = ContentRow::decode(&raw)?;
-    if row.kind != kind
+    if row.kind != ContentKind::AppUpdate
         || row.standing != ContentStanding::Effective
         || row.chain.lane.channel_id != channel_id
     {

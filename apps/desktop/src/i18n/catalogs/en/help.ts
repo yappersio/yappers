@@ -264,10 +264,6 @@ export const helpMessages = {
           q: "If the room's app changes",
           a: "Update keeps everyone's data. Replace starts the app fresh, so what everyone did before is no longer shown.",
         },
-        ledger: {
-          q: "If a room is a ledger",
-          a: "Every update is kept with who sent it and when. Nobody can remove past updates or start the app over.",
-        },
         appArriving: {
           q: "If a room's app is still on its way",
           a: "Each device checks that the app file matches the one that was set, so everyone runs the same app. It arrives with the room.",

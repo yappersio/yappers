@@ -72,7 +72,6 @@ pub(crate) struct ChannelAppChange<'a> {
     pub(crate) name: String,
     pub(crate) icon_hash: Option<[u8; 32]>,
     pub(crate) reset_state: bool,
-    pub(crate) ledger: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -900,7 +899,7 @@ impl DesktopState {
         let channel_id = super::scoped_spaces::parse_scoped_channel_id(change.channel_id)?;
         let bundle_hash = hub_core::webxdc::app_bundle_hash(&change.bundle);
         let size = change.bundle.len() as u64;
-        // Refused before the file is published: no `install_app`, or a reset in ledger mode.
+        // Refused before the file is published: no `install_app`, or a pin the fold refuses.
         let scoped = self.app.scoped_rooms();
         if !scoped
             .can_install_app(room_id)
@@ -917,24 +916,19 @@ impl DesktopState {
                 hub_app::ScopedRoomError::AppBundleTooLarge,
             ));
         }
-        // The fold's own pin rule (HUNT-apps-7/10/11): a ledger epoch never ends, and ledger
-        // mode changes only with a new epoch.
+        // The fold's own pin rule (HUNT-apps-10/11): the mode changes only with a new epoch,
+        // and this build pins only the shared-state mode.
         if let Some(pin) = scoped
             .channel_app_pin(room_id, channel_id)
             .map_err(super::scoped_spaces::map_scoped_room_error)?
+            && !change.reset_state
+            && !pin.mode.is_supported()
         {
-            let reason = if pin.flags.is_ledger() && change.reset_state {
-                Some(hub_app::ScopedRejectReason::LedgerModeEpochDenied)
-            } else if !change.reset_state && pin.flags.is_ledger() != change.ledger {
-                Some(hub_app::ScopedRejectReason::LedgerModeChangeDenied)
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                return Err(super::scoped_spaces::map_scoped_room_error(
-                    hub_app::ScopedRoomError::Rejected(reason),
-                ));
-            }
+            return Err(super::scoped_spaces::map_scoped_room_error(
+                hub_app::ScopedRoomError::Rejected(
+                    hub_app::ScopedRejectReason::AppModeChangeDenied,
+                ),
+            ));
         }
         let published = self
             .scoped_send_app(
@@ -955,15 +949,6 @@ impl DesktopState {
             name: change.name,
             icon_hash: change.icon_hash,
             reset_state: change.reset_state,
-            // A ledger pin names a host key: the current pin's, or a fresh one the core
-            // generates and keeps for this account.
-            flags: if change.ledger {
-                hub_core::room_app_controls::RoomChannelAppFlags::LEDGER
-            } else {
-                hub_core::room_app_controls::RoomChannelAppFlags::OFF
-            },
-            host_key: None,
-            delegates: Vec::new(),
             carry: None,
         };
         let (device, binding) = self

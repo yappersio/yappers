@@ -84,8 +84,8 @@ pub(crate) enum ScopedErrorKind {
     /// already named never runs.
     WebxdcBundleTooLarge,
     WebxdcStorageFull,
-    /// HUNT-apps-7/10/11: an app room pin that moves the state epoch back, or changes ledger
-    /// mode without a new epoch, or starts a new epoch after a ledger one.
+    /// HUNT-apps-7/10/11: an app room pin that moves the state epoch back, or changes the
+    /// room's mode without a new epoch.
     WebxdcPinRefused,
     AttachmentPreviewUnsupported,
     AttachmentContentUnavailable,
@@ -1522,8 +1522,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AppBundleMismatch => ScopedErrorKind::InvalidInput,
         E::AppBundleTooLarge => ScopedErrorKind::WebxdcBundleTooLarge,
         E::Rejected(
-            hub_app::ScopedRejectReason::LedgerModeEpochDenied
-            | hub_app::ScopedRejectReason::LedgerModeChangeDenied
+            hub_app::ScopedRejectReason::AppModeChangeDenied
             | hub_app::ScopedRejectReason::AppEpochMovesBack,
         ) => ScopedErrorKind::WebxdcPinRefused,
         // A serving-only app is an inactive account's, which no command reaches.

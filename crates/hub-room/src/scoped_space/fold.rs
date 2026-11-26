@@ -374,14 +374,11 @@
 //!
 //! An app room's pin (plan slice S1) is a `CHANNEL_APP_SET` in its own
 //! channel's authority scope: one latest-state record per channel. It needs
-//! `install_app` (which `manage_space` implies) and access to the channel,
-//! and its ledger mode keeps every past app update through moderation -- the
-//! lane slices S5/S6's runtime, not this reducer -- and refuses a pin that
-//! changes `state_epoch` while it is on. The epoch never moves back
-//! (HUNT-apps-7): a pin below the current pin's epoch is refused, and of
-//! concurrent pins the higher epoch is current. Ledger mode is fixed for the
-//! life of an epoch (HUNT-apps-10/11): a pin of the current epoch keeps its
-//! mode, so turning it on takes a new epoch and a ledger epoch never ends
+//! `install_app` (which `manage_space` implies) and access to the channel.
+//! The epoch never moves back (HUNT-apps-7): a pin below the current pin's
+//! epoch is refused, and of concurrent pins the higher epoch is current. The
+//! app's mode is fixed for the life of an epoch (HUNT-apps-10/11): a pin of
+//! the current epoch keeps its mode, so changing it takes a new epoch
 //! ([`ScopedSpaceState::channel_app`], `scoped_space::app_pin_refusal`).
 //!
 //! # Reactions
@@ -467,10 +464,13 @@ use std::{
 use hub_core::{
     channel_key_epoch::derive_channel_key_epoch_id,
     channel_publication::{
-        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
-        validate_channel_message_edit_context,
+        ChannelObjectPublication, ChannelPublicationError, ChannelPublicationKind,
+        decode_scoped_channel_publication, validate_channel_message_edit_context,
     },
-    channel_tombstone::{decode_scoped_channel_tombstone, validate_channel_tombstone_context},
+    channel_tombstone::{
+        ChannelTombstoneError, decode_scoped_channel_tombstone, validate_channel_tombstone_context,
+    },
+    codec::CanonicalWireError,
     ids::{RoomChannelId, RoomId},
     room_category::derive_room_category_id,
     room_operation::RoomOperationKind,
@@ -504,7 +504,7 @@ use hub_core::{
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::{
-        RoomScopedWriterActionKind, decode_room_scoped_writer_anchored,
+        RoomScopedWriterActionKind, RoomScopedWriterShapeError, decode_room_scoped_writer_anchored,
         decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_opened,
         room_scoped_writer_action_kind,
     },
@@ -1228,7 +1228,7 @@ pub struct ScopedSpaceState {
     /// channel's app ([`ScopedSpaceState::channel_app`]).
     channel_app_heads: AppPinHeads,
     /// Every effective pin whose header states no app write, by channel and
-    /// operation id, with its signed time: the ledger rule's fallback for
+    /// operation id, with its signed time: the pin rules' fallback for
     /// records that state no header (the reduction oracle's fixtures).
     channel_app_fallback: AppPinFallback,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
@@ -3168,12 +3168,15 @@ fn continue_fold(
 /// module documentation): the kinds [`fold_to_fixed_point`]'s second phase
 /// folds, and the only kinds [`extend_scoped_space`] folds incrementally.
 fn is_message_kind(operation: &SignedRoomScopedOperation) -> bool {
-    matches!(
-        operation.unsigned.id_body.operation_kind,
-        RoomOperationKind::MESSAGE
-            | RoomOperationKind::MODERATION
-            | RoomOperationKind::WRITER_LANE_CONTROL
-    )
+    let kind = operation.unsigned.id_body.operation_kind;
+    // A kind a newer build added is judged with the lane content it sits in.
+    !kind.is_known()
+        || matches!(
+            kind,
+            RoomOperationKind::MESSAGE
+                | RoomOperationKind::MODERATION
+                | RoomOperationKind::WRITER_LANE_CONTROL
+        )
 }
 
 /// The two-phase fold [`reduce_scoped_space_extensible`] and
@@ -3471,7 +3474,25 @@ pub fn authorize_scoped_operation(
         RoomOperationKind::WRITER_LANE_CONTROL => authorize_writer_lane_control(state, operation),
         RoomOperationKind::MESSAGE => authorize_message(state, operation),
         RoomOperationKind::MODERATION => authorize_moderation(state, operation),
+        // P-FORWARD-COMPAT: a writer-lane operation of a kind a newer build added is kept at
+        // its lane position, as the content index keeps it.
+        kind if !kind.is_known() => authorize_unknown_content(state, operation),
         _ => ScopedAuthorization::Reject(ScopedRejectReason::Unsupported),
+    }
+}
+
+/// P-FORWARD-COMPAT (note 17, section 2.4): a writer-lane operation whose kind, publication
+/// kind, object kind or a critical field a newer build added. It is well formed as far as this
+/// build can read it, so it is admitted at its lane position with nothing to apply: the lane
+/// chain stays whole and every later operation of the lane is judged as usual. It needs only
+/// lane standing (the content index's `ContentNeed::Lane`); outside a writer lane it is refused.
+fn authorize_unknown_content(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    match content_standing(state, operation) {
+        Ok(_) => ScopedAuthorization::Admit,
+        Err(verdict) => verdict,
     }
 }
 
@@ -8378,17 +8399,34 @@ fn authorize_writer_lane_control(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED) {
+    // P-FORWARD-COMPAT: an action kind a newer build added is kept at its lane position, as
+    // the content index keeps it.
+    let action_kind = match room_scoped_writer_action_kind(operation) {
+        Ok(kind) => Some(kind),
+        Err(RoomScopedWriterShapeError::Unknown(_)) => {
+            return authorize_unknown_content(state, operation);
+        }
+        Err(_) => None,
+    };
+    if action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED) {
         return authorize_keys_sealed(state, operation);
     }
     // P-SPACE-AUTHZ: an `ANCHORED` needs lane standing alone, as an `OPENED`
     // does; what it anchors is read by the lane judgments after it.
-    let anchored = decode_room_scoped_writer_anchored(operation).is_ok();
-    // ROLLED/REPAIRED transitions decode to a different, larger payload shape
-    // than OPENED; rollover/repair is deferred (M04), so anything this OPENED
-    // decoder rejects is out of this slice's scope, not a panic.
-    if !anchored && decode_room_scoped_writer_opened(operation).is_err() {
-        return ScopedAuthorization::Reject(ScopedRejectReason::Unsupported);
+    let decoded = if action_kind == Some(RoomScopedWriterActionKind::ANCHORED) {
+        decode_room_scoped_writer_anchored(operation).map(|_| ())
+    } else {
+        // ROLLED/REPAIRED transitions decode to a different, larger payload shape
+        // than OPENED; rollover/repair is deferred (M04), so anything this OPENED
+        // decoder rejects is out of this slice's scope, not a panic.
+        decode_room_scoped_writer_opened(operation).map(|_| ())
+    };
+    match decoded {
+        Ok(()) => {}
+        Err(RoomScopedWriterShapeError::Unknown(_)) => {
+            return authorize_unknown_content(state, operation);
+        }
+        Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::Unsupported),
     }
     match content_standing(state, operation) {
         Ok(_) => ScopedAuthorization::Admit,
@@ -8411,6 +8449,9 @@ fn authorize_keys_sealed(
 ) -> ScopedAuthorization {
     let (epoch_id, root_id) = match decode_room_scoped_writer_keys_sealed(operation) {
         Ok(action) => (action.epoch_id, action.ext.audience_root),
+        Err(RoomScopedWriterShapeError::Unknown(_)) => {
+            return authorize_unknown_content(state, operation);
+        }
         Err(_) => {
             return ScopedAuthorization::Reject(
                 ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
@@ -8458,6 +8499,11 @@ fn authorize_message(
 ) -> ScopedAuthorization {
     let publication = match decode_scoped_channel_publication(operation) {
         Ok(publication) => publication,
+        // A publication or object kind, or a critical field, a newer build added: kept.
+        Err(ChannelPublicationError::Canonical(CanonicalWireError::Unknown(_))) => {
+            return authorize_unknown_content(state, operation);
+        }
+        // A known kind that does not decode is malformed.
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
     match publication.kind {
@@ -8477,14 +8523,7 @@ fn authorize_message(
         // is the reading host's to resolve, never this reducer's: the update
         // decrypts to nothing here, and an instance not stored yet must not
         // hold the author's lane back.
-        // The Yapps app records are judged the same way: who may serve or order is the
-        // reading host's to decide from the pin, never this reducer's.
-        ChannelPublicationKind::APP_UPDATE
-        | ChannelPublicationKind::APP_REQUEST
-        | ChannelPublicationKind::APP_RESPONSE
-        | ChannelPublicationKind::APP_HOST_KEY
-        | ChannelPublicationKind::APP_SEQUENCE
-        | ChannelPublicationKind::APP_CHECKPOINT => {
+        ChannelPublicationKind::APP_UPDATE => {
             authorize_message_created(state, operation, &publication)
         }
         // `decode_scoped_channel_publication` already rejects a METADATA
@@ -8745,6 +8784,9 @@ fn authorize_moderation(
 ) -> ScopedAuthorization {
     let tombstone = match decode_scoped_channel_tombstone(operation) {
         Ok(tombstone) => tombstone,
+        Err(ChannelTombstoneError::Canonical(CanonicalWireError::Unknown(_))) => {
+            return authorize_unknown_content(state, operation);
+        }
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
     if let Err(verdict) = refuse_voice_content(state, operation) {

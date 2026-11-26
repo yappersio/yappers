@@ -184,7 +184,7 @@ describe("mini app bridge in app rooms (S6)", () => {
     bundleHash: "a".repeat(64),
     bundleBytes: 48_211,
     stateEpoch: 1,
-    ledger: false, needsNewer: false,
+    needsNewer: false,
     pinnedBy: "1".repeat(64),
     pinnedAtMs: 1_700_000_000_000,
     instance: "b".repeat(32),
@@ -221,11 +221,10 @@ describe("mini app bridge in app rooms (S6)", () => {
     vi.mocked(invoke).mockResolvedValueOnce("4".repeat(64));
     await expect(webxdcSetChannelApp("1".repeat(64), "2".repeat(64), "chess.xdc", new Uint8Array([7]), {
       resetState: true,
-      ledger: false,
     })).resolves.toBe("4".repeat(64));
     expect(invoke).toHaveBeenCalledWith("webxdc_set_channel_app", {
       request: {
-        roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "chess.xdc", bundle: [7], resetState: true, ledger: false,
+        roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "chess.xdc", bundle: [7], resetState: true,
       },
     });
     vi.mocked(invoke).mockResolvedValueOnce({ canInstall: true, pin: null });

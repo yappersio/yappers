@@ -44,9 +44,7 @@ pub use admission::{
 // are large enough on their own (streaming encryption, blob-store custody,
 // off-executor blocking work) to warrant it, matching how `read_marker` is
 // already its own sibling rather than living in `projection` or `mod.rs`.
-mod app_authority;
 mod app_carry;
-pub use app_authority::AppAuthority;
 mod app_lane;
 pub use app_lane::ChannelAppSync;
 mod app_live;

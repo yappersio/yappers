@@ -765,9 +765,9 @@ fn an_unknown_publication_or_object_kind_does_not_stall_the_lane_or_paging(
         .to_vec();
     // The publication's version byte, then its kind: a number no build defines.
     unknown_body[1] = 99;
-    // The same message with only its object kind changed: object kind 11 is
+    // The same message with only its object kind changed: object kind 6 is
     // the next lane addition this build does not know yet (5 is the mini
-    // app update, 6 to 10 the Yapps app records).
+    // app update).
     let mut unknown_object_body = before_operation
         .unsigned
         .id_body
@@ -778,7 +778,7 @@ fn an_unknown_publication_or_object_kind_does_not_stall_the_lane_or_paging(
         hub_core::codec::decode_canonical_body(&unknown_object_body)
             .expect("decode the publication");
     publication.commitment.identity.kind =
-        ChannelObjectKind::from_code(11).expect("object kind 11 is a live future code");
+        ChannelObjectKind::from_code(6).expect("object kind 6 is a live future code");
     unknown_object_body =
         postcard::to_allocvec(&publication).expect("encode the forged publication");
     // A canonical body leaves its empty extension region's zero byte off.
@@ -1022,4 +1022,205 @@ fn a_refused_delete_opens_no_writer_lane() {
         Err(ScopedRoomError::MessageNotFound { .. })
     ));
     assert!(lanes_of(&member, room_id, channel_id, member.account_id()).is_empty());
+}
+
+/// A Space `owner` created with `member` and every one of `readers` in it, then one open
+/// channel whose key reached them all, each holding the Space and channel authority scopes and
+/// the owner's lane. Consumes `1_000 ..= 1_400`.
+fn space_with_readers(
+    owner: &TestAccount,
+    member: &TestAccount,
+    readers: &[&TestAccount],
+) -> (RoomId, RoomChannelId) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let everyone: Vec<&TestAccount> = [owner, member]
+        .into_iter()
+        .chain(readers.iter().copied())
+        .collect();
+    for (index, first) in everyone.iter().enumerate() {
+        for second in &everyone[index + 1..] {
+            register_each_other(first, second, room_id);
+        }
+    }
+    join(owner, member, room_id, 1_010);
+    for (index, reader) in readers.iter().enumerate() {
+        join(owner, reader, room_id, 1_040 + 30 * index as u64);
+    }
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_400)
+        .expect("create channel");
+    for holder in std::iter::once(member).chain(readers.iter().copied()) {
+        import_scope(owner, holder, room_id, authoring::space_scope(room_id));
+        import_scope(
+            owner,
+            holder,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+        import_lanes_of(owner, holder, room_id, channel_id, owner.account_id());
+    }
+    (room_id, channel_id)
+}
+
+/// Forward rule (owner 2026-11-26: an old client never breaks on newer content): a lane of
+/// [message, record of a publication kind this build does not know, message] reaches a 0.0.2
+/// member in every arrival order, one operation at a time. The unknown record is admitted and
+/// stored without effect, both messages show, and the content index, its rebuild and the joint
+/// fold agree. A known kind whose body does not decode is still refused as malformed.
+#[test]
+fn a_lane_with_an_unknown_kind_between_two_messages_shows_both_in_every_order() {
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let owner = TestAccount::create("fw-unknown-order-owner");
+    let member = TestAccount::create("fw-unknown-order-member");
+    let readers: Vec<TestAccount> = (0..ORDERS.len())
+        .map(|index| TestAccount::create(&format!("fw-unknown-order-reader-{index}")))
+        .collect();
+    let reader_refs: Vec<&TestAccount> = readers.iter().collect();
+    let (room_id, channel_id) = space_with_readers(&owner, &member, &reader_refs);
+    let incarnation = membership(&member, room_id, member.account_id());
+
+    let before = send(&member, room_id, channel_id, "before", 1_500);
+    let before_operation = authored(&member, room_id, channel_id, before.create_operation_id);
+    let mut unknown_body = before_operation
+        .unsigned
+        .id_body
+        .operation_body
+        .as_slice()
+        .to_vec();
+    // The publication's version byte, then its kind: a number no build defines.
+    unknown_body[1] = 99;
+    let unknown = forged_lane_operation(
+        &member,
+        (room_id, channel_id, incarnation),
+        (
+            before_operation.unsigned.id_body.author_seq + 1,
+            Some(before.create_operation_id),
+        ),
+        RoomOperationKind::MESSAGE,
+        unknown_body,
+        1_550,
+    );
+    let unknown_id = unknown.unsigned.operation_id;
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![unknown.clone()], Vec::new())
+        .expect("the author holds its newer record");
+    assert_eq!(report.admitted, vec![unknown_id], "{report:?}");
+    let after = send(&member, room_id, channel_id, "after", 1_600);
+    let after_operation = authored(&member, room_id, channel_id, after.create_operation_id);
+    assert_eq!(
+        after_operation.unsigned.id_body.previous_operation_id,
+        Some(unknown_id),
+        "the later message chains after the unknown record"
+    );
+    let trio = [before_operation, unknown, after_operation];
+    let trio_ids: Vec<RoomOperationId> = trio
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    // The lane's other operations (its `OPENED`) arrive first.
+    let rest: Vec<SignedRoomScopedOperation> = lane_operations(&member, room_id, channel_id)
+        .into_iter()
+        .filter(|operation| {
+            operation.unsigned.id_body.author_account_id == member.account_id()
+                && !trio_ids.contains(&operation.unsigned.operation_id)
+        })
+        .collect();
+
+    for (reader, order) in readers.iter().zip(ORDERS) {
+        let mut arrivals = vec![rest.clone()];
+        arrivals.extend(order.iter().map(|&index| vec![trio[index].clone()]));
+        for operations in arrivals {
+            let objects = operations
+                .iter()
+                .filter_map(|operation| object_of(&member, operation))
+                .collect();
+            let report = reader
+                .app
+                .scoped_rooms()
+                .import_operations(room_id, operations, objects)
+                .expect("the reader imports");
+            assert!(report.rejected.is_empty(), "{order:?}: {report:?}");
+        }
+        assert_eq!(view_of(reader, before).content, text("before"), "{order:?}");
+        assert_eq!(view_of(reader, after).content, text("after"), "{order:?}");
+        let store = reader.app.store();
+        assert!(
+            index::stored_standing(store, unknown_id)
+                .expect("read the unknown row")
+                .is_some(),
+            "{order:?}: the unknown record is stored"
+        );
+        assert!(
+            index::fallout_empty(store, room_id).expect("read the fallout queue"),
+            "{order:?}: fallout still queued"
+        );
+        assert_eq!(
+            index::index_rows(store).expect("read the index"),
+            index::rebuild(&reader.app, room_id).expect("rebuild the index"),
+            "{order:?}: the index differs from its rebuild"
+        );
+        let fold = authoring::fetch_channel_content_state(&reader.app, room_id, channel_id)
+            .expect("fold the channel's content");
+        assert!(fold.is_admitted(unknown_id), "{order:?}");
+        assert_eq!(fold.rejection_reason(unknown_id), None, "{order:?}");
+        for message in [before, after] {
+            assert!(
+                fold.is_effective(message.create_operation_id),
+                "{order:?}: the fold shows the message"
+            );
+        }
+    }
+
+    // A known publication kind whose body does not decode is malformed, not unknown.
+    let tip = lane_operations(&owner, room_id, channel_id)
+        .into_iter()
+        .filter(|operation| operation.unsigned.id_body.author_account_id == owner.account_id())
+        .max_by_key(|operation| operation.unsigned.id_body.author_seq)
+        .expect("the owner's lane");
+    let mut malformed_body = trio[0].unsigned.id_body.operation_body.as_slice().to_vec();
+    malformed_body.truncate(malformed_body.len() / 2);
+    let malformed = forged_lane_operation(
+        &owner,
+        (
+            room_id,
+            channel_id,
+            membership(&owner, room_id, owner.account_id()),
+        ),
+        (
+            tip.unsigned.id_body.author_seq + 1,
+            Some(tip.unsigned.operation_id),
+        ),
+        RoomOperationKind::MESSAGE,
+        malformed_body,
+        1_700,
+    );
+    let malformed_id = malformed.unsigned.operation_id;
+    let report = readers[0]
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![malformed], Vec::new())
+        .expect("the reader judges it");
+    assert!(
+        report
+            .rejected
+            .iter()
+            .any(|rejection| rejection.operation_id == malformed_id),
+        "{report:?}"
+    );
 }

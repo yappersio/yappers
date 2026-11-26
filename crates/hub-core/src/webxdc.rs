@@ -210,9 +210,8 @@ impl WebxdcSeen {
 /// One state update: the instance, the author's per-device sequence, the JSON
 /// payload, the summary and the causal set the author had seen. The author
 /// itself is never in the body; every receiver takes it from the signed
-/// packet or lane. `ext` field 2 is reserved for future host attestations
-/// (`update.yappers.host`) and field 4 for the checkpoint mark
-/// ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]); the 0.0.2 host writes neither.
+/// packet or lane. `ext` field 4 is reserved for the checkpoint mark
+/// ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]); the 0.0.2 host does not write it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessageAppUpdate {
     pub version: WireVersion,
