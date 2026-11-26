@@ -766,6 +766,7 @@ impl DirectMessageAttachments {
             return Err(DirectMessageAttachmentsError::InvalidApp);
         }
         if let Some(carry) = &self.ext.app_carry {
+            // The blob's size and hash are checked on the bytes read.
             let carried = attachments
                 .iter()
                 .find(|attachment| attachment.content_id == carry.content_id);
@@ -775,7 +776,7 @@ impl DirectMessageAttachments {
                     .app
                     .as_ref()
                     .is_none_or(|app| app.content_id == carry.content_id)
-                || carried.is_none_or(|file| file.plaintext_bytes != carry.size)
+                || carried.is_none()
             {
                 return Err(DirectMessageAttachmentsError::InvalidApp);
             }

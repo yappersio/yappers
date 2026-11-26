@@ -288,6 +288,61 @@ impl<'app> WebxdcUseCases<'app> {
         Ok(bytes)
     }
 
+    /// Compaction (contract 4.2): fetches and applies a DM instance's carried state, a second
+    /// attachment of its message, checked against its size and BLAKE3, as the instance's first
+    /// update. Returns whether the instance is ready: it has no carry, or its carry is applied.
+    /// Until then the instance delivers nothing ([`WebxdcError::BundleUnavailable`] while the
+    /// blob is not downloaded).
+    pub async fn load_dm_carry(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        now_ms: u64,
+    ) -> Result<bool, WebxdcError> {
+        let record = self
+            .instance(account, instance)?
+            .ok_or(WebxdcError::UnknownInstance)?;
+        let Some(carry) = record.mode.carry.filter(|carry| !carry.applied) else {
+            return Ok(true);
+        };
+        let hub_store::WebxdcCarrySource::Attachment { content_id } = carry.source else {
+            return Err(WebxdcError::UnknownInstance);
+        };
+        let (Some(peer), Some(delivery)) = (record.dm_peer(), record.dm_delivery()) else {
+            return Err(WebxdcError::UnknownInstance);
+        };
+        let bytes = crate::dm_attachments::read_direct_message_attachment_bytes(
+            self.app,
+            device,
+            blobs,
+            account,
+            peer,
+            delivery,
+            content_id,
+            hub_core::webxdc_records::APP_CARRY_MAX_BYTES,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::DirectMessageAttachmentError::NotDownloaded => WebxdcError::BundleUnavailable,
+            other => WebxdcError::Attachment(other),
+        })?;
+        if bytes.len() as u64 != carry.size || *blake3::hash(&bytes).as_bytes() != carry.hash {
+            return Err(WebxdcError::BundleUnavailable);
+        }
+        let key = hub_crypto::WebxdcStorageKey::for_device(device);
+        if self
+            .app
+            .store()
+            .webxdc_state()
+            .apply_carry(&key, account, instance, bytes, now_ms)?
+        {
+            self.notify(account, instance);
+        }
+        Ok(true)
+    }
+
     /// Tell every open view of `instance` that its store moved.
     pub(crate) fn notify(&self, account: AccountId, instance: &WebxdcInstanceId) {
         let _ = self.app.webxdc_updates.send(WebxdcUpdateNotice {

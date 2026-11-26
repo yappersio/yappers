@@ -382,9 +382,18 @@ impl ScopedRoomUseCases {
             || serde_json::from_str::<serde_json::Value>(payload).is_err()
             || summary.chars().any(char::is_control)
             || (record.is_ledger() && forges_host_metadata(payload.as_bytes()))
-            || record.mode.waiting_for_state()
-            || record.mode.needs_newer_app
         {
+            return Err(ScopedRoomError::InvalidAppUpdate);
+        }
+        // The row as held now (the caller's copy may predate its carry): nothing is written
+        // before the carried state, nor into an instance this build cannot fully read.
+        let held = self
+            .app
+            .store()
+            .webxdc_state()
+            .instance(record.account, &record.instance)?
+            .ok_or(ScopedRoomError::AppInstanceNotFound)?;
+        if held.mode.waiting_for_state() || held.mode.needs_newer_app {
             return Err(ScopedRoomError::InvalidAppUpdate);
         }
         if record.is_host_mode()
@@ -780,6 +789,10 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         #[cfg(test)]
         if super::pacing::MODIFIED_CLIENT.with(std::cell::Cell::get) {
+            return Ok(());
+        }
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_PACING) {
             return Ok(());
         }
         let account_id = self.local_account_authority(room_id)?.account_id();

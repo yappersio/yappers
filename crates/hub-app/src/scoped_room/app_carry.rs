@@ -77,14 +77,11 @@ impl ScopedRoomUseCases {
             .attachments
             .as_slice()
             .iter()
-            .filter(|file| {
-                file.plaintext_bytes == carry.size
-                    && match carry.source {
-                        WebxdcCarrySource::Attachment { content_id } => {
-                            file.content_id == content_id
-                        }
-                        WebxdcCarrySource::Message { .. } => true,
-                    }
+            // The stored file size includes its container's framing: the blob's own size
+            // and hash are checked on the bytes read.
+            .filter(|file| match carry.source {
+                WebxdcCarrySource::Attachment { content_id } => file.content_id == content_id,
+                WebxdcCarrySource::Message { .. } => true,
             })
             .cloned()
             .collect();

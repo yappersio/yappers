@@ -629,18 +629,19 @@ impl ChannelMessagePayload {
     }
 
     /// The carried state the instance this message starts begins with: an attachment of
-    /// this message other than the bundle, whose size the reference repeats. `None`
-    /// otherwise.
+    /// this message other than the bundle (its bytes are checked against the reference's
+    /// size and hash when read). `None` otherwise.
     #[must_use]
     pub fn app_carry(&self) -> Option<&crate::webxdc_records::AppCarryRef> {
         let app = self.app()?;
         let carry = self.ext.app_carry.as_ref()?;
         (carry.validate_shape().is_ok()
             && carry.content_id != app.content_id
-            && self.attachments.as_slice().iter().any(|attachment| {
-                attachment.content_id == carry.content_id
-                    && attachment.plaintext_bytes == carry.size
-            }))
+            && self
+                .attachments
+                .as_slice()
+                .iter()
+                .any(|attachment| attachment.content_id == carry.content_id))
         .then_some(carry)
     }
 

@@ -970,7 +970,7 @@ fn a_channel_app_message_names_its_mode_carry_and_command_fields() {
     });
     assert!(keyless.app_mode().is_none());
     assert!(keyless.app_mode_is_invalid());
-    // The carry is never the bundle, and repeats its file's size.
+    // The carry is never the bundle.
     let mut on_bundle = value.clone();
     on_bundle.ext.app_carry = Some(AppCarryRef {
         content_id: bundle.content_id,
@@ -978,9 +978,12 @@ fn a_channel_app_message_names_its_mode_carry_and_command_fields() {
         size: bundle.plaintext_bytes,
     });
     assert!(on_bundle.app_carry().is_none());
-    let mut resized = value.clone();
-    resized.ext.app_carry.as_mut().unwrap().size += 1;
-    assert!(resized.app_carry().is_none());
+    let mut elsewhere = value.clone();
+    elsewhere.ext.app_carry.as_mut().unwrap().content_id = ContentId::from_bytes([0x5e; 32]);
+    assert!(
+        elsewhere.app_carry().is_none(),
+        "the carry is one of the message's files"
+    );
 
     let mut command = payload(Some("/tip @ana 5"), Vec::new());
     command.ext.app_command = Some(AppCommandRef {
