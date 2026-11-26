@@ -18,9 +18,11 @@
 //!   32 slots only take work); past that a member's request is a stranger's, which work still
 //!   lets in.
 //!
-//! A request the setting does not allow is dropped on receipt the way a block or a full
-//! pending window drops one (`friend_ingress`): acknowledged, nothing of it kept, so the
-//! sender's outcome never tells the setting from any other refusal. The setting is kept on
+//! A request the setting does not allow is dropped on receipt the way a block drops one
+//! (`friend_ingress`): acknowledged, nothing of it kept, so the sender's outcome never tells
+//! the setting from any other refusal. A full pending window instead retires its oldest
+//! unanswered request and admits the new peer (see `mailbox::request_admission`), so a
+//! stranger fleet cannot refuse every later request for a month. The setting is kept on
 //! this device in `friend-request-sources.v1`; a missing or unreadable file reads as both on,
 //! so startup never depends on it.
 //!

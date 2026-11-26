@@ -43,6 +43,36 @@ pub(crate) fn publish_admitted_in_write(
     publish(write, local, request, Some(&checked))
 }
 
+/// The bounded source that carried one request: the mailbox store that introduced it, the
+/// direct endpoint of a live card, or the sender itself when neither is carried. The window
+/// groups pending requests by this key, never by their self-asserted name or time.
+pub(crate) fn request_source(request: &RequestPlain) -> [u8; 32] {
+    if let Some(mailbox) = &request.ext.mailbox
+        && let Ok(locator) = mailbox.authority.decode()
+        && let Some(route) = locator.routes.as_slice().first()
+        && let Ok(route) = route.decode()
+        && let Ok(store) = route.store.decode()
+    {
+        let mut source = [0_u8; 32];
+        source[0] = 1;
+        source[1..17].copy_from_slice(store.store_id.as_bytes());
+        return source;
+    }
+    if let Some(card) = &request.ext.direct_card
+        && let Ok(card) =
+            hub_core::codec::decode_canonical_body::<hub_core::hub_card::HubCard>(card.as_slice())
+    {
+        let mut source = [0_u8; 32];
+        source[0] = 2;
+        source[1..].copy_from_slice(&card.unsigned.iroh_endpoint_id.as_bytes()[..31]);
+        return source;
+    }
+    let mut source = [0_u8; 32];
+    source[0] = 3;
+    source[1..].copy_from_slice(&request.sender.as_bytes()[..31]);
+    source
+}
+
 fn publish(
     write: &WriteTransaction,
     local: AccountId,
@@ -178,6 +208,7 @@ fn publish(
             hub_core::relationship_publication::derive_relationship_mailbox_request_id(request)
                 .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
             reservation.is_retired() || growth.ended_pair,
+            request_source(request),
         )?;
     }
     repository::persist_peer_usage(write, &account, &directory, peer)?;

@@ -19,7 +19,7 @@ export const networkMessages = {
     "Les relais te connectent quand un lien direct n'est pas possible.",
   choicesLabel: "Choisis tes relais",
   defaultRelays: "Relais par défaut",
-  defaultRelaysHint: "Les relais des Spaces d'abord, puis ceux de Yappers (Europe, États-Unis).",
+  defaultRelaysHint: "Les relais Yappers (Europe, États-Unis), et les relais des Spaces auxquels tu fais confiance.",
   // R7-4: privacy mode uses a Space's relay only once the user trusts it.
   defaultRelaysHintPrivate: "Les relais Yappers (Europe, États-Unis), et les relais des Spaces auxquels tu fais confiance.",
   ownRelays: "Tes propres relais",

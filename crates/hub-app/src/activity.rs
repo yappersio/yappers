@@ -168,11 +168,30 @@ impl<'app> NetworkActivityUseCases<'app> {
                 kind: hub_core::mailbox::copy::InnerKind::PACKET,
             })
             .map_err(|error| NetworkActivityError::Mailbox(Box::new(error)))?;
+        let receipts_enabled = self
+            .app
+            .store()
+            .mailbox()
+            .receipt_emission_enabled(account_id)
+            .map_err(|error| NetworkActivityError::Mailbox(Box::new(error)))?;
+        let (mailbox_stored, progress) = observation.map_or((false, None), |observation| {
+            // Receipts off also means this device does not display the peer's receipts. The
+            // packet still shows as sent; no delivered/read evidence is projected.
+            let progress = if receipts_enabled {
+                observation.progress
+            } else {
+                match observation.progress {
+                    DeliveryProgress::DELIVERED | DeliveryProgress::READ => DeliveryProgress::SENT,
+                    progress => progress,
+                }
+            };
+            (observation.ever_committed, Some(progress))
+        });
         Ok(Some(LocalActivityFact::Outbox {
             status,
-            received_receipt,
-            mailbox_stored: observation.is_some_and(|o| o.ever_committed),
-            progress: observation.map(|o| o.progress),
+            received_receipt: receipts_enabled.then_some(received_receipt).flatten(),
+            mailbox_stored,
+            progress,
         }))
     }
 
