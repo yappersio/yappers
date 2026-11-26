@@ -2758,26 +2758,30 @@ impl GovernanceState {
         })
     }
 
-    /// #214: the text channel that is `voice_channel_id`'s own chat for
-    /// `reader`, if any: the channel's declared chat, only while the
-    /// declaring channel is a live voice channel and the named channel is a
-    /// live text channel of this Space that `reader` reads. `None` when the
-    /// channel is not a voice channel, names none, or names a channel that
-    /// is unknown, archived, text-less or unreadable to `reader`.
+    /// #214: the text channel that is `channel_id`'s own chat for `reader`,
+    /// if any: the channel's declared chat, only while the declaring channel
+    /// is a live voice or app channel and the named channel is a live text
+    /// channel of this Space that `reader` reads. `None` when the channel is
+    /// neither, names none (an app channel's chat is off), or names a channel
+    /// that is unknown, archived, text-less or unreadable to `reader`.
     #[must_use]
-    pub fn voice_chat(
+    pub fn channel_chat(
         &self,
         reader: AccountId,
-        voice_channel_id: RoomChannelId,
+        channel_id: RoomChannelId,
     ) -> Option<RoomChannelId> {
         if self.is_archived() {
             return None;
         }
-        let voice = self.channel(voice_channel_id)?;
-        if voice.channel_type != RoomChannelType::VOICE || voice.archived.is_some() {
+        let owner = self.channel(channel_id)?;
+        if !matches!(
+            owner.channel_type,
+            RoomChannelType::VOICE | RoomChannelType::APP
+        ) || owner.archived.is_some()
+        {
             return None;
         }
-        let chat = voice.chat?;
+        let chat = owner.chat?;
         let text = self.channel(chat)?;
         if text.channel_type != RoomChannelType::TEXT || text.archived.is_some() {
             return None;
