@@ -13248,3 +13248,125 @@ fn an_app_update_needs_send_message_like_a_message() {
         Some(&ScopedRejectReason::SendMessagePermissionDenied)
     );
 }
+
+/// Forward rule (owner 2026-11-26): a writer-lane record of a publication kind a newer build
+/// added is admitted without effect at its lane position, so the lane stays whole: in every
+/// order the fold sees [opened, message, unknown record, message], both messages take effect
+/// and the unknown record is admitted, never refused. A known kind that does not decode is
+/// still refused as malformed.
+#[test]
+fn an_unknown_publication_kind_keeps_its_lane_whole_in_every_order() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_060,
+    );
+    let open = fixture.open(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        1_062,
+    );
+    let first = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        Some(&open),
+        81,
+        1_065,
+    );
+    let lane_record = |seq: u64, previous: RoomOperationId, body: Vec<u8>, at: u64| {
+        build_operation(
+            writer_scope(space.room, fixture.channel, MEMBER, member_accept_id),
+            &space.member_key,
+            MEMBER,
+            MEMBER_MANIFEST,
+            seq,
+            Some(previous),
+            vec![],
+            writer_authority(space.room, fixture.channel, member_accept_id),
+            at,
+            RoomOperationKind::MESSAGE,
+            body,
+        )
+    };
+    let mut unknown_body = first.unsigned.id_body.operation_body.as_slice().to_vec();
+    // The publication's version byte, then its kind: a number no build defines.
+    unknown_body[1] = 99;
+    let unknown = lane_record(
+        first.unsigned.id_body.author_seq + 1,
+        first.unsigned.operation_id,
+        unknown_body,
+        1_070,
+    );
+    let second = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        Some(&unknown),
+        82,
+        1_075,
+    );
+    let lane = [&open, &first, &unknown, &second];
+    let mut orders = vec![vec![0_usize, 1, 2, 3]];
+    // Every permutation of the four (Heap's algorithm).
+    let mut order = vec![0_usize, 1, 2, 3];
+    let mut counters = [0_usize; 4];
+    let mut index = 1;
+    while index < order.len() {
+        if counters[index] < index {
+            let swap = if index % 2 == 0 { 0 } else { counters[index] };
+            order.swap(swap, index);
+            orders.push(order.clone());
+            counters[index] += 1;
+            index = 1;
+        } else {
+            counters[index] = 0;
+            index += 1;
+        }
+    }
+    assert_eq!(orders.len(), 24);
+    for order in orders {
+        let mut extra = vec![&member_grant];
+        extra.extend(order.iter().map(|&position| lane[position]));
+        let state = reduce_scoped_space(space.room, &fixture.with(&extra)).unwrap();
+        assert!(
+            state.is_admitted(unknown.unsigned.operation_id),
+            "{order:?}"
+        );
+        assert_eq!(
+            state.rejection_reason(unknown.unsigned.operation_id),
+            None,
+            "{order:?}"
+        );
+        for message in [&first, &second] {
+            assert!(
+                state.is_effective(message.unsigned.operation_id),
+                "{order:?}: the lane's messages take effect"
+            );
+        }
+    }
+
+    let mut malformed_body = first.unsigned.id_body.operation_body.as_slice().to_vec();
+    malformed_body.truncate(malformed_body.len() / 2);
+    let malformed = lane_record(
+        second.unsigned.id_body.author_seq + 1,
+        second.unsigned.operation_id,
+        malformed_body,
+        1_080,
+    );
+    let ops = fixture.with(&[&member_grant, &open, &first, &unknown, &second, &malformed]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.rejection_reason(malformed.unsigned.operation_id),
+        Some(&ScopedRejectReason::InvalidPayload)
+    );
+}

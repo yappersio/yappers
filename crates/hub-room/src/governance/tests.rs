@@ -14521,3 +14521,66 @@ fn a_pruned_peer_keeps_the_same_sounds_as_a_keeping_peer() {
     );
     assert_eq!(space_sound_rows(&kept_state).len(), 1);
 }
+
+/// Forward rule (owner 2026-11-26) in a channel's scope: the owner's record of a kind this
+/// build does not know (ignorable 100, critical 101) is kept without effect, the channel and
+/// its app pin stay as they were, a later pin resting on it takes effect, and every arrival
+/// order gives the same verdicts.
+#[test]
+fn an_unknown_channel_record_is_kept_without_effect_and_the_channel_goes_on() {
+    let cast = cast();
+    for code in [100_u8, 101] {
+        let mut story = Story::new(&cast, 240, member_bits());
+        let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+        let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
+        story.tick();
+        let unknown = story.channel_record(0, channel, &unknown_control(code), vec![first]);
+        let later = story.set_channel_app(0, channel, app_pin(2, 1, 2_000), vec![unknown]);
+        let mut inputs = story.inputs();
+        let pin_header = inputs
+            .iter()
+            .find(|input| input.operation.unsigned.operation_id == first)
+            .expect("the first pin's input")
+            .header
+            .clone();
+        inputs.retain(|input| input.operation.unsigned.operation_id != unknown);
+        let operation = story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == unknown)
+            .unwrap()
+            .clone();
+        assert!(matches!(
+            decode_room_scoped_control_action(&operation),
+            Ok(Action::Unknown(_))
+        ));
+        inputs.push(GovernanceInput {
+            operation: Arc::new(operation),
+            header: GovernanceHeader {
+                writes: BoundedVec::new(Vec::new()).unwrap(),
+                reads: BoundedVec::new(Vec::new()).unwrap(),
+                authority: pin_header.authority,
+                ext: Default::default(),
+            },
+        });
+        let mut evaluator = evaluate(&inputs);
+        assert_eq!(
+            verdict(&evaluator, unknown),
+            no_effect(ScopedRejectReason::UnknownToThisBuild),
+            "code {code}"
+        );
+        assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+        assert_eq!(verdict(&evaluator, later), GovernanceVerdict::Effective);
+        let state = evaluator.current_state();
+        assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(later));
+        let expected = verdicts(&evaluator);
+        let mut rng = SplitMix64(240 + u64::from(code));
+        for _ in 0..8 {
+            assert_eq!(
+                verdicts(&evaluate_shuffled(&inputs, &mut rng)),
+                expected,
+                "code {code}"
+            );
+        }
+    }
+}
