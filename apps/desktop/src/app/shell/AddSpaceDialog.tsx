@@ -44,6 +44,7 @@ export function AddSpaceDialog({
       title={text.addSpace}
       size="md"
       mobilePresentation="compact"
+      swipeToDismiss
       closeLabel={messages.common.close}
       returnFocus={returnFocus}
       portal={portal}
