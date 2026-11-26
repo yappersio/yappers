@@ -12323,6 +12323,125 @@ fn moderation_records_need_their_permissions() {
     assert!(moderation.purges_of(THIRD).is_empty());
 }
 
+/// Space red team #3: one author device's channel creations have effect up to
+/// `ROOM_CHANNEL_CREATIONS_PER_DEVICE`, the lowest operation ids; one more has no effect, so a
+/// `MANAGE_CHANNELS` holder cannot force every member's per-channel key cost without bound.
+/// The fold agrees on every verdict.
+#[test]
+fn channel_creations_past_the_per_device_bound_have_no_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 454, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut created: Vec<RoomOperationId> = (0
+        ..=hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
+        .map(|_| story.create_channel(0).1)
+        .collect();
+    created.sort_unstable();
+    let evaluator = evaluate(&story.inputs());
+    let state = fold(&story);
+    let (kept, over) = created.split_at(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE);
+    for creation in [kept[0], kept[kept.len() - 1]] {
+        assert_verdict_matches_fold(&evaluator, &state, creation, GovernanceVerdict::Effective);
+    }
+    for creation in over {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            *creation,
+            no_effect(ScopedRejectReason::ChannelCreationsFull),
+        );
+    }
+    // Another device of the same account has a bound of its own.
+    let (_, other) = story.create_channel(1);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, other), GovernanceVerdict::Effective);
+    let _ = (member, third);
+}
+
+/// The judgments `creations` channel creations by one author device cost, inserted at once.
+fn channel_creation_judgments(creations: usize) -> u64 {
+    let cast = cast();
+    let mut story = Story::new(&cast, 455, member_bits());
+    let (member, third) = join_both(&mut story);
+    let base = story.inputs().len();
+    for _ in 0..creations {
+        story.create_channel(0);
+    }
+    let mut inputs = story.inputs();
+    let created = inputs.split_off(base);
+    let mut evaluator = evaluate(&inputs);
+    let before = evaluator.judgments();
+    let report = evaluator.insert(created);
+    assert!(report.refused.is_empty(), "{report:?}");
+    let _ = (member, third);
+    evaluator.judgments() - before
+}
+
+/// Space red team #3, cost: past the bound a creation wakes only the creation at the bound's
+/// edge, never the device's whole set, so 4,000 creations cost about twice the judgments of
+/// 2,000, not four times.
+#[test]
+fn channel_creations_past_the_bound_cost_linear_judgments() {
+    let half = channel_creation_judgments(2_000);
+    let full = channel_creation_judgments(4_000);
+    assert!(
+        full <= half * 2 + half / 4,
+        "judgments grew faster than linear: {half} for 2,000, {full} for 4,000"
+    );
+}
+
+/// Space red team (data loss #2): a prune whose cutoff lies past its own signed time and the
+/// allowed skew is refused by the evaluator and the fold alike, so no moderator can hide a
+/// channel's future; one within the skew is effective but covers nothing signed after it.
+#[test]
+fn a_prune_cutoff_past_its_own_signed_time_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 453, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    story.tick();
+    let prune = |before_ms: u64| {
+        RoomScopedControlAction::content_pruned(&RoomContentPrunedAction {
+            version: WireVersion::new(),
+            before_ms,
+            kept: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    let forever = story.channel_record(0, channel, &prune(u64::MAX), vec![creation]);
+    story.tick();
+    let signed_at = story.builder.clock();
+    // The owner's other device, so its chain does not rest on the refused record.
+    let skewed = story.channel_record(
+        1,
+        channel,
+        &prune(signed_at + hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
+        vec![creation],
+    );
+    let evaluator = assert_order_independent(&story, 453);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        forever,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::PruneCutoffAfterSigning,
+        )),
+    );
+    assert_verdict_matches_fold(&evaluator, &state, skewed, GovernanceVerdict::Effective);
+    let governance = evaluator.state();
+    let floor = governance
+        .moderation()
+        .prune_floor(channel)
+        .expect("the skewed prune is effective");
+    assert!(
+        floor <= signed_at,
+        "a prune never covers content signed after it: floor {floor}, signed {signed_at}"
+    );
+    let _ = (member, third);
+}
+
 /// P-MODERATION-SCALE section 6: an incarnation joins at the later of its
 /// acceptance's and its invite's signed times, the issuer's time a joiner
 /// cannot move; the founder's genesis has no join time.

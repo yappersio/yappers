@@ -268,6 +268,13 @@ impl ScopedRoomUseCases {
             }
             None => readable_message_channels(&state, account_id),
         };
+        // Space red team (data loss #2): every member refuses a cutoff past the prune's own
+        // signed time and the allowed skew; refuse it before anything is signed.
+        if !hub_room::prune_cutoff_allowed(before_ms, now_ms) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::PruneCutoffAfterSigning,
+            ));
+        }
         let mut signed = Vec::with_capacity(targets.len());
         for channel_id in &targets {
             let kept = if keep_pinned {
@@ -556,7 +563,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
                 prune.operation_id,
                 channel_id,
                 index::CoveredRows::Before {
-                    before_ms: prune.before_ms,
+                    before_ms: prune.cutoff_ms(),
                 },
             ));
         }

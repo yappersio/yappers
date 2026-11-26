@@ -1160,6 +1160,9 @@ pub struct ScopedSpaceState {
     access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
     /// Every effective sibling fix of a removed device's past (ADR 0062 R3).
     device_fixes: DeviceFixes,
+    /// Every channel creation this fold was handed, by author device (Space red team #3):
+    /// what the per-device bound counts, whatever round admits each one.
+    channel_creations: BTreeMap<(AccountId, DeviceId, u32), BTreeSet<RoomOperationId>>,
     /// (channel, account, membership incarnation) to the set of that writer
     /// lane's device lanes that have an admitted `OPENED` (ADR 0055 plan
     /// slice S34b, owner decision 31).
@@ -1347,6 +1350,7 @@ impl ScopedSpaceState {
             shared_access_grants: BTreeMap::new(),
             access_revocations: BTreeMap::new(),
             device_fixes: DeviceFixes::new(),
+            channel_creations: BTreeMap::new(),
             writer_lanes: BTreeMap::new(),
             channel_key_epochs: BTreeMap::new(),
             current_channel_key_epochs: BTreeMap::new(),
@@ -3187,6 +3191,25 @@ fn fold_to_fixed_point(
     let (mut content, mut governance): (BTreeMap<_, _>, BTreeMap<_, _>) = unadmitted
         .into_iter()
         .partition(|(_, operation)| is_message_kind(operation));
+    // Space red team #3: the evaluator counts every present creation of a device, whatever its
+    // arrival; the fold counts every one it was handed, before any round admits them.
+    for (operation_id, operation) in &governance {
+        if matches!(
+            decode_room_scoped_control_action(operation),
+            Ok(DecodedRoomScopedControlAction::ChannelCreated(_))
+        ) {
+            let body = &operation.unsigned.id_body;
+            state
+                .channel_creations
+                .entry((
+                    body.author_account_id,
+                    body.author_device_id,
+                    body.author_device_generation,
+                ))
+                .or_default()
+                .insert(*operation_id);
+        }
+    }
     admit_enforcing(&mut state, &mut governance);
     admit_to_fixed_point(&mut state, &mut content);
     let mut unadmitted = governance;
@@ -3579,7 +3602,32 @@ fn authorize_governance(
                     && validate_device_past_fixed_context(other).is_ok()
             });
             if author_removed {
-                ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceRevoked)
+                return ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceRevoked);
+            }
+            // Space red team #2: the evaluator's per-device bound, over the causal past.
+            let Ok(DecodedRoomScopedControlAction::DevicePastFixed(own)) =
+                decode_room_scoped_control_action(operation)
+            else {
+                return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDevicePastFix);
+            };
+            let subject = (own.subject_account_id, own.device_id, own.device_generation);
+            let past = causal_past(state, operation);
+            let lower = state
+                .admitted
+                .values()
+                .filter(|other| {
+                    past.contains(&other.unsigned.operation_id)
+                        && matches!(
+                            decode_room_scoped_control_action(other),
+                            Ok(DecodedRoomScopedControlAction::DevicePastFixed(fix))
+                                if (fix.subject_account_id, fix.device_id, fix.device_generation)
+                                    == subject
+                        )
+                        && validate_device_past_fixed_context(other).is_ok()
+                })
+                .count();
+            if lower >= hub_core::limits::ROOM_DEVICE_PAST_FIXES_PER_DEVICE {
+                ScopedAuthorization::NoEffect(ScopedRejectReason::DevicePastFixesFull)
             } else {
                 ScopedAuthorization::Admit
             }
@@ -3758,8 +3806,15 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::MemberPurged(action) => {
             authorize_member_purged(state, operation, &action)
         }
-        DecodedRoomScopedControlAction::ContentPruned(_) => {
-            authorize_content_pruned(state, operation)
+        DecodedRoomScopedControlAction::ContentPruned(action) => {
+            if !crate::content_moderation::prune_cutoff_allowed(
+                action.before_ms,
+                operation.unsigned.id_body.created_at_ms,
+            ) {
+                ScopedAuthorization::Reject(ScopedRejectReason::PruneCutoffAfterSigning)
+            } else {
+                authorize_content_pruned(state, operation)
+            }
         }
         DecodedRoomScopedControlAction::ChannelSlowModeSet(_) => authorize_channel_setting(
             state,
@@ -3958,6 +4013,24 @@ fn authorize_channel_created(
         RoomPermissions::MANAGE_CHANNELS,
         ScopedRejectReason::ChannelCreatePermissionDenied,
     );
+    // Space red team #3: the evaluator's per-device bound on channel creations, by lowest
+    // operation id among every creation of the device.
+    if created == ScopedAuthorization::Admit {
+        let author = (
+            body.author_account_id,
+            body.author_device_id,
+            body.author_device_generation,
+        );
+        let lower = state.channel_creations.get(&author).map_or(0, |creations| {
+            creations
+                .range(..operation.unsigned.operation_id)
+                .take(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
+                .count()
+        });
+        if lower >= hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE {
+            return ScopedAuthorization::NoEffect(ScopedRejectReason::ChannelCreationsFull);
+        }
+    }
     let marks_expressions = match decode_room_scoped_control_action(operation) {
         Ok(DecodedRoomScopedControlAction::ChannelCreated(action)) => {
             super::marks_expressions_channel(&action)
