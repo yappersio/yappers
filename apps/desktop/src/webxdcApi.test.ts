@@ -215,4 +215,44 @@ describe("the host watchdog's heartbeat", () => {
       .__webxdcImportFilesResult(request.id, [], "webxdc_rate_limited");
     await expect(picked).rejects.toThrow("webxdc_rate_limited");
   });
+
+  it("assembles a streamed pick from its pieces into one File", async () => {
+    const { page, posted } = load();
+    const picked = page.webxdc.importFiles({ mimeTypes: ["video/*"] });
+    const request = posted.at(-1) as { id: string };
+    const hooks = page as unknown as {
+      __webxdcImportBegin: (id: string, files: unknown) => void;
+      __webxdcImportChunk: (id: string, index: number, data: string) => void;
+      __webxdcImportEnd: (id: string, error: string | null) => void;
+    };
+    hooks.__webxdcImportBegin(request.id, [{ name: "film.mp4", size: 6 }]);
+    hooks.__webxdcImportChunk(request.id, 0, btoa("abc"));
+    hooks.__webxdcImportChunk(request.id, 0, btoa("def"));
+    hooks.__webxdcImportEnd(request.id, null);
+    const files = (await picked) as File[];
+    expect(files).toHaveLength(1);
+    expect(files[0]!.name).toBe("film.mp4");
+    expect(await files[0]!.text()).toBe("abcdef");
+  });
+
+  it("refuses a streamed pick that arrives short or long", async () => {
+    const { page, posted } = load();
+    const hooks = page as unknown as {
+      __webxdcImportBegin: (id: string, files: unknown) => void;
+      __webxdcImportChunk: (id: string, index: number, data: string) => void;
+      __webxdcImportEnd: (id: string, error: string | null) => void;
+    };
+    const short = page.webxdc.importFiles();
+    const first = (posted.at(-1) as { id: string }).id;
+    hooks.__webxdcImportBegin(first, [{ name: "a.bin", size: 6 }]);
+    hooks.__webxdcImportChunk(first, 0, btoa("abc"));
+    hooks.__webxdcImportEnd(first, null);
+    await expect(short).rejects.toThrow("webxdc_import_failed");
+
+    const long = page.webxdc.importFiles();
+    const second = (posted.at(-1) as { id: string }).id;
+    hooks.__webxdcImportBegin(second, [{ name: "b.bin", size: 2 }]);
+    hooks.__webxdcImportChunk(second, 0, btoa("abc"));
+    await expect(long).rejects.toThrow("webxdc_import_failed");
+  });
 });

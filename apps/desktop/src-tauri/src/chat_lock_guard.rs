@@ -601,7 +601,7 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "relay settings only; no message content.",
     ),
     (
-        "scoped_set_voice_chat",
+        "scoped_set_channel_chat",
         "Space and channel settings only; it names a text channel but reads no message content.",
     ),
     (
@@ -1007,7 +1007,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_set_space_avatar",
     "scoped_set_space_relay_trust",
     "scoped_set_space_relays",
-    "scoped_set_voice_chat",
+    "scoped_set_channel_chat",
     "scoped_set_word_filter",
     "scoped_shared_spaces",
     "scoped_space_avatar_image",

@@ -9,4 +9,4 @@ Current files, built from yappers-official-yapps:
 
 - `checklist.xdc` (`b9ba6ca`)
 - `tictactoe.xdc` (`3a0a91b`)
-- `watch-together.xdc` (`3a0a91b`)
+- `watch-together.xdc` (`41f8156`)

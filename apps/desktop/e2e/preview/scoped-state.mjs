@@ -436,6 +436,11 @@ export function channelSummary(space, channel, account) {
     pinnedCount: pinnedCountOf(channel),
     // SEC-1: a fixture may carry the flag explicitly; every other channel is quiet.
     removedMemberMayRead: channel.removedMemberMayRead === true,
+    // #214: a voice or app channel's own chat, while it names a text channel of the Space.
+    ...(typeof channel.chatChannelId === "string"
+      && space.channels.some((other) => other.channelId === channel.chatChannelId && other.channelType === "text")
+      ? { chatChannelId: channel.chatChannelId }
+      : {}),
   };
 }
 

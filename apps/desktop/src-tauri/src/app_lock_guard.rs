@@ -437,7 +437,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_set_space_relay_trust",
     "scoped_set_space_relays",
     "scoped_set_typing",
-    "scoped_set_voice_chat",
+    "scoped_set_channel_chat",
     "scoped_set_word_filter",
     "scoped_shared_content",
     "scoped_space_sounds",
