@@ -249,7 +249,6 @@ fn taken_keys(graph: &Graph, taker: NodeId) -> Vec<SourceKey> {
             .map(|(offer, _)| SourceKey::Author(graph.nodes[offer].author()))
             .into_iter()
             .collect(),
-        Action::RevocationCutoff(cutoff) => vec![SourceKey::Author(cutoff.subject_account_id)],
         _ => Vec::new(),
     }
 }
@@ -314,19 +313,8 @@ impl Cuts {
         if new.is_empty() {
             return BTreeSet::new();
         }
-        let mut touched: BTreeSet<NodeId> = new.iter().copied().collect();
+        let touched: BTreeSet<NodeId> = new.iter().copied().collect();
         let fresh = touched.clone();
-        for node in &new {
-            let naming = graph
-                .namers
-                .get(&graph.nodes[*node].id())
-                .into_iter()
-                .flatten();
-            touched.extend(naming.copied().filter(|namer| {
-                self.losses.contains(namer)
-                    && matches!(graph.nodes[*namer].action, Action::RevocationCutoff(_))
-            }));
-        }
         let had_losses = !self.losses.is_empty();
         self.losses.extend(new.iter().copied());
         for node in &new {
@@ -941,11 +929,6 @@ fn reason(graph: &Graph, cutter: NodeId) -> ScopedRejectReason {
         _ => ScopedRejectReason::PermissionRevoked,
     };
     match &graph.nodes[cutter].action {
-        Action::RevocationCutoff(record) => graph
-            .get(record.revocation_id)
-            .map_or(ScopedRejectReason::PermissionRevoked, |loss| {
-                taken(&graph.nodes[loss].action)
-            }),
         action => taken(action),
     }
 }
@@ -1164,13 +1147,6 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
         // One hop only: a record naming a record is refused by rule and gets
         // no frontier (see `Graph::is_frontier_loss`), so the named loss is
         // never itself a record.
-        Action::RevocationCutoff(cutoff) => {
-            cutoff.subject_account_id == body.author_account_id
-                && graph.get(cutoff.revocation_id).is_some_and(|loss| {
-                    !matches!(graph.nodes[loss].action, Action::RevocationCutoff(_))
-                        && takes_source(graph, loss, cut, true)
-                })
-        }
         _ => false,
     }
 }

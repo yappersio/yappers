@@ -49,8 +49,6 @@ pub(super) enum Watch {
     AssignOf(RoomOperationId),
     /// Every `ASSIGN(*, role)`.
     RoleHolders(RoomOperationId),
-    /// Every `RECORD(*, channel, account)`.
-    RecordsFor(RoomChannelId, AccountId),
     /// Every `ACCESS(channel, *)`.
     AccessOf(RoomChannelId),
     OverridesOf(RoomChannelId),
@@ -119,10 +117,8 @@ pub(super) struct Node {
     pub(super) operation: Arc<SignedRoomScopedOperation>,
     pub(super) header: GovernanceHeader,
     pub(super) action: DecodedRoomScopedControlAction,
-    /// Whether the record is a loss that states nothing in channels, and
-    /// the Space-scope heads a channel-scope record was written under
+    /// The Space-scope heads a channel-scope record was written under
     /// (P-SPACE-AUTHZ).
-    pub(super) statement_free: bool,
     pub(super) anchor: Option<RoomScopedAnchor>,
     pub(super) chain: usize,
     /// The record's scope id, derived once when stored (ADR 0063 R3/F1).
@@ -1104,20 +1100,6 @@ impl Graph {
                     .grant_operation_id
                     .map(|incarnation| (0, author, incarnation, scope))
             }
-            DecodedRoomScopedControlAction::RevocationCutoff(cutoff)
-                if cutoff.subject_account_id == author =>
-            {
-                let loss = self.get(cutoff.revocation_id)?;
-                matches!(
-                    self.nodes[loss].action,
-                    DecodedRoomScopedControlAction::Denial(ref denial)
-                        if denial.kind
-                            == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
-                            && denial.subject_account_id == author
-                            && self.nodes[loss].author() == author
-                )
-                .then_some((1, author, cutoff.revocation_id, scope))
-            }
             _ => None,
         }
     }
@@ -1215,16 +1197,12 @@ impl Graph {
         let control = decode_governance_record(&operation)
             .ok()
             .map(|record| record.action);
-        let statement_free = control
-            .as_ref()
-            .is_some_and(|control| control.is_statement_free());
         let anchor = control.and_then(|control| control.ext.anchor);
         let seeded_digest = self.seeded_digests.remove(&operation_id);
         self.nodes.push(Node {
             operation,
             header,
             action,
-            statement_free,
             anchor,
             chain,
             scope_id,
@@ -1413,29 +1391,10 @@ impl Graph {
         Some(chain)
     }
 
-    /// Whether `node` is a loss that gets a frontier ([`subject::is_loss`]):
-    /// every loss but a channel's revocation cutoff record naming another
-    /// such record, a shape its rule refuses (hub-core
-    /// `validate_revocation_cutoff_context`). Such a record names the
-    /// record, which is present before it is, so this is fixed at insert.
-    /// It never walks its causal past nor joins the cut graph: a chain of
-    /// them, each naming the one before, would otherwise walk the chain once
-    /// per link and recurse through the cut test once per link (review hunt
-    /// D2).
+    /// Whether `node` is a loss that gets a frontier
+    /// ([`subject::is_loss`]); fixed at insert.
     pub(super) fn is_frontier_loss(&self, node: NodeId) -> bool {
-        let action = &self.nodes[node].action;
-        if !subject::is_loss(action) {
-            return false;
-        }
-        let DecodedRoomScopedControlAction::RevocationCutoff(cutoff) = action else {
-            return true;
-        };
-        !self.get(cutoff.revocation_id).is_some_and(|named| {
-            matches!(
-                self.nodes[named].action,
-                DecodedRoomScopedControlAction::RevocationCutoff(_)
-            )
-        })
+        subject::is_loss(&self.nodes[node].action)
     }
 
     /// Every record `node` names, each once: as a parent, in its header or
@@ -2955,8 +2914,8 @@ impl Graph {
     }
 
     /// The account a loss's rules read its frontier by chain for: the
-    /// subject of a denial, a device loss or a revocation cutoff (their
-    /// cutoff coverage and live incarnation), and of a role or Admin loss.
+    /// subject of a denial or a device loss (its live incarnation), and of
+    /// a role or Admin loss.
     /// `None` keeps the whole frontier.
     fn loss_subject(&self, node: NodeId) -> Option<AccountId> {
         use DecodedRoomScopedControlAction as Action;
@@ -2970,7 +2929,6 @@ impl Graph {
         };
         match &self.nodes[node].action {
             Action::Denial(denial) => Some(denial.subject_account_id),
-            Action::RevocationCutoff(cutoff) => Some(cutoff.subject_account_id),
             Action::RoleUnassigned(unassigned) => named_subject(unassigned.assignment_operation_id),
             Action::AdminRemoved(removed) => named_subject(removed.appointment_operation_id),
             _ => None,

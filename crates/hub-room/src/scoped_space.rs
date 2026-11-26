@@ -3,8 +3,8 @@
 //!
 //! The types here are what the subject-model governance
 //! (`crate::governance`) reports a Space's state in -- its genesis,
-//! invites, channels, categories, roles, epochs, mailbox routes and chain
-//! cutoffs -- and every scoped verdict ([`ScopedAuthorization`],
+//! invites, channels, categories, roles, epochs and mailbox routes -- and
+//! every scoped verdict ([`ScopedAuthorization`],
 //! [`ScopedRejectReason`]).
 //!
 //! # Content judge
@@ -12,9 +12,8 @@
 //! How a writer-lane position stands against final governance (plan slice
 //! S46b) lives in the `judge` module, which reads governance through the
 //! [`GovernanceView`] trait the governance snapshot implements;
-//! [`lane_standing_at`] judges one position with missing statements read as
-//! keeping or as waiting. The `profile` module turns those judgments into a
-//! lane chain's segments between statement cutoffs ([`lane_profile`]) and
+//! [`lane_standing_at`] judges one position. The `profile` module turns
+//! those judgments into a lane chain's segments ([`lane_profile`]) and
 //! gives a forked chain's fork verdict ([`LaneChainOperations::forks`]), and
 //! the `fingerprint` module digests what a (channel, account) pair's lanes
 //! are judged against ([`content_fingerprint`]).
@@ -37,11 +36,9 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         RoomChannelCreatedAction, RoomChannelType, RoomIconId, RoomRoleColor,
-        RoomScopedChainCutoffs, RoomScopedSpaceAvatar, RoomSoundClipRef, RoomSoundEmoji,
-        RoomSoundName,
+        RoomScopedSpaceAvatar, RoomSoundClipRef, RoomSoundEmoji, RoomSoundName,
     },
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether a channel creation marks the Space's hidden expressions channel
 /// (review M2): only a text channel holds the sticker pack.
@@ -82,20 +79,19 @@ pub fn app_pin_refusal(
 
 #[cfg(any(test, feature = "fold-oracle"))]
 pub use fold::{
-    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedRevocationRecord, ScopedSpaceDenial,
-    ScopedSpaceError, ScopedSpaceJoinPolicyState, ScopedSpaceReduction, ScopedSpaceState,
-    authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
-    reduce_scoped_space_extensible,
+    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedSpaceDenial, ScopedSpaceError,
+    ScopedSpaceJoinPolicyState, ScopedSpaceReduction, ScopedSpaceState, authorize_scoped_operation,
+    extend_scoped_space, reduce_scoped_space, reduce_scoped_space_extensible,
 };
 pub use judge::{
     AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
     LaneChainId, LanePosition, LaneStanding, PermissionLayer, PermissionOverrideLayer,
-    PermissionOverrideLoss, StatementReading, lane_holds_at, lane_role_holds_at, lane_standing_at,
+    PermissionOverrideLoss, lane_holds_at, lane_role_holds_at, lane_standing_at,
     lane_time_thresholds, loss_refuses, loss_takes,
 };
 pub use profile::{
-    LaneChainOperations, LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict,
-    StatementTip, lane_losses, lane_profile,
+    LaneChainOperations, LaneForks, LaneProfile, LaneSegment, LaneVerdict, lane_losses,
+    lane_profile,
 };
 
 /// The Space's immutable founding facts: its founder -- its first owner,
@@ -304,98 +300,6 @@ pub struct ScopedSpaceAvatarState {
     pub avatar: RoomScopedSpaceAvatar,
 }
 
-/// One chain a cutoff names: a writer lane's membership incarnation (`None`
-/// for the enclosing scope's own chain), device and device generation.
-type CutoffChain = (Option<RoomOperationId>, DeviceId, u32);
-
-/// A denial's or a revocation cutoff record's chain cutoffs, keyed by chain
-/// (ADR 0055 owner decisions 28, 31 and 33, plan slice S46b): each listed
-/// chain to every `(author_seq, tip)` its intersected statements state, one
-/// per distinct statement. The chain's cutoff is the smallest of those
-/// sequences; a chain the map leaves out has cutoff 0.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScopedChainCutoffs(BTreeMap<CutoffChain, BTreeSet<(u64, RoomOperationId)>>);
-
-impl ScopedChainCutoffs {
-    pub(crate) fn from_list(cutoffs: &RoomScopedChainCutoffs) -> Self {
-        Self(
-            cutoffs
-                .as_slice()
-                .iter()
-                .map(|cutoff| {
-                    let tip = (cutoff.author_seq, cutoff.last_operation_id);
-                    (cutoff.chain(), BTreeSet::from([tip]))
-                })
-                .collect(),
-        )
-    }
-
-    /// The last accepted `author_seq` of one chain: 0 when it is not listed.
-    #[must_use]
-    pub fn cutoff(
-        &self,
-        writer_membership_operation_id: Option<RoomOperationId>,
-        device_id: DeviceId,
-        device_generation: u32,
-    ) -> u64 {
-        self.0
-            .get(&(writer_membership_operation_id, device_id, device_generation))
-            .and_then(|tips| tips.first())
-            .map_or(0, |(author_seq, _)| *author_seq)
-    }
-
-    /// Every `(author_seq, tip)` stated for one chain, in ascending order:
-    /// none when it is not listed.
-    pub fn tips(
-        &self,
-        writer_membership_operation_id: Option<RoomOperationId>,
-        device_id: DeviceId,
-        device_generation: u32,
-    ) -> impl Iterator<Item = (u64, RoomOperationId)> + '_ {
-        self.0
-            .get(&(writer_membership_operation_id, device_id, device_generation))
-            .into_iter()
-            .flatten()
-            .copied()
-    }
-
-    /// Cuts each chain of the enclosing scope the list leaves out at `held`,
-    /// the subject's chain tops the loss's own causal past holds there, each
-    /// as (device, generation, `author_seq`, tip) (P-SPACE-AUTHZ slice AZ0): a
-    /// loss lists its subject's lane chains alone, and the scope's own are
-    /// derived, so no account has too many chains to be cut. A listed chain
-    /// keeps what its loss stated.
-    pub(crate) fn with_scope_chains(
-        mut self,
-        held: impl IntoIterator<Item = (DeviceId, u32, u64, RoomOperationId)>,
-    ) -> Self {
-        for (device_id, device_generation, author_seq, tip) in held {
-            self.0
-                .entry((None, device_id, device_generation))
-                .or_insert_with(|| BTreeSet::from([(author_seq, tip)]));
-        }
-        self
-    }
-
-    /// Every listed chain with its stated tips, in ascending chain order.
-    fn chains(&self) -> impl Iterator<Item = (&CutoffChain, &BTreeSet<(u64, RoomOperationId)>)> {
-        self.0.iter()
-    }
-
-    /// Concurrent cutoffs intersect: a chain both list keeps every tip
-    /// either states, so its smaller cutoff, and a chain either leaves out
-    /// keeps nothing.
-    pub(crate) fn intersect(&self, other: &Self) -> Self {
-        let mut kept = BTreeMap::new();
-        for (chain, tips) in &self.0 {
-            if let Some(other_tips) = other.0.get(chain) {
-                kept.insert(*chain, tips.union(other_tips).copied().collect());
-            }
-        }
-        Self(kept)
-    }
-}
-
 /// One Space role as it stands (ADR 0055 plan slice S33a, owner decision
 /// 30): its id, which is its `ROLE_DEFINED` operation's, and the name, mask
 /// and look its writes resolve to -- of its definition and updates, those no
@@ -576,8 +480,6 @@ pub enum ScopedRejectReason {
     InvalidDenialContext,
     #[error("kick or leave names no membership incarnation of its subject")]
     DenialMembershipMismatch,
-    #[error("cutoff drops an operation of its subject from its own causal past")]
-    DenialCutoffBelowCausalPast,
     #[error("issuer lacks kick permission")]
     KickPermissionDenied,
     #[error("issuer lacks ban permission")]
@@ -588,10 +490,6 @@ pub enum ScopedRejectReason {
     InvalidUnbanContext,
     #[error("unban does not causally cover a ban it names")]
     UnbanDoesNotCoverBan,
-    #[error("revocation cutoff record does not bind a Space revocation of its subject")]
-    InvalidRevocationCutoffContext,
-    #[error("issuer lacks manage_channels permission for revocation cutoff records")]
-    RevocationCutoffPermissionDenied,
     #[error("a denial of the operation's author took away the permission it needed")]
     AfterDenialCutoff,
     #[error("a join after a denial of the joining account uses an invite that predates it")]
@@ -658,7 +556,7 @@ pub enum ScopedRejectReason {
     AttachPermissionDenied,
     #[error("reaction does not name a message create of its own channel")]
     InvalidReactionTarget,
-    #[error("the author device forked its lane chain and no statement's tip keeps the operation")]
+    #[error("the author device forked its lane chain")]
     Equivocation,
     /// ADR 0062 R4: dated before a causal parent or its lane predecessor, beyond the future-dated
     /// slack.
@@ -830,7 +728,6 @@ impl ScopedRejectReason {
                 | Self::KickPermissionDenied
                 | Self::BanPermissionDenied
                 | Self::UnbanPermissionDenied
-                | Self::RevocationCutoffPermissionDenied
                 | Self::RolePermissionDenied
                 | Self::AdminPermissionDenied
                 | Self::ChannelAccessDenied

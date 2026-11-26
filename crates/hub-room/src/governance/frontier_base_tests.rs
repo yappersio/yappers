@@ -32,21 +32,6 @@ fn p2_role_update(
 /// A kick: a loss with a subject, so its stored frontier is reduced and
 /// cannot serve as a base.
 fn p2_kick(story: &mut SignedPermissionStory<'_>, acceptance: RoomOperationId) -> RoomOperationId {
-    let body = &story
-        .story
-        .history()
-        .iter()
-        .find(|operation| operation.unsigned.operation_id == acceptance)
-        .expect("the acceptance")
-        .unsigned
-        .id_body;
-    let cutoff = RoomScopedChainCutoff {
-        writer_membership_operation_id: None,
-        device_id: body.author_device_id,
-        device_generation: body.author_device_generation,
-        author_seq: body.author_seq,
-        last_operation_id: acceptance,
-    };
     story.control(
         0,
         None,
@@ -55,7 +40,6 @@ fn p2_kick(story: &mut SignedPermissionStory<'_>, acceptance: RoomOperationId) -
             kind: RoomScopedDenialKind::GRANT_REVOKED,
             subject_account_id: MEMBER,
             grant_operation_id: Some(acceptance),
-            cutoffs: BoundedVec::new(vec![cutoff]).unwrap(),
             ext: Default::default(),
         })
         .unwrap(),

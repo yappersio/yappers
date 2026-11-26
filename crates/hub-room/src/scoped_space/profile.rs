@@ -1,24 +1,16 @@
 //! Lane profiles (ADR 0055 plan slice S46b): how every position of one
-//! writer lane chain stands, as segments between statement cutoffs, and
-//! which of the chain's stored operations a fork leaves without effect.
+//! writer lane chain stands, as segments between the positions where what
+//! judges it changes, and where a fork leaves the chain without effect.
 //!
-//! A position's standing depends on its sequence only through `author_seq <=
-//! cutoff` in the statements of the losses that reach its lane, and through
-//! the anchor in force there (see the `judge` module), so it is constant from
-//! one statement cutoff or anchor change to the next.
-//! [`lane_profile`] judges the chain once at its first position and once
-//! above each such cutoff, in both readings: what the `Reach` reading admits
-//! is what a content row stores, and a position the `Kept` reading leaves
-//! waiting there is held until its statement arrives. Equal adjacent
-//! segments merge.
+//! A position's standing depends on its sequence only through the anchor in
+//! force there and its chain's latest signed time against the lane's losses
+//! and grants (ADR 0066, see the `judge` module), so it is constant from one
+//! such change to the next. [`lane_profile`] judges the chain once at its
+//! first position and once at each change; equal adjacent segments merge.
 //!
-//! A statement keeps a lane operation at or below its cutoff only on its
-//! tip's predecessor path. On a chain with one operation at every position
-//! that is every stored operation there once the tip is stored, and
-//! [`LaneOverlay::TipMissing`] holds the positions up to the cutoff until
-//! it is. A second stored operation at one position forks the chain there:
-//! from that position on, an operation no stored tip's path keeps has no
-//! effect ([`LaneForks`]).
+//! A second stored operation at one position forks the chain there: from
+//! that position on, nothing of the chain has effect ([`LaneForks`]). No
+//! loss names a branch, so no branch is kept.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,28 +18,12 @@ use hub_core::ids::RoomOperationId;
 
 use super::{
     ScopedAuthorization, ScopedRejectReason,
-    judge::{
-        ChainAnchors, ContentNeed, GovernanceView, LaneChainId, StatementReading, lane_standing_at,
-        need_verdicts,
-    },
+    judge::{ChainAnchors, ContentNeed, GovernanceView, LaneChainId, lane_standing_at},
 };
 
-/// Why a position whose `Reach` standing admits it is not shown yet (ADR
-/// 0055 plan slice S46b).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum LaneOverlay {
-    /// A loss that may take what the position needs has no statement in its
-    /// channel yet.
-    StatementMissing,
-    /// A statement names a tip this device does not store, so which
-    /// positions at or below its cutoff lie on the tip's path is not known.
-    TipMissing,
-}
-
-/// How a position stands with every missing statement read as keeping (ADR
-/// 0055 plan slice S46b): governance never rejects stored content, so what
-/// the fold would reject has no effect, and the only wait left is one for a
-/// source of access.
+/// How a position stands (ADR 0055 plan slice S46b): governance never
+/// rejects stored content, so what the fold would reject has no effect, and
+/// the only wait left is one for a source of access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaneVerdict {
     Admit,
@@ -58,7 +34,7 @@ pub enum LaneVerdict {
 }
 
 impl LaneVerdict {
-    /// A `Reach` judgment as a verdict.
+    /// A judgment as a verdict.
     fn of(authorization: &ScopedAuthorization) -> Self {
         match authorization {
             ScopedAuthorization::Admit => Self::Admit,
@@ -72,32 +48,19 @@ impl LaneVerdict {
 
 /// The positions of a lane chain from `from_seq` up to the next segment's,
 /// which all stand alike: for each [`ContentNeed`], by its index, the
-/// `Reach` verdict and what holds a position that verdict admits.
+/// verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneSegment {
     pub from_seq: u64,
     pub reach: [LaneVerdict; ContentNeed::COUNT],
-    pub held: [Option<LaneOverlay>; ContentNeed::COUNT],
 }
 
 impl LaneSegment {
-    /// Whether an operation here that needs `need` is shown: admitted in
-    /// the `Reach` reading and not held.
+    /// Whether an operation here that needs `need` is shown.
     #[must_use]
     pub fn shown(&self, need: ContentNeed) -> bool {
-        self.reach[need.index()] == LaneVerdict::Admit && self.held[need.index()].is_none()
+        self.reach[need.index()] == LaneVerdict::Admit
     }
-}
-
-/// One tip a statement names for the chain (ADR 0055 plan slice S46b): the
-/// loss the statement is of, its lane cutoff, the operation it names there,
-/// and whether this device stores that operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StatementTip {
-    pub loss_id: RoomOperationId,
-    pub cutoff: u64,
-    pub tip: RoomOperationId,
-    pub stored: bool,
 }
 
 /// How every position of one lane chain stands (see [`lane_profile`]).
@@ -106,9 +69,6 @@ pub struct LaneProfile {
     /// Ascending by `from_seq`, the first from position 1, no two adjacent
     /// alike.
     pub segments: Vec<LaneSegment>,
-    /// Every tip the statements of the losses reaching the lane name for
-    /// the chain.
-    pub tips: Vec<StatementTip>,
 }
 
 impl LaneProfile {
@@ -122,57 +82,38 @@ impl LaneProfile {
     }
 }
 
-/// The profile of `chain` against `view` (ADR 0055 plan slice S46b), whose
-/// statements' tips `stored` tells this device stores or not, under its
-/// `anchors` (P-SPACE-AUTHZ): judged at position 1, above every lane cutoff a
-/// statement of a loss reaching the lane states for the chain, a statement
-/// leaving the chain out cutting it from position 1, and from every position
-/// where what its anchors hold changes. In each segment a need's verdict is the `Reach`
-/// reading's ([`lane_standing_at`]); a position it admits is held where the
-/// `Kept` reading waits -- on a loss of the device when only the device cut
-/// waits, on another loss otherwise -- and else where a statement's tip at
-/// or above it is not stored.
+/// The profile of `chain` against `view` (ADR 0055 plan slice S46b) under
+/// its `anchors`: judged at position 1 and from every position where what
+/// the anchors hold, or the chain's latest signed time against a loss or a
+/// grant (ADR 0066), changes.
 pub fn lane_profile<G: GovernanceView>(
     view: &G,
     chain: LaneChainId,
     anchors: &ChainAnchors,
-    stored: impl Fn(RoomOperationId) -> bool,
 ) -> LaneProfile {
-    let (membership, device_id, device_generation) = chain.cutoff_chain();
     let mut breakpoints = BTreeSet::from([1]);
     breakpoints.extend(anchors.breakpoints());
-    let mut tips = Vec::new();
-    for loss_id in lane_losses(view, &chain) {
-        let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {
-            continue;
-        };
-        for (cutoff, tip) in statement.tips(membership, device_id, device_generation) {
-            breakpoints.insert(cutoff.saturating_add(1));
-            tips.push(StatementTip {
-                loss_id,
-                cutoff,
-                tip,
-                stored: stored(tip),
-            });
-        }
-    }
     let mut segments: Vec<LaneSegment> = Vec::new();
     for from_seq in breakpoints {
-        let segment = segment_at(view, chain, anchors, from_seq, &tips);
-        let continues = segments
+        let standing = lane_standing_at(view, anchors, &chain.at(from_seq));
+        let segment = LaneSegment {
+            from_seq,
+            reach: ContentNeed::ALL.map(|need| LaneVerdict::of(standing.verdict(need))),
+        };
+        if segments
             .last()
-            .is_some_and(|last| last.reach == segment.reach && last.held == segment.held);
-        if !continues {
+            .is_none_or(|last| last.reach != segment.reach)
+        {
             segments.push(segment);
         }
     }
-    LaneProfile { segments, tips }
+    LaneProfile { segments }
 }
 
 /// Every loss that can reach `chain`'s positions: the denials of its
 /// incarnation, the losses of that incarnation's role and Admin grants and
-/// of its sources of access to the channel, and the losses of its device --
-/// what its [`ChainAnchors`] are read for.
+/// of its sources of access to the channel, and the Everyone and override
+/// losses -- what its [`ChainAnchors`] are read for.
 pub fn lane_losses<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet<RoomOperationId> {
     let denials = view.incarnation_denials(chain.account_id, chain.membership);
     let mut losses: BTreeSet<RoomOperationId> = denials.collect();
@@ -201,58 +142,16 @@ pub fn lane_losses<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet
     losses
 }
 
-/// The segment of `chain` from `from_seq` (see [`lane_profile`]).
-fn segment_at<G: GovernanceView>(
-    view: &G,
-    chain: LaneChainId,
-    anchors: &ChainAnchors,
-    from_seq: u64,
-    tips: &[StatementTip],
-) -> LaneSegment {
-    let position = chain.at(from_seq);
-    let reach_standing = lane_standing_at(view, anchors, &position, StatementReading::Reach);
-    let reach = ContentNeed::ALL.map(|need| LaneVerdict::of(reach_standing.verdict(need)));
-    let kept = need_verdicts(view, anchors, &position, StatementReading::Kept);
-    let tip_missing = tips.iter().any(|tip| !tip.stored && from_seq <= tip.cutoff);
-    let mut held = [None; ContentNeed::COUNT];
-    for need in ContentNeed::ALL {
-        let index = need.index();
-        if reach[index] != LaneVerdict::Admit {
-            continue;
-        }
-        held[index] = match &kept[index] {
-            ScopedAuthorization::Pending { .. } => Some(LaneOverlay::StatementMissing),
-            _ if tip_missing => Some(LaneOverlay::TipMissing),
-            _ => None,
-        };
-    }
-    LaneSegment {
-        from_seq,
-        reach,
-        held,
-    }
-}
-
-/// The stored operations of one writer lane chain (ADR 0055 plan slice
-/// S46b): each one's position and predecessor, which is all a fork verdict
-/// reads.
+/// The stored operations of one writer lane chain by position (ADR 0055
+/// plan slice S46b), which is all a fork verdict reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaneChainOperations {
-    positions: BTreeMap<RoomOperationId, (u64, Option<RoomOperationId>)>,
     by_seq: BTreeMap<u64, BTreeSet<RoomOperationId>>,
 }
 
 impl LaneChainOperations {
-    /// Stores one operation of the chain at `author_seq`, after
-    /// `previous_operation_id`.
-    pub fn insert(
-        &mut self,
-        operation_id: RoomOperationId,
-        author_seq: u64,
-        previous_operation_id: Option<RoomOperationId>,
-    ) {
-        self.positions
-            .insert(operation_id, (author_seq, previous_operation_id));
+    /// Stores one operation of the chain at `author_seq`.
+    pub fn insert(&mut self, operation_id: RoomOperationId, author_seq: u64) {
         self.by_seq
             .entry(author_seq)
             .or_default()
@@ -262,7 +161,9 @@ impl LaneChainOperations {
     /// Whether the chain stores `operation_id`.
     #[must_use]
     pub fn contains(&self, operation_id: RoomOperationId) -> bool {
-        self.positions.contains_key(&operation_id)
+        self.by_seq
+            .values()
+            .any(|operations| operations.contains(&operation_id))
     }
 
     /// The lowest position holding two stored operations, where the chain
@@ -275,74 +176,42 @@ impl LaneChainOperations {
             .map(|(author_seq, _)| *author_seq)
     }
 
-    /// The fork verdicts `tips`, the chain's statement tips, give its stored
-    /// operations: from the fork floor on, only those on a stored tip's
-    /// predecessor path keep their effect.
+    /// The fork verdicts the chain's stored operations take.
     #[must_use]
-    pub fn forks(&self, tips: &[StatementTip]) -> LaneForks {
-        let Some(floor) = self.fork_floor() else {
-            return LaneForks {
-                floor: None,
-                kept: BTreeSet::new(),
-            };
-        };
-        let mut kept = BTreeSet::new();
-        for tip in tips {
-            let mut next = Some(tip.tip);
-            while let Some(operation_id) = next {
-                let Some((author_seq, previous)) = self.positions.get(&operation_id) else {
-                    break;
-                };
-                // A path already walked from here on is kept already.
-                if *author_seq < floor || !kept.insert(operation_id) {
-                    break;
-                }
-                next = *previous;
-            }
-        }
+    pub fn forks(&self) -> LaneForks {
         LaneForks {
-            floor: Some(floor),
-            kept,
+            floor: self.fork_floor(),
         }
     }
 }
 
-/// Which stored operations of a forked lane chain keep their effect (ADR
-/// 0055 plan slice S46b): below the fork floor every one; from it on, those
-/// on a stored statement tip's predecessor path.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where a forked lane chain loses its effect (ADR 0055 plan slice S46b):
+/// below the fork floor every operation keeps it, from the floor on none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaneForks {
     floor: Option<u64>,
-    kept: BTreeSet<RoomOperationId>,
 }
 
 impl LaneForks {
-    /// Local retained-evidence quota quarantine. It grants no kept path from
-    /// an incomplete bounded sample and leaves the signed evidence intact.
+    /// Local retained-evidence quota quarantine: the chain from `floor` on
+    /// has no effect, as a fork there leaves it.
     #[must_use]
     pub fn quarantined(floor: u64) -> Self {
-        Self {
-            floor: Some(floor),
-            kept: BTreeSet::new(),
-        }
+        Self { floor: Some(floor) }
     }
+
     /// The chain's fork floor, `None` for a chain that never forked.
     #[must_use]
     pub fn floor(&self) -> Option<u64> {
         self.floor
     }
 
-    /// `Equivocation` for the stored operation `operation_id` at
-    /// `author_seq` when the fork leaves it without effect, `None` when it
-    /// keeps whatever effect its profile gives it.
+    /// `Equivocation` for a stored operation at `author_seq` when the fork
+    /// leaves it without effect, `None` when it keeps whatever effect its
+    /// profile gives it.
     #[must_use]
-    pub fn verdict(
-        &self,
-        operation_id: RoomOperationId,
-        author_seq: u64,
-    ) -> Option<ScopedRejectReason> {
+    pub fn verdict(&self, author_seq: u64) -> Option<ScopedRejectReason> {
         let floor = self.floor?;
-        (author_seq >= floor && !self.kept.contains(&operation_id))
-            .then_some(ScopedRejectReason::Equivocation)
+        (author_seq >= floor).then_some(ScopedRejectReason::Equivocation)
     }
 }

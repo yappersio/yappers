@@ -760,7 +760,6 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
     let (_, previous) = story.story.next(2, &scope);
     let mut roots = vec![first];
     roots.extend(previous);
-    let cutoffs = story.story.exact_cutoffs(scope, &roots, MEMBER, None);
     story.parents = Some(vec![first]);
     let leave = story.control(
         2,
@@ -770,7 +769,6 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
             kind: RoomScopedDenialKind::MEMBER_LEFT,
             subject_account_id: MEMBER,
             grant_operation_id: Some(first),
-            cutoffs: BoundedVec::new(cutoffs).unwrap(),
             ext: Default::default(),
         })
         .unwrap(),

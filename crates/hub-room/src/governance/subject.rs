@@ -21,7 +21,6 @@
 //! | `SPACE_ARCHIVED` | `SPACE_ARCHIVED` | -- |
 //! | `MESSAGE_PINNED` / `_UNPINNED` | `PIN(c, message)` | -- |
 //! | `DENIAL`, `OBSERVED_UNBAN` | `MEMBER(subject)` | `ADMIN(*)` (a denial) |
-//! | `REVOCATION_CUTOFF` | `RECORD(loss, c, subject)` | -- |
 //! | `DEVICE_REVOKED` | `DEVICE(account, device, generation)` | -- |
 //! | `ROLE_DEFINED` / `_UPDATED` / `_DELETED` | `ROLE(role)` | `ASSIGN(*, role)` (an update) |
 //! | `ROLE_ASSIGNED` | `ASSIGN(inc, role)` | `ROLE(role)`, `ADMIN(inc)`, `SPACE_FIELD(owner)` |
@@ -94,7 +93,6 @@ pub(super) enum SubjectId {
     ChannelArchived(RoomChannelId),
     Access(RoomChannelId, GranteeId),
     Epoch(RoomChannelId, ChannelKeyEpochId),
-    Record(RoomOperationId, RoomChannelId, AccountId),
     Pin(RoomChannelId, RoomOperationId),
     WordFilterPage(u8),
     Approval(RoomChannelId, RoomOperationId),
@@ -163,11 +161,6 @@ impl SubjectId {
                 channel_id,
                 epoch_id,
             } => Self::Epoch(channel_id, epoch_id),
-            SubjectKey::Record {
-                loss_operation_id,
-                channel_id,
-                subject_account_id,
-            } => Self::Record(loss_operation_id, channel_id, subject_account_id),
             SubjectKey::DevicePast {
                 account_id,
                 device_id,
@@ -202,9 +195,6 @@ impl SubjectId {
             Self::Assign(membership, role_id) => {
                 vec![Watch::AssignOf(membership), Watch::RoleHolders(role_id)]
             }
-            Self::Record(_, channel_id, account_id) => {
-                vec![Watch::RecordsFor(channel_id, account_id)]
-            }
             Self::Access(channel_id, _) => vec![Watch::AccessOf(channel_id)],
             Self::Override(channel_id, _) => vec![Watch::OverridesOf(channel_id)],
             Self::CategoryOverride(category_id, _) => {
@@ -229,7 +219,6 @@ pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::RoleDeleted(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-            | DecodedRoomScopedControlAction::RevocationCutoff(_)
             | DecodedRoomScopedControlAction::OwnershipAccepted(_)
             | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
             | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
@@ -243,7 +232,6 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
     match action {
         Action::Denial(denial) => denial.grant_operation_id.into_iter().collect(),
         Action::ObservedUnban(unban) => unban.observed_ban_ids.as_slice().to_vec(),
-        Action::RevocationCutoff(record) => vec![record.revocation_id],
         Action::ChannelAccessGranted(grant) => match grant.grantee {
             RoomChannelAccessGrantee::Member {
                 membership_operation_id,
@@ -456,11 +444,6 @@ pub(crate) fn implied_subject_keys<'a>(
         },
         Action::Denial(denial) => vec![SubjectKey::Member(denial.subject_account_id)],
         Action::ObservedUnban(unban) => vec![SubjectKey::Member(unban.subject_account_id)],
-        Action::RevocationCutoff(cutoff) => vec![SubjectKey::Record {
-            loss_operation_id: cutoff.revocation_id,
-            channel_id: channel?,
-            subject_account_id: cutoff.subject_account_id,
-        }],
         Action::DevicePastFixed(fix) => vec![SubjectKey::DevicePast {
             account_id: fix.subject_account_id,
             device_id: fix.device_id,

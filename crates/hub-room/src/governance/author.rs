@@ -23,9 +23,7 @@ use hub_core::{
     limits::GOVERNANCE_NAMED_IDS,
     room_category::derive_room_category_id,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{
-        DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomScopedDenialKind,
-    },
+    room_scoped_control::{DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee},
     room_scoped_governance::{
         ChannelField, GovernanceHeader, SpaceField, SubjectKey, SubjectRead, SubjectWrite,
     },
@@ -193,11 +191,6 @@ fn draft_writes(
         },
         Action::Denial(denial) => vec![SubjectKey::Member(denial.subject_account_id)],
         Action::ObservedUnban(unban) => vec![SubjectKey::Member(unban.subject_account_id)],
-        Action::RevocationCutoff(cutoff) => vec![SubjectKey::Record {
-            loss_operation_id: cutoff.revocation_id,
-            channel_id: in_channel()?,
-            subject_account_id: cutoff.subject_account_id,
-        }],
         Action::DevicePastFixed(fix) => vec![SubjectKey::DevicePast {
             account_id: fix.subject_account_id,
             device_id: fix.device_id,
@@ -614,23 +607,13 @@ pub fn acceptance_header(
 }
 
 /// Whether `draft` needs no standing of its author at all: a sibling's fix
-/// of a removed device's past (ADR 0062 R3), a close of an ownership offer
-/// (ADR 0063), and a subject's own record of its leave or of the
-/// acceptance that took its ownership.
-fn needs_no_standing(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> bool {
-    match draft.action {
-        Action::DevicePastFixed(_) | Action::OwnershipOfferClosed(_) => true,
-        Action::RevocationCutoff(record) => {
-            let own_chains = ctx.lookup(record.revocation_id).is_some_and(|loss| {
-                matches!(
-                    &ctx.record(loss).action,
-                    Action::Denial(denial) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
-                ) || matches!(ctx.record(loss).action, Action::OwnershipAccepted(_))
-            });
-            record.subject_account_id == draft.author_account_id && own_chains
-        }
-        _ => false,
-    }
+/// of a removed device's past (ADR 0062 R3) and a close of an ownership
+/// offer (ADR 0063).
+fn needs_no_standing(draft: &GovernanceDraft<'_>) -> bool {
+    matches!(
+        draft.action,
+        Action::DevicePastFixed(_) | Action::OwnershipOfferClosed(_)
+    )
 }
 
 /// The authority `draft` names: none for the genesis, which names itself
@@ -652,7 +635,7 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
         .map(|genesis| graph.nodes[*genesis].id())
         .into_iter()
         .collect();
-    if needs_no_standing(ctx, draft) {
+    if needs_no_standing(draft) {
         return genesis;
     }
     // ADR 0063: an acceptance names the incarnation its offer names, then

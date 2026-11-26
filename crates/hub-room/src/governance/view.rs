@@ -1,8 +1,8 @@
 //! The governance a content judgment reads, from the subject model (ADR 0055
 //! plan slices S46b and S46k): [`GovernanceSnapshot`] holds what
 //! [`crate::GovernanceView`] reads of the evaluator's verdicts. The view hands out
-//! references to fold-shaped aggregates (a grant's losses, a channel's
-//! intersected statement), so the snapshot holds them built. It is kept with
+//! references to fold-shaped aggregates (a grant's losses), so the snapshot
+//! holds them built. It is kept with
 //! the [`super::GovernanceState`] that carries it, one change at a time
 //! (P-SPACE-CHECKPOINTS slice SC1, the state's `tracker`), its maps shared
 //! between versions as the state's are.
@@ -18,7 +18,6 @@ use hub_core::{
 use super::sharded::Sharded;
 use crate::{
     AccessLevel, AccessSource, GrantLoss, GrantLosses, PermissionLayer, PermissionOverrideLayer,
-    ScopedChainCutoffs,
 };
 use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
 
@@ -29,15 +28,6 @@ pub(super) struct AccessGrant {
     pub(super) grantee: RoomChannelAccessGrantee,
     pub(super) level: AccessLevel,
     pub(super) revocations: Vec<RoomOperationId>,
-}
-
-/// One channel's effective records of one loss for one subject, as the
-/// content judge reads them: each one's stated cutoffs, and those
-/// intersected.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Statements {
-    pub(super) stated: BTreeMap<RoomOperationId, ScopedChainCutoffs>,
-    pub(super) merged: ScopedChainCutoffs,
 }
 
 /// The evaluator's governance as the content judge reads it (see the module
@@ -68,10 +58,6 @@ pub struct GovernanceSnapshot {
     /// incarnation), with those grants.
     pub(super) ineffective_member_grants:
         Sharded<RoomChannelId, BTreeMap<(AccountId, RoomOperationId), BTreeSet<RoomOperationId>>>,
-    /// Each (loss, channel, account) to its valid records' cutoffs.
-    pub(super) statements: Sharded<(RoomOperationId, RoomChannelId, AccountId), Statements>,
-    /// Every admitted loss that states nothing in channels (P-SPACE-AUTHZ).
-    pub(super) statement_free: Sharded<RoomOperationId, ()>,
 }
 
 impl GovernanceSnapshot {
@@ -90,8 +76,6 @@ impl GovernanceSnapshot {
             lost_ownerships: BTreeMap::new(),
             access: Sharded::default(),
             ineffective_member_grants: Sharded::default(),
-            statements: Sharded::default(),
-            statement_free: Sharded::default(),
         }
     }
 
@@ -120,8 +104,6 @@ impl GovernanceSnapshot {
             lost_ownerships,
             access,
             ineffective_member_grants,
-            statements,
-            statement_free,
         );
         None
     }
@@ -292,20 +274,5 @@ impl GovernanceSnapshot {
         self.ineffective_member_grants
             .get(&channel_id)
             .is_some_and(|grants| grants.contains_key(&(account_id, membership)))
-    }
-
-    pub fn statement(
-        &self,
-        loss_id: RoomOperationId,
-        channel_id: RoomChannelId,
-        account_id: AccountId,
-    ) -> Option<&ScopedChainCutoffs> {
-        self.statements
-            .get(&(loss_id, channel_id, account_id))
-            .map(|statements| &statements.merged)
-    }
-
-    pub fn statement_free(&self, loss_id: RoomOperationId) -> bool {
-        self.statement_free.contains_key(&loss_id)
     }
 }

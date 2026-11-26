@@ -13,8 +13,8 @@ mod tests {
 
     use super::super::judge::{
         AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss,
-        GrantLosses, LaneChainId, LanePosition, PermissionLayer, StatementReading,
-        lane_time_thresholds, loss_refuses, need_verdicts,
+        GrantLosses, LaneChainId, LanePosition, PermissionLayer, lane_time_thresholds,
+        loss_refuses, need_verdicts,
     };
 
     struct MembershipView {
@@ -117,19 +117,6 @@ mod tests {
             false
         }
 
-        fn statement(
-            &self,
-            _loss_id: RoomOperationId,
-            _channel_id: RoomChannelId,
-            _account_id: AccountId,
-        ) -> Option<&crate::ScopedChainCutoffs> {
-            None
-        }
-
-        fn statement_free(&self, _loss_id: RoomOperationId) -> bool {
-            true
-        }
-
         fn record_created_at(&self, operation_id: RoomOperationId) -> Option<u64> {
             self.times.get(&operation_id).copied()
         }
@@ -169,7 +156,7 @@ mod tests {
             author_seq: 2,
             created_at_ms: Some(at_ms),
         };
-        need_verdicts(view, &anchored(), &position, StatementReading::Reach).to_vec()
+        need_verdicts(view, &anchored(), &position).to_vec()
     }
 
     fn sends(verdicts: &[crate::ScopedAuthorization]) -> bool {
@@ -247,12 +234,7 @@ mod tests {
                 author_seq,
                 created_at_ms,
             };
-            sends(&need_verdicts(
-                &view,
-                &anchors,
-                &position,
-                StatementReading::Reach,
-            ))
+            sends(&need_verdicts(&view, &anchors, &position))
         };
         assert!(at(2, None), "before the first late position");
         assert!(!at(3, None), "the first late position");
@@ -279,12 +261,7 @@ mod tests {
             author_seq: 2,
             created_at_ms: Some(1_001),
         };
-        assert!(!sends(&need_verdicts(
-            &view,
-            &anchors,
-            &position,
-            StatementReading::Reach
-        )));
+        assert!(!sends(&need_verdicts(&view, &anchors, &position)));
     }
 
     /// A role removed and given again: what the member signed while it held

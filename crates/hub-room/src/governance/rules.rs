@@ -19,12 +19,11 @@ use hub_core::{
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelAppSetAction, RoomChannelType, RoomGovernanceCheckpointAction,
-        RoomScopedChainCutoffs, RoomScopedDenialKind, validate_admin_removal_context,
-        validate_category_created_context, validate_channel_access_revocation_context,
-        validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_device_past_fixed_context, validate_message_unpin_context,
-        validate_ownership_acceptance_context, validate_ownership_offer_closed_context,
-        validate_ownership_offer_context, validate_revocation_cutoff_context,
+        RoomScopedDenialKind, validate_admin_removal_context, validate_category_created_context,
+        validate_channel_access_revocation_context, validate_channel_created_context,
+        validate_channel_key_epoch_context, validate_device_past_fixed_context,
+        validate_message_unpin_context, validate_ownership_acceptance_context,
+        validate_ownership_offer_closed_context, validate_ownership_offer_context,
         validate_role_reference_context, validate_role_unassignment_context,
         validate_scoped_denial_context, validate_space_created_context,
         validate_target_invite_cancellation_context,
@@ -4367,7 +4366,7 @@ impl<'a> Ctx<'a> {
         // Latest-state (owner decision 2026-11-25): a record signed more
         // than the shared clock skew past the loss is refused; a record at or
         // inside the window keeps what the loss does not take by normal
-        // permission arithmetic. No statement, tip or opening participates.
+        // permission arithmetic.
         let loss_at = self.record(loss).body().created_at_ms;
         let record_at = self.record(node).body().created_at_ms;
         if crate::scoped_space::judge::loss_refuses(loss_at, record_at) {
@@ -5177,18 +5176,11 @@ impl<'a> Ctx<'a> {
                 denial.kind,
                 denial.subject_account_id,
                 denial.grant_operation_id,
-                &denial.cutoffs,
             ),
             Action::ObservedUnban(unban) => self.unban(
                 node,
                 unban.subject_account_id,
                 unban.observed_ban_ids.as_slice(),
-            ),
-            Action::RevocationCutoff(cutoff) => self.revocation_record(
-                node,
-                cutoff.revocation_id,
-                cutoff.subject_account_id,
-                &cutoff.cutoffs,
             ),
             Action::SpaceEveryonePermissionsSet(action) => {
                 self.require_grant(node, action.permissions)
@@ -7382,7 +7374,6 @@ impl<'a> Ctx<'a> {
         kind: RoomScopedDenialKind,
         subject: AccountId,
         membership: Option<RoomOperationId>,
-        _cutoffs: &RoomScopedChainCutoffs,
     ) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
@@ -7463,146 +7454,6 @@ impl<'a> Ctx<'a> {
             return Ok(reject(Reason::UnbanDoesNotCoverBan));
         }
         self.require(node, RoomPermissions::UNBAN, Reason::UnbanPermissionDenied)
-    }
-
-    /// Whether `account` holds an effective assignment of `role`.
-    fn assigned(&self, role: RoomOperationId, account: AccountId) -> bool {
-        self.effective_in(Watch::RoleHolders(role))
-            .any(|assignment| {
-                matches!(
-                    &self.record(assignment).action,
-                    Action::RoleAssigned(action) if action.subject_account_id == account
-                )
-            })
-    }
-
-    /// Whether `account` ever held an effective incarnation.
-    pub(super) fn ever_member(&self, account: AccountId) -> bool {
-        !self.incarnations(account).is_empty()
-    }
-
-    /// Whether the valid loss `loss` takes something from `account` (today's
-    /// `is_loss_of`); an ownership acceptance takes the ownership of its
-    /// offer's author (ADR 0063).
-    pub(super) fn is_loss_of(&self, loss: NodeId, account: AccountId) -> bool {
-        let record = self.record(loss);
-        if let Action::OwnershipAccepted(_) = &record.action {
-            return self
-                .offer_named(loss)
-                .is_some_and(|offer| self.record(offer).author() == account);
-        }
-        if self.owner() == Some(account) {
-            return false;
-        }
-        let grant_account = |grant_id: RoomOperationId| {
-            self.lookup(grant_id)
-                .and_then(|grant| match &self.record(grant).action {
-                    Action::RoleAssigned(action) => Some(action.subject_account_id),
-                    Action::AdminAppointed(action) => Some(action.subject_account_id),
-                    _ => None,
-                })
-        };
-        match &record.action {
-            Action::Denial(denial) => denial.subject_account_id == account,
-            Action::RoleUnassigned(action) => {
-                grant_account(action.assignment_operation_id) == Some(account)
-            }
-            Action::AdminRemoved(action) => {
-                grant_account(action.appointment_operation_id) == Some(account)
-            }
-            Action::RoleDeleted(action) => self.assigned(action.role_id, account),
-            Action::SpaceEveryonePermissionsSet(_) => {
-                self.everyone_removed_bits(loss) != RoomPermissions::NONE
-                    && self.ever_member(account)
-            }
-            Action::ChannelPermissionOverrideSet(action) => {
-                let (allow, deny) = self.override_removed(loss);
-                (allow != RoomPermissions::NONE || deny != RoomPermissions::NONE)
-                    && match action.target {
-                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone => self.ever_member(account),
-                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } => self.assigned(role_id, account),
-                        _ => false,
-                    }
-            }
-            Action::CategoryPermissionOverrideSet(action) => {
-                let (allow, deny) = self.override_removed(loss);
-                (allow != RoomPermissions::NONE || deny != RoomPermissions::NONE)
-                    && match action.target {
-                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone => self.ever_member(account),
-                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } => self.assigned(role_id, account),
-                        _ => false,
-                    }
-            }
-            Action::RoleUpdated(action) => {
-                self.removed_bits(loss) != RoomPermissions::NONE
-                    && self.assigned(action.role_id, account)
-            }
-            Action::ChannelAccessRevoked(action) => {
-                let grantee = self
-                    .lookup(action.grant_operation_id)
-                    .and_then(|grant| match &self.record(grant).action {
-                        Action::ChannelAccessGranted(granted) => Some(granted.grantee),
-                        _ => None,
-                    });
-                match grantee {
-                    Some(RoomChannelAccessGrantee::Member { account_id, .. }) => {
-                        account_id == account
-                    }
-                    Some(RoomChannelAccessGrantee::Role { role_id }) => {
-                        self.assigned(role_id, account)
-                    }
-                    Some(RoomChannelAccessGrantee::Everyone) => self.ever_member(account),
-                    None => false,
-                }
-            }
-            _ => false,
-        }
-    }
-
-    /// A channel's record of a loss (today's `authorize_revocation_cutoff`).
-    fn revocation_record(
-        &self,
-        node: NodeId,
-        revocation_id: RoomOperationId,
-        subject: AccountId,
-        _cutoffs: &RoomScopedChainCutoffs,
-    ) -> Judged<GovernanceVerdict> {
-        use ScopedRejectReason as Reason;
-        let record = self.record(node);
-        let Some(channel) = record.channel() else {
-            return Ok(reject(Reason::InvalidPayload));
-        };
-        self.channel_exists(channel)?;
-        let revocation = self
-            .lookup(revocation_id)
-            .ok_or_else(|| missing(revocation_id))?;
-        let revocation_record = self.record(revocation);
-        if validate_revocation_cutoff_context(&revocation_record.operation, &record.operation)
-            .is_err()
-        {
-            return Ok(reject(Reason::InvalidRevocationCutoffContext));
-        }
-        self.rests_on(revocation)?;
-        if !self.is_loss_of(revocation, subject) {
-            return Ok(no_effect(Reason::InvalidRevocationCutoffContext));
-        }
-        // A loss of its own subject -- a leave, or an acceptance of the
-        // subject's own offer (ADR 0063) -- is recorded by that account with
-        // no standing, stating its own chains.
-        let own_loss = match &revocation_record.action {
-            Action::Denial(denial) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
-            Action::OwnershipAccepted(_) => true,
-            _ => false,
-        };
-        if own_loss && record.author() == subject {
-            return Ok(GovernanceVerdict::Effective);
-        }
-        let needed = if record.author() == revocation_record.author() {
-            RoomPermissions::NONE
-        } else {
-            RoomPermissions::MANAGE_CHANNELS
-        };
-        self.require_channel(node, needed, Reason::RevocationCutoffPermissionDenied)
     }
 
     /// The role's mask as a record reads it (today's `RoleView::role_mask`):

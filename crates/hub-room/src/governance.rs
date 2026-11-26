@@ -55,8 +55,8 @@
 //! # Frontiers
 //!
 //! When a loss -- a denial, an unassignment, a role update or deletion, an
-//! Admin removal, a channel access revocation, a device loss -- or a
-//! channel's `REVOCATION_CUTOFF` record becomes present, its causal past in
+//! Admin removal, a channel access revocation, a device loss -- becomes
+//! present, its causal past in
 //! its own scope is walked once and stored as every maximal operation of
 //! every chain found there ([`Frontier`], errata E2, E3 and E11). A record
 //! lies inside a frontier exactly when it is an ancestor-or-self of one of
@@ -343,9 +343,8 @@ pub(crate) use checkpoint::replaceable;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
 pub use state::{
-    BundleEpochStanding, GovernanceDenial, GovernanceJoinLink, GovernanceLossRecord,
-    GovernanceOwnershipOffer, GovernanceState, GovernanceWordFilterPart,
-    GovernanceWordFilterVersion,
+    BundleEpochStanding, GovernanceDenial, GovernanceJoinLink, GovernanceOwnershipOffer,
+    GovernanceState, GovernanceWordFilterPart, GovernanceWordFilterVersion,
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;
@@ -671,7 +670,6 @@ pub(super) fn action_kind(
     match action {
         Action::Denial(_) => "Denial",
         Action::ObservedUnban(_) => "ObservedUnban",
-        Action::RevocationCutoff(_) => "RevocationCutoff",
         Action::ChannelAccessGranted(_) => "ChannelAccessGranted",
         Action::TargetInviteCreated(_) => "TargetInviteCreated",
         Action::TargetInviteAccepted(_) => "TargetInviteAccepted",

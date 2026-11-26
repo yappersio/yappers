@@ -2,9 +2,9 @@
 //! account) pair of everything the lanes of that account in that channel
 //! are judged against, as a [`GovernanceView`] reports it -- the account's
 //! incarnations with effect, their denials, role and Admin grants and
-//! sources of access with every loss that takes them, the losses of its
-//! devices, each of those losses' statements in the channel with their lane
-//! cutoffs and tips, whether the account is the owner and under which
+//! sources of access with every loss that takes them and the grants they
+//! rest on (whose signed times ADR 0066 reads), whether the account is the
+//! owner and under which
 //! incarnation, the default mask and the channel's type. Two governance
 //! states with one fingerprint for a pair give every lane chain of it the
 //! same profile, so a governance change re-judges only the lanes of the
@@ -20,7 +20,7 @@ use hub_core::{
     room_scoped_operation::derive_room_scoped_content_fingerprint,
 };
 
-use super::{ScopedChainCutoffs, judge::GovernanceView};
+use super::judge::GovernanceView;
 
 /// A mask as content judging reads it: only the bits this build knows grant
 /// (P-FORWARD-COMPAT D8), using a wide representation for bit16 and seven
@@ -36,12 +36,7 @@ pub fn content_fingerprint<G: GovernanceView>(
     channel_id: RoomChannelId,
     account_id: AccountId,
 ) -> [u8; 16] {
-    let loss = |loss_id: RoomOperationId| {
-        let mut entry = loss_id.as_bytes().to_vec();
-        let statement = view.statement(loss_id, channel_id, account_id);
-        push_statement(&mut entry, statement);
-        entry
-    };
+    let loss = |loss_id: RoomOperationId| loss_id.as_bytes().to_vec();
     let owned = view.owner().filter(|(owner, _)| *owner == account_id);
     let mut inputs = b"room-content-permissions-v1\0".to_vec();
     inputs.push(u8::from(owned.is_some()));
@@ -109,7 +104,7 @@ pub fn content_fingerprint<G: GovernanceView>(
         let grants = view
             .incarnation_grants(account_id, membership)
             .map(|grant| {
-                let mut entry = Vec::new();
+                let mut entry = grant.grant_operation_id.as_bytes().to_vec();
                 push_id(&mut entry, grant.role_id);
                 entry.extend(mask_bytes(grant.standing));
                 entry.extend(mask_bytes(grant.had));
@@ -129,6 +124,13 @@ pub fn content_fingerprint<G: GovernanceView>(
             .map(|source| {
                 let mut entry = vec![source.level as u8];
                 push_set(&mut entry, source.losses.into_iter().map(loss));
+                push_set(
+                    &mut entry,
+                    source
+                        .granted_by
+                        .into_iter()
+                        .map(|grant_id| grant_id.as_bytes().to_vec()),
+                );
                 entry
             });
         push_set(&mut entry, sources);
@@ -161,25 +163,5 @@ fn push_id(out: &mut Vec<u8>, id: Option<RoomOperationId>) {
             out.extend(id.as_bytes());
         }
         None => out.push(0),
-    }
-}
-
-/// Appends a loss's statement: absent, or every chain it lists with every
-/// tip stated for it.
-fn push_statement(out: &mut Vec<u8>, statement: Option<&ScopedChainCutoffs>) {
-    let Some(statement) = statement else {
-        out.push(0);
-        return;
-    };
-    out.push(1);
-    for ((membership, device_id, generation), tips) in statement.chains() {
-        push_id(out, *membership);
-        out.extend(device_id.as_bytes());
-        out.extend(generation.to_be_bytes());
-        push_len(out, tips.len());
-        for (author_seq, tip) in tips {
-            out.extend(author_seq.to_be_bytes());
-            out.extend(tip.as_bytes());
-        }
     }
 }

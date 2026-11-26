@@ -1782,7 +1782,7 @@ pub(super) fn covered_frontier_matches(graph: &Graph, node: NodeId) -> bool {
 
 /// Whether a covered record is one a device may prune once superseded: a
 /// setting. Everything a verdict on kept content may still need --
-/// incarnations, denials, losses and their statements (a role update, which
+/// incarnations, denials, losses (a role update, which
 /// may take bits a later update's reduction and the role's `had` read, among
 /// them: opus-governance M3), grants, roles' definitions, invites, the
 /// genesis and the chain of ownership -- is kept whole. So is an app pin: the
