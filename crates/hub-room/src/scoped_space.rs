@@ -57,10 +57,11 @@ mod profile;
 pub use fingerprint::content_fingerprint;
 
 /// Why a pin following `current` (the app pin it had seen) is refused, if it
-/// is: an epoch below the current one (HUNT-apps-7), a new epoch after a
-/// ledger one (owner addition 2026-11-17), or another ledger mode within the
-/// same epoch (HUNT-apps-10/11). The fold and the subject model
-/// (`governance::rules`) both apply exactly this rule.
+/// is: an epoch below the current one (HUNT-apps-7); a new epoch after a
+/// ledger one (owner addition 2026-11-17), unless it is the next epoch, keeps
+/// ledger mode and starts from a carried state (Yapps compaction); or another
+/// mode (ledger or host) within the same epoch (HUNT-apps-10/11). The fold and
+/// the subject model (`governance::rules`) both apply exactly this rule.
 #[must_use]
 pub fn app_pin_refusal(
     current: &hub_core::room_app_controls::RoomChannelAppSetAction,
@@ -68,9 +69,14 @@ pub fn app_pin_refusal(
 ) -> Option<ScopedRejectReason> {
     if pin.state_epoch < current.state_epoch {
         Some(ScopedRejectReason::AppEpochMovesBack)
-    } else if current.ledger.is_ledger() && pin.state_epoch != current.state_epoch {
+    } else if current.flags.is_ledger()
+        && pin.state_epoch != current.state_epoch
+        && !(pin.state_epoch == current.state_epoch.saturating_add(1)
+            && pin.flags.is_ledger()
+            && pin.ext.carry.is_some())
+    {
         Some(ScopedRejectReason::LedgerModeEpochDenied)
-    } else if pin.state_epoch == current.state_epoch && pin.ledger != current.ledger {
+    } else if pin.state_epoch == current.state_epoch && pin.flags != current.flags {
         Some(ScopedRejectReason::LedgerModeChangeDenied)
     } else {
         None
@@ -135,9 +141,9 @@ pub struct ScopedSpaceChannel {
     pub topic: Option<RoomChannelTopic>,
     /// The icon shown before its name; `None` for none.
     pub icon: Option<RoomIconId>,
-    /// #214: the text channel this voice channel names as its own chat,
-    /// declared; `None` for none. Whether it is effective for a reader is
-    /// [`GovernanceState::voice_chat`]'s answer.
+    /// #214: the text channel this voice or app channel names as its own
+    /// chat, declared; `None` for none. Whether it is effective for a reader
+    /// is [`GovernanceState::channel_chat`]'s answer.
     pub chat: Option<RoomChannelId>,
     pub channel_type: RoomChannelType,
     /// The channel is the hidden expressions channel that holds the Space

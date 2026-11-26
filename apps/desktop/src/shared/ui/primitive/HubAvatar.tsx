@@ -23,7 +23,8 @@ export interface HubAvatarFlags {
 export interface HubAvatarProps extends HTMLAttributes<HTMLSpanElement> {
   /** The account id: P1D's `useAvatarArt` seed (design-system 11.7). */
   seed?: string;
-  /** The display name: the accessible name and the initials source. */
+  /** The display name: the default accessible name and the initials source. An explicit
+   * `aria-label` names the avatar instead (a Space avatar is "Family icon", not "Family"). */
   name?: string;
   size?: HubAvatarSize;
   /** A picture URL; takes priority over the person's profile photo, which takes priority over
@@ -90,7 +91,8 @@ export const HubAvatar = memo(function HubAvatar({
   className,
   ...props
 }: HubAvatarProps) {
-  const accessibleName = name ?? "";
+  const explicitLabel = props["aria-label"];
+  const accessibleName = explicitLabel !== undefined && explicitLabel.trim() !== "" ? explicitLabel : name ?? "";
   const initialsSource = name ?? "";
   const normalizedSize = normalizeAvatarSize(size);
   const pixelSize = AVATAR_PIXEL_SIZES[size];

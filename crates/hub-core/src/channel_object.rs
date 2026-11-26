@@ -57,6 +57,18 @@ open_u16_registry!(
         /// body in its author's writer lane, naming the instance message's
         /// create through its publication.
         APP_UPDATE = 5,
+        /// Yapps host mode: a client's sealed request to the instance's host
+        /// (`crate::webxdc_records::AppRequest`).
+        APP_REQUEST = 6,
+        /// Yapps host mode: the host's sealed response (`AppResponse`).
+        APP_RESPONSE = 7,
+        /// Yapps host and ledger modes: the host secret wrapped for the authority's devices
+        /// (`AppHostKey`).
+        APP_HOST_KEY = 8,
+        /// Yapps ledger mode: the keeper's signed order of entries (`AppSequence`).
+        APP_SEQUENCE = 9,
+        /// Yapps ledger mode: the keeper's state checkpoint (`AppCheckpoint`).
+        APP_CHECKPOINT = 10,
     }
     reserved [4]
 );
@@ -95,11 +107,25 @@ impl ChannelObjectIdentity {
             ChannelObjectKind::MESSAGE_REVISION
             | ChannelObjectKind::ATTACHMENT
             | ChannelObjectKind::APP_UPDATE
+            | ChannelObjectKind::APP_REQUEST
+            | ChannelObjectKind::APP_RESPONSE
+            | ChannelObjectKind::APP_HOST_KEY
+            | ChannelObjectKind::APP_SEQUENCE
+            | ChannelObjectKind::APP_CHECKPOINT
                 if self.scope.kind == RoomScopeKind::WRITER_LANE
                     && self.scope.subject_account_id == Some(self.author_account_id) =>
             {
                 match (self.kind, self.message) {
-                    (ChannelObjectKind::ATTACHMENT | ChannelObjectKind::APP_UPDATE, None) => {}
+                    (
+                        ChannelObjectKind::ATTACHMENT
+                        | ChannelObjectKind::APP_UPDATE
+                        | ChannelObjectKind::APP_REQUEST
+                        | ChannelObjectKind::APP_RESPONSE
+                        | ChannelObjectKind::APP_HOST_KEY
+                        | ChannelObjectKind::APP_SEQUENCE
+                        | ChannelObjectKind::APP_CHECKPOINT,
+                        None,
+                    ) => {}
                     (ChannelObjectKind::MESSAGE_REVISION, Some(message)) => {
                         message.validate_shape()?;
                         if message.room_id != self.scope.room_id

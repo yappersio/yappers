@@ -459,6 +459,19 @@ impl FriendPacketIngress {
                     {
                         receive!(receive_unknown_content_with_prepared_authority, now_ms)
                     }
+                    // Y7 (review 5.10): an app update with a critical field this build does not
+                    // know is receipted and parked like an unknown content type, so a build
+                    // that knows it applies it later; it is never rejected as malformed.
+                    SupportedFriendPacketContent::DirectMessageAppUpdate
+                        if matches!(
+                            hub_core::codec::decode_canonical_body::<
+                                hub_core::webxdc::DirectMessageAppUpdate,
+                            >(verified_packet.plaintext()),
+                            Err(hub_core::codec::CanonicalWireError::Unknown(_))
+                        ) =>
+                    {
+                        receive!(receive_unknown_content_with_prepared_authority, now_ms)
+                    }
                     // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
                     // or waits for it.
                     SupportedFriendPacketContent::DirectMessage

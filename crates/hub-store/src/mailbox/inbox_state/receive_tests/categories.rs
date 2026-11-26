@@ -120,6 +120,8 @@ fn root_signed_restore_grants_and_profile_carriers_use_existing_friend_rules() {
             locator_key: [70; 32],
             seal_key: [71; 32],
             holder_secret: [72; 32],
+            expires_at_ms: 20_000,
+            generation: 0,
             ext: Default::default(),
         })
         .unwrap();
@@ -235,6 +237,7 @@ fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
+        mode: Default::default(),
     };
     let write = crate::durable_write(&f.store.database()).unwrap();
     crate::webxdc_state::insert_instance_in_write(&write, &key, &record).unwrap();

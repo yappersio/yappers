@@ -19,6 +19,36 @@
   grid-column: 2;
 }
 
+/*
+ * Focused (4.8): the Yapp takes the stage, and the route's own content, the chat, narrows to a
+ * strip at its end, or folds away when the person hides it. The header keeps the full width. */
+.hub-scope-shell.hub-part-stage[data-webxdc-pane="focus"] {
+  grid-template-columns: minmax(0, 1fr) var(--hub-webxdc-chat-w, 0px);
+}
+
+.hub-scope-shell.hub-part-stage[data-webxdc-pane="focus"] > .hub-scope-webxdc-pane.hub-part-root[data-mode="focus"] {
+  grid-row: 2 / 4;
+  grid-column: 1;
+  border-inline-start: 0;
+  border-inline-end: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-shell.hub-part-stage[data-webxdc-pane="focus"] > .hub-scope-shell.hub-part-notice,
+.hub-scope-shell.hub-part-stage[data-webxdc-pane="focus"] > .hub-scope-shell.hub-part-stage-content {
+  grid-column: 2;
+  min-inline-size: 0;
+}
+
+.hub-scope-shell.hub-part-stage[data-webxdc-pane="focus"][data-webxdc-chat="hidden"] > .hub-scope-webxdc-pane.hub-part-root[data-mode="focus"] {
+  grid-column: 1 / -1;
+  border-inline-end: 0;
+}
+
+.hub-scope-shell.hub-part-stage[data-webxdc-pane="focus"][data-webxdc-chat="hidden"] > .hub-scope-shell.hub-part-notice,
+.hub-scope-shell.hub-part-stage[data-webxdc-pane="focus"][data-webxdc-chat="hidden"] > .hub-scope-shell.hub-part-stage-content {
+  display: none;
+}
+
 
 .hub-exp-terminal {
   /* One ink: the card is framed by a hairline, as the look's file cards are. */

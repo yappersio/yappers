@@ -2346,6 +2346,7 @@ async fn live_dm_app_realtime_round_trip_drops_offline_and_over_budget_and_write
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
+        mode: Default::default(),
     };
     for (app, server, account, other) in [
         (&sender.app, &source, local, peer),

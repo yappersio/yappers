@@ -83,7 +83,10 @@ fn pin_request(bytes: &[u8], message: RoomOperationId, reset_state: bool) -> Cha
         name: "Game".to_owned(),
         icon_hash: None,
         reset_state,
-        ledger: false,
+        flags: hub_core::room_app_controls::RoomChannelAppFlags::OFF,
+        host_key: None,
+        delegates: Vec::new(),
+        carry: None,
     }
 }
 
@@ -196,15 +199,16 @@ fn pin_action(
         bundle: hub_core::ids::CiphertextBlobHash::from_bytes(app_bundle_hash(bytes)),
         size: bytes.len() as u64,
         state_epoch,
-        ledger: if ledger {
-            hub_core::room_app_controls::RoomChannelAppLedgerFlags::LEDGER
+        flags: if ledger {
+            hub_core::room_app_controls::RoomChannelAppFlags::LEDGER
         } else {
-            hub_core::room_app_controls::RoomChannelAppLedgerFlags::OFF
+            hub_core::room_app_controls::RoomChannelAppFlags::OFF
         },
         name: hub_core::room_channel::RoomChannelName::new("Game".to_owned()).unwrap(),
         icon_hash: None,
         ext: hub_core::room_app_controls::RoomChannelAppSetExt {
             bundle_message: Some(message),
+            host_key: ledger.then_some([9; 32]),
             ..Default::default()
         },
     }
@@ -257,6 +261,7 @@ async fn a_dm_app_reusing_the_rooms_instance_id_cannot_brick_the_room() {
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
+        mode: Default::default(),
     };
     assert!(
         !bob.app
@@ -400,7 +405,7 @@ async fn a_deleted_app_message_leaves_no_queued_updates_behind() {
         Err(ScopedRoomError::AppInstanceNotFound)
     ));
     let queued = |account: &TestAccount| {
-        super::super::index::queued_app_updates(account.app.store(), create)
+        super::super::index::queued_app_updates(account.app.store(), create, None, usize::MAX)
             .unwrap()
             .len()
     };
@@ -423,7 +428,8 @@ async fn a_ledger_room_cannot_be_reset_by_turning_ledger_off_first() {
     let bytes = b"PK the ledger app room bundle".to_vec();
     let message = post_bundle(&owner, room_id, channel_id, &bytes, false, 2_000).await;
     let mut request = pin_request(&bytes, message, false);
-    request.ledger = true;
+    request.flags = hub_core::room_app_controls::RoomChannelAppFlags::LEDGER;
+    request.host_key = Some([9; 32]);
     pin(&owner, room_id, channel_id, &request, 2_100).expect("pin in ledger mode");
     let ledger = open_room(&owner, room_id, channel_id).unwrap().unwrap();
     owner
@@ -431,7 +437,8 @@ async fn a_ledger_room_cannot_be_reset_by_turning_ledger_off_first() {
         .scoped_rooms()
         .send_channel_app_update(&owner.device, &ledger, r#"{"vote":"a"}"#, "", 2_200)
         .unwrap();
-    request.ledger = false;
+    request.flags = hub_core::room_app_controls::RoomChannelAppFlags::OFF;
+    request.host_key = None;
     assert!(matches!(
         pin(&owner, room_id, channel_id, &request, 2_300),
         Err(ScopedRoomError::Rejected(
@@ -500,7 +507,8 @@ async fn members_agree_on_the_ledger_after_it_is_switched_on() {
         1
     );
 
-    request.ledger = true;
+    request.flags = hub_core::room_app_controls::RoomChannelAppFlags::LEDGER;
+    request.host_key = Some([9; 32]);
     assert!(matches!(
         pin(&owner, room_id, channel_id, &request, 2_300),
         Err(ScopedRoomError::Rejected(

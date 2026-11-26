@@ -14,6 +14,7 @@ import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
 import { panicStore } from "../deadhand/panicStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
 import { WebxdcAddDialog } from "./WebxdcAddDialog";
+import { WebxdcLinkAddDialog } from "./WebxdcLinkAddDialog";
 import { WebxdcGateHost } from "./WebxdcGateHost";
 import { WebxdcInfoDialog } from "./WebxdcInfoDialog";
 import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
@@ -95,6 +96,7 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
       <WebxdcGateHost />
       <WebxdcInfoDialog accountId={accountId} selfName={selfName} />
       <WebxdcAddDialog />
+      <WebxdcLinkAddDialog />
     </>
   );
 }

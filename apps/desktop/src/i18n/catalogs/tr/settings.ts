@@ -209,6 +209,13 @@ export const settingsMessages: MessageCatalog["settings"] = {
   resetAppearanceConfirmAction: "Sıfırla",
   appearanceSaveError: "Görünüm bu cihazda kaydedilemedi.",
   privacyTitle: "Kimlik ve gizlilik",
+  receiptsTitle: "Okundu bilgileri",
+  receiptsDescription: "Kişilerinin neleri aldığını ve okuduğunu nasıl bildiği.",
+  readReceipts: "Okundu bilgisi",
+  readReceiptsDescription:
+    "Mesajları okuduğunda göster. Kapalıyken okundu bilgisi göndermez ve görmezsin.",
+  receiptsLoadFailed: "Bu ayar yüklenemedi.",
+  receiptsSaveFailed: "Bu değişiklik kaydedilmedi. Tekrar dene.",
 
   contributionTitle: "Dosya paylaşımı",
   contributionDescription: "Bu cihaz başkalarının dosyalarından ne kadar tutsun ve paylaşsın.",

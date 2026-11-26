@@ -342,6 +342,14 @@ pub(crate) const RELATIONSHIP_INBOUND_ORDER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_inbound_order");
 pub(crate) const RELATIONSHIP_INBOUND_ORDER_PEERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_inbound_order_peers");
+/// The bounded source (mailbox service or direct endpoint) that delivered one peer's
+/// current inbound request, keyed by local account and peer.
+pub(crate) const RELATIONSHIP_INBOUND_SOURCES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_inbound_sources");
+/// Local-only drops of admitted inbound requests, keyed by local account and peer; the
+/// value is the dropped request id. No signed ignore or retirement is written.
+pub(crate) const RELATIONSHIP_EVICTED_INBOUND: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_evicted_inbound");
 pub(crate) const RELATIONSHIP_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_directory_usage");
 pub(crate) const RELATIONSHIP_PUBLICATION: TableDefinition<&[u8], &[u8]> =
@@ -520,7 +528,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_ADMISSION_SCOPES,
@@ -539,6 +547,8 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     RELATIONSHIP_RETIREMENT_USAGE,
     RELATIONSHIP_INBOUND_ORDER,
     RELATIONSHIP_INBOUND_ORDER_PEERS,
+    RELATIONSHIP_INBOUND_SOURCES,
+    RELATIONSHIP_EVICTED_INBOUND,
     RELATIONSHIP_DIRECTORY_USAGE,
     RELATIONSHIP_PUBLICATION,
     RELATIONSHIP_EVENT_PUBLICATION,
@@ -653,6 +663,14 @@ pub(crate) const WEBXDC_UPDATE_AUTHORS: TableDefinition<&[u8], &[u8]> =
 /// account || instance || author account || author device -> serial (`webxdc_update_cursors`).
 pub(crate) const WEBXDC_UPDATE_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_update_cursors");
+/// Review 5.2: each DM author device's pace, account || instance || author account || author
+/// device -> next sequence due || the signed times of its newest effective updates.
+pub(crate) const WEBXDC_DM_PACE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_dm_pace");
+/// Yapps host keys this device generated, account || host public key -> the secret sealed with
+/// the device's mini app storage key.
+pub(crate) const WEBXDC_HOST_KEYS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_host_keys");
 // Cost item (hunt 2026-11-21): account || instance -> the newest causal entry of each of the
 // most recent author devices, one point read per authored update instead of a scan.
 pub(crate) const WEBXDC_RECENT_AUTHORS: TableDefinition<&[u8], &[u8]> =

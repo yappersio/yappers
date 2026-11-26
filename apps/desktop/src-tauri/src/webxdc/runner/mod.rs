@@ -84,6 +84,10 @@ pub(crate) struct Availability {
 /// updating Android System WebView from Google Play fixes it.
 pub(crate) const WEBVIEW_OUTDATED: &str = "webview_outdated";
 
+/// Android: the system is older than Android 11, which a Yapp's out-of-process view needs
+/// (`WebxdcRunnerPlugin.kt`); nothing the person can update in an app store fixes it.
+pub(crate) const ANDROID_OUTDATED: &str = "android_outdated";
+
 impl Availability {
     pub(super) const fn yes() -> Self {
         Self {
@@ -105,6 +109,7 @@ impl Availability {
     fn open_error(&self) -> CommandError {
         match self.code {
             Some(WEBVIEW_OUTDATED) => CommandError::from_code("webxdc_webview_outdated"),
+            Some(ANDROID_OUTDATED) => CommandError::from_code("webxdc_android_outdated"),
             _ => CommandError::from_code("webxdc_unavailable"),
         }
     }
@@ -1018,7 +1023,7 @@ mod tests {
             sender: sender.clone(),
             sequence: serial,
             seen: Vec::new(),
-            ledger_time_ms: None,
+            carry: false,
         };
         let updates = vec![update(1, b"hello"), update(2, br#"{"n":2}"#)];
         let (deliverable, skipped) = deliverable_updates(&updates);
@@ -1242,6 +1247,7 @@ mod tests {
                     dropped_updates: 0,
                     last_seen_serial: 0,
                     created_at_ms: 1,
+                    mode: Default::default(),
                 },
                 bundle: Vec::new(),
             },

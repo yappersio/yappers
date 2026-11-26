@@ -292,6 +292,7 @@ use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 pub(crate) mod mirror_spaces;
 mod presence_settings;
+mod receipt_settings;
 mod space_relay_status;
 mod space_relay_trust;
 pub(crate) mod space_wake;
@@ -306,6 +307,7 @@ use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
 };
+pub use receipt_settings::ReceiptSettings;
 use space_relay_trust::DesktopSpaceRelayTrust;
 use space_wake::DesktopSpaceWakers;
 use sync_uploads::SyncUploads;
@@ -362,8 +364,10 @@ mod scoped_word_filter;
 mod screen_share;
 pub(crate) mod settings_file;
 mod webxdc_catalog;
+mod webxdc_realtime_live;
 use webxdc_catalog::DesktopWebxdcCatalog;
 pub(crate) mod webxdc;
+mod webxdc_durability;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
@@ -1283,6 +1287,8 @@ pub enum DesktopStateError {
     },
     /// The presence settings could not be saved (plan slice S44f).
     PresenceSettingsUnavailable,
+    /// This account's receipt choice could not be read or saved.
+    ReceiptSettingsUnavailable,
     Scoped(ScopedErrorKind),
     /// Soundboard: this device's plays are spent; the next comes back in `retry_after_ms`.
     SoundboardRateLimited {
@@ -2374,6 +2380,7 @@ impl DesktopState {
             screen_share,
         };
         state.apply_presence_settings();
+        state.apply_receipt_settings();
         state.apply_mirror_spaces();
         state.apply_space_wake_wakers();
         state.apply_space_relay_trust();

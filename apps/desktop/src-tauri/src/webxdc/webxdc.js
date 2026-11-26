@@ -589,6 +589,65 @@
     });
   }
 
+  // A desktop streams what the person picked: the names and sizes first, then the bytes in
+  // pieces, each kept as a Blob part at once (the browser may hold those on disk), then the end.
+  // A film of several gigabytes never sits in this page's memory whole.
+  var streamedImports = Object.create(null);
+
+  function beginImport(id, files) {
+    if (!pendingChat[id] || !Array.isArray(files) || files.length > MAX_IMPORT_FILES) return;
+    var held = [];
+    for (var index = 0; index < files.length; index += 1) {
+      var file = files[index];
+      if (!file || typeof file.name !== "string" || typeof file.size !== "number" ||
+          !(file.size >= 0)) {
+        return;
+      }
+      held.push({ name: file.name, size: file.size, got: 0, parts: [] });
+    }
+    streamedImports[id] = held;
+  }
+
+  function importChunk(id, index, data) {
+    var held = streamedImports[id];
+    if (!held || typeof data !== "string") return;
+    var file = held[index];
+    if (!file) return;
+    try {
+      var bytes = fromBase64(data);
+      file.got += bytes.length;
+      if (file.got > file.size) {
+        delete streamedImports[id];
+        settleImportFiles(id, [], "webxdc_import_failed");
+        return;
+      }
+      file.parts.push(new Blob([bytes]));
+    } catch (_) {
+      delete streamedImports[id];
+      settleImportFiles(id, [], "webxdc_import_failed");
+    }
+  }
+
+  function endImport(id, error) {
+    var held = streamedImports[id];
+    delete streamedImports[id];
+    var entry = chatRequest(id);
+    if (!entry) return;
+    if (typeof error === "string" && error.length > 0) {
+      entry.reject(new Error("webxdc.importFiles refused: " + error));
+      return;
+    }
+    var picked = [];
+    for (var index = 0; held && index < held.length; index += 1) {
+      if (held[index].got !== held[index].size) {
+        entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
+        return;
+      }
+      picked.push(new File(held[index].parts, held[index].name));
+    }
+    entry.resolve(picked);
+  }
+
   function settleImportFiles(id, files, error) {
     var entry = chatRequest(id);
     if (!entry) return;
@@ -711,13 +770,21 @@
     }, HEARTBEAT_MS);
   }
 
-  try {
-    Object.defineProperty(window, "__webxdcImportFilesResult", {
-      configurable: false,
-      enumerable: false,
-      value: settleImportFiles
-    });
-  } catch (_) {
-    window.__webxdcImportFilesResult = settleImportFiles;
-  }
+  var importHooks = {
+    __webxdcImportFilesResult: settleImportFiles,
+    __webxdcImportBegin: beginImport,
+    __webxdcImportChunk: importChunk,
+    __webxdcImportEnd: endImport
+  };
+  Object.keys(importHooks).forEach(function (name) {
+    try {
+      Object.defineProperty(window, name, {
+        configurable: false,
+        enumerable: false,
+        value: importHooks[name]
+      });
+    } catch (_) {
+      window[name] = importHooks[name];
+    }
+  });
 })();

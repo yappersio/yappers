@@ -11,6 +11,8 @@ export interface AuthorFacts {
   badge: { icon: string; roleName: string } | null;
   /** A friend's name worn by someone who is not that friend, or null. */
   copiedName: string | null;
+  /** Whether another member of this Space shows the same name. */
+  sameNameMember: boolean;
 }
 
 const facts = new Map<string, AuthorFacts>();
@@ -20,7 +22,7 @@ function sameFacts(a: AuthorFacts | undefined, b: AuthorFacts): boolean {
   return a !== undefined && a.name === b.name && a.roleLabel === b.roleLabel &&
     a.roleIsUserText === b.roleIsUserText && a.color === b.color &&
     a.badge?.icon === b.badge?.icon && a.badge?.roleName === b.badge?.roleName &&
-    a.copiedName === b.copiedName;
+    a.copiedName === b.copiedName && a.sameNameMember === b.sameNameMember;
 }
 
 /** Publishes every author whose facts changed, and wakes only those headers. */

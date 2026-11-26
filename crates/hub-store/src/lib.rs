@@ -161,15 +161,15 @@ pub use room_scoped_index::{
     OBJECTLESS_KEY_BYTES, POLL_DEFINITIONS_KEY_BYTES, POLL_ENDS_KEY_BYTES, POLL_TALLIES_KEY_BYTES,
     POLL_VOTES_KEY_BYTES, REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES,
     RoomScopedIndexDelta, RoomScopedIndexTable, anchor_times_key, anchor_times_value,
-    app_update_queue_key, attachment_refs_key, chain_positions_key, chain_times_key,
-    chain_touches_key, content_key, decrypt_queue_key, epoch_content_key, fallout_key,
-    fingerprints_key, gov_attestations_key, gov_checkpoints_key, gov_frontiers_key,
-    gov_positions_key, gov_records_key, gov_stubs_key, index_meta_key, key_grants_key,
-    lane_chain_key, lanes_key, late_unread_key, late_unread_range, mentions_key, message_ids_key,
-    message_payload_refs_key, messages_key, objectless_key, poll_definitions_key, poll_ends_key,
-    poll_tallies_key, poll_voters_key, poll_votes_key, reaction_chips_key, reaction_reactors_key,
-    reaction_states_key, refusals_key, seal_holders_key, seal_recipients_key, timeline_key,
-    touches_key, unread_counters_key,
+    app_block_held_key, app_pace_key, app_record_queue_key, app_update_queue_key,
+    attachment_refs_key, chain_positions_key, chain_times_key, chain_touches_key, content_key,
+    decrypt_queue_key, epoch_content_key, fallout_key, fingerprints_key, gov_attestations_key,
+    gov_checkpoints_key, gov_frontiers_key, gov_positions_key, gov_records_key, gov_stubs_key,
+    index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
+    mentions_key, message_ids_key, message_payload_refs_key, messages_key, objectless_key,
+    poll_definitions_key, poll_ends_key, poll_tallies_key, poll_voters_key, poll_votes_key,
+    reaction_chips_key, reaction_reactors_key, reaction_states_key, refusals_key, seal_holders_key,
+    seal_recipients_key, timeline_key, touches_key, unread_counters_key,
 };
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
@@ -473,8 +473,9 @@ pub use vault::{
     remove_vault_directory,
 };
 pub use webxdc_state::{
-    WebxdcAuthorOutcome, WebxdcBundleRef, WebxdcContext, WebxdcInstance, WebxdcLaneUpdate,
-    WebxdcPlace, WebxdcStateError, WebxdcStateRepository, WebxdcUpdate, WebxdcUpdateOutcome,
+    WebxdcAuthorOutcome, WebxdcBundleRef, WebxdcCarry, WebxdcCarrySource, WebxdcContext,
+    WebxdcInstance, WebxdcLaneUpdate, WebxdcMode, WebxdcPlace, WebxdcStateError,
+    WebxdcStateRepository, WebxdcUpdate, WebxdcUpdateOutcome,
 };
 pub use webxdc_storage::{
     MAX_WEBXDC_INSTANCE_BYTES, MAX_WEBXDC_STORAGE_ROW_BYTES, WebxdcStorageRepository,

@@ -75,6 +75,7 @@ mod log_capture;
 mod log_redaction;
 mod mailbox_commands;
 mod mobile_audio_commands;
+mod my_yapps;
 mod navigation_guard;
 mod network;
 mod notice_settings_commands;
@@ -615,7 +616,16 @@ pub fn run() {
             webxdc::webxdc_set_visible,
             webxdc::webxdc_set_bounds,
             webxdc::webxdc_import_answer,
+            my_yapps::my_yapps_list,
+            my_yapps::my_yapps_add_file,
+            my_yapps::my_yapps_add_catalog,
+            my_yapps::my_yapps_link_preview,
+            my_yapps::my_yapps_link_add,
+            my_yapps::my_yapps_update,
+            my_yapps::my_yapps_remove,
+            my_yapps::my_yapps_bundle,
             webxdc::webxdc_remove_instance,
+            webxdc::bridge_durability::webxdc_compact_room,
             webxdc::webxdc_status,
             webxdc::webxdc_forget_instance,
             webxdc::webxdc_instances,
@@ -627,7 +637,6 @@ pub fn run() {
             webxdc::webxdc_app_room,
             webxdc::webxdc_set_channel_app,
             webxdc_catalog::webxdc_catalog_fetch,
-            webxdc_catalog::webxdc_catalog_download,
             #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_open_hostile,
             #[cfg(feature = "runtime-e2e")]
@@ -881,13 +890,15 @@ pub fn run() {
             scoped_commands::scoped_channel_typers,
             scoped_commands::get_presence_settings,
             scoped_commands::set_presence_settings,
+            scoped_commands::get_receipt_settings,
+            scoped_commands::set_receipt_settings,
             scoped_settings_commands::scoped_create_category,
             scoped_settings_commands::scoped_rename_category,
             scoped_settings_commands::scoped_archive_category,
             scoped_settings_commands::scoped_move_channel,
             scoped_settings_commands::scoped_move_channel_and_sync,
             scoped_settings_commands::scoped_update_channel,
-            scoped_settings_commands::scoped_set_voice_chat,
+            scoped_settings_commands::scoped_set_channel_chat,
             scoped_settings_commands::scoped_delete_channel,
             scoped_settings_commands::scoped_rename_space,
             scoped_settings_commands::scoped_space_relays,

@@ -107,8 +107,18 @@ pub struct BackupRetrieveUnsigned {
     pub holder_endpoint_id: IrohEndpointId,
     pub claimant_endpoint_id: IrohEndpointId,
     pub nonce: [u8; 32],
-    pub ext: OpaqueExtensions,
+    pub ext: BackupRetrieveExt,
 }
+
+crate::codec::extensions! {
+    /// Freshness window of a root-signed backup retrieve request.
+    pub struct BackupRetrieveExt {
+        2 => expires_at_ms: u64,
+    }
+}
+
+/// How long a root-signed backup retrieve request stays fresh.
+pub const BACKUP_RETRIEVE_WINDOW_MS: u64 = 5 * 60 * 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedBackupRetrieve {

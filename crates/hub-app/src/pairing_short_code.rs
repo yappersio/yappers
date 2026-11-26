@@ -20,8 +20,8 @@ use std::{
 };
 
 use hub_crypto::{
-    OsEntropy, ShortCode, ShortCodePublisher, ShortCodeSecret, ShortTicket, ShortTicketKind,
-    generate_code_secret, seal_short_ticket,
+    CodeSubject, OsEntropy, ShortCode, ShortCodePublisher, ShortCodeSecret, ShortTicket,
+    ShortTicketKind, generate_code_secret, seal_short_ticket,
 };
 use hub_net::short_code_registry::{ShortCodeLookup, ShortCodeRegistry};
 use zeroize::Zeroizing;
@@ -143,6 +143,7 @@ impl PublishedPairingShortCode {
             &self.code,
             &self.secret,
             &self.publisher,
+            CodeSubject::None,
             &ShortTicket {
                 kind: ShortTicketKind::Retired,
                 ticket: RETIRED_TICKET,
@@ -193,15 +194,17 @@ pub async fn publish_pairing_short_code(
         .map_err(|error| PairingShortCodeError::Code(error.into()))?;
     let public_key = publisher.public_key();
     // The memory-hard binding runs off the async workers.
-    let code =
-        tokio::task::spawn_blocking(move || ShortCode::bind(&public_key, &secret, expires_at_ms))
-            .await
-            .map_err(|_| PairingShortCodeError::Code(ShortCodeUseError::BindingUnavailable))?
-            .map_err(|error| PairingShortCodeError::Code(error.into()))?;
+    let code = tokio::task::spawn_blocking(move || {
+        ShortCode::bind(&public_key, &secret, expires_at_ms, CodeSubject::None)
+    })
+    .await
+    .map_err(|_| PairingShortCodeError::Code(ShortCodeUseError::BindingUnavailable))?
+    .map_err(|error| PairingShortCodeError::Code(error.into()))?;
     let chunks = seal_short_ticket(
         &code,
         &secret,
         &publisher,
+        CodeSubject::None,
         &ShortTicket {
             kind: ShortTicketKind::Pairing,
             ticket: pairing_code.as_bytes(),
@@ -244,7 +247,7 @@ pub async fn resolve_pairing_short_code(
         .resolve_ticket(ShortCodeLookup::Short(&code), now_ms)
         .await
         .map_err(|error| PairingShortCodeError::from(ShortCodeUseError::from(error)))?;
-    if opened.kind != ShortTicketKind::Pairing {
+    if opened.kind != ShortTicketKind::Pairing || opened.subject != CodeSubject::None {
         return Err(PairingShortCodeError::NotFound);
     }
     let text = Zeroizing::new(
@@ -417,11 +420,13 @@ mod tests {
         let publisher = ShortCodePublisher::generate(&mut entropy).unwrap();
         let secret = generate_code_secret(&mut entropy).unwrap();
         let expires = now_ms() + 300_000;
-        let code = ShortCode::bind(&publisher.public_key(), &secret, expires).unwrap();
+        let code =
+            ShortCode::bind(&publisher.public_key(), &secret, expires, CodeSubject::None).unwrap();
         let chunks = seal_short_ticket(
             &code,
             &secret,
             &publisher,
+            CodeSubject::None,
             &ShortTicket {
                 kind: ShortTicketKind::SpaceJoin,
                 ticket: b"space",

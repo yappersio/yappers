@@ -12,7 +12,7 @@ use super::*;
 use crate::{RoomScopedIndexDelta, RoomScopedIndexTable, Store};
 
 /// The consolidated tables and their logical key lengths.
-const MAPPED: [(RoomScopedIndexTable, usize); 10] = [
+const MAPPED: [(RoomScopedIndexTable, usize); 15] = [
     (RoomScopedIndexTable::Content, 32),
     (RoomScopedIndexTable::Messages, 32),
     (RoomScopedIndexTable::Timeline, 72),
@@ -20,6 +20,11 @@ const MAPPED: [(RoomScopedIndexTable, usize); 10] = [
     (RoomScopedIndexTable::MessageIds, 104),
     (RoomScopedIndexTable::EpochContent, 64),
     (RoomScopedIndexTable::AppUpdateQueue, 72),
+    (RoomScopedIndexTable::AppUpdateLog, 72),
+    (RoomScopedIndexTable::AppRecordQueue, 74),
+    (RoomScopedIndexTable::AppRecordLog, 74),
+    (RoomScopedIndexTable::AppBlockHeld, 104),
+    (RoomScopedIndexTable::AppPace, 78),
     (RoomScopedIndexTable::ChainPositions, 108),
     (RoomScopedIndexTable::ChainTimes, 84),
     (RoomScopedIndexTable::Chains, 68),
@@ -31,7 +36,9 @@ const ADMISSION_ROWS: [(PhysicalTable, usize); 3] =
 
 /// Bytes keys and bounds are drawn from: every registered tag, its
 /// neighbours and both extremes, so a key's own bytes look like tags.
-const ALPHABET: [u8; 8] = [0x00, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x20, 0xff];
+const ALPHABET: [u8; 13] = [
+    0x00, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x20, 0xff,
+];
 
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -477,6 +484,12 @@ fn every_logical_table_has_its_own_place() {
         T::ChainTouches,
         T::MessageIds,
         T::EpochContent,
+        T::AppUpdateQueue,
+        T::AppUpdateLog,
+        T::AppRecordQueue,
+        T::AppRecordLog,
+        T::AppBlockHeld,
+        T::AppPace,
         T::KeyGrants,
         T::SealRecipients,
         T::KeyHistoryGrants,

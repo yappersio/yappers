@@ -67,7 +67,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 277] = [
+const EXPECTED_TABLES: [&str; 281] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -199,6 +199,8 @@ const EXPECTED_TABLES: [&str; 277] = [
     "relationship_retirement_usage",
     "relationship_inbound_order",
     "relationship_inbound_order_peers",
+    "relationship_inbound_sources",
+    "relationship_evicted_inbound",
     "relationship_directory_usage",
     "relationship_publication",
     "relationship_event_publication",
@@ -341,6 +343,8 @@ const EXPECTED_TABLES: [&str; 277] = [
     "webxdc_update_usage",
     "webxdc_update_authors",
     "webxdc_update_cursors",
+    "webxdc_dm_pace",
+    "webxdc_host_keys",
     "webxdc_recent_authors",
     "webxdc_pending_updates",
     "webxdc_removed_instances",

@@ -7969,7 +7969,14 @@ fn authorize_message(
         // is the reading host's to resolve, never this reducer's: the update
         // decrypts to nothing here, and an instance not stored yet must not
         // hold the author's lane back.
-        ChannelPublicationKind::APP_UPDATE => {
+        // The Yapps app records are judged the same way: who may serve or order is the
+        // reading host's to decide from the pin, never this reducer's.
+        ChannelPublicationKind::APP_UPDATE
+        | ChannelPublicationKind::APP_REQUEST
+        | ChannelPublicationKind::APP_RESPONSE
+        | ChannelPublicationKind::APP_HOST_KEY
+        | ChannelPublicationKind::APP_SEQUENCE
+        | ChannelPublicationKind::APP_CHECKPOINT => {
             authorize_message_created(state, operation, &publication)
         }
         // `decode_scoped_channel_publication` already rejects a METADATA

@@ -48,7 +48,7 @@ use hub_core::{
         ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochExtensions,
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction as Action,
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomChannelAccessGrantedAction,
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAppLedgerFlags,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAppFlags,
         RoomChannelAppSetAction, RoomChannelArchivedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
         RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
@@ -12655,7 +12655,7 @@ fn the_latest_chat_update_wins_like_any_channel_setting() {
     let _set_second = story.set_channel_chat(0, voice, Some(second), vec![set_first]);
     let mut state = evaluate(&story.inputs());
     let state = state.current_state();
-    assert_eq!(state.voice_chat(OWNER, voice), Some(second));
+    assert_eq!(state.channel_chat(OWNER, voice), Some(second));
     assert!(first_creation != second_creation);
     let _ = (first_creation, second_creation);
 }
@@ -12673,7 +12673,7 @@ fn a_cleared_chat_is_none() {
     let mut state = evaluate(&story.inputs());
     let state = state.current_state();
     assert_eq!(state.channel(voice).unwrap().chat, None);
-    assert_eq!(state.voice_chat(OWNER, voice), None);
+    assert_eq!(state.channel_chat(OWNER, voice), None);
     assert!(state.is_effective(clear));
 }
 
@@ -12688,15 +12688,34 @@ fn a_chat_is_effective_only_for_a_voice_channel_naming_a_live_text_channel() {
     let (text, text_creation) = story.create_channel(0);
     let set = story.set_channel_chat(0, voice, Some(text), vec![voice_creation]);
     let mut paired = evaluate(&story.inputs());
-    assert_eq!(paired.current_state().voice_chat(OWNER, voice), Some(text));
+    assert_eq!(
+        paired.current_state().channel_chat(OWNER, voice),
+        Some(text)
+    );
     let unknown = RoomChannelId::from_bytes([0x77; 32]);
     let set_unknown = story.set_channel_chat(0, voice, Some(unknown), vec![set]);
     let mut state = evaluate(&story.inputs());
     let state = state.current_state();
-    assert_eq!(state.voice_chat(OWNER, voice), None);
-    assert_eq!(state.voice_chat(OWNER, text), None);
-    assert_eq!(state.voice_chat(OWNER, unknown), None);
+    assert_eq!(state.channel_chat(OWNER, voice), None);
+    assert_eq!(state.channel_chat(OWNER, text), None);
+    assert_eq!(state.channel_chat(OWNER, unknown), None);
     let _ = (set_unknown, text_creation);
+}
+
+/// Yapps round C: an app channel names its chat the same way; a text channel
+/// cannot, and clearing it turns the app channel's chat off.
+#[test]
+fn an_app_channel_has_a_chat_only_while_it_names_one() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 240, member_bits());
+    let (app, app_creation) = story.create_channel_of_type(0, RoomChannelType::APP, "games");
+    let (text, _) = story.create_channel(0);
+    let set = story.set_channel_chat(0, app, Some(text), vec![app_creation]);
+    let mut paired = evaluate(&story.inputs());
+    assert_eq!(paired.current_state().channel_chat(OWNER, app), Some(text));
+    let _cleared = story.set_channel_chat(0, app, None, vec![set]);
+    let mut state = evaluate(&story.inputs());
+    assert_eq!(state.current_state().channel_chat(OWNER, app), None);
 }
 
 /// #214: an archived text channel ends the pairing at read time; the voice
@@ -12722,7 +12741,7 @@ fn archiving_the_text_channel_ends_the_pairing_without_a_record() {
     let mut state = evaluate(&story.inputs());
     let state = state.current_state();
     assert_eq!(state.channel(voice).unwrap().chat, Some(text));
-    assert_eq!(state.voice_chat(OWNER, voice), None);
+    assert_eq!(state.channel_chat(OWNER, voice), None);
     assert!(state.is_channel_archived(text));
     let _ = (set, archive);
 }
@@ -12740,7 +12759,7 @@ fn a_chat_naming_an_unknown_channel_is_folded_and_not_effective() {
     let state = state.current_state();
     assert!(state.is_effective(set));
     assert_eq!(state.channel(voice).unwrap().chat, Some(unknown));
-    assert_eq!(state.voice_chat(OWNER, voice), None);
+    assert_eq!(state.channel_chat(OWNER, voice), None);
 }
 
 /// #214: a reader who cannot read the named text channel has no voice chat;
@@ -12763,7 +12782,7 @@ fn a_reader_who_cannot_read_the_text_channel_has_no_voice_chat() {
     );
     let set = story.set_channel_chat(0, voice, Some(text), vec![voice_grant]);
     let mut state = evaluate(&story.inputs());
-    assert_eq!(state.current_state().voice_chat(MEMBER, voice), None);
+    assert_eq!(state.current_state().channel_chat(MEMBER, voice), None);
     let text_grant = story.grant(
         0,
         text,
@@ -12774,7 +12793,10 @@ fn a_reader_who_cannot_read_the_text_channel_has_no_voice_chat() {
         vec![text_creation],
     );
     let mut state = evaluate(&story.inputs());
-    assert_eq!(state.current_state().voice_chat(MEMBER, voice), Some(text));
+    assert_eq!(
+        state.current_state().channel_chat(MEMBER, voice),
+        Some(text)
+    );
     let _ = (set, text_grant);
 }
 
@@ -12843,7 +12865,7 @@ fn app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
         bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
         size,
         state_epoch: epoch,
-        ledger: RoomChannelAppLedgerFlags::OFF,
+        flags: RoomChannelAppFlags::OFF,
         name: RoomChannelName::new("Game".to_owned()).unwrap(),
         icon_hash: None,
         ext: Default::default(),
@@ -12853,7 +12875,8 @@ fn app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
 /// [`app_pin`] in ledger mode.
 fn ledger_app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
     let mut pin = app_pin(bundle, epoch, size);
-    pin.ledger = RoomChannelAppLedgerFlags::LEDGER;
+    pin.flags = RoomChannelAppFlags::LEDGER;
+    pin.ext.host_key = Some([9; 32]);
     pin
 }
 
@@ -12941,12 +12964,16 @@ fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
     expected.extend_from_slice(pinned.bundle.as_bytes());
     expected.extend_from_slice(&pinned.size.to_be_bytes());
     expected.extend_from_slice(&pinned.state_epoch.to_be_bytes());
-    expected.push(pinned.ledger.bits());
+    expected.push(pinned.flags.bits());
     let name = pinned.name.as_str().as_bytes();
     expected.extend_from_slice(&(name.len() as u32).to_be_bytes());
     expected.extend_from_slice(name);
     expected.push(1);
     expected.extend_from_slice(pinned.icon_hash.unwrap().as_bytes());
+    // No carry, the ledger pin's host key, no delegates.
+    expected.extend_from_slice(&[0, 1]);
+    expected.extend_from_slice(&pinned.ext.host_key.unwrap());
+    expected.extend_from_slice(&0_u32.to_be_bytes());
     assert_eq!(app_rows[0].as_slice(), expected.as_slice());
     assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(second));
 }
@@ -12968,7 +12995,7 @@ fn a_ledger_pin_is_accepted() {
         .channel_app(channel)
         .expect("the ledger pin is current");
     assert_eq!(current, upgrade);
-    assert!(pin.ledger.is_ledger());
+    assert!(pin.flags.is_ledger());
 }
 
 /// Plan slice S1 owner addition: while ledger mode is on, a pin that changes
@@ -12993,7 +13020,7 @@ fn a_ledger_pin_refuses_a_new_state_epoch() {
     assert!(
         state
             .channel_app(channel)
-            .is_some_and(|(_, pin)| pin.ledger.is_ledger())
+            .is_some_and(|(_, pin)| pin.flags.is_ledger())
     );
 }
 
@@ -13232,7 +13259,7 @@ fn turning_ledger_mode_off_is_refused() {
         .channel_app(channel)
         .expect("the ledger pin is current");
     assert_eq!(current, ledger);
-    assert!(pin.ledger.is_ledger());
+    assert!(pin.flags.is_ledger());
 }
 
 /// Webxdc S6: two `install_app` holders pin the same app room concurrently.

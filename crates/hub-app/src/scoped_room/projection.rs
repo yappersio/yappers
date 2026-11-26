@@ -1655,7 +1655,7 @@ impl ScopedRoomUseCases {
             mode,
             channel_type: channel.channel_type,
             voice_standing: state.voice_standing(local, channel_id),
-            chat_channel_id: state.voice_chat(local, channel_id),
+            chat_channel_id: state.channel_chat(local, channel_id),
             unread_count,
             category_id,
             order_key,

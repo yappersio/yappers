@@ -4,7 +4,7 @@ use super::super::mailbox_body;
 
 mailbox_body! {
     /// Global logical reservations; physical file headroom is checked separately.
-    GlobalUsage, max=127, ext=64, {
+    GlobalUsage, max=131, ext=64, {
         /// Accepted live or terminal identities whose replay fences are reserved.
         terminal_entries:u64,
         /// Bytes reserved for terminal records and expiry indexes.
@@ -19,8 +19,12 @@ mailbox_body! {
         resident_body_bytes:u64,
         /// Allocations with installed message-store control.
         allocations:u32,
+        /// Allocations with any charged record bytes; empty allocations never
+        /// dilute the record fair share.
+        record_allocations:u32,
     }
 }
+
 impl GlobalUsage {
     /// Initial zero counters for a genuinely empty current message image.
     pub fn empty() -> Self {
@@ -32,10 +36,12 @@ impl GlobalUsage {
             control_bytes: 0,
             resident_body_bytes: 0,
             allocations: 0,
+            record_allocations: 0,
             ext: Default::default(),
         }
     }
 }
+
 mailbox_body! {
     /// One allocation's mutable usage, with ordinary and request pools separate.
     AllocationUsage, max=141, ext=64, {

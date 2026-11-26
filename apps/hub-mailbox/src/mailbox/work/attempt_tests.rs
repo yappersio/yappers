@@ -245,9 +245,9 @@ async fn full_public_failure_cache_still_verifies_valid_signup_work() {
             FrameKind::REQUEST_PUT,
             crate::mailbox::scheduler::Source::Relayed
         ),
-        Err(StoreError::RetryLater)
+        Ok(Prepared::Request { work: Some(_), .. })
     ));
-    assert_eq!(f.service.shared.work.evaluations.load(Ordering::SeqCst), 1);
+    assert_eq!(f.service.shared.work.evaluations.load(Ordering::SeqCst), 2);
     f.close().await;
 }
 
@@ -275,8 +275,8 @@ async fn full_signup_failure_cache_still_verifies_valid_public_work() {
     valid.solution = [0; 16];
     assert!(matches!(
         signup.prepare(&f, &valid),
-        Err(StoreError::RetryLater)
+        Ok(Prepared::Signup { work: Some(_), .. })
     ));
-    assert_eq!(f.service.shared.work.evaluations.load(Ordering::SeqCst), 1);
+    assert_eq!(f.service.shared.work.evaluations.load(Ordering::SeqCst), 2);
     f.close().await;
 }

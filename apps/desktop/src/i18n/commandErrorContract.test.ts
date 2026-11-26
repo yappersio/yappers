@@ -74,6 +74,8 @@ it("explains the retryable unsynced friend request in every locale", () => {
 it("explains a mini app that needs a newer host or has a mismatched file", () => {
   expect(presentCommandError("en", "webxdc_needs_newer_app").message).toContain("newer Yappers");
   expect(presentCommandError("tr", "webxdc_needs_newer_app").message).toContain("daha yeni bir Yappers");
+  expect(presentCommandError("en", "webxdc_waiting_for_state").message).toContain("saved state");
+  expect(presentCommandError("pt-BR", "webxdc_waiting_for_state").message).toContain("estado salvo");
   expect(presentCommandError("en", "webxdc_bundle_mismatch").message).toContain("does not match");
   expect(presentCommandError("tr", "webxdc_bundle_mismatch").message).toContain("eşleşmiyor");
   expect(presentCommandError("en", "webxdc_bundle_changed").message).toContain("changed");

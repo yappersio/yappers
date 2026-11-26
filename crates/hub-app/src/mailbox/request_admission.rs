@@ -2,7 +2,7 @@
 //! bounded disk lane. Raw stages never call this owner or enter DeviceSync (I15).
 use crate::{HubApp, SettleWait};
 use hub_core::mailbox::storage_types::client_ticket::ClientControlSemanticRow;
-use hub_store::mailbox::{MailboxError, requests::IncomingRequestCommit};
+use hub_store::mailbox::{MailboxError, MailboxPool, requests::IncomingRequestCommit};
 use std::sync::Arc;
 mod state;
 #[cfg(test)]
@@ -153,13 +153,36 @@ async fn admit_verified_request_once(
                 now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
             #[cfg(test)]
             app.request_admission_preparations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let result = app
-                .store()
-                .mailbox()
-                .prepare_incoming_request(&event, &receipt, &view, now, |store| {
-                    catalog.pin(store).map(|pin| pin.service_key())
-                })
-                .and_then(|prepared| app.store().mailbox().commit_incoming_request(prepared));
+            let prepare = |view: &hub_viewbase::ValidatedAccountViewCheckpoint,
+                           receipt: &hub_store::PublishedAccountViewReceipt| {
+                app.store()
+                    .mailbox()
+                    .prepare_incoming_request(&event, receipt, view, now, |store| {
+                        catalog.pin(store).map(|pin| pin.service_key())
+                    })
+                    .and_then(|prepared| app.store().mailbox().commit_incoming_request(prepared))
+            };
+            let mut result = prepare(&view, &receipt);
+            if matches!(
+                result,
+                Err(MailboxError::Capacity(MailboxPool::Control))
+            ) {
+                // A stranger fleet filled the unanswered window. Locally drop the newest
+                // request of the source holding the most pending requests (never a source's
+                // only request and never a signed decision), then admit this peer against
+                // the rebuilt projection.
+                if let Ok(true) = app
+                    .friend_private_decisions()
+                    .evict_newest_pending_for_incoming(event.peer)
+                {
+                    app.prepare_rebuilt_account_view(event.account)
+                        .map_err(Box::new)?;
+                    let (view, receipt) = app
+                        .friend_view(event.account, SettleWait::Skip)
+                        .map_err(Box::new)?;
+                    result = prepare(&view, &receipt);
+                }
+            }
             if refresh
                 && matches!(&result, Err(MailboxError::Relationship(error))
                     if matches!(error.as_ref(), hub_store::RelationshipStoreError::RetirementCasConflict))

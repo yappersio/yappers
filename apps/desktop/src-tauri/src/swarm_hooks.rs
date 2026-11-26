@@ -68,6 +68,7 @@ use std::{
 
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 
+pub mod app_live;
 pub mod coverage;
 pub mod faults;
 mod soundboard_log;
@@ -504,6 +505,19 @@ pub async fn webxdc_room_payloads(
     state.webxdc_room_payloads(space_id, channel_id).await
 }
 
+/// Yapps compaction (rank 61): the owner compacts the app room to `state`, as the pane's
+/// compaction does with the page's `exportState()`.
+pub async fn webxdc_room_compact(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    carried: &str,
+) -> Result<String, DesktopStateError> {
+    state
+        .webxdc_compact_room_by_ids(space_id, channel_id, carried.as_bytes().to_vec())
+        .await
+}
+
 /// Webxdc S6: write one update into the app room's app.
 pub async fn webxdc_room_update(
     state: &DesktopState,
@@ -560,10 +574,9 @@ pub async fn webxdc_room_realtime_join(
         }
         Err(crate::state::webxdc::RealtimeRefusal::Busy) => Ok("busy"),
         Err(crate::state::webxdc::RealtimeRefusal::Full) => Ok("full"),
-        Err(
-            crate::state::webxdc::RealtimeRefusal::Unavailable
-            | crate::state::webxdc::RealtimeRefusal::Unsupported,
-        ) => Err(DesktopStateError::Webxdc("webxdc_unavailable")),
+        Err(crate::state::webxdc::RealtimeRefusal::Unavailable) => {
+            Err(DesktopStateError::Webxdc("webxdc_unavailable"))
+        }
     }
 }
 
@@ -601,7 +614,11 @@ pub async fn webxdc_room_realtime_leave(
 ) -> Result<(), DesktopStateError> {
     let (account, instance) = room_instance(state, space_id, channel_id).await?;
     room_realtime().remove(&account);
-    state.webxdc_realtime_leave(account, instance, true);
+    state.webxdc_realtime_leave(
+        account,
+        instance,
+        crate::state::webxdc::RealtimeCarrier::AppRoom,
+    );
     Ok(())
 }
 

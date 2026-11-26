@@ -43,7 +43,13 @@ pub async fn fetch_once(config: &Config, client: &reqwest::Client, host: &mut Ho
         }
     }
     let relay = match http::get(client, &config.relay_metrics).await {
-        Ok(text) => relay::parse(&text).counters,
+        Ok(text) => match relay::parse(&text) {
+            Ok(sample) => sample.counters,
+            Err(error) => {
+                eprintln!("ops-stats-collector: relay metrics: {error}");
+                Vec::new()
+            }
+        },
         Err(error) => {
             eprintln!("ops-stats-collector: relay metrics: {error}");
             Vec::new()

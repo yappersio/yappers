@@ -56,11 +56,10 @@ pub struct WebxdcDeliveredUpdate {
     pub sender: WebxdcSender,
     pub sequence: u64,
     pub seen: Vec<WebxdcSeenUpdate>,
-    /// Webxdc S6 ledger mode: the update's signed time. With the sender and
-    /// sequence it gives every member the same strict total order (time,
-    /// then sender address, then device address, then sequence). `None`
-    /// outside ledger mode.
-    pub ledger_time_ms: Option<u64>,
+    /// The instance's first update, the carried state it started from (compaction):
+    /// `update.yappers.carry === true`. Ledger order is the keeper's, read from
+    /// `ledger.setListener`, never from an update (contract section 3).
+    pub carry: bool,
 }
 
 /// One update ready to send to the instance's peer.
@@ -89,8 +88,8 @@ pub enum WebxdcError {
     Attachment(#[from] crate::DirectMessageAttachmentError),
     #[error("the mini app's message is not in this conversation")]
     InstanceMessageMissing,
-    /// HUNT-apps-2: this device is past its pace in the app
-    /// ([`hub_core::webxdc::webxdc_update_paced`]), which every friend's device judges the
+    /// HUNT-apps-2: this device is past its pace in the app (the sliding window of
+    /// [`hub_core::webxdc_records::APP_UPDATE_PACE`]), which every friend's device judges the
     /// same way: nothing was stored or sent, and a write from `retry_at_ms` on goes through.
     #[error("the mini app sends updates faster than its friends accept them")]
     TooFast { retry_at_ms: u64 },
@@ -157,10 +156,9 @@ impl<'app> WebxdcUseCases<'app> {
         )?;
         let address_key = WebxdcAddressKey::for_instance_salt(&record.salt);
         let max_serial = record.next_serial.saturating_sub(1);
-        let ledger = record.is_ledger();
         Ok(updates
             .into_iter()
-            .map(|update| delivered_update(&address_key, max_serial, ledger, update))
+            .map(|update| delivered_update(&address_key, max_serial, update))
             .collect())
     }
 
@@ -290,6 +288,61 @@ impl<'app> WebxdcUseCases<'app> {
         Ok(bytes)
     }
 
+    /// Compaction (contract 4.2): fetches and applies a DM instance's carried state, a second
+    /// attachment of its message, checked against its size and BLAKE3, as the instance's first
+    /// update. Returns whether the instance is ready: it has no carry, or its carry is applied.
+    /// Until then the instance delivers nothing ([`WebxdcError::BundleUnavailable`] while the
+    /// blob is not downloaded).
+    pub async fn load_dm_carry(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        now_ms: u64,
+    ) -> Result<bool, WebxdcError> {
+        let record = self
+            .instance(account, instance)?
+            .ok_or(WebxdcError::UnknownInstance)?;
+        let Some(carry) = record.mode.carry.filter(|carry| !carry.applied) else {
+            return Ok(true);
+        };
+        let hub_store::WebxdcCarrySource::Attachment { content_id } = carry.source else {
+            return Err(WebxdcError::UnknownInstance);
+        };
+        let (Some(peer), Some(delivery)) = (record.dm_peer(), record.dm_delivery()) else {
+            return Err(WebxdcError::UnknownInstance);
+        };
+        let bytes = crate::dm_attachments::read_direct_message_attachment_bytes(
+            self.app,
+            device,
+            blobs,
+            account,
+            peer,
+            delivery,
+            content_id,
+            hub_core::webxdc_records::APP_CARRY_MAX_BYTES,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::DirectMessageAttachmentError::NotDownloaded => WebxdcError::BundleUnavailable,
+            other => WebxdcError::Attachment(other),
+        })?;
+        if bytes.len() as u64 != carry.size || *blake3::hash(&bytes).as_bytes() != carry.hash {
+            return Err(WebxdcError::BundleUnavailable);
+        }
+        let key = hub_crypto::WebxdcStorageKey::for_device(device);
+        if self
+            .app
+            .store()
+            .webxdc_state()
+            .apply_carry(&key, account, instance, bytes, now_ms)?
+        {
+            self.notify(account, instance);
+        }
+        Ok(true)
+    }
+
     /// Tell every open view of `instance` that its store moved.
     pub(crate) fn notify(&self, account: AccountId, instance: &WebxdcInstanceId) {
         let _ = self.app.webxdc_updates.send(WebxdcUpdateNotice {
@@ -305,12 +358,10 @@ pub const MAX_BUNDLE_BYTES: u64 = 10 * 1024 * 1024;
 fn delivered_update(
     address_key: &WebxdcAddressKey,
     max_serial: u64,
-    ledger: bool,
     update: WebxdcUpdate,
 ) -> WebxdcDeliveredUpdate {
     WebxdcDeliveredUpdate {
-        // A lane update's row keeps its signed time as its arrival time.
-        ledger_time_ms: ledger.then_some(update.received_at_ms),
+        carry: update.carry,
         serial: update.local_serial,
         max_serial,
         payload: update.payload,

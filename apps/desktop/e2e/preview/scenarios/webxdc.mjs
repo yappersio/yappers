@@ -97,6 +97,23 @@ export const WEBXDC_SCENARIOS = [
     { kind: "wait-for", selector: "[data-scope=webxdc-pane][data-phase=open]" },
     { kind: "wait", ms: 500 },
   ] },
+  // Round C (4.8): the room's Yapp focused with its chat beside it, the chat hidden, and full screen.
+  ...[
+    ["webxdc-room-focus", [click("button", "webxdc.paneFocus")]],
+    ["webxdc-room-focus-chat-hidden", [click("button", "webxdc.paneFocus"), click("button", "webxdc.paneChatHide")]],
+    ["webxdc-room-full", [click("button", "webxdc.paneFullScreen")]],
+    ["webxdc-channel-focus", [click("button", "webxdc.paneFocus")], TOKYO_GENERAL_ROUTE],
+  ].map(([id, layout, route]) => ({
+    id, world: "default", route: route ?? TOKYO_ROOM_ROUTE, steps: [
+      ...(route === undefined ? [
+        ...SHOW_ROOM,
+        { kind: "click-target", selector: "[data-scope=webxdc-room][data-part=start] button" },
+        { kind: "wait-for", selector: "[data-scope=webxdc-pane][data-phase=open]" },
+      ] : OPEN_APP),
+      ...layout,
+      { kind: "wait", ms: 700 },
+    ],
+  })),
   // S7r2: the app joined its live session ("Live"), or the session refused it ("full", "busy").
   ...["live", "full", "busy"].map((realtime) => ({
     id: `webxdc-room-realtime-${realtime}`, world: "default", route: TOKYO_ROOM_ROUTE, params: { realtime }, steps: [

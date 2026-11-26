@@ -189,6 +189,8 @@ fn webxdc_error(error: WebxdcHostError) -> String {
         WebxdcHostError::Stale => "state_unavailable",
         WebxdcHostError::Storage | WebxdcHostError::Corrupt => "webxdc_storage_unavailable",
         WebxdcHostError::StateUnavailable => "state_unavailable",
+        WebxdcHostError::WaitingForState => "webxdc_waiting_for_state",
+        WebxdcHostError::NeedsNewerApp => "webxdc_needs_newer_app",
     }
     .to_owned()
 }

@@ -250,6 +250,18 @@ export function spaceHandlers(context) {
       context.invalidate(scope.space(space.spaceId), scope.spaceList());
       return { channelId: channel.channelId };
     },
+    scoped_set_channel_chat(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      const channel = context.channel(space, args.channelId);
+      if (channel.channelType !== "voice" && channel.channelType !== "app") refuse("scoped_invalid_input");
+      if (args.chatChannelId !== null && context.channel(space, args.chatChannelId).channelType !== "text") {
+        refuse("scoped_invalid_input");
+      }
+      channel.chatChannelId = args.chatChannelId ?? undefined;
+      context.invalidate(scope.space(space.spaceId), scope.spaceList());
+      return { operationId: context.nextId("channel-chat") };
+    },
     scoped_update_channel(args) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "manage_channels");

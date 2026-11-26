@@ -1,0 +1,112 @@
+//! Account-wide read-receipt consent is the latest signed `READ_RECEIPTS` record. The
+//! mailbox's local preference row is a cache of that record; this module reads it back after
+//! own-account sync and applies it before receipt work.
+
+use crate::{HubApp, RebuildAccountViewError};
+use hub_core::{ids::AccountId, read_receipts::ReadReceipts};
+use hub_store::mailbox::{MailboxError, receipt_intent::ReceiptPreference};
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ReadReceiptsError {
+    #[error(transparent)]
+    Rebuild(#[from] RebuildAccountViewError),
+    #[error(transparent)]
+    Mailbox(#[from] MailboxError),
+}
+
+impl HubApp {
+    /// The latest signed account setting, or `None` while the account has never set one.
+    pub(crate) fn latest_read_receipts(
+        &self,
+        account: AccountId,
+    ) -> Result<Option<bool>, RebuildAccountViewError> {
+        let prepared = self.prepare_rebuilt_account_view(account)?;
+        Ok(prepared
+            .base
+            .domain()
+            .decoded
+            .iter()
+            .filter_map(|operation| match operation.body() {
+                hub_viewbase::domain::DecodedDomainBody::ReadReceipts(ReadReceipts {
+                    enabled,
+                    ..
+                }) => Some((
+                    operation.operation().unsigned.id_body.created_at_ms,
+                    operation.operation().unsigned.operation_id,
+                    *enabled,
+                )),
+                _ => None,
+            })
+            .max()
+            .map(|(_, _, enabled)| enabled))
+    }
+
+    /// Applies the synced setting to this device's mailbox cache. Missing means on.
+    pub fn apply_read_receipts_setting(&self, account: AccountId) -> Result<(), String> {
+        self.apply_read_receipts_setting_inner(account)
+            .map_err(|error| error.to_string())
+    }
+
+    fn apply_read_receipts_setting_inner(
+        &self,
+        account: AccountId,
+    ) -> Result<(), ReadReceiptsError> {
+        let enabled = self.latest_read_receipts(account)?.unwrap_or(true);
+        let preference = if enabled {
+            ReceiptPreference::Enabled
+        } else {
+            ReceiptPreference::Disabled
+        };
+        let repo = self.store().mailbox();
+        if repo.receipt_preference(account)? != preference {
+            repo.set_receipt_preference(account, preference)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_signed_setting_round_trips_and_updates_the_mailbox_cache() {
+        let account = crate::friend_test_support::account::Account::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            19,
+        );
+        let now = hub_core::time::unix_now_ms_saturating();
+        assert_eq!(account.app.latest_read_receipts(account.id).unwrap(), None);
+        account.app.apply_read_receipts_setting(account.id).unwrap();
+        assert_eq!(
+            account
+                .app
+                .store()
+                .mailbox()
+                .receipt_preference(account.id)
+                .unwrap(),
+            ReceiptPreference::Enabled,
+            "a new account defaults on"
+        );
+
+        account
+            .app
+            .account_checkpoints()
+            .publish_read_receipts(&account.device, false, now)
+            .unwrap();
+        assert_eq!(
+            account.app.latest_read_receipts(account.id).unwrap(),
+            Some(false)
+        );
+        account.app.apply_read_receipts_setting(account.id).unwrap();
+        assert_eq!(
+            account
+                .app
+                .store()
+                .mailbox()
+                .receipt_preference(account.id)
+                .unwrap(),
+            ReceiptPreference::Disabled
+        );
+    }
+}

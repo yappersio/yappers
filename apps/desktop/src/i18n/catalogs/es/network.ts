@@ -19,7 +19,7 @@ export const networkMessages = {
     "Las retransmisiones te conectan cuando no es posible un enlace directo.",
   choicesLabel: "Elige tus retransmisiones",
   defaultRelays: "Retransmisiones predeterminadas",
-  defaultRelaysHint: "Primero las retransmisiones de Space, luego las de Yappers (Europa, EE. UU.).",
+  defaultRelaysHint: "Retransmisiones de Yappers (Europa, EE. UU.) y las de Space en las que confías.",
   // R7-4: privacy mode uses a Space's relay only once the user trusts it.
   defaultRelaysHintPrivate: "Retransmisiones de Yappers (Europa, EE. UU.) y las de Space en las que confías.",
   ownRelays: "Tus propias retransmisiones",

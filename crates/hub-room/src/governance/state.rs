@@ -1117,11 +1117,33 @@ impl GovernanceState {
                 .id(app.bundle.as_bytes())
                 .u64(app.size)
                 .u32(app.state_epoch)
-                .byte(app.ledger.bits())
+                .byte(app.flags.bits())
                 .bytes(app.name.as_str().as_bytes())
                 .flag(app.icon_hash.is_some());
             if let Some(icon) = app.icon_hash {
                 entry = entry.id(icon.as_bytes());
+            }
+            // Yapps: the carry, the host key and the delegates decide what every member
+            // starts from and who serves, so a checkpoint commits to them too.
+            entry = entry.flag(app.ext.carry.is_some());
+            if let Some(carry) = &app.ext.carry {
+                entry = entry
+                    .id(carry.message.as_bytes())
+                    .id(&carry.hash)
+                    .u64(carry.size);
+            }
+            entry = entry.flag(app.ext.host_key.is_some());
+            if let Some(host_key) = &app.ext.host_key {
+                entry = entry.id(host_key);
+            }
+            let delegates = app
+                .ext
+                .delegates
+                .as_ref()
+                .map_or(&[][..], |list| list.as_slice());
+            entry = entry.u32(delegates.len() as u32);
+            for delegate in delegates {
+                entry = entry.id(delegate.as_bytes());
             }
             push(entry);
         }
@@ -2431,26 +2453,30 @@ impl GovernanceState {
         })
     }
 
-    /// #214: the text channel that is `voice_channel_id`'s own chat for
-    /// `reader`, if any: the channel's declared chat, only while the
-    /// declaring channel is a live voice channel and the named channel is a
-    /// live text channel of this Space that `reader` reads. `None` when the
-    /// channel is not a voice channel, names none, or names a channel that
-    /// is unknown, archived, text-less or unreadable to `reader`.
+    /// #214: the text channel that is `channel_id`'s own chat for `reader`,
+    /// if any: the channel's declared chat, only while the declaring channel
+    /// is a live voice or app channel and the named channel is a live text
+    /// channel of this Space that `reader` reads. `None` when the channel is
+    /// neither, names none (an app channel's chat is off), or names a channel
+    /// that is unknown, archived, text-less or unreadable to `reader`.
     #[must_use]
-    pub fn voice_chat(
+    pub fn channel_chat(
         &self,
         reader: AccountId,
-        voice_channel_id: RoomChannelId,
+        channel_id: RoomChannelId,
     ) -> Option<RoomChannelId> {
         if self.is_archived() {
             return None;
         }
-        let voice = self.channel(voice_channel_id)?;
-        if voice.channel_type != RoomChannelType::VOICE || voice.archived.is_some() {
+        let owner = self.channel(channel_id)?;
+        if !matches!(
+            owner.channel_type,
+            RoomChannelType::VOICE | RoomChannelType::APP
+        ) || owner.archived.is_some()
+        {
             return None;
         }
-        let chat = voice.chat?;
+        let chat = owner.chat?;
         let text = self.channel(chat)?;
         if text.channel_type != RoomChannelType::TEXT || text.archived.is_some() {
             return None;
@@ -2471,6 +2497,17 @@ impl GovernanceState {
             return false;
         }
         self.channel_access(account_id, channel_id) == Some(RoomChannelAccessMode::READ_WRITE)
+    }
+
+    /// Whether the account's frames in a Yapp's live session of the text
+    /// channel count now: it has [`Self::typing_standing`] there and may send
+    /// messages in it. A reader without it may still listen.
+    #[must_use]
+    pub fn app_live_standing(&self, account_id: AccountId, channel_id: RoomChannelId) -> bool {
+        self.typing_standing(account_id, channel_id)
+            && self
+                .channel_permissions(account_id, channel_id)
+                .is_some_and(|mask| mask.contains(RoomPermissions::SEND_MESSAGE))
     }
 
     /// The incarnation the account writes under in the channel now: its

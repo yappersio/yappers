@@ -717,6 +717,12 @@ impl ScopedRoomUseCases {
         }
         for room in changed {
             super::space_presence::mirror_changed(&self.app, room, self.is_mirrored(room));
+            // Yapps lane 2: a mirror turned off keeps no app room it never opened.
+            if let Err(error) =
+                super::app_room_unmirror::drop_unopened_app_room_objects(&self.app, room)
+            {
+                tracing::debug!(room = ?room, ?error, "mirror off: unopened app rooms were not dropped");
+            }
             // A mirror backfills to each chain's start: its pass starts or
             // stops at once, from the durable cursors.
             let history = self.app.scoped_room_runtime.history_backfill();

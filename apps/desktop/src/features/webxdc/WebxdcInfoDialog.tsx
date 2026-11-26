@@ -2,9 +2,9 @@
 // the chat, or the signed catalog entry this device verified), what it stored here, and "Remove
 // from this chat", which deletes the instance on this device after a confirmation.
 
-import { Trash2 } from "lucide-react";
+import { Archive, Trash2 } from "lucide-react";
 
-import { webxdcRemoveInstance } from "../../bridge/webxdcBridge";
+import { webxdcCompactRoom, webxdcRemoveInstance } from "../../bridge/webxdcBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { formatBytes, formatNumber } from "../../i18n/format";
@@ -63,11 +63,37 @@ export function WebxdcInfoDialog({ accountId, selfName }: { accountId: string; s
     toast.show({ tone: "positive", title: text.toastRemoved });
   }
 
+  // Yapps compaction (review 6.1 C): the open app room Yapp's exported state starts the room's
+  // next epoch. Changes not yet here are not carried, so it asks first.
+  async function compact() {
+    const result = await confirm({
+      title: text.compactTitle,
+      titleWrap: true,
+      description: text.compactText,
+      confirmLabel: text.compactConfirm,
+      action: async () => {
+        try {
+          await webxdcCompactRoom(instance!.instance);
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, message: commandErrorMessage(locale, commandErrorCode(error)) };
+        }
+      },
+    });
+    if (result.status !== "confirmed") return;
+    closeWebxdcInfo();
+    toast.show({ tone: "positive", title: text.toastCompacted });
+  }
+
   return (
     <HubDialog open onClose={closeWebxdcInfo} size="sm" title={text.infoTitle} closeLabel={messages.common.close}
       footer={
         // An app room's app follows its pin (S6): it is changed there, never removed from one device.
-        info.chat.kind === "room" ? undefined : (
+        info.chat.kind === "room" ? (
+          <HubButton variant="secondary" icon={<Archive aria-hidden="true" />} onClick={() => void compact()}>
+            {text.compactAction}
+          </HubButton>
+        ) : (
           <HubButton variant="danger" icon={<Trash2 aria-hidden="true" />} onClick={() => void remove()}>
             {text.infoRemove}
           </HubButton>

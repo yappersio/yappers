@@ -54,12 +54,13 @@
 
 use hub_core::{
     ids::{AccountId, CiphertextBlobHash, RoomChannelId, RoomId, RoomOperationId},
-    room_app_controls::{RoomChannelAppLedgerFlags, RoomChannelAppSetAction},
+    room_app_controls::{RoomChannelAppFlags, RoomChannelAppSetAction},
     room_channel::RoomChannelName,
     room_permissions::RoomPermissions,
     room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelType, RoomScopedControlAction},
     webxdc::{WebxdcSalt, app_room_instance_id},
+    webxdc_records::AppCarry,
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, WebxdcStorageKey};
@@ -82,11 +83,20 @@ pub struct ChannelAppPin {
     pub bundle_hash: [u8; 32],
     pub size: u64,
     pub state_epoch: u32,
-    pub ledger: bool,
+    /// The room's mode (shared, ledger or host).
+    pub flags: RoomChannelAppFlags,
     pub name: String,
     pub icon_hash: Option<[u8; 32]>,
     pub pinned_by: AccountId,
+    /// The device that signed the pin: the author of a carry update.
+    pub pinned_by_device: hub_core::ids::DeviceId,
     pub pinned_at_ms: u64,
+    /// The state the epoch starts from (compaction), when the pin carries one.
+    pub carry: Option<AppCarry>,
+    /// The key requests to the host are sealed to (ledger and host rooms).
+    pub host_key: Option<[u8; 32]>,
+    /// Accounts that serve for the pin's author.
+    pub delegates: Vec<AccountId>,
     /// The create of the message whose `.xdc` is the bundle; `None` for a pin
     /// that names none (it runs nothing).
     pub bundle_message: Option<RoomOperationId>,
@@ -104,8 +114,21 @@ pub struct ChannelAppPinRequest {
     pub icon_hash: Option<[u8; 32]>,
     /// Start empty state (a new epoch) instead of keeping the current one.
     pub reset_state: bool,
-    pub ledger: bool,
+    /// The room's mode. It changes only with a new epoch.
+    pub flags: RoomChannelAppFlags,
+    /// The key requests are sealed to, for a ledger or host room. `None` keeps the current
+    /// pin's key; a ledger or host pin without either is refused.
+    pub host_key: Option<[u8; 32]>,
+    /// Accounts that serve for the pinner (at most four).
+    pub delegates: Vec<AccountId>,
+    /// Compaction: start the next epoch from this state blob, already published in the
+    /// room. Implies a new epoch.
+    pub carry: Option<AppCarryRequest>,
 }
+
+/// The state blob a compaction pin names: the message whose attachment it is, its BLAKE3
+/// and its size.
+pub type AppCarryRequest = AppCarry;
 
 /// The hash a pin names for a bundle: BLAKE3 of the `.xdc` bytes, the same
 /// function that names an app in a DM or channel message.
@@ -163,11 +186,20 @@ impl ScopedRoomUseCases {
             bundle_hash: *app.bundle.as_bytes(),
             size: app.size,
             state_epoch: app.state_epoch,
-            ledger: app.ledger.is_ledger(),
+            flags: app.flags,
             name: app.name.as_str().to_owned(),
             icon_hash: app.icon_hash.map(|icon| *icon.as_bytes()),
             pinned_by: operation.unsigned.id_body.author_account_id,
+            pinned_by_device: operation.unsigned.id_body.author_device_id,
             pinned_at_ms: operation.unsigned.id_body.created_at_ms,
+            carry: app.ext.carry,
+            host_key: app.ext.host_key,
+            delegates: app
+                .ext
+                .delegates
+                .as_ref()
+                .map(|delegates| delegates.as_slice().to_vec())
+                .unwrap_or_default(),
             bundle_message: app.ext.bundle_message,
         }))
     }
@@ -241,26 +273,50 @@ impl ScopedRoomUseCases {
         let current = state.channel_app(channel_id).map(|(_, app)| app);
         let state_epoch = match current {
             None => 1,
-            Some(app) if request.reset_state => app
+            Some(app) if request.reset_state || request.carry.is_some() => app
                 .state_epoch
                 .checked_add(1)
                 .ok_or(ScopedRoomError::InvalidAppUpdate)?,
             Some(app) => app.state_epoch,
+        };
+        // A ledger or host pin names a host key: the one asked for, else the current pin's,
+        // else a fresh one this device generates and keeps sealed in its own store (the
+        // host-key records hand it to the authority's other devices).
+        let host_key = if request.flags.has_authority() {
+            match request
+                .host_key
+                .or_else(|| current.and_then(|app| app.ext.host_key))
+            {
+                Some(key) => Some(key),
+                None => {
+                    let secret = hub_crypto::AppHostSecret::generate(&mut hub_crypto::OsEntropy)?;
+                    self.app.store().webxdc_state().put_host_key(
+                        &WebxdcStorageKey::for_device(device),
+                        account_id,
+                        &secret,
+                    )?;
+                    Some(secret.public_key())
+                }
+            }
+        } else {
+            None
         };
         let action = RoomChannelAppSetAction {
             version: WireVersion::new(),
             bundle: CiphertextBlobHash::from_bytes(request.bundle_hash),
             size: request.size,
             state_epoch,
-            ledger: if request.ledger {
-                RoomChannelAppLedgerFlags::LEDGER
-            } else {
-                RoomChannelAppLedgerFlags::OFF
-            },
+            flags: request.flags,
             name,
             icon_hash: request.icon_hash.map(CiphertextBlobHash::from_bytes),
             ext: hub_core::room_app_controls::RoomChannelAppSetExt {
                 bundle_message: Some(request.bundle_message),
+                carry: request.carry,
+                host_key,
+                delegates: (!request.delegates.is_empty())
+                    .then(|| hub_core::bounded::BoundedVec::new(request.delegates.clone()))
+                    .transpose()
+                    .map_err(|_| ScopedRoomError::InvalidAppUpdate)?,
                 ..Default::default()
             },
         };
@@ -359,7 +415,6 @@ impl ScopedRoomUseCases {
                 bundle_hash: pin.bundle_hash,
                 bundle_create,
                 bundle_origin: bundle.origin_operation_id,
-                ledger: pin.ledger,
             },
             salt: app_room_salt(room_id, channel_id, pin.state_epoch),
             manifest_name: pin.name.clone(),
@@ -378,9 +433,28 @@ impl ScopedRoomUseCases {
             dropped_updates: 0,
             last_seen_serial: 0,
             created_at_ms: now_ms,
+            mode: hub_store::WebxdcMode {
+                carry: pin.carry.map(|carry| hub_store::WebxdcCarry {
+                    source: hub_store::WebxdcCarrySource::Message {
+                        message: carry.message,
+                    },
+                    hash: carry.hash,
+                    size: carry.size,
+                    author_account: pin.pinned_by,
+                    author_device: pin.pinned_by_device,
+                    applied: false,
+                }),
+                ..hub_store::WebxdcMode::of(pin.flags, pin.host_key)
+            },
         };
-        let held = webxdc.put_app_room_instance(&WebxdcStorageKey::for_device(device), &record)?;
+        let (held, fresh) =
+            webxdc.put_app_room_instance(&WebxdcStorageKey::for_device(device), &record)?;
         self.drop_app_room_epochs(account, room_id, channel_id, Some(lane_id))?;
+        // Review 5.8: a fresh row (a first open, a rebuilt row) gets every update the
+        // device stores for its epoch back.
+        if fresh {
+            index::requeue_app_updates(self.app.store(), room_id, lane_id)?;
+        }
         Ok(Some(held))
     }
 
@@ -496,6 +570,11 @@ pub(super) fn app_room_lanes_deferred(
         webxdc.forget_app_rooms_opened(room_id, Some(channel_id))?;
         return Ok(true);
     }
+    // Yapps lane 2 (review 5.4): a mirror pulls and serves every live app room's lanes
+    // without opening it; once mirroring is off, a room never opened waits again.
+    if !state.is_channel_archived(channel_id) && app.scoped_rooms().is_mirrored(room_id) {
+        return Ok(false);
+    }
     Ok(!opened)
 }
 
@@ -533,16 +612,6 @@ pub(super) fn topic_lanes(
         }
     }
     Ok(TopicLanes::Unknown)
-}
-
-/// Whether the sync topic `topic` is an app room whose lanes wait
-/// ([`TopicLanes::Defer`]).
-pub(super) fn app_room_topic_deferred(
-    app: &std::sync::Arc<crate::HubApp>,
-    room_id: RoomId,
-    topic: hub_core::ids::RoomScopeId,
-) -> Result<bool, ScopedRoomError> {
-    Ok(topic_lanes(app, room_id, topic)? == TopicLanes::Defer)
 }
 
 /// Whether the sync topic `topic` of `room_id` is an app room's, opened here

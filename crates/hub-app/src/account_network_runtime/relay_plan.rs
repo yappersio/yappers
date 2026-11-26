@@ -189,7 +189,7 @@ async fn run(
     let mut dirty = true;
     loop {
         if dirty {
-            match crate::scoped_room::space_relay_choice(&app, &configured, mode) {
+            match crate::scoped_room::space_relay_choice(&app, &configured) {
                 Ok(next) => {
                     keys = directory_keys(&app);
                     if next != config.relays {
@@ -204,14 +204,20 @@ async fn run(
                         config.relays = next;
                         trust_choice(&endpoint, mode, &config.relays);
                         config.start_on_last_resort = engaged;
-                        let primary = match config.relays.configured() {
-                            RelayChoice::Custom(custom) => custom.urls().to_vec(),
-                            _ => config.relays.space_urls().to_vec(),
-                        };
-                        let incoming = if primary.is_empty() {
-                            default_relay_map()
-                        } else {
-                            primary.into_iter().collect()
+                        let incoming = match config.relays.configured() {
+                            RelayChoice::Custom(custom) => {
+                                custom.urls().iter().cloned().collect::<iroh::RelayMap>()
+                            }
+                            _ => {
+                                // Space pins add a tier; the bundled relays always stay.
+                                let mut urls = default_relay_map().urls::<Vec<iroh::RelayUrl>>();
+                                for url in config.relays.space_urls() {
+                                    if !urls.contains(url) {
+                                        urls.push(url.clone());
+                                    }
+                                }
+                                urls.into_iter().collect()
+                            }
                         };
                         for relay in incoming.relays::<Vec<_>>() {
                             endpoint.insert_relay(relay.url.clone(), relay).await;

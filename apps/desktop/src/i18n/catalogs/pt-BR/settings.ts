@@ -228,6 +228,13 @@ export const settingsMessages = {
   resetAppearanceConfirmAction: "Redefinir",
   appearanceSaveError: "Não foi possível salvar a aparência neste dispositivo.",
   privacyTitle: "Identidade e privacidade",
+  receiptsTitle: "Confirmações",
+  receiptsDescription: "Como seus contatos sabem o que você recebeu e leu.",
+  readReceipts: "Confirmações de leitura",
+  readReceiptsDescription:
+    "Mostra quando você leu mensagens. Desativado, você não envia nem vê confirmações de leitura.",
+  receiptsLoadFailed: "Não foi possível carregar esta configuração.",
+  receiptsSaveFailed: "Essa alteração não foi salva. Tente de novo.",
 
   contributionTitle: "Compartilhamento de arquivos",
   contributionDescription: "Quanto dos arquivos dos outros este dispositivo guarda e compartilha.",

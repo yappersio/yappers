@@ -65,7 +65,7 @@ use hub_core::{
         DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
-        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelAppLedgerFlags,
+        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelAppFlags,
         RoomChannelAppSetAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
         RoomChannelPlacementSetAction, RoomChannelType, RoomObservedUnbanAction,
         RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
@@ -1096,15 +1096,15 @@ impl HistoryBuilder<'_> {
             && let Some((pin, current)) = self.state.channel_app(channel_id)
         {
             parents.push(pin);
-            followed = Some((current.state_epoch, current.ledger));
+            followed = Some((current.state_epoch, current.flags));
         }
         let bundle = CiphertextBlobHash::from_bytes(self.nonce());
         let size = 1_000 + self.rng.below(1_000) as u64;
         let drawn_epoch = self.rng.below(8) as u32;
         let drawn_ledger = if self.rng.below(2) == 0 {
-            RoomChannelAppLedgerFlags::LEDGER
+            RoomChannelAppFlags::LEDGER
         } else {
-            RoomChannelAppLedgerFlags::OFF
+            RoomChannelAppFlags::OFF
         };
         let (state_epoch, ledger) = match followed {
             Some((epoch, ledger)) if drawn_epoch < 4 => (epoch, ledger),
@@ -1116,10 +1116,13 @@ impl HistoryBuilder<'_> {
             bundle,
             size,
             state_epoch,
-            ledger,
+            flags: ledger,
             name: RoomChannelName::new(format!("App {}", self.step)).unwrap(),
             icon_hash: None,
-            ext: Default::default(),
+            ext: hub_core::room_app_controls::RoomChannelAppSetExt {
+                host_key: ledger.has_authority().then_some([9; 32]),
+                ..Default::default()
+            },
         };
         let control = RoomScopedControlAction::channel_app_set(&action).unwrap();
         let mut draft = self.channel_draft(channel_id, &control);

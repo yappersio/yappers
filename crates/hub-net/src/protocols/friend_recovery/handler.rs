@@ -139,7 +139,13 @@ impl<S: FriendRecoveryService> FriendRecoveryHandler<S> {
             if request.unsigned.request_id != id
                 || request.unsigned.after.is_some()
                 || request.unsigned.account_id == self.service.local_account()
-                || hub_crypto::verify_friend_recovery_read(&request, claimant, local).is_err()
+                || hub_crypto::verify_friend_recovery_read(
+                    &request,
+                    claimant,
+                    local,
+                    hub_core::time::unix_now_ms_saturating(),
+                )
+                .is_err()
             {
                 outcome(send, id, Outcome::REJECTED, deadline, &mut budget).await?;
             } else {
