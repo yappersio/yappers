@@ -273,10 +273,6 @@ mod checkpoint;
 mod cuts;
 mod graph;
 
-/// Test-only: the bound one line's epoch watch keeps.
-#[cfg(test)]
-pub(crate) const EPOCH_LINE_WATCH_CAP: usize = graph::EPOCH_LINE_WATCH_CAP;
-
 #[cfg(test)]
 pub(crate) use checkpoint::{
     without_coverage_cross_check, without_digest_cross_check, without_frontier_cross_check,
@@ -1176,12 +1172,6 @@ impl GovernanceEvaluator {
 
     /// Stores `records` and judges every record they change (see the module
     /// documentation).
-    /// Test-only: how many epochs one line's bounded watch keeps.
-    #[cfg(test)]
-    pub(crate) fn epoch_line_watch_len(&self, channel: RoomChannelId) -> usize {
-        self.graph.bucket(Watch::EpochLine(channel)).len()
-    }
-
     pub fn insert(&mut self, records: Vec<GovernanceInput>) -> InsertReport {
         let mut report = InsertReport::default();
         // Any stored record can change the state; only a snapshot taken after

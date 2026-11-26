@@ -38,12 +38,6 @@ use crate::ScopedRejectReason;
 /// a compaction kept ([`Graph::compact`]).
 pub(super) type NodeId = usize;
 
-/// The most epoch announcements a line's `EpochLine` watch keeps. The
-/// second-INITIAL rule scans this bucket; older settled epochs beyond the cap
-/// cannot change its answer once an earlier effective one is present, and the
-/// cap keeps a rotation O(1) rather than O(line length).
-pub(super) const EPOCH_LINE_WATCH_CAP: usize = 64;
-
 /// What a judgment reads: one record by id, or the bucket of every present
 /// record writing one subject or one family of subjects. A record whose
 /// presence or verdict changes re-judges its readers.
@@ -64,9 +58,15 @@ pub(super) enum Watch {
     CategoryOverridesOf(RoomCategoryId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
-    /// Every `EPOCH(line, *)`, so a second INITIAL epoch sees the line's
-    /// existing one.
+    /// Every `EPOCH(line, *)`: an index no rule watches. The second-INITIAL
+    /// rule scans it for an epoch in the judged record's causal past, which
+    /// is fixed once the record is present, so a later rotation of the line
+    /// re-judges nothing.
     EpochLine(RoomChannelId),
+    /// Every INITIAL `EPOCH(line, *)` (no previous epoch): what a concurrent
+    /// second INITIAL is judged against. A rotation never touches it, so a
+    /// rotation costs the line's INITIAL no judgment (ROOM-D01 NEW-2).
+    EpochLineInitial(RoomChannelId),
     /// Every ownership record of one link (ADR 0063 OWN-4).
     OwnershipLink(RoomOperationId),
     /// Every acceptance or close of one ownership offer.
@@ -2356,14 +2356,6 @@ impl Graph {
         #[cfg(test)]
         let touched_started = std::time::Instant::now();
         for watch in self.touched(node).into_iter().filter(Watch::has_bucket) {
-            if matches!(watch, Watch::EpochLine(_))
-                && self
-                    .buckets
-                    .get(&watch)
-                    .is_some_and(|bucket| bucket.len() >= EPOCH_LINE_WATCH_CAP)
-            {
-                continue;
-            }
             self.buckets.entry(watch).or_default().push(node);
         }
         #[cfg(test)]
@@ -3253,6 +3245,11 @@ impl Graph {
             }
             DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
                 touched.push(Watch::OwnershipOffer(close.offer_operation_id));
+            }
+            DecodedRoomScopedControlAction::ChannelKeyEpoch(announcement)
+                if announcement.epoch.previous_epoch_id.is_none() =>
+            {
+                touched.push(Watch::EpochLineInitial(announcement.epoch.channel_id));
             }
             DecodedRoomScopedControlAction::Denial(denial)
                 if denial.subject_account_id != record.author() =>

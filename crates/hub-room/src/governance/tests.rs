@@ -7451,11 +7451,23 @@ fn a_same_id_epoch_with_a_different_ext_is_not_a_second_effective_epoch() {
     let _ = (member, third, first_id);
 }
 
-/// Cost round: the line's epoch watch is capped, so a rotation's second-
-/// INITIAL read stays bounded instead of scanning every epoch of a long-lived
-/// line.
+/// ROOM-D01 NEW-2: a rotation of a long line costs the same as one of a
+/// short line. Before, every epoch joined a bucket the line's INITIAL read
+/// whole, so each rotation re-judged the INITIAL and rescanned the whole
+/// line: O(line length) per rotation, O(n^2) over the line's life.
 #[test]
-fn an_epoch_line_watch_stays_bounded() {
+fn a_rotation_costs_the_same_on_a_long_line() {
+    let short = last_rotation_cost(8);
+    let long = last_rotation_cost(48);
+    assert_eq!(
+        short, long,
+        "judgments and ancestry visits of one rotation do not grow with the line"
+    );
+}
+
+/// The judgments and ancestry visits that inserting the last of `epochs`
+/// epochs of one line costs.
+fn last_rotation_cost(epochs: u32) -> (u64, u64) {
     let cast = cast();
     let mut story = Story::new(&cast, 88, reader_bits());
     let (member, third) = join_both(&mut story);
@@ -7466,9 +7478,9 @@ fn an_epoch_line_watch_stays_bounded() {
         RoomChannelAccessGrantee::Everyone,
         vec![creation],
     );
-    let (mut previous, _, mut body) =
-        channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
-    for epoch in 2..=70 {
+    let (initial, _, mut body) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
+    let mut previous = initial;
+    for epoch in 2..=epochs {
         let (next, _, next_body) = channel_epoch(
             &mut story,
             0,
@@ -7481,12 +7493,91 @@ fn an_epoch_line_watch_stays_bounded() {
         previous = next;
         body = next_body;
     }
-    let evaluator = evaluate(&story.inputs());
-    assert_eq!(
-        evaluator.epoch_line_watch_len(channel),
-        crate::governance::EPOCH_LINE_WATCH_CAP
-    );
+    let inputs = story.inputs();
+    let (last, prefix) = inputs.split_last().expect("a line of epochs");
+    assert_eq!(last.operation.unsigned.operation_id, previous);
+    let mut evaluator = evaluate(prefix);
+    let (judged, visits) = (evaluator.judgments(), evaluator.ancestry_walk_visits());
+    let report = evaluator.insert(vec![last.clone()]);
+    assert!(report.refused.is_empty(), "{report:?}");
+    assert_eq!(verdict(&evaluator, initial), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, previous), GovernanceVerdict::Effective);
     let _ = (member, third);
+    (
+        evaluator.judgments() - judged,
+        evaluator.ancestry_walk_visits() - visits,
+    )
+}
+
+/// ROOM-D01 cost round: the second-INITIAL rule is order independent on a
+/// long line. A cap on the line's watch kept the first 64 arrivals, so a
+/// lower-id concurrent INITIAL arriving after 64 epochs of its rival was
+/// never seen by the rival on one peer and was on another: two effective
+/// INITIALs on one peer, one on the other.
+#[test]
+fn a_late_lower_id_initial_is_judged_alike_in_any_arrival_order() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 89, reader_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    // Two concurrent INITIALs from the owner's two devices.
+    let (a, _, a_body) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
+    let (b, _, b_body) = channel_epoch(&mut story, 1, channel, 1, None, None, vec![grant]);
+    let (low, (high, high_body, high_author)) = if a < b {
+        (a, (b, b_body, 1))
+    } else {
+        (b, (a, a_body, 0))
+    };
+    // 70 successors on the higher-id INITIAL, past the old 64 cap.
+    let (mut previous, mut body) = (high, high_body);
+    let mut chain = vec![high];
+    for epoch in 2..=71 {
+        let (next, _, next_body) = channel_epoch(
+            &mut story,
+            high_author,
+            channel,
+            epoch,
+            Some(body),
+            None,
+            vec![previous],
+        );
+        chain.push(next);
+        previous = next;
+        body = next_body;
+    }
+    let inputs = story.inputs();
+    let (late, rest): (Vec<_>, Vec<_>) = inputs
+        .iter()
+        .cloned()
+        .partition(|input| input.operation.unsigned.operation_id == low);
+    // Peer one: the lower-id INITIAL with the rest at once.
+    let at_once = evaluate(&inputs);
+    // Peer two: the higher-id line first, the lower-id INITIAL last.
+    let mut late_peer = evaluate(&rest);
+    let report = late_peer.insert(late);
+    assert!(report.refused.is_empty(), "{report:?}");
+    for input in &inputs {
+        let id = input.operation.unsigned.operation_id;
+        assert_eq!(
+            verdict(&at_once, id),
+            verdict(&late_peer, id),
+            "every record judged alike in both arrival orders"
+        );
+    }
+    assert_eq!(verdict(&late_peer, low), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&late_peer, high),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::ChannelKeyEpochAlreadyInitialized
+        ))
+    );
+    let _ = (member, third, chain);
 }
 
 /// Final red-team finding 4: a second INITIAL epoch on a line that already

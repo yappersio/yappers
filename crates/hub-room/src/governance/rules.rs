@@ -6868,31 +6868,55 @@ impl<'a> Ctx<'a> {
             // canonical operation id. A successor is not a concurrent first
             // epoch even when its id is smaller: it is judged after its
             // predecessor, so ignoring it here also keeps this read acyclic.
+            //
+            // ROOM-D01 NEW-2: the causal past of a present record is fixed
+            // (every ancestor is present before it is judged), so the scan of
+            // the line's epochs is not a watched read: a later rotation can
+            // never join this record's past, and re-judging the INITIAL on
+            // every rotation would cost O(line length) per rotation. Only a
+            // concurrent INITIAL can change the answer, and those alone are
+            // watched (`EpochLineInitial`), so every peer re-judges on the
+            // same arrivals whatever their order.
             let own_id = record.id();
-            let blocked = self.bucket(Watch::EpochLine(line)).iter().any(|other| {
-                if *other == node {
-                    return false;
-                }
-                if self.graph.reaches(node, *other) {
-                    return true;
-                }
-                self.record(*other).id() < own_id
-                    && !self.graph.reaches(*other, node)
-                    && matches!(
-                        &self.record(*other).action,
-                        Action::ChannelKeyEpoch(action)
-                            if action.epoch.previous_epoch_id.is_none()
-                    )
-                    && matches!(
-                        self.verdict(*other),
-                        GovernanceVerdict::Effective | GovernanceVerdict::Held
-                    )
-            });
+            let in_past = self
+                .graph
+                .bucket(Watch::EpochLine(line))
+                .iter()
+                .any(|other| *other != node && self.graph.reaches(node, *other));
+            let blocked = in_past
+                || self
+                    .bucket(Watch::EpochLineInitial(line))
+                    .iter()
+                    .any(|other| {
+                        *other != node
+                            && self.record(*other).id() < own_id
+                            && !self.graph.reaches(*other, node)
+                            && matches!(
+                                self.verdict(*other),
+                                GovernanceVerdict::Effective | GovernanceVerdict::Held
+                            )
+                    });
             if blocked {
                 return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
             }
         }
-        let denied = Reason::ChannelKeyEpochPermissionDenied;
+        self.may_rotate_epoch(node, channel)
+    }
+
+    /// GOV-D01 PLUG-IN POINT: the single place that decides whether the
+    /// author of the epoch announcement `node` may rotate (announce a new
+    /// key epoch for) its line: `MANAGE_CHANNELS` in the channel for a
+    /// channel-scope record, in the Space for the Space line. Every other
+    /// check of the rule (context, repeat, second INITIAL) is about the
+    /// record, not its author's authority. When GOV-D01's demotion judge
+    /// lands, it replaces the body of this function only; the app's mirror is
+    /// `hub_app::scoped_room::epoch_rotation::may_rotate`.
+    fn may_rotate_epoch(
+        &self,
+        node: NodeId,
+        channel: Option<RoomChannelId>,
+    ) -> Judged<GovernanceVerdict> {
+        let denied = ScopedRejectReason::ChannelKeyEpochPermissionDenied;
         match channel {
             Some(_) => self.require_channel(node, RoomPermissions::MANAGE_CHANNELS, denied),
             None => self.require(node, RoomPermissions::MANAGE_CHANNELS, denied),
