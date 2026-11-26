@@ -56,9 +56,9 @@ pub mod room_scoped_session;
 pub mod root;
 pub mod seed;
 pub mod short_code;
+pub mod sibling_locator;
 pub mod signing;
 pub mod space_avatar;
-pub mod space_directory_dht;
 pub mod space_wake;
 pub mod vault;
 pub mod voice_link;
@@ -99,7 +99,7 @@ pub use content::{
 };
 pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use endpoint_secret::IrohEndpointSecret;
-pub use entropy::{EntropySource, OsEntropy};
+pub use entropy::{EntropySource, OsEntropy, new_delivery_id_salt};
 #[cfg(any(test, feature = "internal-test-hooks"))]
 pub use envelope::decrypt_packet;
 #[cfg(feature = "internal-test-hooks")]

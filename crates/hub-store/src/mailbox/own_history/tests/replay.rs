@@ -86,7 +86,7 @@ fn higher_format_replay_keeps_portable_proof_and_atomically_applies_known_histor
         fixture
             .store
             .message_archive()
-            .message(account, DeliveryId::from_bytes([61; 16]))
+            .message(account, crate::dm_id_fixtures::bound_id(account, 61))
             .unwrap()
             .is_none()
     );
@@ -106,7 +106,7 @@ fn higher_format_replay_keeps_portable_proof_and_atomically_applies_known_histor
         fixture
             .store
             .message_archive()
-            .message(account, DeliveryId::from_bytes([61; 16]))
+            .message(account, crate::dm_id_fixtures::bound_id(account, 61))
             .unwrap()
             .is_some()
     );
@@ -175,7 +175,7 @@ fn an_exact_parked_row_change_prevents_semantic_commit_and_preserves_its_bytes()
         fixture
             .store
             .message_archive()
-            .message(account, DeliveryId::from_bytes([61; 16]))
+            .message(account, crate::dm_id_fixtures::bound_id(account, 61))
             .unwrap()
             .is_none()
     );

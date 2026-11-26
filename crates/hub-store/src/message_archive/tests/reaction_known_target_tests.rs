@@ -1071,7 +1071,7 @@ fn prepare_target(
         account,
         LocalMessageDirection::Outgoing,
         packet,
-        body,
+        &salted_for(packet, body),
         20_000,
         &mut TestEntropy(101),
     )
@@ -1312,7 +1312,7 @@ fn existing_target_group_change_rejects_pending_plan_without_consuming_originals
 #[test]
 fn copied_target_settlement_and_reaction_history_log_survive_restart_and_repair() {
     let (dir, store, device, account, peer, _) = fixture();
-    let target = DeliveryId::from_bytes([77; 16]);
+    let target = bound_id(account, 77);
     queue(
         &store,
         &prepared(
@@ -1333,7 +1333,11 @@ fn copied_target_settlement_and_reaction_history_log_survive_restart_and_repair(
                 packet_id: PacketId::from_bytes([77; 32]),
                 created_at_ms: 1000,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &text_body("copied"),
+                body: &salted(
+                    target,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &text_body("copied"),
+                ),
             },
             20_000,
             &mut TestEntropy(102),
@@ -1670,7 +1674,7 @@ fn valid_pending_author_delete_suppresses_before_bad_reaction_aead_is_opened() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            &text_body("late"),
+            &salted_for(&packet, &text_body("late")),
             20_000,
             &mut TestEntropy(101)
         )
@@ -1825,7 +1829,7 @@ fn wrong_pending_author_does_not_skip_bad_reaction_crypto() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            &text_body("late"),
+            &salted_for(&packet, &text_body("late")),
             20_000,
             &mut TestEntropy(101)
         )
@@ -1871,6 +1875,7 @@ fn decoded_native_and_copied_suppression_skip_bad_reaction_aead_and_revalidate_e
                     peer,
                     &hub_core::dm_history::DmHistoryDelete {
                         target: packet.delivery_id,
+                        direction: hub_core::wire::ActivityDirection::SENT,
                         deleted_at_ms: 200,
                         ext: Default::default(),
                     },
@@ -1972,7 +1977,7 @@ fn decoded_native_and_copied_suppression_skip_bad_reaction_aead_and_revalidate_e
 #[test]
 fn copied_tombstone_drops_late_reaction_before_shared_pending_insertion() {
     let (_dir, store, device, account, peer, _) = fixture();
-    let target = DeliveryId::from_bytes([77; 16]);
+    let target = bound_id(account, 77);
     store
         .message_archive()
         .admit_copied_delete(
@@ -1980,6 +1985,7 @@ fn copied_tombstone_drops_late_reaction_before_shared_pending_insertion() {
             peer,
             &hub_core::dm_history::DmHistoryDelete {
                 target,
+                direction: hub_core::wire::ActivityDirection::SENT,
                 deleted_at_ms: 200,
                 ext: Default::default(),
             },
@@ -2043,7 +2049,7 @@ fn corrupted_native_marker_cannot_grant_suppression_authority() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            &text_body("late"),
+            &salted_for(&packet, &text_body("late")),
             20_000,
             &mut TestEntropy(101)
         )
@@ -2097,7 +2103,7 @@ fn clear_suppression_skips_bad_reaction_only_for_incoming_below_cutoff() {
             account,
             direction,
             &packet,
-            &text_body("late"),
+            &salted_for(&packet, &text_body("late")),
             20_000,
             &mut TestEntropy(101),
         );
@@ -2123,7 +2129,7 @@ fn clear_suppression_skips_bad_reaction_only_for_incoming_below_cutoff() {
 #[test]
 fn copied_outgoing_below_clear_cutoff_suppresses_before_bad_reaction_crypto() {
     let (_dir, store, device, account, peer, _) = fixture();
-    let target = DeliveryId::from_bytes([77; 16]);
+    let target = bound_id(account, 77);
     queue(
         &store,
         &prepared(
@@ -2146,7 +2152,11 @@ fn copied_outgoing_below_clear_cutoff_suppresses_before_bad_reaction_crypto() {
                 packet_id: PacketId::from_bytes([77; 32]),
                 created_at_ms: 10_000,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &text_body("copied"),
+                body: &salted(
+                    target,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &text_body("copied"),
+                ),
             },
             20_000,
             &mut TestEntropy(102),
@@ -2330,7 +2340,7 @@ fn cleanup_does_not_blind_remove_malformed_pair_and_does_not_block_valid_target(
 #[test]
 fn cleanup_terminal_marker_removes_foreign_pairs_without_opening_their_ciphertext() {
     let (_dir, store, device, account, peer, _) = fixture();
-    let target = DeliveryId::from_bytes([77; 16]);
+    let target = bound_id(account, 77);
     let foreign = test_account(3);
     queue(
         &store,

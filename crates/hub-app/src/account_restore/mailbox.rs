@@ -27,6 +27,9 @@ pub(super) enum RecoverySourceIssue {
     Pending(StoreId),
     /// This source failed independently; other sources were still attempted.
     Unavailable(StoreId, RecoveryDownloadError),
+    /// C4b: this source served a recovery record older than the one the account's sibling
+    /// locator names: a replay, never installed.
+    Replayed(StoreId),
 }
 impl GatheredMailboxRecovery {
     /// Initialized reconciliation keeps its existing retry/status owner while a
@@ -39,6 +42,9 @@ impl GatheredMailboxRecovery {
                 }
                 RecoverySourceIssue::Unavailable(store, error) => {
                     tracing::debug!(?store, ?error, "recovery source is unavailable")
+                }
+                RecoverySourceIssue::Replayed(store) => {
+                    tracing::warn!(?store, "recovery source served an old recovery record")
                 }
             }
             match issue {
@@ -150,11 +156,13 @@ fn choose_owned_sources(mut owned: Vec<(StoreId, Option<usize>, u64)>) -> Vec<St
 
 /// Each source continues only while durable pages advance, within its explicit byte allowance.
 /// A stalled source returns to the owner's capped backoff without blocking another source.
+/// C4b: a record older than the head `locator` names for its store is refused as a replay.
 pub(super) async fn gather(
     app: &Arc<crate::HubApp>,
     keys: &Arc<RestoreCredentials>,
     endpoint: &hub_net::IrohEndpoint,
     stores: &[StoreId],
+    locator: Option<&hub_core::sibling_locator::SiblingLocator>,
 ) -> Result<GatheredMailboxRecovery, AccountRestoreReason> {
     if stores.is_empty()
         || stores.len() > 3
@@ -188,7 +196,11 @@ pub(super) async fn gather(
             match download_recovery(app, endpoint, input).await {
                 Ok(turn) => {
                     if let Some(candidate) = turn.candidate {
-                        result.candidates.push(candidate);
+                        if locator.is_some_and(|locator| candidate.older_than(locator)) {
+                            result.issues.push(RecoverySourceIssue::Replayed(*source));
+                        } else {
+                            result.candidates.push(candidate);
+                        }
                         break;
                     }
                     let next = app

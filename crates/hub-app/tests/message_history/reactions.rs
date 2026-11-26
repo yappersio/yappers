@@ -177,7 +177,7 @@ async fn reaction_sender_cap_is_atomic_even_when_raw_authoring_bypasses_draft() 
     };
     let fixture = Fixture::new().await;
     fixture.receive_incoming("target", 80, 2000).await;
-    let target = DeliveryId::from_bytes([80; 16]);
+    let target = hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 80);
     let emoji = [
         "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",
         "😘", "😗", "😚", "😙", "🥲", "😋",

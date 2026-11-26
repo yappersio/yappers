@@ -8,8 +8,12 @@ fn pending_ciphertext_can_commit_after_expiry_without_backdating_new_receipt_wor
         &f,
         89,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("retained before expiry", None)
-            .unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "retained before expiry",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     let now = 900_001;
     let prepared = f
@@ -74,8 +78,12 @@ fn late_first_observation_cannot_reanimate_an_expired_packet_or_transient_offer(
         &f,
         90,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("already expired at arrival", None)
-            .unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "already expired at arrival",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     let mut input = case.input(&f, ReceiveContent::DirectMessage);
     input.now_ms = 600_000;

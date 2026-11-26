@@ -70,13 +70,14 @@ async fn an_unreadable_dm_is_a_placeholder_and_the_page_still_opens() {
                 sibling_device_generation: 1,
                 peer_account_id: fixture.peer_account_id(),
                 direction: LocalMessageDirection::Outgoing,
-                delivery_id: DeliveryId::from_bytes([77; 16]),
+                delivery_id: hub_store::dm_id_fixtures::bound_id(fixture.local_account_id(), 77),
                 packet_id: hub_core::ids::PacketId::from_bytes([77; 32]),
                 created_at_ms: 2_900,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
                 body: &hub_core::direct_message::DirectMessage::encode_text(
                     "sealed for another device",
                     None,
+                    hub_store::dm_id_fixtures::fixture_salt(77),
                 )
                 .unwrap(),
             },
@@ -117,7 +118,7 @@ async fn page_around_holds_the_named_message_with_newer_ones_above_it() {
             &fixture.local.device,
             fixture.local_account_id(),
             fixture.peer_account_id(),
-            DeliveryId::from_bytes([82; 16]),
+            hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 82),
             2,
         )
         .unwrap()
@@ -130,7 +131,7 @@ async fn page_around_holds_the_named_message_with_newer_ones_above_it() {
             &fixture.local.device,
             fixture.local_account_id(),
             fixture.peer_account_id(),
-            DeliveryId::from_bytes([85; 16]),
+            hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 85),
             4,
         )
         .unwrap()
@@ -144,7 +145,7 @@ async fn page_around_holds_the_named_message_with_newer_ones_above_it() {
                 &fixture.local.device,
                 fixture.local_account_id(),
                 fixture.peer_account_id(),
-                DeliveryId::from_bytes([0x66; 16]),
+                hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 0x66),
                 4,
             )
             .unwrap()

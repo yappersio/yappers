@@ -35,8 +35,13 @@ const WRONG_CODE_FREE_ATTEMPTS: u32 = 5;
 /// The first pause; each further miss doubles it up to the maximum.
 const WRONG_CODE_START_PAUSE_MS: u64 = 30_000;
 const WRONG_CODE_MAX_PAUSE_MS: u64 = 15 * 60 * 1_000;
-/// How long without a wrong code resets the counter.
-const WRONG_CODE_QUIET_MS: u64 = 10 * 60 * 1_000;
+/// Each full period this long without a wrong code takes one miss off the count. It is the
+/// longest pause, so waiting out the pause never buys a free guess back (F8).
+const WRONG_CODE_QUIET_MS: u64 = WRONG_CODE_MAX_PAUSE_MS;
+const _: () = assert!(
+    WRONG_CODE_QUIET_MS >= WRONG_CODE_MAX_PAUSE_MS,
+    "waiting out the longest pause must not buy a free guess back"
+);
 /// The maximum doubling steps (30s, 1m, 2m, 4m, 8m, then the cap).
 const WRONG_CODE_DOUBLINGS: u32 = 5;
 
@@ -50,6 +55,40 @@ pub(crate) fn wrong_code_pause_ms(wrong: u32) -> u64 {
     WRONG_CODE_START_PAUSE_MS
         .saturating_mul(1_u64 << step)
         .min(WRONG_CODE_MAX_PAUSE_MS)
+}
+
+/// When this process first used the chat lock: with no miss seen in this process, the time
+/// since a stored miss counts at most from here.
+static PROCESS_START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// F8: the stored throttle at `now_ms`, with `monotonic_ms` the time since the last miss on
+/// this process's monotonic clock. The time since the miss is the smaller of the wall clock's
+/// and the monotonic one, so moving the system date forward neither ends a pause nor takes
+/// misses off. Each full quiet period takes one miss off; only a right code clears them.
+/// Returns the attempts to keep and whether a code may be tried now.
+pub(crate) fn throttle(
+    mut attempts: hub_store::ChatLockAttempts,
+    now_ms: u64,
+    monotonic_ms: u64,
+) -> (hub_store::ChatLockAttempts, bool) {
+    if attempts.wrong == 0 {
+        return (attempts, true);
+    }
+    let elapsed = now_ms
+        .saturating_sub(attempts.last_wrong_ms)
+        .min(monotonic_ms);
+    if elapsed < wrong_code_pause_ms(attempts.wrong) {
+        return (attempts, false);
+    }
+    let quiet = elapsed / WRONG_CODE_QUIET_MS;
+    if quiet > 0 {
+        attempts.wrong = attempts
+            .wrong
+            .saturating_sub(u32::try_from(quiet).unwrap_or(u32::MAX));
+        attempts.last_wrong_ms = now_ms;
+        attempts.blocked_until_ms = now_ms;
+    }
+    (attempts, true)
 }
 
 /// One gate attempt as the UI asked for it: the printed reason, whether the user chose the app
@@ -103,6 +142,8 @@ struct State {
     read_failed: bool,
     session_open: bool,
     last_activity: Instant,
+    /// The last wrong code this process saw, on the monotonic clock (F8).
+    last_wrong_at: Option<Instant>,
     /// The unread count of the last full status read, so a cheap status stays well formed.
     entry_unread: u32,
 }
@@ -116,6 +157,7 @@ impl State {
             read_failed: false,
             session_open: false,
             last_activity: Instant::now(),
+            last_wrong_at: None,
             entry_unread: 0,
         }
     }
@@ -202,6 +244,7 @@ impl DesktopChatLock {
                     read_failed: false,
                     session_open: false,
                     last_activity: Instant::now(),
+                    last_wrong_at: None,
                     entry_unread: 0,
                 };
             }
@@ -441,18 +484,22 @@ impl DesktopChatLock {
             (stored, account)
         };
         let repository = app.store().chat_locks();
-        let mut attempts = repository
+        let stored_attempts = repository
             .attempts(account)
             .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
-        if attempts.wrong > 0
-            && now_ms.saturating_sub(attempts.last_wrong_ms) >= WRONG_CODE_QUIET_MS
-        {
-            attempts = hub_store::ChatLockAttempts::default();
+        let since = self
+            .state()
+            .last_wrong_at
+            .unwrap_or(*PROCESS_START)
+            .elapsed();
+        let monotonic_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
+        let (mut attempts, may_try) = throttle(stored_attempts, now_ms, monotonic_ms);
+        if attempts != stored_attempts {
             repository
                 .set_attempts(account, attempts)
                 .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
         }
-        if now_ms < attempts.blocked_until_ms {
+        if !may_try {
             return Err(CommandError::from_code("chat_lock_no_match"));
         }
         let candidate = code.to_owned();
@@ -475,10 +522,17 @@ impl DesktopChatLock {
         attempts.wrong = attempts.wrong.saturating_add(1);
         attempts.last_wrong_ms = now_ms;
         attempts.blocked_until_ms = now_ms.saturating_add(wrong_code_pause_ms(attempts.wrong));
+        self.state().last_wrong_at = Some(Instant::now());
         repository
             .set_attempts(account, attempts)
             .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
         Err(CommandError::from_code("chat_lock_no_match"))
+    }
+
+    /// Test only: the last wrong code was seen `ms` ago on the monotonic clock.
+    #[cfg(test)]
+    pub(crate) fn backdate_last_wrong_for_test(&self, ms: u64) {
+        self.state().last_wrong_at = Instant::now().checked_sub(Duration::from_millis(ms));
     }
 
     fn begin_session(&self) {
@@ -1365,6 +1419,30 @@ mod tests {
             .expect("six characters are enough");
     }
 
+    /// F8: quiet time takes one miss off per full period instead of resetting, and a clock
+    /// moved forward neither ends a pause nor takes misses off.
+    #[test]
+    fn the_throttle_decays_one_step_per_quiet_period_and_ignores_a_forward_clock() {
+        let ten = hub_store::ChatLockAttempts {
+            wrong: 10,
+            last_wrong_ms: 1_000,
+            blocked_until_ms: 1_000 + WRONG_CODE_MAX_PAUSE_MS,
+        };
+        // Within the pause: refused, on either clock.
+        assert!(!throttle(ten, 1_000 + 60_000, 60_000).1);
+        // The wall clock jumps a day ahead, the process saw a minute: still refused.
+        assert!(!throttle(ten, 1_000 + 86_400_000, 60_000).1);
+        assert_eq!(throttle(ten, 1_000 + 86_400_000, 60_000).0, ten);
+        // One real quiet period: one miss off, so the next miss pauses the longest again.
+        let (after, may_try) = throttle(ten, 1_000 + WRONG_CODE_QUIET_MS, WRONG_CODE_QUIET_MS);
+        assert!(may_try);
+        assert_eq!(after.wrong, 9);
+        assert!(
+            wrong_code_pause_ms(after.wrong + 1) > 0,
+            "the next miss still pauses"
+        );
+    }
+
     /// The delay grows after the free misses and has a ceiling.
     #[test]
     fn wrong_code_pauses_grow_and_stop_at_the_ceiling() {
@@ -1441,6 +1519,8 @@ mod tests {
             ),
             "chat_lock_no_match"
         );
+        // The pause passes on both clocks: the wall clock and this process's monotonic one.
+        reopened.chat_lock.backdate_last_wrong_for_test(60_000);
         reopened
             .chat_lock
             .open_with_code(&reopened.app, "kilit-1234", 91_000)

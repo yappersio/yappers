@@ -1,5 +1,5 @@
 use super::*;
-use hub_core::ids::{DeliveryId, DeviceId, PacketId};
+use hub_core::ids::{DeviceId, PacketId};
 use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, OsEntropy};
 use hub_store::CopiedArchiveMessage;
 
@@ -25,12 +25,20 @@ async fn startup_finishes_a_local_clear_interrupted_between_batches() {
                     sibling_device_generation: 1,
                     peer_account_id: peer,
                     direction: LocalMessageDirection::Outgoing,
-                    delivery_id: DeliveryId::from_bytes(id),
+                    delivery_id: hub_store::dm_id_fixtures::bound_id_with_salt(account, id),
                     packet_id: PacketId::from_bytes(packet),
                     created_at_ms: 1000 + index,
                     content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                    body: &hub_core::direct_message::DirectMessage::encode_text("restart", None)
+                    body: &hub_store::dm_id_fixtures::salted(
+                        hub_store::dm_id_fixtures::bound_id_with_salt(account, id),
+                        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                        &hub_core::direct_message::DirectMessage::encode_text(
+                            "restart",
+                            None,
+                            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                        )
                         .unwrap(),
+                    ),
                 },
                 2000,
                 &mut OsEntropy,

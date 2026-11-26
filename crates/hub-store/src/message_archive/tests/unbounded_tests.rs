@@ -312,7 +312,11 @@ fn audience_index_covers_sent_received_and_copied_files() {
                 packet_id: by_sibling.packet_id,
                 created_at_ms: by_sibling.created_at_ms,
                 content_type: by_sibling.content_type.as_str(),
-                body: &body,
+                body: &salted(
+                    by_sibling.delivery_id,
+                    by_sibling.content_type.as_str(),
+                    &body,
+                ),
             },
             20_100,
             &mut TestEntropy(184),
@@ -615,7 +619,7 @@ fn prepared_admission_detects_a_changed_archive() {
             account,
             LocalMessageDirection::Outgoing,
             packet,
-            &text_body("prepared"),
+            &salted_for(packet, &text_body("prepared")),
             admitted,
             &mut TestEntropy(197),
         )

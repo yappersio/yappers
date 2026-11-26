@@ -29,7 +29,7 @@ pub(super) struct ParkedCase {
 pub(super) fn park(f: &Fixture, id: u8, content_type: &str) -> ParkedCase {
     const TEXT: &str = "accepted encrypted history survives a later decoder";
     let plaintext = if content_type == hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE {
-        hub_core::direct_message::DirectMessage::encode_text(TEXT, None).unwrap()
+        hub_core::direct_message::DirectMessage::encode_text(TEXT, None, [id; 16]).unwrap()
     } else {
         TEXT.as_bytes().to_vec()
     };
@@ -38,7 +38,11 @@ pub(super) fn park(f: &Fixture, id: u8, content_type: &str) -> ParkedCase {
         f.peer.manifest(),
         f.local.manifest(),
         PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([id; 16]),
+            delivery_id: hub_store::dm_id_fixtures::fixture_delivery(
+                f.peer.account(),
+                content_type,
+                [id; 16],
+            ),
             delivery_revision: 1,
             packet_seq: u64::from(id),
             created_at_ms: 1000,

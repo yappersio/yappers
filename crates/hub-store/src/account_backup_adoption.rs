@@ -35,8 +35,6 @@ pub enum AccountBackupAdoptionError {
     Store(#[from] StoreError),
     #[error("account backup file is not a verified backup of this account")]
     Unverified,
-    #[error("account backup has no adopted lineage")]
-    NoLineage,
     #[error("a newer or chosen adoption is held")]
     Superseded,
 }
@@ -350,9 +348,6 @@ fn prepare(
     let verified =
         verify_account_backup(blob, owner).map_err(|_| AccountBackupAdoptionError::Unverified)?;
     let unsigned = &verified.envelope().unsigned;
-    if unsigned.ext.restored_without_lineage.is_some() {
-        return Err(AccountBackupAdoptionError::NoLineage);
-    }
     let pending = PendingAccountBackupAdoption {
         backup_version: unsigned.metadata.backup_version,
         ciphertext_hash: unsigned.ciphertext_hash,
@@ -383,9 +378,6 @@ fn decode(owner: AccountId, bytes: &[u8]) -> Option<PendingAccountBackupAdoption
     let blob = &bytes[HEADER_BYTES..];
     let verified = verify_account_backup(blob, owner).ok()?;
     let unsigned = &verified.envelope().unsigned;
-    if unsigned.ext.restored_without_lineage.is_some() {
-        return None;
-    }
     let counter = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
     let device: [u8; 32] = bytes[10..42].try_into().ok()?;
     let hash: [u8; 32] = bytes[42..74].try_into().ok()?;

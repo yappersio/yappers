@@ -1038,6 +1038,7 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
             &hub_core::direct_message::DirectMessage::encode_text(
                 "immutable direct archived message",
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             ACTIVITY_BASE_MS + 3_200,

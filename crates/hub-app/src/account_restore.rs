@@ -13,7 +13,7 @@ pub(crate) mod relink;
 mod root_reconcile;
 mod runtime;
 pub(crate) mod service;
-pub(crate) mod space_dht;
+pub(crate) mod sibling_locator;
 pub(crate) mod spaces;
 pub use backup_search::{
     BackupMergeReview, RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview,
@@ -111,6 +111,9 @@ pub(crate) struct AccountRestoreState {
     pub(crate) proven_holders: relink::ProvenHolders,
     /// Rank 35: the Spaces a words-only restore learns, and the directory's republish debounce.
     pub(crate) spaces: spaces::SpaceRecoveryState,
+    /// A4: the sibling a words-only restore found through the sibling locator, for the sibling
+    /// sync's first dial ([`HubApp::sibling_dial_hint`]).
+    pub(crate) sibling: Mutex<Option<hub_core::sibling_locator::SiblingLocator>>,
 }
 
 /// #179: "Start empty" -- the person enters as soon as the account's verified authority is

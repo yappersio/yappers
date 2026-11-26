@@ -620,7 +620,7 @@ fn message_archive_seals_an_attachments_body_beside_its_reply_target() {
     let account = test_account(28);
     let peer = test_account(29);
     let files = attachments_envelope(&device, account, peer, LocalMessageDirection::Incoming, 28);
-    let body = attachments_body(None, "photos", 1);
+    let body = salted_for(&files, &attachments_body(None, "photos", 1));
     assert_eq!(
         insert(
             &store,
@@ -635,7 +635,7 @@ fn message_archive_seals_an_attachments_body_beside_its_reply_target() {
         MessageArchiveInsertOutcome::Inserted { archive_seq: 1 }
     );
     let reply = attachments_envelope(&device, account, peer, LocalMessageDirection::Outgoing, 29);
-    let answer = attachments_body(Some(files.delivery_id), "", 2);
+    let answer = salted_for(&reply, &attachments_body(Some(files.delivery_id), "", 2));
     insert(
         &store,
         &device,
@@ -718,7 +718,7 @@ fn message_archive_seals_a_gif_body_beside_its_reply_target() {
     let account = test_account(40);
     let peer = test_account(41);
     let first = gif_envelope(&device, account, peer, LocalMessageDirection::Incoming, 40);
-    let body = gif_body(None);
+    let body = salted_for(&first, &gif_body(None));
     assert_eq!(
         insert(
             &store,
@@ -733,7 +733,7 @@ fn message_archive_seals_a_gif_body_beside_its_reply_target() {
         MessageArchiveInsertOutcome::Inserted { archive_seq: 1 }
     );
     let reply = gif_envelope(&device, account, peer, LocalMessageDirection::Outgoing, 41);
-    let answer = gif_body(Some(first.delivery_id));
+    let answer = salted_for(&reply, &gif_body(Some(first.delivery_id)));
     insert(
         &store,
         &device,
@@ -846,7 +846,12 @@ fn message_archive_record_refuses_unknown_flags_and_other_versions() {
         account,
         LocalMessageDirection::Incoming,
         &original,
-        &DirectMessage::encode_text("hello", None).unwrap(),
+        &DirectMessage::encode_text(
+            "hello",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         5_000,
     )
     .unwrap();
@@ -901,6 +906,7 @@ fn gif_envelope(
 fn gif_body(reply_to: Option<DeliveryId>) -> Vec<u8> {
     unchecked_plaintext(&DirectMessageGif {
         version: WireVersion::new(),
+        id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         reply_to,
         gif: GiphyGif {
             id: GiphyGifId::parse("abc123").unwrap(),
@@ -920,6 +926,7 @@ fn gif_body(reply_to: Option<DeliveryId>) -> Vec<u8> {
 fn attachments_body(reply_to: Option<DeliveryId>, text: &str, marker: u8) -> Vec<u8> {
     unchecked_plaintext(&DirectMessageAttachments {
         version: WireVersion::new(),
+        id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         reply_to,
         text: DirectMessageAttachmentsText::new(text.to_owned()).unwrap(),
         attachments: BoundedVec::new(vec![DirectMessageAttachment {
@@ -941,12 +948,18 @@ fn attachments_body(reply_to: Option<DeliveryId>, text: &str, marker: u8) -> Vec
 }
 
 fn text_body(text: &str) -> Vec<u8> {
-    DirectMessage::encode_text(text, None).unwrap()
+    DirectMessage::encode_text(
+        text,
+        None,
+        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+    )
+    .unwrap()
 }
 
 fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
     unchecked_plaintext(&DirectMessage {
         version: WireVersion::new(),
+        id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         reply_to: Some(reply_to),
         text: DirectMessageText::new(text.to_owned()).unwrap(),
         ext: Default::default(),
@@ -964,13 +977,14 @@ fn insert(
     admitted_at_ms: u64,
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
     let write = store.database().begin_write().unwrap();
+    let plaintext = salted_for(envelope, plaintext);
     let result = insert_in_write(
         &write,
         device,
         account_id,
         direction,
         envelope,
-        plaintext,
+        &plaintext,
         admitted_at_ms,
         &mut TestEntropy(90),
     )?;
@@ -1017,7 +1031,14 @@ fn envelope(
     let mut envelope = PacketEnvelope {
         aad_ext: Default::default(),
         version: WireVersion::new(),
-        delivery_id: DeliveryId::from_bytes([marker; 16]),
+        delivery_id: bound_id(
+            if incoming {
+                peer_account_id
+            } else {
+                account_id
+            },
+            marker,
+        ),
         delivery_revision: 0,
         from_account: if incoming {
             peer_account_id
@@ -1060,6 +1081,19 @@ fn envelope(
     };
     refresh_packet_id(&mut envelope);
     envelope
+}
+
+pub(super) use crate::dm_id_fixtures::{
+    bound_id, bound_id_with_salt, fixture_delivery, fixture_salt, fixture_side, resalted, salted,
+};
+
+/// [`salted`] for the delivery and content type of `envelope`.
+pub(super) fn salted_for(envelope: &PacketEnvelope, plaintext: &[u8]) -> Vec<u8> {
+    salted(
+        envelope.delivery_id,
+        envelope.content_type.as_str(),
+        plaintext,
+    )
 }
 
 fn refresh_packet_id(envelope: &mut PacketEnvelope) {
@@ -1142,8 +1176,12 @@ pub(crate) fn salvage_friend_copy_fixture(
     let device = test_device(seed);
     let account = test_account(seed);
     let peer = test_account(seed.wrapping_add(1));
-    let delivery_id = DeliveryId::from_bytes([seed; 16]);
-    let body = text_body("salvaged friend copy");
+    let delivery_id = bound_id(account, seed);
+    let body = salted(
+        delivery_id,
+        DIRECT_MESSAGE_CONTENT_TYPE,
+        &text_body("salvaged friend copy"),
+    );
     store
         .message_archive()
         .admit_friend_copy(
@@ -1191,7 +1229,7 @@ pub(crate) fn salvage_messages_fixture(
         let unique = (index + 1).to_be_bytes();
         let mut delivery = [marker; 16];
         delivery[..4].copy_from_slice(&unique);
-        envelope.delivery_id = DeliveryId::from_bytes(delivery);
+        envelope.delivery_id = bound_id_with_salt(account, delivery);
         envelope.packet_seq = u64::from(index) + 1;
         let mut nonce = [marker; 24];
         nonce[..4].copy_from_slice(&unique);
@@ -1204,7 +1242,7 @@ pub(crate) fn salvage_messages_fixture(
             account,
             LocalMessageDirection::Outgoing,
             &envelope,
-            &text_body("salvage message"),
+            &salted_for(&envelope, &text_body("salvage message")),
             1_000 + u64::from(index),
             &mut TestEntropy(90),
         )

@@ -185,6 +185,7 @@ impl OutboxRepository<'_> {
                 archive: Some(MessageArchiveHook {
                     own_history,
                     local_device: input.local_device,
+                    content_type: input.content_type,
                     plaintext: input.plaintext,
                     admitted_at_ms: input.admitted_at_ms,
                     completes: input.completes,

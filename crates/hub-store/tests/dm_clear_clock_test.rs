@@ -1,5 +1,5 @@
 //! D1-02: clearing a visible message survives a late sibling copy.
-use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
+use hub_core::ids::{AccountId, DeviceId, PacketId};
 use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, OsEntropy};
 use hub_store::{CopiedArchiveMessage, MessageArchiveInsertOutcome, Store};
 
@@ -15,6 +15,7 @@ fn a_clear_keeps_a_visible_slightly_future_dated_original_deleted_on_reimport() 
     let body = hub_core::direct_message::DirectMessage::encode_text(
         "visible message from a clock thirty seconds ahead",
         None,
+        [4; 16],
     )
     .unwrap();
     let original = || CopiedArchiveMessage {
@@ -22,7 +23,7 @@ fn a_clear_keeps_a_visible_slightly_future_dated_original_deleted_on_reimport() 
         sibling_device_generation: 1,
         peer_account_id: peer,
         direction: LocalMessageDirection::Incoming,
-        delivery_id: DeliveryId::from_bytes([4; 16]),
+        delivery_id: hub_core::direct_message::dm_delivery_id(peer, &[4; 16]),
         packet_id: PacketId::from_bytes([5; 32]),
         created_at_ms: now + 30_000,
         content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,

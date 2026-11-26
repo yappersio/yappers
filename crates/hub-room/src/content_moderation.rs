@@ -93,11 +93,27 @@ pub struct ModerationPrune {
 
 impl ModerationPrune {
     /// Whether it covers the create `create_operation_id`, signed at
-    /// `created_at_ms`, of its channel.
+    /// `created_at_ms`, of its channel: one signed before both its cutoff and the prune itself,
+    /// so a prune never hides content created after it.
     #[must_use]
     pub fn covers(&self, create_operation_id: RoomOperationId, created_at_ms: u64) -> bool {
-        created_at_ms < self.before_ms && self.kept.binary_search(&create_operation_id).is_err()
+        created_at_ms < self.cutoff_ms() && self.kept.binary_search(&create_operation_id).is_err()
     }
+
+    /// The time content must be signed before to be covered: the cutoff, but never later
+    /// than the prune's own signed time.
+    #[must_use]
+    pub fn cutoff_ms(&self) -> u64 {
+        self.before_ms.min(self.created_at_ms)
+    }
+}
+
+/// Space red team (data loss #2): whether a prune signed at `signed_at_ms` may name the cutoff
+/// `before_ms`: no later than its own signed time plus the allowed clock skew. Both the
+/// evaluator and the fold refuse a later one, so every member judges it alike.
+#[must_use]
+pub fn prune_cutoff_allowed(before_ms: u64, signed_at_ms: u64) -> bool {
+    before_ms <= signed_at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
 }
 
 /// One effective version of a setting: slow mode's seconds or the
@@ -253,7 +269,7 @@ impl SpaceModeration {
     pub fn prune_floor(&self, channel_id: RoomChannelId) -> Option<u64> {
         self.prunes_of(channel_id)
             .iter()
-            .map(|prune| prune.before_ms)
+            .map(ModerationPrune::cutoff_ms)
             .max()
     }
 

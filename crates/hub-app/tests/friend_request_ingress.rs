@@ -1187,8 +1187,12 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         .apply_test_receipt_exchange(&decision_receipt, 2_700)
         .unwrap();
 
-    let plaintext =
-        hub_core::direct_message::DirectMessage::encode_text("durable exact text", None).unwrap();
+    let plaintext = hub_core::direct_message::DirectMessage::encode_text(
+        "durable exact text",
+        None,
+        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+    )
+    .unwrap();
     let text = sender_app
         .friend_packet_authoring()
         .enqueue(
@@ -1284,8 +1288,12 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             receiver_account,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("durable mailbox text", None)
-                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "durable mailbox text",
+                None,
+                [0x65; 16],
+            )
+            .unwrap(),
             ACTIVITY_BASE_MS + 2_900,
             &mut PatternEntropy(165),
         )
@@ -1359,7 +1367,12 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     receiver_plaintexts.sort();
     let mut expected_plaintexts = vec![
         plaintext.clone(),
-        hub_core::direct_message::DirectMessage::encode_text("durable mailbox text", None).unwrap(),
+        hub_core::direct_message::DirectMessage::encode_text(
+            "durable mailbox text",
+            None,
+            [0x65; 16],
+        )
+        .unwrap(),
     ];
     expected_plaintexts.sort();
     assert_eq!(receiver_plaintexts, expected_plaintexts);

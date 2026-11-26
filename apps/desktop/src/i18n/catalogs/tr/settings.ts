@@ -83,13 +83,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupNone: "Arkadaşlarında henüz yedeğin yok.",
   accountBackupJustNow: "az önce",
   accountBackupUnverified: "Hiçbir güvenilir arkadaş 14 gündür yedeğini doğrulamadı.",
-  accountBackupOldKept:
-    "Bu cihaz önceki yedeğinin tamamı olmadan geri yüklendi. Arkadaşların o yedeği tutuyor; sen değiştirene kadar bu cihazın yedeklerini almazlar.",
-  accountBackupReplaceOld: "Önceki yedeği değiştir",
-  accountBackupReplaceOldTitle: "Önceki yedeğin değiştirilsin mi?",
-  accountBackupReplaceOldDescription:
-    "Arkadaşların önceki yedeği siler ve bunun yerine bu cihazın yedeklerini tutar. Yalnızca önceki yedekte olan arkadaşlar, Space'ler ve ayarlar bundan sonra geri yüklenemez.",
-  accountBackupReplaceOldConfirm: "Değiştir",
   accountBackupTitle: "Hesap yedeği",
   accountBackupWarning: "Garanti değil. Güvende olmak için dışa aktar ya da başka cihaz eşleştir.",
   accountBackupPassword: "Uygulama parolası",

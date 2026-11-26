@@ -1,7 +1,6 @@
 //! Real account/packet crypto and redb; scripted transport cannot manufacture app receipts.
 use super::*;
 use hub_core::{
-    ids::DeliveryId,
     mailbox::{copy::Wake, ids::GrantId},
     wire::{ContentType, PacketKind, PayloadClass},
 };
@@ -18,7 +17,7 @@ pub(crate) fn frozen() -> (Fixture, SendKey) {
         f.local.manifest(),
         f.peer.manifest(),
         PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([121; 16]),
+            delivery_id: hub_core::direct_message::dm_delivery_id(f.local.account(), &[121; 16]),
             delivery_revision: 0,
             packet_seq: 121,
             created_at_ms: 3000,
@@ -31,8 +30,12 @@ pub(crate) fn frozen() -> (Fixture, SendKey) {
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },
-        &hub_core::direct_message::DirectMessage::encode_text("exact send completion", None)
-            .unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "exact send completion",
+            None,
+            [121; 16],
+        )
+        .unwrap(),
         &mut Entropy(121),
     )
     .unwrap();

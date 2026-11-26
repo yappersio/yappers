@@ -817,7 +817,6 @@ pub fn run() {
             account_backup_commands::back_up_to_buddies,
             account_backup_commands::persist_backup_preferences,
             account_backup_commands::set_backup_friends_enabled,
-            account_backup_commands::replace_old_backups,
             group_commands::scoped_group_approvals,
             group_commands::scoped_approve_group_request,
             group_commands::scoped_create_group_link,
@@ -1334,6 +1333,11 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     if let Ok(status) = state.app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }
+    // F10: a start that is already locked clears the notices a crash or kill of the previous
+    // run left readable beside the locked app.
+    if state.app_ui_locked() {
+        system_notification::retract_all(app);
+    }
     content_signals::spawn(app, runtime);
 }
 
@@ -1540,6 +1544,30 @@ async fn content_gc_loop<F, Fut>(
 
 #[cfg(test)]
 mod tests {
+    /// F10: an account start that is already locked retracts the delivered notices, so a crash
+    /// or kill of the previous run leaves none readable beside the locked app.
+    #[test]
+    fn a_locked_start_retracts_the_previous_runs_notices() {
+        let source = include_str!("lib.rs").replace(
+            "
+", "
+",
+        );
+        let (_, after) = source.split_once("fn start_account_services(").unwrap();
+        let (account_services, _) = after
+            .split_once(
+                "
+}
+",
+            )
+            .unwrap();
+        let (_, locked) = account_services
+            .split_once("if state.app_ui_locked() {")
+            .unwrap();
+        let (locked, _) = locked.split_once("content_signals::spawn").unwrap();
+        assert!(locked.contains("system_notification::retract_all(app);"));
+    }
+
     /// H3 (native-mobile review): CallKit follows each account's runtime, so a swap binds it
     /// to the new account; only the app-lock listener runs once per process.
     #[test]

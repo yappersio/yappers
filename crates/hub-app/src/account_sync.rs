@@ -243,6 +243,17 @@ impl AccountSyncUseCases {
             ) => None,
             Err(error) => return Err(error.into()),
         };
+        // A4: before any signed route of the sibling is known, a words-only restore dials the
+        // sibling its locator named at the relay it named.
+        if route.is_none()
+            && let Some(hinted) = self.app.sibling_dial_hint(
+                peer.device_id,
+                peer.device_generation,
+                peer.iroh_endpoint_id,
+            )
+        {
+            return Ok(hinted);
+        }
         endpoint_addr_from_device_route(peer.iroh_endpoint_id, route.as_ref())
             .map_err(AccountSyncError::from)
     }

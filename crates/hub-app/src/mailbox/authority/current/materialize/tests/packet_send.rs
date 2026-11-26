@@ -2,7 +2,6 @@
 use super::*;
 use crate::mailbox::send::materialize::{MaterializeError, packet as freeze};
 use hub_core::{
-    ids::DeliveryId,
     mailbox::{
         copy::{Inner, Wake},
         ids::GrantId,
@@ -24,7 +23,7 @@ fn compose(
         own,
         f.peer.manifest(),
         hub_crypto::PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([145; 16]),
+            delivery_id: hub_core::direct_message::dm_delivery_id(f.local.account(), &[145; 16]),
             delivery_revision: 0,
             packet_seq: 145,
             created_at_ms: 3000,
@@ -40,6 +39,7 @@ fn compose(
         &hub_core::direct_message::DirectMessage::encode_text(
             "frozen with published authority",
             None,
+            [145; 16],
         )
         .unwrap(),
         &mut Entropy(145),

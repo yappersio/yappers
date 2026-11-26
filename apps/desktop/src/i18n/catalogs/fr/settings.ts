@@ -101,13 +101,6 @@ export const settingsMessages = {
   accountBackupNone: "Aucune sauvegarde pour tes amis pour l'instant.",
   accountBackupJustNow: "à l'instant",
   accountBackupUnverified: "Aucun ami de confiance n'a vérifié ta sauvegarde depuis 14 jours.",
-  accountBackupOldKept:
-    "Cet appareil a été restauré sans l'intégralité de ta sauvegarde précédente. Tes amis gardent cette sauvegarde et n'accepteront pas celles de cet appareil tant que tu ne l'auras pas remplacée.",
-  accountBackupReplaceOld: "Remplacer la sauvegarde précédente",
-  accountBackupReplaceOldTitle: "Remplacer ta sauvegarde précédente ?",
-  accountBackupReplaceOldDescription:
-    "Tes amis suppriment la sauvegarde précédente et gardent désormais celles de cet appareil. Les amis, les Spaces et les réglages présents uniquement dans la sauvegarde précédente ne pourront plus être restaurés ensuite.",
-  accountBackupReplaceOldConfirm: "Remplacer",
   accountBackupTitle: "Sauvegarde du compte",
   accountBackupWarning: "Ce n'est pas une garantie. Pour être sûr, exporte une copie ou associe un autre appareil.",
   accountBackupPassword: "Mot de passe d'appli",

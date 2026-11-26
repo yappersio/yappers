@@ -17,6 +17,8 @@ pub struct AuthoredPacket<'a> {
     pub expected_frontier: &'a [GovernanceOpId],
     /// Existing archive encryption/signing device.
     pub local_device: &'a DeviceKeyBundle,
+    /// The DM's content type; a message-creating one fixes the delivery id (A1).
+    pub content_type: &'a str,
     /// Exact plaintext passed to the shared semantic history reducer.
     pub plaintext: &'a [u8],
     /// Corrected admission timestamp in milliseconds.

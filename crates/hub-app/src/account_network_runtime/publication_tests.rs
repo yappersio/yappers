@@ -2079,7 +2079,12 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
             peer,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("real warm DM", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "real warm DM",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             3000,
             &mut PatternEntropy(231),
         )
@@ -2387,7 +2392,12 @@ async fn live_dm_app_realtime_round_trip_drops_offline_and_over_budget_and_write
             peer,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("warm", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "warm",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             3000,
             &mut PatternEntropy(233),
         )
@@ -2571,7 +2581,12 @@ async fn a_restart_right_after_a_stop_rebinds_the_pinned_port_its_pooled_connect
             peer,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("pooled DM", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "pooled DM",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             3000,
             &mut PatternEntropy(241),
         )
@@ -2872,7 +2887,12 @@ async fn a_friend_packet_waits_for_the_receivers_work_permits() {
             peer,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("a DM that waits", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "a DM that waits",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             3000,
             &mut PatternEntropy(243),
         )

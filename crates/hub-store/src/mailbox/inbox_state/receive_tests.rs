@@ -36,7 +36,12 @@ fn ordinary_packet_commit_replay_and_other_store_ack_survive_reopen() {
         &f,
         41,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("received once", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "received once",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     let prepared = f
         .store
@@ -124,7 +129,12 @@ fn disabled_receipts_keep_history_and_custody_without_outward_obligations() {
         &f,
         42,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("private delivery", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "private delivery",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     for _ in 0..2 {
         let prepared = f
@@ -201,7 +211,12 @@ fn a_full_receipt_pool_preserves_history_replay_identity_and_acks_together() {
         &f,
         43,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("must remain remote", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "must remain remote",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     let prepared = f
         .store
@@ -262,7 +277,12 @@ fn absent_target_gets_not_addressed_but_present_unavailable_key_gets_no_ack() {
         std::slice::from_ref(target),
         metadata(44, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
         hub_core::wire::PacketNonce::from_bytes([4; 24]),
-        &hub_core::direct_message::DirectMessage::encode_text("sibling only", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "sibling only",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         &mut Entropy(124),
     )
     .unwrap();
@@ -305,7 +325,12 @@ fn absent_target_gets_not_addressed_but_present_unavailable_key_gets_no_ack() {
         f.peer.manifest(),
         &manifest,
         metadata(45, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
-        &hub_core::direct_message::DirectMessage::encode_text("retained key needed", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "retained key needed",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
         &mut Entropy(127),
     )
     .unwrap();

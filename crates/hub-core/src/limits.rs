@@ -317,6 +317,15 @@ pub const ROOM_REVOCATION_CUTOFF_ACTION_BYTES: usize =
 /// removed device and Space, so a removed device's chains past this many in one Space keep
 /// nothing (an accepted residual of the ADR).
 pub const ROOM_DEVICE_PAST_TOPS: usize = 100;
+/// Space red team #2: the most fixes of one removed device's past that have effect, by lowest
+/// operation id: 64 records of [`ROOM_DEVICE_PAST_TOPS`] tops each name 6,400 chains, more than a
+/// device writes in. A further fix of the same device has no effect anywhere and adds no state.
+pub const ROOM_DEVICE_PAST_FIXES_PER_DEVICE: usize = 64;
+/// Space red team #3: the most channel creations of one author device that have effect, by
+/// lowest operation id. Generous for an admin setting up a large Space; another device of the
+/// same account adds its own. Each channel's first key epoch costs its readers, so an
+/// unbounded creator could flood every member.
+pub const ROOM_CHANNEL_CREATIONS_PER_DEVICE: usize = 1_024;
 /// Exact maximum canonical `DEVICE_PAST_FIXED` body: the V1 byte, a 32-byte account, a 32-byte
 /// device, a maximum u32 varint (5), a one-byte length prefix and that many tops of a 32-byte
 /// scope id, a maximum u64 varint (10) and a 32-byte operation id.

@@ -139,10 +139,37 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         let budget = FetchBudget::new();
         let mailbox_permit =
             budget.admit(1, hub_net::friend_recovery::MAX_FRIEND_RECOVERY_BYTES)?;
+        // A4/C4b: the account's sibling locator is read beside the mailbox: its recovery heads
+        // refuse an old record a mailbox replays, and its sibling is the first dial after Ready.
+        let locator_keys = secrets.sibling_locator_keys();
+        let locator_registry = registry.clone();
         let mailbox_read = async {
             let _permit = mailbox_permit;
-            let stores = crate::account_restore::mailbox::source_ids(app, account).await?;
-            crate::account_restore::mailbox::gather(app, keys, &endpoint, &stores).await
+            let locator = async {
+                match locator_registry.as_ref() {
+                    Some(registry) => {
+                        crate::account_restore::sibling_locator::restore(
+                            app,
+                            registry.as_ref(),
+                            &locator_keys,
+                        )
+                        .await
+                    }
+                    None => None,
+                }
+            };
+            let (stores, locator) = tokio::join!(
+                crate::account_restore::mailbox::source_ids(app, account),
+                locator
+            );
+            crate::account_restore::mailbox::gather(
+                app,
+                keys,
+                &endpoint,
+                &stores?,
+                locator.as_ref(),
+            )
+            .await
         };
         tokio::pin!(mailbox_read);
         let mut active = tokio::task::JoinSet::new();

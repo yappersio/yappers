@@ -38,6 +38,12 @@
 //! its fallback; the three other content types are hyphenated like a
 //! reaction's, so an older client parks them without a timeline row.
 //!
+//! A message-creating DM (text, files or a GIF) carries 16 random bytes,
+//! `id_salt`, and its delivery id is [`dm_delivery_id`] of its author and
+//! that salt (A1). Every admission recomputes it from the author the
+//! conversation names, so no account can have a message admitted under a
+//! delivery id that belongs to the other side of the conversation.
+//!
 //! Every content body ends with its extension region (P-FORWARD-COMPAT): a
 //! newer sender's ignorable fields are kept and ignored, and a critical one
 //! makes the body unknown. Each body's bound is its core worst case plus
@@ -54,7 +60,7 @@ use crate::{
     },
     content::{CONTENT_MAX_CIPHERTEXT_BYTES, CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
     giphy::{GIPHY_GIF_BYTES, GiphyGif},
-    ids::{CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
+    ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
     limits::{
         FRAME_EXTENSION_BYTES, MAX_EXTENSION_ENTRIES, ROOM_ATTACHMENT_REFS, SMALL_EXTENSION_BYTES,
     },
@@ -65,6 +71,52 @@ use crate::{
 /// The friend-packet content type of a DM with text and no files.
 pub const DIRECT_MESSAGE_CONTENT_TYPE: &str = "application/vnd.hub.direct-message.v1";
 
+/// The length of a message-creating DM's random id part (A1).
+pub const DELIVERY_ID_SALT_BYTES: usize = 16;
+
+/// The random part a message-creating DM's delivery id commits to.
+pub type DeliveryIdSalt = [u8; DELIVERY_ID_SALT_BYTES];
+
+/// The BLAKE3 key-derivation context of a message-creating DM's delivery id.
+pub const DM_DELIVERY_ID_CONTEXT: &str = "hub.dm-delivery-id.v1";
+
+/// The delivery id of a message-creating DM `author` wrote with `id_salt`:
+/// `BLAKE3-derive-key(DM_DELIVERY_ID_CONTEXT, author || id_salt)`, truncated to
+/// the delivery id's 16 bytes.
+#[must_use]
+pub fn dm_delivery_id(author: AccountId, id_salt: &DeliveryIdSalt) -> DeliveryId {
+    let mut hasher = blake3::Hasher::new_derive_key(DM_DELIVERY_ID_CONTEXT);
+    hasher.update(author.as_bytes());
+    hasher.update(id_salt);
+    let mut id = [0; DeliveryId::BYTE_LEN];
+    hasher.finalize_xof().fill(&mut id);
+    DeliveryId::from_bytes(id)
+}
+
+/// The delivery id `author` must use for the DM `plaintext` of `content_type`
+/// when it is message-creating (text, files or a GIF); `None` for every other
+/// content type. A plaintext that does not decode as its content type is the
+/// decode error.
+pub fn bound_delivery_id(
+    content_type: &str,
+    author: AccountId,
+    plaintext: &[u8],
+) -> Result<Option<DeliveryId>, CanonicalWireError> {
+    let salt = match content_type {
+        DIRECT_MESSAGE_CONTENT_TYPE => {
+            crate::codec::decode_canonical_body::<DirectMessage>(plaintext)?.id_salt
+        }
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => {
+            crate::codec::decode_canonical_body::<DirectMessageAttachments>(plaintext)?.id_salt
+        }
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE => {
+            crate::codec::decode_canonical_body::<DirectMessageGif>(plaintext)?.id_salt
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(dm_delivery_id(author, &salt)))
+}
+
 /// A DM's text bound: 4,000 characters of four bytes each fit, so the
 /// character limit is the only one a user meets.
 pub const DIRECT_MESSAGE_TEXT_BYTES: usize = 16 * 1024;
@@ -74,12 +126,12 @@ const _: () = assert!(
 );
 
 /// One encoded [`DirectMessage`]'s exact worst case without its extension
-/// region: `version` (1) + `reply_to` (an `Option` tag and 16) + the text's
-/// Postcard length varint (3 bytes at 16384, the first length past the 2-byte
-/// range `[128, 16383]`) + the text itself (16384). 1 + 17 + 3 + 16384 =
-/// 16405.
+/// region: `version` (1) + `id_salt` (16) + `reply_to` (an `Option` tag and
+/// 16) + the text's Postcard length varint (3 bytes at 16384, the first length
+/// past the 2-byte range `[128, 16383]`) + the text itself (16384).
+/// 1 + 16 + 17 + 3 + 16384 = 16421.
 pub const DIRECT_MESSAGE_BYTES: usize =
-    1 + 1 + DeliveryId::BYTE_LEN + 3 + DIRECT_MESSAGE_TEXT_BYTES;
+    1 + DELIVERY_ID_SALT_BYTES + 1 + DeliveryId::BYTE_LEN + 3 + DIRECT_MESSAGE_TEXT_BYTES;
 
 /// A DM's text.
 pub type DirectMessageText = BoundedString<DIRECT_MESSAGE_TEXT_BYTES>;
@@ -91,6 +143,8 @@ pub type DirectMessageText = BoundedString<DIRECT_MESSAGE_TEXT_BYTES>;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessage {
     pub version: WireVersion,
+    /// The random part of this DM's delivery id ([`dm_delivery_id`]).
+    pub id_salt: DeliveryIdSalt,
     pub reply_to: Option<DeliveryId>,
     pub text: DirectMessageText,
     pub ext: DirectMessageExt,
@@ -98,12 +152,13 @@ pub struct DirectMessage {
 
 impl DirectMessage {
     /// The canonical plaintext of a DM saying `text`, answering `reply_to`
-    /// when given, with an empty extension region. A text over
+    /// when given, with `id_salt` and an empty extension region. A text over
     /// [`DIRECT_MESSAGE_TEXT_BYTES`] is [`CanonicalWireError::BodyTooLarge`];
     /// every other refusal is the body's own.
     pub fn encode_text(
         text: &str,
         reply_to: Option<DeliveryId>,
+        id_salt: DeliveryIdSalt,
     ) -> Result<Vec<u8>, CanonicalWireError> {
         let text = DirectMessageText::new(text.to_owned()).map_err(|_| {
             CanonicalWireError::BodyTooLarge {
@@ -114,6 +169,7 @@ impl DirectMessage {
         })?;
         encode_canonical_body(&Self {
             version: WireVersion::new(),
+            id_salt,
             reply_to,
             text,
             ext: DirectMessageExt::default(),
@@ -523,9 +579,10 @@ pub enum DirectMessagePollEndError {
 pub const DIRECT_MESSAGE_GIF_CONTENT_TYPE: &str = "application/vnd.hub.direct-message.gif.v1";
 
 /// One encoded [`DirectMessageGif`]'s exact worst case without its extension
-/// region: `version` (1) + the reply `Option` tag and delivery id (17) + one
-/// [`GIPHY_GIF_BYTES`] GIF (1,299) = 1,317.
-pub const DIRECT_MESSAGE_GIF_BYTES: usize = 1 + 1 + DeliveryId::BYTE_LEN + GIPHY_GIF_BYTES;
+/// region: `version` (1) + `id_salt` (16) + the reply `Option` tag and
+/// delivery id (17) + one [`GIPHY_GIF_BYTES`] GIF (1,299) = 1,333.
+pub const DIRECT_MESSAGE_GIF_BYTES: usize =
+    1 + DELIVERY_ID_SALT_BYTES + 1 + DeliveryId::BYTE_LEN + GIPHY_GIF_BYTES;
 
 /// A DM carrying one GIPHY GIF reference: the delivery it answers when it is
 /// a reply, and the GIF. Its text is empty by construction; the UI shows the
@@ -533,6 +590,8 @@ pub const DIRECT_MESSAGE_GIF_BYTES: usize = 1 + 1 + DeliveryId::BYTE_LEN + GIPHY
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessageGif {
     pub version: WireVersion,
+    /// The random part of this DM's delivery id ([`dm_delivery_id`]).
+    pub id_salt: DeliveryIdSalt,
     pub reply_to: Option<DeliveryId>,
     pub gif: GiphyGif,
     pub ext: OpaqueExtensions,
@@ -625,9 +684,11 @@ extensions! {
 }
 
 /// One encoded [`DirectMessageAttachments`]'s exact worst case: `version`
-/// (1), `reply_to` (1 + 16), the text (3-byte varint at 16384, and 16384)
-/// and the files (1-byte count, and 8 * 786): 1 + 17 + 16387 + 6289 = 22694.
+/// (1), `id_salt` (16), `reply_to` (1 + 16), the text (3-byte varint at
+/// 16384, and 16384) and the files (1-byte count, and 8 * 786):
+/// 1 + 16 + 17 + 16387 + 6289 = 22710.
 pub const DIRECT_MESSAGE_ATTACHMENTS_BYTES: usize = 1
+    + DELIVERY_ID_SALT_BYTES
     + 1
     + DeliveryId::BYTE_LEN
     + 3
@@ -722,6 +783,8 @@ impl DirectMessageAttachment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessageAttachments {
     pub version: WireVersion,
+    /// The random part of this DM's delivery id ([`dm_delivery_id`]).
+    pub id_salt: DeliveryIdSalt,
     pub reply_to: Option<DeliveryId>,
     pub text: DirectMessageAttachmentsText,
     pub attachments: BoundedVec<DirectMessageAttachment, DIRECT_MESSAGE_ATTACHMENTS>,

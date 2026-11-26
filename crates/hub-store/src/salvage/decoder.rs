@@ -108,7 +108,9 @@ pub fn verify(decoder: SeedDecoder, context: &SeedContext, key: &[u8], value: &[
         SeedDecoder::BackupFriend => backup_friend(key, value),
         SeedDecoder::BackupFloor => backup_floor(key, value),
         SeedDecoder::HeldCopy => {
-            !key.is_empty() && !value.is_empty() && value.len() <= MAX_ACCOUNT_BACKUP_BYTES
+            crate::account_backup_buddies::decode_held_key(key).is_some()
+                && !value.is_empty()
+                && value.len() <= MAX_ACCOUNT_BACKUP_BYTES
         }
         SeedDecoder::HeldCopyMeta => held_copy_meta(key, value),
         SeedDecoder::DmRecord => dm_record(key, value),
@@ -227,11 +229,9 @@ fn backup_floor(key: &[u8], value: &[u8]) -> bool {
 }
 
 fn held_copy_meta(key: &[u8], value: &[u8]) -> bool {
-    if key.len() != 32 {
-        return false;
-    }
-    let owner = hub_core::ids::AccountId::from_bytes(key.try_into().expect("fixed held-copy key"));
-    crate::account_backup_buddies::decode_meta(owner, value).is_some()
+    crate::account_backup_buddies::decode_held_key(key).is_some_and(|(owner, _)| {
+        crate::account_backup_buddies::decode_meta(owner, value).is_some()
+    })
 }
 
 fn dm_record(key: &[u8], value: &[u8]) -> bool {

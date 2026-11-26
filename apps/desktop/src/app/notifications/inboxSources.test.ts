@@ -99,7 +99,7 @@ it.each([true, false])(
       heldForOthers: 0,
       heldBytes: 0,
       unverified: false,
-      oldBackupsKept: false,
+     
       buddies: [],
     };
     const picked = {
