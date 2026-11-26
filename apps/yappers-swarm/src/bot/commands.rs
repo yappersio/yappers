@@ -2687,7 +2687,10 @@ mod catalog_reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let raw = directory.path().join("raw.json");
         std::fs::write(&raw, "[]").unwrap();
-        assert_eq!(read_mailbox_sources(&raw).unwrap(), serde_json::json!([]));
+        assert!(
+            read_mailbox_sources(&raw).is_err(),
+            "the pre-version array is refused"
+        );
         let versioned = directory.path().join("versioned.json");
         std::fs::write(&versioned, r#"{"version":1,"value":[]}"#).unwrap();
         assert_eq!(

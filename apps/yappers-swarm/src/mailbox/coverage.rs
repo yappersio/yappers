@@ -76,19 +76,14 @@ impl Stores {
                         .map_err(|e| e.to_string())?,
                 );
             }
-            let values: Vec<serde_json::Value> =
-                serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
+            let values = super::read_catalog_values(&path)?;
             sources.extend(values);
             services.push(Some(service));
         }
         let catalog = root.join("catalog.json");
         // The third store is available for an explicit switch, not initial signup.
-        std::fs::write(
-            &catalog,
-            serde_json::to_vec(&sources[..2]).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        std::fs::write(&catalog, super::catalog_document(&sources[..2])?)
+            .map_err(|e| e.to_string())?;
         let env = vec![
             (
                 "HUB_MAILBOX_CATALOG".into(),
