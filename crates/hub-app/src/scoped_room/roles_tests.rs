@@ -3314,6 +3314,70 @@ fn a_late_tombstone_dated_before_its_target_is_refused_in_every_arrival_order() 
     );
 }
 
+/// ADR 0066: a post the kicked member's stale device dates before the kick,
+/// inside the window, stands -- but a device that first receives it after it
+/// already holds the kick marks it "arrived after removal". A post a device
+/// received before the kick carries no note there. Presentational only:
+/// both stand on every member.
+#[test]
+fn a_post_first_received_after_the_kick_is_marked_arrived_after_removal() {
+    let owner = TestAccount::create("arrived-owner");
+    let bob = TestAccount::create("arrived-bob");
+    let early = TestAccount::create("arrived-early");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob, &early], 1_000);
+    let rooms = bob.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(bob.device(), room_id, general, 1_500)
+        .unwrap();
+    let honest = rooms
+        .send_text(bob.device(), room_id, general, "seen before", 1_501)
+        .unwrap()
+        .operation_id;
+    let lane = lane_of(&bob, room_id, general, bob_account);
+    import_scope(&bob, &early, room_id, lane);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob_account, 2_000)
+        .expect("kick bob");
+    let late = rooms
+        .send_text(bob.device(), room_id, general, "dated before", 1_950)
+        .unwrap()
+        .operation_id;
+    import_space(&owner, &early, room_id);
+    import_scope(&bob, &early, room_id, lane);
+    import_scope(&bob, &owner, room_id, lane);
+    let notes = |holder: &TestAccount| -> Vec<(RoomOperationId, bool)> {
+        super::test_support::finish_deferred_index(&holder.app, room_id);
+        holder
+            .app
+            .scoped_rooms()
+            .messages(
+                holder.device(),
+                room_id,
+                general,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit: 50,
+                },
+            )
+            .expect("read the page")
+            .messages
+            .into_iter()
+            .map(|view| (view.create_operation_id, view.arrived_after_removal))
+            .collect()
+    };
+    // `early` held the honest post before the kick; the owner first received
+    // both after it, so both carry the note there.
+    let shown = notes(&early);
+    assert!(shown.contains(&(late, true)), "{shown:?}");
+    assert!(shown.contains(&(honest, false)), "{shown:?}");
+    let shown = notes(&owner);
+    assert!(shown.contains(&(late, true)), "{shown:?}");
+    assert!(shown.contains(&(honest, true)), "{shown:?}");
+}
+
 /// ADR 0066 section 7: the owner voids a kick it regrets. The kicked
 /// member's membership and what its stale device posted after the kick
 /// stand again, whether a member holds the void before or after the post.

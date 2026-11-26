@@ -214,7 +214,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// built under another version read differently. A room whose meta row names
 /// any other version, or none, rebuilds before this device serves another
 /// read of it ([`ensure_index_ready`]).
-const INDEX_VERSION: u32 = 2;
+const INDEX_VERSION: u32 = 3;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -721,6 +721,11 @@ struct MessageRow {
     /// "Received", never an order key. Kept through every rewrite of the row; `None` for a
     /// rebuilt row.
     received_at_ms: Option<u64>,
+    /// ADR 0066: this device first stored the create when it already held a
+    /// loss of its author signed after the create's claimed time -- the
+    /// "arrived after removal" note. Local only, never synced; `false` for a
+    /// rebuilt row.
+    arrived_after_removal: bool,
 }
 
 impl MessageRow {
@@ -737,10 +742,9 @@ impl MessageRow {
         out.u32(self.tombstones);
         out.optional_u64(self.edit.map(|(created_at_ms, _)| created_at_ms));
         out.optional_id(self.edit.as_ref().map(|(_, edit)| edit.as_bytes()));
-        // Trailing, and only when known: a row without it, as a rebuilt one, reads as `None`.
-        if let Some(received_at_ms) = self.received_at_ms {
-            out.u64(received_at_ms);
-        }
+        // Local facts, unknown for a rebuilt row.
+        out.optional_u64(self.received_at_ms);
+        out.flag(self.arrived_after_removal);
         out.finish()
     }
 
@@ -759,7 +763,8 @@ impl MessageRow {
         let tombstones = input.u32()?;
         let edit_at = input.optional_u64()?;
         let edit_id = input.optional_id()?;
-        let received_at_ms = (!input.0.is_empty()).then(|| input.u64()).transpose()?;
+        let received_at_ms = input.optional_u64()?;
+        let arrived_after_removal = input.flag()?;
         input.finish()?;
         Ok(Self {
             chain: create.chain,
@@ -770,6 +775,7 @@ impl MessageRow {
             tombstones,
             edit: edit_at.zip(edit_id.map(RoomOperationId::from_bytes)),
             received_at_ms,
+            arrived_after_removal,
         })
     }
 
@@ -3691,6 +3697,11 @@ impl<'a> IndexBatch<'a> {
         operation_id: RoomOperationId,
         row: &ContentRow,
     ) -> Result<(), ScopedRoomError> {
+        let live = self.judging != Judging::Rebuild;
+        let arrived_after_removal = live && {
+            let state = self.state()?;
+            arrived_after_loss(&state, &row.chain.lane, row.created_at_ms)
+        };
         let message = MessageRow {
             chain: row.chain,
             seq: row.seq,
@@ -3699,9 +3710,8 @@ impl<'a> IndexBatch<'a> {
             standing: row.standing,
             tombstones: 0,
             edit: None,
-            received_at_ms: (self.judging != Judging::Rebuild)
-                .then(|| hub_core::time::unix_now_ms().ok())
-                .flatten(),
+            received_at_ms: live.then(|| hub_core::time::unix_now_ms().ok()).flatten(),
+            arrived_after_removal,
         };
         self.rows.put(
             Table::Messages,
@@ -8058,6 +8068,17 @@ pub(super) fn device_creates_since(
 /// stored with effect, not held and no moderation rule covering it -- whether
 /// a moderation rule covers it (P-MODERATION-SCALE, `moderation`), and
 /// whether a tombstone with effect deletes it.
+/// ADR 0066: whether a post by `lane`'s author claiming `created_at_ms` was
+/// first stored here after this device already held a loss of its author
+/// signed later than that -- presentational only, never a verdict.
+fn arrived_after_loss(state: &GovernanceState, lane: &LaneChainId, created_at_ms: u64) -> bool {
+    lane_losses(state, lane).into_iter().any(|loss| {
+        state
+            .created_at(loss)
+            .is_some_and(|loss_at| loss_at > created_at_ms)
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ListedMessage {
     pub(super) create_operation_id: RoomOperationId,
@@ -8067,6 +8088,8 @@ pub(super) struct ListedMessage {
     pub(super) deleted: bool,
     /// #37: when this device first stored it ([`MessageRow`]).
     pub(super) received_at_ms: Option<u64>,
+    /// ADR 0066: the "arrived after removal" note ([`MessageRow`]).
+    pub(super) arrived_after_removal: bool,
 }
 
 impl IndexBatch<'_> {
@@ -8094,6 +8117,7 @@ impl IndexBatch<'_> {
             moderated,
             deleted: message.tombstones > 0,
             received_at_ms: message.received_at_ms,
+            arrived_after_removal: message.arrived_after_removal,
         })
     }
 }
@@ -10262,6 +10286,8 @@ pub(super) struct ResolvedMessage {
     pub(super) newcomer: bool,
     /// #37: when this device first stored it.
     pub(super) received_at_ms: Option<u64>,
+    /// ADR 0066: the "arrived after removal" note.
+    pub(super) arrived_after_removal: bool,
 }
 
 impl ScopedRoomUseCases {
@@ -10319,6 +10345,7 @@ impl ScopedRoomUseCases {
                 deleted: listed.deleted,
                 newcomer,
                 received_at_ms: listed.received_at_ms,
+                arrived_after_removal: listed.arrived_after_removal,
             }));
         }
         let message = batch.message(create_operation_id, &create_row)?;
@@ -10332,6 +10359,7 @@ impl ScopedRoomUseCases {
             deleted: listed.deleted,
             newcomer,
             received_at_ms: listed.received_at_ms,
+            arrived_after_removal: listed.arrived_after_removal,
         }))
     }
 

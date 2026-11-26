@@ -942,6 +942,10 @@ pub struct ScopedMessageView {
     /// #37: when this device first stored it, on its own clock ("Received"); `None` when
     /// not known.
     pub received_at_ms: Option<u64>,
+    /// ADR 0066: this device first received it after it already knew a
+    /// loss of its author signed later than the time it claims -- shown as
+    /// a small "arrived after removal" note; presentational only.
+    pub arrived_after_removal: bool,
     pub content: ScopedMessageContent,
     /// Whether `content` reflects an admitted `MESSAGE_EDITED` revision
     /// rather than this message's original create text (ADR 0055 plan
@@ -2848,6 +2852,7 @@ impl ScopedRoomUseCases {
                 author_device_id: body.author_device_id,
                 created_at_ms: body.created_at_ms,
                 received_at_ms: message.received_at_ms,
+                arrived_after_removal: message.arrived_after_removal,
                 content: ScopedMessageContent::Deleted,
                 edited: false,
                 delivery,
@@ -2870,6 +2875,7 @@ impl ScopedRoomUseCases {
                 author_device_id: body.author_device_id,
                 created_at_ms: body.created_at_ms,
                 received_at_ms: message.received_at_ms,
+                arrived_after_removal: message.arrived_after_removal,
                 content: ScopedMessageContent::ContentPending,
                 edited: false,
                 delivery,
@@ -2918,6 +2924,7 @@ impl ScopedRoomUseCases {
             author_device_id: body.author_device_id,
             created_at_ms: body.created_at_ms,
             received_at_ms: message.received_at_ms,
+            arrived_after_removal: message.arrived_after_removal,
             content,
             edited,
             delivery,
