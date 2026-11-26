@@ -1147,10 +1147,11 @@ fn one_thousand_sybil_requests_leave_a_real_request_resident() {
     );
 }
 
-/// A full pool makes room from the heaviest senders' oldest delivered
-/// request. Undelivered requests are never displaced.
+/// A full pool makes room from the heaviest senders' newest delivered
+/// request (`request_fairness::flood_victim`). Undelivered requests are never
+/// displaced, and the sender's earlier delivered request stays.
 #[test]
-fn a_full_pool_evicts_the_heaviest_senders_oldest_delivered_request() {
+fn a_full_pool_evicts_the_heaviest_senders_newest_delivered_request() {
     let fixture = Fixture::new(2);
     install(&fixture, &policy(&fixture, 9, true), 1);
     let per_sender = crate::policy::PUBLIC_POOL_ITEMS / 8;
@@ -1178,8 +1179,10 @@ fn a_full_pool_evicts_the_heaviest_senders_oldest_delivered_request() {
         .unwrap();
     }
     let oldest = seeded(1_000);
-    assert!(resident_copy(&fixture, oldest));
+    let newer = seeded(1_002);
+    assert!(resident_copy(&fixture, oldest) && resident_copy(&fixture, newer));
     deliver(&fixture, oldest, 60);
+    deliver(&fixture, newer, 61);
     let late = [120; 32];
     set_sender_row(
         &fixture,
@@ -1203,12 +1206,16 @@ fn a_full_pool_evicts_the_heaviest_senders_oldest_delivered_request() {
         hub_core::mailbox::replies::PutState::COMMITTED
     );
     assert!(
-        !resident_copy(&fixture, oldest),
-        "the heaviest sender made room"
+        !resident_copy(&fixture, newer),
+        "the heaviest sender's newest delivered request made room"
+    );
+    assert!(
+        resident_copy(&fixture, oldest),
+        "the earlier delivered request stays"
     );
     assert!(
         resident_copy(&fixture, seeded(1_001)),
-        "a sender with more than one request keeps the rest"
+        "an undelivered request is never displaced"
     );
     assert!(resident_copy(&fixture, [120; 32]));
 }

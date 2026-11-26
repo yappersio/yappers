@@ -12,11 +12,13 @@
 //!   are not new, so a burst of fresh accounts cannot take the whole pool and
 //!   lock out a real request.
 //! - **Delivered-only, heaviest-first displacement.** A full pool makes room
-//!   only from a request some device has stored (`holder_evidence`): an
-//!   un-ACKed body is the only copy and is never dropped. Among the senders
-//!   that hold the most requests, the oldest delivered request is displaced.
-//!   A sender at its own share, or a pool with no delivered request from the
-//!   heaviest senders, refuses the newcomer.
+//!   through `hub_core::request_fairness::flood_victim`, the rule the client's
+//!   friend-request window and Space join book share. Only a request some
+//!   device has stored (`holder_evidence`) may go: an un-ACKed body is the only
+//!   copy and is never dropped. Among the senders that hold the most requests,
+//!   the newest delivered request is displaced. A sender at its own share, or a
+//!   pool with no delivered request from the heaviest senders, refuses the
+//!   newcomer.
 //!
 //! The store-wide total lives in `RATES` at `[POOL_TOTAL]`; the sender index
 //! at `[REQUEST_SHARE] || allocation || pool || sender || day || sequence ||
@@ -32,6 +34,7 @@ use hub_core::mailbox::{
     ids::{AllocationId, CopyId},
     storage_types::data_rows::{CopyMetaRow, PoolKind},
 };
+use hub_core::request_fairness::{self, Custody};
 use std::collections::BTreeMap;
 
 const POOL_TOTAL: &[u8] = &[0xb9];
@@ -222,8 +225,8 @@ fn reserved_end(items: u32) -> usize {
 }
 
 /// Admits one request of `charge` bytes into `pool`, enforcing the per-sender
-/// shares and, when the pool is full, displacing the oldest delivered request
-/// of the senders that hold the most. A sender younger than
+/// shares and, when the pool is full, displacing the newest delivered request
+/// of the senders that hold the most (`request_fairness::flood_victim`). A sender younger than
 /// `work_floor::YOUNG_SENDER_DAYS` gets the new sender share.
 pub(crate) fn ensure_room(
     tx: &WriteTransaction,
@@ -261,41 +264,33 @@ pub(crate) fn ensure_room(
     if quota::fits(&data::scope_usage(tx, scope)?, items, bytes, charge) {
         return Ok(());
     }
-    // Group every resident by sender, oldest first. Only senders that hold
-    // the most requests may make room; their oldest *delivered* request is
-    // the victim. A body no device stored is never dropped.
-    let mut groups = BTreeMap::<[u8; 32], Vec<&Share>>::new();
-    for share in &resident {
-        if share.sender != *sender {
-            groups.entry(share.sender).or_default().push(share);
-        }
-    }
-    let heaviest = groups
-        .values()
-        .map(Vec::len)
-        .max()
-        .ok_or(StoreError::Quota)?;
-    let mut victim: Option<(u32, u64, [u8; 32], CopyId)> = None;
-    for (candidate, group) in &groups {
-        if group.len() != heaviest {
-            continue;
-        }
-        for share in group {
+    // The shared request-window rule: only the senders holding the most may
+    // make room, newest first. A delivered request is `Held` (a device stored
+    // it); an un-ACKed one is the only copy and its sender was told
+    // COMMITTED, so it is never dropped.
+    let others: Vec<&Share> = resident
+        .iter()
+        .filter(|share| share.sender != *sender)
+        .collect();
+    let victim = request_fairness::flood_victim(
+        &others,
+        |share| (share.sender, (share.day, share.sequence)),
+        |share| {
             let row = data::metadata(tx, share.copy)?.ok_or(StoreError::Integrity)?;
             if row.pool != pool || row.allocation != allocation {
                 return Err(StoreError::Integrity);
             }
-            if !row.holder_evidence {
-                continue;
-            }
-            let entry = (share.day, share.sequence, *candidate, share.copy);
-            if victim.is_none_or(|best| (entry.0, entry.1, entry.2) < (best.0, best.1, best.2)) {
-                victim = Some(entry);
-            }
-            break;
-        }
-    }
-    let (_, _, _, copy) = victim.ok_or(StoreError::Quota)?;
+            Ok(if row.holder_evidence {
+                Custody::Held
+            } else {
+                Custody::Committed
+            })
+        },
+    )?;
+    let copy = victim
+        .and_then(|index| others.get(index))
+        .map(|share| share.copy)
+        .ok_or(StoreError::Quota)?;
     let row = data::metadata(tx, copy)?.ok_or(StoreError::Integrity)?;
     if row.pool != pool || row.allocation != allocation || !row.holder_evidence {
         return Err(StoreError::Integrity);
