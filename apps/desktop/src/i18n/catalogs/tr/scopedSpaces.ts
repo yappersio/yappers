@@ -112,6 +112,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   loadingNewer: "Daha yeni mesajlar yükleniyor…",
 
   editedMarker: "(düzenlendi)",
+  arrivedAfterRemoval: "çıkarıldıktan sonra geldi",
   // Space'in çift tiki (plan dilimi M07e2, sahip kararı 57): mesajın
   // okunduğu anlamına asla gelmez.
   messageSent: "Gönderildi",

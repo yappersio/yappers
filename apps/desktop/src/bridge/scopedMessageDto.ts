@@ -286,6 +286,8 @@ export interface ScopedMessage {
   createdAtMs: number;
   /** When this device first stored it, on its own clock ("Received"); null when not known. */
   receivedAtMs?: number | null;
+  /** ADR 0066: this device received it after it already knew its author's removal. */
+  arrivedAfterRemoval?: boolean;
   edited: boolean;
   content: ScopedMessageContent;
   delivery: ScopedMessageDelivery | null;
@@ -566,6 +568,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     message,
     [
       ...(received ? ["receivedAtMs"] : []),
+      ...(Object.prototype.hasOwnProperty.call(message, "arrivedAfterRemoval") ? ["arrivedAfterRemoval"] : []),
       "messageId",
       "createOperationId",
       "authorAccountId",
@@ -597,6 +600,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     assertSafeCount(message.receivedAtMs, "receivedAtMs");
     receivedAtMs = message.receivedAtMs;
   }
+  const arrivedAfterRemoval = message.arrivedAfterRemoval === undefined ? false : message.arrivedAfterRemoval;
+  assertBoolean(arrivedAfterRemoval, "arrivedAfterRemoval");
   assertBoolean(message.edited, "edited");
   const content = parseScopedMessageContent(message.content);
   assertOptionalScopedMessageDelivery(message.delivery, "delivery");
@@ -622,6 +627,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     createdAtMs: message.createdAtMs,
     // Native always sends the key (null before a local receive); payloads without it stay without.
     ...(received ? { receivedAtMs } : {}),
+    ...(arrivedAfterRemoval ? { arrivedAfterRemoval: true } : {}),
     edited: message.edited,
     content,
     delivery: message.delivery,

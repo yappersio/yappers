@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { messageMarkers } from "../features/scopedSpaces/messageMarkers";
 import { parseScopedMessage, parseScopedMessageArray } from "./scopedMessageDto";
 
 const MESSAGE_ID = "1".repeat(64);
@@ -374,5 +375,32 @@ describe("parseScopedMessageArray", () => {
     );
     expect(messages).toHaveLength(2);
     expect(() => parseScopedMessageArray({}, "messages")).toThrow("messages is invalid");
+  });
+});
+
+describe("parseScopedMessage: the arrived-after-removal note (ADR 0066)", () => {
+  it("carries the note when the backend sets it and leaves it out otherwise", () => {
+    const noted = parseScopedMessage({
+      ...baseMessage(availableContent("late", [])),
+      arrivedAfterRemoval: true,
+    });
+    expect(noted.arrivedAfterRemoval).toBe(true);
+    const plain = parseScopedMessage(baseMessage(availableContent("plain", [])));
+    expect("arrivedAfterRemoval" in plain).toBe(false);
+    expect(() =>
+      parseScopedMessage({ ...baseMessage(availableContent("bad", [])), arrivedAfterRemoval: "yes" }),
+    ).toThrow();
+  });
+
+  it("joins the note with the edited marker", () => {
+    const text = { editedMarker: "(edited)", arrivedAfterRemoval: "arrived after removal" };
+    const available = availableContent("x", []) as never;
+    expect(messageMarkers({ edited: false, content: available }, text)).toBeUndefined();
+    expect(messageMarkers({ edited: false, content: available, arrivedAfterRemoval: true }, text)).toBe(
+      "arrived after removal",
+    );
+    expect(messageMarkers({ edited: true, content: available, arrivedAfterRemoval: true }, text)).toBe(
+      "(edited) · arrived after removal",
+    );
   });
 });

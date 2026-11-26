@@ -707,6 +707,9 @@ pub(super) struct ScopedMessageDto {
     created_at_ms: u64,
     /// #37: when this device first stored it ("Received" in message info).
     received_at_ms: Option<u64>,
+    /// ADR 0066: the "arrived after removal" note; left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    arrived_after_removal: bool,
     edited: bool,
     content: ScopedMessageContentDto,
     delivery: Option<ScopedMessageDeliveryDto>,
@@ -1120,6 +1123,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         author_device_id: encode_id(view.author_device_id.as_bytes()),
         created_at_ms: view.created_at_ms,
         received_at_ms: view.received_at_ms,
+        arrived_after_removal: view.arrived_after_removal,
         edited: view.edited,
         content: scoped_message_content_dto(view.content),
         delivery: view.delivery.map(scoped_message_delivery_dto),
@@ -1165,6 +1169,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         author_device_id: encode_id(view.author_device_id.as_bytes()),
         created_at_ms: view.created_at_ms,
         received_at_ms: view.received_at_ms,
+        arrived_after_removal: view.arrived_after_removal,
         edited: view.edited,
         content: ScopedMessageContentDto::Locked,
         delivery: view.delivery.map(scoped_message_delivery_dto),

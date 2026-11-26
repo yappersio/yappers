@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import { messageMarkers } from "./messageMarkers";
 import { useI18n } from "../../i18n/I18nProvider";
 import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { HubDeliveryTick } from "../../shared/ui/composite/HubDeliveryTick";
@@ -616,7 +617,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       <HubMessageRow
         messageKey={message.messageId}
         content={content}
-        edited={message.edited && message.content.kind === "available" ? text.editedMarker : undefined}
+        edited={messageMarkers(message, text)}
         own={own}
         time={time}
         editing={editing}

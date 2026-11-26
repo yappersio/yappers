@@ -153,6 +153,7 @@ export const scopedSpacesMessages = {
   loadingNewer: "Cargando mensajes más recientes…",
 
   editedMarker: "(editado)",
+  arrivedAfterRemoval: "llegó tras la expulsión",
   // The Space double tick (plan slice M07e2, owner decision 57): never a
   // claim that the message was read.
   messageSent: "Enviado",
