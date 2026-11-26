@@ -1225,6 +1225,25 @@ impl DesktopState {
     }
 }
 
+impl DesktopState {
+    /// Whether the instance holds its whole update quota: no new update (the largest an app may
+    /// send) is admitted on this device, from anyone, until a later build adds checkpoints.
+    pub(crate) fn webxdc_storage_full(&self, account: AccountId, instance: &str) -> bool {
+        let Some(instance) = decode_instance_hex(instance) else {
+            return false;
+        };
+        self.app
+            .store()
+            .webxdc_state()
+            .update_quota_reached(
+                account,
+                &instance,
+                hub_core::webxdc::WEBXDC_MAX_UPDATE_BYTES,
+            )
+            .unwrap_or(false)
+    }
+}
+
 /// The chat whose lock covers an instance: its DM, or its channel's Space or group.
 pub(crate) fn webxdc_lock_target(record: &WebxdcInstance) -> hub_store::ChatLockTarget {
     match record.place {

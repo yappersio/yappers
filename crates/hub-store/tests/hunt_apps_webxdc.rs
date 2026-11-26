@@ -3,10 +3,13 @@
 
 use hub_core::{
     ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
-    webxdc::{WEBXDC_UPDATES_PER_INSTANCE, WebxdcInstanceId, WebxdcSalt, dm_instance_id},
+    webxdc::{
+        WEBXDC_MAX_UPDATE_BYTES, WEBXDC_UPDATE_BYTES_PER_INSTANCE, WebxdcInstanceId, WebxdcSalt,
+        dm_instance_id,
+    },
 };
 use hub_store::{Store, WebxdcBundleRef, WebxdcInstance, WebxdcPlace, WebxdcUpdateOutcome};
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{ReadableTable, TableDefinition};
 
 const ACCOUNT: AccountId = AccountId::from_bytes([7; 32]);
 const PEER: AccountId = AccountId::from_bytes([8; 32]);
@@ -349,32 +352,162 @@ fn an_app_name_and_summary_never_keep_a_bidi_override() {
     assert_eq!(updates[0].summary, "won by PEER");
 }
 
-/// The update log is bounded per instance: an author that keeps sending at its pace never
-/// grows the table past the retention bound, and the newest rows stay.
+/// One friend update whose JSON payload is `filler` bytes long.
+fn big_update(
+    store: &Store,
+    instance: WebxdcInstanceId,
+    sequence: u64,
+    filler: usize,
+) -> WebxdcUpdateOutcome {
+    let signed = CREATED_AT_MS + sequence * 1_000;
+    let mut payload = format!(r#"{{"move":{sequence},"pad":""#).into_bytes();
+    payload.resize(filler.saturating_sub(2), b'x');
+    payload.extend_from_slice(b"\"}");
+    store
+        .webxdc_state()
+        .append_update(
+            key(),
+            ACCOUNT,
+            &instance,
+            PEER,
+            PEER_DEVICE,
+            sequence,
+            payload,
+            String::new(),
+            Vec::new(),
+            signed,
+            Some(signed),
+        )
+        .unwrap()
+}
+
+/// The (author sequence, payload) of every stored update, in author order.
+fn stored(store: &Store, instance: &WebxdcInstanceId) -> Vec<(u64, Vec<u8>)> {
+    let mut rows = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = store
+            .webxdc_state()
+            .updates(key(), ACCOUNT, instance, after, 1_000)
+            .unwrap();
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = last.local_serial;
+        rows.extend(
+            page.into_iter()
+                .map(|update| (update.author_serial, update.payload)),
+        );
+    }
+    rows.sort();
+    rows
+}
+
+/// F2 (review 2026-11-26): two devices that receive the same updates in different orders keep
+/// the same rows. Nothing is cut at the head, so neither keeps a different subset.
 #[test]
-fn one_instance_keeps_only_its_newest_updates() {
+fn two_devices_receiving_the_same_updates_in_any_order_keep_the_same_rows() {
+    let (first, _first_dir) = open_with(&[SALT]);
+    let (second, _second_dir) = open_with(&[SALT]);
+    let instance = instance(&SALT);
+    let total = 2_100_u64;
+    let late = CREATED_AT_MS + total * 1_000 + 5_000;
+    for sequence in 1..=total {
+        let signed = CREATED_AT_MS + sequence * 1_000;
+        friend_update(&first, instance, sequence, signed, late);
+    }
+    for sequence in (1..=total).rev() {
+        let signed = CREATED_AT_MS + sequence * 1_000;
+        friend_update(&second, instance, sequence, signed, late);
+    }
+    let kept = stored(&first, &instance);
+    assert_eq!(
+        kept.len() as u64,
+        total,
+        "the oldest updates are never dropped"
+    );
+    assert_eq!(kept, stored(&second, &instance));
+}
+
+/// F2: past the instance's byte quota new updates are refused, and nothing stored is deleted.
+#[test]
+fn the_quota_stop_refuses_new_updates_without_deleting_any() {
+    let (store, _temp) = open_with(&[SALT]);
+    let instance = instance(&SALT);
+    let filler = WEBXDC_MAX_UPDATE_BYTES;
+    let mut sequence = 0_u64;
+    let first_full = loop {
+        sequence += 1;
+        assert!(sequence < 10_000, "the quota must stop the log");
+        match big_update(&store, instance, sequence, filler) {
+            WebxdcUpdateOutcome::Inserted { .. } => {}
+            WebxdcUpdateOutcome::Full => break sequence,
+            other => panic!("unexpected outcome {other:?}"),
+        }
+    };
+    let before = stored(&store, &instance);
+    assert_eq!(before.len() as u64, first_full - 1);
+    assert_eq!(before[0].0, 1, "the first update is still there");
+    assert!(
+        store
+            .webxdc_state()
+            .update_quota_reached(ACCOUNT, &instance, WEBXDC_MAX_UPDATE_BYTES)
+            .unwrap()
+    );
+    for later in first_full + 1..first_full + 20 {
+        assert_eq!(
+            big_update(&store, instance, later, filler),
+            WebxdcUpdateOutcome::Full
+        );
+    }
+    assert_eq!(stored(&store, &instance), before);
+    let sealed: u64 = before.iter().map(|(_, payload)| payload.len() as u64).sum();
+    assert!(sealed <= WEBXDC_UPDATE_BYTES_PER_INSTANCE);
+}
+
+/// F2: an old update delivered again (a retry, a mailbox copy, a history share) is a duplicate,
+/// however many updates came after it; it is never appended a second time.
+#[test]
+fn a_redelivered_old_update_is_not_appended_twice() {
+    let (store, _temp) = open_with(&[SALT]);
+    let instance = instance(&SALT);
+    let total = 2_050_u64;
+    for sequence in 1..=total {
+        let signed = CREATED_AT_MS + sequence * 1_000;
+        friend_update(&store, instance, sequence, signed, signed);
+    }
+    let signed = CREATED_AT_MS + 1_000;
+    assert_eq!(
+        friend_update(&store, instance, 1, signed, signed + 10_000_000),
+        WebxdcUpdateOutcome::Duplicate
+    );
+    assert_eq!(stored(&store, &instance).len() as u64, total);
+}
+
+/// F6: the oldest row no longer opens; every later update is still admitted and readable.
+#[test]
+fn an_undecodable_oldest_row_does_not_wedge_later_updates() {
     let (store, temp) = open_with(&[SALT]);
     let instance = instance(&SALT);
-    let total = WEBXDC_UPDATES_PER_INSTANCE + 5;
-    for sequence in 1..=total {
+    for sequence in 1..=3 {
+        let signed = CREATED_AT_MS + sequence * 1_000;
+        friend_update(&store, instance, sequence, signed, signed);
+    }
+    drop(store);
+    let mut oldest = instance_key(&instance);
+    oldest.extend_from_slice(&1_u64.to_be_bytes());
+    flip_last_byte(&temp.path().join("hub.redb"), UPDATES, &oldest);
+    let store = Store::open(Some(temp.path())).unwrap();
+    for sequence in 4..=6 {
         let signed = CREATED_AT_MS + sequence * 1_000;
         assert!(matches!(
             friend_update(&store, instance, sequence, signed, signed),
             WebxdcUpdateOutcome::Inserted { .. }
         ));
     }
-    drop(store);
-    let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
-    let read = database.begin_read().unwrap();
-    let updates = read.open_table(UPDATES).unwrap();
-    let rows: Vec<Vec<u8>> = updates
-        .iter()
-        .unwrap()
-        .map(|row| row.unwrap().0.value().to_vec())
+    let kept: Vec<u64> = stored(&store, &instance)
+        .into_iter()
+        .map(|(serial, _)| serial)
         .collect();
-    assert_eq!(rows.len() as u64, WEBXDC_UPDATES_PER_INSTANCE);
-    // The first five admitted serials were the ones dropped.
-    let prefix = instance_key(&instance);
-    let first_serial = u64::from_be_bytes(rows[0][prefix.len()..].try_into().unwrap());
-    assert_eq!(first_serial, 6);
+    assert_eq!(kept, vec![2, 3, 4, 5, 6]);
 }

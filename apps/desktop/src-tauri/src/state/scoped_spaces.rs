@@ -83,6 +83,7 @@ pub(crate) enum ScopedErrorKind {
     /// A mini app bundle over the 10 MB the host reads: a pin naming one is refused, one
     /// already named never runs.
     WebxdcBundleTooLarge,
+    WebxdcStorageFull,
     /// HUNT-apps-7/10/11: an app room pin that moves the state epoch back, or changes ledger
     /// mode without a new epoch, or starts a new epoch after a ledger one.
     WebxdcPinRefused,
@@ -223,6 +224,7 @@ impl ScopedErrorKind {
             Self::AttachmentNotDownloaded => "scoped_attachment_not_downloaded",
             Self::AttachmentPreviewTooLarge => "scoped_attachment_preview_too_large",
             Self::WebxdcBundleTooLarge => "webxdc_bundle_too_large",
+            Self::WebxdcStorageFull => "webxdc_storage_full",
             Self::WebxdcPinRefused => "webxdc_pin_refused",
             Self::AttachmentPreviewUnsupported => "scoped_attachment_preview_unsupported",
             Self::AttachmentContentUnavailable => "scoped_attachment_content_unavailable",
@@ -1511,6 +1513,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::Webxdc(_) => ScopedErrorKind::StorageUnavailable,
         E::AppInstanceNotFound => ScopedErrorKind::NotFound,
         E::InvalidAppUpdate => ScopedErrorKind::InvalidInput,
+        E::AppStorageFull => ScopedErrorKind::WebxdcStorageFull,
         E::AppBundleNotDownloaded => ScopedErrorKind::AttachmentNotDownloaded,
         // Webxdc S6: an app room's bundle that does not match its pin never runs.
         E::AppBundleMismatch => ScopedErrorKind::InvalidInput,

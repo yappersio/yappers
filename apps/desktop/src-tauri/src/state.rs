@@ -5039,6 +5039,7 @@ pub(super) fn map_webxdc_error(error: hub_app::webxdc::WebxdcError) -> DesktopSt
         WebxdcError::BundleUnavailable | WebxdcError::Attachment(_) => "webxdc_bundle_missing",
         WebxdcError::InstanceMessageMissing => "webxdc_instance_missing",
         WebxdcError::TooFast { .. } => "webxdc_too_fast",
+        WebxdcError::Full => "webxdc_storage_full",
         WebxdcError::Store(_) | WebxdcError::Archive(_) => "webxdc_unavailable",
     })
 }
