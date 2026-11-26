@@ -178,7 +178,7 @@ pub use room_scoped_join_request::{
 };
 mod room_scoped_key_bundle;
 pub use room_scoped_key_bundle::{
-    HELD_BUNDLES_PER_LINE, RoomScopedKeyBundleError, RoomScopedKeyPart,
+    HELD_BUNDLES_PER_LINE, HeldBundleBudget, RoomScopedKeyBundleError, RoomScopedKeyPart,
 };
 mod room_scoped_deletion_rooms;
 mod room_scoped_last_seen;

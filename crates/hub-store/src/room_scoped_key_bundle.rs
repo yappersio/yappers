@@ -35,12 +35,55 @@ const PART_KEY_BYTES: usize = 32 + 32 + 32;
 const BUNDLE_PART_KEY_BYTES: usize = 1 + 32 + 2;
 /// The line rows: kind byte ++ room(32) ++ line(32) ++ hash(32).
 const BUNDLE_LINE_KEY_BYTES: usize = 1 + 32 + 32 + 32;
+/// held_at ++ received sequence ++ bundle bytes.
+const BUNDLE_LINE_VALUE_BYTES: usize = 8 + 8 + 8;
 const BUNDLE_PART_KIND: u8 = 0;
 const BUNDLE_LINE_KIND: u8 = 1;
 
 /// How many whole bundles of one line this device keeps as a custodian
 /// (P-KEY-BUNDLE D1): the newest two.
 pub const HELD_BUNDLES_PER_LINE: usize = 2;
+
+/// A real key bundle costs about 140 bytes per member device at the design
+/// point (five devices per account, no history key): the measured 5,000-member
+/// bundle is 3,376,789 bytes for 25,000 devices, or 135 bytes each.
+pub const HELD_BUNDLE_BYTES_PER_MEMBER_DEVICE: u64 = 140;
+
+/// The most a legitimate bundle can cost per member device: a full chunk is
+/// 33,699 bytes for 128 devices (263 bytes each), plus its header share. A
+/// bundle above this is not justified by the line's members and is refused.
+pub const MAX_HELD_BUNDLE_BYTES_PER_MEMBER_DEVICE: u64 = 320;
+
+/// The bytes one holder may keep for a Space, from the Space's own member
+/// count: two full-Space bundles' worth (the current and the previous epoch).
+/// A manager cannot multiply this by creating channels: the same budget bounds
+/// every line of the Space together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldBundleBudget {
+    /// The line's current member accounts times the per-account device cap.
+    pub line_devices: usize,
+    /// The Space's current member accounts times the per-account device cap.
+    pub space_devices: usize,
+}
+
+impl HeldBundleBudget {
+    /// The most one bundle of the line may hold.
+    #[must_use]
+    pub fn max_bundle_bytes(self) -> u64 {
+        u64::try_from(self.line_devices)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(MAX_HELD_BUNDLE_BYTES_PER_MEMBER_DEVICE)
+    }
+
+    /// The most all of the Space's held bundles may hold together.
+    #[must_use]
+    pub fn max_space_bytes(self) -> u64 {
+        u64::try_from(self.space_devices)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(HELD_BUNDLE_BYTES_PER_MEMBER_DEVICE)
+            .saturating_mul(HELD_BUNDLES_PER_LINE as u64)
+    }
+}
 
 /// This device's part of one epoch's key bundle: the group that seals the
 /// epoch's key to it, the sealer, and the bundle it came from.
@@ -93,6 +136,43 @@ fn bundle_line_key(
     key[33..65].copy_from_slice(line_id.as_bytes());
     key[65..].copy_from_slice(hash);
     key
+}
+
+fn encode_line_value(held_at: u64, received: u64, bytes: u64) -> [u8; BUNDLE_LINE_VALUE_BYTES] {
+    let mut value = [0_u8; BUNDLE_LINE_VALUE_BYTES];
+    value[..8].copy_from_slice(&held_at.to_be_bytes());
+    value[8..16].copy_from_slice(&received.to_be_bytes());
+    value[16..].copy_from_slice(&bytes.to_be_bytes());
+    value
+}
+
+fn decode_line_value(value: &[u8]) -> Result<(u64, u64, u64), RoomScopedKeyBundleError> {
+    let held_at: [u8; 8] = value
+        .get(..8)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(RoomScopedKeyBundleError::Corrupt)?;
+    let received: [u8; 8] = value
+        .get(8..16)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(RoomScopedKeyBundleError::Corrupt)?;
+    let bytes: [u8; 8] = value
+        .get(16..)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(RoomScopedKeyBundleError::Corrupt)?;
+    Ok((
+        u64::from_be_bytes(held_at),
+        u64::from_be_bytes(received),
+        u64::from_be_bytes(bytes),
+    ))
+}
+
+fn bundle_bytes(bundle: &KeyBundle) -> u64 {
+    bundle
+        .chunks
+        .iter()
+        .fold(bundle.header_bytes.len() as u64, |total, chunk| {
+            total.saturating_add(chunk.len() as u64)
+        })
 }
 
 fn encode_part(part: &RoomScopedKeyPart) -> Result<Vec<u8>, RoomScopedKeyBundleError> {
@@ -191,18 +271,33 @@ impl Store {
     /// a custodian, and drops the line's older bundles beyond the newest
     /// [`HELD_BUNDLES_PER_LINE`]. `held_at` orders the line's bundles: the
     /// sequence this device holds them in, larger for a later one.
+    ///
+    /// `budget` bounds custody twice over: a bundle larger than the line's
+    /// member devices justify is refused (`Ok(false)`), and the Space keeps at
+    /// most [`HeldBundleBudget::max_space_bytes`], oldest receipt first.
     pub fn put_room_scoped_key_bundle(
         &self,
         room_id: RoomId,
         line_id: RoomChannelId,
         bundle: &KeyBundle,
         held_at: u64,
-    ) -> Result<(), RoomScopedKeyBundleError> {
+        budget: HeldBundleBudget,
+    ) -> Result<bool, RoomScopedKeyBundleError> {
         let hash = derive_key_bundle_hash(&bundle.header_bytes);
+        let bytes = bundle_bytes(bundle);
+        if bytes > budget.max_bundle_bytes() || bytes > budget.max_space_bytes() {
+            return Ok(false);
+        }
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::None)?;
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
+            let received = room_bundles(&table, room_id)?
+                .iter()
+                .map(|(_, held)| held.received)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
             let parts = std::iter::once(&bundle.header_bytes).chain(&bundle.chunks);
             for (index, part) in parts.enumerate() {
                 let index =
@@ -211,19 +306,97 @@ impl Store {
             }
             table.insert(
                 bundle_line_key(room_id, line_id, &hash).as_slice(),
-                held_at.to_be_bytes().as_slice(),
+                encode_line_value(held_at, received, bytes).as_slice(),
             )?;
             let mut held = line_bundles(&table, room_id, line_id)?;
-            held.sort_by_key(|(_, held_at)| std::cmp::Reverse(*held_at));
-            for (stale, _) in held.into_iter().skip(HELD_BUNDLES_PER_LINE) {
-                table.remove(bundle_line_key(room_id, line_id, &stale).as_slice())?;
-                let first = bundle_part_key(&stale, 0);
-                let last = bundle_part_key(&stale, u16::MAX);
-                table.retain_in(first.as_slice()..=last.as_slice(), |_, _| false)?;
+            held.sort_by_key(|held| {
+                (
+                    std::cmp::Reverse(held.held_at),
+                    std::cmp::Reverse(held.received),
+                )
+            });
+            for stale in held.into_iter().skip(HELD_BUNDLES_PER_LINE) {
+                remove_bundle(&mut table, room_id, line_id, &stale.hash)?;
+            }
+            let mut held = room_bundles(&table, room_id)?;
+            let mut total = held.iter().map(|(_, held)| held.bytes).sum::<u64>();
+            if total > budget.max_space_bytes() {
+                held.sort_by_key(|(_, held)| (held.received, held.hash));
+                for (line, stale) in held {
+                    if total <= budget.max_space_bytes() {
+                        break;
+                    }
+                    // The just-received bundle is the newest; the budget is at
+                    // least one maximal bundle, so it is never the one to go.
+                    if stale.hash == hash {
+                        continue;
+                    }
+                    remove_bundle(&mut table, room_id, line, &stale.hash)?;
+                    total = total.saturating_sub(stale.bytes);
+                }
             }
         }
         write.commit()?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// Drops every bundle held for `line_id` of `room_id`, parts and line row:
+    /// an archived or deleted line keeps no custody.
+    pub fn delete_room_scoped_key_bundles_of_line(
+        &self,
+        room_id: RoomId,
+        line_id: RoomChannelId,
+    ) -> Result<usize, RoomScopedKeyBundleError> {
+        {
+            let read = self.database().begin_read()?;
+            let table = read.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
+            if line_bundles(&table, room_id, line_id)?.is_empty() {
+                return Ok(0);
+            }
+        }
+        let write = self.begin_durable_write()?;
+        let mut removed = 0;
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
+            for held in line_bundles(&table, room_id, line_id)? {
+                remove_bundle(&mut table, room_id, line_id, &held.hash)?;
+                removed += 1;
+            }
+        }
+        self.commit_durable(write)?;
+        Ok(removed)
+    }
+
+    /// Drops every bundle held for `room_id`: an archived Space keeps no
+    /// custody on this device.
+    pub fn delete_room_scoped_key_bundles(
+        &self,
+        room_id: RoomId,
+    ) -> Result<usize, RoomScopedKeyBundleError> {
+        let write = self.begin_durable_write()?;
+        let mut removed = 0;
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
+            for (line, held) in room_bundles(&table, room_id)? {
+                remove_bundle(&mut table, room_id, line, &held.hash)?;
+                removed += 1;
+            }
+        }
+        self.commit_durable(write)?;
+        Ok(removed)
+    }
+
+    /// The bytes of every bundle this device holds for `room_id`.
+    pub fn room_scoped_key_bundle_bytes(
+        &self,
+        room_id: RoomId,
+    ) -> Result<u64, RoomScopedKeyBundleError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
+        Ok(room_bundles(&table, room_id)?
+            .iter()
+            .map(|(_, held)| held.bytes)
+            .sum())
     }
 
     /// Drops every key part and held bundle of `room_id`: what this device keeps of a Space it
@@ -294,17 +467,32 @@ impl Store {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
         let mut held = line_bundles(&table, room_id, line_id)?;
-        held.sort_by_key(|(_, held_at)| std::cmp::Reverse(*held_at));
-        Ok(held.into_iter().map(|(hash, _)| hash).collect())
+        held.sort_by_key(|held| {
+            (
+                std::cmp::Reverse(held.held_at),
+                std::cmp::Reverse(held.received),
+            )
+        });
+        Ok(held.into_iter().map(|held| held.hash).collect())
     }
 }
 
-/// Each bundle of `line_id` on `room_id` held in `table`, with its sequence.
+/// One bundle row of a line: its hash, the line's own ordering, the sequence
+/// this device received it in, and its bytes.
+#[derive(Clone, Copy, Debug)]
+struct HeldLineBundle {
+    hash: [u8; 32],
+    held_at: u64,
+    received: u64,
+    bytes: u64,
+}
+
+/// Each bundle of `line_id` on `room_id` held in `table`.
 fn line_bundles(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     room_id: RoomId,
     line_id: RoomChannelId,
-) -> Result<Vec<([u8; 32], u64)>, RoomScopedKeyBundleError> {
+) -> Result<Vec<HeldLineBundle>, RoomScopedKeyBundleError> {
     let first = bundle_line_key(room_id, line_id, &[0; 32]);
     let last = bundle_line_key(room_id, line_id, &[0xff; 32]);
     let mut held = Vec::new();
@@ -313,13 +501,63 @@ fn line_bundles(
         let hash: [u8; 32] = key.value()[65..]
             .try_into()
             .map_err(|_| RoomScopedKeyBundleError::Corrupt)?;
-        let held_at: [u8; 8] = value
-            .value()
-            .try_into()
-            .map_err(|_| RoomScopedKeyBundleError::Corrupt)?;
-        held.push((hash, u64::from_be_bytes(held_at)));
+        let (held_at, received, bytes) = decode_line_value(value.value())?;
+        held.push(HeldLineBundle {
+            hash,
+            held_at,
+            received,
+            bytes,
+        });
     }
     Ok(held)
+}
+
+/// Each bundle of every line of `room_id` held in `table`, with its line.
+fn room_bundles(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    room_id: RoomId,
+) -> Result<Vec<(RoomChannelId, HeldLineBundle)>, RoomScopedKeyBundleError> {
+    let mut first = [0_u8; BUNDLE_LINE_KEY_BYTES];
+    first[0] = BUNDLE_LINE_KIND;
+    first[1..33].copy_from_slice(room_id.as_bytes());
+    let mut last = [0xff_u8; BUNDLE_LINE_KEY_BYTES];
+    last[0] = BUNDLE_LINE_KIND;
+    last[1..33].copy_from_slice(room_id.as_bytes());
+    let mut held = Vec::new();
+    for row in table.range(first.as_slice()..=last.as_slice())? {
+        let (key, value) = row?;
+        let line: [u8; 32] = key.value()[33..65]
+            .try_into()
+            .map_err(|_| RoomScopedKeyBundleError::Corrupt)?;
+        let hash: [u8; 32] = key.value()[65..]
+            .try_into()
+            .map_err(|_| RoomScopedKeyBundleError::Corrupt)?;
+        let (held_at, received, bytes) = decode_line_value(value.value())?;
+        held.push((
+            RoomChannelId::from_bytes(line),
+            HeldLineBundle {
+                hash,
+                held_at,
+                received,
+                bytes,
+            },
+        ));
+    }
+    Ok(held)
+}
+
+/// Drops one held bundle's line row and every part row.
+fn remove_bundle(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    room_id: RoomId,
+    line_id: RoomChannelId,
+    hash: &[u8; 32],
+) -> Result<(), RoomScopedKeyBundleError> {
+    table.remove(bundle_line_key(room_id, line_id, hash).as_slice())?;
+    let first = bundle_part_key(hash, 0);
+    let last = bundle_part_key(hash, u16::MAX);
+    table.retain_in(first.as_slice()..=last.as_slice(), |_, _| false)?;
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -432,7 +670,16 @@ mod tests {
             .collect();
         for (held_at, bundle) in bundles.iter().enumerate() {
             store
-                .put_room_scoped_key_bundle(room, line, bundle, held_at as u64)
+                .put_room_scoped_key_bundle(
+                    room,
+                    line,
+                    bundle,
+                    held_at as u64,
+                    HeldBundleBudget {
+                        line_devices: 10,
+                        space_devices: 10,
+                    },
+                )
                 .unwrap();
         }
         assert_eq!(
@@ -459,6 +706,122 @@ mod tests {
         assert_eq!(
             store.room_scoped_key_bundle_part(&hashes[0], 1).unwrap(),
             None
+        );
+    }
+
+    /// A bundle larger than the line's member devices justify is refused, and
+    /// a Space's held bytes never exceed its own member budget: the oldest
+    /// receipt leaves first.
+    #[test]
+    fn custody_refuses_an_unjustified_bundle_and_evicts_the_oldest_receipt() {
+        let (_directory, store) = store();
+        let room = RoomId::from_bytes([1; 32]);
+        let line = RoomChannelId::from_bytes([2; 32]);
+        let first = bundle(10);
+        let second = bundle(11);
+        let first_hash = derive_key_bundle_hash(&first.header_bytes);
+        let second_hash = derive_key_bundle_hash(&second.header_bytes);
+        let size = bundle_bytes(&first);
+        assert_eq!(size, bundle_bytes(&second), "the fixture bundles match");
+        // Enough for one bundle of this size, not two.
+        let space_devices = usize::try_from(size / 280 + 1).unwrap();
+        let budget = HeldBundleBudget {
+            line_devices: 10,
+            space_devices,
+        };
+        assert!(budget.max_bundle_bytes() > size);
+        assert!(budget.max_space_bytes() >= size);
+        assert!(budget.max_space_bytes() < 2 * size);
+
+        assert!(
+            store
+                .put_room_scoped_key_bundle(room, line, &first, 1, budget)
+                .unwrap()
+        );
+        assert!(
+            store
+                .put_room_scoped_key_bundle(room, line, &second, 2, budget)
+                .unwrap()
+        );
+        assert_eq!(
+            store.room_scoped_key_bundles_of_line(room, line).unwrap(),
+            vec![second_hash],
+            "the oldest receipt leaves when the Space budget is crossed"
+        );
+        assert_eq!(
+            store.room_scoped_key_bundle_part(&first_hash, 0).unwrap(),
+            None,
+            "the evicted bundle's parts are gone"
+        );
+        assert!(
+            store.room_scoped_key_bundle_bytes(room).unwrap() <= budget.max_space_bytes(),
+            "never over the Space's member budget"
+        );
+
+        let unjustified = bundle(12);
+        let refused = HeldBundleBudget {
+            line_devices: 1,
+            space_devices: 100,
+        };
+        assert!(
+            !store
+                .put_room_scoped_key_bundle(room, line, &unjustified, 3, refused)
+                .unwrap(),
+            "a bundle over its line's member devices is refused"
+        );
+        assert_eq!(
+            store.room_scoped_key_bundles_of_line(room, line).unwrap(),
+            vec![second_hash],
+            "the refused bundle changed nothing"
+        );
+    }
+
+    /// Deleting one line keeps another line's custody of the same Space.
+    #[test]
+    fn deleting_a_line_drops_only_that_lines_bundles() {
+        let (_directory, store) = store();
+        let room = RoomId::from_bytes([1; 32]);
+        let first_line = RoomChannelId::from_bytes([2; 32]);
+        let second_line = RoomChannelId::from_bytes([3; 32]);
+        let first = bundle(10);
+        let second = bundle(11);
+        let first_hash = derive_key_bundle_hash(&first.header_bytes);
+        let second_hash = derive_key_bundle_hash(&second.header_bytes);
+        let budget = HeldBundleBudget {
+            line_devices: 10,
+            space_devices: 10,
+        };
+        assert!(
+            store
+                .put_room_scoped_key_bundle(room, first_line, &first, 1, budget)
+                .unwrap()
+        );
+        assert!(
+            store
+                .put_room_scoped_key_bundle(room, second_line, &second, 2, budget)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .delete_room_scoped_key_bundles_of_line(room, first_line)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .room_scoped_key_bundles_of_line(room, first_line)
+                .unwrap(),
+            Vec::<[u8; 32]>::new()
+        );
+        assert_eq!(
+            store.room_scoped_key_bundle_part(&first_hash, 0).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .room_scoped_key_bundles_of_line(room, second_line)
+                .unwrap(),
+            vec![second_hash]
         );
     }
 }

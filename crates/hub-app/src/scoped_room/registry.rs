@@ -613,6 +613,9 @@ pub(crate) struct ScopedRoomRuntime {
     session_priorities: crate::scoped_session_priorities::ScopedSessionPriorityStore,
     runtime_events: ScopedRuntimeEvents,
     cached_mirrors: Arc<super::cached_mirror_runtime::CachedMirrorBook>,
+    /// ROOM-D01 holders: whole-bundle fetches this device runs at once, across
+    /// every session; see `super::key_bundle_holders::HolderFetchSlots`.
+    holder_fetch_slots: super::key_bundle_holders::HolderFetchSlots,
     /// Multi-account Seeder: the budget every seeder shares, set as this app's seeder starts.
     seeder_budget: OnceLock<Arc<crate::SeederBudget>>,
     #[cfg(test)]
@@ -2576,6 +2579,11 @@ impl ScopedRoomRuntime {
     }
     pub(super) fn cached_mirrors(&self) -> Arc<super::cached_mirror_runtime::CachedMirrorBook> {
         Arc::clone(&self.cached_mirrors)
+    }
+    /// ROOM-D01 holders: the device-wide whole-bundle fetch slots, shared by
+    /// every session; see [`super::key_bundle_holders::HolderFetchSlots`].
+    pub(super) fn holder_fetch_slots(&self) -> &super::key_bundle_holders::HolderFetchSlots {
+        &self.holder_fetch_slots
     }
     pub(super) const fn runtime_events(&self) -> &ScopedRuntimeEvents {
         &self.runtime_events

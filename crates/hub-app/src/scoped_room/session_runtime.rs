@@ -839,7 +839,9 @@ impl ScopedIntroductions {
         }
         let round = rounds.entry(hash).or_default();
         let current = *round;
-        *round = round.saturating_add(1);
+        // The holder rotation wraps, so a long series of failed picks keeps
+        // cycling instead of sticking at one round.
+        *round = round.wrapping_add(1);
         current
     }
 

@@ -544,11 +544,13 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         if let Some(bundle) = &bundle {
-            self.app.store().put_room_scoped_key_bundle(
+            let budget = super::key_bundle_holders::held_bundle_budget(state, line);
+            let _held = self.app.store().put_room_scoped_key_bundle(
                 state.room_id(),
                 line,
                 bundle,
                 u64::from(material.root.epoch.epoch),
+                budget,
             )?;
             if let Some(index) = bundle.header.chunk_for(device.device_id()) {
                 let chunk = hub_core::codec::decode_canonical_body::<

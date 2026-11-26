@@ -11213,6 +11213,13 @@ fn refill_bundle_headers(
         return Ok(());
     }
     let state = governance::state(app, room)?;
+    if state.is_archived() {
+        app.store()
+            .delete_room_scoped_key_bundles(room)
+            .map_err(ScopedRoomError::from)?;
+        peer.bundle_refill_due = None;
+        return Ok(());
+    }
     let local = app.scoped_rooms().local_account_id()?;
     let holder = super::key_bundle_holders::is_holder(app, &state, local);
     let mut walked = 0;
@@ -11223,6 +11230,17 @@ fn refill_bundle_headers(
             break;
         }
         walked += 1;
+        if state.is_channel_archived(channel) {
+            // An archived channel keeps no custody: its own line's bundles
+            // leave here and are not scanned for fetches.
+            if state.channel_line(channel) == Some(channel) {
+                app.store()
+                    .delete_room_scoped_key_bundles_of_line(room, channel)
+                    .map_err(ScopedRoomError::from)?;
+            }
+            peer.bundle_scan_after = Some(channel);
+            continue;
+        }
         // Candidate advancement is safe for absent/ineligible records, but
         // never for a request the writer refused: keep its exact position.
         let Some(epoch) = super::key_bundle::current_sealing_epoch(&state, channel) else {
@@ -11240,7 +11258,8 @@ fn refill_bundle_headers(
             continue;
         }
         // ROOM-D01 holders: a holder fetches the whole bundle, and takes its
-        // own part from it once it is complete.
+        // own part from it once it is complete. A bundle larger than the
+        // line's member devices justify is left to the reader path instead.
         if holder
             && let Some(commitment) = epoch.key_bundle
             && app
@@ -11249,6 +11268,8 @@ fn refill_bundle_headers(
                 .map_err(ScopedRoomError::from)?
                 .is_none()
             && !peer.holder_skipped.contains(&commitment.hash)
+            && u64::from(commitment.bytes)
+                <= super::key_bundle_holders::held_bundle_budget(&state, line).max_bundle_bytes()
         {
             if peer.holder_fetch.is_some() {
                 // One whole-bundle fetch per session: the scan resumes here
@@ -11256,7 +11277,9 @@ fn refill_bundle_headers(
                 peer.bundle_refill_due = None;
                 return Ok(());
             }
-            start_holder_fetch(queue, peer, epoch.clone(), commitment, now)?;
+            let max_bytes =
+                super::key_bundle_holders::held_bundle_budget(&state, line).max_bundle_bytes();
+            start_holder_fetch(app, queue, peer, epoch.clone(), commitment, max_bytes, now)?;
             if peer.holder_fetch.is_none() {
                 peer.bundle_refill_due = Some(now + Duration::from_secs(1));
                 return Ok(());
@@ -11639,6 +11662,9 @@ impl BundleReadProbe {
     }
     pub(super) fn pending_count(&self) -> usize {
         self.0.bundle_headers.len()
+    }
+    pub(super) fn holder_active(&self) -> bool {
+        self.0.holder_fetch.is_some()
     }
     #[expect(
         clippy::too_many_arguments,
@@ -12198,14 +12224,21 @@ fn receive_bundle_part(
 }
 
 /// Starts this session's whole-bundle fetch of `epoch`'s bundle: asks the
-/// peer for the header. Nothing starts when the queue refuses the ask.
+/// peer for the header. Nothing starts when the device already runs
+/// [`super::key_bundle_holders::MAX_CONCURRENT_HOLDER_FETCHES`] fetches or the
+/// queue refuses the ask.
 fn start_holder_fetch(
+    app: &Arc<HubApp>,
     queue: &WriterQueue,
     peer: &mut PeerKnowledge,
     epoch: hub_room::ScopedChannelKeyEpoch,
     commitment: hub_core::room_scoped_control::ChannelKeyBundleCommitment,
+    max_bytes: u64,
     now: tokio::time::Instant,
 ) -> Result<(), ScopedSyncError> {
+    let Some(slot) = app.scoped_room_runtime.holder_fetch_slots().take() else {
+        return Ok(());
+    };
     let parts = hub_core::room_scoped_session::RoomScopedKeyBundleParts::new(vec![0])?;
     if queue.enqueue_bulk(RoomScopedFrame {
         version: WireVersion::new(),
@@ -12214,20 +12247,25 @@ fn start_holder_fetch(
             parts,
         },
     })? {
+        let deadline = now + super::key_bundle_holders::HOLDER_FETCH_PATIENCE;
         peer.holder_fetch = Some(super::key_bundle_holders::HolderFetch {
             epoch,
             commitment,
             header: None,
             chunks: Vec::new(),
+            received: 0,
             asked: Vec::new(),
-            due: now + super::key_bundle_holders::HOLDER_FETCH_PATIENCE,
+            deadline,
+            due: deadline,
+            max_bytes,
+            _slot: slot,
         });
     }
     Ok(())
 }
 
 /// Asks for the fetch's next batch of chunks, if one is due. A refused ask
-/// is retried a second later.
+/// is retried a second later. The fetch's total deadline never moves.
 fn ask_holder_batch(
     queue: &WriterQueue,
     fetch: &mut super::key_bundle_holders::HolderFetch,
@@ -12245,10 +12283,10 @@ fn ask_holder_batch(
             parts,
         },
     })? {
-        fetch.due = now + super::key_bundle_holders::HOLDER_FETCH_PATIENCE;
+        fetch.due = fetch.deadline;
     } else {
         fetch.asked.clear();
-        fetch.due = now + Duration::from_secs(1);
+        fetch.due = (now + Duration::from_secs(1)).min(fetch.deadline);
     }
     Ok(())
 }
@@ -12286,7 +12324,9 @@ fn receive_holder_part(
         ) {
             return Ok(());
         }
-        fetch.accept_header(header, bytes.to_vec());
+        if !fetch.accept_header(header, bytes.to_vec()) {
+            return Ok(());
+        }
     } else if !fetch.accept_chunk(usize::from(index - 1), bytes) {
         return Ok(());
     }
@@ -12310,12 +12350,22 @@ fn finish_holder_fetch(
     bundle: &hub_core::key_bundle::KeyBundle,
 ) -> Result<(), ScopedSyncError> {
     let line = bundle.header.line_id;
-    app.store()
+    let state = governance::state(app, room)?;
+    if state.is_archived() || state.is_channel_archived(line) {
+        app.store()
+            .delete_room_scoped_key_bundles_of_line(room, line)
+            .map_err(ScopedRoomError::from)?;
+        return Ok(());
+    }
+    let budget = super::key_bundle_holders::held_bundle_budget(&state, line);
+    let _held = app
+        .store()
         .put_room_scoped_key_bundle(
             room,
             line,
             bundle,
             u64::from(fetch.epoch.epoch_id_body.epoch),
+            budget,
         )
         .map_err(ScopedRoomError::from)?;
     let Some(index) = bundle.header.chunk_for(device.device_id()) else {
@@ -12338,7 +12388,6 @@ fn finish_holder_fetch(
     {
         return Ok(());
     }
-    let state = governance::state(app, room)?;
     let Some(key) = super::key_bundle::open_part_with_commitment(
         app,
         device,
@@ -12367,6 +12416,22 @@ fn drive_holder_fetch(
     let Some(fetch) = peer.holder_fetch.as_mut() else {
         return Ok(());
     };
+    if now >= fetch.deadline {
+        // The total patience is spent: a peer that kept one batch arriving
+        // just before each old deadline does not extend this fetch.
+        let Some(fetch) = peer.holder_fetch.take() else {
+            return Ok(());
+        };
+        let hash = fetch.hash();
+        if peer.holder_skipped.len() < 64 {
+            peer.holder_skipped.insert(hash);
+        }
+        let state = governance::state(app, room)?;
+        let local = app.scoped_rooms().local_account_id()?;
+        dial_bundle_holder(app, &state, local, device, &fetch.epoch, hash);
+        peer.bundle_refill_due = Some(now);
+        return Ok(());
+    }
     if fetch.due > now {
         return Ok(());
     }

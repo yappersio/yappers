@@ -1873,7 +1873,16 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
     custodian
         .app
         .store()
-        .put_room_scoped_key_bundle(room, channel, &bundle, 10000)
+        .put_room_scoped_key_bundle(
+            room,
+            channel,
+            &bundle,
+            10000,
+            hub_store::HeldBundleBudget {
+                line_devices: 1_000,
+                space_devices: 1_000,
+            },
+        )
         .unwrap();
     let (request_queue, mut requested) = super::sync::WriterQueue::new_for_test();
     let (serve_queue, mut served) = super::sync::WriterQueue::new_for_test();
@@ -2271,7 +2280,19 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         32,
         "only32 current requests may enter the session"
     );
-    let completed = *first_round.first().unwrap();
+    // The Space's custody budget keeps the newest bundles, not all 33; pick
+    // one the sealer still holds.
+    let completed = *first_round
+        .iter()
+        .find(|hash| {
+            owner
+                .app
+                .store()
+                .room_scoped_key_bundle_part(hash, 0)
+                .unwrap()
+                .is_some()
+        })
+        .expect("the sealer still holds a requested bundle");
     let bytes = owner
         .app
         .store()
@@ -2535,7 +2556,16 @@ fn key_bundle_parts_are_served_to_current_members_only() {
     owner
         .app
         .store()
-        .put_room_scoped_key_bundle(room, channel, &bundle, 10_000)
+        .put_room_scoped_key_bundle(
+            room,
+            channel,
+            &bundle,
+            10_000,
+            hub_store::HeldBundleBudget {
+                line_devices: 1_000,
+                space_devices: 1_000,
+            },
+        )
         .expect("hold the bundle");
     let hash = derive_key_bundle_hash(&bundle.header_bytes);
     let (queue, mut served) = super::sync::WriterQueue::new_for_test();
@@ -3748,5 +3778,211 @@ fn a_holder_drops_superseded_bundles() {
             .unwrap()
             .is_none(),
         "the superseded bundle's chunks are gone"
+    );
+}
+
+/// ROOM-D01 holders: an archived channel's own line drops its bundles and is
+/// never scanned for a whole-bundle fetch again.
+#[test]
+fn an_archived_channel_drops_its_held_bundles() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-archive");
+    let (_, hash) = seal_bundle_epoch(&owner, room, channel, 10_000);
+    let holder = &members[1];
+    import_scope(
+        &owner,
+        holder,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    make_mirror(holder, room);
+    let (queue, mut requested) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::BundleReadProbe::new();
+    probe.request(&holder.app, room, &queue).unwrap();
+    serve_until_done(holder, &owner, room, &mut probe, &queue, &mut requested);
+    assert!(
+        holder
+            .app
+            .store()
+            .room_scoped_key_bundles_of_line(room, channel)
+            .unwrap()
+            .contains(&hash),
+        "the holder holds the channel's bundle first"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .archive_channel(owner.device(), room, channel, 20_000)
+        .unwrap();
+    import_scope(
+        &owner,
+        holder,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    let (queue, mut requested) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::BundleReadProbe::new();
+    probe.request(&holder.app, room, &queue).unwrap();
+    assert!(
+        holder
+            .app
+            .store()
+            .room_scoped_key_bundles_of_line(room, channel)
+            .unwrap()
+            .is_empty(),
+        "the archived line's bundle is released"
+    );
+    while let Ok(frame) = requested.try_recv() {
+        assert!(
+            !matches!(
+                frame.frame.kind,
+                hub_core::room_scoped_session::RoomScopedFrameKind::KeyBundleFetch {
+                    hash: wanted,
+                    ..
+                } if wanted == hash
+            ),
+            "the archived channel is not fetched"
+        );
+    }
+}
+
+/// ROOM-D01 holders: one device runs at most two whole-bundle fetches; a
+/// finished session frees its slot.
+#[test]
+fn a_device_runs_at_most_two_holder_fetches() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-cap");
+    seal_bundle_epoch(&owner, room, channel, 10_000);
+    let holder = &members[1];
+    import_scope(
+        &owner,
+        holder,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    make_mirror(holder, room);
+
+    let mut probes = Vec::new();
+    for _ in 0..3 {
+        let (queue, _requested) = super::sync::WriterQueue::new_for_test();
+        let mut probe = super::sync::BundleReadProbe::new();
+        probe.request(&holder.app, room, &queue).unwrap();
+        probes.push(probe);
+    }
+    assert!(probes[0].holder_active(), "the first fetch runs");
+    assert!(probes[1].holder_active(), "the second fetch runs");
+    assert!(
+        !probes[2].holder_active(),
+        "a third whole-bundle fetch is refused"
+    );
+
+    drop(probes.remove(0));
+    let (queue, _requested) = super::sync::WriterQueue::new_for_test();
+    let mut fourth = super::sync::BundleReadProbe::new();
+    fourth.request(&holder.app, room, &queue).unwrap();
+    assert!(fourth.holder_active(), "a freed slot admits the next fetch");
+}
+
+/// ROOM-D01 holders: the 20 s patience is one total deadline per fetch. A
+/// peer that sends the header at 15 s cannot keep the fetch alive to 35 s.
+#[tokio::test(start_paused = true)]
+async fn a_slow_peer_cannot_extend_a_holder_fetch_deadline() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-deadline");
+    let (_, hash) = seal_bundle_epoch(&owner, room, channel, 10_000);
+    let holder = &members[1];
+    import_scope(
+        &owner,
+        holder,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    make_mirror(holder, room);
+    let (queue, _requested) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::BundleReadProbe::new();
+    probe.request(&holder.app, room, &queue).unwrap();
+    assert!(probe.holder_active());
+
+    tokio::time::advance(std::time::Duration::from_secs(15)).await;
+    let header = owner
+        .app
+        .store()
+        .room_scoped_key_bundle_part(&hash, 0)
+        .unwrap()
+        .unwrap();
+    probe
+        .receive(&holder.app, room, holder.device(), &queue, hash, 0, &header)
+        .unwrap();
+    assert!(
+        probe.holder_active(),
+        "the fetch is still alive before its total deadline"
+    );
+
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    probe
+        .retry_due(
+            &holder.app,
+            room,
+            holder.device(),
+            &queue,
+            tokio::time::Instant::now(),
+        )
+        .unwrap();
+    assert!(
+        !probe.holder_active(),
+        "the total deadline ends the fetch even after a late part"
+    );
+}
+
+/// ROOM-D01 holders: after the first rounds a reader keeps cycling the
+/// managers, and the sealer is only one of them.
+#[test]
+fn holder_rounds_keep_cycling_past_the_sealer() {
+    let owner = TestAccount::create("kb-round-owner");
+    let carol = TestAccount::create("kb-round-carol");
+    let bob = TestAccount::create("kb-round-bob");
+    let (room, channel) = room_with_members(&owner, &[&carol, &bob], 1_000);
+    let role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room,
+            "Managers",
+            RoomPermissions::MANAGE_CHANNELS,
+            Default::default(),
+            1_500,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room, role, carol.account_id(), 1_510)
+        .unwrap();
+    let state = space_state(&owner, room);
+    let epoch = current_epoch(&owner, room, channel);
+    let hash = [0x5a; 32];
+    let picks: Vec<AccountId> = (0..6)
+        .map(|round| {
+            super::key_bundle_holders::holder_to_dial(
+                &state,
+                bob.account_id(),
+                bob.device().device_id(),
+                &epoch,
+                hash,
+                round,
+            )
+            .expect("a manager to dial")
+        })
+        .collect();
+    assert!(
+        picks.contains(&owner.account_id()),
+        "the sealer is a candidate"
+    );
+    assert!(
+        picks.contains(&carol.account_id()),
+        "another manager is too"
+    );
+    assert!(
+        picks[2..].contains(&carol.account_id()),
+        "rounds after the sealer window keep cycling the other managers"
     );
 }

@@ -783,11 +783,13 @@ impl ScopedRoomUseCases {
                 &self.app, device, channel, author, &control, context, now_ms,
             )?;
             // Derived HPKE ciphertext custody, never governance authority.
-            self.app.store().put_room_scoped_key_bundle(
+            let budget = super::key_bundle_holders::held_bundle_budget(state, channel_id);
+            let _held = self.app.store().put_room_scoped_key_bundle(
                 room_id,
                 channel_id,
                 &bundle,
                 u64::from(epoch),
+                budget,
             )?;
             if let Some(index) = bundle.header.chunk_for(device.device_id()) {
                 let chunk = hub_core::codec::decode_canonical_body::<

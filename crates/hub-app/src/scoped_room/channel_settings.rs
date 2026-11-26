@@ -213,6 +213,10 @@ impl ScopedRoomUseCases {
             .store()
             .webxdc_state()
             .forget_app_rooms_opened(room_id, Some(channel_id))?;
+        // A deleted channel keeps no key-bundle custody for its own line.
+        self.app
+            .store()
+            .delete_room_scoped_key_bundles_of_line(room_id, channel_id)?;
         Ok(archived)
     }
 
