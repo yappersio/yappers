@@ -11354,6 +11354,21 @@ fn drive_bundle_due(
             Err(other) => return Err(other.into()),
         };
         if valid.is_none() || member.is_none() || !active || attempts >= 3 {
+            // This peer holds no part of a bundle this device still needs:
+            // dial the epoch's sealer, which holds the whole bundle, the way
+            // a mention notice dials an unreached account. With only five
+            // outbound sessions in a 5,000-member Space, waiting for session
+            // rotation to meet the sealer could take hours. The session
+            // opening asks for the part again; an existing session or dial is
+            // not repeated, and the room's session cap still bounds the dial.
+            if valid.is_some() && member.is_some() && active {
+                let issuer = pending.epoch.epoch_id_body.issuer_account_id;
+                if issuer != local {
+                    app.scoped_room_runtime
+                        .introductions()
+                        .request(local, room, vec![issuer]);
+                }
+            }
             release_bundle_request(peer, hash);
             continue;
         }

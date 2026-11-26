@@ -187,6 +187,19 @@ pub(super) fn removed_member_may_read(
     removed_member_may_read_at(app, state, channel_id, now_ms)
 }
 
+/// GOV-D01 PLUG-IN POINT (app side): whether `account` may rotate a key line
+/// of `state` -- announce a channel key epoch -- and seal its keys to other
+/// accounts. Every app path that decides who rotates, seals, pays an owed
+/// rotation, sweeps or counts a seal asks this one function. It mirrors the
+/// evaluator's single judge, `may_rotate_epoch` in
+/// `hub-room/src/governance/rules.rs`; when GOV-D01's demotion judge lands,
+/// both bodies change together and no caller does.
+pub(super) fn may_rotate(state: &GovernanceState, account: AccountId) -> bool {
+    state
+        .permission_of(account)
+        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+}
+
 /// [`removed_member_may_read`] at `now_ms`, for a caller that already read the
 /// local clock and for tests.
 pub(super) fn removed_member_may_read_at(
@@ -198,10 +211,7 @@ pub(super) fn removed_member_may_read_at(
     let Ok(local_account_id) = app.scoped_rooms().local_account_id() else {
         return false;
     };
-    if state
-        .permission_of(local_account_id)
-        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
-    {
+    if may_rotate(state, local_account_id) {
         return false;
     }
     let Some(current) = state.channel_key_epoch(channel_id) else {
@@ -532,10 +542,7 @@ impl EpochDeviceHolders {
                         .ok_or(hub_store::StoreError::Corrupt("scoped own grant key"))?;
                     if grant.target_account_id == account
                         && grant.target_device_generation == device.device_generation
-                        && (grantor == account
-                            || state.permission_of(grantor).is_some_and(|held| {
-                                held.contains(RoomPermissions::MANAGE_CHANNELS)
-                            }))
+                        && (grantor == account || may_rotate(state, grantor))
                         && !super::key_wanted::is_disowned(
                             store,
                             epoch.epoch_id,
@@ -859,9 +866,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
         let mut state = governance::state(&self.app, room_id)?;
-        let manages_channels = state
-            .permission_of(self.local_account_id()?)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = may_rotate(&state, self.local_account_id()?);
         let deleted = state.is_archived() || state.is_channel_archived(channel_id);
         if deleted {
             return Ok(());
@@ -1045,10 +1050,7 @@ impl ScopedRoomUseCases {
         }
         let local_account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
-        if !state
-            .permission_of(local_account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
-        {
+        if !may_rotate(&state, local_account_id) {
             self.app
                 .store()
                 .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
@@ -1144,15 +1146,18 @@ impl ScopedRoomUseCases {
                 self.clear_owed_rotation(room_id, line, read)?;
                 continue;
             }
-            let exposed: Vec<RoomChannelId> = exposed
+            // A due channel this manager stopped reading under the lock is
+            // now one it cannot rotate: like an unreadable channel, it keeps
+            // the row for a manager who can.
+            let (exposed, lost): (Vec<RoomChannelId>, Vec<RoomChannelId>) = exposed
                 .into_iter()
-                .filter(|channel_id| {
-                    !state.is_channel_archived(*channel_id)
-                        && state
-                            .channel_lane_basis(*channel_id, local_account_id)
-                            .is_some()
-                })
-                .collect();
+                .filter(|channel_id| !state.is_channel_archived(*channel_id))
+                .partition(|channel_id| {
+                    state
+                        .channel_lane_basis(*channel_id, local_account_id)
+                        .is_some()
+                });
+            let unreadable = unreadable || !lost.is_empty();
             if exposed.is_empty() {
                 if young || unreadable {
                     continue;

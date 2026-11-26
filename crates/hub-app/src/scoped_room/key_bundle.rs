@@ -652,8 +652,12 @@ pub(super) fn note_verified_own_chunk(
     chunk: &KeyBundleChunk,
     bytes: &[u8],
 ) -> Result<(), ScopedRoomError> {
+    // The custody note feeds a manager's exposure proofs from the ORIGINAL.
+    // A checkpoint- or stub-delivered epoch has none here: the reader still
+    // keeps its own part (the key commitment authenticated it), and only
+    // this metadata is skipped. Failing here would drop the part.
     if original(app, state, epoch)?.is_none() {
-        return unavailable();
+        return Ok(());
     }
     let fresh = governance::state(app, state.room_id())?;
     let _ = app

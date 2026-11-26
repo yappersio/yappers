@@ -187,7 +187,6 @@ use std::{
 use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
-    room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomOwnershipOfferClosedAction, RoomScopedControlAction,
@@ -424,10 +423,7 @@ fn eligible_devices(
     Ok(index::counted_key_holders(store, state, current.epoch_id)?
         .into_iter()
         .filter(|(account_id, _, _)| {
-            !managers_only
-                || state
-                    .permission_of(*account_id)
-                    .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+            !managers_only || super::epoch_rotation::may_rotate(state, *account_id)
         })
         .map(|(_, device_id, _)| device_id)
         .collect())
@@ -1511,11 +1507,7 @@ pub(super) fn owe_room_rotation(
     let Ok(state) = governance::state(app, room_id) else {
         return false;
     };
-    if state.is_archived()
-        || !state
-            .permission_of(local_account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
-    {
+    if state.is_archived() || !super::epoch_rotation::may_rotate(&state, local_account_id) {
         return false;
     }
     let line = state.space_line();
@@ -1607,10 +1599,7 @@ async fn note_exposures(app: &Arc<HubApp>, room_id: RoomId, target: &SweepTarget
         let now_ms = current_time_ms()?;
         let local_account_id = app.scoped_rooms().local_account_id().ok()?;
         let state = governance::state(&app, room_id).ok()?;
-        if state
-            .permission_of(local_account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
-        {
+        if super::epoch_rotation::may_rotate(&state, local_account_id) {
             return None;
         }
         let channels = match &target.channels {
@@ -1833,9 +1822,7 @@ impl ScopedRoomUseCases {
                 "scoped sweep: closing an offer to a gone heir failed"
             );
         }
-        let manager = state
-            .permission_of(author.account_id())
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manager = super::epoch_rotation::may_rotate(&state, author.account_id());
         let devices = if !manager {
             // A reader may repair its own devices, never seal for other accounts.
             Some(
@@ -1967,9 +1954,7 @@ impl ScopedRoomUseCases {
         if !reads || state.is_archived() || state.is_channel_archived(channel_id) {
             return Ok(());
         }
-        let manages_channels = state
-            .permission_of(local_account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = super::epoch_rotation::may_rotate(&state, local_account_id);
         let store = self.app.store();
         if manages_channels && gate.unranked() {
             let unreached = if losses.is_none_or(|losses| !losses.is_empty()) {
@@ -2103,9 +2088,7 @@ impl ScopedRoomUseCases {
             return Ok(());
         }
         let room_id = author.room_id();
-        let manages_channels = state
-            .permission_of(author.account_id())
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = super::epoch_rotation::may_rotate(&state, author.account_id());
         if !manages_channels && !gate.unranked() {
             return Ok(());
         }

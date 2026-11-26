@@ -646,9 +646,7 @@ impl ScopedRoomUseCases {
         if purge.is_some() {
             invalidations.extend(super::purge::content_invalidations(&self.app, room_id)?);
         }
-        let manages_channels = state
-            .permission_of(account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = super::epoch_rotation::may_rotate(&state, account_id);
         let rotate = kind != RoomScopedDenialKind::MEMBER_LEFT && manages_channels;
         self.author_loss_batch(
             device,
@@ -720,9 +718,7 @@ impl ScopedRoomUseCases {
         let line = loss_line(&before, &revocations);
         let rotate_requested = rotate;
         let rotate = rotate_requested && line_rotation_due(&before, &revocations, now_ms);
-        let manages_channels = before
-            .permission_of(account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = super::epoch_rotation::may_rotate(&before, account_id);
         let channel_ids = match revocations
             .last()
             .and_then(|r| r.unsigned.id_body.scope.channel_id)

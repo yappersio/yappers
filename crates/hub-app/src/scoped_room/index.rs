@@ -123,7 +123,6 @@ use hub_core::{
         RoomId, RoomMessageId, RoomOperationId, RoomScopeId,
     },
     room_operation::RoomOperationKind,
-    room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::RoomScopedAnchor,
@@ -7225,10 +7224,7 @@ pub(super) fn counted_key_holders_exact(
         seal_holders_key(epoch_id, RoomOperationId::from_bytes(MAX_ID)),
     );
     let vouches = |grantor: AccountId, target: AccountId| {
-        grantor == target
-            || state
-                .permission_of(grantor)
-                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+        grantor == target || super::epoch_rotation::may_rotate(state, grantor)
     };
     let disowned = super::key_wanted::disowned(store, epoch_id)?;
     let mut holders = Vec::new();

@@ -727,6 +727,10 @@ pub(super) struct ScopedIntroductions {
     /// also make.
     #[cfg(test)]
     introduced: Mutex<Vec<(RoomId, AccountId)>>,
+    /// Test-only: every (room, account) asked for through [`Self::request`],
+    /// whether or not a runtime ran to take it.
+    #[cfg(test)]
+    requested: Mutex<Vec<(RoomId, AccountId)>>,
 }
 
 impl ScopedIntroductions {
@@ -745,6 +749,11 @@ impl ScopedIntroductions {
         if accounts.is_empty() {
             return;
         }
+        #[cfg(test)]
+        self.requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(accounts.iter().map(|account| (room_id, *account)));
         {
             let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(inbox) = inboxes.get_mut(&local_account_id) else {
@@ -808,6 +817,18 @@ impl ScopedIntroductions {
                 }
             }
         }
+    }
+
+    /// Test-only: how many times `account` in `room_id` was asked for
+    /// through [`Self::request`].
+    #[cfg(test)]
+    pub(super) fn requested_count(&self, room_id: RoomId, account: AccountId) -> usize {
+        self.requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|requested| **requested == (room_id, account))
+            .count()
     }
 
     /// Test-only: how many times a runtime introduced itself to `account`

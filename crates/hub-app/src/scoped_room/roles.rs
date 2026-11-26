@@ -1339,9 +1339,7 @@ fn gains_private_channel(
 /// authors then rotates, in its own batch, every channel it reads that the
 /// loss leaves exposed and whose line epoch is old enough (see the module doc).
 fn manages_channels(state: &GovernanceState, account_id: AccountId) -> bool {
-    state
-        .permission_of(account_id)
-        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+    super::epoch_rotation::may_rotate(state, account_id)
 }
 
 /// What a role, Admin or ownership change wakes (ADR 0055 plan slice S18):

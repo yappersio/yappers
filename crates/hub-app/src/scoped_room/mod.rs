@@ -3097,9 +3097,7 @@ impl ScopedRoomUseCases {
             // A sync can hand the channel's permissions to the category, a
             // loss: the batch records it and rotates when its author manages
             // channels and the line is old enough.
-            let rotate = state
-                .permission_of(account_id)
-                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+            let rotate = epoch_rotation::may_rotate(&state, account_id);
             self.author_loss_batch(device, local_authority, batch, rotate, scopes, now_ms)?;
         } else {
             let mut authorities = BTreeMap::new();

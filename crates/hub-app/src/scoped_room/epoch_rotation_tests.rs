@@ -1033,69 +1033,127 @@ fn a_5000_member_loss_batch_bounds_rotations_by_seals() {
 #[test]
 fn w5_bundle_reader_cost_and_sealer_cpu_at_5000_members() {
     use hub_core::{
-        channel_epoch_key_grant::CompactKeyGrantAad,
-        ids::{DeviceId, ManifestId},
-        limits::{
-            COMPACT_KEY_GRANT_DEVICE_BYTES, KEY_BUNDLE_CHUNK_BYTES, KEY_BUNDLE_CHUNK_DEVICES,
-            KEY_BUNDLE_CHUNK_REF_BYTES,
-        },
+        channel_epoch_key_grant::{CompactKeyGrantAad, KeyGrantor},
+        codec::{decode_canonical_body, encode_canonical_body},
+        ids::{DeviceId, ManifestId, RoomChannelId, RoomId},
+        key_bundle::{KeyBundle, KeyBundleChunk, KeyBundleEntry, KeyBundleIdentity},
         wire::WireVersion,
     };
     use hub_crypto::{OsEntropy, seal_compact_key_grant};
 
-    let devices = 5_000 * hub_core::limits::KEY_GRANT_DEVICES_PER_ACCOUNT;
-    let chunks = devices.div_ceil(KEY_BUNDLE_CHUNK_DEVICES);
-    assert_eq!(chunks, 196);
-    // The header's exact size from the codec's fixed core and one chunk ref
-    // per chunk: V1 + six selectors + generation/entry-count varints + chunk
-    // count, then each ref.
-    let header_bytes = 1 + 6 * 32 + 5 + 3 + 2 + chunks * KEY_BUNDLE_CHUNK_REF_BYTES;
-    // One reader fetches the header and one chunk; stores only its own part.
-    let traffic = header_bytes + KEY_BUNDLE_CHUNK_BYTES;
-    let part = 32 + (3 * 32 + 5 + 32) + (3 * 32 + 1 + COMPACT_KEY_GRANT_DEVICE_BYTES);
+    // The design point: 5,000 reader accounts of 5 devices each. Every seal
+    // is a real HPKE seal; one recipient key stands for all (the HPKE cost
+    // does not depend on whose key it is), each device under its own id.
+    let accounts = 5_000_u32;
+    let per_account = u32::try_from(hub_core::limits::KEY_GRANT_DEVICES_PER_ACCOUNT).unwrap();
+    let recipient = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let epoch_key = ChannelEpochKey::generate(&mut OsEntropy).unwrap();
+    let epoch_id = ChannelKeyEpochId::from_bytes([7; 32]);
+    let sealer = KeyGrantor {
+        account_id: AccountId::from_bytes([8; 32]),
+        device_id: DeviceId::from_bytes([9; 32]),
+        device_generation: 1,
+        manifest_id: ManifestId::from_bytes([10; 32]),
+    };
+    let id = |kind: u8, index: u32| {
+        let mut bytes = [kind; 32];
+        bytes[..4].copy_from_slice(&index.to_be_bytes());
+        bytes
+    };
+    let started = std::time::Instant::now();
+    let mut entries = Vec::with_capacity((accounts * per_account) as usize);
+    for account in 0..accounts {
+        let target_account_id = AccountId::from_bytes(id(11, account));
+        let target_manifest_id = ManifestId::from_bytes(id(12, account));
+        let membership = RoomOperationId::from_bytes(id(13, account));
+        for device in 0..per_account {
+            let aad = CompactKeyGrantAad {
+                version: WireVersion::new(),
+                epoch_id,
+                grantor_account_id: sealer.account_id,
+                grantor_device_id: sealer.device_id,
+                grantor_device_generation: sealer.device_generation,
+                grantor_manifest_id: sealer.manifest_id,
+                target_account_id,
+                target_device_id: DeviceId::from_bytes(id(14, account * per_account + device)),
+                target_device_generation: 1,
+                target_manifest_id,
+                target_encryption_key_id: recipient.encryption_key().key_id(),
+                recipient_membership_operation_id: membership,
+            };
+            let sealed = seal_compact_key_grant(
+                recipient.encryption_key().public_key(),
+                &aad,
+                &epoch_key,
+                None,
+                &mut OsEntropy,
+            )
+            .unwrap();
+            entries.push(KeyBundleEntry {
+                target_account_id,
+                recipient_membership_operation_id: membership,
+                target_manifest_id,
+                device: sealed,
+            });
+        }
+    }
+    let sealed_in = started.elapsed();
+    let assembling = std::time::Instant::now();
+    let bundle = KeyBundle::assemble(
+        KeyBundleIdentity {
+            room_id: RoomId::from_bytes([15; 32]),
+            line_id: RoomChannelId::from_bytes([16; 32]),
+            epoch_id,
+            sealer,
+        },
+        entries,
+    )
+    .unwrap();
+    let assembled_in = assembling.elapsed();
+    assert_eq!(bundle.header.entry_count, accounts * per_account);
+    let header_bytes = bundle.header_bytes.len();
+    let largest_chunk = bundle.chunks.iter().map(Vec::len).max().unwrap();
+    let total = header_bytes + bundle.chunks.iter().map(Vec::len).sum::<usize>();
+    // One reader: the header and its own chunk on the wire, its own part on
+    // disk.
+    let reader = DeviceId::from_bytes(id(14, 12_345));
+    let index = bundle.header.chunk_for(reader).unwrap();
+    let chunk = decode_canonical_body::<KeyBundleChunk>(&bundle.chunks[index]).unwrap();
+    let part =
+        super::key_bundle::own_part(&bundle.header, &chunk, index, &bundle.chunks[index], reader)
+            .unwrap();
+    // Its stored row: the room/line/epoch key, the bundle hash, the sealer
+    // (account, device, generation, manifest) and its own one-device group,
+    // counted as a one-group chunk's encoding (a slight overestimate).
+    let own = KeyBundleChunk {
+        groups: hub_core::bounded::BoundedVec::new(vec![part.group.clone()]).unwrap(),
+        ..chunk.clone()
+    };
+    let part_bytes = 3 * 32 + 32 + (32 + 32 + 4 + 32) + encode_canonical_body(&own).unwrap().len();
+    let traffic = header_bytes + bundle.chunks[index].len();
+    eprintln!(
+        "W5_BUNDLE_COST accounts={accounts} devices={} chunks={} header_bytes={header_bytes} largest_chunk_bytes={largest_chunk} reader_traffic_bytes={traffic} reader_stored_part_bytes={part_bytes} bundle_total_bytes={total} seal_25k_ms={} assemble_ms={} build={}",
+        bundle.header.entry_count,
+        bundle.chunks.len(),
+        sealed_in.as_millis(),
+        assembled_in.as_millis(),
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
+    );
     assert!(
         traffic < 64 * 1_024,
         "per-reader traffic {traffic} bytes must stay in KBs"
     );
-    assert!(part < 1_024, "per-reader stored part {part} bytes");
-    assert!(header_bytes >= chunks * KEY_BUNDLE_CHUNK_REF_BYTES);
-
-    // Representative HPKE batch; report the extrapolated 25,000-seal CPU.
-    let recipient = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
-    let epoch_key = ChannelEpochKey::generate(&mut OsEntropy).unwrap();
-    let aad = CompactKeyGrantAad {
-        version: WireVersion::new(),
-        epoch_id: ChannelKeyEpochId::from_bytes([7; 32]),
-        grantor_account_id: AccountId::from_bytes([8; 32]),
-        grantor_device_id: DeviceId::from_bytes([9; 32]),
-        grantor_device_generation: 1,
-        grantor_manifest_id: ManifestId::from_bytes([10; 32]),
-        target_account_id: AccountId::from_bytes([11; 32]),
-        target_device_id: recipient.device_id(),
-        target_device_generation: 1,
-        target_manifest_id: ManifestId::from_bytes([12; 32]),
-        target_encryption_key_id: recipient.encryption_key().key_id(),
-        recipient_membership_operation_id: RoomOperationId::from_bytes([13; 32]),
-    };
-    let batch = 200_u32;
-    let started = std::time::Instant::now();
-    for _ in 0..batch {
-        seal_compact_key_grant(
-            recipient.encryption_key().public_key(),
-            &aad,
-            &epoch_key,
-            None,
-            &mut OsEntropy,
-        )
-        .unwrap();
-    }
-    let elapsed = started.elapsed();
-    let extrapolated = elapsed.mul_f64(25_000.0 / f64::from(batch));
-    eprintln!(
-        "W5_BUNDLE_COST devices={devices} chunks={chunks} header_bytes={} chunk_bytes={} traffic_bytes={traffic} part_bytes={part} seals_25k_cpu_ms={}",
-        header_bytes,
-        KEY_BUNDLE_CHUNK_BYTES,
-        extrapolated.as_millis()
+    assert!(
+        part_bytes < 1_024,
+        "per-reader stored part {part_bytes} bytes"
+    );
+    assert!(
+        total < 8 * 1_024 * 1_024,
+        "the whole bundle, held by its sealer only, is {total} bytes"
     );
 }
 
@@ -2018,7 +2076,114 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         other => panic!("checkpoint reader asks for the bundle header, got {other:?}"),
     };
     assert_eq!(fetched, commitment.hash);
+    // ... and completes: the holder serves the header and the late reader's
+    // own chunk, and the late reader keeps its part and opens the key, all
+    // with no ORIGINAL. Before the cost round the receipt stopped at the
+    // ORIGINAL-only custody note and the part was never kept.
+    let (late_serve, mut late_served) = super::sync::WriterQueue::new_for_test();
+    super::sync::serve_bundle_parts_for_test(
+        &custodian.app,
+        room,
+        late.account_id(),
+        &late_serve,
+        commitment.hash,
+        &[0],
+    )
+    .unwrap();
+    let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } =
+        late_served.try_recv().unwrap().frame.kind
+    else {
+        panic!("header reply to the late reader");
+    };
+    late_probe
+        .receive(
+            &late.app,
+            room,
+            late.device(),
+            &late_queue,
+            hash,
+            index,
+            bytes.as_slice(),
+        )
+        .unwrap();
+    let late_chunk = match late_requested.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::KeyBundleFetch { parts, .. } => parts,
+        other => panic!("late reader's own chunk fetch, got {other:?}"),
+    };
+    super::sync::serve_bundle_parts_for_test(
+        &custodian.app,
+        room,
+        late.account_id(),
+        &late_serve,
+        commitment.hash,
+        late_chunk.as_slice(),
+    )
+    .unwrap();
+    let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } =
+        late_served.try_recv().unwrap().frame.kind
+    else {
+        panic!("chunk reply to the late reader");
+    };
+    late_probe
+        .receive(
+            &late.app,
+            room,
+            late.device(),
+            &late_queue,
+            hash,
+            index,
+            bytes.as_slice(),
+        )
+        .unwrap();
+    let late_part = late
+        .app
+        .store()
+        .room_scoped_key_part(room, channel, epoch)
+        .unwrap()
+        .expect("the late reader keeps its own part with no ORIGINAL");
+    assert_eq!(late_part.group.target_account_id, late.account_id());
+    let late_state = governance::state(&late.app, room).unwrap();
+    assert!(
+        super::key_bundle::open_saved_part(
+            &late.app,
+            late.device(),
+            &late_state,
+            late_state.channel_key_epoch_by_id(channel, epoch).unwrap(),
+        )
+        .unwrap()
+        .is_some(),
+        "the late reader opens its key from a holder with no ORIGINAL"
+    );
     super::key_bundle::hide_originals_for_test(false);
+    // A reader whose session peer never serves the bundle dials the sealer
+    // once its retries run out, rather than waiting for session rotation to
+    // meet it.
+    let stranded = &members[3];
+    import_scope(
+        &owner,
+        stranded,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    let (stranded_queue, _stranded_requested) = super::sync::WriterQueue::new_for_test();
+    let mut stranded_probe = super::sync::BundleReadProbe::new();
+    stranded_probe
+        .request(&stranded.app, room, &stranded_queue)
+        .unwrap();
+    let introductions = stranded.app.scoped_room_runtime.introductions();
+    for _ in 0..8 {
+        if introductions.requested_count(room, owner.account_id()) > 0 {
+            break;
+        }
+        let due = stranded_probe.next_due().expect("a pending bundle request");
+        stranded_probe
+            .retry_due(&stranded.app, room, stranded.device(), &stranded_queue, due)
+            .unwrap();
+    }
+    assert!(
+        introductions.requested_count(room, owner.account_id()) > 0,
+        "an unserved bundle request dials the epoch's sealer"
+    );
     assert!(
         super::key_bundle::open_part(
             &reader.app,
