@@ -1,11 +1,11 @@
-import { useDockActions } from "./useDockActions";
 // The switcher's host (design-system 9.5, owner decision D12 as amended:
 // Spaces only): builds the items from the Dock document, the Space list and
 // what the stores know, and hands the active skin (`SpaceSwitcher` slot)
 // everything it renders -- items, roving focus and per-item bindings -- so
 // skins only draw. It owns what the items do: Spaces travel with their
-// portal (prepared on intent), groups expand in place, and `create` and
-// `join` go to the Spaces route with an intent.
+// portal (prepared on intent), groups expand in place, and, beside Spaces,
+// the one add tile opens Add a Space before `create` and `join` reach the
+// Spaces route with an intent.
 // Its context menu (and Shift+F10) pins, moves, groups, mutes and leaves,
 // through the Dock document's existing actions, the device's notification
 // preferences and the moderation confirmation; a Space still syncing opens its
@@ -54,6 +54,8 @@ import { uiLayoutStore, useUiLayoutStore, type UiLayoutCommitResult } from "../.
 import { nextDockFolderId } from "../../state/layout/dockMutations";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { productRoutePaths } from "../router/routeDescriptors";
+import { AddSpaceDialog } from "./AddSpaceDialog";
+import { addSpaceDockItems, opensAddSpaceDialog } from "./addSpaceFlow";
 import { spaceIntentLocationState } from "./spaceIntents";
 import { spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
 import { folderControlId, SwitcherFolderFrames } from "./SwitcherFolderFrames";
@@ -204,9 +206,6 @@ function menuPoint(anchor: HTMLElement, orientation: SwitcherOrientation): { x: 
 export function SwitcherHost({ accountId, data, render }: { accountId: string; data: SwitcherData; render?(props: SwitcherProps): ReactNode }) {
   const { switcherOrientation: orientation, width } = useShellMetrics();
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
-  const hasSpaces = data.items.some(item => item.kind === "space" || item.kind === "group");
-  const horizontalMenu = getThemePack(experience).navOrientation !== "vertical" && orientation === "horizontal";
-  const compactSwitcher = horizontalMenu && width === "compact" && hasSpaces;
   const { messages, locale } = useI18n();
   const text = messages.shell.switcher;
   const Switcher = useDecor("SpaceSwitcher");
@@ -216,21 +215,31 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const prepareSpace = usePrepareSpace();
   const openModal = useUtilityStore((state) => state.openModal);
   const [menu, setMenu] = useState<MenuSession | null>(null);
+  const [addSpaceOpen, setAddSpaceOpen] = useState(false);
+  // A card chosen in the Add a Space dialog starts its flow: focus belongs to that flow, not
+  // back on the dock tile once this dialog's exit has played.
+  const addSpaceFlow = useRef(false);
   const [expanded, setExpanded] = useState({ accountId, ids: new Set<string>() });
   const openFolders = expanded.accountId === accountId ? expanded.ids : NO_OPEN_FOLDERS;
   const [artTarget, setArtTarget] = useState<{ accountId: string; folderId: string } | null>(null);
   const root = useRef<HTMLElement>(null);
-  const fitContent = [locale, experience, data.status,
-    data.items.map(item => `${item.id}:${itemName(item)}`).join("|"), [...openFolders].join("|"),
-  ].join(":");
-  const emptyDock = !hasSpaces && data.status === "ready";
-  // Horizon's arc places its own beacons and actions; only a row of places measures its fit.
-  const density = useSwitcherFit(root, horizontalMenu && !compactSwitcher, fitContent);
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
 
   const { status } = data;
-  const items = useMemo(() => expandSwitcherFolders(data.items, openFolders), [data.items, openFolders]);
+  const expandedItems = useMemo(() => expandSwitcherFolders(data.items, openFolders), [data.items, openFolders]);
+  const hasSpaces = expandedItems.some(item => item.kind === "space" || item.kind === "group");
+  // With Spaces, Create and Join are one add tile (owner 2026-11-26); the empty dock keeps both.
+  const items = useMemo(() => addSpaceDockItems(expandedItems, hasSpaces), [expandedItems, hasSpaces]);
+  const horizontalMenu = getThemePack(experience).navOrientation !== "vertical" && orientation === "horizontal";
+  const compactSwitcher = horizontalMenu && width === "compact" && hasSpaces;
+  const fitContent = [locale, experience, data.status,
+    items.map(item => `${item.id}:${itemName(item)}`).join("|"), [...openFolders].join("|"),
+  ].join(":");
+  const emptyDock = !hasSpaces && data.status === "ready";
+  // Horizon's arc places its own beacons and actions; only a row of places measures its fit.
+  const density = useSwitcherFit(root, horizontalMenu && !compactSwitcher, fitContent);
+
   const currentSpaceId = spaceIdOfPath(pathname);
   const spaceCurrentId = currentSpaceId === null ? null : `space:${currentSpaceId}`;
   const containingFolder = data.items.find((item) => item.kind === "group" && !openFolders.has(item.folderId) &&
@@ -239,7 +248,6 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
   const joinCounts = useScopedJoins((state) => state.read?.counts);
   const joinRequestCounts = useMemo(() => new Map((joinCounts ?? []).map((entry) => [entry.spaceId, entry.count])), [joinCounts]);
-  const dockActions = useDockActions(root, `${fitContent}:${currentId}`);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
 
@@ -258,10 +266,20 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     [text.layoutFailed],
   );
 
+  const chooseAddSpace = useCallback((intent: "create" | "join") => {
+    addSpaceFlow.current = true;
+    setAddSpaceOpen(false);
+    void navigate(productRoutePaths.spaces, { state: spaceIntentLocationState(accountId, intent) });
+  }, [accountId, navigate]);
+
   const activate = useCallback(
     (item: SwitcherItem, origin: DOMRect | undefined, viaKeyboard: boolean, element: HTMLElement | null) => {
-      // A finger's first tap on the whole add tile splits it; the next picks a half.
-      if ((item.kind === "create" || item.kind === "join") && !viaKeyboard && dockActions.splitOnTap(hasSpaces)) return;
+      // With Spaces, the one add tile opens the Add a Space dialog instead of a flow directly.
+      if (opensAddSpaceDialog(item.kind, hasSpaces)) {
+        addSpaceFlow.current = false;
+        setAddSpaceOpen(true);
+        return;
+      }
       switch (item.kind) {
         case "space":
           // A syncing Space has nothing to show until it arrives: it says how it is getting on.
@@ -284,16 +302,27 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
           return;
       }
     },
-    [accountId, navigate, travel, dockActions, hasSpaces],
+    [accountId, navigate, travel, hasSpaces],
   );
 
   function menuEntries(item: SwitcherItem): HubMenuEntry[] {
-    if (item.kind === "create" || item.kind === "join") return ["create", "join"].map(kind => ({
-      id: kind, label: kind === "create" ? text.create : text.join,
-      onSelect: () => void navigate(productRoutePaths.spaces, {
-        state: spaceIntentLocationState(accountId, kind as "create" | "join"),
-      }),
-    }));
+    if (item.kind === "create" || item.kind === "join") {
+      // The one add tile's menu carries the same one action its press does.
+      if (hasSpaces) return [{
+        id: "add-space",
+        label: text.addSpace,
+        onSelect: () => {
+          addSpaceFlow.current = false;
+          setAddSpaceOpen(true);
+        },
+      }];
+      return ["create", "join"].map(kind => ({
+        id: kind, label: kind === "create" ? text.create : text.join,
+        onSelect: () => void navigate(productRoutePaths.spaces, {
+          state: spaceIntentLocationState(accountId, kind as "create" | "join"),
+        }),
+      }));
+    }
     if (item.kind === "group") {
       return [
         { id: "art", label: messages.dock.folderArt,
@@ -448,9 +477,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       case "group":
         return text.groupItem(name, item.children.length);
       case "create":
-        return text.create;
+        return hasSpaces ? text.addSpace : text.create;
       case "join":
-        return text.join;
+        return hasSpaces ? text.addSpace : text.join;
     }
   }
 
@@ -589,16 +618,13 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         "data-presentation": compactSwitcher ? "menu" : emptyDock ? "empty" : "dock",
         "data-density": density,
         "data-has-spaces": hasSpaces ? "" : undefined,
-        "data-actions-open": dockActions.expanded ? "" : undefined,
-        "data-actions-ready": dockActions.pointerReady ? "" : undefined,
-        ...dockActions.handlers,
         "aria-label": messages.shell.regions.switcher,
       })} >
       {compactSwitcher ? <HubMenu label={messages.shell.regions.switcher}
         trigger={{ kind: "custom", render: (bindings) => <button {...bindings} className="shell-spaces-menu">
           <Building2 size={18} /><span>{messages.shell.routes.spaces}</span><ChevronDown size={14} />
         </button> }}
-        items={data.items.map(switcherMenuEntry)} /> : render ? render(props) : <Switcher {...props} />}
+        items={items.map(switcherMenuEntry)} /> : render ? render(props) : <Switcher {...props} />}
       {!compactSwitcher && <SwitcherFolderFrames root={root} items={items} open={openFolders} currentId={currentId} />}
       {menu !== null && (menu.item.kind === "space" ? (
         <SpaceMenuLayer accountId={accountId} spaceId={menu.item.spaceId} name={menu.item.name}
@@ -612,6 +638,13 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
           onClose={() => setMenu(null)}
         />
       ))}
+      <AddSpaceDialog
+        open={addSpaceOpen}
+        onClose={() => setAddSpaceOpen(false)}
+        onCreate={() => chooseAddSpace("create")}
+        onJoin={() => chooseAddSpace("join")}
+        returnFocus={() => !addSpaceFlow.current}
+      />
       <SyncingSpaceDialog accountId={accountId} />
       <PendingJoinStatusHost />      {artTarget !== null && artTarget.accountId === accountId && (
         <FolderArtDialog key={`${accountId}:${artTarget.folderId}`} accountId={accountId} folderId={artTarget.folderId}

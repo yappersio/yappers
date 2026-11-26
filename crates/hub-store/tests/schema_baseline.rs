@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
+use hub_core::ids::{AccountId, DeviceId, PacketId};
 use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, OsEntropy};
 use hub_store::{
     CURRENT_SCHEMA_VERSION, CopiedArchiveMessage, MessageArchiveInsertOutcome, Store, StoreError,
@@ -67,7 +67,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 281] = [
+const EXPECTED_TABLES: [&str; 280] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -344,7 +344,6 @@ const EXPECTED_TABLES: [&str; 281] = [
     "webxdc_update_authors",
     "webxdc_update_cursors",
     "webxdc_dm_pace",
-    "webxdc_host_keys",
     "webxdc_recent_authors",
     "webxdc_pending_updates",
     "webxdc_removed_instances",
@@ -609,7 +608,8 @@ fn a_same_stamp_store_without_the_mini_app_tables_gains_them_and_dm_history_load
     let account = AccountId::from_bytes([7; 32]);
     let peer = AccountId::from_bytes([8; 32]);
     let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
-    let body = hub_core::direct_message::DirectMessage::encode_text("history row", None).unwrap();
+    let body =
+        hub_core::direct_message::DirectMessage::encode_text("history row", None, [4; 16]).unwrap();
     let inserted = store
         .message_archive()
         .admit_copied(
@@ -620,7 +620,7 @@ fn a_same_stamp_store_without_the_mini_app_tables_gains_them_and_dm_history_load
                 sibling_device_generation: 1,
                 peer_account_id: peer,
                 direction: LocalMessageDirection::Incoming,
-                delivery_id: DeliveryId::from_bytes([4; 16]),
+                delivery_id: hub_core::direct_message::dm_delivery_id(peer, &[4; 16]),
                 packet_id: PacketId::from_bytes([5; 32]),
                 created_at_ms: 1_000,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,

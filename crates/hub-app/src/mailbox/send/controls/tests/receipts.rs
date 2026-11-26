@@ -21,7 +21,12 @@ pub(super) async fn round_trip(
                 hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.into(),
             )
             .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("private receipt", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "private receipt",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             now,
             &mut OsEntropy,
         )

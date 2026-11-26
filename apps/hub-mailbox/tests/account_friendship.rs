@@ -125,7 +125,12 @@ impl Client {
                 peer,
                 ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                     .unwrap(),
-                &hub_core::direct_message::DirectMessage::encode_text(text, None).unwrap(),
+                &hub_core::direct_message::DirectMessage::encode_text(
+                    text,
+                    None,
+                    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                )
+                .unwrap(),
                 now(),
                 &mut OsEntropy,
             )

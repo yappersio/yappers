@@ -7,6 +7,7 @@ use hub_core::{
     dm_history::DmHistoryDelete,
     ids::{AccountId, DeliveryId},
     limits::ALLOWED_CLOCK_SKEW_MS,
+    wire::ActivityDirection,
 };
 use hub_crypto::LocalMessageDirection;
 use redb::ReadableTable;
@@ -26,7 +27,7 @@ use super::{
 };
 
 const COPIED_TOMBSTONE_CONTEXT: &str = "hub.message-archive-copied-tombstone.v1";
-const COPIED_TOMBSTONE_BYTES: usize = 2 + AccountId::BYTE_LEN + 8 + CHECKSUM_BYTES;
+const COPIED_TOMBSTONE_BYTES: usize = 2 + 2 * AccountId::BYTE_LEN + 8 + CHECKSUM_BYTES;
 const INCOMING_TIP_BYTES: usize = 17;
 /// The copied-tombstone retention window (ADR 0056 rule 3): each conversation keeps at most
 /// this many rows, the oldest dropped. A sibling page that carries a target message carries
@@ -231,6 +232,8 @@ pub(super) fn rebuild_incoming_tip_and_prefix_in_write(
 #[derive(Clone, Copy)]
 pub(super) struct CopiedTombstone {
     pub peer_account_id: AccountId,
+    /// The account that wrote the deleted message: this account or the peer.
+    pub author_account_id: AccountId,
     pub deleted_at_ms: u64,
 }
 
@@ -238,6 +241,7 @@ fn encode_copied_tombstone(tombstone: CopiedTombstone) -> Vec<u8> {
     let mut encoded = Vec::with_capacity(COPIED_TOMBSTONE_BYTES);
     encoded.extend_from_slice(&1_u16.to_be_bytes());
     encoded.extend_from_slice(tombstone.peer_account_id.as_bytes());
+    encoded.extend_from_slice(tombstone.author_account_id.as_bytes());
     encoded.extend_from_slice(&tombstone.deleted_at_ms.to_be_bytes());
     let digest = checksum(COPIED_TOMBSTONE_CONTEXT, &encoded);
     encoded.extend_from_slice(digest.as_bytes());
@@ -260,6 +264,7 @@ pub(super) fn decode_copied_tombstone(
     }
     let tombstone = CopiedTombstone {
         peer_account_id: AccountId::from_bytes(reader.array()?),
+        author_account_id: AccountId::from_bytes(reader.array()?),
         deleted_at_ms: reader.u64()?,
     };
     if tombstone.deleted_at_ms == 0 || reader.remaining() != 0 {
@@ -305,10 +310,12 @@ pub(super) fn drop_blocked_copied_delete_in_write(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn suppressed_in_write(
     write: &redb::WriteTransaction,
     account: AccountId,
     peer: AccountId,
+    author: AccountId,
     target: DeliveryId,
     created_at_ms: u64,
     observed_now_ms: u64,
@@ -327,7 +334,10 @@ pub(super) fn suppressed_in_write(
         if tombstone.peer_account_id != peer {
             return Err(MessageArchiveStoreError::DeliveryConflict);
         }
-        return Ok(true);
+        // A sibling's delete suppresses only a message of the side that wrote the deleted one.
+        if tombstone.author_account_id == author {
+            return Ok(true);
+        }
     }
     let key = conversation_key(account, peer);
     let floor = write
@@ -410,8 +420,9 @@ pub(super) fn incoming_prefix_time_in_write(
 }
 
 impl MessageArchiveRepository<'_> {
-    /// A trusted sibling's deletion is bound to account/peer/target, even before its original.
-    /// The tombstone records no invented message author or direction.
+    /// A trusted sibling's deletion is bound to account/peer/target and to the side that wrote
+    /// the deleted message, even before its original; it never applies to a message of the
+    /// other side.
     pub fn admit_copied_delete(
         &self,
         account: AccountId,
@@ -474,10 +485,7 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
-        let incoming = record_in_write(write, account, body.target)?
-            .is_some_and(|(message, _)| message.direction() == LocalMessageDirection::Incoming)
-            || tombstone_in_write(write, account, body.target)?
-                .is_some_and(|tombstone| tombstone.author_account_id == peer);
+        let incoming = body.direction == ActivityDirection::RECEIVED;
         let outbox = self.store.outbox();
         let cancelled = if incoming {
             // An incoming target cannot cancel an unrelated own delivery with a colliding id.
@@ -514,20 +522,28 @@ impl MessageArchiveRepository<'_> {
             }
             return Ok(false);
         }
+        // F1/A1: the delete names the side that wrote the deleted message; it never reaches a
+        // message of the other side.
+        let author = if body.direction == ActivityDirection::SENT {
+            account
+        } else {
+            peer
+        };
         let previous = copied_tombstone_in_write(write, account, body.target)?;
         if let Some(tombstone) = previous {
             if tombstone.peer_account_id != peer {
                 return Err(MessageArchiveStoreError::DeliveryConflict);
             }
-            if body.deleted_at_ms <= tombstone.deleted_at_ms {
+            if tombstone.author_account_id != author
+                || body.deleted_at_ms <= tombstone.deleted_at_ms
+            {
                 return Ok(false);
             }
         }
         // PM-16: a delete of the peer's DM is the peer's; written while this account blocked
         // it, it is never applied. One of a DM not held yet is judged once the DM arrives
         // (`drop_blocked_copied_delete_in_write`).
-        if record_in_write(write, account, body.target)?
-            .is_some_and(|(message, _)| message.direction() == LocalMessageDirection::Incoming)
+        if author == peer
             && crate::account_blocks::sent_while_blocked_in_write(
                 write,
                 account,
@@ -537,17 +553,20 @@ impl MessageArchiveRepository<'_> {
         {
             return Ok(false);
         }
-        let mut known_author = None;
+        let mut held = false;
         if let Some((message, bytes)) = record_in_write(write, account, body.target)? {
             if message.peer_account_id() != peer {
                 return Err(MessageArchiveStoreError::DeliveryConflict);
             }
-            known_author = Some(super::changes::author_of(&message));
+            if super::changes::author_of(&message) != author {
+                return Ok(false);
+            }
+            held = true;
             remove_record_in_write(write, &metadata_from_record(&message, bytes))?;
         }
-        if let Some(author_account_id) = known_author {
-            // Preserve an actually known author using the existing native tombstone encoding.
-            // This also keeps incoming/outgoing routing context available on later replays.
+        if held {
+            // The held message's author matches the delete's side: keep it as a native
+            // tombstone, which also keeps the routing context for later replays.
             crate::webxdc_state::delete_for_message_in_write(write, account, body.target)?;
             super::changes::discard_pending_in_write(write, account, peer, body.target)?;
             super::changes::write_tombstone_in_write(
@@ -556,7 +575,7 @@ impl MessageArchiveRepository<'_> {
                 body.target,
                 super::changes::Tombstone {
                     peer_account_id: peer,
-                    author_account_id,
+                    author_account_id: author,
                     deleted_at_ms: body.deleted_at_ms,
                 },
             )?;
@@ -568,6 +587,7 @@ impl MessageArchiveRepository<'_> {
                 delivery_index_key(account, body.target).as_slice(),
                 encode_copied_tombstone(CopiedTombstone {
                     peer_account_id: peer,
+                    author_account_id: author,
                     deleted_at_ms: body.deleted_at_ms,
                 })
                 .as_slice(),
@@ -588,6 +608,7 @@ impl MessageArchiveRepository<'_> {
             previous,
             CopiedTombstone {
                 peer_account_id: peer,
+                author_account_id: author,
                 deleted_at_ms: body.deleted_at_ms,
             },
         )?;

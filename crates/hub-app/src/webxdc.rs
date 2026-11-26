@@ -57,8 +57,7 @@ pub struct WebxdcDeliveredUpdate {
     pub sequence: u64,
     pub seen: Vec<WebxdcSeenUpdate>,
     /// The instance's first update, the carried state it started from (compaction):
-    /// `update.yappers.carry === true`. Ledger order is the keeper's, read from
-    /// `ledger.setListener`, never from an update (contract section 3).
+    /// `update.yappers.carry === true`.
     pub carry: bool,
 }
 

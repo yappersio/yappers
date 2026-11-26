@@ -134,12 +134,7 @@ export const webxdcMessages = {
   roomStart: "Start",
   roomVersion: (version: string) => `Version ${version}`,
   roomSetBy: (name: string, date: string) => `Set by ${name} · ${date}`,
-  roomLedger: "Ledger",
-  roomLedgerTipLabel: "What is a ledger room?",
-  roomLedgerTip:
-    "Every update is kept with who sent it and when. Nobody can remove past updates or start the app over.",
   roomSet: "Set app",
-  roomSetLedger: "Set app as a ledger",
   roomChange: "Change app",
   roomUpdate: "Update app, keep its data",
   roomReplace: "Replace app, start fresh",

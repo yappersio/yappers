@@ -688,7 +688,6 @@
     api: initial.api,
     context: initial.context,
     canWrite: Boolean(initial.canWrite),
-    ledger: Boolean(initial.ledger),
     get storageFull() {
       return storageFull;
     }

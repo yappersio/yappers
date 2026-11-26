@@ -21,7 +21,7 @@ async fn old_room(
         owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, false),
+        &pin_request(&bytes, &published, false),
         2_100,
     )
     .unwrap();

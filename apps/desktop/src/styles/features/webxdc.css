@@ -554,12 +554,6 @@
   color: var(--hub-text-muted);
 }
 
-.hub-scope-webxdc-room.hub-part-ledger {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1);
-}
-
 .hub-scope-webxdc-room.hub-part-start {
   display: grid;
   justify-items: center;
@@ -590,7 +584,7 @@
   gap: var(--hub-space-2);
 }
 
-/* A phone: the app's line wraps under its mark, the ledger badge on its own row. */
+/* A phone: the app's line wraps under its mark. */
 @media (max-width: 480px) {
   .hub-scope-webxdc-room.hub-part-root {
     justify-content: flex-start;
@@ -599,10 +593,6 @@
 
   .hub-scope-webxdc-room.hub-part-app {
     grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .hub-scope-webxdc-room.hub-part-ledger {
-    grid-column: 1 / -1;
   }
 }
 

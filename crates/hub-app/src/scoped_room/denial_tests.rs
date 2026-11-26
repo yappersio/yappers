@@ -24,7 +24,7 @@ use std::{
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
-    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
@@ -1311,4 +1311,63 @@ async fn kicked_device_rejoins_through_a_fresh_invite_over_the_runtimes() {
 
     let _ = bob_runtime.shutdown().await;
     let _ = owner_runtime.shutdown().await;
+}
+
+/// Space red team #2 (regression guard): a fix of a device's past is admitted only when its
+/// author account's accepted authority shows that device removed
+/// (`verify_device_past_fix_provenance`, already on master). A fix of a device the account
+/// never had only costs every member, so it is refused and never stored.
+#[tokio::test]
+async fn a_fix_of_a_device_its_author_never_removed_is_refused() {
+    let owner = TestAccount::create("rt2-fix-owner").await;
+    let member = TestAccount::create("rt2-fix-member").await;
+    let (room_id, _) = room_with_members(&owner, &[&member], 1_000);
+    let authority = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the member's authority");
+    let device_id = DeviceId::from_bytes([0x77; 32]);
+    let action = hub_core::room_scoped_control::RoomDevicePastFixedAction {
+        version: hub_core::wire::WireVersion::new(),
+        subject_account_id: member.account_id(),
+        device_id,
+        device_generation: 1,
+        tops: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    let control =
+        hub_core::room_scoped_control::RoomScopedControlAction::device_past_fixed(&action).unwrap();
+    let fix = governance::sign_device_past_fix(
+        &member.app,
+        &member.device,
+        authoring::space_scope(room_id),
+        &authority,
+        &control,
+        authoring::RemovedDevice {
+            account_id: member.account_id(),
+            device_id,
+            generation: 1,
+            removed_at_ms: 1_500,
+        },
+        &[],
+        2_000,
+    )
+    .expect("sign a fix as a modified client would");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![fix.clone()], Vec::new())
+        .expect("judge the fix");
+    assert!(!report.admitted.contains(&fix.unsigned.operation_id));
+    assert!(
+        report.rejected.iter().any(|rejection| {
+            rejection.operation_id == fix.unsigned.operation_id
+                && rejection.reason
+                    == super::admission::ScopedAdmissionRejectReason::Signature(
+                        hub_room::ScopedSupportSignatureError::DevicePastFixOfActiveDevice,
+                    )
+        }),
+        "{report:?}"
+    );
 }

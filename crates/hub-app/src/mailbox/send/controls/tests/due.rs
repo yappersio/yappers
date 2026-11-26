@@ -20,7 +20,12 @@ pub(super) async fn retry(
                 hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.into(),
             )
             .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("held until due", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "held until due",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             now,
             &mut OsEntropy,
         )

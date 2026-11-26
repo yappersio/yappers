@@ -9,6 +9,7 @@ fn park(f: &Fixture, id: u8) -> (PacketCase, crate::ParkedUnknown) {
         &hub_core::direct_message::DirectMessage::encode_text(
             "a future decoder now understands this",
             None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         )
         .unwrap(),
     );

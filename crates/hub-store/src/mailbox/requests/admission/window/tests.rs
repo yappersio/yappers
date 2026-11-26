@@ -146,28 +146,52 @@ fn view(count: usize) -> (ValidatedAccountViewCheckpoint, AccountId) {
     (view, last)
 }
 
+fn request_id(marker: u8) -> FriendRequestId {
+    FriendRequestId::from_bytes([marker; 16])
+}
+
 #[test]
-fn the_last_inbound_peer_fits_and_pending_peers_cannot_bypass_the_window() {
+fn the_last_inbound_peer_fits_and_a_pending_peer_replaces_its_request() {
     // The rule under a 128-request window, which the fixture's accounts can fill.
     let (below, pending) = view(127);
     assert_eq!(below.pending_inbound_slots(), 127);
     assert!(has_room_within(
         &below,
         AccountId::from_bytes([241; 32]),
+        request_id(241),
         128
     ));
     assert!(
-        !has_room_within(&below, pending, 128),
-        "one pending inbound node keeps room for a local decision"
+        has_room_within(&below, pending, request_id(241), 128),
+        "a renewed request replaces the peer's pending row instead of adding a slot"
+    );
+    let current = below
+        .checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == pending)
+        .and_then(|contact| contact.request_id)
+        .unwrap();
+    assert!(
+        !has_room_within(&below, pending, current, 128),
+        "the row already counted here leaves no room for a second copy"
     );
     let (full, existing) = view(128);
     assert_eq!(full.pending_inbound_slots(), 128);
     assert!(!has_room_within(
         &full,
         AccountId::from_bytes([241; 32]),
+        request_id(241),
         128
     ));
-    assert!(!has_room_within(&full, existing, 128));
+    assert!(has_room_within(&full, existing, request_id(241), 128));
     // Owner 2026-11-22: 128 unanswered requests no longer turn a distinct sender away.
-    assert!(has_room(&full, AccountId::from_bytes([241; 32])));
+    assert!(has_room(
+        &full,
+        AccountId::from_bytes([241; 32]),
+        request_id(241)
+    ));
 }

@@ -374,6 +374,10 @@ pub fn database_space(state: &DesktopState) -> Result<DatabaseSpace, String> {
     state.swarm_database_space()
 }
 
+pub use hub_app::swarm_hooks::{
+    DmTransferPath, SwarmSample, dm_transfer_path, reset_dm_transfer_path, start_swarm_trace,
+    swarm_trace,
+};
 pub use hub_app::{ScopedAttachmentRetryStats, ScopedAttachmentServeStats};
 
 /// How the device answered the Space file permits it served, and what its
@@ -382,6 +386,32 @@ pub fn attachment_stats(
     state: &DesktopState,
 ) -> (ScopedAttachmentServeStats, ScopedAttachmentRetryStats) {
     state.swarm_attachment_stats()
+}
+
+/// One attachment download running now, for the speed probe's first-byte and
+/// progress samples (`DesktopState::attachment_download_progress`).
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub kind: String,
+    pub id: String,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// The attachment downloads running now and how far each got.
+pub async fn attachment_download_progress(state: &DesktopState) -> Vec<DownloadProgress> {
+    state
+        .attachment_download_progress()
+        .await
+        .into_iter()
+        .map(|progress| DownloadProgress {
+            kind: progress.kind.to_owned(),
+            id: progress.id,
+            received_bytes: progress.received_bytes,
+            total_bytes: progress.total_bytes,
+        })
+        .collect()
 }
 
 /// Saves a downloaded Space file into `destination_parent`, as
@@ -490,7 +520,6 @@ pub async fn webxdc_set_room_app(
             name: "Probe room".to_owned(),
             icon_hash: None,
             reset_state,
-            ledger: false,
         })
         .await
 }

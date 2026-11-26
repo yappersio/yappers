@@ -2957,6 +2957,17 @@ fn unknown_lane_operations_are_stored_so_the_lane_stays_whole() {
         );
     }
     assert_index_rebuilds(&owner, room_id, "unknown lane operations");
+    // The joint fold agrees: both are admitted, neither is refused.
+    let fold = authoring::fetch_channel_content_state(&owner.app, room_id, channel_id)
+        .expect("fold the channel's content");
+    for operation_id in ids {
+        assert_eq!(
+            fold.rejection_reason(operation_id),
+            None,
+            "{operation_id:?}"
+        );
+        assert!(fold.is_admitted(operation_id), "{operation_id:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -92,6 +92,11 @@ pub use connection_observer::{
     ConnectedEndpointObservation, EndpointConnectionSnapshot, direct_live_connections,
     endpoint_connection_snapshot,
 };
+#[cfg(feature = "swarm-hooks")]
+pub use connection_observer::{
+    EndpointConnectionRoute, EndpointHomeRelay, endpoint_connection_route,
+    endpoint_connection_route_to, endpoint_home_relays,
+};
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
 };

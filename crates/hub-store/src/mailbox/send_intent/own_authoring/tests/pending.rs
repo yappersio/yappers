@@ -17,12 +17,17 @@ fn source(f: &Fixture) -> DmSiblingCarrierIntent {
         f.local.manifest(),
         f.peer.manifest(),
         metadata(
-            DeliveryId::from_bytes([225; 16]),
+            crate::dm_id_fixtures::bound_id(f.local.account(), 225),
             1,
             1000,
             hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
         ),
-        &hub_core::direct_message::DirectMessage::encode_text("deferred source", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "deferred source",
+            None,
+            crate::dm_id_fixtures::fixture_salt(225),
+        )
+        .unwrap(),
         &mut Entropy(225),
     )
     .unwrap();
@@ -32,7 +37,12 @@ fn source(f: &Fixture) -> DmSiblingCarrierIntent {
         f.local.account(),
         LocalMessageDirection::Outgoing,
         &packet,
-        &hub_core::direct_message::DirectMessage::encode_text("deferred source", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "deferred source",
+            None,
+            crate::dm_id_fixtures::fixture_salt(225),
+        )
+        .unwrap(),
         1000,
         &mut Entropy(226),
     )

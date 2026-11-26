@@ -27,7 +27,12 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
     let pending_before = pending_identity_set(&app);
     let archive_before = archive_identity_set(&app, account_id, peer_account_id);
     let text = "queued before later retry proof failure";
-    let payload = DirectMessage::encode_text(text, None).unwrap();
+    let payload = DirectMessage::encode_text(
+        text,
+        None,
+        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+    )
+    .unwrap();
 
     let delivery: hub_store::OutboxDelivery = app
         .friend_packet_authoring()
@@ -221,6 +226,7 @@ async fn later_retry_without_a_route_card_uses_current_authority_and_entropy_err
             &hub_core::direct_message::DirectMessage::encode_text(
                 "current authority without route card",
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             3_500,
@@ -265,7 +271,7 @@ async fn later_retry_without_a_route_card_uses_current_authority_and_entropy_err
         entropy_fixture.local_account_id(),
         entropy_fixture.peer_account_id(),
     );
-    let mut entropy = FailOnThirdEntropy { calls: 0 };
+    let mut entropy = FailOnSecondEntropy { calls: 0 };
     let entropy_error = entropy_fixture
         .app
         .friend_packet_authoring()
@@ -281,6 +287,7 @@ async fn later_retry_without_a_route_card_uses_current_authority_and_entropy_err
             &hub_core::direct_message::DirectMessage::encode_text(
                 "entropy precommit failure",
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             3_600,
@@ -296,7 +303,7 @@ async fn later_retry_without_a_route_card_uses_current_authority_and_entropy_err
         ),
         "unexpected authoring failure: {entropy_error:?}"
     );
-    assert_eq!(entropy.calls, 3);
+    assert_eq!(entropy.calls, 2);
     assert_eq!(pending_identity_set(&entropy_fixture.app), entropy_pending);
     assert_eq!(
         archive_identity_set(

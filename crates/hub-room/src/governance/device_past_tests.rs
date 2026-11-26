@@ -451,7 +451,7 @@ fn a_prune_of_content_to_come_is_refused() {
         &state,
         forever,
         GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::InvalidPayload,
+            ScopedRejectReason::PruneCutoffAfterSigning,
         )),
     );
 }
@@ -583,4 +583,36 @@ fn a_mask_loss_backdated_to_the_genesis_is_refused() {
         verdict(&evaluator, backdated),
         GovernanceVerdict::Reject(_)
     ));
+}
+
+/// Space red team #2: one author device's fixes of one removed device's past have effect up to
+/// `ROOM_DEVICE_PAST_FIXES_PER_DEVICE`, counted over each fix's causal past; a further fix has
+/// no effect and adds no state, so no member grows every member's state without bound.
+/// The fold agrees on every verdict.
+#[test]
+fn fixes_of_one_device_past_the_bound_have_no_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 81, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut fixes = Vec::new();
+    let mut last = vec![member, third];
+    for _ in 0..=hub_core::limits::ROOM_DEVICE_PAST_FIXES_PER_DEVICE {
+        let fix = fix_past(&mut story, 0, 1, Vec::new(), last);
+        last = vec![fix];
+        fixes.push(fix);
+    }
+    let evaluator = evaluate(&story.inputs());
+    let state = fold(&story);
+    let (kept, over) = fixes.split_at(hub_core::limits::ROOM_DEVICE_PAST_FIXES_PER_DEVICE);
+    for fix in kept {
+        assert_verdict_matches_fold(&evaluator, &state, *fix, GovernanceVerdict::Effective);
+    }
+    for fix in over {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            *fix,
+            no_effect(ScopedRejectReason::DevicePastFixesFull),
+        );
+    }
 }

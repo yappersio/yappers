@@ -183,52 +183,6 @@ pub enum WebxdcStorageError {
     InvalidEncoding,
 }
 
-/// A Yapps host key (contract 4.1, `host_key`): the X25519 key pair requests to an instance's
-/// host are sealed to. The pinning account's device generates it fresh for a ledger or host
-/// pin and keeps the secret sealed in its own store; the authority's other devices receive it
-/// in an `APP_HOST_KEY` record.
-pub struct AppHostSecret {
-    public: [u8; 32],
-    secret: Zeroizing<[u8; 32]>,
-}
-
-impl fmt::Debug for AppHostSecret {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("AppHostSecret([REDACTED])")
-    }
-}
-
-impl AppHostSecret {
-    /// A fresh key pair from `entropy`.
-    pub fn generate(entropy: &mut impl EntropySource) -> Result<Self, crate::CryptoError> {
-        let mut ikm = Zeroizing::new([0_u8; 32]);
-        entropy.fill(&mut ikm[..])?;
-        let (public, secret) = crate::provider::x25519_keypair_from_ikm(&ikm);
-        Ok(Self { public, secret })
-    }
-
-    /// The key pair whose public key is `public` and secret `secret`, as stored.
-    #[must_use]
-    pub fn from_parts(public: [u8; 32], secret: [u8; 32]) -> Self {
-        Self {
-            public,
-            secret: Zeroizing::new(secret),
-        }
-    }
-
-    /// The public key a pin names.
-    #[must_use]
-    pub const fn public_key(&self) -> [u8; 32] {
-        self.public
-    }
-
-    /// The secret, for sealing at rest or wrapping for another device of the authority.
-    #[must_use]
-    pub fn secret_bytes(&self) -> &[u8; 32] {
-        &self.secret
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

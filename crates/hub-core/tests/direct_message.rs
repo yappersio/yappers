@@ -36,9 +36,13 @@ fn vector_in(source: &str, name: &str) -> Vec<u8> {
         .collect()
 }
 
+/// The id salt every vector carries (A1).
+const SALT: [u8; 16] = [0x5a; 16];
+
 fn message(target: Option<u8>, text: &str) -> DirectMessage {
     DirectMessage {
         version: WireVersion::new(),
+        id_salt: SALT,
         reply_to: target.map(|target| DeliveryId::from_bytes([target; 16])),
         text: DirectMessageText::new(text.to_owned()).unwrap(),
         ext: Default::default(),
@@ -68,11 +72,12 @@ fn message_vectors_round_trip_at_the_character_and_byte_bounds() {
     }
     assert!(encode_canonical_body(&maximum).unwrap().len() <= DIRECT_MESSAGE_BYTES);
     assert_eq!(
-        DirectMessage::encode_text("on my way", None).unwrap(),
+        DirectMessage::encode_text("on my way", None, SALT).unwrap(),
         vector("message.plain")
     );
     assert_eq!(
-        DirectMessage::encode_text("on my way", Some(DeliveryId::from_bytes([5; 16]))).unwrap(),
+        DirectMessage::encode_text("on my way", Some(DeliveryId::from_bytes([5; 16])), SALT)
+            .unwrap(),
         vector("message.reply")
     );
 }
@@ -80,8 +85,10 @@ fn message_vectors_round_trip_at_the_character_and_byte_bounds() {
 #[test]
 fn message_rejects_a_zero_target_and_an_empty_text() {
     assert!(encode_canonical_body(&message(Some(0), "hello")).is_err());
-    assert!(DirectMessage::encode_text("", None).is_err());
-    assert!(DirectMessage::encode_text(&"d".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1), None).is_err());
+    assert!(DirectMessage::encode_text("", None, SALT).is_err());
+    assert!(
+        DirectMessage::encode_text(&"d".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1), None, SALT).is_err()
+    );
     assert!(DirectMessageText::new("d".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1)).is_err());
 }
 
@@ -99,7 +106,7 @@ fn a_received_text_over_the_author_limit_decodes() {
 fn a_text_over_the_byte_bound_is_refused() {
     let byte_bound = DIRECT_MESSAGE_TEXT_BYTES;
     let encoded = encode_canonical_body(&message(None, &"a".repeat(byte_bound))).unwrap();
-    // Version, the `Some` tag, then the two-byte string length.
+    // Version, the id salt, the `None` tag, then the string length.
     let mut over = encoded.clone();
     let mut length = Vec::new();
     let mut value = byte_bound + 1;
@@ -112,7 +119,7 @@ fn a_text_over_the_byte_bound_is_refused() {
         }
         length.push(byte | 0x80);
     }
-    over.splice(2..4, length);
+    over.splice(18..20, length);
     over.push(b'a');
     assert!(decode_canonical_body::<DirectMessage>(&over).is_err());
 }
@@ -129,12 +136,12 @@ fn message_rejects_unknown_version_critical_fields_and_noncanonical_or_truncated
     assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
 
     let mut bad = raw.clone();
-    bad[2..18].fill(0);
+    bad[18..34].fill(0);
     assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
 
     // An `Option` tag other than 0 or 1 is no DM.
     let mut bad = raw.clone();
-    bad[1] = 2;
+    bad[17] = 2;
     assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
 
     for end in 0..raw.len() {
@@ -189,6 +196,7 @@ fn attachments(
 ) -> DirectMessageAttachments {
     DirectMessageAttachments {
         version: WireVersion::new(),
+        id_salt: SALT,
         reply_to: reply_to.map(|target| DeliveryId::from_bytes([target; 16])),
         text: DirectMessageAttachmentsText::new(text.to_owned()).unwrap(),
         attachments: BoundedVec::new(files).unwrap(),
@@ -589,6 +597,7 @@ fn a_poll_marker_keeps_the_fallback_readable_to_an_older_decoder() {
     let text = poll_fallback_text("Lunch?");
     let value = DirectMessage {
         version: WireVersion::new(),
+        id_salt: SALT,
         reply_to: None,
         text: DirectMessageText::new(text.clone()).unwrap(),
         ext: DirectMessageExt {
@@ -599,7 +608,9 @@ fn a_poll_marker_keeps_the_fallback_readable_to_an_older_decoder() {
         },
     };
     let encoded = encode_canonical_body(&value).unwrap();
-    let mut expected = vec![1, 0, u8::try_from(text.len()).unwrap()];
+    let mut expected = vec![1];
+    expected.extend(SALT);
+    expected.extend([0, u8::try_from(text.len()).unwrap()]);
     expected.extend(text.as_bytes());
     expected.extend([3, 8, 1, 1]);
     assert_eq!(encoded, expected);
@@ -612,12 +623,14 @@ fn a_poll_marker_keeps_the_fallback_readable_to_an_older_decoder() {
     #[derive(serde::Deserialize)]
     struct OldDirectMessage {
         version: WireVersion,
+        id_salt: [u8; 16],
         reply_to: Option<DeliveryId>,
         text: String,
         ext: hub_core::codec::OpaqueExtensions,
     }
     let old: OldDirectMessage = postcard::from_bytes(&encoded).unwrap();
     assert_eq!(old.version.code(), WireVersion::new().code());
+    assert_eq!(old.id_salt, SALT);
     assert_eq!(old.reply_to, None);
     assert_eq!(old.text, text);
     assert_eq!(
@@ -826,6 +839,7 @@ fn gif() -> hub_core::giphy::GiphyGif {
 fn gif_message(target: Option<u8>) -> DirectMessageGif {
     DirectMessageGif {
         version: WireVersion::new(),
+        id_salt: SALT,
         reply_to: target.map(|target| DeliveryId::from_bytes([target; 16])),
         gif: gif(),
         ext: Default::default(),
@@ -877,4 +891,31 @@ fn print_direct_message_gif_vectors() {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A1: a message-creating DM's delivery id commits to its author and the body's salt, so
+/// the same salt under the other side's account names another delivery.
+#[test]
+fn a_message_delivery_id_is_bound_to_its_author_and_salt() {
+    use hub_core::ids::AccountId;
+    let author = AccountId::from_bytes([1; 32]);
+    let other = AccountId::from_bytes([2; 32]);
+    let id = dm_delivery_id(author, &SALT);
+    assert_eq!(id, dm_delivery_id(author, &SALT));
+    assert_ne!(id, dm_delivery_id(other, &SALT));
+    assert_ne!(id, dm_delivery_id(author, &[0x5b; 16]));
+    let text = DirectMessage::encode_text("on my way", None, SALT).unwrap();
+    assert_eq!(
+        bound_delivery_id(DIRECT_MESSAGE_CONTENT_TYPE, author, &text).unwrap(),
+        Some(id)
+    );
+    let gif = encode_canonical_body(&gif_message(None)).unwrap();
+    assert_eq!(
+        bound_delivery_id(DIRECT_MESSAGE_GIF_CONTENT_TYPE, other, &gif).unwrap(),
+        Some(dm_delivery_id(other, &SALT))
+    );
+    assert_eq!(
+        bound_delivery_id(DIRECT_MESSAGE_DELETE_CONTENT_TYPE, author, &text).unwrap(),
+        None
+    );
 }

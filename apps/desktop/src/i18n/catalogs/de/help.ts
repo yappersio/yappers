@@ -264,10 +264,6 @@ export const helpMessages = {
           q: "Wenn sich die App des Raums ändert",
           a: "Aktualisieren behält die Daten aller. Ersetzen startet die App neu, sodass nicht mehr angezeigt wird, was alle zuvor getan haben.",
         },
-        ledger: {
-          q: "Wenn ein Raum ein Ledger ist",
-          a: "Jede Aktualisierung wird mit Absender und Zeitpunkt aufbewahrt. Niemand kann frühere Aktualisierungen entfernen oder die App neu starten.",
-        },
         appArriving: {
           q: "Wenn die App eines Raums noch unterwegs ist",
           a: "Jedes Gerät prüft, ob die App-Datei zu der festgelegten passt, damit alle dieselbe App ausführen. Sie kommt mit dem Raum.",

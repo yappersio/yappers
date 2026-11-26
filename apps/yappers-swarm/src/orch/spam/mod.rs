@@ -412,6 +412,7 @@ impl Spam {
         let slot = self.fleet.slot(&self.device(account));
         let before = slot
             .as_ref()
+            .filter(|slot| !slot.is_remote())
             .map(|slot| slot.pid())
             .and_then(|pid| sample_process(pid).map(|sample| (pid, sample.cpu_ms)));
         let result = self.call(account, cmd, args, timeout).await;
@@ -1111,6 +1112,9 @@ impl Spam {
                 let Some(slot) = self.fleet.slot(device) else {
                     continue;
                 };
+                if slot.is_remote() {
+                    continue;
+                }
                 let pid = slot.pid();
                 if let Some(sample) = sample_process(pid) {
                     samples.push(record::ProcSample {

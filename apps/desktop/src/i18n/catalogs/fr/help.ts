@@ -264,10 +264,6 @@ export const helpMessages = {
           q: "Si l'appli de la salle change",
           a: "Mettre à jour conserve les données de tout le monde. Remplacer repart de zéro, donc ce que chacun a fait avant n'apparaît plus.",
         },
-        ledger: {
-          q: "Si une salle est un registre",
-          a: "Chaque mise à jour est conservée avec son auteur et son heure. Personne ne peut retirer les mises à jour passées ni relancer l'appli.",
-        },
         appArriving: {
           q: "Si l'appli d'une salle est encore en route",
           a: "Chaque appareil vérifie que le fichier de l'appli correspond à celui qui a été défini, pour que tout le monde fasse tourner la même. Elle arrive avec la salle.",

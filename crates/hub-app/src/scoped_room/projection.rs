@@ -789,6 +789,10 @@ pub enum ScopedMessageContent {
     /// same "pending content, not errors" boundary this module already
     /// draws for [`Self::KeyPending`]/[`Self::ContentPending`].
     Malformed,
+    /// Forward behaviour: the body decodes as a newer Yappers' (a critical field or kind this
+    /// build does not know). It is kept as admitted and shows after an update; until then the
+    /// reader sees "this message needs a newer version of Yappers".
+    NeedsNewerVersion,
 }
 
 /// One attachment's binding, read back out of a decoded
@@ -1095,6 +1099,8 @@ pub(super) enum MessageBodyRead {
     ContentPending,
     KeyPending,
     Malformed,
+    /// A newer Yappers wrote it ([`ScopedMessageContent::NeedsNewerVersion`]).
+    NeedsNewerVersion,
 }
 
 /// B5/P2: where an after-read starts, and the channel's change counter when the reader's page was
@@ -2633,7 +2639,8 @@ impl ScopedRoomUseCases {
                 MessageBodyRead::Opened(body) => *body,
                 MessageBodyRead::ContentPending
                 | MessageBodyRead::KeyPending
-                | MessageBodyRead::Malformed => return Ok(Some(facts)),
+                | MessageBodyRead::Malformed
+                | MessageBodyRead::NeedsNewerVersion => return Ok(Some(facts)),
             };
         facts.member_refs = body
             .payload
@@ -2977,6 +2984,9 @@ impl ScopedRoomUseCases {
             }
             MessageBodyRead::KeyPending => return unopened(ScopedMessageContent::KeyPending),
             MessageBodyRead::Malformed => return unopened(ScopedMessageContent::Malformed),
+            MessageBodyRead::NeedsNewerVersion => {
+                return unopened(ScopedMessageContent::NeedsNewerVersion);
+            }
         };
         let reply_target = body.reply_to.map(|reply| reply.target_operation_id);
         let payload: ChannelMessagePayload = body.payload;
@@ -3077,7 +3087,8 @@ impl ScopedRoomUseCases {
                 MessageBodyRead::Opened(original) => Box::new(shown_revision(*original, *body)),
                 MessageBodyRead::ContentPending
                 | MessageBodyRead::KeyPending
-                | MessageBodyRead::Malformed => body,
+                | MessageBodyRead::Malformed
+                | MessageBodyRead::NeedsNewerVersion => body,
             },
         ))
     }
@@ -3176,6 +3187,11 @@ impl ScopedRoomUseCases {
         )?;
         Ok(match ChannelMessageBody::decode(&plaintext) {
             Ok(body) => MessageBodyRead::Opened(Box::new(body)),
+            // "Unknown is never malformed" (codec.rs): a newer build's message waits for an
+            // update instead of reading as broken.
+            Err(hub_core::codec::CanonicalWireError::Unknown(_)) => {
+                MessageBodyRead::NeedsNewerVersion
+            }
             Err(_) => MessageBodyRead::Malformed,
         })
     }

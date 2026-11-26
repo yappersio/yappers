@@ -10,7 +10,7 @@ const buddy = {
 };
 const status = {
   importPending: false, ownBackup: null, buddies: [buddy], enabled: true,
-  waitingForUnlock: false, heldForOthers: 0, heldBytes: 0, unverified: true, oldBackupsKept: false,
+  waitingForUnlock: false, heldForOthers: 0, heldBytes: 0, unverified: true,
 };
 
 it.each(["verifiedAtMs", "holdingBytes"])("rejects a buddy missing %s", async (field) => {

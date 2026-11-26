@@ -134,12 +134,7 @@ export const webxdcMessages = {
   roomStart: "Démarrer",
   roomVersion: (version: string) => `Version ${version}`,
   roomSetBy: (name: string, date: string) => `Défini par ${name} · ${date}`,
-  roomLedger: "Registre",
-  roomLedgerTipLabel: "Qu'est-ce qu'une salle registre ?",
-  roomLedgerTip:
-    "Chaque mise à jour est conservée avec son auteur et son heure. Personne ne peut retirer les mises à jour passées ni relancer l'appli.",
   roomSet: "Définir l'appli",
-  roomSetLedger: "Définir l'appli comme registre",
   roomChange: "Changer d'appli",
   roomUpdate: "Mettre l'appli à jour, garder ses données",
   roomReplace: "Remplacer l'appli, repartir de zéro",

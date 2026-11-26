@@ -134,6 +134,7 @@ impl PreparedDirectMessage {
             Self::Delete(change) => Ok(MessageArchiveHistoryEntry::Delete {
                 history_seq,
                 peer_account_id: change.peer_account_id,
+                author_account_id: change.author_account_id,
                 target: change.target,
                 deleted_at_ms: change.deleted_at_ms,
             }),
@@ -823,6 +824,7 @@ fn apply_prepared_in_write(
             write,
             message.account_id,
             message.peer_account_id,
+            super::changes::author_of(message),
             message.delivery_id,
             message.created_at_ms,
             message.admitted_at_ms,
@@ -921,6 +923,7 @@ fn apply_prepared_in_write(
         write,
         message.account_id,
         message.peer_account_id,
+        super::changes::author_of(message),
         message.delivery_id,
         message.created_at_ms,
         message.admitted_at_ms,
@@ -1393,7 +1396,7 @@ struct ArchiveBody<'plaintext> {
 type ArchiveWebxdc = (
     hub_core::webxdc::WebxdcAppMeta,
     hub_core::direct_message::DirectMessageAttachment,
-    Option<hub_core::webxdc_records::AppModeMeta>,
+    Option<hub_core::webxdc_records::AppMode>,
     Option<(
         hub_core::webxdc_records::AppCarryRef,
         hub_core::ids::DeviceId,
@@ -1442,9 +1445,14 @@ fn validate_admission<'plaintext>(
     admitted_at_ms: u64,
 ) -> Result<(AccountId, ArchiveBody<'plaintext>), MessageArchiveStoreError> {
     let peer = validate_envelope(device, account_id, direction, envelope, admitted_at_ms)?;
+    let author = match direction {
+        LocalMessageDirection::Outgoing => account_id,
+        LocalMessageDirection::Incoming => peer,
+    };
     let body = archive_body(
         envelope.content_type.as_str(),
         envelope.delivery_id,
+        author,
         plaintext,
     )?;
     Ok((peer, body))
@@ -1493,18 +1501,30 @@ fn validate_envelope(
     Ok(peer)
 }
 
-/// The body checks every admission runs, from a packet or a sibling: what a DM of
-/// `content_type` delivered as `delivery_id` seals from its `plaintext`.
+/// The body checks every admission runs, from a packet, a mailbox copy, a sibling or a
+/// friend's share: what a DM of `content_type` delivered as `delivery_id` and written by
+/// `author` seals from its `plaintext`. A1: the delivery id must be the one `author`'s
+/// salt in the body commits to, so no account's message is admitted under an id of the
+/// other side of the conversation.
 fn archive_body<'plaintext>(
     content_type: &str,
     delivery_id: DeliveryId,
+    author: AccountId,
     plaintext: &'plaintext [u8],
 ) -> Result<ArchiveBody<'plaintext>, MessageArchiveStoreError> {
+    let bound = |id_salt: &hub_core::direct_message::DeliveryIdSalt| {
+        if hub_core::direct_message::dm_delivery_id(author, id_salt) == delivery_id {
+            Ok(())
+        } else {
+            Err(MessageArchiveStoreError::DeliveryIdNotBound)
+        }
+    };
     // Each body's own shape check holds its text to the character limit.
     let body = match content_type {
         DIRECT_MESSAGE_CONTENT_TYPE => {
             let message = decode_canonical_body::<DirectMessage>(plaintext)
                 .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            bound(&message.id_salt)?;
             if message.reply_to == Some(delivery_id) {
                 return Err(MessageArchiveStoreError::InvalidPlaintext);
             }
@@ -1519,6 +1539,7 @@ fn archive_body<'plaintext>(
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => {
             let attachments = decode_canonical_body::<DirectMessageAttachments>(plaintext)
                 .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            bound(&attachments.id_salt)?;
             if attachments.reply_to == Some(delivery_id) {
                 return Err(MessageArchiveStoreError::InvalidPlaintext);
             }
@@ -1551,6 +1572,7 @@ fn archive_body<'plaintext>(
         DIRECT_MESSAGE_GIF_CONTENT_TYPE => {
             let gif = decode_canonical_body::<DirectMessageGif>(plaintext)
                 .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            bound(&gif.id_salt)?;
             if gif.reply_to == Some(delivery_id) {
                 return Err(MessageArchiveStoreError::InvalidPlaintext);
             }
@@ -1606,9 +1628,7 @@ fn prepared_webxdc(
             author_device: device,
             applied: false,
         }),
-        ..mode.map_or_else(crate::WebxdcMode::default, |mode| {
-            crate::WebxdcMode::of(mode.flags, mode.host_key)
-        })
+        ..crate::WebxdcMode::of(mode.unwrap_or_default())
     };
     Some(PreparedWebxdcInstance {
         account: account_id,

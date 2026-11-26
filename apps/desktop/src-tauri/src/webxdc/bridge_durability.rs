@@ -144,6 +144,10 @@ pub(crate) async fn webxdc_compact_room(
         .webxdc_instance(account, &instance)
         .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
         .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+    // The guard cannot read the chat from an instance id: the handler checks the lock itself.
+    if state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record)) {
+        return Err(CommandError::from_code("chat_locked"));
+    }
     let hub_store::WebxdcPlace::AppRoom {
         room_id,
         channel_id,

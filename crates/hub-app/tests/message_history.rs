@@ -61,7 +61,7 @@ struct PacketRole {
 
 struct PatternEntropy(u8);
 
-struct FailOnThirdEntropy {
+struct FailOnSecondEntropy {
     calls: usize,
 }
 
@@ -73,10 +73,12 @@ impl EntropySource for PatternEntropy {
     }
 }
 
-impl EntropySource for FailOnThirdEntropy {
+impl EntropySource for FailOnSecondEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
         self.calls += 1;
-        if self.calls == 3 {
+        // The intent seed is the first draw; a bound DM's id draws nothing (A1), so the second
+        // is the outbox nonce, before anything is written.
+        if self.calls == 2 {
             return Err(EntropyError::Unavailable);
         }
         destination.fill(u8::try_from(self.calls).unwrap());
@@ -178,7 +180,12 @@ impl Fixture {
     fn send_outgoing(&self, text: &str, now_ms: u64, entropy: u8) {
         self.send_outgoing_as(
             DIRECT_MESSAGE_CONTENT_TYPE,
-            &DirectMessage::encode_text(text, None).unwrap(),
+            &DirectMessage::encode_text(
+                text,
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             now_ms,
             entropy,
         );
@@ -203,7 +210,12 @@ impl Fixture {
         self.receive_from(
             &self.peer,
             DIRECT_MESSAGE_CONTENT_TYPE,
-            &DirectMessage::encode_text(text, None).unwrap(),
+            &DirectMessage::encode_text(
+                text,
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             marker,
             now_ms,
         )
@@ -279,12 +291,19 @@ impl Fixture {
             kind,
             payload_class,
         } = role;
+        // A1: a message-creating DM carries the sender's salt for this marker and its bound id.
+        let delivery_id = hub_store::dm_id_fixtures::fixture_delivery(
+            sender.root.account_id(),
+            content_type,
+            [marker; 16],
+        );
+        let payload = &hub_store::dm_id_fixtures::salted(delivery_id, content_type, payload);
         let packet = encrypt_packet(
             &sender.device,
             &sender.manifest,
             &self.local.manifest,
             PacketMetadata {
-                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                delivery_id,
                 delivery_revision: 0,
                 packet_seq: u64::from(marker),
                 created_at_ms: now_ms,
@@ -338,6 +357,7 @@ fn conversation(fixture: &Fixture) -> Vec<ConversationMessage> {
 fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
     encode_canonical_body(&DirectMessage {
         version: WireVersion::new(),
+        id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         reply_to: Some(reply_to),
         text: DirectMessageText::new(text.to_owned()).unwrap(),
         ext: Default::default(),
@@ -348,6 +368,7 @@ fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
 fn gif(reply_to: Option<DeliveryId>) -> DirectMessageGif {
     DirectMessageGif {
         version: WireVersion::new(),
+        id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         reply_to,
         gif: GiphyGif {
             id: GiphyGifId::parse("abc123").unwrap(),
@@ -372,6 +393,7 @@ fn gif_body(reply_to: Option<DeliveryId>) -> Vec<u8> {
 fn picture_body(fixture: &Fixture) -> Vec<u8> {
     encode_canonical_body(&DirectMessageAttachments {
         version: WireVersion::new(),
+        id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         reply_to: None,
         text: DirectMessageAttachmentsText::new(String::new()).unwrap(),
         attachments: BoundedVec::new(vec![DirectMessageAttachment {

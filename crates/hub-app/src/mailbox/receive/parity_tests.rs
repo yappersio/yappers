@@ -129,7 +129,12 @@ async fn ordinary_mailbox_text_delete_commits_without_waking_file_cleanup() {
         1,
         96,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("delete this message", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "delete this message",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     let delete = message_copies(
         &f,
@@ -138,7 +143,7 @@ async fn ordinary_mailbox_text_delete_commits_without_waking_file_cleanup() {
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
         &encode_canonical_body(&DirectMessageDelete {
             version: WireVersion::new(),
-            target: DeliveryId::from_bytes([96; 16]),
+            target: hub_store::dm_id_fixtures::bound_id(f.peer.account(), 96),
             ext: Default::default(),
         })
         .unwrap(),

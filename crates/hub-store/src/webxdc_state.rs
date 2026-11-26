@@ -131,14 +131,13 @@ pub struct WebxdcCarry {
 }
 
 /// An instance's mode as its place names it (Yapps contract section 1): the app room pin's
-/// flags and host key, or the instance message's `app_mode`; the carried state it starts
-/// from; and whether this build can run it at all.
+/// `mode`, or the instance message's `app_mode`; the carried state it starts from; and
+/// whether this build can run it at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebxdcMode {
-    /// `hub_core::room_app_controls::RoomChannelAppFlags` bits: 0 shared, 1 ledger, 2 host.
-    pub flags: u8,
-    /// The key requests to the host are sealed to (host and ledger instances in a channel).
-    pub host_key: Option<[u8; 32]>,
+    /// The `hub_core::webxdc_records::AppMode` code: 0 is the shared-state app, the only one
+    /// this build runs; any other is kept and shown as needing a newer Yappers.
+    pub mode: u8,
     pub carry: Option<WebxdcCarry>,
     /// Y7 (review 5.10): the instance names a mode, or holds an update, this build cannot
     /// read. Its unknown updates stay queued; the host says the app needs a newer Yappers.
@@ -146,24 +145,19 @@ pub struct WebxdcMode {
 }
 
 impl WebxdcMode {
-    /// The mode of flags `flags` with host key `host_key`: a flag this build does not know
-    /// marks the instance as needing a newer Yappers.
+    /// The instance in mode `mode`, with no carried state yet.
     #[must_use]
-    pub fn of(
-        flags: hub_core::room_app_controls::RoomChannelAppFlags,
-        host_key: Option<[u8; 32]>,
-    ) -> Self {
+    pub const fn of(mode: hub_core::webxdc_records::AppMode) -> Self {
         Self {
-            flags: flags.bits(),
-            host_key,
+            mode: mode.code(),
             carry: None,
-            needs_newer_app: !flags.is_known(),
+            needs_newer_app: false,
         }
     }
 
     #[must_use]
-    pub const fn flags(&self) -> hub_core::room_app_controls::RoomChannelAppFlags {
-        hub_core::room_app_controls::RoomChannelAppFlags::from_bits(self.flags)
+    pub const fn mode(&self) -> hub_core::webxdc_records::AppMode {
+        hub_core::webxdc_records::AppMode::from_code(self.mode)
     }
 
     /// Whether the instance waits for its carried state before it delivers anything.
@@ -262,16 +256,13 @@ impl WebxdcInstance {
         )
     }
 
-    /// Whether the instance is an app room in ledger mode.
+    /// Forward behaviour (docs/design/webxdc-extensions.md): whether this build runs the
+    /// instance. 0.0.2 runs only the shared-state mode; an instance in any other mode, or one
+    /// naming a field or update this build cannot read (`needs_newer_app`), is kept with its
+    /// updates and shows "needs a newer version" instead of running.
     #[must_use]
-    pub const fn is_ledger(&self) -> bool {
-        matches!(self.place, WebxdcPlace::AppRoom { .. }) && self.mode.flags().is_ledger()
-    }
-
-    /// Whether the instance is in host mode: only its authority writes state.
-    #[must_use]
-    pub const fn is_host_mode(&self) -> bool {
-        self.mode.flags().is_host()
+    pub const fn runs_in_this_build(&self) -> bool {
+        !self.mode.needs_newer_app && self.mode.mode().is_supported()
     }
 
     /// HUNT-apps-6: whether the instance id is the one its place derives: a DM's from its
@@ -987,14 +978,6 @@ fn replay_pending_updates(
     Ok(())
 }
 
-/// `account(32) || host public key(32)`: one host key row.
-fn host_key_row(account: AccountId, public: &[u8; 32]) -> [u8; 64] {
-    let mut key = [0_u8; 64];
-    key[..32].copy_from_slice(account.as_bytes());
-    key[32..].copy_from_slice(public);
-    key
-}
-
 /// `room(32) || channel(32)`: one opened app room's key.
 fn app_room_key(room_id: RoomId, channel_id: RoomChannelId) -> [u8; 64] {
     let mut key = [0_u8; 64];
@@ -1373,7 +1356,7 @@ impl<'store> WebxdcStateRepository<'store> {
 
     /// Webxdc S6: write an app room's instance row for its current pin. A row of the same
     /// state epoch (the same `lane_id`) keeps its updates, sequences and counters and takes the
-    /// pin's bundle, name, icon, mode flags and host key (an upgrade; its carried state stays
+    /// pin's bundle, name, icon and mode (an upgrade; its carried state stays
     /// as it was); otherwise the row is new. Returns the row now held and whether it is new.
     /// `record.place` must be an [`WebxdcPlace::AppRoom`].
     pub fn put_app_room_instance(
@@ -1403,8 +1386,7 @@ impl<'store> WebxdcStateRepository<'store> {
                 held.icon_hash = record.icon_hash;
                 held.bundle_hash = record.bundle_hash;
                 held.bundle = record.bundle.clone();
-                held.mode.flags = record.mode.flags;
-                held.mode.host_key = record.mode.host_key;
+                held.mode.mode = record.mode.mode;
                 held.mode.needs_newer_app |= record.mode.needs_newer_app;
                 write.open_table(schema::WEBXDC_INSTANCES)?.insert(
                     instance_key(record.account, &record.instance).as_slice(),
@@ -1630,59 +1612,6 @@ impl<'store> WebxdcStateRepository<'store> {
         let existed = delete_instance_in_write(&write, account, instance)?;
         write.commit()?;
         Ok(existed)
-    }
-
-    /// Keeps the secret of a Yapps host key this device generated for `account` (a ledger or
-    /// host pin it signs), sealed with the device's storage key and keyed by the public key, so
-    /// the host and the host-key lane find it by the key a pin names. Idempotent.
-    pub fn put_host_key(
-        &self,
-        key: &hub_crypto::WebxdcStorageKey,
-        account: AccountId,
-        host_key: &hub_crypto::AppHostSecret,
-    ) -> Result<(), WebxdcStateError> {
-        let public = host_key.public_key();
-        let sealed = key
-            .seal(
-                account,
-                &data_encoding::HEXLOWER.encode(&public),
-                host_key.secret_bytes(),
-                &mut hub_crypto::OsEntropy,
-            )
-            .map_err(|_| WebxdcStateError::Corrupt("host key could not be sealed"))?;
-        let write = crate::durable_write(&self.store.database())?;
-        write
-            .open_table(schema::WEBXDC_HOST_KEYS)?
-            .insert(host_key_row(account, &public).as_slice(), sealed.as_slice())?;
-        write.commit()?;
-        Ok(())
-    }
-
-    /// The host key whose public key is `public`, if this device holds its secret for
-    /// `account`.
-    pub fn host_key(
-        &self,
-        key: &hub_crypto::WebxdcStorageKey,
-        account: AccountId,
-        public: &[u8; 32],
-    ) -> Result<Option<hub_crypto::AppHostSecret>, WebxdcStateError> {
-        let read = self.store.database().begin_read()?;
-        let table = read.open_table(schema::WEBXDC_HOST_KEYS)?;
-        let Some(value) = table.get(host_key_row(account, public).as_slice())? else {
-            return Ok(None);
-        };
-        let secret = key
-            .open(
-                account,
-                &data_encoding::HEXLOWER.encode(public),
-                value.value(),
-            )
-            .map_err(|_| WebxdcStateError::Corrupt("host key row does not open"))?;
-        let secret: [u8; 32] = secret
-            .as_slice()
-            .try_into()
-            .map_err(|_| WebxdcStateError::Corrupt("host key row is invalid"))?;
-        Ok(Some(hub_crypto::AppHostSecret::from_parts(*public, secret)))
     }
 
     /// Y7 (review 5.10): marks the instance as needing a newer Yappers: an update, or its
@@ -3132,6 +3061,38 @@ mod tests {
             WebxdcUpdateOutcome::Conflict
         );
         assert_eq!(held(&store), full as usize - 1);
+    }
+
+    /// Forward behaviour: 0.0.2 runs only mode 0. An instance in any other mode, or one naming
+    /// a field or update this build cannot read, is kept whole (its row, its updates) and reads
+    /// as one this build does not run, so the host never opens it in the wrong mode.
+    #[test]
+    fn an_instance_in_a_mode_this_build_does_not_run_is_kept_and_not_run() {
+        use hub_core::webxdc_records::AppMode;
+        assert!(record().runs_in_this_build());
+        for code in [1_u8, 2, 0x80] {
+            let (store, _temp) = open();
+            let mut newer = record();
+            newer.instance = hub_core::webxdc::dm_instance_id(PEER, ACCOUNT, &[0x17; 32]);
+            newer.salt = [0x17; 32];
+            newer.mode = WebxdcMode::of(AppMode::from_code(code));
+            assert!(
+                store
+                    .webxdc_state()
+                    .insert_instance(test_key(), &newer)
+                    .unwrap()
+            );
+            let held = store
+                .webxdc_state()
+                .instance(ACCOUNT, &newer.instance)
+                .unwrap()
+                .expect("the row is kept");
+            assert_eq!(held.mode.mode, code);
+            assert!(!held.runs_in_this_build(), "mode {code}");
+        }
+        let mut unreadable = record();
+        unreadable.mode.needs_newer_app = true;
+        assert!(!unreadable.runs_in_this_build());
     }
 
     /// Compaction in a DM (contract 4.2): a friend's update that arrives before the carried

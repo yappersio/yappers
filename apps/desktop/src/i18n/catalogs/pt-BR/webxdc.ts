@@ -134,12 +134,7 @@ export const webxdcMessages = {
   roomStart: "Iniciar",
   roomVersion: (version: string) => `Versão ${version}`,
   roomSetBy: (name: string, date: string) => `Definido por ${name} · ${date}`,
-  roomLedger: "Registro",
-  roomLedgerTipLabel: "O que é uma sala de registro?",
-  roomLedgerTip:
-    "Cada atualização é guardada com quem a enviou e quando. Ninguém pode remover atualizações passadas nem reiniciar o app.",
   roomSet: "Definir app",
-  roomSetLedger: "Definir app como registro",
   roomChange: "Mudar app",
   roomUpdate: "Atualizar app, manter os dados",
   roomReplace: "Substituir app, começar do zero",

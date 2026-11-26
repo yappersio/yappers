@@ -144,7 +144,12 @@ impl Fixture {
         }
     }
     fn message(&self, index: usize, marker: u8, direction: LocalMessageDirection) -> DeliveryId {
-        let target = DeliveryId::from_bytes([marker; 16]);
+        let author = if direction == LocalMessageDirection::Outgoing {
+            self.account
+        } else {
+            self.peer
+        };
+        let target = hub_store::dm_id_fixtures::bound_id(author, marker);
         self.apps[index]
             .store()
             .message_archive()
@@ -163,6 +168,7 @@ impl Fixture {
                     body: &hub_core::direct_message::DirectMessage::encode_text(
                         "history test message",
                         None,
+                        hub_store::dm_id_fixtures::fixture_salt(marker),
                     )
                     .unwrap(),
                 },
@@ -211,9 +217,13 @@ impl Fixture {
 #[tokio::test]
 async fn a_friend_copy_reaches_the_sibling_with_its_origin() {
     let fixture = Fixture::new().await;
-    let delivery = DeliveryId::from_bytes([0x93; 16]);
-    let body =
-        hub_core::direct_message::DirectMessage::encode_text("shared from a friend", None).unwrap();
+    let delivery = hub_store::dm_id_fixtures::bound_id(fixture.peer, 0x93);
+    let body = hub_core::direct_message::DirectMessage::encode_text(
+        "shared from a friend",
+        None,
+        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+    )
+    .unwrap();
     fixture.apps[0]
         .store()
         .message_archive()
@@ -229,7 +239,11 @@ async fn a_friend_copy_reaches_the_sibling_with_its_origin() {
                 packet_id: PacketId::from_bytes([0x93; 32]),
                 created_at_ms: 2_500,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &body,
+                body: &hub_store::dm_id_fixtures::salted(
+                    delivery,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &body,
+                ),
             },
             3_000,
             &mut Entropy(0x93),
@@ -263,9 +277,13 @@ async fn a_friend_copy_reaches_the_sibling_with_its_origin() {
 #[tokio::test]
 async fn a_friend_page_cannot_edit_the_accounts_own_message() {
     let fixture = Fixture::new().await;
-    let delivery = DeliveryId::from_bytes([0x95; 16]);
-    let body = hub_core::direct_message::DirectMessage::encode_text("the account's own text", None)
-        .unwrap();
+    let delivery = hub_store::dm_id_fixtures::bound_id(fixture.account, 0x95);
+    let body = hub_core::direct_message::DirectMessage::encode_text(
+        "the account's own text",
+        None,
+        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+    )
+    .unwrap();
     fixture.apps[0]
         .store()
         .message_archive()
@@ -281,7 +299,11 @@ async fn a_friend_page_cannot_edit_the_accounts_own_message() {
                 packet_id: PacketId::from_bytes([0x95; 32]),
                 created_at_ms: 2_500,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &body,
+                body: &hub_store::dm_id_fixtures::salted(
+                    delivery,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &body,
+                ),
             },
             3_000,
             &mut Entropy(0x95),
@@ -356,7 +378,7 @@ async fn an_unknown_friend_origin_is_stored_as_a_copy() {
             IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
         )
         .unwrap();
-    let delivery = DeliveryId::from_bytes([0x94; 16]);
+    let delivery = hub_store::dm_id_fixtures::bound_id(fixture.account, 0x94);
     let entry = hub_core::dm_history::DmHistoryEntry::encode(
         1,
         fixture.peer,
@@ -374,6 +396,7 @@ async fn an_unknown_friend_origin_is_stored_as_a_copy() {
                     hub_core::direct_message::DirectMessage::encode_text(
                         "an origin this build does not know",
                         None,
+                        hub_store::dm_id_fixtures::fixture_salt(0x94),
                     )
                     .unwrap(),
                 )
@@ -681,6 +704,7 @@ async fn edit_delete_and_read_reach_registered_sibling() {
             fixture.peer,
             &DmHistoryDelete {
                 target: deleted,
+                direction: hub_core::wire::ActivityDirection::SENT,
                 deleted_at_ms: 3_001,
                 ext: Default::default(),
             },
@@ -850,11 +874,16 @@ async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
                 packet_id: PacketId::from_bytes([111; 32]),
                 created_at_ms: 1_111,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &hub_core::direct_message::DirectMessage::encode_text(
-                    "conflicting local body",
-                    None,
-                )
-                .unwrap(),
+                body: &hub_store::dm_id_fixtures::salted(
+                    conflict,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &hub_core::direct_message::DirectMessage::encode_text(
+                        "conflicting local body",
+                        None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                    )
+                    .unwrap(),
+                ),
             },
             2_000,
             &mut Entropy(112),
@@ -925,6 +954,7 @@ async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
             fixture.peer,
             &DmHistoryDelete {
                 target: conflict,
+                direction: hub_core::wire::ActivityDirection::SENT,
                 deleted_at_ms: 4_000,
                 ext: Default::default(),
             },
@@ -1102,7 +1132,7 @@ async fn a_peers_edit_not_due_yet_is_replayed_when_due_without_restart() {
 async fn a_row_the_server_cannot_open_is_left_out_of_its_page() {
     let fixture = Fixture::new().await;
     // A row on the serving side sealed under the other device's key: it cannot open it.
-    let unreadable = DeliveryId::from_bytes([131; 16]);
+    let unreadable = hub_store::dm_id_fixtures::bound_id(fixture.account, 131);
     fixture.apps[1]
         .store()
         .message_archive()
@@ -1118,11 +1148,16 @@ async fn a_row_the_server_cannot_open_is_left_out_of_its_page() {
                 packet_id: PacketId::from_bytes([131; 32]),
                 created_at_ms: 1_131,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &hub_core::direct_message::DirectMessage::encode_text(
-                    "sealed for another device",
-                    None,
-                )
-                .unwrap(),
+                body: &hub_store::dm_id_fixtures::salted(
+                    unreadable,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &hub_core::direct_message::DirectMessage::encode_text(
+                        "sealed for another device",
+                        None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                    )
+                    .unwrap(),
+                ),
             },
             2_000,
             &mut Entropy(131),
@@ -1358,15 +1393,23 @@ async fn runtime_startup_pulls_offline_history_and_resumes_after_restart() {
                     sibling_device_generation: 1,
                     peer_account_id: peer,
                     direction: LocalMessageDirection::Outgoing,
-                    delivery_id: DeliveryId::from_bytes([marker; 16]),
+                    delivery_id: hub_store::dm_id_fixtures::bound_id_with_salt(
+                        account,
+                        [marker; 16],
+                    ),
                     packet_id: PacketId::from_bytes([marker; 32]),
                     created_at_ms: 1_000 + u64::from(marker),
                     content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                    body: &hub_core::direct_message::DirectMessage::encode_text(
-                        "offline runtime message",
-                        None,
-                    )
-                    .unwrap(),
+                    body: &hub_store::dm_id_fixtures::salted(
+                        hub_store::dm_id_fixtures::bound_id_with_salt(account, [marker; 16]),
+                        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                        &hub_core::direct_message::DirectMessage::encode_text(
+                            "offline runtime message",
+                            None,
+                            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                        )
+                        .unwrap(),
+                    ),
                 },
                 2_000,
                 &mut Entropy(marker),
@@ -1380,7 +1423,7 @@ async fn runtime_startup_pulls_offline_history_and_resumes_after_restart() {
             DmHistorySessionConfig::production(),
         );
         let mut status = runtime.subscribe();
-        let target = DeliveryId::from_bytes([marker; 16]);
+        let target = hub_store::dm_id_fixtures::bound_id(account, marker);
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 if receiver
@@ -1418,7 +1461,7 @@ async fn runtime_startup_pulls_offline_history_and_resumes_after_restart() {
         receiver
             .store()
             .message_archive()
-            .message(account, DeliveryId::from_bytes([120; 16]))
+            .message(account, hub_store::dm_id_fixtures::bound_id(account, 120))
             .unwrap()
             .is_some()
     );
@@ -1631,6 +1674,8 @@ fn enqueue_pending_dm(
     fixture: &crate::friend_private_decision::lifecycle_tests::AcceptedFixture,
     marker: u8,
 ) -> hub_store::OutboxDelivery {
+    // A1: the send's id is the one this salt binds; a sibling's copy reads the salt back.
+    hub_store::dm_id_fixtures::bound_id(fixture.local.account_id(), marker);
     fixture
         .app
         .friend_packet_authoring()
@@ -1648,6 +1693,7 @@ fn enqueue_pending_dm(
             &hub_core::direct_message::DirectMessage::encode_text(
                 "pending copied delete test",
                 None,
+                hub_store::dm_id_fixtures::fixture_salt(marker),
             )
             .unwrap(),
             3_000,
@@ -1681,11 +1727,16 @@ fn delete_on_sibling(
                 packet_id: envelope.packet_id,
                 created_at_ms: envelope.created_at_ms,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &hub_core::direct_message::DirectMessage::encode_text(
-                    "pending copied delete test",
-                    None,
-                )
-                .unwrap(),
+                body: &hub_store::dm_id_fixtures::salted(
+                    envelope.delivery_id,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &hub_core::direct_message::DirectMessage::encode_text(
+                        "pending copied delete test",
+                        None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                    )
+                    .unwrap(),
+                ),
             },
             3_500,
             &mut Entropy(200),
@@ -1707,6 +1758,7 @@ fn delete_on_sibling(
             fixture.peer.account_id(),
             &DmHistoryDelete {
                 target: envelope.delivery_id,
+                direction: hub_core::wire::ActivityDirection::SENT,
                 deleted_at_ms: 4_000,
                 ext: Default::default(),
             },
@@ -1874,7 +1926,8 @@ async fn sibling_delete_preserves_terminal_wrong_route_and_incoming_outboxes() {
     let unrelated = enqueue_pending_dm(&fixture, 213);
     let mut incoming_id = [214; 16];
     incoming_id[0] = 1;
-    let incoming = DeliveryId::from_bytes(incoming_id);
+    let incoming =
+        hub_store::dm_id_fixtures::bound_id_with_salt(fixture.peer.account_id(), incoming_id);
     fixture
         .app
         .store()
@@ -1891,11 +1944,16 @@ async fn sibling_delete_preserves_terminal_wrong_route_and_incoming_outboxes() {
                 packet_id: PacketId::from_bytes([214; 32]),
                 created_at_ms: 4_500,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &hub_core::direct_message::DirectMessage::encode_text(
-                    "incoming sibling delete test",
-                    None,
-                )
-                .unwrap(),
+                body: &hub_store::dm_id_fixtures::salted(
+                    incoming,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &hub_core::direct_message::DirectMessage::encode_text(
+                        "incoming sibling delete test",
+                        None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                    )
+                    .unwrap(),
+                ),
             },
             4_500,
             &mut Entropy(214),
@@ -1906,6 +1964,7 @@ async fn sibling_delete_preserves_terminal_wrong_route_and_incoming_outboxes() {
         fixture.peer.account_id(),
         &hub_core::dm_history::DecodedDmHistoryEntry::Delete(DmHistoryDelete {
             target: incoming,
+            direction: hub_core::wire::ActivityDirection::RECEIVED,
             deleted_at_ms: 5_000,
             ext: Default::default(),
         }),
@@ -2643,7 +2702,7 @@ async fn unknown_sibling_message_type_parks_and_replays_once_the_build_knows_it(
     use hub_store::{ParkedUnknownCategory, PreparedParkedHistory};
     let fixture = Fixture::new().await;
     let log = [0x9c; 16];
-    let delivery = DeliveryId::from_bytes([0x9c; 16]);
+    let delivery = hub_store::dm_id_fixtures::bound_id(fixture.peer, 0x9c);
     let message = |content_type: &str, body: Vec<u8>| {
         DmHistoryEntry::encode(
             1,
@@ -2701,7 +2760,12 @@ async fn unknown_sibling_message_type_parks_and_replays_once_the_build_knows_it(
         .unwrap();
     let known = message(
         DIRECT_MESSAGE_CONTENT_TYPE,
-        DirectMessage::encode_text("a newer kind", None).unwrap(),
+        DirectMessage::encode_text(
+            "a newer kind",
+            None,
+            hub_store::dm_id_fixtures::fixture_salt(0x9c),
+        )
+        .unwrap(),
     );
     let prepared = PreparedParkedHistory::new(
         &fixture.devices[0],
@@ -2886,6 +2950,7 @@ async fn parked_history_owned_replay_cancellation_joins_held_delete_lock_without
         fixture.peer,
         &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
             target,
+            direction: hub_core::wire::ActivityDirection::SENT,
             deleted_at_ms: 4000,
             ext: Default::default(),
         }),

@@ -11,7 +11,10 @@ use hub_store::{CopiedArchiveMessage, MessageArchiveHistoryEntry, Store};
 
 const ACCOUNT: AccountId = AccountId::from_bytes([1; 32]);
 const PEER: AccountId = AccountId::from_bytes([2; 32]);
-const TARGET: DeliveryId = DeliveryId::from_bytes([3; 16]);
+/// A1: the own reaction target, bound to the account by salt `[3; 16]`.
+fn target_id() -> DeliveryId {
+    hub_core::direct_message::dm_delivery_id(ACCOUNT, &[3; 16])
+}
 const EMOJI: [&str; 21] = [
     "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
     "t", "u",
@@ -28,13 +31,14 @@ fn target(store: &Store, device: &DeviceKeyBundle) {
                 sibling_device_generation: 1,
                 peer_account_id: PEER,
                 direction: LocalMessageDirection::Outgoing,
-                delivery_id: TARGET,
+                delivery_id: target_id(),
                 packet_id: PacketId::from_bytes([4; 32]),
                 created_at_ms: 1_000,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
                 body: &hub_core::direct_message::DirectMessage::encode_text(
                     "reaction target",
                     None,
+                    [3; 16],
                 )
                 .unwrap(),
             },
@@ -46,7 +50,7 @@ fn target(store: &Store, device: &DeviceKeyBundle) {
 
 fn change(emoji: &str, present: bool, marker: u8, at: u64) -> DmHistoryReaction {
     DmHistoryReaction {
-        target: TARGET,
+        target: target_id(),
         reaction_delivery_id: DeliveryId::from_bytes([marker; 16]),
         reactor: ACCOUNT,
         emoji: ChannelReactionEmoji::new(emoji.to_owned()).unwrap(),
@@ -66,7 +70,7 @@ fn admit(store: &Store, device: &DeviceKeyBundle, change: &DmHistoryReaction) ->
 fn present(store: &Store, device: &DeviceKeyBundle) -> BTreeSet<String> {
     store
         .message_archive()
-        .reactions(ACCOUNT, PEER, TARGET)
+        .reactions(ACCOUNT, PEER, target_id())
         .unwrap()
         .into_iter()
         .map(|row| row.open(device).unwrap())

@@ -14,7 +14,7 @@ fn large_clear_is_bounded_allows_other_writers_and_resumes_after_restart() {
         let mut packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 1);
         let mut id = [0; 16];
         id[..8].copy_from_slice(&index.to_be_bytes());
-        packet.delivery_id = DeliveryId::from_bytes(id);
+        packet.delivery_id = bound_id_with_salt(account, id);
         packet.created_at_ms = if index == COUNT {
             1_000_000
         } else {
@@ -145,7 +145,11 @@ fn large_clear_is_bounded_allows_other_writers_and_resumes_after_restart() {
                     packet_id: old.packet_id,
                     created_at_ms: old.created_at_ms,
                     content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                    body: &text_body("history"),
+                    body: &salted(
+                        old.delivery_id,
+                        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                        &text_body("history")
+                    ),
                 },
                 2_000_000,
                 &mut TestEntropy(90)

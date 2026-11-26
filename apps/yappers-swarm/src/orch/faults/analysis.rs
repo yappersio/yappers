@@ -92,6 +92,8 @@ pub struct FaultVerdict {
     /// Why it did not exercise what it is for, when it did not.
     pub not_exercised: Vec<String>,
     pub notes: Vec<String>,
+    /// The fault cannot work on a remote host and was skipped by design.
+    pub skipped: bool,
     pub data: BTreeMap<String, Value>,
 }
 
@@ -109,6 +111,7 @@ impl FaultVerdict {
             findings: Vec::new(),
             not_exercised: vec![reason],
             notes: Vec::new(),
+            skipped: false,
             data: BTreeMap::new(),
         }
     }
@@ -280,7 +283,9 @@ pub fn report(inputs: &Inputs<'_>) -> FaultsReport {
     }
     findings.extend(inputs.bot_end_state.into_iter().flatten().cloned());
     let pass = !verdicts.is_empty()
-        && verdicts.iter().all(|verdict| verdict.verdict == "PASS")
+        && verdicts
+            .iter()
+            .all(|verdict| matches!(verdict.verdict.as_str(), "PASS" | "SKIP"))
         && findings.iter().all(|finding| !finding.hard);
     FaultsReport {
         pass,
@@ -358,6 +363,23 @@ fn judge(
     verification: &Verification,
     bot_end_state: Option<&[Finding]>,
 ) -> FaultVerdict {
+    if record.skipped {
+        return FaultVerdict {
+            kind: record.kind.clone(),
+            verdict: "SKIP".to_owned(),
+            devices: record.devices.clone(),
+            accounts: record.accounts.clone(),
+            started_at: record.started_at,
+            ended_at: record.ended_at,
+            checks: record.checks.clone(),
+            item_outcomes: BTreeMap::new(),
+            findings: Vec::new(),
+            not_exercised: Vec::new(),
+            notes: record.notes.clone(),
+            skipped: true,
+            data: record.data.clone(),
+        };
+    }
     let mut checks = record.checks.clone();
     let mut findings = Vec::new();
     let mut item_outcomes = BTreeMap::new();
@@ -596,6 +618,7 @@ fn judge(
         findings,
         not_exercised,
         notes,
+        skipped: false,
         data: record.data.clone(),
     }
 }
@@ -774,11 +797,11 @@ impl FaultsReport {
         let passed = self
             .faults
             .iter()
-            .filter(|fault| fault.verdict == "PASS")
+            .filter(|fault| matches!(fault.verdict.as_str(), "PASS" | "SKIP"))
             .count();
         let _ = writeln!(
             md,
-            "## Faults\n\nVerdict: **{}**, {passed} of {} faults pass. Every fault kind turned on must be planned, run and exercise what it is for (`fault_not_exercised` otherwise). The schedule comes from the seed (`faults-plan.json`); each fault's raw record is in `faults-ledger.json`; the fault bots' end views are in `dumps/`.\n\n| fault | verdict | devices | checks | items | detail |\n|---|---|---|---|---|---|",
+            "## Faults\n\nVerdict: **{}**, {passed} of {} faults pass or are skipped. Every fault kind turned on must be planned, run and exercise what it is for (`fault_not_exercised` otherwise); a fault that cannot work on a remote host is SKIP with its note. The schedule comes from the seed (`faults-plan.json`); each fault's raw record is in `faults-ledger.json`; the fault bots' end views are in `dumps/`.\n\n| fault | verdict | devices | checks | items | detail |\n|---|---|---|---|---|---|",
             if self.pass { "PASS" } else { "FAIL" },
             self.faults.len()
         );

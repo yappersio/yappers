@@ -34,6 +34,7 @@ import { layerStack, useLayer } from "./layerStack";
 import { adoptToast, registerModalFeedback, type ToastId } from "./toast";
 import type { ToastOptions } from "./toastQueue";
 import { useDialogDrag } from "./useDialogDrag";
+import { useSheetSwipe } from "./useSheetSwipe";
 import { recentPress } from "../motion/morphOrigin";
 import { playMorph, useOverlayPresence } from "./useHubFloating";
 import { resolveLayerRoot, useModalDepth } from "./useLayerRoot";
@@ -49,6 +50,8 @@ export interface HubDialogProps {
   size?: DialogSize;
   /** Short single-field prompts stay compact on phones; longer forms use a page. */
   mobilePresentation?: "page" | "compact";
+  /** On a phone, the header is a grip: pulling the sheet down dismisses it. */
+  swipeToDismiss?: boolean;
   /** Async work in flight: Escape, the backdrop and the close button do nothing. */
   dismissLocked?: boolean;
   /** Where focus goes first (an element, or the close button); by default the order above. */
@@ -217,6 +220,7 @@ function DialogSurface({
   description,
   size = "md",
   mobilePresentation = size === "lg" || size === "xl" ? "page" : "compact",
+  swipeToDismiss = false,
   dismissLocked = false,
   footer,
   feedback,
@@ -250,6 +254,8 @@ function DialogSurface({
   statusRef.current = status;
   const staticSpecimen = !portal;
   const closing = status === "close";
+  const sheetSwipeEnabled = swipeToDismiss && portal && isMobileRuntime();
+  const sheetSwipe = useSheetSwipe(sheetSwipeEnabled, contentRef, onClose, dismissLocked || closing);
 
   function setRouted(next: (current: readonly RoutedNotice[]) => readonly RoutedNotice[]) {
     routedRef.current = next(routedRef.current);
@@ -323,6 +329,7 @@ function DialogSurface({
 "data-status": status,
 "data-busy": busy ? "" : undefined,
 "data-draggable": draggable ? "" : undefined,
+"data-sheet-swipe": sheetSwipeEnabled ? "" : undefined,
 ...(contentProps)
 })}
       >
@@ -331,7 +338,8 @@ function DialogSurface({
 "data-scope": "dialog",
 "data-part": "header",
 "data-draggable": draggable ? "" : undefined,
-...((draggable && portal ? drag : undefined))
+...((draggable && portal ? drag : undefined)),
+...(sheetSwipeEnabled ? sheetSwipe : undefined)
 })}
         >
           <div data-scope="dialog" data-part="heading" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-heading">

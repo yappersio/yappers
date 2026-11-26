@@ -260,10 +260,6 @@ export const helpMessages: MessageCatalog["help"] = {
           q: "Odanın uygulaması değişirse",
           a: "Güncelleme herkesin verisini korur. Değiştirmek uygulamayı sıfırdan başlatır; herkesin önceden yaptıkları artık görünmez.",
         },
-        ledger: {
-          q: "Oda bir defterse",
-          a: "Her güncelleme, kimin ne zaman gönderdiğiyle saklanır. Kimse geçmiş güncellemeleri silemez ya da uygulamayı baştan başlatamaz.",
-        },
         appArriving: {
           q: "Odanın uygulaması henüz gelmediyse",
           a: "Her cihaz, uygulama dosyasının seçilenle aynı olduğunu kontrol eder; böylece herkes aynı uygulamayı çalıştırır. Dosya odayla birlikte gelir.",

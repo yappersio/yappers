@@ -84,8 +84,8 @@ pub(crate) enum ScopedErrorKind {
     /// already named never runs.
     WebxdcBundleTooLarge,
     WebxdcStorageFull,
-    /// HUNT-apps-7/10/11: an app room pin that moves the state epoch back, or changes ledger
-    /// mode without a new epoch, or starts a new epoch after a ledger one.
+    /// HUNT-apps-7/10/11: an app room pin that moves the state epoch back, or changes the
+    /// room's mode without a new epoch.
     WebxdcPinRefused,
     AttachmentPreviewUnsupported,
     AttachmentContentUnavailable,
@@ -872,6 +872,8 @@ enum ScopedMessageContentDto {
     ContentPending,
     Deleted,
     Malformed,
+    /// Forward behaviour: a newer Yappers wrote it; shown with Update.
+    NeedsNewerVersion,
     /// #173: the group is locked and the Locked chats session is closed.
     Locked,
 }
@@ -1292,6 +1294,7 @@ fn scoped_message_content_dto(content: ScopedMessageContent) -> ScopedMessageCon
         ScopedMessageContent::ContentPending => ScopedMessageContentDto::ContentPending,
         ScopedMessageContent::Deleted => ScopedMessageContentDto::Deleted,
         ScopedMessageContent::Malformed => ScopedMessageContentDto::Malformed,
+        ScopedMessageContent::NeedsNewerVersion => ScopedMessageContentDto::NeedsNewerVersion,
     }
 }
 
@@ -1519,8 +1522,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AppBundleMismatch => ScopedErrorKind::InvalidInput,
         E::AppBundleTooLarge => ScopedErrorKind::WebxdcBundleTooLarge,
         E::Rejected(
-            hub_app::ScopedRejectReason::LedgerModeEpochDenied
-            | hub_app::ScopedRejectReason::LedgerModeChangeDenied
+            hub_app::ScopedRejectReason::AppModeChangeDenied
             | hub_app::ScopedRejectReason::AppEpochMovesBack,
         ) => ScopedErrorKind::WebxdcPinRefused,
         // A serving-only app is an inactive account's, which no command reaches.

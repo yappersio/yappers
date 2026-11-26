@@ -36,6 +36,7 @@ import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { paneLayout, setWebxdcPaneInset, type PaneLayout } from "./paneLayout";
 import { viewMayShow, type ViewBox } from "./runnerVisibility";
 import { trackViewBox } from "./viewTracker";
+import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { WebviewUpdateButton, WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
 import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect } from "./webxdcRunner";
 import {
@@ -62,6 +63,8 @@ import {
 
 /** The host's answer to an open on an Android System WebView too old to run mini apps. */
 const WEBVIEW_OUTDATED_ERROR = "webxdc_webview_outdated";
+/** The host's answer to an open of a Yapp (mode, field or update) a newer Yappers wrote. */
+const NEEDS_NEWER_APP_ERROR = "webxdc_needs_newer_app";
 const STAGE = '[data-scope="shell"][data-region="stage"]';
 const TOASTS = '[data-scope="toast"][data-part="root"]';
 const DOCKED_SHEETS = '[data-scope="sheet"][data-presentation="docked"][data-state="open"]';
@@ -518,6 +521,9 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             <p data-type="caption">{commandErrorMessage(locale, runner.errorCode)}</p>
             {runner.errorCode === WEBVIEW_OUTDATED_ERROR ? (
               <WebviewUpdateButton />
+            ) : runner.errorCode === NEEDS_NEWER_APP_ERROR ? (
+              // Forward behaviour: a Yapp a newer Yappers wrote waits for the app update.
+              <UpdateYappersButton />
             ) : (
               <HubButton variant="secondary" size="sm" onClick={retryWebxdcOpen}>{text.paneRetry}</HubButton>
             )}

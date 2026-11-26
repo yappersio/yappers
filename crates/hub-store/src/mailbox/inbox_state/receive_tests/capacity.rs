@@ -22,6 +22,7 @@ fn full_receipt_pool_still_commits_visible_message_and_ack_and_expires_owed_rows
         &hub_core::direct_message::DirectMessage::encode_text(
             "received despite optional pressure",
             None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
         )
         .unwrap(),
     );
@@ -122,7 +123,12 @@ fn a_bad_peers_full_quarantine_does_not_prevent_another_contacts_visible_commit(
         &f,
         81,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("bad copy template", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "bad copy template",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     for id in 1..=65_u32 {
         let mut header = case.header.clone();
@@ -155,10 +161,15 @@ fn a_bad_peers_full_quarantine_does_not_prevent_another_contacts_visible_commit(
         &other.device,
         other.manifest(),
         f.local.manifest(),
-        metadata(82, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
+        bound_metadata(
+            other.account(),
+            82,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        ),
         &hub_core::direct_message::DirectMessage::encode_text(
             "another contact still arrives",
             None,
+            crate::dm_id_fixtures::fixture_salt(82),
         )
         .unwrap(),
         &mut Entropy(90),

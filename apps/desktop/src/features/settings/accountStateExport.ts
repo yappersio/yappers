@@ -344,8 +344,6 @@ export interface AccountBackupStatus {
   heldBytes: number;
   /** No buddy proved it holds the newest backup lately. */
   unverified: boolean;
-  /** Restored without the earlier backup: friends keep it and refuse newer ones until replaced. */
-  oldBackupsKept: boolean;
 }
 
 /** What one trust change did; `alreadyKnown` is an honest no-op for the UI. */
@@ -364,7 +362,6 @@ function readStatus(value: unknown): AccountBackupStatus {
   if (typeof value !== "object" || value === null) throw { code: "backup_status_unavailable" };
   const status = value as Record<string, unknown>;
   if (typeof status.importPending !== "boolean" || !Array.isArray(status.buddies) || typeof status.unverified !== "boolean"
-    || typeof status.oldBackupsKept !== "boolean"
     || typeof status.enabled !== "boolean" || typeof status.waitingForUnlock !== "boolean"
     || !backupCount(status.heldForOthers) || !backupCount(status.heldBytes)
     || status.buddies.length > 65_536) {
@@ -413,11 +410,6 @@ export async function setBackupBuddies(accountId: string, peerAccountIds: string
   return readSetResult(await invoke<unknown>("set_backup_buddies", {
     accountId, peerAccountIds, trusted, rootPassword: rootPasswordArgument(rootPassword),
   }));
-}
-
-/** The person's confirmed choice: this restored device's backups replace the friends' earlier copy. */
-export async function replaceOldBackups(): Promise<AccountBackupStatus> {
-  return readStatus(await invoke<unknown>("replace_old_backups"));
 }
 
 /** Turns backups to trusted friends on or off; turning off revokes nobody by itself. */

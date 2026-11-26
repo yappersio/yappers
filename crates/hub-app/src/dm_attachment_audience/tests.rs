@@ -1261,7 +1261,12 @@ fn text_delete_with_fifty_thousand_retained_files_never_reads_pin_inventory() {
             peer,
             ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                 .unwrap(),
-            &hub_core::direct_message::DirectMessage::encode_text("text only", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "text only",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             now_ms().unwrap(),
             &mut OsEntropy,
         )
@@ -1315,6 +1320,12 @@ fn a_file_delete_checks_only_its_hash_and_releases_it_only_after_the_last_dm() {
         &source,
     )
     .unwrap();
+    // A1: a second DM of the same files is its own delivery, so it carries its own salt.
+    let payload = hub_store::dm_id_fixtures::resalted(
+        hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+        &payload,
+        hub_crypto::new_delivery_id_salt(&mut OsEntropy).unwrap(),
+    );
     let second = app
         .friend_packet_authoring()
         .enqueue(

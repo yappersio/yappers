@@ -140,7 +140,6 @@ pub async fn webxdc_set_room_app_bundle(
             name: summary.0,
             icon_hash: summary.1,
             reset_state: reset,
-            ledger: false,
         })
         .await
         .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?;

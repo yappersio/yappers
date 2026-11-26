@@ -238,7 +238,13 @@ fn crossing_attempt(block_after: bool, attempt: u8) -> Option<Crossing> {
         );
         crate::friend_test_support::know_peer(&local.app, &peer.app);
     }
-    let created_at = now - 10_000;
+    // A block after the own request must leave that request outside the skew window of the
+    // later unblock; otherwise the allowance would revive its old consent.
+    let created_at = if block_after {
+        now - 600_000
+    } else {
+        now - 10_000
+    };
     let outgoing = alice
         .app
         .friend_authoring()
@@ -256,12 +262,12 @@ fn crossing_attempt(block_after: bool, attempt: u8) -> Option<Crossing> {
         alice
             .app
             .friend_private_decisions()
-            .block(alice.device.as_ref(), bob.account_id, now - 5_000)
+            .block(alice.device.as_ref(), bob.account_id, now - 300_000)
             .unwrap();
         alice
             .app
             .friend_private_decisions()
-            .unblock(alice.device.as_ref(), bob.account_id, now - 4_000)
+            .unblock(alice.device.as_ref(), bob.account_id, now - 200_000)
             .unwrap();
     }
     let request = bob
@@ -334,6 +340,374 @@ async fn a_stale_own_request_does_not_auto_accept_a_crossing_request() {
         .unwrap()
         .is_none(),
         "an expired own request is no consent"
+    );
+}
+
+struct Renewal {
+    alice: CrossingAccount,
+    bob: CrossingAccount,
+    old_incoming: hub_core::ids::FriendRequestId,
+    boundary_ms: u64,
+}
+
+/// Alice blocks and unblocks Bob before any request; Bob's old request is created before the
+/// block but reaches Alice only afterwards, as an offline device's would. Alice then renews
+/// with a request of her own.
+fn renewal() -> Renewal {
+    let now = hub_core::time::unix_now_ms_saturating();
+    let alice = local_account(ALICE_WORDS, "renewal-alice", 151);
+    let bob = local_account(BOB_WORDS, "renewal-bob", 141);
+    for account in [&alice, &bob] {
+        crate::friend_test_support::publish_own_discovery(
+            account.app.store(),
+            &account.device,
+            &account.card,
+            now - 40_000,
+        );
+    }
+    for (local, peer) in [(&alice, &bob), (&bob, &alice)] {
+        crate::friend_test_support::install_peer(
+            &local.app,
+            &peer.mnemonic,
+            &peer.device,
+            peer.authority.operations(),
+        );
+        crate::friend_test_support::know_peer(&local.app, &peer.app);
+    }
+    let blocked_at = now - 1_300_000;
+    let unblocked_at = now - 900_000;
+    // Signed before the block, admitted only after the renewal: the block never saw it, and
+    // the request is more than the skew window older than the unblock.
+
+    let old = bob
+        .app
+        .friend_authoring()
+        .request(
+            bob.device.as_ref(),
+            bob.authority.clone(),
+            &bob.card,
+            &alice.card,
+            FriendDisplayName::new("Bob".to_owned()).unwrap(),
+            blocked_at - 1_000,
+            &mut PatternEntropy(81),
+        )
+        .unwrap();
+    alice
+        .app
+        .friend_private_decisions()
+        .block(alice.device.as_ref(), bob.account_id, blocked_at)
+        .unwrap();
+    alice
+        .app
+        .friend_private_decisions()
+        .unblock(alice.device.as_ref(), bob.account_id, unblocked_at)
+        .unwrap();
+    let _renewed = alice
+        .app
+        .friend_authoring()
+        .request(
+            alice.device.as_ref(),
+            alice.authority.clone(),
+            &alice.card,
+            &bob.card,
+            FriendDisplayName::new("Alice".to_owned()).unwrap(),
+            unblocked_at - 4 * 60 * 1_000,
+            &mut PatternEntropy(91),
+        )
+        .unwrap();
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &old.request,
+        bob.authority.operations(),
+        now,
+    )
+    .unwrap();
+    let boundary_ms = unblocked_at;
+    Renewal {
+        alice,
+        bob,
+        old_incoming: old.request_id,
+        boundary_ms,
+    }
+}
+
+/// REL-07: a renewal after a block and unblock pairs only with a request of its own request
+/// generation. The old incoming request that arrived from an offline device during the block
+/// is no longer consent, while a request made after the unblock still crosses.
+#[tokio::test]
+async fn a_renewed_request_does_not_pair_with_a_pre_unblock_request() {
+    let renewal = renewal();
+    let alice = &renewal.alice;
+    let bob = &renewal.bob;
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, SettleWait::Wait)
+        .unwrap();
+    let checkpoint = view.checkpoint().clone();
+    let now = renewal.boundary_ms + 2_000;
+    assert!(
+        crate::friend_resync::scan::crossed_request(
+            &alice.app,
+            &checkpoint,
+            alice.account_id,
+            bob.account_id,
+            now,
+        )
+        .unwrap()
+        .is_none(),
+        "the old incoming request ({:?}) is from the ended generation",
+        renewal.old_incoming
+    );
+
+    let fresh = bob
+        .app
+        .friend_authoring()
+        .request_with_work(
+            bob.device.as_ref(),
+            bob.authority.clone(),
+            &bob.card,
+            &alice.card,
+            FriendDisplayName::new("Bob".to_owned()).unwrap(),
+            None,
+            true,
+            renewal.boundary_ms + 1_500,
+            &mut PatternEntropy(231),
+        )
+        .unwrap();
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &fresh.request,
+        bob.authority.operations(),
+        now,
+    )
+    .unwrap();
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, SettleWait::Wait)
+        .unwrap();
+    let paired = crate::friend_resync::scan::crossed_request(
+        &alice.app,
+        view.checkpoint(),
+        alice.account_id,
+        bob.account_id,
+        now,
+    )
+    .unwrap()
+    .expect("requests made after the unblock cross");
+    assert_eq!(paired.0, fresh.request_id);
+}
+
+/// The peer's clock four minutes behind signs a fresh request before the unblock by its own
+/// clock. It is hidden behind this account's newer outgoing row, but it is still in the skew
+/// window, so resync must find and pair it rather than leave the crossing open.
+#[tokio::test]
+async fn a_four_minute_slow_peer_request_after_an_unblock_still_crosses() {
+    let renewal = renewal();
+    let now = renewal.boundary_ms + 2_000;
+    let fresh = renewal
+        .bob
+        .app
+        .friend_authoring()
+        .request_with_work(
+            renewal.bob.device.as_ref(),
+            renewal.bob.authority.clone(),
+            &renewal.bob.card,
+            &renewal.alice.card,
+            FriendDisplayName::new("Bob".to_owned()).unwrap(),
+            None,
+            true,
+            renewal.boundary_ms - 3 * 60 * 1_000,
+            &mut PatternEntropy(251),
+        )
+        .unwrap();
+    crate::friend_test_support::admit_request(
+        &renewal.alice.app,
+        &renewal.alice.device,
+        &fresh.request,
+        renewal.bob.authority.operations(),
+        now,
+    )
+    .unwrap();
+    let (view, _) = renewal
+        .alice
+        .app
+        .friend_view(renewal.alice.account_id, SettleWait::Wait)
+        .unwrap();
+    let paired = crate::friend_resync::scan::crossed_request(
+        &renewal.alice.app,
+        view.checkpoint(),
+        renewal.alice.account_id,
+        renewal.bob.account_id,
+        now,
+    )
+    .unwrap()
+    .expect("a request inside the skew window crosses");
+    assert_eq!(paired.0, fresh.request_id);
+}
+
+fn finalized_authority(
+    carrier: &hub_core::sender_authority::ArtifactAuthorityCarrier,
+    plan: &hub_core::sender_authority::ArtifactAuthorityPagePlan,
+) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
+    let mut sequence =
+        hub_core::sender_authority::ArtifactAuthorityPageSequence::new(carrier).unwrap();
+    plan.for_each_page(|page| sequence.accept_page(page).unwrap())
+        .unwrap();
+    sequence.accept_eof().unwrap();
+    sequence.finalize().unwrap()
+}
+
+fn accepted_by_peer(app: &HubApp, local: AccountId, peer: AccountId) -> bool {
+    let (view, _) = app.friend_view(local, SettleWait::Wait).unwrap();
+    view.checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .any(|contact| contact.peer_account == peer && contact.state == ContactState::ACCEPTED)
+}
+
+/// Two requests made after the same unblock are one generation: they still cross and settle
+/// as one friendship, the way two fresh requests do without a block.
+#[tokio::test]
+async fn two_fresh_requests_after_an_unblock_still_merge() {
+    let now = hub_core::time::unix_now_ms_saturating();
+    let alice = local_account(ALICE_WORDS, "fresh-crossed-alice", 201);
+    let bob = local_account(BOB_WORDS, "fresh-crossed-bob", 221);
+    for account in [&alice, &bob] {
+        crate::friend_test_support::publish_own_discovery(
+            account.app.store(),
+            &account.device,
+            &account.card,
+            now - 40_000,
+        );
+    }
+    for (local, peer) in [(&alice, &bob), (&bob, &alice)] {
+        crate::friend_test_support::install_peer(
+            &local.app,
+            &peer.mnemonic,
+            &peer.device,
+            peer.authority.operations(),
+        );
+        crate::friend_test_support::know_peer(&local.app, &peer.app);
+    }
+    alice
+        .app
+        .friend_private_decisions()
+        .block(alice.device.as_ref(), bob.account_id, now - 20_000)
+        .unwrap();
+    alice
+        .app
+        .friend_private_decisions()
+        .unblock(alice.device.as_ref(), bob.account_id, now - 10_000)
+        .unwrap();
+
+    let _from_alice = alice
+        .app
+        .friend_authoring()
+        .request(
+            alice.device.as_ref(),
+            alice.authority.clone(),
+            &alice.card,
+            &bob.card,
+            FriendDisplayName::new("Alice".to_owned()).unwrap(),
+            now - 1_000,
+            &mut PatternEntropy(241),
+        )
+        .unwrap();
+    let from_bob = bob
+        .app
+        .friend_authoring()
+        .request(
+            bob.device.as_ref(),
+            bob.authority.clone(),
+            &bob.card,
+            &alice.card,
+            FriendDisplayName::new("Bob".to_owned()).unwrap(),
+            now - 500,
+            &mut PatternEntropy(242),
+        )
+        .unwrap();
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &from_bob.request,
+        bob.authority.operations(),
+        now,
+    )
+    .unwrap();
+
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, SettleWait::Wait)
+        .unwrap();
+    let (request_id, requested) = crate::friend_resync::scan::crossed_request(
+        &alice.app,
+        view.checkpoint(),
+        alice.account_id,
+        bob.account_id,
+        now,
+    )
+    .unwrap()
+    .expect("the fresh requests cross");
+    assert_eq!(request_id, from_bob.request_id);
+    let accepted = alice
+        .app
+        .friend_authoring()
+        .accept_resync(
+            alice.device.as_ref(),
+            alice.authority.clone(),
+            &alice.card,
+            bob.account_id,
+            request_id,
+            requested,
+            None,
+            now + 1,
+            &mut PatternEntropy(243),
+        )
+        .unwrap();
+    let decision = hub_net::FriendControlBody::decision(accepted.decision);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
+    let ingress = crate::FriendRequestIngress::new_with_authority(
+        Arc::clone(&bob.app),
+        Arc::clone(&bob.device),
+        bob.authority.clone(),
+    )
+    .unwrap();
+    ingress
+        .receive_from_mailbox_with_finalized_authority(decision, &authority)
+        .unwrap();
+    bob.app.rebuild_account_view(bob.account_id).unwrap();
+
+    assert!(accepted_by_peer(
+        &alice.app,
+        alice.account_id,
+        bob.account_id
+    ));
+    assert!(accepted_by_peer(&bob.app, bob.account_id, alice.account_id));
+    assert_eq!(
+        from_bob.request_id,
+        alice
+            .app
+            .friend_view(alice.account_id, SettleWait::Wait)
+            .unwrap()
+            .0
+            .checkpoint()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .find(|contact| contact.peer_account == bob.account_id)
+            .and_then(|contact| contact.request_id)
+            .expect("the friendship keeps a request identity"),
+        "the accepted request is the peer's fresh one"
     );
 }
 

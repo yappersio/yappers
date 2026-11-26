@@ -142,6 +142,7 @@ async fn start_pair_bound(
     .map_err(|e| e.to_string())?;
     Ok((Pair(a, b), path))
 }
+
 pub fn pair_hints(pair: &Pair) -> Result<String, String> {
     let mut a: Vec<EndpointHint> =
         serde_json::from_str(&hints(&pair.0)?).map_err(|e| e.to_string())?;

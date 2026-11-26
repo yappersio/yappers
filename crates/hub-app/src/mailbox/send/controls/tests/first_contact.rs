@@ -89,6 +89,7 @@ pub(super) async fn send_both_orders(
                         "after acceptance"
                     },
                     None,
+                    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
                 )
                 .unwrap(),
                 hub_core::time::unix_now_ms_saturating(),

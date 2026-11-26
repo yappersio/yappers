@@ -45,10 +45,10 @@ use hub_core::{
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
-        ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochExtensions,
-        ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction as Action,
-        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomChannelAccessGrantedAction,
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAppFlags,
+        AppMode, ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction,
+        ChannelKeyEpochExtensions, ChannelKeyEpochReasonKind,
+        DecodedRoomScopedControlAction as Action, RoomAdminAppointedAction, RoomAdminRemovedAction,
+        RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelAppSetAction, RoomChannelArchivedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
         RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
@@ -11437,6 +11437,125 @@ fn moderation_records_need_their_permissions() {
     assert!(moderation.purges_of(THIRD).is_empty());
 }
 
+/// Space red team #3: one author device's channel creations have effect up to
+/// `ROOM_CHANNEL_CREATIONS_PER_DEVICE`, the lowest operation ids; one more has no effect, so a
+/// `MANAGE_CHANNELS` holder cannot force every member's per-channel key cost without bound.
+/// The fold agrees on every verdict.
+#[test]
+fn channel_creations_past_the_per_device_bound_have_no_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 454, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut created: Vec<RoomOperationId> = (0
+        ..=hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
+        .map(|_| story.create_channel(0).1)
+        .collect();
+    created.sort_unstable();
+    let evaluator = evaluate(&story.inputs());
+    let state = fold(&story);
+    let (kept, over) = created.split_at(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE);
+    for creation in [kept[0], kept[kept.len() - 1]] {
+        assert_verdict_matches_fold(&evaluator, &state, creation, GovernanceVerdict::Effective);
+    }
+    for creation in over {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            *creation,
+            no_effect(ScopedRejectReason::ChannelCreationsFull),
+        );
+    }
+    // Another device of the same account has a bound of its own.
+    let (_, other) = story.create_channel(1);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, other), GovernanceVerdict::Effective);
+    let _ = (member, third);
+}
+
+/// The judgments `creations` channel creations by one author device cost, inserted at once.
+fn channel_creation_judgments(creations: usize) -> u64 {
+    let cast = cast();
+    let mut story = Story::new(&cast, 455, member_bits());
+    let (member, third) = join_both(&mut story);
+    let base = story.inputs().len();
+    for _ in 0..creations {
+        story.create_channel(0);
+    }
+    let mut inputs = story.inputs();
+    let created = inputs.split_off(base);
+    let mut evaluator = evaluate(&inputs);
+    let before = evaluator.judgments();
+    let report = evaluator.insert(created);
+    assert!(report.refused.is_empty(), "{report:?}");
+    let _ = (member, third);
+    evaluator.judgments() - before
+}
+
+/// Space red team #3, cost: past the bound a creation wakes only the creation at the bound's
+/// edge, never the device's whole set, so 4,000 creations cost about twice the judgments of
+/// 2,000, not four times.
+#[test]
+fn channel_creations_past_the_bound_cost_linear_judgments() {
+    let half = channel_creation_judgments(2_000);
+    let full = channel_creation_judgments(4_000);
+    assert!(
+        full <= half * 2 + half / 4,
+        "judgments grew faster than linear: {half} for 2,000, {full} for 4,000"
+    );
+}
+
+/// Space red team (data loss #2): a prune whose cutoff lies past its own signed time and the
+/// allowed skew is refused by the evaluator and the fold alike, so no moderator can hide a
+/// channel's future; one within the skew is effective but covers nothing signed after it.
+#[test]
+fn a_prune_cutoff_past_its_own_signed_time_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 453, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    story.tick();
+    let prune = |before_ms: u64| {
+        RoomScopedControlAction::content_pruned(&RoomContentPrunedAction {
+            version: WireVersion::new(),
+            before_ms,
+            kept: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    let forever = story.channel_record(0, channel, &prune(u64::MAX), vec![creation]);
+    story.tick();
+    let signed_at = story.builder.clock();
+    // The owner's other device, so its chain does not rest on the refused record.
+    let skewed = story.channel_record(
+        1,
+        channel,
+        &prune(signed_at + hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
+        vec![creation],
+    );
+    let evaluator = assert_order_independent(&story, 453);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        forever,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::PruneCutoffAfterSigning,
+        )),
+    );
+    assert_verdict_matches_fold(&evaluator, &state, skewed, GovernanceVerdict::Effective);
+    let governance = evaluator.state();
+    let floor = governance
+        .moderation()
+        .prune_floor(channel)
+        .expect("the skewed prune is effective");
+    assert!(
+        floor <= signed_at,
+        "a prune never covers content signed after it: floor {floor}, signed {signed_at}"
+    );
+    let _ = (member, third);
+}
+
 /// P-MODERATION-SCALE section 6: an incarnation joins at the later of its
 /// acceptance's and its invite's signed times, the issuer's time a joiner
 /// cannot move; the founder's genesis has no join time.
@@ -12865,18 +12984,18 @@ fn app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
         bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
         size,
         state_epoch: epoch,
-        flags: RoomChannelAppFlags::OFF,
+        mode: AppMode::SHARED,
         name: RoomChannelName::new("Game".to_owned()).unwrap(),
         icon_hash: None,
         ext: Default::default(),
     }
 }
 
-/// [`app_pin`] in ledger mode.
-fn ledger_app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
+/// [`app_pin`] in the mode numbered `code` (0.0.2 runs only mode 0; any
+/// other is kept and judged like every pin).
+fn mode_app_pin(bundle: u8, epoch: u32, size: u64, code: u8) -> RoomChannelAppSetAction {
     let mut pin = app_pin(bundle, epoch, size);
-    pin.flags = RoomChannelAppFlags::LEDGER;
-    pin.ext.host_key = Some([9; 32]);
+    pin.mode = AppMode::from_code(code);
     pin
 }
 
@@ -12942,7 +13061,7 @@ fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
         .checkpoint_digest_at(super::channel_scope(story.room(), channel), &[creation])
         .expect("a checkpoint digest over the channel's creation");
     let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
-    let mut pinned = ledger_app_pin(2, 7, 2_000);
+    let mut pinned = mode_app_pin(2, 7, 2_000, 1);
     pinned.icon_hash = Some(CiphertextBlobHash::from_bytes([9; 32]));
     let second = story.set_channel_app(0, channel, pinned.clone(), vec![first]);
     let mut evaluator = evaluate(&story.inputs());
@@ -12964,64 +13083,16 @@ fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
     expected.extend_from_slice(pinned.bundle.as_bytes());
     expected.extend_from_slice(&pinned.size.to_be_bytes());
     expected.extend_from_slice(&pinned.state_epoch.to_be_bytes());
-    expected.push(pinned.flags.bits());
+    expected.push(pinned.mode.code());
     let name = pinned.name.as_str().as_bytes();
     expected.extend_from_slice(&(name.len() as u32).to_be_bytes());
     expected.extend_from_slice(name);
     expected.push(1);
     expected.extend_from_slice(pinned.icon_hash.unwrap().as_bytes());
-    // No carry, the ledger pin's host key, no delegates.
-    expected.extend_from_slice(&[0, 1]);
-    expected.extend_from_slice(&pinned.ext.host_key.unwrap());
-    expected.extend_from_slice(&0_u32.to_be_bytes());
+    // No carry.
+    expected.push(0);
     assert_eq!(app_rows[0].as_slice(), expected.as_slice());
     assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(second));
-}
-
-/// Plan slice S1 owner addition: a pin may turn ledger mode on, and a later
-/// pin on the same epoch is an ordinary upgrade inside it.
-#[test]
-fn a_ledger_pin_is_accepted() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 232, member_bits());
-    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
-    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
-    let upgrade = story.set_channel_app(0, channel, ledger_app_pin(2, 5, 2_000), vec![ledger]);
-    let mut evaluator = evaluate(&story.inputs());
-    assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, upgrade), GovernanceVerdict::Effective);
-    let state = evaluator.current_state();
-    let (current, pin) = state
-        .channel_app(channel)
-        .expect("the ledger pin is current");
-    assert_eq!(current, upgrade);
-    assert!(pin.flags.is_ledger());
-}
-
-/// Plan slice S1 owner addition: while ledger mode is on, a pin that changes
-/// `state_epoch` is refused; a ledger epoch never ends (HUNT-apps-10).
-#[test]
-fn a_ledger_pin_refuses_a_new_state_epoch() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 233, member_bits());
-    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
-    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
-    let changed = story.set_channel_app(0, channel, ledger_app_pin(2, 6, 2_000), vec![ledger]);
-    let mut evaluator = evaluate(&story.inputs());
-    assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
-    assert_eq!(
-        verdict(&evaluator, changed),
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::LedgerModeEpochDenied
-        ))
-    );
-    let state = evaluator.current_state();
-    assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(ledger));
-    assert!(
-        state
-            .channel_app(channel)
-            .is_some_and(|(_, pin)| pin.flags.is_ledger())
-    );
 }
 
 /// HUNT-apps-7: the pinned state epoch never moves back. A pin that had seen
@@ -13051,44 +13122,44 @@ fn a_pin_below_the_current_epoch_is_refused() {
     assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(reset));
 }
 
-/// HUNT-apps-10/11: ledger mode is fixed for the life of an epoch. A pin of
-/// the current epoch that turns it off, or on, is refused; turning it on takes
-/// a new epoch.
+/// HUNT-apps-10/11: an app's mode is fixed for the life of an epoch. A pin of
+/// the current epoch that changes it either way is refused; changing it takes
+/// a new epoch. A mode this build does not run is still a valid pin.
 #[test]
-fn a_same_epoch_pin_never_changes_ledger_mode() {
+fn a_same_epoch_pin_never_changes_the_mode() {
     let cast = cast();
     let mut story = Story::new(&cast, 238, member_bits());
     let mut room = |name: &str| story.create_channel_of_type(0, RoomChannelType::APP, name);
-    let (ledger_room, ledger_creation) = room("ledger");
+    let (other_room, other_creation) = room("other");
     let (plain_room, plain_creation) = room("plain");
     let (reset_room, reset_creation) = room("reset");
-    let ledger = story.set_channel_app(
+    let other = story.set_channel_app(
         0,
-        ledger_room,
-        ledger_app_pin(1, 5, 1_000),
-        vec![ledger_creation],
+        other_room,
+        mode_app_pin(1, 5, 1_000, 1),
+        vec![other_creation],
     );
-    let off = story.set_channel_app(0, ledger_room, app_pin(2, 5, 1_000), vec![ledger]);
+    let back = story.set_channel_app(0, other_room, app_pin(2, 5, 1_000), vec![other]);
     let plain = story.set_channel_app(0, plain_room, app_pin(1, 1, 1_000), vec![plain_creation]);
-    let on = story.set_channel_app(0, plain_room, ledger_app_pin(2, 1, 1_000), vec![plain]);
+    let away = story.set_channel_app(0, plain_room, mode_app_pin(2, 1, 1_000, 1), vec![plain]);
     let first = story.set_channel_app(0, reset_room, app_pin(1, 1, 1_000), vec![reset_creation]);
-    let on_reset = story.set_channel_app(0, reset_room, ledger_app_pin(3, 2, 1_000), vec![first]);
+    let reset = story.set_channel_app(0, reset_room, mode_app_pin(3, 2, 1_000, 1), vec![first]);
     let mut evaluator = evaluate(&story.inputs());
     let changed = GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-        ScopedRejectReason::LedgerModeChangeDenied,
+        ScopedRejectReason::AppModeChangeDenied,
     ));
-    assert_eq!(verdict(&evaluator, off), changed);
-    assert_eq!(verdict(&evaluator, on), changed);
-    assert_eq!(verdict(&evaluator, on_reset), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, other), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, back), changed);
+    assert_eq!(verdict(&evaluator, away), changed);
+    assert_eq!(verdict(&evaluator, reset), GovernanceVerdict::Effective);
     let state = evaluator.current_state();
-    assert_eq!(
-        state.channel_app(ledger_room).map(|(id, _)| id),
-        Some(ledger)
-    );
+    assert_eq!(state.channel_app(other_room).map(|(id, _)| id), Some(other));
     assert_eq!(state.channel_app(plain_room).map(|(id, _)| id), Some(plain));
-    assert_eq!(
-        state.channel_app(reset_room).map(|(id, _)| id),
-        Some(on_reset)
+    assert_eq!(state.channel_app(reset_room).map(|(id, _)| id), Some(reset));
+    assert!(
+        state
+            .channel_app(reset_room)
+            .is_some_and(|(_, pin)| !pin.mode.is_supported())
     );
 }
 
@@ -13123,24 +13194,24 @@ fn of_concurrent_pins_the_higher_epoch_is_current() {
 /// Plan slice S1, found by the mixed property with app rooms (seeds 4 and
 /// 11): a pin is judged by the pin it had seen, so a peer that pruned that
 /// pin -- a covered setting, prunable once superseded -- judged a later
-/// ledger pin differently from one that kept it. A ledger pin, then a ledger
-/// pin with a new epoch that had seen it (refused). No pin is ever a stub,
+/// pin differently from one that kept it. A pin in mode 1, then a pin of the
+/// same epoch in mode 0 that had seen it (refused). No pin is ever a stub,
 /// and a pruning peer judges every record as the keeping one does.
 #[test]
-fn a_pruning_peer_keeps_the_pins_a_ledger_rule_reads() {
+fn a_pruning_peer_keeps_the_pins_the_mode_rule_reads() {
     let cast = cast();
     let mut story = Story::new(&cast, 236, member_bits());
     let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
-    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
-    let new_epoch = story.set_channel_app(0, channel, ledger_app_pin(2, 6, 2_000), vec![ledger]);
+    let first = story.set_channel_app(0, channel, mode_app_pin(1, 5, 1_000, 1), vec![creation]);
+    let changed = story.set_channel_app(0, channel, app_pin(2, 5, 2_000), vec![first]);
     let inputs = story.inputs();
     let full = evaluate(&inputs);
     let refused = GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-        ScopedRejectReason::LedgerModeEpochDenied,
+        ScopedRejectReason::AppModeChangeDenied,
     ));
-    assert_eq!(verdict(&full, new_epoch), refused);
+    assert_eq!(verdict(&full, changed), refused);
     let stubs = growth_tests::pruned_first(&full, &inputs, inputs.len());
-    for pin in [ledger, new_epoch] {
+    for pin in [first, changed] {
         assert!(!stubs.contains_key(&pin), "an app pin was pruned");
     }
     let kept: Vec<GovernanceInput> = inputs
@@ -13152,7 +13223,7 @@ fn a_pruning_peer_keeps_the_pins_a_ledger_rule_reads() {
     pruned.seed_stubs(stubs);
     let report = pruned.insert(kept);
     assert!(report.refused.is_empty(), "refused {:?}", report.refused);
-    assert_eq!(pruned.verdict(new_epoch), Some(&refused));
+    assert_eq!(pruned.verdict(changed), Some(&refused));
     for input in &inputs {
         let id = input.operation.unsigned.operation_id;
         if let Some(judged) = pruned.verdict(id) {
@@ -13235,31 +13306,6 @@ fn app_pin_upgrades_cost_linear_causal_tests() {
         large <= 3 * small.max(1),
         "{small} causal tests for 100 pins, {large} for 200"
     );
-}
-
-/// HUNT-apps-10: ledger mode is never turned off: a pin that keeps the epoch
-/// keeps the mode, and one turning it off is refused.
-#[test]
-fn turning_ledger_mode_off_is_refused() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 234, member_bits());
-    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
-    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
-    let off = story.set_channel_app(0, channel, app_pin(2, 5, 2_000), vec![ledger]);
-    let mut evaluator = evaluate(&story.inputs());
-    assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
-    assert_eq!(
-        verdict(&evaluator, off),
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::LedgerModeChangeDenied
-        ))
-    );
-    let state = evaluator.current_state();
-    let (current, pin) = state
-        .channel_app(channel)
-        .expect("the ledger pin is current");
-    assert_eq!(current, ledger);
-    assert!(pin.flags.is_ledger());
 }
 
 /// Webxdc S6: two `install_app` holders pin the same app room concurrently.
@@ -13662,4 +13708,67 @@ fn a_pruned_peer_keeps_the_same_sounds_as_a_keeping_peer() {
         space_sound_rows(&kept_state)
     );
     assert_eq!(space_sound_rows(&kept_state).len(), 1);
+}
+
+/// Forward rule (owner 2026-11-26) in a channel's scope: the owner's record of a kind this
+/// build does not know (ignorable 100, critical 101) is kept without effect, the channel and
+/// its app pin stay as they were, a later pin resting on it takes effect, and every arrival
+/// order gives the same verdicts.
+#[test]
+fn an_unknown_channel_record_is_kept_without_effect_and_the_channel_goes_on() {
+    let cast = cast();
+    for code in [100_u8, 101] {
+        let mut story = Story::new(&cast, 240, member_bits());
+        let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+        let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
+        story.tick();
+        let unknown = story.channel_record(0, channel, &unknown_control(code), vec![first]);
+        let later = story.set_channel_app(0, channel, app_pin(2, 1, 2_000), vec![unknown]);
+        let mut inputs = story.inputs();
+        let pin_header = inputs
+            .iter()
+            .find(|input| input.operation.unsigned.operation_id == first)
+            .expect("the first pin's input")
+            .header
+            .clone();
+        inputs.retain(|input| input.operation.unsigned.operation_id != unknown);
+        let operation = story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == unknown)
+            .unwrap()
+            .clone();
+        assert!(matches!(
+            decode_room_scoped_control_action(&operation),
+            Ok(Action::Unknown(_))
+        ));
+        inputs.push(GovernanceInput {
+            operation: Arc::new(operation),
+            header: GovernanceHeader {
+                writes: BoundedVec::new(Vec::new()).unwrap(),
+                reads: BoundedVec::new(Vec::new()).unwrap(),
+                authority: pin_header.authority,
+                ext: Default::default(),
+            },
+        });
+        let mut evaluator = evaluate(&inputs);
+        assert_eq!(
+            verdict(&evaluator, unknown),
+            no_effect(ScopedRejectReason::UnknownToThisBuild),
+            "code {code}"
+        );
+        assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+        assert_eq!(verdict(&evaluator, later), GovernanceVerdict::Effective);
+        let state = evaluator.current_state();
+        assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(later));
+        let expected = verdicts(&evaluator);
+        let mut rng = SplitMix64(240 + u64::from(code));
+        for _ in 0..8 {
+            assert_eq!(
+                verdicts(&evaluate_shuffled(&inputs, &mut rng)),
+                expected,
+                "code {code}"
+            );
+        }
+    }
 }

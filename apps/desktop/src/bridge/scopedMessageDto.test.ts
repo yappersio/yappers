@@ -143,14 +143,14 @@ describe("parseScopedMessage: available content", () => {
 });
 
 describe("parseScopedMessage: marker content kinds", () => {
-  it.each(["keyPending", "contentPending", "deleted", "malformed"] as const)(
+  it.each(["keyPending", "contentPending", "deleted", "malformed", "needsNewerVersion"] as const)(
     "accepts the %s marker with no other fields",
     (kind) => {
       expect(parseScopedMessage(baseMessage({ kind })).content).toEqual({ kind });
     },
   );
 
-  it.each(["keyPending", "contentPending", "deleted", "malformed"] as const)(
+  it.each(["keyPending", "contentPending", "deleted", "malformed", "needsNewerVersion"] as const)(
     "rejects the %s marker carrying an extra field",
     (kind) => {
       expect(() => parseScopedMessage(baseMessage({ kind, text: null }))).toThrow();

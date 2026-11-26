@@ -2,15 +2,15 @@
 // shows the app the room's pin names -- its version (the bundle hash) and who set it when -- with
 // Start, which opens the runner pane as any app does (nothing starts on its own). An install_app
 // holder sets the room's app, updates it keeping its data, or replaces it starting fresh (asked
-// first); in a ledger room nothing starts over, so Replace is not offered.
+// first).
 
+import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { useEffect, type ReactNode } from "react";
 
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
@@ -78,7 +78,7 @@ export function WebxdcAppRoom({
   }
 
   const pin = room.pin;
-  const install = (ledger: boolean, resetState: boolean) => openWebxdcAdd(chat, { resetState, ledger });
+  const install = (resetState: boolean) => openWebxdcAdd(chat, { resetState });
 
   if (pin === null) {
     return (
@@ -89,14 +89,9 @@ export function WebxdcAppRoom({
           title={text.roomEmptyTitle}
           description={room.canInstall ? text.roomEmptyInstallerLine : text.roomEmptyLine}
           actions={room.canInstall ? (
-            <>
-              <HubButton variant="primary" disabled={available !== true} onClick={() => install(false, false)}>
-                {text.roomSet}
-              </HubButton>
-              <HubButton variant="secondary" disabled={available !== true} onClick={() => install(true, false)}>
-                {text.roomSetLedger}
-              </HubButton>
-            </>
+            <HubButton variant="primary" disabled={available !== true} onClick={() => install(false)}>
+              {text.roomSet}
+            </HubButton>
           ) : undefined}
         />
       </section>
@@ -124,7 +119,7 @@ export function WebxdcAppRoom({
       confirmLabel: text.roomReplaceConfirm,
       tone: "danger",
     });
-    if (result.status === "confirmed") install(false, true);
+    if (result.status === "confirmed") install(true);
   }
 
   // While the Yapp runs, the room's page is its chat: beside the pane, or as the strip of a
@@ -152,14 +147,15 @@ export function WebxdcAppRoom({
             {text.roomSetBy(pinnedBy, formatDateTime(pin.pinnedAtMs, localeTag))}
           </span>
         </div>
-        {pin.ledger && (
-          <span {...scope("ledger")}>
-            <HubBadge kind="label" tone="neutral" value={text.roomLedger} />
-            <HubInfoTip label={text.roomLedgerTipLabel}>{text.roomLedgerTip}</HubInfoTip>
-          </span>
-        )}
       </div>
-      {instance === null || bundle === null ? (
+      {pin.needsNewer ? (
+        // Forward behaviour: a mode this build does not run
+        // never opens here; the room waits for the app update.
+        <div {...scope("start")}>
+          <p {...scope("unavailable")} data-type="body">{text.catalogNeedsNewer}</p>
+          <UpdateYappersButton size="md" />
+        </div>
+      ) : instance === null || bundle === null ? (
         <HubEmptyState size="panel" title={text.roomWaitingTitle} description={text.roomWaitingLine} />
       ) : available === false ? (
         <p {...scope("unavailable")} data-type="body">
@@ -179,16 +175,14 @@ export function WebxdcAppRoom({
           <p {...scope("warning")} data-type="caption">{text.paneWarning}</p>
         </div>
       )}
-      {room.canInstall && (
+      {room.canInstall && !pin.needsNewer && (
         <div {...scope("manage")}>
-          <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => install(pin.ledger, false)}>
+          <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => install(false)}>
             {text.roomUpdate}
           </HubButton>
-          {!pin.ledger && (
-            <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => void replace()}>
-              {text.roomReplace}
-            </HubButton>
-          )}
+          <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => void replace()}>
+            {text.roomReplace}
+          </HubButton>
         </div>
       )}
     </section>

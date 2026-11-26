@@ -212,7 +212,9 @@ fn count(messages: &[ScopedMessageView]) -> MessageCounts {
             ScopedMessageContent::KeyPending => counts.key_pending += 1,
             ScopedMessageContent::ContentPending => counts.content_pending += 1,
             ScopedMessageContent::Deleted => counts.deleted += 1,
-            ScopedMessageContent::Malformed => counts.malformed += 1,
+            ScopedMessageContent::Malformed | ScopedMessageContent::NeedsNewerVersion => {
+                counts.malformed += 1;
+            }
         }
     }
     counts

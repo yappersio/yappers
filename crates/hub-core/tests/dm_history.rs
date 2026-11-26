@@ -247,6 +247,7 @@ fn every_entry() -> Vec<DmHistoryEntry> {
             4,
             DecodedDmHistoryEntry::Delete(DmHistoryDelete {
                 target: DeliveryId::from_bytes([0x33; 16]),
+                direction: ActivityDirection::SENT,
                 deleted_at_ms: 1_700_000_001_000,
                 ext: Default::default(),
             }),
@@ -673,6 +674,7 @@ fn shapes_refuse_zero_ids_unordered_entries_and_bad_cursors() {
     let delete_payload = |target: u8, deleted_at_ms| {
         unchecked(&DmHistoryDelete {
             target: DeliveryId::from_bytes([target; 16]),
+            direction: ActivityDirection::SENT,
             deleted_at_ms,
             ext: Default::default(),
         })

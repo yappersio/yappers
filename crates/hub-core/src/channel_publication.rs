@@ -44,20 +44,11 @@ impl ChannelPublicationKind {
     /// its author's writer lane; `original_create_operation_id` names the
     /// `MESSAGE_CREATED` that carries the app instance.
     pub const APP_UPDATE: Self = Self(6);
-    /// Yapps app records (contract section 4.3): each an object of the same name in its
-    /// author's writer lane, encrypted under the channel epoch key like `APP_UPDATE`;
-    /// `original_create_operation_id` names the instance (the app message's create, or the
-    /// app room's epoch lane id).
-    pub const APP_REQUEST: Self = Self(7);
-    pub const APP_RESPONSE: Self = Self(8);
-    pub const APP_HOST_KEY: Self = Self(9);
-    pub const APP_SEQUENCE: Self = Self(10);
-    pub const APP_CHECKPOINT: Self = Self(11);
     pub const fn code(self) -> u16 {
         self.0
     }
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=4 | 6..=11)
+        matches!(self.0, 1..=4 | 6)
     }
     /// The object kind a publication of this kind commits to.
     #[must_use]
@@ -67,18 +58,8 @@ impl ChannelPublicationKind {
             Self::MESSAGE_CREATED | Self::MESSAGE_EDITED => ChannelObjectKind::MESSAGE_REVISION,
             Self::ATTACHMENT => ChannelObjectKind::ATTACHMENT,
             Self::APP_UPDATE => ChannelObjectKind::APP_UPDATE,
-            Self::APP_REQUEST => ChannelObjectKind::APP_REQUEST,
-            Self::APP_RESPONSE => ChannelObjectKind::APP_RESPONSE,
-            Self::APP_HOST_KEY => ChannelObjectKind::APP_HOST_KEY,
-            Self::APP_SEQUENCE => ChannelObjectKind::APP_SEQUENCE,
-            Self::APP_CHECKPOINT => ChannelObjectKind::APP_CHECKPOINT,
             _ => return None,
         })
-    }
-    /// Whether this is one of the Yapps app records beside `APP_UPDATE` (contract 4.3).
-    #[must_use]
-    pub const fn is_app_record(self) -> bool {
-        matches!(self.0, 7..=11)
     }
     pub const fn from_code(code: u16) -> Result<Self, ChannelPublicationError> {
         if Self(code).is_known() {
@@ -141,7 +122,7 @@ impl ChannelObjectPublication {
         let names_create = matches!(
             self.kind,
             ChannelPublicationKind::MESSAGE_EDITED | ChannelPublicationKind::APP_UPDATE
-        ) || self.kind.is_app_record();
+        );
         match (names_create, self.original_create_operation_id) {
             (true, Some(id)) if id.as_bytes() != &[0; 32] => Ok(()),
             (false, None) => Ok(()),

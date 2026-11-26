@@ -329,6 +329,8 @@ use relay_settings::DesktopRelaySettings;
 pub(crate) use relay_settings::RelayStatusDto;
 pub use relay_settings::{RelaySetting, RelaySettingsResponse, RelayTestResponse};
 mod pending_sends;
+#[cfg(feature = "swarm-hooks")]
+mod relay_route;
 pub use pending_sends::PendingSendSnapshot;
 mod server_link;
 pub use server_link::{ServerLink, ServerLinkAppliedResponse, ServerLinkError, ServerLinkResponse};

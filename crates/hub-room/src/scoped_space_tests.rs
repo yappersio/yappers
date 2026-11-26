@@ -61,22 +61,22 @@ use hub_core::{
         RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody, derive_room_scope_id,
     },
     room_scoped_control::{
-        ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
+        AppMode, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
         DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
-        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelAppFlags,
-        RoomChannelAppSetAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
-        RoomChannelPlacementSetAction, RoomChannelType, RoomObservedUnbanAction,
-        RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
-        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
-        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelAppSetAction,
+        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelPlacementSetAction,
+        RoomChannelType, RoomObservedUnbanAction, RoomOwnershipAcceptedAction,
+        RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction, RoomRoleAssignedAction,
+        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
@@ -1096,33 +1096,26 @@ impl HistoryBuilder<'_> {
             && let Some((pin, current)) = self.state.channel_app(channel_id)
         {
             parents.push(pin);
-            followed = Some((current.state_epoch, current.flags));
+            followed = Some((current.state_epoch, current.mode));
         }
         let bundle = CiphertextBlobHash::from_bytes(self.nonce());
         let size = 1_000 + self.rng.below(1_000) as u64;
         let drawn_epoch = self.rng.below(8) as u32;
-        let drawn_ledger = if self.rng.below(2) == 0 {
-            RoomChannelAppFlags::LEDGER
-        } else {
-            RoomChannelAppFlags::OFF
-        };
-        let (state_epoch, ledger) = match followed {
-            Some((epoch, ledger)) if drawn_epoch < 4 => (epoch, ledger),
-            Some((epoch, _)) if drawn_epoch < 6 => (epoch.saturating_add(1), drawn_ledger),
-            _ => (drawn_epoch, drawn_ledger),
+        let drawn_mode = AppMode::from_code(self.rng.below(2) as u8);
+        let (state_epoch, mode) = match followed {
+            Some((epoch, mode)) if drawn_epoch < 4 => (epoch, mode),
+            Some((epoch, _)) if drawn_epoch < 6 => (epoch.saturating_add(1), drawn_mode),
+            _ => (drawn_epoch, drawn_mode),
         };
         let action = RoomChannelAppSetAction {
             version: WireVersion::new(),
             bundle,
             size,
             state_epoch,
-            flags: ledger,
+            mode,
             name: RoomChannelName::new(format!("App {}", self.step)).unwrap(),
             icon_hash: None,
-            ext: hub_core::room_app_controls::RoomChannelAppSetExt {
-                host_key: ledger.has_authority().then_some([9; 32]),
-                ..Default::default()
-            },
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_app_set(&action).unwrap();
         let mut draft = self.channel_draft(channel_id, &control);

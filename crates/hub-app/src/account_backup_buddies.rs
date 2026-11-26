@@ -6,8 +6,8 @@
 //! drops the copy. This device hands out its account's newest backup -- produced only while the
 //! root is unlocked -- and, at each meeting, challenges a buddy's copy and sends the newest one
 //! when the copy is missing, stale or fails the challenge (see `protocol` and `runtime`). A
-//! device restored from the recovery words fetches the copy a friend holds (see
-//! [`retrieve_backup_for_restore`]).
+//! device restored from the recovery words fetches both copies a friend holds and merges them
+//! (A5, see [`retrieve_backup_for_restore`]).
 use hub_core::{
     account_backup_buddy::BackupTrustUnsigned,
     codec::OpaqueExtensions,
@@ -73,10 +73,6 @@ pub struct BackupBuddiesStatus {
     /// This account's newest backup, which this device hands out.
     pub own_backup: Option<HeldBackupMeta>,
     pub buddies: Vec<BackupBuddy>,
-    /// HUNT-recovery-1: this device was restored without its earlier backup and chose no fresh
-    /// start, so a friend who holds that earlier backup keeps it and refuses this device's
-    /// backups until the person replaces it ([`HubApp::replace_old_backups_with_fresh_start`]).
-    pub old_backups_kept: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -87,8 +83,6 @@ pub enum BackupBuddyError {
     WaitingForUnlock,
     #[error("only an accepted friend can be a backup buddy")]
     NotAFriend,
-    #[error("the restore's backup search is still open")]
-    RestoreSearchOpen,
     #[error(transparent)]
     Buddies(#[from] BackupBuddyStoreError),
     #[error(transparent)]
@@ -239,21 +233,10 @@ impl HubApp {
             self.publish_state_invalidation(local, [crate::StateInvalidationScope::BackupBuddies]);
     }
 
-    /// #58/#59: whether this device holds its backups back -- restored from the recovery words,
-    /// its restore not Ready yet or its backup search still open -- so a backup to the buddies
-    /// has nothing to do yet: its still empty account is never sealed, let alone handed out.
-    pub fn backups_held_back_for_restore(&self) -> bool {
-        self.store()
-            .local_identity()
-            .ok()
-            .flatten()
-            .is_some_and(|identity| self.restore_holds_backups(identity))
-    }
-
     /// Keeps `file` -- a backup this account's unlocked root just sealed -- as the newest copy
-    /// this device hands out to its buddies. #58/#59: a device restored from the recovery
-    /// words hands out nothing while its backup search is open, so its still empty account
-    /// never reaches a friend who holds the full copy.
+    /// this device hands out to its buddies. A5: a restored device's still empty account goes
+    /// out too; it never builds on the friends' copy, so it takes their second slot and never
+    /// displaces the copy that does.
     pub fn keep_own_backup_for_buddies(
         &self,
         file: &[u8],
@@ -263,12 +246,6 @@ impl HubApp {
             .store()
             .local_identity()?
             .ok_or(BackupBuddyError::NoAccount)?;
-        if self.restore_holds_backups(identity) {
-            tracing::info!(
-                "backup buddies: no backup is handed out while the restore is not finished"
-            );
-            return Err(BackupBuddyError::RestoreSearchOpen);
-        }
         let local = identity.account_id();
         let outcome = self
             .store()
@@ -291,7 +268,6 @@ impl HubApp {
         let mut status = BackupBuddiesStatus {
             own_backup: held.iter().find(|copy| copy.owner == local).copied(),
             buddies: Vec::new(),
-            old_backups_kept: self.restore_keeps_old_backups(identity),
         };
         for (account, standing) in buddies.standings(local)? {
             status.buddies.push(BackupBuddy {

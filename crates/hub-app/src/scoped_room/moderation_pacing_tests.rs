@@ -1932,3 +1932,30 @@ fn a_quiet_room_finishes_its_deletion_on_the_maintenance_pass() {
     );
     purge::DELETION_PAGE_LIMIT.with(|limit| limit.set(None));
 }
+
+/// Space red team (data loss #2): a prune cutoff past the signing time and the allowed skew is
+/// refused before anything is signed, so no moderator erases a channel's future.
+#[test]
+fn a_prune_cutoff_in_the_future_is_refused_before_signing() {
+    let owner = TestAccount::create("rt-prune-future-owner");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    owner.send(room_id, channel_id, "kept", 10_000);
+    let refused = owner.app.scoped_rooms().prune_content(
+        owner.device(),
+        room_id,
+        None,
+        u64::MAX,
+        false,
+        20_000,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::PruneCutoffAfterSigning
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(owner.texts(room_id, channel_id), texts(&["kept"]));
+}

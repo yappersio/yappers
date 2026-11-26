@@ -400,11 +400,23 @@ pub(super) fn archive_message_at(
                 sibling_device_generation: friend.device.generation(),
                 peer_account_id: requester,
                 direction: LocalMessageDirection::Outgoing,
-                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                delivery_id: hub_store::dm_id_fixtures::bound_id_with_salt(
+                    friend.account,
+                    [marker; 16],
+                ),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms,
                 content_type: DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &DirectMessage::encode_text("share serving test", None).unwrap(),
+                body: &hub_store::dm_id_fixtures::salted(
+                    hub_store::dm_id_fixtures::bound_id_with_salt(friend.account, [marker; 16]),
+                    DIRECT_MESSAGE_CONTENT_TYPE,
+                    &DirectMessage::encode_text(
+                        "share serving test",
+                        None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                    )
+                    .unwrap(),
+                ),
             },
             now_ms(),
             &mut PatternEntropy(marker),
@@ -429,7 +441,7 @@ pub(super) fn archive_edit_and_reactions(
     created_at_ms: u64,
 ) {
     let archive = friend.app.store().message_archive();
-    let target = DeliveryId::from_bytes([marker; 16]);
+    let target = hub_store::dm_id_fixtures::bound_id(friend.account, marker);
     assert!(
         archive
             .admit_copied_edit(
@@ -965,7 +977,7 @@ async fn pages_hold_whole_groups_up_to_the_entry_cap_and_end_done() {
         delivery_ids,
         (1..=70_u8)
             .rev()
-            .map(|marker| DeliveryId::from_bytes([marker; 16]))
+            .map(|marker| hub_store::dm_id_fixtures::bound_id(friend.account, marker))
             .collect::<Vec<_>>(),
         "newest first, no gap and no duplicate"
     );
@@ -1530,7 +1542,7 @@ async fn every_range_serves_only_its_window_newest_first() {
             delivery_ids,
             expected
                 .into_iter()
-                .map(|marker| DeliveryId::from_bytes([marker; 16]))
+                .map(|marker| hub_store::dm_id_fixtures::bound_id(friend.account, marker))
                 .collect::<Vec<_>>(),
             "{days} days, newest first"
         );

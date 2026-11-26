@@ -5,7 +5,7 @@ use hub_core::{
     codec::decode_canonical_body,
     direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
     dm_history::DmHistoryDelete,
-    ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
+    ids::{AccountId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
     wire::{
         ContentType, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, PacketKind, PayloadClass,
@@ -24,7 +24,12 @@ use support::outbox::open_store_with_accepted_contact;
 const TEXT_CONTENT_TYPE: &str = DIRECT_MESSAGE_CONTENT_TYPE;
 
 fn text_body(text: &str) -> Vec<u8> {
-    DirectMessage::encode_text(text, None).unwrap()
+    DirectMessage::encode_text(
+        text,
+        None,
+        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+    )
+    .unwrap()
 }
 
 /// The text of an archived DM, opened with `device`.
@@ -54,6 +59,7 @@ fn text_enqueue_archives_and_decrypts_message() {
             peer,
             &[],
             &device,
+            TEXT_CONTENT_TYPE,
             &plaintext,
             2_000,
             &mut entropy,
@@ -95,11 +101,11 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
                     sibling_device_generation: 1,
                     peer_account_id: peer,
                     direction: LocalMessageDirection::Incoming,
-                    delivery_id: DeliveryId::from_bytes([91; 16]),
+                    delivery_id: hub_core::direct_message::dm_delivery_id(peer, &[91; 16]),
                     packet_id: PacketId::from_bytes([92; 32]),
                     created_at_ms: u64::MAX,
                     content_type: TEXT_CONTENT_TYPE,
-                    body: &text_body("future incoming"),
+                    body: &DirectMessage::encode_text("future incoming", None, [91; 16]).unwrap(),
                 },
                 1_000,
                 &mut PatternEntropy::new(40),
@@ -123,6 +129,7 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
                 peer,
                 &[],
                 &device,
+                TEXT_CONTENT_TYPE,
                 &text_body("fresh native send"),
                 1_001 + index as u64,
                 &mut PatternEntropy::new(50 + index as u8 * 10),
@@ -180,33 +187,11 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
         );
     }
 
-    // A failed preflight leaves its allocation available. Reuse it to prove that the native
-    // floor exemption still refuses an explicitly deleted delivery atomically.
-    let mut deleted_target = None;
-    let error = store
-        .outbox()
-        .enqueue_new_text_message_with_payload_source_at_governance_frontier(
-            sender,
-            peer,
-            &[],
-            &device,
-            &[0xff],
-            1_010,
-            &mut PatternEntropy::new(100),
-            |allocation, entropy| {
-                deleted_target = Some(allocation.delivery_id);
-                Ok((
-                    envelope(sender, peer, allocation, TEXT_CONTENT_TYPE, entropy)?,
-                    b"payload".to_vec(),
-                ))
-            },
-        )
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        OutboxStoreError::MessageArchive(MessageArchiveStoreError::InvalidPlaintext)
-    ));
-    let target = deleted_target.unwrap();
+    // A1: the native send's delivery id is the one its salt binds, so a delete of that id
+    // can be on file before the send. The native floor exemption still refuses an
+    // explicitly deleted delivery atomically.
+    let deleted_body = DirectMessage::encode_text("deleted native send", None, [0x5d; 16]).unwrap();
+    let target = hub_core::direct_message::dm_delivery_id(sender.account_id, &[0x5d; 16]);
     store
         .message_archive()
         .admit_copied_delete(
@@ -214,6 +199,7 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
             peer,
             &DmHistoryDelete {
                 target,
+                direction: hub_core::wire::ActivityDirection::SENT,
                 deleted_at_ms: 1_010,
                 ext: Default::default(),
             },
@@ -227,7 +213,8 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
             peer,
             &[],
             &device,
-            &text_body("deleted native send"),
+            TEXT_CONTENT_TYPE,
+            &deleted_body,
             1_011,
             &mut PatternEntropy::new(100),
             |allocation, entropy| {
@@ -271,6 +258,7 @@ fn archive_failure_rolls_back_initial_outbox_evidence() {
             peer,
             &[],
             &device,
+            TEXT_CONTENT_TYPE,
             &[0xff],
             3_000,
             &mut failed_entropy,

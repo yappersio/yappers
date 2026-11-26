@@ -287,8 +287,8 @@ fn gif_and_sticker_markers_round_trip_in_their_even_fields() {
 fn an_unknown_even_field_is_kept_and_an_unknown_odd_field_is_unknown() {
     let mut value = payload(Some("GIF"), vec![]);
     value.ext.gif = Some(gif());
-    // Field 24: 8 to 22 are known (poll, GIF, sticker, mini app and its Yapps fields).
-    value.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[2, 24, 0])
+    // Field 20: 8 to 18 are known (poll, GIF, sticker, mini app, its mode and carry).
+    value.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[2, 20, 0])
         .unwrap()
         .unknown;
     let encoded = encode_canonical_body(&value).unwrap();
@@ -445,8 +445,8 @@ fn payload_and_reply_regions_have_separate_unambiguous_boundaries() {
                 reply_to: Some(reply_value()),
             };
             if payload_field {
-                // Field 24: 8 to 22 are known (poll, GIF, sticker, mini app and its Yapps fields).
-                body.payload.ext = postcard::from_bytes(&[3, 24, 1, 0xa5]).unwrap();
+                // Field 20: 8 to 18 are known (poll, GIF, sticker, mini app, its mode and carry).
+                body.payload.ext = postcard::from_bytes(&[3, 20, 1, 0xa5]).unwrap();
             }
             if reply_field {
                 body.reply_to.as_mut().unwrap().ext =
@@ -851,13 +851,13 @@ fn unusable_references_are_skipped_and_the_rest_kept() {
 fn reference_region_keeps_unknown_fields_and_caps_each_kind() {
     let mut value = with_refs("#a", vec![channel_ref(0, 2, 1)], vec![]);
     let mut raw = encode_canonical_body(&value).unwrap();
-    // Append field 24 (ignorable; 8 to 22 are known)
+    // Append field 20 (ignorable; 8 to 18 are known)
     // after field 2: rebuild the region by hand.
     let region_at = encode_canonical_body(&payload(Some("#a"), vec![]))
         .unwrap()
         .len();
     let mut entries = raw[region_at + 1..].to_vec();
-    entries.extend_from_slice(&[24, 1, 0xa5]);
+    entries.extend_from_slice(&[20, 1, 0xa5]);
     raw.truncate(region_at);
     raw.push(u8::try_from(entries.len()).unwrap());
     raw.extend_from_slice(&entries);
@@ -867,7 +867,7 @@ fn reference_region_keeps_unknown_fields_and_caps_each_kind() {
 
     let mut critical = raw.clone();
     let field = critical.len() - 3;
-    critical[field] = 25;
+    critical[field] = 21;
     assert!(matches!(
         decode_canonical_body::<ChannelMessagePayload>(&critical),
         Err(hub_core::codec::CanonicalWireError::Unknown(_))
@@ -920,13 +920,11 @@ fn a_message_names_its_mini_app_only_through_its_own_bundle_attachment() {
     assert!(value.app().is_none());
 }
 
-/// Yapps contract 4.2: a channel app message names its mode (field 16) and carried state
-/// (field 18) beside its app; an ordinary text message names a slash command (20) or the
-/// keeper's answer (22). Each is usable only through its accessor, and each round-trips with
-/// exact field numbers.
+/// A channel app message names its mode (field 16) and carried state (field 18) beside its
+/// app; each round-trips with exact field numbers.
 #[test]
-fn a_channel_app_message_names_its_mode_carry_and_command_fields() {
-    use hub_core::webxdc_records::{AppCarryRef, AppCommandRef, AppModeMeta, AppResultRef};
+fn a_channel_app_message_names_its_mode_and_carry_fields() {
+    use hub_core::webxdc_records::{AppCarryRef, AppMode};
     let bundle = reference_value();
     let mut state = reference_value();
     state.content_id = ContentId::from_bytes([9; 32]);
@@ -939,11 +937,12 @@ fn a_channel_app_message_names_its_mode_carry_and_command_fields() {
         icon_hash: None,
         bundle_hash: [6; 32],
     });
-    let host = AppModeMeta {
-        flags: hub_core::room_app_controls::RoomChannelAppFlags::HOST,
-        host_key: Some([7; 32]),
-    };
-    value.ext.app_mode = Some(host);
+    assert_eq!(
+        value.app_mode(),
+        AppMode::SHARED,
+        "absent is the shared mode"
+    );
+    value.ext.app_mode = Some(AppMode::from_code(7));
     value.ext.app_carry = Some(AppCarryRef {
         content_id: state.content_id,
         hash: [8; 32],
@@ -952,52 +951,28 @@ fn a_channel_app_message_names_its_mode_carry_and_command_fields() {
     let encoded = encode_canonical_body(&value).unwrap();
     let decoded: ChannelMessagePayload = decode_canonical_body(&encoded).unwrap();
     assert_eq!(decoded, value);
-    assert_eq!(decoded.app_mode(), Some(&host));
+    assert_eq!(decoded.app_mode(), AppMode::from_code(7));
+    assert!(!decoded.app_mode().is_supported());
     assert!(decoded.app_carry().is_some());
-    assert!(!decoded.app_mode_is_invalid());
-    // The region holds field 14, then 16 (its value: flags, Option tag and key, 34 bytes), then 18.
-    let mode_at = encoded
-        .windows(3)
-        .position(|window| window == [16, 34, 2])
-        .expect("field 16 with its mode byte");
-    assert_eq!(encoded[mode_at + 3], 1, "the host key's Option tag");
+    assert!(
+        encoded.windows(3).any(|window| window == [16, 1, 7]),
+        "field 16, one byte, mode 7"
+    );
 
-    // A host instance without its key is unusable, never shared.
-    let mut keyless = value.clone();
-    keyless.ext.app_mode = Some(AppModeMeta {
-        host_key: None,
-        ..host
-    });
-    assert!(keyless.app_mode().is_none());
-    assert!(keyless.app_mode_is_invalid());
-    // The carry is never the bundle.
     let mut on_bundle = value.clone();
     on_bundle.ext.app_carry = Some(AppCarryRef {
         content_id: bundle.content_id,
         hash: [8; 32],
         size: bundle.plaintext_bytes,
     });
-    assert!(on_bundle.app_carry().is_none());
+    assert!(
+        on_bundle.app_carry().is_none(),
+        "the carry is never the bundle"
+    );
     let mut elsewhere = value.clone();
     elsewhere.ext.app_carry.as_mut().unwrap().content_id = ContentId::from_bytes([0x5e; 32]);
     assert!(
         elsewhere.app_carry().is_none(),
         "the carry is one of the message's files"
     );
-
-    let mut command = payload(Some("/tip @ana 5"), Vec::new());
-    command.ext.app_command = Some(AppCommandRef {
-        channel: hub_core::ids::RoomChannelId::from_bytes([1; 32]),
-        update: RoomOperationId::from_bytes([2; 32]),
-    });
-    command.ext.app_result = Some(AppResultRef {
-        channel: hub_core::ids::RoomChannelId::from_bytes([1; 32]),
-        update: RoomOperationId::from_bytes([2; 32]),
-        index: 7,
-        accepted: true,
-    });
-    let decoded: ChannelMessagePayload =
-        decode_canonical_body(&encode_canonical_body(&command).unwrap()).unwrap();
-    assert!(decoded.app_command().is_some());
-    assert_eq!(decoded.app_result().map(|result| result.index), Some(7));
 }

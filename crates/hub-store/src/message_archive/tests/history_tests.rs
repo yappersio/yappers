@@ -71,7 +71,8 @@ fn copy_of<'a>(
         packet_id: packet.packet_id,
         created_at_ms: packet.created_at_ms,
         content_type: packet.content_type.as_str(),
-        body,
+        // A1: the copy carries the salt its fixture packet's id was bound with.
+        body: Box::leak(salted_for(packet, body).into_boxed_slice()),
     }
 }
 
@@ -208,12 +209,23 @@ fn copied_entry_is_idempotent_and_conflict_fails_closed() {
             .unwrap(),
         MessageArchiveInsertOutcome::AlreadyPresent { archive_seq: 1 }
     );
-    for conflicting in [other_body, other_direction, other_time] {
+    for conflicting in [other_body, other_time] {
         assert!(matches!(
             archive.admit_copied(&device, account, conflicting, 3_002, &mut TestEntropy(162)),
             Err(MessageArchiveStoreError::DeliveryConflict)
         ));
     }
+    // A1: the other direction names the other author, whose salt does not bind this id.
+    assert!(matches!(
+        archive.admit_copied(
+            &device,
+            account,
+            other_direction,
+            3_002,
+            &mut TestEntropy(162)
+        ),
+        Err(MessageArchiveStoreError::DeliveryIdNotBound)
+    ));
     assert!(matches!(
         archive.admit_copied(
             &device,

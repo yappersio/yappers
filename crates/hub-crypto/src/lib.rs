@@ -56,9 +56,9 @@ pub mod room_scoped_session;
 pub mod root;
 pub mod seed;
 pub mod short_code;
+pub mod sibling_locator;
 pub mod signing;
 pub mod space_avatar;
-pub mod space_directory_dht;
 pub mod space_wake;
 pub mod vault;
 pub mod voice_link;
@@ -99,7 +99,7 @@ pub use content::{
 };
 pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use endpoint_secret::IrohEndpointSecret;
-pub use entropy::{EntropySource, OsEntropy};
+pub use entropy::{EntropySource, OsEntropy, new_delivery_id_salt};
 #[cfg(any(test, feature = "internal-test-hooks"))]
 pub use envelope::decrypt_packet;
 #[cfg(feature = "internal-test-hooks")]
@@ -129,8 +129,8 @@ pub use local_message::{
     open_local_message_body, seal_local_message, seal_local_message_body,
 };
 pub use local_webxdc::{
-    AppHostSecret, MAX_SEALED_WEBXDC_STORAGE_BYTES, MAX_WEBXDC_INSTANCE_BYTES,
-    MAX_WEBXDC_STORAGE_PLAINTEXT_BYTES, WebxdcAddressKey, WebxdcStorageError, WebxdcStorageKey,
+    MAX_SEALED_WEBXDC_STORAGE_BYTES, MAX_WEBXDC_INSTANCE_BYTES, MAX_WEBXDC_STORAGE_PLAINTEXT_BYTES,
+    WebxdcAddressKey, WebxdcStorageError, WebxdcStorageKey,
 };
 pub use outbox_payload::{
     MAX_SEALED_OUTBOX_PAYLOAD_BYTES, OutboxPayloadError, SealedOutboxPayload, open_outbox_payload,

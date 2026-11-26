@@ -176,8 +176,12 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
             .send_packet(
                 account_b_id.clone(),
                 hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
-                hub_core::direct_message::DirectMessage::encode_text("hello light runtime", None)
-                    .unwrap(),
+                hub_core::direct_message::DirectMessage::encode_text(
+                    "hello light runtime",
+                    None,
+                    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                )
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -249,7 +253,12 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
             .send_packet(
                 account_b_id.clone(),
                 hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
-                hub_core::direct_message::DirectMessage::encode_text("hidden body", None).unwrap(),
+                hub_core::direct_message::DirectMessage::encode_text(
+                    "hidden body",
+                    None,
+                    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                )
+                .unwrap(),
             )
             .await
             .unwrap();

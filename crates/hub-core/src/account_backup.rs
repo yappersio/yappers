@@ -76,27 +76,12 @@ crate::codec::extensions! {
         /// exactly which device sealed the copy.
         2 => author_device_generation: u32,
         /// The newest backup version the sealing device knew of when it sealed this one. A
-        /// holder replaces its copy only with one that builds on it (or a `fresh_start`).
+        /// holder keeps a copy that builds on its chained copy in that copy's place; any other
+        /// copy goes to its second slot (A5).
         4 => based_on: AccountBackupVersion,
-        /// The owner chose to start without their earlier backup: this copy may replace one
-        /// it does not build on.
+        /// The owner chose to start without their earlier backup: this copy takes the holder's
+        /// chained slot, and the copy it displaces moves to the second slot.
         6 => fresh_start: (),
-        /// A restored device sealed this copy without adopting a lineage and without the
-        /// person's fresh start. It is a partial baseline: no buddy may take it, and no restore
-        /// may adopt it by version alone.
-        8 => restored_without_lineage: (),
-    }
-}
-
-impl AccountBackupExt {
-    /// Whether this copy may replace a held copy of `held` version: it builds on a version at
-    /// least as new (the whole version: counter, then the sealing device), or the owner chose a
-    /// fresh start. RS-2: a copy built on another device's equal counter is no descendant.
-    #[must_use]
-    pub fn may_replace(&self, held: AccountBackupVersion) -> bool {
-        self.restored_without_lineage.is_none()
-            && (self.fresh_start.is_some()
-                || self.based_on.is_some_and(|based_on| based_on >= held))
     }
 }
 

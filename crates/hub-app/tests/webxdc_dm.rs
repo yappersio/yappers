@@ -178,6 +178,7 @@ impl Fixture {
         };
         encode_canonical_body(&DirectMessageAttachments {
             version: WireVersion::new(),
+            id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             reply_to: None,
             text: DirectMessageAttachmentsText::new(String::new()).unwrap(),
             attachments: BoundedVec::new(vec![attachment.clone()]).unwrap(),
@@ -210,12 +211,19 @@ impl Fixture {
         marker: u8,
         now_ms: u64,
     ) -> Result<hub_core::ids::PacketId, hub_app::FriendPacketIngressError> {
+        // A1: a message-creating DM carries the peer's salt for this marker and its bound id.
+        let delivery_id = hub_store::dm_id_fixtures::fixture_delivery(
+            self.peer.root.account_id(),
+            content_type,
+            [marker; 16],
+        );
+        let payload = &hub_store::dm_id_fixtures::salted(delivery_id, content_type, payload);
         let packet = encrypt_packet(
             &self.peer.device,
             &self.peer.manifest,
             &self.local.manifest,
             PacketMetadata {
-                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                delivery_id,
                 delivery_revision: 0,
                 packet_seq: u64::from(marker),
                 created_at_ms: now_ms,

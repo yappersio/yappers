@@ -21,7 +21,7 @@ use hub_core::{
     friend::{FriendDisplayName, FriendPacketBody},
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{AccountId, DeliveryId, IrohEndpointId},
+    ids::{AccountId, IrohEndpointId},
     manifest::{
         DeviceManifest, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
     },
@@ -390,8 +390,12 @@ impl DmSender<'_> {
         let proof = self.local.proof_bytes()?;
         let content_type =
             ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).lab("the DM content type")?;
-        let text = DirectMessage::encode_text(&format!("lab dm out {sequence}"), None)
-            .lab("frame the DM")?;
+        let text = DirectMessage::encode_text(
+            &format!("lab dm out {sequence}"),
+            None,
+            lab_id_salt(0xa5, sequence),
+        )
+        .lab("frame the DM")?;
         let mut entropy = LabEntropy::new("dm send", sequence);
         let start = Instant::now();
         app.friend_packet_authoring()
@@ -413,19 +417,19 @@ impl DmSender<'_> {
     pub fn receive(&mut self, app: &Arc<HubApp>) -> LabResult<Duration> {
         *self.received += 1;
         let sequence = *self.received;
-        let mut delivery_id = [0_u8; 16];
-        delivery_id[..8].copy_from_slice(&sequence.to_be_bytes());
-        delivery_id[8..].fill(0x5a);
+        let id_salt = lab_id_salt(0x5a, sequence);
+        let delivery_id =
+            hub_core::direct_message::dm_delivery_id(self.peer.account_id(), &id_salt);
         let content_type =
             ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).lab("the DM content type")?;
-        let text = DirectMessage::encode_text(&format!("lab dm in {sequence}"), None)
+        let text = DirectMessage::encode_text(&format!("lab dm in {sequence}"), None, id_salt)
             .lab("frame the DM")?;
         let packet = encrypt_packet(
             &self.peer.device,
             &self.peer.manifest,
             &self.local.manifest,
             PacketMetadata {
-                delivery_id: DeliveryId::from_bytes(delivery_id),
+                delivery_id,
                 delivery_revision: 0,
                 packet_seq: sequence,
                 created_at_ms: RECEIVE_TIME_MS - 1_000 + sequence % 1_000,
@@ -503,4 +507,11 @@ async fn accept_friend(app: &Arc<HubApp>, local: &DmAccount, peer: &DmAccount) -
         )
         .lab("accept the friend request")?;
     Ok(())
+}
+
+/// A deterministic id salt for the lab's DM `sequence` in one direction (A1).
+fn lab_id_salt(direction: u8, sequence: u64) -> hub_core::direct_message::DeliveryIdSalt {
+    let mut salt = [direction; hub_core::direct_message::DELIVERY_ID_SALT_BYTES];
+    salt[..8].copy_from_slice(&sequence.to_be_bytes());
+    salt
 }

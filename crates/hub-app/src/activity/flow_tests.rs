@@ -151,6 +151,7 @@ fn exchange(from: &LocalAccount, to: &LocalAccount, at_ms: u64) -> OutboxDeliver
             &hub_core::direct_message::DirectMessage::encode_text(
                 &format!("message at {at_ms}"),
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             at_ms,

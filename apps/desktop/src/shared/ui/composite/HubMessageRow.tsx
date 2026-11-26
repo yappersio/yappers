@@ -52,7 +52,9 @@ export type MessageRowContent =
     }
   | { kind: "contentPending"; label: string }
   | { kind: "deleted"; label: string }
-  | { kind: "malformed"; label: string };
+  | { kind: "malformed"; label: string }
+  /** Forward behaviour: a newer app wrote it; `action` is the way to update. */
+  | { kind: "needsNewerVersion"; label: ReactNode; action?: ReactNode };
 
 export interface HubMessageRowProps extends Omit<HTMLAttributes<HTMLElement>, "content" | "title"> {
   /** The message's stable key: `data-key`, used by the timeline's anchoring and jumps. */
@@ -281,6 +283,13 @@ function MessageRowBody({
       return (
         <p data-scope="message-row" data-part="status" data-type="body" data-status="malformed" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-status">
           {content.label}
+        </p>
+      );
+    case "needsNewerVersion":
+      return (
+        <p data-scope="message-row" data-part="status" data-type="body" data-status="newer" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-status">
+          <span>{content.label}</span>
+          {content.action}
         </p>
       );
   }
