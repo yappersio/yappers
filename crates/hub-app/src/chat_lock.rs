@@ -57,7 +57,15 @@ impl HubApp {
         self.store()
             .chat_locks()
             .lock(account_id, target, locked_at_ms)
-            .map_err(ChatLockError::Store)
+            .map_err(ChatLockError::Store)?;
+        // A locked group or Space keeps no Yapp live session open.
+        if target.kind() == hub_store::ChatLockKind::Room {
+            crate::scoped_room::leave_app_live_room(
+                self,
+                hub_core::ids::RoomId::from_bytes(target.id()),
+            );
+        }
+        Ok(())
     }
 
     /// Unlocks `target` for `account_id`.

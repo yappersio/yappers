@@ -2800,6 +2800,17 @@ impl GovernanceState {
         self.channel_access(account_id, channel_id) == Some(RoomChannelAccessMode::READ_WRITE)
     }
 
+    /// Whether the account's frames in a Yapp's live session of the text
+    /// channel count now: it has [`Self::typing_standing`] there and may send
+    /// messages in it. A reader without it may still listen.
+    #[must_use]
+    pub fn app_live_standing(&self, account_id: AccountId, channel_id: RoomChannelId) -> bool {
+        self.typing_standing(account_id, channel_id)
+            && self
+                .channel_permissions(account_id, channel_id)
+                .is_some_and(|mask| mask.contains(RoomPermissions::SEND_MESSAGE))
+    }
+
     /// The incarnation the account writes under in the channel now: its
     /// current one, while any source gives it access there.
     #[must_use]

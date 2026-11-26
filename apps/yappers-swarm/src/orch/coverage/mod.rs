@@ -9,6 +9,7 @@ use fixture::{fixture, setup};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 mod account_switch;
+mod app_live;
 mod app_room;
 mod ban_invites;
 mod calls;
@@ -467,6 +468,7 @@ coverage_ranks! {
     53 => clock_skew::run(exec).await,
     54 => mailbox_cross::run(exec, stores).await,
     55 => download_lifecycle::run(exec).await,
+    58 => app_live::run(exec).await,
 }
 
 #[cfg(test)]

@@ -39,7 +39,8 @@ use super::{
 };
 use crate::{config::Config, now_ms};
 
-/// Every modified-client switch (`hub_app::swarm_hooks::ALL`).
+/// The spam vectors' modified-client switches: bits 0 to 2 of `hub_app::swarm_hooks::ALL`
+/// (bit 3, the Yapp realtime bucket, is `--coverage app-live`'s own).
 const MODIFIED_CLIENT_ALL: u64 = 0b111;
 
 /// One account of the spam population (one device, `<id>-d1`).
