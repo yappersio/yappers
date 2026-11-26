@@ -25,9 +25,8 @@
 //! - **A loss.** A loss batch authored by a `manage_channels` holder rotates
 //!   every channel it reads that the loss leaves exposed -- and any an
 //!   earlier, unrotated loss left exposed -- in the same atomic batch as the
-//!   revocation and its channel cutoff records, each channel's rotation
-//!   chained right after its record when it has one, but only when the
-//!   line's current epoch is older than ten minutes (`super::denial`). A
+//!   revocation, but only when the line's current epoch is older than ten
+//!   minutes (`super::denial`). A
 //!   later loss within that window stays lazy.
 //! - **The sweep.** A device that admits a loss -- including one it authored
 //!   itself -- sweeps the channels it touches a while later (`super::sweep`),
@@ -607,7 +606,7 @@ impl ScopedRoomUseCases {
     ///
     /// `context` holds every uncommitted operation of the same batch, the
     /// ones this epoch rests on among them, in dependency order -- a denial
-    /// and its cutoff records in this channel -- and `state` must be the
+    /// among them -- and `state` must be the
     /// room's governance with them (`super::governance::state` once they are
     /// signed). The announcement continues this device's chain in the
     /// channel scope after its last operation there
@@ -1382,7 +1381,7 @@ impl ScopedRoomUseCases {
 
     /// The rotation a loss carries for one channel (see the module doc):
     /// `channel_id`'s next epoch when, with `context` -- every record of the
-    /// batch, uncommitted, the loss and its cutoff records there among them,
+    /// batch, uncommitted, the loss among them,
     /// which the room's governance already holds -- the channel's current
     /// epoch reached an account without effective access, else `None` --
     /// always for a deleted channel or Space.

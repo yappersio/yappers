@@ -635,7 +635,7 @@ use hub_core::{
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{
     AcceptedRoomAccountAuthority, ContentNeed, GovernanceInput, GovernanceState, GovernanceView,
-    LaneChainId, ScopedAuthorization, ScopedChannelKeyEpoch, ScopedRejectReason, StatementReading,
+    LaneChainId, ScopedAuthorization, ScopedChannelKeyEpoch, ScopedRejectReason,
 };
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 
@@ -2419,9 +2419,7 @@ impl ScopedRoomUseCases {
             grant_operation_id,
             ext: Default::default(),
         };
-        // P-SPACE-AUTHZ: the revocation states nothing in the channel; what
-        // its subjects write there later anchors past it.
-        let control = RoomScopedControlAction::channel_access_revoked(&action)?.statement_free();
+        let control = RoomScopedControlAction::channel_access_revoked(&action)?;
         let revocation = governance::sign(
             &self.app,
             device,
@@ -4853,12 +4851,7 @@ impl ScopedRoomUseCases {
                     created_at_ms: Some(now_ms),
                     ..lane.at(author_seq)
                 };
-                let standing = hub_room::lane_standing_at(
-                    &*state,
-                    &anchors,
-                    &position,
-                    StatementReading::Kept,
-                );
+                let standing = hub_room::lane_standing_at(&*state, &anchors, &position);
                 match standing.verdict(ContentNeed::ModDelete) {
                     ScopedAuthorization::Admit => {}
                     ScopedAuthorization::Pending { missing } => {

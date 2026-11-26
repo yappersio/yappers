@@ -584,7 +584,7 @@ fn a_grant_to_everyone_gives_a_joiner_the_channel_without_a_member_grant() {
 }
 
 /// Revoking a member's grant (`CHANNEL_ACCESS_REVOKED`, ADR 0055 owner
-/// decisions 32 and 33) is one statement-free record (P-SPACE-AUTHZ): what
+/// decisions 32 and 33) is one record that states nothing in the channel: what
 /// the member wrote before is kept by its anchor, and the key rotates to the
 /// remaining readers: the revoked member's device learns the new epoch but
 /// holds no key for it and reads the channel no more, while the others read
@@ -624,17 +624,11 @@ fn revoking_a_member_grant_states_nothing_and_rotates_the_key() {
         .map(|(grant_id, _)| grant_id)
         .expect("bob's grant is live");
 
-    let revocation = owner_rooms
+    owner_rooms
         .revoke_channel_access(owner.device(), room_id, staff, bob_grant, 3_000)
         .expect("revoke bob's grant");
     let owner_staff = space_state(&owner, room_id);
     assert_eq!(owner_staff.channel_access(bob_account, staff), None);
-    assert!(
-        owner_staff
-            .revocation_record(revocation, staff, bob_account)
-            .is_none(),
-        "the revocation states nothing in the channel"
-    );
     // The revocation records the loss and hands the rotation to the send
     // path: the batch itself states nothing, so the epoch stays the one bob
     // already holds.

@@ -64,8 +64,7 @@
 //!    What passes is stored with its standing -- with effect, without it,
 //!    or held on an epoch not announced yet -- an edit, reaction or tombstone
 //!    whose message has not arrived included, which joins that message once
-//!    it does, and a position a missing channel statement holds, which the
-//!    chain's profile holds until the statement arrives. A missing
+//!    it does. A missing
 //!    incarnation, predecessor or source of access is
 //!    [`ScopedAdmissionPendingReason::MissingReference`]; content that does
 //!    not decode, a lane that is not its author's or a broken chain is
@@ -266,8 +265,8 @@ pub enum ScopedAdmissionRejectReason {
     DependencyDropped { missing: RoomOperationId },
     /// ADR 0055 plan slice S46d (design section 3.2, decision 94): the
     /// writer-lane operation lies above its chain's store bound -- more than
-    /// `index::STORE_BOUND` positions above the chain's store floor, which
-    /// no statement's cutoff keeps -- or at or above a position of its chain
+    /// `index::STORE_BOUND` positions above the chain's store floor -- or at
+    /// or above a position of its chain
     /// refused so before. Never stored; a peer may offer it again once the
     /// chain's store floor moves, which clears the refusal.
     RefusedAboveCut,
@@ -3244,10 +3243,9 @@ impl ScopedRoomUseCases {
     /// this commit changed. The
     /// one exception (ADR 0055 plan slice S31b) is a Space-scope kick, ban,
     /// leave or unban, or since plan slice S37g a device loss: it carries no
-    /// channel, yet it changes what every channel shows (a denial holds its
-    /// subject's content there back until that channel's cutoff record
-    /// arrives, then judges it against it; an unban releases content only a
-    /// ban held back), so every locally known
+    /// channel, yet it changes what every channel shows (a denial takes
+    /// effect from its subject's content signed after it; an unban releases
+    /// content only a ban held back), so every locally known
     /// channel is named. `StateInvalidationScope::SpaceList`
     /// is added only when such a denial names the local account itself --
     /// the one way admitting an operation from elsewhere takes a room off

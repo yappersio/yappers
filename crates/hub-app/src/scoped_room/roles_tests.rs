@@ -1662,19 +1662,13 @@ fn a_moderator_with_kick_alone_keeps_the_kicked_members_messages_in_every_channe
     }
     let general_epoch = current_epoch(&moderator, room_id, general);
 
-    let kick = moderator
+    moderator
         .app
         .scoped_rooms()
         .kick_member(moderator.device(), room_id, bob_account, 3_000)
         .expect("the moderator kicks bob");
     assert!(!space_state(&moderator, room_id).is_member(bob_account));
     for (channel_id, text) in channels {
-        let state = space_state(&moderator, room_id);
-        assert!(
-            state
-                .revocation_record(kick, channel_id, bob_account)
-                .is_none()
-        );
         assert_eq!(
             channel_contents(&moderator, room_id, channel_id),
             vec![available(text)]
@@ -1704,12 +1698,6 @@ fn a_moderator_with_kick_alone_keeps_the_kicked_members_messages_in_every_channe
         current_epoch(&owner, room_id, general),
         general_epoch,
         "the owner's send rotates the key bob held"
-    );
-    assert_eq!(
-        space_state(&owner, room_id)
-            .revocation_record(kick, general, bob_account)
-            .map(|record| record.record_operation_ids.len()),
-        None
     );
     assert_eq!(
         channel_contents(&owner, room_id, general),
@@ -1905,8 +1893,6 @@ fn removing_an_admin_writes_no_channel_record() {
     let carol = TestAccount::create("s34a-admin-carol");
     let bob_account = bob.account_id();
     let (room_id, general) = room_with_members(&owner, &[&bob, &carol], 1_000);
-    let random = channel_for(&owner, &[&bob], room_id, "random", 1_200);
-    let quiet = channel_for(&owner, &[&carol], room_id, "quiet", 1_300);
     let owner_rooms = owner.app.scoped_rooms();
     owner_rooms
         .appoint_admin(owner.device(), room_id, bob_account, 1_400)
@@ -1925,13 +1911,6 @@ fn removing_an_admin_writes_no_channel_record() {
         .expect("remove bob's appointment")[0];
     let state = space_state(&owner, room_id);
     assert!(state.is_effective(removal));
-    for channel_id in [general, random, quiet] {
-        assert!(
-            state
-                .revocation_record(removal, channel_id, bob_account)
-                .is_none()
-        );
-    }
     assert_eq!(
         channel_operation_count(&owner, room_id, general),
         channel_operations
@@ -1996,12 +1975,6 @@ fn a_loss_of_bits_no_channel_judges_writes_no_channel_record() {
     let state = space_state(&owner, room_id);
     for loss in [reduction, deletion] {
         assert!(state.is_effective(loss));
-        assert!(
-            state
-                .revocation_record(loss, general, bob_account)
-                .is_none(),
-            "a loss no channel judges is recorded nowhere"
-        );
     }
     assert_eq!(
         channel_operation_count(&owner, room_id, general),
@@ -2021,7 +1994,6 @@ fn a_loss_of_bits_no_channel_judges_writes_no_channel_record() {
 fn a_reduction_of_a_bit_a_channel_judges_writes_no_record_either() {
     let owner = TestAccount::create("az1-channel-owner");
     let bob = TestAccount::create("az1-channel-bob");
-    let bob_account = bob.account_id();
     let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
     let crew = make_role_holder(
         &owner,
@@ -2049,11 +2021,6 @@ fn a_reduction_of_a_bit_a_channel_judges_writes_no_record_either() {
         .expect("the owner drops both bits");
     let state = space_state(&owner, room_id);
     assert!(state.is_effective(reduction));
-    assert!(
-        state
-            .revocation_record(reduction, general, bob_account)
-            .is_none()
-    );
     assert_eq!(
         channel_operation_count(&owner, room_id, general),
         channel_operations
@@ -2116,13 +2083,6 @@ fn a_loss_batch_past_its_bound_is_refused_and_writes_nothing() {
     let kick = kick(3_100).expect("within the bound the kick commits");
     let state = space_state(&owner, room_id);
     assert!(state.is_effective(kick));
-    for channel_id in [general, random] {
-        assert!(
-            state
-                .revocation_record(kick, channel_id, bob_account)
-                .is_none()
-        );
-    }
 }
 
 /// P-SPACE-AUTHZ: a role loss whose author cannot see a channel leaves
@@ -2136,7 +2096,7 @@ fn a_role_loss_leaves_nothing_to_complete_in_a_channel_its_author_cannot_see() {
     let manager = TestAccount::create("s34a-complete-manager");
     let bob = TestAccount::create("s34a-complete-bob");
     let bob_account = bob.account_id();
-    let (room_id, general) = room_with_members(&owner, &[&manager, &bob], 1_000);
+    let (room_id, _) = room_with_members(&owner, &[&manager, &bob], 1_000);
     let staff = channel_for(&owner, &[&bob], room_id, "staff", 1_200);
     make_manager(&owner, &manager, &[&manager], room_id, 1_300);
     let crew = make_role_holder(
@@ -2166,13 +2126,6 @@ fn a_role_loss_leaves_nothing_to_complete_in_a_channel_its_author_cannot_see() {
     import_space(&manager, &owner, room_id);
     let owner_state = space_state(&owner, room_id);
     assert!(owner_state.is_effective(unassignment));
-    for channel_id in [general, staff] {
-        assert!(
-            owner_state
-                .revocation_record(unassignment, channel_id, bob_account)
-                .is_none()
-        );
-    }
     assert!(
         space_state(&owner, room_id).is_effective(placed),
         "a pre-loss move keeps the bit it had"
@@ -2223,7 +2176,7 @@ fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
     let bob_account = bob.account_id();
     let carol_account = carol.account_id();
     let stranger = AccountId::from_bytes([0x5a; 32]);
-    let (room_id, general) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
     let quiet = channel_for(&owner, &[&carol], room_id, "quiet", 1_200);
     let owner_rooms = owner.app.scoped_rooms();
     let owner_device = owner.device();
@@ -2266,15 +2219,6 @@ fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
         owner_summary.permissions,
         authoring::DEFAULT_MEMBER_PERMISSIONS
     );
-    let owner_state = space_state(&owner, room_id);
-    for channel_id in [general, quiet] {
-        assert!(
-            owner_state
-                .revocation_record(transfer, channel_id, owner_account)
-                .is_none(),
-            "a transfer states nothing in channels (P-SPACE-AUTHZ)"
-        );
-    }
 
     import_space(&owner, &bob, room_id);
     import_scope(

@@ -1340,9 +1340,6 @@ fn own_membership(action: &DecodedRoomScopedControlAction, author: AccountId) ->
         DecodedRoomScopedControlAction::Denial(denial) => {
             denial.kind == RoomScopedDenialKind::MEMBER_LEFT && denial.subject_account_id == author
         }
-        DecodedRoomScopedControlAction::RevocationCutoff(record) => {
-            record.subject_account_id == author
-        }
         _ => false,
     }
 }

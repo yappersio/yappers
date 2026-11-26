@@ -450,17 +450,11 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_rotation() {
     import_lane(&bob, &owner, room_id, staff);
     let replaced = current_epoch(&owner, room_id, staff);
 
-    let removal = owner_rooms
+    owner_rooms
         .remove_admin(owner.device(), room_id, bob_account, 3_000)
-        .expect("remove bob's appointment")[0];
+        .expect("remove bob's appointment");
     let owner_staff = space_state(&owner, room_id);
     assert_eq!(owner_staff.channel_access(bob_account, staff), None);
-    assert!(
-        owner_staff
-            .revocation_record(removal, staff, bob_account)
-            .is_none(),
-        "the removal states nothing in staff"
-    );
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]
@@ -2630,21 +2624,13 @@ fn an_unassigned_role_holders_messages_stay_readable() {
     import_lane(&bob, &owner, room_id, staff);
     let replaced = current_epoch(&owner, room_id, staff);
 
-    let unassignment = owner_rooms
+    owner_rooms
         .unassign_role(owner.device(), room_id, staff_role, bob_account, 3_000)
-        .expect("take the role from bob")[0];
+        .expect("take the role from bob");
     assert_eq!(
         space_state(&owner, room_id).channel_access(bob_account, staff),
         None
     );
-    for channel_id in [staff, general] {
-        assert!(
-            space_state(&owner, room_id)
-                .revocation_record(unassignment, channel_id, bob_account)
-                .is_none(),
-            "the unassignment states nothing in channels"
-        );
-    }
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]
@@ -2711,17 +2697,12 @@ fn revoking_a_role_grant_keeps_its_holders_earlier_messages() {
         .map(|(grant_id, _)| grant_id)
         .expect("the role's grant is live");
 
-    let revocation = owner_rooms
+    owner_rooms
         .revoke_channel_access(owner.device(), room_id, staff, role_grant, 3_000)
         .expect("revoke the role's grant");
     assert_eq!(
         space_state(&owner, room_id).channel_access(bob_account, staff),
         None
-    );
-    assert!(
-        space_state(&owner, room_id)
-            .revocation_record(revocation, staff, bob_account)
-            .is_none()
     );
     assert_eq!(
         channel_contents(&owner, room_id, staff),

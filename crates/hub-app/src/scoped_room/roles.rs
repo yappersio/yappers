@@ -19,17 +19,11 @@
 //! the removal standing whichever of them loses its effect.
 //!
 //! An unassignment, an Admin removal, a role deletion and an update that
-//! drops a bit of the role's mask each take something from their subjects,
-//! and a channel learns of that loss only through a record there (ADR 0055
-//! plan slice S34a, owner decision 33): each is committed as a loss batch
-//! (`super::denial`'s "Loss batches") carrying, in every channel this device
-//! can see, a record of it for each subject holding a chain there, so what a
-//! demoted moderator did in the channel before stays and what it did after,
-//! not having seen the revocation, loses the bits it took. A role loss that
-//! takes only bits no channel judges -- kick, ban, unban, invite, role and
-//! Space management, voice -- from a role no access grant names reaches no
-//! channel, so its batch is the revocation alone (P-SPACE-AUTHZ slice AZ1,
-//! `hub_room::GovernanceState::unrecorded_losses_among`). A batch past
+//! drops a bit of the role's mask each take something from their subjects.
+//! Each is committed as a loss batch (`super::denial`'s "Loss batches") that
+//! states nothing in any channel (ADR 0066): what a demoted moderator signed
+//! in a channel before the loss stays, and what it signed after, not having
+//! seen the revocation, loses the bits it took. A batch past
 //! `super::denial::MAX_LOSS_BATCH_OPERATIONS` is refused before anything is
 //! committed ([`ScopedRoomError::LossBatchTooLarge`]). A loss batch by a
 //! `manage_channels` holder rotates, in the same batch, every channel it
@@ -953,7 +947,7 @@ impl ScopedRoomUseCases {
             account_signature: Ed25519Signature::from_bytes([0; 64]),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::ownership_accepted(&action)?.statement_free();
+        let control = RoomScopedControlAction::ownership_accepted(&action)?;
         let acceptance =
             governance::sign_title_record(&self.app, device, root, &author, &control, &[], now_ms)?;
         let operation_id = acceptance.unsigned.operation_id;

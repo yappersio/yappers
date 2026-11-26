@@ -354,7 +354,6 @@ fn permission_rows(
         RoomScopedIndexTable::Content,
         RoomScopedIndexTable::Chains,
         RoomScopedIndexTable::Fingerprints,
-        RoomScopedIndexTable::LossSnapshots,
         RoomScopedIndexTable::Timeline,
         RoomScopedIndexTable::ReactionStates,
         RoomScopedIndexTable::ReactionReactors,
@@ -3335,7 +3334,7 @@ fn permission_override_defers_index_work_blocks_stale_reads_and_stops_counting_r
     assert_index_rebuilds(&owner, room_id, "permission queue and cutoff reconciled");
 }
 
-/// SC-06/SP-07: a leave is a statement-free loss of one account, so it
+/// SC-06/SP-07: a leave is a loss of one account reconciled by reference, so it
 /// reconciles that account's pairs instead of setting the Space-wide marker.
 #[test]
 fn a_leave_sets_no_space_wide_permission_marker() {
@@ -3400,7 +3399,7 @@ fn a_leave_sets_no_space_wide_permission_marker() {
     assert_index_rebuilds(&first, room, "a leave reconciled on the subject path");
 }
 
-/// SC-06/SP-07: an unassignment is a statement-free loss of the assignment's
+/// SC-06/SP-07: an unassignment is a loss reconciled by reference of the assignment's
 /// subject, so it takes the same one-account path as a leave.
 #[test]
 fn a_role_unassignment_reconciles_one_account() {
@@ -4397,7 +4396,7 @@ fn an_admin_gain_recounts_a_retained_reaction_without_a_new_state() {
 }
 
 #[test]
-fn statement_free_role_loss_does_not_snapshot_5000_subjects_in_ten_channels() {
+fn a_role_loss_does_not_snapshot_5000_subjects_in_ten_channels() {
     use hub_core::room_permissions::RoomPermissions;
     let owner = TestAccount::create("loss-scale-owner");
     let member = TestAccount::create("loss-scale-member");

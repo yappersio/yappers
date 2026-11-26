@@ -721,10 +721,10 @@ pub(super) fn top_before_removal(
 /// one per (account, membership incarnation) with an operation admitted
 /// there, whatever gave that account access -- the owner, the Admin class, a
 /// member grant, a role grant or a grant to everyone -- each once. That
-/// includes a removed member's lanes: a kick, ban or leave cuts a lane at its
-/// channel record's cutoff rather than erasing it, so what the member wrote
-/// at or below that cutoff is still the channel's history, shown with its
-/// author. A lane this store holds nothing of has nothing to fold either.
+/// includes a removed member's lanes: a kick, ban or leave refuses only what
+/// the member signed after it (ADR 0066) rather than erasing the lane, so
+/// what the member wrote before it is still the channel's history, shown
+/// with its author. A lane this store holds nothing of has nothing to fold either.
 ///
 /// A writer lane is not a Space-wide singleton the way `space_scope`/
 /// `channel_scope` are: there is one per (channel, account, membership

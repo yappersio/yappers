@@ -9,13 +9,12 @@
 //! A stored writer-lane operation -- a lane `OPENED`, a message create,
 //! edit or attachment origin, or a tombstone -- has a content row
 //! holding its lane chain, position, kind, bound epoch, target and standing
-//! ([`ContentRow`]). The standing is J_reach: the content judge's `Reach`
-//! reading, which reads every channel statement the operation still waits on
-//! as keeping, combined with its epoch's standing and, on a forked chain, the
-//! fork verdict ([`ContentStanding`]). What a missing statement, device
-//! statement or statement tip may still take lives only in the chain's
-//! profile ([`hub_room::LaneProfile`]) and is applied when reading: a row is
-//! shown when it is `Effective` and its profile does not hold it.
+//! ([`ContentRow`]). The standing is the content judge's verdict for the
+//! position (ADR 0066: each loss judged against the chain's time), combined
+//! with its epoch's standing and, on a forked chain, the fork verdict
+//! ([`ContentStanding`]). The chain's profile ([`hub_room::LaneProfile`])
+//! holds those verdicts as segments, so a governance change re-judges a
+//! chain by comparing two profiles.
 //!
 //! Beside it: the chain's position (with its predecessor, what a fork verdict
 //! walks), the chain's state (its profile, tip, fork floor and store floor),
@@ -57,19 +56,15 @@
 //! [`FIRST_CHUNK_ROWS`] rows of fallout; [`drain`] applies the rest in
 //! transactions of at most [`DRAIN_CHUNK_ROWS`] rows each, from the queue,
 //! which a crash leaves in place for the next admission to finish.
-//! A hold is a profile change alone: no content row is rewritten for it.
 //!
-//! # Store bound and snapshots
+//! # Store bound
 //!
 //! A lane chain stores at most [`STORE_BOUND`] operations above its store
-//! floor -- the lowest of its fork floor, each cut of its incarnation or
-//! device (the statement's cutoff for it, or this device's snapshot of the
-//! chain while the statement is missing), and 0 for a lane without effect --
-//! unless a statement's cutoff keeps the position; the rest is refused and
-//! a refusal marker stops asking for it until the floor moves. The
-//! transaction first storing a mandatory loss snapshots its subjects' chains
-//! and caught-up state. Statement-free losses defer that work to bounded
-//! reconciliation. These snapshots feed later cuts and sweeps.
+//! floor -- the lowest of its fork floor, the position below its first one
+//! signed after each denial of its incarnation, and 0 for a lane without
+//! effect; the rest is refused and a refusal marker stops asking for it
+//! until the floor moves. A kick or a ban recounts its subject's reaction
+//! states; every other loss is reconciled by reference, in bounded work.
 //!
 //! # Unread counters
 //!
@@ -138,18 +133,16 @@ use hub_core::{
 use hub_crypto::ChannelEpochKey;
 use hub_room::{
     ChainAnchors, ContentNeed, GovernanceState, GovernanceView, LaneChainId, LaneChainOperations,
-    LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization,
-    ScopedChannelHistory, ScopedRejectReason, StatementTip, content_fingerprint, lane_losses,
-    lane_profile, lane_time_thresholds,
+    LaneForks, LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization, ScopedChannelHistory,
+    ScopedRejectReason, content_fingerprint, lane_losses, lane_profile, lane_time_thresholds,
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
     Store, anchor_times_key, anchor_times_value, app_update_queue_key, chain_positions_key,
     chain_times_key, chain_touches_key, content_key, epoch_content_key, fallout_key,
-    fingerprints_key, held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key,
-    late_unread_key, late_unread_range, loss_snapshots_key, mentions_key, message_ids_key,
-    messages_key, refusals_key, seal_holders_key, seal_recipients_key, timeline_key, touches_key,
-    unread_counters_key,
+    fingerprints_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key,
+    late_unread_range, mentions_key, message_ids_key, messages_key, refusals_key, seal_holders_key,
+    seal_recipients_key, timeline_key, touches_key, unread_counters_key,
 };
 
 use super::{
@@ -174,7 +167,6 @@ pub(super) use own_read::{
 pub(super) use own_read::{reconcile_own_read_for_commit, reconcile_own_read_through};
 
 type KeyValueRows = Vec<(Vec<u8>, Vec<u8>)>;
-type LossLaneTip = (RoomOperationId, DeviceId, u32, u64, RoomOperationId);
 pub(super) type TimelinePosition = (u64, RoomOperationId);
 type TimelineWindow = (Vec<TimelinePosition>, Option<TimelinePosition>);
 #[cfg(test)]
@@ -221,7 +213,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// built under another version read differently. A room whose meta row names
 /// any other version, or none, rebuilds before this device serves another
 /// read of it ([`ensure_index_ready`]).
-const INDEX_VERSION: u32 = 1;
+const INDEX_VERSION: u32 = 2;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -453,23 +445,6 @@ fn read_verdict(input: &mut RowReader<'_>) -> Result<LaneVerdict, ScopedRoomErro
         0 => Ok(LaneVerdict::Admit),
         1 => Ok(LaneVerdict::NoEffect(reason_of(reason))),
         2 => Ok(LaneVerdict::NoSource),
-        _ => Err(corrupt()),
-    }
-}
-
-fn overlay_code(overlay: Option<LaneOverlay>) -> u8 {
-    match overlay {
-        None => 0,
-        Some(LaneOverlay::StatementMissing) => 1,
-        Some(LaneOverlay::TipMissing) => 3,
-    }
-}
-
-fn overlay_of(code: u8) -> Result<Option<LaneOverlay>, ScopedRoomError> {
-    match code {
-        0 => Ok(None),
-        1 => Ok(Some(LaneOverlay::StatementMissing)),
-        3 => Ok(Some(LaneOverlay::TipMissing)),
         _ => Err(corrupt()),
     }
 }
@@ -878,13 +853,6 @@ impl ChainState {
         out.optional_u64(self.fork_floor);
         out.optional_u64(self.store_floor);
         write_segments(&mut out, &self.profile.segments);
-        out.u32(u32::try_from(self.profile.tips.len()).unwrap_or(u32::MAX));
-        for tip in &self.profile.tips {
-            out.bytes(tip.loss_id.as_bytes());
-            out.u64(tip.cutoff);
-            out.bytes(tip.tip.as_bytes());
-            out.flag(tip.stored);
-        }
         out.finish()
     }
 
@@ -913,36 +881,18 @@ impl ChainState {
         let fork_floor = input.optional_u64()?;
         let store_floor = input.optional_u64()?;
         let segments = read_segments(&mut input)?;
-        let tip_count = input.u32()?;
-        let mut tips = Vec::new();
-        for _ in 0..tip_count {
-            tips.push(StatementTip {
-                loss_id: RoomOperationId::from_bytes(input.id()?),
-                cutoff: input.u64()?,
-                tip: RoomOperationId::from_bytes(input.id()?),
-                stored: input.flag()?,
-            });
-        }
         input.finish()?;
         if segments.is_empty() {
             return Err(corrupt());
         }
         let state = Self {
-            profile: LaneProfile { segments, tips },
+            profile: LaneProfile { segments },
             opened,
             tip: tip_seq.zip(tip_id.map(RoomOperationId::from_bytes)),
             fork_floor,
             store_floor,
         };
         Ok((IndexChain { lane, lane_scope }, state))
-    }
-
-    /// Whether any position of it is held.
-    fn holds(&self) -> bool {
-        self.profile
-            .segments
-            .iter()
-            .any(|segment| segment.held.iter().any(Option::is_some))
     }
 }
 
@@ -953,9 +903,6 @@ fn write_segments(out: &mut RowWriter, segments: &[LaneSegment]) {
         out.u64(segment.from_seq);
         for verdict in segment.reach {
             write_verdict(out, verdict);
-        }
-        for held in segment.held {
-            out.u8(overlay_code(held));
         }
     }
 }
@@ -972,32 +919,9 @@ fn read_segments(input: &mut RowReader<'_>) -> Result<Vec<LaneSegment>, ScopedRo
         for verdict in &mut reach {
             *verdict = read_verdict(input)?;
         }
-        let mut held = [None; ContentNeed::COUNT];
-        for overlay in &mut held {
-            *overlay = overlay_of(input.u8()?)?;
-        }
-        segments.push(LaneSegment {
-            from_seq,
-            reach,
-            held,
-        });
+        segments.push(LaneSegment { from_seq, reach });
     }
     Ok(segments)
-}
-
-/// A chain's held positions, the overlay a reader applies (design section 5.3,
-/// `room_scoped_held_chains`): each segment holding anything, with what it
-/// holds.
-fn encode_held(profile: &LaneProfile) -> Vec<u8> {
-    let held: Vec<LaneSegment> = profile
-        .segments
-        .iter()
-        .filter(|segment| segment.held.iter().any(Option::is_some))
-        .cloned()
-        .collect();
-    let mut out = RowWriter::default();
-    write_segments(&mut out, &held);
-    out.finish()
 }
 
 /// One queued fallout task (design section 5.8, `room_scoped_fallout`), with the
@@ -1573,12 +1497,8 @@ impl<'a> Rows<'a> {
     }
 
     /// The store under a batch's reads of `table`, if any.
-    fn base_store(&self, table: Table) -> Option<&'a Store> {
-        if matches!(table, Table::LossSnapshots) {
-            Some(self.snapshots)
-        } else {
-            self.index
-        }
+    fn base_store(&self, _table: Table) -> Option<&'a Store> {
+        self.index
     }
 
     pub(super) fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, ScopedRoomError> {
@@ -1903,7 +1823,19 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
     )
 }
 
-/// SC-06/SP-07: a statement-free loss that touches exactly one account.
+/// A kick or a ban: a loss of a whole membership, whose subject's reaction
+/// states are recounted in every channel it reaches (#51). Every other loss
+/// is reconciled by reference.
+fn is_kick_or_ban(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        decode_room_scoped_control_action(operation),
+        Ok(DecodedRoomScopedControlAction::Denial(denial))
+            if denial.kind != hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
+    )
+}
+
+/// SC-06/SP-07: a loss reconciled by reference that touches exactly one
+/// account.
 /// A denial names its subject. An unassignment names only the assignment it
 /// ends, so the subject comes from the state's own loss expansion.
 fn single_subject_loss(
@@ -1921,19 +1853,6 @@ fn single_subject_loss(
         }
         _ => None,
     }
-}
-
-fn deferred_chain_losses(state: &GovernanceState, chain: &IndexChain) -> BTreeSet<RoomOperationId> {
-    let lane = &chain.lane;
-    let mut losses = state.permission_losses_for(lane.account_id, lane.channel_id);
-    losses.retain(|loss| state.permission_loss_covers(*loss, lane.account_id, lane.membership));
-    losses.extend(lane_losses(state, lane).into_iter().filter(|loss| {
-        state.statement_free(*loss)
-            && state
-                .loss_incarnations(*loss, lane.account_id)
-                .contains(&lane.membership)
-    }));
-    losses
 }
 
 pub(super) const PERMISSION_PAIR_CHUNK: usize = 8;
@@ -2423,8 +2342,7 @@ impl<'a> IndexBatch<'a> {
             .room_scoped_durable_operation(lane_scope, operation_id)?)
     }
 
-    /// `chain`'s profile against `state`, each statement tip read as stored
-    /// or not.
+    /// `chain`'s profile against `state`.
     fn profile(
         &self,
         chain: &IndexChain,
@@ -2434,25 +2352,14 @@ impl<'a> IndexBatch<'a> {
         self.profile_with_anchors(chain, state, &anchors)
     }
 
-    /// Reuses the same actual stored-tip checks for a prospective anchor.
-    /// Advertising a statement tip never makes its original locally held.
+    /// `chain`'s profile under `anchors`, prospective ones included.
     fn profile_with_anchors(
         &self,
         chain: &IndexChain,
         state: &GovernanceState,
         anchors: &ChainAnchors,
     ) -> Result<LaneProfile, ScopedRoomError> {
-        let named = lane_profile(state, chain.lane, anchors, |_| true);
-        let mut stored = BTreeSet::new();
-        for tip in &named.tips {
-            // Tip availability depends on retained bytes, not a fresh message projection.
-            if self.stored_content(tip.tip)?.is_some() {
-                stored.insert(tip.tip);
-            }
-        }
-        Ok(lane_profile(state, chain.lane, anchors, |tip| {
-            stored.contains(&tip)
-        }))
+        Ok(lane_profile(state, chain.lane, anchors))
     }
 
     /// Records `operation`'s anchor (P-SPACE-AUTHZ), an effective
@@ -2900,23 +2807,6 @@ impl<'a> IndexBatch<'a> {
         }
         self.rows
             .put(Table::Chains, &chain.key(), chain_state.encode(&chain));
-        let topic = channel_topic(self.room_id, chain.lane.channel_id)?;
-        let held_key = held_chains_key(
-            self.room_id,
-            topic,
-            chain.lane_scope,
-            chain.lane.device_id,
-            chain.lane.device_generation,
-        );
-        if chain_state.holds() {
-            self.rows.put(
-                Table::HeldChains,
-                &held_key,
-                encode_held(&chain_state.profile),
-            );
-        } else if self.rows.get(Table::HeldChains, &held_key)?.is_some() {
-            self.rows.delete(Table::HeldChains, &held_key);
-        }
         self.chains.insert(chain, chain_state);
         Ok(())
     }
@@ -2946,12 +2836,11 @@ impl<'a> IndexBatch<'a> {
             self.forks.insert(chain, forks.clone());
             return Ok(forks);
         }
-        for (key, value) in positions {
+        for (key, _) in positions {
             let (seq, operation_id) = position_of(&key)?;
-            let (_, previous) = decode_position(&value)?;
-            operations.insert(operation_id, seq, previous);
+            operations.insert(operation_id, seq);
         }
-        let forks = operations.forks(&chain_state.profile.tips);
+        let forks = operations.forks();
         self.forks.insert(chain, forks.clone());
         Ok(forks)
     }
@@ -3145,7 +3034,7 @@ impl<'a> IndexBatch<'a> {
         // or un-seals a key.
         if chain_state.fork_floor.is_some()
             && !kind.survives_forks()
-            && let Some(reason) = self.forks(chain, chain_state)?.verdict(operation_id, seq)
+            && let Some(reason) = self.forks(chain, chain_state)?.verdict(seq)
         {
             return Ok(ContentStanding::NoEffect(reason));
         }
@@ -3366,18 +3255,15 @@ impl<'a> IndexBatch<'a> {
         }))
     }
 
-    /// The store floor refusing `operation_id` at position `seq` of `chain`
-    /// (design section 3.2): its chain's refusal marker covers it, or it
-    /// lies more than the store bound above the chain's store floor where no
-    /// statement's cutoff keeps it -- a cutoff keeps a position only on its
-    /// tip's predecessor path ([`Self::off_tip_path`], the S46d review's
-    /// major 1); `None` when it is within the bound.
+    /// The store floor refusing a position `seq` of `chain` (design section
+    /// 3.2): its chain's refusal marker covers it, or it lies more than the
+    /// store bound above the chain's store floor; `None` when it is within
+    /// the bound.
     fn refusal_floor(
         &mut self,
         chain: &IndexChain,
         chain_state: &ChainState,
         seq: u64,
-        operation_id: RoomOperationId,
     ) -> Result<Option<u64>, ScopedRoomError> {
         let Some(store_floor) = chain_state.store_floor else {
             return Ok(None);
@@ -3393,66 +3279,7 @@ impl<'a> IndexBatch<'a> {
             return Ok(Some(store_floor));
         }
         let above = seq > store_floor.saturating_add(store_bound(self.app));
-        if !above {
-            return Ok(None);
-        }
-        let covered = chain_state.profile.tips.iter().any(|tip| seq <= tip.cutoff);
-        let kept = covered && !self.off_tip_path(chain, chain_state, seq, operation_id)?;
-        Ok((!kept).then_some(store_floor))
-    }
-
-    /// Whether `operation_id`, not stored yet, at position `seq` of `chain`
-    /// provably lies off every statement tip's predecessor path: the chain
-    /// forked at or below `seq`, and the stored operations the fork verdicts
-    /// ([`Self::forks`]) keep at `seq` -- or whose predecessor lies at `seq`,
-    /// one position up -- name another operation there. Where no kept
-    /// operation shows the path near `seq` yet -- its tip, or what lies
-    /// between, is not stored -- it counts as on the path, so a chain pulled
-    /// in order is never refused below a cutoff. An operation a statement
-    /// names as its tip is on its path.
-    fn off_tip_path(
-        &mut self,
-        chain: &IndexChain,
-        chain_state: &ChainState,
-        seq: u64,
-        operation_id: RoomOperationId,
-    ) -> Result<bool, ScopedRoomError> {
-        let Some(fork_floor) = chain_state.fork_floor else {
-            return Ok(false);
-        };
-        let named = chain_state
-            .profile
-            .tips
-            .iter()
-            .any(|tip| tip.tip == operation_id);
-        if seq < fork_floor || named {
-            return Ok(false);
-        }
-        let forks = self.forks(*chain, chain_state)?;
-        let (start, end) = chain.positions(seq, seq.saturating_add(1));
-        let mut on_path = BTreeSet::new();
-        let positions = self.rows.range(
-            Table::ChainPositions,
-            &start,
-            &end,
-            HOSTILE_RETAINED_ROWS + 1,
-        )?;
-        self.note_fork_scan(positions.len());
-        if positions.len() > HOSTILE_RETAINED_ROWS {
-            return Ok(true);
-        }
-        for (key, value) in positions {
-            let (position, stored) = position_of(&key)?;
-            if forks.verdict(stored, position).is_some() {
-                continue;
-            }
-            if position == seq {
-                on_path.insert(stored);
-            } else if let (_, Some(previous)) = decode_position(&value)? {
-                on_path.insert(previous);
-            }
-        }
-        Ok(!on_path.is_empty() && !on_path.contains(&operation_id))
+        Ok(above.then_some(store_floor))
     }
 
     /// Stage 3 of admission (design section 4.1) for one writer-lane operation:
@@ -3537,8 +3364,7 @@ impl<'a> IndexBatch<'a> {
         // operation after a refused one is refused with it, never left
         // waiting on it (design section 3.2).
         if self.judging == Judging::Admission
-            && let Some(store_floor) =
-                self.refusal_floor(&chain, &chain_state, seq, operation.unsigned.operation_id)?
+            && let Some(store_floor) = self.refusal_floor(&chain, &chain_state, seq)?
         {
             return Ok(ContentJudgment::Refused { store_floor });
         }
@@ -3696,17 +3522,12 @@ impl<'a> IndexBatch<'a> {
                 .map_or(row.seq, |floor| floor.min(row.seq));
             updated.fork_floor = Some(floor);
         }
-        let names_tip = old
-            .profile
-            .tips
-            .iter()
-            .any(|tip| tip.tip == operation_id && !tip.stored);
         // ADR 0066: the first position signed after a loss's window or a
         // grant's start moves where the lane's standing changes.
         let times_moved = time_floor.is_some_and(|floor| {
             !moved_thresholds(&state, &chain, floor, row.created_at_ms).is_empty()
         });
-        if forks_here || names_tip || anchored || times_moved {
+        if forks_here || anchored || times_moved {
             self.forks.remove(&chain);
             self.recompute_chain(chain, &old, updated, &state)?;
         } else {
@@ -3771,8 +3592,8 @@ impl<'a> IndexBatch<'a> {
     /// `chain`, whose state was `old` and whose structure is now
     /// `updated`'s, judged again against `state`: its profile and store
     /// floor recomputed, the positions whose `Reach` verdict moved queued,
-    /// and, on a forked chain whose fork or statement tips moved, every
-    /// position from its fork floor on. A store floor that moved clears the
+    /// and, on a forked chain whose fork floor moved, every position from
+    /// its fork floor on. A store floor that moved clears the
     /// chain's refusal marker (design section 5.2).
     fn recompute_chain(
         &mut self,
@@ -3800,8 +3621,7 @@ impl<'a> IndexBatch<'a> {
             self.enqueue_chain(&chain, lo, hi, needs)?;
         }
         if let Some(fork_floor) = recomputed.fork_floor
-            && (old.fork_floor != recomputed.fork_floor
-                || old.profile.tips != recomputed.profile.tips)
+            && old.fork_floor != recomputed.fork_floor
         {
             self.forks.remove(&chain);
             self.enqueue_chain(&chain, fork_floor, u64::MAX, ALL_NEEDS)?;
@@ -5028,14 +4848,13 @@ impl<'a> IndexBatch<'a> {
             self.recount_permission_scope(operation.unsigned.id_body.scope.channel_id, reactor)?;
         }
 
-        // Statement-free losses are already retained once in governance. Keep
-        // their reconciliation by reference, not one snapshot per room member.
+        // Losses are retained once in governance. Keep their reconciliation
+        // by reference, not one row per room member.
         let deferred: BTreeSet<_> = operations
             .iter()
             .filter(|operation| {
                 (permission_control(operation)
-                    || (is_loss(operation)
-                        && state.statement_free(operation.unsigned.operation_id)))
+                    || (is_loss(operation) && !is_kick_or_ban(operation)))
                     && single_subject_loss(&state, operation).is_none()
             })
             .map(|operation| operation.unsigned.operation_id)
@@ -5047,19 +4866,15 @@ impl<'a> IndexBatch<'a> {
             self.defer_permissions(operation)?;
             self.recount_permission_scope(operation.unsigned.id_body.scope.channel_id, None)?;
         }
-        // A statement-free loss of one account takes the same subject path
-        // as a denial with cutoffs: its receipt and its reaction recount,
-        // never the Space-wide marker.
+        // A loss of one account takes the same subject path as a kick: its
+        // receipt and its reaction recount, never the Space-wide marker.
         for operation in operations {
             let operation_id = operation.unsigned.operation_id;
-            let would_defer = is_loss(operation) && state.statement_free(operation_id);
+            let would_defer = is_loss(operation) && !is_kick_or_ban(operation);
             if would_defer
                 && !deferred.contains(&operation_id)
                 && let Some(subject) = single_subject_loss(&state, operation)
             {
-                self.app
-                    .scoped_room_runtime
-                    .capture_permission_receipt(self.room_id, operation_id);
                 self.recount_permission_scope(
                     operation.unsigned.id_body.scope.channel_id,
                     Some(subject),
@@ -5105,9 +4920,6 @@ impl<'a> IndexBatch<'a> {
             }
             let subject = single_subject_loss(&state, operation).or_else(|| {
                 match decode_room_scoped_control_action(operation) {
-                    Ok(DecodedRoomScopedControlAction::RevocationCutoff(action)) => {
-                        Some(action.subject_account_id)
-                    }
                     Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
                         Some(action.target_account_id)
                     }
@@ -5164,9 +4976,9 @@ impl<'a> IndexBatch<'a> {
             self.defer_permission_scope(None, false)?;
         }
         if self.permission_work_pending()? {
-            // Cutoff records in the same permission loss batch must not fall
-            // back into the eager all-pair scanner. Coalesce their actual scopes
-            // into the same owned revision work; profile reads include statements.
+            // A permission loss batch must not fall back into the eager
+            // all-pair scanner: coalesce its scopes into the same owned
+            // revision work.
             for operation in &planned {
                 self.defer_permissions(operation)?;
             }
@@ -5313,14 +5125,6 @@ impl<'a> IndexBatch<'a> {
                     .note_permission_chains(chains.len());
                 for (chain_key, value) in chains {
                     let (chain, old) = ChainState::decode(&chain_key, &value)?;
-                    for loss in deferred_chain_losses(&state, &chain) {
-                        let caught_up = self.app.scoped_room_runtime.permission_receipt_caught_up(
-                            self.room_id,
-                            loss,
-                            topic,
-                        );
-                        self.snapshot_permission_chain(loss, &chain, &old, caught_up)?;
-                    }
                     if changed {
                         self.recompute_chain(chain, &old, old.clone(), &state)?;
                     }
@@ -5350,14 +5154,9 @@ impl<'a> IndexBatch<'a> {
         &mut self,
         operations: &[SignedRoomScopedOperation],
     ) -> Result<(), ScopedRoomError> {
-        let state = self.state()?;
         let losses: Vec<(RoomOperationId, Option<RoomChannelId>)> = operations
             .iter()
-            .filter(|operation| {
-                is_loss(operation)
-                    && !permission_control(operation)
-                    && !state.statement_free(operation.unsigned.operation_id)
-            })
+            .filter(|operation| is_kick_or_ban(operation))
             .map(|operation| {
                 (
                     operation.unsigned.operation_id,
@@ -5473,14 +5272,6 @@ impl<'a> IndexBatch<'a> {
         let chain = IndexChain::of(self.room_id, *lane)?;
         if let Some(raw) = self.rows.get(Table::Chains, &chain.key())? {
             let (_, old) = ChainState::decode(&chain.key(), &raw)?;
-            for loss in deferred_chain_losses(&state, &chain) {
-                let caught = self.app.scoped_room_runtime.permission_receipt_caught_up(
-                    self.room_id,
-                    loss,
-                    topic,
-                );
-                self.snapshot_permission_chain(loss, &chain, &old, caught)?;
-            }
             self.recompute_chain(chain, &old, old.clone(), &state)?;
         }
         Ok(true)
@@ -5511,9 +5302,6 @@ impl<'a> IndexBatch<'a> {
         operation: &SignedRoomScopedOperation,
     ) -> Result<(), ScopedRoomError> {
         self.defer_permission_scope(operation.unsigned.id_body.scope.channel_id, false)?;
-        self.app
-            .scoped_room_runtime
-            .capture_permission_receipt(self.room_id, operation.unsigned.operation_id);
         Ok(())
     }
 
@@ -5714,14 +5502,6 @@ impl<'a> IndexBatch<'a> {
                     examined_chains += 1;
                     let (chain, old) = ChainState::decode(&chain_key, &value)?;
                     let actual_channel = chain.lane.channel_id;
-                    for loss in deferred_chain_losses(&state, &chain) {
-                        let caught_up = self.app.scoped_room_runtime.permission_receipt_caught_up(
-                            self.room_id,
-                            loss,
-                            topic,
-                        );
-                        self.snapshot_permission_chain(loss, &chain, &old, caught_up)?;
-                    }
                     let current = content_fingerprint(&*state, actual_channel, account);
                     if revision == REPAIR_REVISION
                         || old_fingerprint.as_slice() != current.as_slice()
@@ -5849,47 +5629,6 @@ impl<'a> IndexBatch<'a> {
             }
             .encode(),
         );
-    }
-    fn snapshot_permission_chain(
-        &mut self,
-        loss: RoomOperationId,
-        chain: &IndexChain,
-        old: &ChainState,
-        caught_up: bool,
-    ) -> Result<(), ScopedRoomError> {
-        let lane = &chain.lane;
-        let topic = channel_topic(self.room_id, lane.channel_id)?;
-        let marker = snapshot_marker_key(self.room_id, loss, topic, lane.account_id);
-        if self.rows.get(Table::LossSnapshots, &marker)?.is_none() {
-            self.rows
-                .put(Table::LossSnapshots, &marker, vec![u8::from(caught_up)]);
-        }
-        let Some((seq, tip)) = old.tip else {
-            return Ok(());
-        };
-        let key = loss_snapshots_key(
-            self.room_id,
-            loss,
-            topic,
-            lane.account_id,
-            chain.lane_scope,
-            lane.device_id,
-            lane.device_generation,
-        );
-        if self.rows.get(Table::LossSnapshots, &key)?.is_none() {
-            self.rows.put(
-                Table::LossSnapshots,
-                &key,
-                SnapshotRow {
-                    membership: lane.membership,
-                    seq,
-                    tip,
-                    caught_up,
-                }
-                .encode(),
-            );
-        }
-        Ok(())
     }
 
     /// Records that `operation`'s chain refuses everything from its
@@ -6195,9 +5934,6 @@ impl<'a> IndexBatch<'a> {
         let state = self.state()?;
         let chain_state = self.chain_state(row.chain, &state)?;
         let segment = chain_state.profile.at(row.seq);
-        if segment.held[row.kind.need().index()].is_some() {
-            return Err(ScopedRoomError::Pending { missing: 0 });
-        }
         if !row.kind.touches() {
             return Ok(());
         }
@@ -6230,8 +5966,7 @@ impl<'a> IndexBatch<'a> {
                 if create.chain.lane.account_id != row.chain.lane.account_id {
                     let moderation = ContentNeed::ModDelete.index();
                     match segment.reach[moderation] {
-                        LaneVerdict::Admit if segment.held[moderation].is_none() => {}
-                        LaneVerdict::Admit => return Err(ScopedRoomError::Pending { missing: 0 }),
+                        LaneVerdict::Admit => {}
                         LaneVerdict::NoEffect(reason) => return rejected(reason),
                         LaneVerdict::NoSource => {
                             return rejected(ScopedRejectReason::MessageDeletePermissionDenied);
@@ -6467,10 +6202,6 @@ impl<'a> IndexBatch<'a> {
             return Ok(None);
         }
         let state = self.state()?;
-        let chain_state = self.chain_state(row.chain, &state)?;
-        if chain_state.profile.at(row.seq).held[row.kind.need().index()].is_some() {
-            return Ok(None);
-        }
         let Some(item) = self.derivable(operation_id)? else {
             return Ok(None);
         };
@@ -6544,12 +6275,7 @@ impl<'a> IndexBatch<'a> {
         if !derives(row.standing, tombstones) {
             return Ok(false);
         }
-        let state = self.state()?;
-        let chain = self.chain_state(row.chain, &state)?;
-        Ok(
-            chain.profile.at(row.seq).held[ContentKind::Create.need().index()].is_none()
-                && self.moderation_cover(operation, row)?.is_none(),
-        )
+        Ok(self.moderation_cover(operation, row)?.is_none())
     }
 
     /// The create `target`, whose derived rows stood as `before` says, now
@@ -6988,40 +6714,6 @@ fn late_unread_rev(key: &[u8]) -> Result<u64, ScopedRoomError> {
         .and_then(|tail| tail.try_into().ok())
         .ok_or_else(corrupt)?;
     Ok(u64::from_be_bytes(bytes))
-}
-
-/// One chain of this device's snapshot of a loss (design section 5.9): the
-/// subject's incarnation it lies under, its greatest stored position then,
-/// and whether this device was caught up on the channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SnapshotRow {
-    membership: RoomOperationId,
-    seq: u64,
-    tip: RoomOperationId,
-    caught_up: bool,
-}
-
-impl SnapshotRow {
-    fn encode(&self) -> Vec<u8> {
-        let mut out = RowWriter::default();
-        out.bytes(self.membership.as_bytes());
-        out.u64(self.seq);
-        out.bytes(self.tip.as_bytes());
-        out.flag(self.caught_up);
-        out.finish()
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
-        let mut input = RowReader(bytes);
-        let row = Self {
-            membership: RoomOperationId::from_bytes(input.id()?),
-            seq: input.u64()?,
-            tip: RoomOperationId::from_bytes(input.id()?),
-            caught_up: input.flag()?,
-        };
-        input.finish()?;
-        Ok(row)
-    }
 }
 
 /// A key-grant row's value (ADR 0055 plan slice S46a,
@@ -7595,25 +7287,6 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn take_keys_sealed_reads() -> u64 {
     KEYS_SEALED_READS.with(|reads| reads.replace(0))
-}
-
-/// The key of a loss snapshot's marker for one subject in one channel: the
-/// all-zero chain, which no lane's is.
-fn snapshot_marker_key(
-    room_id: RoomId,
-    loss_id: RoomOperationId,
-    topic: RoomScopeId,
-    subject: AccountId,
-) -> [u8; 196] {
-    loss_snapshots_key(
-        room_id,
-        loss_id,
-        topic,
-        subject,
-        RoomScopeId::from_bytes(ZERO_ID),
-        DeviceId::from_bytes(ZERO_ID),
-        0,
-    )
 }
 
 /// Applies the room's queued fallout (design section 5.8) in transactions of at
@@ -8323,15 +7996,10 @@ impl IndexBatch<'_> {
     ) -> Result<ListedMessage, ScopedRoomError> {
         self.require_permission_fresh(create.chain.lane.channel_id)?;
         let (shown, moderated) = if create.standing == ContentStanding::Effective {
-            let state = self.state()?;
-            let chain_state = self.chain_state(create.chain, &state)?;
-            let held = chain_state.profile.at(create.seq).held[ContentKind::Create.need().index()]
+            let moderated = self
+                .moderation_cover(create_operation_id, create)?
                 .is_some();
-            let moderated = !held
-                && self
-                    .moderation_cover(create_operation_id, create)?
-                    .is_some();
-            (!held && !moderated, moderated)
+            (!moderated, moderated)
         } else {
             (false, false)
         };
@@ -9262,83 +8930,6 @@ pub(super) fn indexed_content_channel(
     )))
 }
 
-/// The chains of `subject_account_id`'s lanes in `channel_id` a statement
-/// of the loss `loss_id` states (design section 5.9, `super::denial`'s cutoffs):
-/// this device's snapshot of them, taken when it first stored the loss,
-/// else -- in the loss's own batch, before it is stored -- each chain's
-/// greatest stored position now, of the lanes of `incarnations`, the
-/// revoked device's alone when `device` names it. As `(incarnation, device,
-/// generation, sequence, tip)`.
-pub(super) fn loss_lane_tips(
-    store: &Store,
-    room_id: RoomId,
-    loss_id: RoomOperationId,
-    channel_id: RoomChannelId,
-    subject_account_id: AccountId,
-    incarnations: &BTreeSet<RoomOperationId>,
-) -> Result<Vec<LossLaneTip>, ScopedRoomError> {
-    let topic = channel_topic(room_id, channel_id)?;
-    let marker = snapshot_marker_key(room_id, loss_id, topic, subject_account_id);
-    let mut tips = Vec::new();
-    if store
-        .room_scoped_index_get(Table::LossSnapshots, &marker)?
-        .is_some()
-    {
-        let end = loss_snapshots_key(
-            room_id,
-            loss_id,
-            topic,
-            subject_account_id,
-            RoomScopeId::from_bytes(MAX_ID),
-            DeviceId::from_bytes(MAX_ID),
-            u32::MAX,
-        );
-        for (key, value) in store.room_scoped_index_range(
-            Table::LossSnapshots,
-            &after(&marker),
-            &end,
-            usize::MAX,
-        )? {
-            let chain = key.get(128..).ok_or_else(corrupt)?;
-            let mut key_input = RowReader(chain);
-            key_input.id()?;
-            let device_id = DeviceId::from_bytes(key_input.id()?);
-            let generation = key_input.u32()?;
-            key_input.finish()?;
-            let snapshot = SnapshotRow::decode(&value)?;
-            tips.push((
-                snapshot.membership,
-                device_id,
-                generation,
-                snapshot.seq,
-                snapshot.tip,
-            ));
-        }
-        return Ok(tips);
-    }
-    for membership in incarnations {
-        let lane_scope = derive_room_scope_id(&authoring::writer_scope(
-            room_id,
-            channel_id,
-            subject_account_id,
-            *membership,
-        ))?;
-        let (start, end) = (
-            lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
-            lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
-        );
-        let chains = store.room_scoped_index_range(Table::Chains, &start, &end, usize::MAX)?;
-        for (key, value) in chains {
-            let (chain, chain_state) = ChainState::decode(&key, &value)?;
-            let (device_id, generation) = (chain.lane.device_id, chain.lane.device_generation);
-            if let Some((seq, tip)) = chain_state.tip {
-                tips.push((*membership, device_id, generation, seq, tip));
-            }
-        }
-    }
-    Ok(tips)
-}
-
 /// Where one stored writer-lane operation lies, as sync reads it (ADR 0055
 /// plan slice S46g, design section 6.1): its chain, its position and, for
 /// an edit, reaction or tombstone, the create it names.
@@ -9569,10 +9160,7 @@ pub(super) fn gossip_forwards(
     let Some(raw) = store.room_scoped_index_get(Table::Chains, &chain_key)? else {
         return Ok(true);
     };
-    let (_, chain_state) = ChainState::decode(&chain_key, &raw)?;
-    if chain_state.profile.at(row.seq).held[row.kind.need().index()].is_some() {
-        return Ok(false);
-    }
+    ChainState::decode(&chain_key, &raw)?;
     if row.kind != ContentKind::Create {
         return Ok(true);
     }
@@ -9713,14 +9301,11 @@ impl<'a> ModerationLogReader<'a> {
                 return Ok(Read(None));
             }
             let mut operations = LaneChainOperations::default();
-            for (key, value) in positions {
+            for (key, _) in positions {
                 let (seq, operation_id) = position_of(&key)?;
-                let (_, previous) = decode_position(&value)?;
-                operations.insert(operation_id, seq, previous);
+                operations.insert(operation_id, seq);
             }
-            batch
-                .forks
-                .insert(touch.chain, operations.forks(&chain.profile.tips));
+            batch.forks.insert(touch.chain, operations.forks());
         }
         touch.standing = batch.standing(
             &state,
@@ -9735,15 +9320,11 @@ impl<'a> ModerationLogReader<'a> {
         )?;
         let segment = chain.profile.at(touch.seq);
         touch.moderates = segment.reach[ContentNeed::ModDelete.index()] == LaneVerdict::Admit;
-        let held = segment.held[touch.kind.need().index()].is_some()
-            || (touch.chain.lane.account_id != create.chain.lane.account_id
-                && segment.held[ContentNeed::ModDelete.index()].is_some());
         let message = batch.message(target, &create)?;
-        let (status, reason) = if held
-            || matches!(
-                touch.standing,
-                ContentStanding::EpochUnknown | ContentStanding::NotDue
-            ) {
+        let (status, reason) = if matches!(
+            touch.standing,
+            ContentStanding::EpochUnknown | ContentStanding::NotDue
+        ) {
             ("held", Some("awaiting_evidence"))
         } else if batch.touch_effect(&touch, joined, &message) {
             ("effective", None)
@@ -10254,12 +9835,6 @@ pub(super) fn reconcile_index_upgrade_chunk(
                     store_floor: None,
                 };
                 let topic = channel_topic(room, chain.lane.channel_id)?;
-                for loss in deferred_chain_losses(&state, &chain) {
-                    let caught = app
-                        .scoped_room_runtime
-                        .permission_receipt_caught_up(room, loss, topic);
-                    batch.snapshot_permission_chain(loss, &chain, &snapshot_header, caught)?;
-                }
                 let store_floor = batch.store_floor(&state, &chain, fork_floor)?;
                 batch.write_chain(
                     chain,
@@ -11198,14 +10773,13 @@ pub(super) fn anchor_times_rows_for_test(store: &Store) -> Result<usize, ScopedR
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 19] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
     Table::ChainPositions,
     Table::ChainTimes,
     Table::LaneAnchors,
     Table::AnchorTimes,
     Table::Content,
     Table::Chains,
-    Table::HeldChains,
     Table::Lanes,
     Table::Timeline,
     Table::Messages,
@@ -11472,18 +11046,5 @@ mod code_table_tests {
         }
         assert_eq!(reason_code(ScopedRejectReason::InvalidPayload), 0);
         assert_eq!(reason_of(0), ScopedRejectReason::InvalidPayload);
-    }
-
-    #[test]
-    fn stored_overlay_codes_never_change() {
-        let pinned = [
-            (None, 0),
-            (Some(LaneOverlay::StatementMissing), 1),
-            (Some(LaneOverlay::TipMissing), 3),
-        ];
-        for (overlay, code) in pinned {
-            assert_eq!(overlay_code(overlay), code, "{overlay:?} changed its code");
-            assert_eq!(overlay_of(code).unwrap(), overlay, "code {code}");
-        }
     }
 }

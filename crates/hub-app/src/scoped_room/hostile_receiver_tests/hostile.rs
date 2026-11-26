@@ -227,28 +227,11 @@ fn a_self_role_escalation_cannot_add_unheld_bits() {
 
 fn kick_control(w: &World, target: usize) -> RoomScopedControlAction {
     let account = &w.accounts[target];
-    let tip = w
-        .operations(ACTOR)
-        .into_iter()
-        .filter(|op| {
-            op.unsigned.id_body.scope == authoring::space_scope(w.room)
-                && op.unsigned.id_body.author_account_id == account.id()
-        })
-        .max_by_key(|op| op.unsigned.id_body.author_seq)
-        .unwrap();
     RoomScopedControlAction::denial(&RoomScopedDenialAction {
         version: WireVersion::new(),
         kind: RoomScopedDenialKind::GRANT_REVOKED,
         subject_account_id: account.id(),
         grant_operation_id: Some(w.state(ACTOR).membership(account.id()).unwrap()),
-        cutoffs: BoundedVec::new(vec![RoomScopedChainCutoff {
-            writer_membership_operation_id: None,
-            device_id: account.device().device_id(),
-            device_generation: account.device().generation(),
-            author_seq: tip.unsigned.id_body.author_seq,
-            last_operation_id: tip.unsigned.operation_id,
-        }])
-        .unwrap(),
         ext: Default::default(),
     })
     .unwrap()

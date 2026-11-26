@@ -1,8 +1,8 @@
 //! AS-7 row 2, OR-8 (`docs/design/protocol-guarantees.md`): equivocation sent to
 //! different peers. One device signs two operations at one lane position and each
 //! honest peer first receives only one of them. After the peers merge, both show
-//! the same verdicts: from the fork on neither branch keeps effect until a
-//! statement picks one, and the retained hostile rows stay within their cap.
+//! the same verdicts: from the fork on neither branch keeps effect (ADR 0066),
+//! and the retained hostile rows stay within their cap.
 
 use super::*;
 use hub_core::{ids::RoomScopeId, room_scope::derive_room_scope_id};
@@ -195,8 +195,8 @@ fn a_forked_lanes_anchor_rows_do_not_depend_on_arrival_order() {
         .scoped_rooms()
         .ensure_writer_lane(member.device(), room_id, channel_id, 1_100)
         .expect("open the member's lane");
-    // A greater genuine position makes the signed loss statement select
-    // this predecessor path, rather than an arbitrary same-sequence fork.
+    // A greater genuine position puts the fork on this predecessor path,
+    // rather than on an arbitrary same-sequence pair.
     let message = send(
         &member,
         room_id,
