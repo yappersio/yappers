@@ -58,7 +58,9 @@ describe("the pack.json check", () => {
       .toContain("not a .webp slug");
     expect(parseStickerPack("demo", { ...valid, stickers: [valid.stickers[0], valid.stickers[0]] }))
       .toContain("listed twice");
-    expect(parseStickerPack("demo", { ...valid, extra: 1 })).toContain("unknown fields");
+    expect(typeof parseStickerPack("demo", { ...valid, version: 1, futureField: 1 })).toBe("object");
+    expect(parseStickerPack("demo", { ...valid, version: 2 })).toBe("needs a newer version");
+    expect(parseStickerPack("demo", { ...valid, cover: "other.webp" })).toContain("cover");
   });
 });
 

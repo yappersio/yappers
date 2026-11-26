@@ -1,4 +1,4 @@
-import { expressionsStoreBuiltin } from "../../bridge/scopedExpressionsBridge";
+import { expressionsStoreSticker } from "../../bridge/scopedExpressionsBridge";
 import { supportedLocales, type Locale } from "../../i18n/locale";
 
 // The sticker packs bundled with the app (no server, works offline): one
@@ -21,6 +21,9 @@ export interface BuiltinSticker {
   emoji: string[];
 }
 
+/** The pack format this build reads (`docs/design/sticker-packs.md`). */
+export const STICKER_PACK_FORMAT_VERSION = 1;
+
 export interface BuiltinStickerPack {
   id: string;
   title: Record<Locale, string>;
@@ -39,9 +42,12 @@ const TITLE_BYTES = 64;
 export function parseStickerPack(folder: string, value: unknown): BuiltinStickerPack | string {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return "not an object";
   const body = value as Record<string, unknown>;
-  const known = ["id", "title", "author", "license", "placeholder", "stickers"];
-  const unknown = Object.keys(body).filter((key) => !known.includes(key));
-  if (unknown.length > 0) return `unknown fields ${unknown.join(", ")}`;
+  // Version 1, or none; unknown fields are ignored (the format is frozen at the tag).
+  if (body.version !== undefined && body.version !== STICKER_PACK_FORMAT_VERSION) {
+    return typeof body.version === "number" && body.version > STICKER_PACK_FORMAT_VERSION
+      ? "needs a newer version"
+      : "version is not 1";
+  }
   if (typeof body.id !== "string" || !PACK_ID.test(body.id)) return "id is not a lowercase slug";
   if (body.id !== folder) return `id ${body.id} is not its folder ${folder}`;
   const titles = body.title;
@@ -56,6 +62,7 @@ export function parseStickerPack(folder: string, value: unknown): BuiltinSticker
   if (typeof body.license !== "string" || body.license.trim() === "") return "license is missing";
   if (body.placeholder !== undefined && typeof body.placeholder !== "boolean") return "placeholder is not a boolean";
   if (!Array.isArray(body.stickers) || body.stickers.length === 0) return "stickers is empty";
+  if (body.stickers.length > 120) return "more than 120 stickers";
   const stickers: BuiltinSticker[] = [];
   const files = new Set<string>();
   for (const [index, entry] of body.stickers.entries()) {
@@ -73,6 +80,9 @@ export function parseStickerPack(folder: string, value: unknown): BuiltinSticker
       return `sticker ${sticker.file} emoji is not a list of emoji`;
     }
     stickers.push({ packId: body.id, file: sticker.file, title: sticker.title, emoji: sticker.emoji as string[] });
+  }
+  if (body.cover !== undefined && (typeof body.cover !== "string" || !files.has(body.cover))) {
+    return "cover is not one of its stickers";
   }
   return {
     id: body.id,
@@ -129,6 +139,6 @@ export async function builtinStickerBytes(sticker: BuiltinSticker): Promise<Uint
  * new account does not hold.
  */
 export async function builtinStickerId(sticker: BuiltinSticker): Promise<string> {
-  const stored = await expressionsStoreBuiltin(await builtinStickerBytes(sticker));
+  const stored = await expressionsStoreSticker(await builtinStickerBytes(sticker));
   return stored.stickerId;
 }

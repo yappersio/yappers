@@ -126,6 +126,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionHelp: "Yardım",
   sectionWorkspaces: "Kanvas",
   sectionVoice: "Ses",
+  sectionStickers: "Çıkartmalar",
   languageSectionTitle: "Dil",
   languagePickerLabel: "Uygulama dili",
   languageSystem: (resolved: string): string => `Sistem varsayılanı (${resolved})`,

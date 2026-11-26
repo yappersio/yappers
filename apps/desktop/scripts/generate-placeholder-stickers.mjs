@@ -315,6 +315,7 @@ const STICKERS = [
 ];
 
 const pack = {
+  version: 1,
   id: "yappers-test",
   placeholder: true,
   title: {
@@ -327,6 +328,7 @@ const pack = {
   },
   author: "Yappers",
   license: "CC0-1.0",
+  cover: STICKERS[0].file,
   stickers: STICKERS.map(({ file, title, emoji }) => ({ file, title, emoji })),
 };
 

@@ -45,8 +45,9 @@ describe("the expressions picker", () => {
     expect(html).toContain("GIF&#x27;ler yükleniyor");
   });
 
-  it("shows the empty sticker tab until stickers exist", () => {
-    expect(render("en", "sticker")).toContain("No stickers yet.");
+  it("shows the built-in sticker packs on the sticker tab, in the reader's language", () => {
+    expect(render("en", "sticker")).toContain("Test dots (placeholder)");
+    expect(render("tr", "sticker")).toContain("Test noktaları (geçici)");
   });
 });
 

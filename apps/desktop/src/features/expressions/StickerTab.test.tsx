@@ -36,7 +36,7 @@ describe("StickerManagerDialog", () => {
           portal={false}
           onClose={() => {}}
           personal={[
-            { id: "s1", title: "Waving crab", width: 96, height: 96, encodedBytes: 1_024, createdAtMs: 0 },
+            { id: "s1", title: "Waving crab", width: 96, height: 96, encodedBytes: 1_024, createdAtMs: 0, keywords: [] },
           ]}
           favourites={[]}
           space={{ spaceId: "space-1", canManageExpressions: true, canManageChannels: true }}

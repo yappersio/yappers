@@ -46,12 +46,47 @@ export function expressionsImport(): Promise<ExpressionsSticker | null> {
 }
 
 /**
- * Stores one sticker of a pack bundled with the app so it sends like a
- * personal sticker; the host refuses bytes that are not already canonical.
+ * Stores sticker bytes this renderer holds -- a built-in pack's, a received
+ * sticker's or a linked pack's converted image -- as a personal sticker,
+ * through the host's import pipeline.
  */
-export function expressionsStoreBuiltin(bytes: Uint8Array): Promise<ExpressionsSticker> {
-  return invoke<unknown>("expressions_store_builtin", { bytes: Array.from(bytes) }).then((value) =>
-    parseSticker(value, "expressions_store_builtin"));
+export function expressionsStoreSticker(bytes: Uint8Array): Promise<ExpressionsSticker> {
+  return invoke<unknown>("expressions_store_sticker", { bytes: Array.from(bytes) }).then((value) =>
+    parseSticker(value, "expressions_store_sticker"));
+}
+
+/** One sticker a linked pack lists. */
+export interface PackLinkSticker {
+  file: string;
+  title: string;
+  emoji: string[];
+}
+
+/** What the import dialog previews: the host contacted and the pack's manifest. */
+export interface PackLinkPreview {
+  host: string;
+  manifest: {
+    id: string;
+    /** `[language, title]` pairs, `en` first when given. */
+    title: [string, string][];
+    author: string;
+    license: string;
+    cover: string | null;
+    stickers: PackLinkSticker[];
+  };
+}
+
+/** Fetches the `pack.json` a link names (the host runs the fetch). */
+export function stickerPackLinkPreview(link: string): Promise<PackLinkPreview> {
+  return invoke<PackLinkPreview>("sticker_pack_link_preview", { link });
+}
+
+/** Fetches one image of a linked pack, converted into a canonical sticker. */
+export function stickerPackLinkSticker(link: string, file: string): Promise<Uint8Array> {
+  return invoke<number[]>("sticker_pack_link_sticker", { link, file }).then((value) => {
+    if (!Array.isArray(value)) throw new BridgeValidationError("sticker_pack_link_sticker");
+    return Uint8Array.from(value);
+  });
 }
 
 export function expressionsDelete(stickerId: string): Promise<void> {

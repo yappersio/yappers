@@ -42,6 +42,7 @@ export const commandMessages = {
     appearance: ["Aparência", "Experiência, cores e movimento", "tema", "experiência", "movimento"] as const,
     language: ["Idioma", "O idioma que o Yappers fala", "localidade", "turco", "inglês"] as const,
     voice: ["Voz", "Dispositivos, falar ao apertar e níveis", "microfone", "áudio"] as const,
+    stickers: ["Figurinhas", "Seus pacotes de figurinhas", "pacotes", "emoji"] as const,
     notifications: [
       "Notificações",
       "Sons, alertas e Não perturbe",

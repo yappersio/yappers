@@ -135,6 +135,7 @@ export const settingsMessages = {
   sectionHelp: "Hilfe",
   sectionWorkspaces: "Canvas",
   sectionVoice: "Sprachchat und Audio",
+  sectionStickers: "Sticker",
   languageSectionTitle: "Sprache",
   languagePickerLabel: "App-Sprache",
   languageSystem: (resolved: string): string => `Systemstandard (${resolved})`,

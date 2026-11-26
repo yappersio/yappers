@@ -71,7 +71,7 @@ export function expressionsHandlers(context) {
       height: 96,
       encodedBytes: 12_288,
     }),
-    expressions_store_builtin: (args) => ({
+    expressions_store_sticker: (args) => ({
       stickerId: PERSONAL_ID,
       title: "",
       width: 160,

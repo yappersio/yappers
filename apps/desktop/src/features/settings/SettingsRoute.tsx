@@ -20,6 +20,7 @@ import { isSettingsSectionId } from "./settingsSections";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileSettingsIndex } from "../../mobile/MobileSettingsIndex";
 import { SettingsVoiceSection } from "./SettingsVoiceSection";
+import { SettingsStickersSection } from "./SettingsStickersSection";
 
 type ReadyAccount = Extract<AppSnapshot["account"], { state: "ready" }>;
 
@@ -73,6 +74,7 @@ export function SettingsRoute({
           onOpenBlocked={() => void navigate(`${productRoutePaths.people}/blocked`, { state: productLocationState(account.accountId) })} />}
         {section === "contribution" && <ContentContributionSection />}
         {section === "voice" && <SettingsVoiceSection />}
+        {section === "stickers" && <SettingsStickersSection />}
         {section === "workspaces" && <SettingsWorkspaceSection accountId={account.accountId} />}
         {section === "notifications" && <SettingsNotificationsSection />}
         {section === "mailbox" && <SettingsMailboxSection />}

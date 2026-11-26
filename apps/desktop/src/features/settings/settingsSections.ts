@@ -18,6 +18,7 @@ import {
   Network,
   Palette,
   ShieldCheck,
+  Sticker,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -32,6 +33,7 @@ export const settingsSectionIds = [
   "appearance",
   "language",
   "voice",
+  "stickers",
   "workspaces",
   "notifications",
   "mailbox",
@@ -59,6 +61,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDescriptor[] = [
   { id: "appearance", group: "experience", icon: Palette },
   { id: "language", group: "experience", icon: Languages },
   { id: "voice", group: "experience", icon: Mic },
+  { id: "stickers", group: "experience", icon: Sticker },
   { id: "workspaces", group: "experience", icon: PanelsTopLeft },
   { id: "notifications", group: "experience", icon: Bell },
   { id: "mailbox", group: "network", icon: Inbox },

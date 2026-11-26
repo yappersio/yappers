@@ -9,6 +9,8 @@ export interface StickerSource {
   animationMs: number | null;
   width: number;
   height: number;
+  /** The checked bytes, for "Add to my stickers". */
+  bytes: Uint8Array;
 }
 
 /** An object URL for sticker `bytes` and what the UI needs to pause it. */
@@ -21,6 +23,7 @@ export function stickerSource(bytes: Uint8Array): StickerSource {
     animationMs: info !== null && info.frames > 1 ? Math.max(info.durationMs, 1) : null,
     width: info?.width ?? 0,
     height: info?.height ?? 0,
+    bytes,
   };
 }
 

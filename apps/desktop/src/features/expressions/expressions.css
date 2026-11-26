@@ -407,3 +407,92 @@
     border: 1px solid CanvasText;
   }
 }
+
+/* A received sticker opens its info sheet on a tap: the picture is the button. */
+.hub-sticker-info-trigger {
+  display: block;
+  inline-size: 100%;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--hub-radius-control);
+  cursor: pointer;
+}
+
+.hub-sticker-info-trigger:focus-visible,
+.hub-sticker-add-picture:focus-visible {
+  outline: 2px solid var(--hub-border-focus);
+  outline-offset: 2px;
+}
+
+.hub-sticker-info {
+  display: grid;
+  justify-items: center;
+}
+
+.hub-sticker-info .hub-sticker-image,
+.hub-sticker-info > img {
+  max-inline-size: 200px;
+}
+
+/* Add sticker and Import pack: one column on the dialog's readable surface. */
+.hub-sticker-add,
+.hub-sticker-import {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-sticker-add-picture {
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  inline-size: 160px;
+  aspect-ratio: 1;
+  padding: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-content-muted);
+  border: 1px dashed var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+  cursor: pointer;
+}
+
+.hub-sticker-import-question,
+.hub-sticker-import-title,
+.hub-sticker-import-note,
+.hub-sticker-import-error,
+.hub-sticker-settings-empty {
+  margin: 0;
+}
+
+.hub-sticker-import-note,
+.hub-sticker-settings-empty {
+  color: var(--hub-text-secondary);
+}
+
+.hub-sticker-import-error {
+  color: var(--hub-danger-ink);
+}
+
+/* Settings → Stickers: a pack's name field left, its controls right. */
+.hub-sticker-settings-pack {
+  display: flex;
+  gap: var(--hub-space-2);
+  align-items: center;
+}
+
+.hub-sticker-settings-pack > :first-child {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.hub-sticker-settings-actions {
+  display: flex;
+  gap: var(--hub-space-1);
+}
+
+@media (forced-colors: active) {
+  .hub-sticker-add-picture {
+    border: 1px solid CanvasText;
+  }
+}

@@ -1,8 +1,7 @@
-import { Plus, Settings2, Star } from "lucide-react";
+import { Link2, Plus, Settings2, Star } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import {
-  expressionsImport,
   expressionsStickerBytes,
   scopedExpressionsAdd,
   scopedExpressionsItemBytes,
@@ -20,7 +19,10 @@ import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { AddStickerDialog, packTitle } from "./AddStickerDialog";
+import { ImportPackDialog } from "./ImportPackDialog";
 import {
+  packStickers,
   spaceStickerKey,
   usePersonalStickers,
   type PersonalSticker,
@@ -69,7 +71,6 @@ export function StickerTab({
   const { locale, messages } = useI18n();
   const text = messages.expressions;
   const document = usePersonalStickers((state) => state.document);
-  const add = usePersonalStickers((state) => state.add);
   const remove = usePersonalStickers((state) => state.remove);
   const rename = usePersonalStickers((state) => state.rename);
   const toggleFavourite = usePersonalStickers((state) => state.toggleFavourite);
@@ -77,7 +78,8 @@ export function StickerTab({
   const [pack, setPack] = useState<ScopedExpressionsList | null>(null);
   const [packVersion, setPackVersion] = useState(0);
   const [managerOpen, setManagerOpen] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [importingPack, setImportingPack] = useState(false);
 
   useEffect(() => {
     usePersonalStickers.getState().reload();
@@ -105,18 +107,23 @@ export function StickerTab({
   }, [spaceId, packVersion]);
 
   const search = query.trim().toLocaleLowerCase(locale);
-  const personal = document.stickers.filter((sticker) =>
-    sticker.title.toLocaleLowerCase(locale).includes(search),
-  );
+  const matches = (title: string, emoji: readonly string[]) =>
+    search === ""
+    || title.toLocaleLowerCase(locale).includes(search)
+    || emoji.some((keyword) => keyword.includes(query.trim()));
+  const personalPacks = document.packs
+    .map((entry) => ({
+      pack: entry,
+      stickers: packStickers(document, entry).filter((sticker) => matches(sticker.title, sticker.keywords)),
+    }))
+    .filter((entry) => entry.stickers.length > 0);
+  const personalCount = personalPacks.reduce((sum, entry) => sum + entry.stickers.length, 0);
   const spaceItems = (pack?.items ?? []).filter((item) =>
     item.title.toLocaleLowerCase(locale).includes(search),
   );
   const builtinPacks = BUILTIN_STICKER_PACKS.map((builtin) => ({
     pack: builtin,
-    stickers: builtin.stickers.filter((sticker) =>
-      search === ""
-      || sticker.title.toLocaleLowerCase(locale).includes(search)
-      || sticker.emoji.some((emoji) => emoji.includes(query.trim()))),
+    stickers: builtin.stickers.filter((sticker) => matches(sticker.title, sticker.emoji)),
   })).filter((entry) => entry.stickers.length > 0);
   const close = () => setManagerOpen(false);
 
@@ -130,30 +137,6 @@ export function StickerTab({
         title: commandErrorMessage(locale, commandErrorCode(error)),
         owner: "expressions",
       });
-    }
-  };
-
-  const importSticker = async () => {
-    setImporting(true);
-    try {
-      const imported = await expressionsImport();
-      if (imported !== null) {
-        add({
-          id: imported.stickerId,
-          title: imported.title,
-          width: imported.width,
-          height: imported.height,
-          encodedBytes: imported.encodedBytes,
-        });
-      }
-    } catch (error) {
-      toast.show({
-        tone: "danger",
-        title: commandErrorMessage(locale, commandErrorCode(error)),
-        owner: "expressions",
-      });
-    } finally {
-      setImporting(false);
     }
   };
 
@@ -199,14 +182,11 @@ export function StickerTab({
         placeholder={text.sticker.search}
       />
       <div className="hub-expression-sticker-actions">
-        <HubButton
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={importing}
-          onClick={() => void importSticker()}
-        >
+        <HubButton type="button" variant="secondary" size="sm" onClick={() => setAdding(true)}>
           <Plus aria-hidden="true" size={14} /> {text.sticker.add}
+        </HubButton>
+        <HubButton type="button" variant="ghost" size="sm" onClick={() => setImportingPack(true)}>
+          <Link2 aria-hidden="true" size={14} /> {text.importLink.open}
         </HubButton>
         <HubButton type="button" variant="ghost" size="sm" onClick={() => setManagerOpen(true)}>
           <Settings2 aria-hidden="true" size={14} /> {text.sticker.manage}
@@ -234,30 +214,45 @@ export function StickerTab({
             </div>
           </section>
         ))}
-        {builtinPacks.length > 0 && (personal.length > 0 || spaceItems.length > 0) && (
-          <h3 data-type="caption" className="hub-expression-sticker-heading">{text.sticker.mine}</h3>
+        {personalPacks.map(({ pack: own, stickers }) => (
+          <section key={own.id} className="hub-expression-sticker-section">
+            <h3 data-type="caption" className="hub-expression-sticker-heading">
+              {packTitle(own, text.packs.defaultTitle)}
+            </h3>
+            <div
+              role="grid"
+              aria-label={packTitle(own, text.packs.defaultTitle)}
+              aria-rowcount={Math.ceil(stickers.length / 4)}
+              aria-colcount={4}
+              className="hub-expression-sticker-grid"
+            >
+              {stickers.map((sticker) => (
+                <StickerTile
+                  key={sticker.id}
+                  title={sticker.title}
+                  source={{ kind: "personal", stickerId: sticker.id }}
+                  favourite={document.favourites.includes(sticker.id)}
+                  onFavourite={() => toggleFavourite(sticker.id)}
+                  onPick={() =>
+                    void onPick?.({ kind: "personal", stickerId: sticker.id, title: sticker.title })
+                  }
+                />
+              ))}
+            </div>
+          </section>
+        ))}
+        {spaceItems.length > 0 && (builtinPacks.length > 0 || personalCount > 0) && (
+          <h3 data-type="caption" className="hub-expression-sticker-heading">{text.sticker.space.pack}</h3>
         )}
-        {(builtinPacks.length === 0 || personal.length > 0 || spaceItems.length > 0) && (
+        {(spaceItems.length > 0 || (builtinPacks.length === 0 && personalCount === 0)) && (
           <div
             data-part="sticker-grid"
             role="grid"
             aria-label={text.tabs.stickers}
-            aria-rowcount={Math.max(1, Math.ceil((personal.length + spaceItems.length) / 4))}
+            aria-rowcount={Math.max(1, Math.ceil(spaceItems.length / 4))}
             aria-colcount={4}
             className="hub-expression-sticker-grid"
           >
-            {personal.map((sticker) => (
-              <StickerTile
-                key={sticker.id}
-                title={sticker.title}
-                source={{ kind: "personal", stickerId: sticker.id }}
-                favourite={document.favourites.includes(sticker.id)}
-                onFavourite={() => toggleFavourite(sticker.id)}
-                onPick={() =>
-                  void onPick?.({ kind: "personal", stickerId: sticker.id, title: sticker.title })
-                }
-              />
-            ))}
             {space === undefined
               ? null
               : spaceItems.map((item) => (
@@ -283,12 +278,14 @@ export function StickerTab({
           </div>
         )}
       </div>
-      {personal.length === 0 && spaceItems.length === 0 && builtinPacks.length === 0 && (
+      {personalCount === 0 && spaceItems.length === 0 && builtinPacks.length === 0 && (
         <p className="hub-expression-sticker-note">{text.sticker.none}</p>
       )}
       {space !== undefined && pack !== null && !pack.enabled && (
         <p className="hub-expression-sticker-note">{text.sticker.space.notEnabled}</p>
       )}
+      {adding && <AddStickerDialog open onClose={() => setAdding(false)} />}
+      {importingPack && <ImportPackDialog open onClose={() => setImportingPack(false)} />}
       <StickerManagerDialog
         open={managerOpen}
         onClose={close}
@@ -296,7 +293,7 @@ export function StickerTab({
         favourites={document.favourites}
         space={space}
         pack={pack}
-        onImport={() => void importSticker()}
+        onImport={() => setAdding(true)}
         onDelete={remove}
         onRename={rename}
         onFavourite={toggleFavourite}
