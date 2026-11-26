@@ -204,11 +204,14 @@ fn publication_rejects_unknown_encodings_and_wrong_options() {
         decode_canonical_body::<ChannelObjectPublication>(&unknown),
         Err(hub_core::codec::CanonicalWireError::Unknown(_))
     ));
-    // 6 is the mini app update (webxdc S5); 7 is the next unknown kind.
-    assert!(ChannelPublicationKind::from_code(6).is_ok());
-    assert!(ChannelPublicationKind::from_code(7).is_err());
+    // 6 is the mini app update (webxdc S5), 7 to 11 the Yapps app records; 12 is the next
+    // unknown kind.
+    for code in 6..=11 {
+        assert!(ChannelPublicationKind::from_code(code).is_ok(), "{code}");
+    }
+    assert!(ChannelPublicationKind::from_code(12).is_err());
     let mut newer = raw.clone();
-    newer[1] = 7;
+    newer[1] = 12;
     assert!(matches!(
         decode_canonical_body::<ChannelObjectPublication>(&newer),
         Err(hub_core::codec::CanonicalWireError::Unknown(_))

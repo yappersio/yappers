@@ -120,6 +120,15 @@ enum BridgeMessage {
         value: String,
     },
     Heartbeat,
+    /// Yapps compaction: one piece of the page's `exportState()` (`bridge_durability`).
+    ExportState {
+        seq: u32,
+        last: bool,
+        #[serde(default)]
+        data: String,
+        #[serde(default)]
+        missing: bool,
+    },
     /// Note 33, S7: `joinRealtimeChannel()`.
     RealtimeJoin,
     /// Note 33, S7: one channel `send`, its bytes as base64.
@@ -196,15 +205,9 @@ pub(crate) struct OrderMetadata {
     pub(crate) sender: VerifiedSender,
     pub(crate) sequence: u64,
     pub(crate) seen: Vec<SeenUpdate>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ledger: Option<LedgerOrder>,
-}
-
-/// Ledger mode's order key beyond the sender and sequence.
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LedgerOrder {
-    pub(crate) time: u64,
+    /// The instance's first update, its carried state (compaction).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) carry: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -253,7 +256,7 @@ impl DeliveredUpdate {
                 },
                 sequence: update.sequence,
                 seen: update.seen.iter().map(seen_update).collect(),
-                ledger: update.ledger_time_ms.map(|time| LedgerOrder { time }),
+                carry: update.carry,
             },
         })
     }
@@ -706,6 +709,15 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 }
             }
             Applied::Storage
+        }
+        BridgeMessage::ExportState {
+            seq,
+            last,
+            data,
+            missing,
+        } => {
+            super::bridge_durability::piece(&scope.instance, seq, last, &data, missing);
+            Applied::Nothing
         }
         BridgeMessage::Heartbeat => {
             bridge.heartbeats = bridge.heartbeats.saturating_add(1);
@@ -1672,6 +1684,7 @@ mod tests {
                     dropped_updates: 0,
                     last_seen_serial: 0,
                     created_at_ms: 1,
+                    mode: Default::default(),
                 },
             )
             .unwrap();
@@ -2073,7 +2086,7 @@ mod tests {
                 device: "d".repeat(64),
                 sequence: 3,
             }],
-            ledger_time_ms: None,
+            carry: false,
         };
         let delivered = DeliveredUpdate::from_stored(&update).unwrap();
         assert_eq!(delivered.serial, 7);
@@ -2086,15 +2099,15 @@ mod tests {
         assert!(script.contains("\"yappers\""));
         assert!(script.contains("\"sender\""));
         assert!(
-            !script.contains("\"ledger\""),
-            "no ledger order outside ledger mode"
+            !script.contains("\"ledger\"") && !script.contains("\"carry\""),
+            "no ledger order on an update, and no carry mark on an ordinary one"
         );
-        let ledger = DeliveredUpdate::from_stored(&WebxdcDeliveredUpdate {
-            ledger_time_ms: Some(1_234),
+        let carry = DeliveredUpdate::from_stored(&WebxdcDeliveredUpdate {
+            carry: true,
             ..update
         })
         .unwrap();
-        assert!(BridgeState::delivery_script(&ledger).contains("\"ledger\":{\"time\":1234}"));
+        assert!(BridgeState::delivery_script(&carry).contains("\"carry\":true"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

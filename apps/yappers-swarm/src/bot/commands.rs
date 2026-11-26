@@ -428,6 +428,15 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 None => json!({"epoch": null, "payloads": null}),
             },
         ),
+        "webxdc_room_compact" => Ok(json!({
+            "pin": swarm_hooks::webxdc_room_compact(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("state")?,
+            )
+            .await?
+        })),
         "webxdc_room_update" => {
             swarm_hooks::webxdc_room_update(
                 &bot.state,

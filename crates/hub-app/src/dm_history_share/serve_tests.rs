@@ -2543,6 +2543,7 @@ fn dm_app(
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms,
+        mode: Default::default(),
     };
     assert!(
         owner
@@ -2575,7 +2576,8 @@ async fn a_share_delivers_five_thousand_updates_of_one_app_across_pages() {
     let instance = dm_app(&friend, requester.account, friend.account, 2, base + 10);
     let key = hub_crypto::WebxdcStorageKey::for_device(&friend.device);
     for serial in 1..=5_000_u64 {
-        let signed_at_ms = base + 10 + serial * hub_core::webxdc::WEBXDC_UPDATE_SPACING_MS;
+        let signed_at_ms =
+            base + 10 + serial * hub_core::webxdc_records::APP_UPDATE_PACE.spacing_ms;
         assert!(matches!(
             friend
                 .app

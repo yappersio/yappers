@@ -1182,11 +1182,33 @@ impl GovernanceState {
                 .id(app.bundle.as_bytes())
                 .u64(app.size)
                 .u32(app.state_epoch)
-                .byte(app.ledger.bits())
+                .byte(app.flags.bits())
                 .bytes(app.name.as_str().as_bytes())
                 .flag(app.icon_hash.is_some());
             if let Some(icon) = app.icon_hash {
                 entry = entry.id(icon.as_bytes());
+            }
+            // Yapps: the carry, the host key and the delegates decide what every member
+            // starts from and who serves, so a checkpoint commits to them too.
+            entry = entry.flag(app.ext.carry.is_some());
+            if let Some(carry) = &app.ext.carry {
+                entry = entry
+                    .id(carry.message.as_bytes())
+                    .id(&carry.hash)
+                    .u64(carry.size);
+            }
+            entry = entry.flag(app.ext.host_key.is_some());
+            if let Some(host_key) = &app.ext.host_key {
+                entry = entry.id(host_key);
+            }
+            let delegates = app
+                .ext
+                .delegates
+                .as_ref()
+                .map_or(&[][..], |list| list.as_slice());
+            entry = entry.u32(delegates.len() as u32);
+            for delegate in delegates {
+                entry = entry.id(delegate.as_bytes());
             }
             push(entry);
         }
