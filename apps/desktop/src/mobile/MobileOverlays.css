@@ -17,6 +17,24 @@
     display: flex; flex-direction: column; min-inline-size: 0; inline-size: 100%; max-inline-size: 100%;
     min-block-size: 0; max-block-size: 100%; overflow: hidden;
   }
+  /* The Add a Space dialog is the dock's bottom sheet on a phone: both cards stay side by side
+     and each keeps a finger-sized target. */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:has(> [data-add-space]) {
+    inset: 0; block-size: var(--hub-mobile-viewport-height, 100dvh); box-sizing: border-box;
+    display: flex; align-items: end; justify-content: stretch;
+    padding: var(--hub-mobile-safe-top, 0px) 0 0; overflow: hidden;
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-add-space] {
+    margin: 0; inline-size: 100%; max-inline-size: none; max-block-size: 86dvh;
+    border-radius: var(--mobile-radius-panel) var(--mobile-radius-panel) 0 0;
+    padding-block-end: var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
+  }
+  :root[data-mobile-runtime] .hub-dock-add-choices {
+    gap: var(--hub-space-2); padding-block: var(--hub-space-2) var(--hub-space-5);
+  }
+  :root[data-mobile-runtime] .hub-dock-add-choice {
+    min-block-size: 112px; padding: var(--hub-space-3);
+  }
   :root[data-mobile-runtime] :is(.hub-scope-dialog,.hub-scope-sheet).hub-part-content > :is(header,footer) { flex: none; min-inline-size: 0; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-body,
   :root[data-mobile-runtime] .hub-scope-sheet.hub-part-body {
