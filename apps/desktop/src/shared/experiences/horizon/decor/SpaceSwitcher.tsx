@@ -267,19 +267,20 @@ function BeaconEntry({ pose, ...beacon }: BeaconProps & { pose: BeaconPose }) {
   );
 }
 
-/** An arc action's box (px), and the room between "+" and its join once the pair splits. */
+/** An arc action's box (px), and the least room before it. */
 const ACTION_PX = 40;
 const ACTION_GAP_PX = 8;
 
 /**
- * The centre x of arc action `position` (0 create, 1 join): "+" is the arc's next slot after the
- * last beacon in sight, as far from it as two beacons are from each other (0.0.1 test #125).
+ * The centre x of the add tile (create and join share it, owner 2026-11-25): the arc's next slot
+ * after the last beacon in sight, as far from it as two beacons are from each other (0.0.1 test
+ * #125).
  */
-function actionX(position: number, lastVisible: number, width: number): number {
+function actionX(lastVisible: number, width: number): number {
   const tail = beaconPose(lastVisible, width);
   const before = beaconPose(lastVisible - 1, width);
   const gap = Math.max(ACTION_GAP_PX, tail.x - tail.size / 2 - (before.x + before.size / 2));
-  return tail.x + tail.size / 2 + gap + ACTION_PX / 2 + position * (ACTION_PX + ACTION_GAP_PX);
+  return tail.x + tail.size / 2 + gap + ACTION_PX / 2;
 }
 
 /**
@@ -474,7 +475,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       ))}
       {actions.map((itemIndex, position) => {
         const lastVisible = Math.min(2, Math.max(0, arc.length - 1 - center));
-        const x = arc.length ? actionX(position, lastVisible, width) : width / 2 - 84 + 168 * position;
+        const x = arc.length ? actionX(lastVisible, width) : width / 2 - 84 + 168 * position;
         return <ActionPlanet key={items[itemIndex].id} props={props} index={itemIndex}
           x={x} y={arcY(x, width)} />;
       })}
