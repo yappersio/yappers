@@ -44,6 +44,9 @@ pub use admission::{
 // are large enough on their own (streaming encryption, blob-store custody,
 // off-executor blocking work) to warrant it, matching how `read_marker` is
 // already its own sibling rather than living in `projection` or `mod.rs`.
+mod app_authority;
+mod app_carry;
+pub use app_authority::AppAuthority;
 mod app_lane;
 pub use app_lane::ChannelAppSync;
 mod app_live;
@@ -60,7 +63,7 @@ pub use app_realtime::{
 mod app_realtime_tests;
 mod app_room;
 mod app_room_unmirror;
-pub use app_room::{ChannelAppPin, ChannelAppPinRequest, app_bundle_hash};
+pub use app_room::{AppCarryRequest, ChannelAppPin, ChannelAppPinRequest, app_bundle_hash};
 mod attachment_authoring;
 pub(crate) use attachment_authoring::repair_scoped_pins_page;
 mod attachment_export;

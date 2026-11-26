@@ -625,6 +625,7 @@ pub fn run() {
             my_yapps::my_yapps_remove,
             my_yapps::my_yapps_bundle,
             webxdc::webxdc_remove_instance,
+            webxdc::bridge_durability::webxdc_compact_room,
             webxdc::webxdc_status,
             webxdc::webxdc_forget_instance,
             webxdc::webxdc_instances,

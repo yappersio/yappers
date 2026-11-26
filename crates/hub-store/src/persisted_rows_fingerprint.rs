@@ -241,6 +241,8 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_update_usage",
     "webxdc_update_authors",
     "webxdc_update_cursors",
+    "webxdc_dm_pace",
+    "webxdc_host_keys",
     "webxdc_recent_authors",
     "webxdc_pending_updates",
     "webxdc_removed_instances",
@@ -405,6 +407,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "store_audit_state",
     // Mini apps: an update waiting for its instance message, the recent-author causal index, and
     // which app rooms this device pulls the lanes of.
+    "webxdc_dm_pace",
     "webxdc_opened_app_rooms",
     "webxdc_pending_updates",
     "webxdc_recent_authors",
@@ -570,6 +573,7 @@ const USER_DATA_TABLES: &[&str] = &[
     "webxdc_instances",
     "webxdc_removed_instances",
     "webxdc_storage",
+    "webxdc_host_keys",
     "webxdc_update_authors",
     "webxdc_update_cursors",
     "webxdc_updates",
@@ -827,7 +831,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            247 + crate::mailbox::schema::TABLES.len()
+            251 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

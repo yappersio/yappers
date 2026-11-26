@@ -48,7 +48,7 @@ use hub_core::{
         ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochExtensions,
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction as Action,
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomChannelAccessGrantedAction,
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAppLedgerFlags,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAppFlags,
         RoomChannelAppSetAction, RoomChannelArchivedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
         RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
@@ -13883,7 +13883,7 @@ fn app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
         bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
         size,
         state_epoch: epoch,
-        ledger: RoomChannelAppLedgerFlags::OFF,
+        flags: RoomChannelAppFlags::OFF,
         name: RoomChannelName::new("Game".to_owned()).unwrap(),
         icon_hash: None,
         ext: Default::default(),
@@ -13893,7 +13893,8 @@ fn app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
 /// [`app_pin`] in ledger mode.
 fn ledger_app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
     let mut pin = app_pin(bundle, epoch, size);
-    pin.ledger = RoomChannelAppLedgerFlags::LEDGER;
+    pin.flags = RoomChannelAppFlags::LEDGER;
+    pin.ext.host_key = Some([9; 32]);
     pin
 }
 
@@ -13981,12 +13982,16 @@ fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
     expected.extend_from_slice(pinned.bundle.as_bytes());
     expected.extend_from_slice(&pinned.size.to_be_bytes());
     expected.extend_from_slice(&pinned.state_epoch.to_be_bytes());
-    expected.push(pinned.ledger.bits());
+    expected.push(pinned.flags.bits());
     let name = pinned.name.as_str().as_bytes();
     expected.extend_from_slice(&(name.len() as u32).to_be_bytes());
     expected.extend_from_slice(name);
     expected.push(1);
     expected.extend_from_slice(pinned.icon_hash.unwrap().as_bytes());
+    // No carry, the ledger pin's host key, no delegates.
+    expected.extend_from_slice(&[0, 1]);
+    expected.extend_from_slice(&pinned.ext.host_key.unwrap());
+    expected.extend_from_slice(&0_u32.to_be_bytes());
     assert_eq!(app_rows[0].as_slice(), expected.as_slice());
     assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(second));
 }
@@ -14008,7 +14013,7 @@ fn a_ledger_pin_is_accepted() {
         .channel_app(channel)
         .expect("the ledger pin is current");
     assert_eq!(current, upgrade);
-    assert!(pin.ledger.is_ledger());
+    assert!(pin.flags.is_ledger());
 }
 
 /// Plan slice S1 owner addition: while ledger mode is on, a pin that changes
@@ -14033,7 +14038,7 @@ fn a_ledger_pin_refuses_a_new_state_epoch() {
     assert!(
         state
             .channel_app(channel)
-            .is_some_and(|(_, pin)| pin.ledger.is_ledger())
+            .is_some_and(|(_, pin)| pin.flags.is_ledger())
     );
 }
 
@@ -14272,7 +14277,7 @@ fn turning_ledger_mode_off_is_refused() {
         .channel_app(channel)
         .expect("the ledger pin is current");
     assert_eq!(current, ledger);
-    assert!(pin.ledger.is_ledger());
+    assert!(pin.flags.is_ledger());
 }
 
 /// Webxdc S6: two `install_app` holders pin the same app room concurrently.

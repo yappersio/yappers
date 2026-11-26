@@ -505,6 +505,19 @@ pub async fn webxdc_room_payloads(
     state.webxdc_room_payloads(space_id, channel_id).await
 }
 
+/// Yapps compaction (rank 61): the owner compacts the app room to `state`, as the pane's
+/// compaction does with the page's `exportState()`.
+pub async fn webxdc_room_compact(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    carried: &str,
+) -> Result<String, DesktopStateError> {
+    state
+        .webxdc_compact_room_by_ids(space_id, channel_id, carried.as_bytes().to_vec())
+        .await
+}
+
 /// Webxdc S6: write one update into the app room's app.
 pub async fn webxdc_room_update(
     state: &DesktopState,

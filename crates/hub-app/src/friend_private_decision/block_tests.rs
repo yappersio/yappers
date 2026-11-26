@@ -3370,6 +3370,7 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
                 dropped_updates: 0,
                 last_seen_serial: 0,
                 created_at_ms: 1,
+                mode: Default::default(),
             },
         )
         .unwrap();

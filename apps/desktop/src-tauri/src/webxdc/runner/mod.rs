@@ -1023,7 +1023,7 @@ mod tests {
             sender: sender.clone(),
             sequence: serial,
             seen: Vec::new(),
-            ledger_time_ms: None,
+            carry: false,
         };
         let updates = vec![update(1, b"hello"), update(2, br#"{"n":2}"#)];
         let (deliverable, skipped) = deliverable_updates(&updates);
@@ -1247,6 +1247,7 @@ mod tests {
                     dropped_updates: 0,
                     last_seen_serial: 0,
                     created_at_ms: 1,
+                    mode: Default::default(),
                 },
                 bundle: Vec::new(),
             },

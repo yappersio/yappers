@@ -699,6 +699,8 @@ pub(super) struct PreparedWebxdcInstance {
     pub bundle_hash: [u8; 32],
     pub bundle: hub_core::direct_message::DirectMessageAttachment,
     pub created_at_ms: u64,
+    /// The instance's mode and carried state (Yapps contract 4.2).
+    pub mode: crate::WebxdcMode,
 }
 
 enum PreparedMessageArchiveInsertKind {

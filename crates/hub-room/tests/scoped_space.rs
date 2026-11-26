@@ -41,7 +41,7 @@ use hub_core::{
         RoomAdminRemovedAction, RoomCategoryArchivedAction, RoomCategoryCreatedAction,
         RoomCategoryCreatedKind, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
-        RoomChannelAppLedgerFlags, RoomChannelAppSetAction, RoomChannelArchivedAction,
+        RoomChannelAppFlags, RoomChannelAppSetAction, RoomChannelArchivedAction,
         RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelPlacementSetAction,
         RoomChannelType, RoomChannelUpdatedAction, RoomMessagePinnedAction,
         RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
@@ -11087,7 +11087,7 @@ fn an_app_room_carries_text_lanes_and_voice_standing() {
         bundle: CiphertextBlobHash::from_bytes([5; 32]),
         size: 1_000,
         state_epoch: 1,
-        ledger: RoomChannelAppLedgerFlags::OFF,
+        flags: RoomChannelAppFlags::OFF,
         name: RoomChannelName::new("Game".to_owned()).unwrap(),
         icon_hash: None,
         ext: Default::default(),
@@ -11129,38 +11129,38 @@ fn an_app_room_carries_text_lanes_and_voice_standing() {
 fn an_app_room_in_ledger_mode_refuses_a_new_state_epoch() {
     let fixture = build_typed_channel_space(member_permissions(0), RoomChannelType::APP);
     let space = &fixture.space;
-    let pin = |bundle: u8, epoch: u32, ledger: RoomChannelAppLedgerFlags| RoomChannelAppSetAction {
+    let pin = |bundle: u8, epoch: u32, ledger: RoomChannelAppFlags| RoomChannelAppSetAction {
         version: WireVersion::new(),
         bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
         size: u64::from(bundle) * 1_000,
         state_epoch: epoch,
-        ledger,
+        flags: ledger,
         name: RoomChannelName::new("Ledger".to_owned()).unwrap(),
         icon_hash: None,
-        ext: Default::default(),
+        ext: hub_core::room_app_controls::RoomChannelAppSetExt {
+            host_key: ledger.has_authority().then_some([9; 32]),
+            ..Default::default()
+        },
     };
     let control =
         |app: &RoomChannelAppSetAction| RoomScopedControlAction::channel_app_set(app).unwrap();
     let ledger = fixture.owner_channel_control(
-        &control(&pin(1, 5, RoomChannelAppLedgerFlags::LEDGER)),
+        &control(&pin(1, 5, RoomChannelAppFlags::LEDGER)),
         &fixture.epoch_op,
         1_070,
     );
     let changed = fixture.owner_channel_control(
-        &control(&pin(2, 6, RoomChannelAppLedgerFlags::LEDGER)),
+        &control(&pin(2, 6, RoomChannelAppFlags::LEDGER)),
         &ledger,
         1_071,
     );
     let off = fixture.owner_channel_control(
-        &control(&pin(3, 5, RoomChannelAppLedgerFlags::OFF)),
+        &control(&pin(3, 5, RoomChannelAppFlags::OFF)),
         &ledger,
         1_072,
     );
-    let reset = fixture.owner_channel_control(
-        &control(&pin(4, 6, RoomChannelAppLedgerFlags::OFF)),
-        &off,
-        1_073,
-    );
+    let reset =
+        fixture.owner_channel_control(&control(&pin(4, 6, RoomChannelAppFlags::OFF)), &off, 1_073);
     let ops = fixture.with(&[&ledger, &changed, &off, &reset]);
     let state = reduce_scoped_space(space.room, &ops).unwrap();
     assert!(state.is_effective(ledger.unsigned.operation_id));
@@ -11183,9 +11183,116 @@ fn an_app_room_in_ledger_mode_refuses_a_new_state_epoch() {
             .channel_app(fixture.channel)
             .expect("a current pin")
             .1
-            .ledger
+            .flags
             .is_ledger()
     );
+}
+
+fn mode_pin(
+    bundle: u8,
+    epoch: u32,
+    flags: RoomChannelAppFlags,
+    carry: bool,
+) -> RoomChannelAppSetAction {
+    RoomChannelAppSetAction {
+        version: WireVersion::new(),
+        bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
+        size: u64::from(bundle) * 1_000,
+        state_epoch: epoch,
+        flags,
+        name: RoomChannelName::new("Modes".to_owned()).unwrap(),
+        icon_hash: None,
+        ext: hub_core::room_app_controls::RoomChannelAppSetExt {
+            host_key: flags.has_authority().then_some([9; 32]),
+            carry: carry.then_some(hub_core::webxdc_records::AppCarry {
+                message: RoomOperationId::from_bytes([bundle; 32]),
+                hash: [bundle; 32],
+                size: 100,
+            }),
+            ..Default::default()
+        },
+    }
+}
+
+/// Yapps compaction: a ledger room's epoch moves forward by exactly one, and only with a carry
+/// that keeps ledger mode. A jump of two, a new epoch without the carry, and a carry that drops
+/// the mode are refused like any other new ledger epoch.
+#[test]
+fn a_ledger_epoch_moves_only_with_a_carry() {
+    let fixture = build_typed_channel_space(member_permissions(0), RoomChannelType::APP);
+    let control =
+        |app: &RoomChannelAppSetAction| RoomScopedControlAction::channel_app_set(app).unwrap();
+    let ledger = RoomChannelAppFlags::LEDGER;
+    let first = fixture.owner_channel_control(
+        &control(&mode_pin(1, 5, ledger, false)),
+        &fixture.epoch_op,
+        1_070,
+    );
+    let bare =
+        fixture.owner_channel_control(&control(&mode_pin(2, 6, ledger, false)), &first, 1_071);
+    let jump =
+        fixture.owner_channel_control(&control(&mode_pin(3, 7, ledger, true)), &first, 1_072);
+    let dropped = fixture.owner_channel_control(
+        &control(&mode_pin(4, 6, RoomChannelAppFlags::OFF, true)),
+        &first,
+        1_073,
+    );
+    let carried =
+        fixture.owner_channel_control(&control(&mode_pin(5, 6, ledger, true)), &first, 1_074);
+    let ops = fixture.with(&[&first, &bare, &jump, &dropped, &carried]);
+    let state = reduce_scoped_space(fixture.space.room, &ops).unwrap();
+    for refused in [&bare, &jump, &dropped] {
+        assert_eq!(
+            state.rejection_reason(refused.unsigned.operation_id),
+            Some(&ScopedRejectReason::LedgerModeEpochDenied)
+        );
+    }
+    assert!(state.is_effective(carried.unsigned.operation_id));
+    let (_, current) = state.channel_app(fixture.channel).expect("a current pin");
+    assert_eq!(current.state_epoch, 6);
+    assert!(current.flags.is_ledger());
+    assert!(current.ext.carry.is_some());
+}
+
+/// Yapps contract 4.1: host mode, like ledger mode, changes only with a new epoch.
+#[test]
+fn the_host_flag_changes_only_with_a_new_epoch() {
+    let fixture = build_typed_channel_space(member_permissions(0), RoomChannelType::APP);
+    let control =
+        |app: &RoomChannelAppSetAction| RoomScopedControlAction::channel_app_set(app).unwrap();
+    let shared = fixture.owner_channel_control(
+        &control(&mode_pin(1, 5, RoomChannelAppFlags::OFF, false)),
+        &fixture.epoch_op,
+        1_070,
+    );
+    let same_epoch = fixture.owner_channel_control(
+        &control(&mode_pin(2, 5, RoomChannelAppFlags::HOST, false)),
+        &shared,
+        1_071,
+    );
+    let new_epoch = fixture.owner_channel_control(
+        &control(&mode_pin(3, 6, RoomChannelAppFlags::HOST, false)),
+        &shared,
+        1_072,
+    );
+    let back = fixture.owner_channel_control(
+        &control(&mode_pin(4, 6, RoomChannelAppFlags::OFF, false)),
+        &new_epoch,
+        1_073,
+    );
+    let ops = fixture.with(&[&shared, &same_epoch, &new_epoch, &back]);
+    let state = reduce_scoped_space(fixture.space.room, &ops).unwrap();
+    assert_eq!(
+        state.rejection_reason(same_epoch.unsigned.operation_id),
+        Some(&ScopedRejectReason::LedgerModeChangeDenied)
+    );
+    assert!(state.is_effective(new_epoch.unsigned.operation_id));
+    assert_eq!(
+        state.rejection_reason(back.unsigned.operation_id),
+        Some(&ScopedRejectReason::LedgerModeChangeDenied)
+    );
+    let (_, current) = state.channel_app(fixture.channel).expect("a current pin");
+    assert!(current.flags.is_host());
 }
 
 /// Plan slice S1: only an app room carries a pin. The fold refuses one in a
@@ -11200,7 +11307,7 @@ fn an_app_pin_needs_an_app_room() {
             bundle: CiphertextBlobHash::from_bytes([5; 32]),
             size: 1_000,
             state_epoch: 1,
-            ledger: RoomChannelAppLedgerFlags::OFF,
+            flags: RoomChannelAppFlags::OFF,
             name: RoomChannelName::new("Game".to_owned()).unwrap(),
             icon_hash: None,
             ext: Default::default(),
@@ -11245,22 +11352,25 @@ fn a_concurrent_role_holder_pin_does_not_beat_the_owners_ledger_pin() {
         vec![],
         1_060,
     );
-    let pin = |bundle: u8, epoch: u32, ledger: RoomChannelAppLedgerFlags| RoomChannelAppSetAction {
+    let pin = |bundle: u8, epoch: u32, ledger: RoomChannelAppFlags| RoomChannelAppSetAction {
         version: WireVersion::new(),
         bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
         size: u64::from(bundle) * 1_000,
         state_epoch: epoch,
-        ledger,
+        flags: ledger,
         name: RoomChannelName::new("Ledger".to_owned()).unwrap(),
         icon_hash: None,
-        ext: Default::default(),
+        ext: hub_core::room_app_controls::RoomChannelAppSetExt {
+            host_key: ledger.has_authority().then_some([9; 32]),
+            ..Default::default()
+        },
     };
     let control =
         |app: &RoomChannelAppSetAction| RoomScopedControlAction::channel_app_set(app).unwrap();
     // A: OWNER's ledger pin, epoch 5. B: MEMBER's, under its role assignment,
     // epoch 5 and ledger off. Neither had seen the other.
     let owner_pin = fixture.owner_channel_control(
-        &control(&pin(1, 5, RoomChannelAppLedgerFlags::LEDGER)),
+        &control(&pin(1, 5, RoomChannelAppFlags::LEDGER)),
         &member_grant,
         1_070,
     );
@@ -11270,7 +11380,7 @@ fn a_concurrent_role_holder_pin_does_not_beat_the_owners_ledger_pin() {
         MEMBER_MANIFEST,
         space.room,
         fixture.channel,
-        &control(&pin(2, 5, RoomChannelAppLedgerFlags::OFF)),
+        &control(&pin(2, 5, RoomChannelAppFlags::OFF)),
         None,
         vec![member_grant.unsigned.operation_id],
         1_080,
@@ -11282,7 +11392,7 @@ fn a_concurrent_role_holder_pin_does_not_beat_the_owners_ledger_pin() {
         OWNER_MANIFEST,
         space.room,
         fixture.channel,
-        &control(&pin(3, 6, RoomChannelAppLedgerFlags::OFF)),
+        &control(&pin(3, 6, RoomChannelAppFlags::OFF)),
         Some(&owner_pin),
         vec![role_pin.unsigned.operation_id],
         1_090,
@@ -11307,7 +11417,7 @@ fn a_concurrent_role_holder_pin_does_not_beat_the_owners_ledger_pin() {
         .channel_app(fixture.channel)
         .expect("the owner's pin is current");
     assert_eq!(current, owner_pin.unsigned.operation_id);
-    assert!(app.ledger.is_ledger());
+    assert!(app.flags.is_ledger());
 }
 
 /// Joining needs `join_voice` and speaking `speak` beside read-write access

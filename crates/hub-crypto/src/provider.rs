@@ -614,6 +614,17 @@ pub(crate) fn open_payload(
         .map_err(|_| CryptoError::PayloadDecryptionFailed)
 }
 
+/// Yapps host key: an X25519 key pair from `ikm`, the KEM's own derivation. Returns the public
+/// key and the secret.
+pub(crate) fn x25519_keypair_from_ikm(ikm: &[u8; 32]) -> ([u8; 32], Zeroizing<[u8; 32]>) {
+    let (secret_key, public_key) = X25519HkdfSha256::derive_keypair(&ikm[..]);
+    let mut secret = Zeroizing::new([0_u8; 32]);
+    secret_key.write_exact(&mut secret[..]);
+    let mut public = [0_u8; 32];
+    public_key.write_exact(&mut public);
+    (public, secret)
+}
+
 #[cfg(test)]
 mod tests {
     use std::convert::Infallible;

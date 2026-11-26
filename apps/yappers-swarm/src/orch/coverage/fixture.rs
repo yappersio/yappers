@@ -64,6 +64,9 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         11
     } else if matches!(rank, 32 | 34) {
         3
+    } else if rank == 61 {
+        // Three writers and the late joiner.
+        4
     } else if rank == 19 && base.activity_ms > 150_000 {
         4
     } else if rank == 11
@@ -274,7 +277,7 @@ mod isolation_tests {
             .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43])
             .chain(44..=48)
             .chain(50..=55)
-            .chain([58, 59, 60])
+            .chain([58, 59, 60, 61])
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {

@@ -155,4 +155,10 @@ export const webxdcMessages = {
     tools: "Tools",
     fun: "Fun",
   },
+  compactAction: "Compact history",
+  compactTitle: "Compact this Yapp's history?",
+  compactText:
+    "Compact this Yapp's history. Changes other people made that have not reached you yet are not kept.",
+  compactConfirm: "Compact",
+  toastCompacted: "History compacted",
 } as const;

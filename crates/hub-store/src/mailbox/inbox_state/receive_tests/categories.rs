@@ -237,6 +237,7 @@ fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
+        mode: Default::default(),
     };
     let write = crate::durable_write(&f.store.database()).unwrap();
     crate::webxdc_state::insert_instance_in_write(&write, &key, &record).unwrap();
