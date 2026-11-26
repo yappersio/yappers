@@ -8,19 +8,19 @@
 //! as chain evidence, as a purge keeps them. A room this device opened keeps everything, and
 //! opening a room later fetches its objects again.
 //!
-//! No index row needs changing: a room never opened was never materialized here, and its
-//! update queue reads a missing object as "later".
+//! The updates are found through the current epoch's update queue (`index::queued_app_updates`),
+//! which a room never opened still holds whole. No index row changes: a room never opened was
+//! never materialized here, and its queue reads a missing object as "later". Updates of older
+//! epochs are not walked; they go with the room or the Space.
 
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     ids::RoomId,
-    room_operation::RoomOperationKind,
-    room_scope::RoomScopeKind,
     room_scoped_control::RoomChannelType,
 };
 
-use super::{ScopedRoomError, authoring, governance};
+use super::{ScopedRoomError, governance, index};
 use crate::HubApp;
 
 /// Deletes the update objects of every live app room of `room_id` this device never opened,
@@ -46,19 +46,20 @@ pub(super) fn drop_unopened_app_room_objects(
     if unopened.is_empty() {
         return Ok(0);
     }
+    // The current epoch's update queue: a room never opened was never materialized, so it
+    // still names every update this device holds of the epoch.
     let mut objects = Vec::new();
-    for scope in store.room_scoped_known_scopes(room_id)? {
-        if scope.kind != RoomScopeKind::WRITER_LANE
-            || !scope
-                .channel_id
-                .is_some_and(|channel_id| unopened.contains(&channel_id))
-        {
+    for channel_id in unopened {
+        let Some((_, pin)) = state.channel_app(channel_id) else {
             continue;
-        }
-        for operation in authoring::fetch_scope_operations(store, scope)? {
-            if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+        };
+        let lane = super::app_room::app_room_lane_id(room_id, channel_id, pin.state_epoch);
+        for (_, operation_id) in index::queued_app_updates(store, lane)? {
+            let index::AppUpdateRead::Shown(operation) =
+                index::indexed_app_update(store, channel_id, operation_id)?
+            else {
                 continue;
-            }
+            };
             let Ok(publication) = decode_scoped_channel_publication(&operation) else {
                 continue;
             };

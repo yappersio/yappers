@@ -122,7 +122,11 @@ fn derive(context: &str, room_id: RoomId, channel_id: RoomChannelId, epoch: u32)
 /// The lane key every update of `epoch` in the app room names as its
 /// publication's instance create.
 #[must_use]
-fn app_room_lane_id(room_id: RoomId, channel_id: RoomChannelId, epoch: u32) -> RoomOperationId {
+pub(super) fn app_room_lane_id(
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    epoch: u32,
+) -> RoomOperationId {
     RoomOperationId::from_bytes(derive(
         "yappers webxdc app room lane v1",
         room_id,
