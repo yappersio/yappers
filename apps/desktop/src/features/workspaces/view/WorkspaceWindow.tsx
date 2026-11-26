@@ -78,20 +78,20 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
               <WorkspaceCallActions source={window.source as ConversationSource} accountId={props.accountId} />
             </span>
           )}
-          <HubIconButton label={text.menu} size="compact" onClick={event => props.onMenu(window.id, event)}><MoreHorizontal size={14} /></HubIconButton>
+          <HubIconButton label={text.menu} size="sm" onClick={event => props.onMenu(window.id, event)} icon={<MoreHorizontal size={14} />} />
           <HubIconButton
             label={props.floating ? text.tile : text.float}
-            size="compact"
+            size="sm"
             pressed={props.floating}
             data-workspace-tool="floating"
             icon={<PanelTop aria-hidden="true" size={14} />}
             iconAlt={<PanelsTopLeft aria-hidden="true" size={14} />}
             onClick={() => props.onToggleFloating(window.id)}
           />
-          {window.source.kind === "dm" ? <WorkspaceRecipient source={window.source} onMembers={() => {}} /> : window.source.kind !== "files" && window.source.kind !== "pins" && <HubIconButton label={text.members} size="compact" onClick={event => props.onMembers(window.id, event.currentTarget)}><Users size={14} /></HubIconButton>}
-          {chat && <HubIconButton ref={searchTrigger} data-workspace-tool="search" label={searchLabel} size="compact" pressed={searchOpen} onClick={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}><Search size={14} /></HubIconButton>}
-          <HubIconButton label={text.close} size="compact" className="workspace-window-close"
-            onClick={closeWindow}><X size={14} /></HubIconButton>
+          {window.source.kind === "dm" ? <WorkspaceRecipient source={window.source} onMembers={() => {}} /> : window.source.kind !== "files" && window.source.kind !== "pins" && <HubIconButton label={text.members} size="sm" onClick={event => props.onMembers(window.id, event.currentTarget)} icon={<Users size={14} />} />}
+          {chat && <HubIconButton ref={searchTrigger} data-workspace-tool="search" label={searchLabel} size="sm" pressed={searchOpen} onClick={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }} icon={<Search size={14} />} />}
+          <HubIconButton label={text.close} size="sm" className="workspace-window-close"
+            onClick={closeWindow} icon={<X size={14} />} />
         </div>
         {searchOpen && <form className="workspace-window-search" onSubmit={event => { event.preventDefault(); event.stopPropagation(); setQuery(typedQuery.trim()); }}>
           <HubTextField leading={<Search size={13} aria-hidden="true" />} ref={searchInput} value={typedQuery} aria-label={`${searchLabel}: ${props.title}`} placeholder={searchLabel} onChange={event => setTypedQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeSearch(); } }} />

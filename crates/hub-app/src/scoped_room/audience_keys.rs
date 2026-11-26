@@ -10,7 +10,7 @@ use hub_core::{
     ids::RoomOperationId,
     room_scoped_control::ChannelKeyHistory,
     room_scoped_operation::SignedRoomScopedOperation,
-    room_scoped_writer::{decode_room_scoped_writer_keys_sealed_v2, keys_sealed_v2_grantor},
+    room_scoped_writer::{decode_room_scoped_writer_keys_sealed, keys_sealed_grantor},
     wire::{WireVersion, derive_encryption_key_id},
 };
 use hub_crypto::{
@@ -167,7 +167,7 @@ impl ScopedRoomUseCases {
         }
         // The uncommitted batch is locally signed and already judged by governance::sign.
         for operation in pending {
-            let Ok(action) = decode_room_scoped_writer_keys_sealed_v2(operation) else {
+            let Ok(action) = decode_room_scoped_writer_keys_sealed(operation) else {
                 continue;
             };
             if action.epoch_id != binding.epoch || action.ext.audience_root != Some(binding.root_id)
@@ -178,7 +178,7 @@ impl ScopedRoomUseCases {
                 if let Some(grant) = group.device(device.device_id()) {
                     let aad = group.aad(
                         binding.epoch,
-                        &keys_sealed_v2_grantor(operation),
+                        &keys_sealed_grantor(operation),
                         grant,
                         device.encryption_key().key_id(),
                     );

@@ -148,8 +148,8 @@ use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::{
         KEY_BUNDLE_CHUNK_BYTES, KEY_BUNDLE_CHUNK_DEVICES, KEY_BUNDLE_CHUNK_REF_BYTES,
-        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_CHAIN_CUTOFFS,
-        ROOM_SCOPED_KEYS_SEALED_V2_GROUPS, ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES,
+        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_KEYS_SEALED_GROUPS,
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
     },
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
@@ -872,8 +872,8 @@ impl ScopedRoomUseCases {
     }
 
     /// The most operations rotating `channel_id` now authors: its
-    /// announcement, a writer-lane opening and one `KEYS_SEALED_V2` per
-    /// [`ROOM_SCOPED_KEYS_SEALED_V2_GROUPS`] reading accounts -- read from the
+    /// announcement, a writer-lane opening and one `KEYS_SEALED` per
+    /// [`ROOM_SCOPED_KEYS_SEALED_GROUPS`] reading accounts -- read from the
     /// governance alone, before any key is sealed.
     fn rotation_cost_bound(
         &self,
@@ -1240,11 +1240,11 @@ pub(super) fn rotation_cost_bound_for(
         .members()
         .filter(|(account_id, _)| state.channel_lane_basis(channel_id, *account_id).is_some())
         .count();
-    let groups = readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS);
+    let groups = readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_GROUPS);
     let ops = 2 + usize::from(state.channel_audience(channel_id).is_some()) + groups;
     let seals = readers.saturating_mul(KEY_GRANT_DEVICES_PER_ACCOUNT);
     let bundle =
-        super::key_bundle::BUNDLE_ROTATIONS_ENABLED && readers > ROOM_SCOPED_KEYS_SEALED_V2_GROUPS;
+        super::key_bundle::BUNDLE_ROTATIONS_ENABLED && readers > ROOM_SCOPED_KEYS_SEALED_GROUPS;
     let bytes = if bundle {
         let chunks = seals.div_ceil(KEY_BUNDLE_CHUNK_DEVICES);
         1 + 6 * 32
@@ -1254,7 +1254,7 @@ pub(super) fn rotation_cost_bound_for(
             + chunks * KEY_BUNDLE_CHUNK_REF_BYTES
             + chunks * KEY_BUNDLE_CHUNK_BYTES
     } else {
-        groups * ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES
+        groups * ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES
     };
     (ops, seals, bytes)
 }

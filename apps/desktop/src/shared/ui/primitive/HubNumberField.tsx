@@ -160,9 +160,7 @@ export function HubNumberField({
       data-invalid={outOfRange || invalidProp === true ? "" : undefined}
       onPointerDown={focusFromControl}
     >
-      <HubIconButton label={decrementLabel} size="sm" tabIndex={-1} disabled={disabled || shownValue <= min} {...decrement}>
-        <Minus aria-hidden="true" size={14} />
-      </HubIconButton>
+      <HubIconButton label={decrementLabel} size="sm" tabIndex={-1} disabled={disabled || shownValue <= min} {...decrement} icon={<Minus aria-hidden="true" size={14} />} />
       <input
         ref={inputRef}
         id={inputId}
@@ -196,9 +194,7 @@ export function HubNumberField({
           {unit}
         </span>
       )}
-      <HubIconButton label={incrementLabel} size="sm" tabIndex={-1} disabled={disabled || shownValue >= max} {...increment}>
-        <Plus aria-hidden="true" size={14} />
-      </HubIconButton>
+      <HubIconButton label={incrementLabel} size="sm" tabIndex={-1} disabled={disabled || shownValue >= max} {...increment} icon={<Plus aria-hidden="true" size={14} />} />
       <span id={messageId} data-scope="number-field" data-part="message" data-type="caption" className="hub-has-scope hub-scope-number-field hub-has-part hub-part-message">
         {showRange ? rangeMessage : null}
       </span>

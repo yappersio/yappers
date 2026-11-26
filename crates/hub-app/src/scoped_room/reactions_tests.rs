@@ -27,7 +27,7 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
     room_scoped_operation::SignedRoomScopedOperation,
-    room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2,
+    room_scoped_writer::decode_room_scoped_writer_keys_sealed,
     wire::{ContentKeyCiphertext, ContentType},
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, OsEntropy, VaultPassword};
@@ -1119,7 +1119,7 @@ fn a_reaction_whose_key_arrives_later_counts_once_its_grant_is_effective() {
     assert!(queue_states(&late, room_id).is_empty());
 }
 
-/// The `KEYS_SEALED_V2` in `sealer_account_id`'s lane of `channel_id`, as
+/// The `KEYS_SEALED` in `sealer_account_id`'s lane of `channel_id`, as
 /// `holder` stores it, carrying a grant to `device_id`: its operation id and
 /// that grant, as a sealed key to carry again.
 fn seal_to(
@@ -1138,7 +1138,7 @@ fn seal_to(
         .expect("read the sealer's lane")
         .into_iter()
         .find_map(|operation| {
-            let action = decode_room_scoped_writer_keys_sealed_v2(&operation).ok()?;
+            let action = decode_room_scoped_writer_keys_sealed(&operation).ok()?;
             let (group, device) = action
                 .groups
                 .as_slice()
@@ -1223,7 +1223,7 @@ fn seal_key_sorting_high(
     assert!(report.rejected.is_empty(), "{report:?}");
 }
 
-/// `grants`, sealed by `sealer` as `KEYS_SEALED_V2` in its lane of `channel_id`
+/// `grants`, sealed by `sealer` as `KEYS_SEALED` in its lane of `channel_id`
 /// against its own store and not committed there, the seal's operation id
 /// sorting before `before`: the lane's new operations -- its `OPENED` first
 /// when it had none -- the seal last. Tries one creation time after another

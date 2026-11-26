@@ -101,7 +101,7 @@ export function PersonCard({
             </HubButton>
             <HubButton
               type="button"
-              variant="quiet"
+              variant="ghost"
               size="sm"
               data-tone="danger"
               icon={<UserMinus aria-hidden="true" />}
@@ -113,7 +113,7 @@ export function PersonCard({
             {contact.canBlock && (
               <HubButton
                 type="button"
-                variant="quiet"
+                variant="ghost"
                 size="sm"
                 data-tone="danger"
                 icon={<Ban aria-hidden="true" />}
@@ -143,7 +143,7 @@ export function PersonCard({
                 type="button"
                 variant="primary"
                 size="sm"
-                busy={busy && relationship.action === "accept"}
+                state={Boolean(busy && relationship.action === "accept") ? "busy" : "idle"}
                 icon={<Check aria-hidden="true" />}
                 disabled={busy}
                 onClick={() => onAction(contact, "accept")}

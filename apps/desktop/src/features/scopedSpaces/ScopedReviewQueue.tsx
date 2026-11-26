@@ -310,7 +310,7 @@ export function ScopedReviewQueueView({
                       type="button"
                       variant="primary"
                       size="sm"
-                      busy={row.busy === "approving"}
+                      state={Boolean(row.busy === "approving") ? "busy" : "idle"}
                       disabled={row.busy !== null}
                       aria-label={text.approveLabel(row.authorName)}
                       onClick={() => onApprove(row.key)}
@@ -322,7 +322,7 @@ export function ScopedReviewQueueView({
                         type="button"
                         variant="secondary"
                         size="sm"
-                        busy={row.busy === "deleting"}
+                        state={Boolean(row.busy === "deleting") ? "busy" : "idle"}
                         disabled={row.busy !== null}
                         aria-label={text.deleteLabel(row.authorName)}
                         onClick={() => onDelete(row.key)}

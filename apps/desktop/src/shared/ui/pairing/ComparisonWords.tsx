@@ -87,7 +87,7 @@ export function ComparisonWords({
         <HubButton
           type="button"
           variant="secondary"
-          size="compact"
+          size="sm"
           disabled={confirmed}
           onClick={() => onAnswer(false)}
         >
@@ -96,7 +96,7 @@ export function ComparisonWords({
         <HubButton
           type="button"
           variant="primary"
-          size="compact"
+          size="sm"
           disabled={confirmed}
           onClick={() => onAnswer(true)}
         >

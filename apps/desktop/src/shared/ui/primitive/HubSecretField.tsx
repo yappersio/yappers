@@ -66,9 +66,7 @@ export const HubSecretField = forwardRef<HTMLInputElement, HubSecretFieldProps>(
             // in the tab order for keyboard users (design-system 6.12).
             onPointerDown={(event) => event.preventDefault()}
             onClick={toggleRevealed}
-          >
-            {revealed ? <EyeOff aria-hidden="true" size={16} /> : <Eye aria-hidden="true" size={16} />}
-          </HubIconButton>
+           icon={revealed ? <EyeOff aria-hidden="true" size={16} /> : <Eye aria-hidden="true" size={16} />} />
         </span> : undefined
       }
       {...props}

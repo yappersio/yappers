@@ -104,7 +104,7 @@ export function DmMessageEditor({
         </HubButton>
         {!isMobileRuntime() && <span aria-hidden="true">{"\u00b7"}</span>}
         {!isMobileRuntime() && <HubKbd keys={[keys.keyEnter]} />}
-        <HubButton variant={isMobileRuntime() ? "primary" : "link"} size={isMobileRuntime() ? "md" : "xs"} busy={busy} onClick={() => void save()}>
+        <HubButton variant={isMobileRuntime() ? "primary" : "link"} size={isMobileRuntime() ? "md" : "xs"} state={Boolean(busy) ? "busy" : "idle"} onClick={() => void save()}>
           {text.saveEdit}
         </HubButton>
       </span>

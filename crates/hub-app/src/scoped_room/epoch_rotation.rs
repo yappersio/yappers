@@ -6,7 +6,7 @@
 //! successor of its current one (`MEMBERSHIP_CHANGED`), under a fresh
 //! random key the announcement commits to, sealed to every current device
 //! of every current member holding effective access to the channel, as
-//! writer-lane `KEYS_SEALED_V2` operations in the author's own lane of the
+//! writer-lane `KEYS_SEALED` operations in the author's own lane of the
 //! channel, in the announcement's batch (ADR 0055 plan slice S46a). Every
 //! new channel object is encrypted under the channel's current epoch and
 //! binds its id, so what was written before a rotation stays readable to
@@ -615,7 +615,7 @@ impl ScopedRoomUseCases {
     /// ([`derive_channel_epoch_key_commitment`], ADR 0055 plan slice S46a),
     /// which is sealed to every current device of every member holding
     /// effective access in `state`, under the membership incarnation it
-    /// writes under, the author's own included, as `KEYS_SEALED_V2` operations
+    /// writes under, the author's own included, as `KEYS_SEALED` operations
     /// in the author's own lane of the channel
     /// ([`authoring::author_keys_sealed_operations`]); a member whose
     /// authority this device cannot resolve is sealed nothing now, and
@@ -1503,7 +1503,7 @@ pub(super) fn served_devices(
 /// `recipient`, under its membership incarnation
 /// `recipient_membership_operation_id` (ADR 0055 owner decisions 20, 26 and
 /// 31): one compact grant per device (P-KEY-BUNDLE), for
-/// [`authoring::author_keys_sealed_operations`] to carry as `KEYS_SEALED_V2`.
+/// [`authoring::author_keys_sealed_operations`] to carry as `KEYS_SEALED`.
 pub(super) fn seal_epoch_to_account(
     device: &DeviceKeyBundle,
     grantor: &AcceptedRoomAccountAuthority,
@@ -1525,7 +1525,7 @@ pub(super) fn seal_epoch_to_account(
 
 /// [`seal_epoch_to_account`] to every served device of `recipient` but those
 /// in `holding`, which hold the epoch already (ADR 0055 plan slice S37e). The
-/// grantor is the `KEYS_SEALED_V2` operation's own author: `grantor`'s
+/// grantor is the `KEYS_SEALED` operation's own author: `grantor`'s
 /// account and current manifest, and `device`.
 pub(super) fn seal_epoch_to_devices(
     device: &DeviceKeyBundle,

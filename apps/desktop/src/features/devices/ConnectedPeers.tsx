@@ -66,7 +66,7 @@ export function ConnectedPeersView({ state, contactName = () => null, onRefresh 
   return <HomePanel id="connected-peers-heading" panel="connections" icon={<Network size={16} />}
     title={text.connectedTitle}
     // Never disabled: a poll or a press in flight must not drop the keyboard focus on it.
-    meta={<HubButton variant="quiet" size="compact" icon={<RefreshCw size={16} aria-hidden="true" />}
+    meta={<HubButton variant="ghost" size="sm" icon={<RefreshCw size={16} aria-hidden="true" />}
       onClick={onRefresh}>{text.connectedRefresh}</HubButton>}
   ><div data-scope="connected-peers" data-part="root"
     className="hub-has-scope hub-scope-connected-peers hub-has-part hub-part-root"
@@ -80,7 +80,7 @@ export function ConnectedPeersView({ state, contactName = () => null, onRefresh 
       {text.connectedRetryHint}
     </HubCallout>}
     {snapshot === null && state.errorCode === null && <HubSkeletonGroup label={text.connectedLoading}>
-      <HubSkeleton shape="panel" className="connected-peers-placeholder" />
+      <HubSkeleton shape="rect" className="connected-peers-placeholder" />
     </HubSkeletonGroup>}
     {snapshot?.available === false && <p>{text.connectedUnavailableHint}</p>}
     {snapshot?.available === true && map !== null && <>

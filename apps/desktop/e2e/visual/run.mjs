@@ -1077,7 +1077,7 @@ async function assertVisualScenarioContract(page, scenario, accountId) {
     let committed = null;
     if (readyAccountId !== null) {
       const { appearanceStore } = await import("/src/state/appearance/appearanceStore.ts");
-      const serialized = localStorage.getItem("hub.appearance.v3");
+      const serialized = localStorage.getItem("hub.appearance.v1");
       stored = serialized === null ? null : JSON.parse(serialized);
       committed = appearanceStore.getState().committed;
     }
@@ -1312,8 +1312,8 @@ function freezeRuntime({ timestamp, uuidSeed }) {
 }
 
 function installVisualPreferences({ density, reducedTransparency }) {
-  localStorage.setItem("hub.appearance.v3", JSON.stringify({
-    version: 3,
+  localStorage.setItem("hub.appearance.v1", JSON.stringify({
+    version: 1,
     selection: { kind: "auto", day: "sky-light", night: "night-dark" },
     schemePreference: "system",
     material: reducedTransparency ? "solid" : "glass",

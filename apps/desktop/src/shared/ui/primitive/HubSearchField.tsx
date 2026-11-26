@@ -130,9 +130,7 @@ export function HubSearchField({
         trailing={
           <span data-scope="search-field" data-part="end" className="hub-has-scope hub-scope-search-field hub-has-part hub-part-end">
             {showClear ? (
-              <HubIconButton label={clearLabel} size="sm" tabIndex={-1} onClick={() => onValueChange("")}>
-                <ClearGlyph />
-              </HubIconButton>
+              <HubIconButton label={clearLabel} size="sm" tabIndex={-1} onClick={() => onValueChange("")} icon={<ClearGlyph />} />
             ) : (
               // The visual Kbd is aria-hidden; the input carries aria-keyshortcuts (6.29).
               showShortcut &&

@@ -966,12 +966,12 @@ fn leave_is_rotated_by_the_owners_next_send() {
 /// Final red-team finding 3: the inline rotation cost at the 5,000-member
 /// design point, measured from the exact fixture and the codec's maxima.
 /// Every account's five served devices gets one HPKE seal; the grants travel
-/// in `KEYS_SEALED_V2` groups of 64 accounts.
+/// in `KEYS_SEALED` groups of 64 accounts.
 #[test]
 fn w5_inline_rotation_cost_at_5000_members() {
     use hub_core::limits::{
-        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS,
-        ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES,
+        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_KEYS_SEALED_GROUPS,
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
     };
 
     let owner = TestAccount::create("w5-cost-owner");
@@ -988,8 +988,8 @@ fn w5_inline_rotation_cost_at_5000_members() {
     let members = shaped.members().count();
     assert_eq!(members, 5_000);
     let seals = members * KEY_GRANT_DEVICES_PER_ACCOUNT;
-    let groups = members.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS);
-    let lane_bytes = groups * ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES;
+    let groups = members.div_ceil(ROOM_SCOPED_KEYS_SEALED_GROUPS);
+    let lane_bytes = groups * ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES;
     assert_eq!(seals, 25_000);
     assert_eq!(groups, 79);
     assert!(lane_bytes > 4_600_000 && lane_bytes < 4_800_000);
@@ -3046,7 +3046,7 @@ fn w5_join_root_delivery_has_only_joiner_targets_in_a_5000_member_shape() {
     let planned_grants: Vec<_> = planned
         .iter()
         .filter_map(|op| {
-            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2(op).ok()
+            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed(op).ok()
         })
         .collect();
     assert_eq!(planned_grants.len(), 1);
@@ -3077,7 +3077,7 @@ fn w5_join_root_delivery_has_only_joiner_targets_in_a_5000_member_shape() {
         .iter()
         .filter(|op| op.unsigned.id_body.created_at_ms == 2_000)
         .filter_map(|op| {
-            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2(op).ok()
+            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed(op).ok()
         })
         .collect();
     assert_eq!(seals.len(), 1);

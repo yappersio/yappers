@@ -290,7 +290,7 @@ fn close_ingress(
 fn derive_prepared_artifact_authority_ingress_digest(
     prepared: &PreparedArtifactAuthorityIngress,
 ) -> Result<[u8; 32], ArtifactAuthorityIngressPrepareError> {
-    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-artifact-authority-ingress.v2");
+    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-artifact-authority-ingress.v1");
     digest_part(&mut hasher, prepared.local_account.as_bytes())?;
     digest_part(&mut hasher, prepared.peer_account.as_bytes())?;
     digest_part(&mut hasher, prepared.packet_id.as_bytes())?;

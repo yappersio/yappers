@@ -36,7 +36,7 @@ function memoryStorage(initial: Record<string, string> = {}): Storage & { refuse
 
 describe("the link policy document", () => {
   it("starts with no trusted site and no preview choice", () => {
-    expect(DEFAULT_LINK_POLICY).toEqual({ version: 2, trusted: {} });
+    expect(DEFAULT_LINK_POLICY).toEqual({ version: 1, trusted: {} });
     expect(readLinkPolicy(null)).toBe(DEFAULT_LINK_POLICY);
     expect(readLinkPolicy(memoryStorage())).toBe(DEFAULT_LINK_POLICY);
   });
@@ -47,15 +47,15 @@ describe("the link policy document", () => {
     store.getState().trustHost(ALICE, "example.com");
     const again = createLinkPolicyStore(() => storage);
     expect(again.getState().policy).toEqual({
-      version: 2,
+      version: 1,
       trusted: { [ALICE]: ["example.com"] },
     });
   });
 
-  it("treats a version 1 document as invalid and uses the defaults", () => {
+  it("treats a non-current document as invalid and uses the defaults", () => {
     const storage = memoryStorage({
       [LINK_POLICY_STORAGE_KEY]: JSON.stringify({
-        version: 1,
+        version: 2,
         previews: false,
         previewChoice: false,
         trusted: { [ALICE]: ["example.com"] },
@@ -65,15 +65,15 @@ describe("the link policy document", () => {
   });
 
   it("is strict: an unknown key, a wrong type or a bad host spoils the whole document", () => {
-    const good = { version: 2, trusted: { [ALICE]: ["example.com"] } };
+    const good = { version: 1, trusted: { [ALICE]: ["example.com"] } };
     expect(parseLinkPolicy(good)).not.toBeNull();
     for (const bad of [
       null,
       [],
       { ...good, extra: 1 },
-      { version: 2 },
-      { version: 2, trusted: [] },
-      { ...good, version: 3 },
+      { version: 1 },
+      { version: 1, trusted: [] },
+      { ...good, version: 2 },
       { ...good, trusted: { [ALICE]: "example.com" } },
       { ...good, trusted: { [ALICE]: [""] } },
       { ...good, trusted: { [ALICE]: ["Example.com"] } },
@@ -87,12 +87,12 @@ describe("the link policy document", () => {
   });
 
   it("falls back to the defaults for storage that is broken, oversized or throws", () => {
-    for (const stored of ["{", "[]", "null", JSON.stringify({ version: 9 })]) {
+    for (const stored of ["{", "[]", "null", JSON.stringify({ version: 99 })]) {
       const read = readLinkPolicy(memoryStorage({ [LINK_POLICY_STORAGE_KEY]: stored }));
       expect(read, stored).toBe(DEFAULT_LINK_POLICY);
     }
     const pad = "x".repeat(200_000);
-    const big = JSON.stringify({ version: 2, trusted: {}, pad });
+    const big = JSON.stringify({ version: 1, trusted: {}, pad });
     const read = readLinkPolicy(memoryStorage({ [LINK_POLICY_STORAGE_KEY]: big }));
     expect(read).toBe(DEFAULT_LINK_POLICY);
     const throwing = { getItem: () => { throw new Error("blocked"); } } as unknown as Storage;

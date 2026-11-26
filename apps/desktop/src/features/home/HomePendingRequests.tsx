@@ -93,12 +93,12 @@ function RequestRow({ accountId, contact }: { accountId: string; contact: Contac
           </span>
         </span>
         <span data-scope="home-unread" data-part="count" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-count">
-          <HubButton size="sm" variant="primary" busy={busy === "accept"} disabled={busy !== null || !contact.canAccept}
+          <HubButton size="sm" variant="primary" state={Boolean(busy === "accept") ? "busy" : "idle"} disabled={busy !== null || !contact.canAccept}
             aria-label={people.acceptPerson(name)} onClick={() => void respond("accept")}
           >
             {people.accept}
           </HubButton>
-          <HubButton size="sm" variant="quiet" busy={busy === "ignore"} disabled={busy !== null || !contact.canIgnore}
+          <HubButton size="sm" variant="ghost" state={Boolean(busy === "ignore") ? "busy" : "idle"} disabled={busy !== null || !contact.canIgnore}
             onClick={() => void respond("ignore")}
           >
             {people.ignore}

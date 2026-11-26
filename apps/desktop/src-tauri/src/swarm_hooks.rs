@@ -68,6 +68,7 @@ use std::{
 
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 
+pub mod coverage;
 pub mod faults;
 mod soundboard_log;
 mod synthetic_voice;

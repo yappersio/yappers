@@ -300,7 +300,7 @@ pub fn recovery_chain_commitment(
             "invalid recovery chain ordering/count",
         ));
     }
-    let mut hash = blake3::Hasher::new_derive_key("hub.account-recovery-chain.v2");
+    let mut hash = blake3::Hasher::new_derive_key("hub.account-recovery-chain.v1");
     let mut size = 0usize;
     for op in operations {
         let bytes = crate::codec::encode_canonical_body(op)
@@ -338,16 +338,16 @@ macro_rules! recovery_frame {
 }
 canonical_body!(
     RecoveryClaimHeaderBody,
-    "account-recovery-claim-header-body-v2",
+    "account-recovery-claim-header-body-v1",
     ACCOUNT_RECOVERY_BODY_BYTES,
     RecoveryClaimHeaderBody::validate_shape => |error| error.into_canonical(
-        "invalid account-recovery-claim-header-body-v2"
+        "invalid account-recovery-claim-header-body-v1"
     );
     ext = RECOVERY_HEADER_EXTENSION_BYTES
 );
 canonical_body!(
     RecoveryClaimPageBody,
-    "account-recovery-claim-page-body-v2",
+    "account-recovery-claim-page-body-v1",
     ACCOUNT_RECOVERY_BODY_BYTES,
     RecoveryClaimPageBody::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
@@ -360,23 +360,23 @@ Ok(())
 );
 canonical_body!(
     RecoveryAncestryRequestBody,
-    "account-recovery-ancestry-request-body-v2",
+    "account-recovery-ancestry-request-body-v1",
     ACCOUNT_RECOVERY_BODY_BYTES,
     RecoveryAncestryRequestBody::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
-recovery_frame!(RecoveryClaimHeader, "account-recovery-claim-header-v2");
-recovery_frame!(RecoveryClaimPage, "account-recovery-claim-page-v2");
+recovery_frame!(RecoveryClaimHeader, "account-recovery-claim-header-v1");
+recovery_frame!(RecoveryClaimPage, "account-recovery-claim-page-v1");
 recovery_frame!(
     RecoveryAncestryRequest,
-    "account-recovery-ancestry-request-v2"
+    "account-recovery-ancestry-request-v1"
 );
 recovery_frame!(
     RecoveryAncestryHeader,
-    "account-recovery-ancestry-header-v2"
+    "account-recovery-ancestry-header-v1"
 );
-recovery_frame!(RecoveryAncestryPage, "account-recovery-ancestry-page-v2");
+recovery_frame!(RecoveryAncestryPage, "account-recovery-ancestry-page-v1");
 
 #[cfg(test)]
 mod tests {

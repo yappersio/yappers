@@ -135,7 +135,7 @@ export function ProfilePhotoEditor({
         onFiles={pick}
       />
       {hasPhoto && (
-        <HubButton type="button" variant="quiet" size="sm" disabled={blocked} onClick={() => void requestRemove()}>
+        <HubButton type="button" variant="ghost" size="sm" disabled={blocked} onClick={() => void requestRemove()}>
           <Trash2 aria-hidden="true" size={14} />
           {compact ? text.removeShort : text.remove}
         </HubButton>

@@ -286,7 +286,7 @@ pub struct CatalogProfileCardPage {
 
 canonical_body!(
     CatalogProfileRevisionPage,
-    "catalog-profile-revision-page-v2",
+    "catalog-profile-revision-page-v1",
     MAX_CATALOG_FRAME_PROFILE_CARD_BYTES,
     |page: &CatalogProfileRevisionPage| {
         if (!page.complete && page.revisions.is_empty())
@@ -303,7 +303,7 @@ canonical_body!(
 );
 canonical_body!(
     CatalogProfileCardPage,
-    "catalog-profile-card-page-v2",
+    "catalog-profile-card-page-v1",
     MAX_CATALOG_FRAME_PROFILE_CARD_BYTES + 64,
     |page: &CatalogProfileCardPage| {
         if !page.complete && page.cards.is_empty() {
@@ -565,7 +565,7 @@ impl DeviceCatalogBody {
         Ok(Self {
             version: WireVersion::new(),
             kind,
-            schema_version: 2,
+            schema_version: 1,
             payload: DeviceCatalogPayload::new(encode_canonical_body(selected)?)?,
             manifest_authority,
             ext: DeviceCatalogExt::default(),
@@ -596,14 +596,14 @@ impl DeviceCatalogBody {
         &self,
         expected: DeviceCatalogKind,
     ) -> Result<T, DeviceCatalogError> {
-        if self.schema_version != 2 || self.kind != expected {
+        if self.schema_version != 1 || self.kind != expected {
             return Err(DeviceCatalogError::UnexpectedKind);
         }
         Ok(decode_canonical_body(self.payload.as_slice())?)
     }
 
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
-        if self.schema_version != 2 {
+        if self.schema_version != 1 {
             return Err(DeviceCatalogShapeError::UnsupportedVersion);
         }
         let ext_valid = self.ext.profile_revisions.as_ref().is_none_or(|revisions| {
@@ -926,7 +926,7 @@ impl CanonicalBody for DeviceCatalogBody {
         Ok(())
     }
 
-    const BODY_NAME: &'static str = "device-catalog-body-v2";
+    const BODY_NAME: &'static str = "device-catalog-body-v1";
     const MAX_BODY_BYTES: usize = MAX_DEVICE_CATALOG_WIRE_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = DEVICE_CATALOG_EXTENSION_BYTES;
 
@@ -939,7 +939,7 @@ impl CanonicalBody for DeviceCatalogBody {
             return Err(CanonicalShapeError::unknown(self.kind.code()));
         }
         DeviceCatalogBody::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("invalid device-catalog-body-v2"))
+            .map_err(|_| CanonicalShapeError::new("invalid device-catalog-body-v1"))
     }
 }
 

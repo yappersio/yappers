@@ -213,11 +213,11 @@ export function ServerLinkGroupView({
             "hub-has-part hub-part-server-link-actions"
           }
         >
-          <HubButton type="button" size="compact" busy={testing} disabled={applying || empty}
+          <HubButton type="button" size="sm" state={Boolean(testing) ? "busy" : "idle"} disabled={applying || empty}
             onClick={onTest}>
             {testing ? copy.testing : copy.test}
           </HubButton>
-          <HubButton type="button" variant="primary" size="compact" busy={applying}
+          <HubButton type="button" variant="primary" size="sm" state={Boolean(applying) ? "busy" : "idle"}
             disabled={testing || empty} icon={<Server aria-hidden="true" size={16} />}
             onClick={onApply}>
             {applying ? copy.statusApplying : copy.serverUse}

@@ -52,7 +52,7 @@ import { useLayer, type LayerHandle } from "../overlay/layerStack";
 import { EMPTY_TYPEAHEAD, type Typeahead } from "../overlay/selectModel";
 import { useHubFloating, type FloatingKind, type HubFloating } from "../overlay/useHubFloating";
 import { useLayerRoot } from "../overlay/useLayerRoot";
-import { HubButton, HubIconButton } from "./HubButton";
+import { HubButton, HubIconButton, type HubIconButtonProps } from "./HubButton";
 import { HubKbd } from "./HubKbd";
 import { HubSlider } from "./HubSlider";
 import { targetDefersToDesktopContextMenu } from "./desktopContextMenuModel";
@@ -106,7 +106,7 @@ export type HubMenuTrigger =
   | {
       kind: "icon";
       icon: ReactNode;
-      size?: "compact" | "default";
+      size?: HubIconButtonProps["size"];
       badge?: ReactNode;
     }
   | {
@@ -885,13 +885,11 @@ function MenuButton({
 
   const triggerElement =
     triggerKind === undefined ? (
-      <HubButton variant="quiet" {...triggerProps}>
+      <HubButton variant="ghost" {...triggerProps}>
         {label}
       </HubButton>
     ) : triggerKind.kind === "icon" ? (
-      <HubIconButton {...triggerProps} label={label} size={triggerKind.size} badge={triggerKind.badge}>
-        {triggerKind.icon}
-      </HubIconButton>
+      <HubIconButton {...triggerProps} label={label} size={triggerKind.size} badge={triggerKind.badge} icon={triggerKind.icon} />
     ) : (
       requiredCustomTrigger(triggerKind.render(triggerProps), triggerProps)
     );

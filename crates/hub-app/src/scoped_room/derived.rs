@@ -64,7 +64,7 @@
 //! An item whose epoch key this device cannot open waits under (room,
 //! epoch): the worker moves it from the queued rows to the waiting ones and
 //! nothing reads it again until a key grant of that epoch comes to count
-//! (ADR 0055 plan slice S46a): a writer-lane `KEYS_SEALED_V2` stored with
+//! (ADR 0055 plan slice S46a): a writer-lane `KEYS_SEALED` stored with
 //! effect or coming to have it, or the arrival of the incarnation a stored
 //! seal's grant goes to (`super::index`'s "Sealed keys"). That event releases
 //! the epoch with one marker row ([`release`]), whatever waits under it; the

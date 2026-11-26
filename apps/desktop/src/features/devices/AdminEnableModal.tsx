@@ -129,7 +129,7 @@ export function AdminEnableModal({
             type="submit"
             form={formId}
             variant="primary"
-            busy={busy}
+            state={Boolean(busy) ? "busy" : "idle"}
             disabled={!hasWords}
             icon={<KeyRound aria-hidden="true" size={16} />}
           >

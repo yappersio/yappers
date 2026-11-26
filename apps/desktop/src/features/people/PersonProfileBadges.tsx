@@ -40,7 +40,7 @@ export function PersonProfileBadges({
         </li>
       ))}
       {more > 0 && <li>
-        <HubButton variant="quiet" size="xs" aria-expanded={expanded}
+        <HubButton variant="ghost" size="xs" aria-expanded={expanded}
           aria-label={
             `${expanded ? "−" : "+"}${more} ${messages.people.identity.sharedSpaces(more)}`
           }

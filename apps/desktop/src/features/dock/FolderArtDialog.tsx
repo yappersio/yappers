@@ -55,7 +55,7 @@ export function FolderArtDialog({ accountId, folderId, onClose }: {
           <HubFileTrigger label={text.folderChoosePhoto} icon={<ImagePlus aria-hidden="true" size={16} />}
             accept={PHOTO_ACCEPT} onFiles={(files) => { if (files[0] !== undefined) setFile(files[0]); }} />
           {initial !== undefined && (
-            <HubButton variant="quiet" size="sm" onClick={() => void confirm({
+            <HubButton variant="ghost" size="sm" onClick={() => void confirm({
               title: text.folderResetArt, description: text.folderResetArtDetail, confirmLabel: text.folderResetArt,
               tone: "danger", target: { key: `${accountId}:${folderId}`, isCurrent: current },
               action: async () => save(null) ? { ok: true } : { ok: false, message: text.folderArtFailed },

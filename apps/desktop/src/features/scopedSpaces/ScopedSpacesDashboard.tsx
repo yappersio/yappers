@@ -222,7 +222,7 @@ function MobileSpaceRow({ accountId, space, mirrored }: {
             event.preventDefault();
             travel({ spaceId: space.spaceId, origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
           }}>
-          <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
+          <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="2xl" />
           <span className="mobile-space-row-copy mobile-list-copy">
             <strong className="mobile-list-name" data-user-text="">{space.name}</strong>
             <SpaceMirrorBadge mirrored={mirrored} />
@@ -290,7 +290,7 @@ function DashboardSpaceCard({ accountId, space, mirrored, contacts, localName, v
 })}>
         {!plain && <DashboardBanner id={place.id} />}
         <span data-scope="spaces-dashboard" data-part="identity" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-identity">
-        <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
+        <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="2xl" />
         <HubTooltip kind="truncation" label={space.name}><h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" data-user-text="">
           {space.name}
         </h2></HubTooltip>
@@ -366,7 +366,7 @@ function DashboardSyncingCard({ accountId, entry }: { accountId: string; entry: 
           className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-space-link">
           <DashboardBanner id={place.id} />
           <span data-scope="spaces-dashboard" data-part="identity" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-identity">
-            <ScopedSpaceAvatar spaceId={entry.spaceId} name={name} avatar={null} size="large" />
+            <ScopedSpaceAvatar spaceId={entry.spaceId} name={name} avatar={null} size="2xl" />
             <HubTooltip kind="truncation" label={name}><h2 data-type="panel-title"
               data-user-text={entry.name === null ? undefined : ""}>{name}</h2></HubTooltip>
           </span>
@@ -393,7 +393,7 @@ function MobileSyncingSpaceRow({ accountId, entry }: { accountId: string; entry:
       items={actions.menuEntries(accountId, entry.spaceId, name)} renderTarget={(targetProps) => (
         <button type="button" {...targetProps} className="mobile-list-row"
           onClick={(event) => openSyncingSpaceStatus(accountId, entry.spaceId, event.currentTarget)}>
-          <ScopedSpaceAvatar spaceId={entry.spaceId} name={name} avatar={null} size="large" />
+          <ScopedSpaceAvatar spaceId={entry.spaceId} name={name} avatar={null} size="2xl" />
           <span className="mobile-space-row-copy mobile-list-copy">
             <strong className="mobile-list-name" data-user-text={entry.name === null ? undefined : ""}>{name}</strong>
             <small className="mobile-list-secondary">{state}</small>
@@ -435,7 +435,7 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
   const more = channel.participants.slice(SHOWN_PARTICIPANTS);
 
   return <li data-scope="spaces-dashboard" data-part="voice-channel" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-channel">
-    <HubButton type="button" variant="quiet" size="sm" icon={<Volume2 />} busy={joining}
+    <HubButton type="button" variant="ghost" size="sm" icon={<Volume2 />} state={Boolean(joining) ? "busy" : "idle"}
       disabled={voice.busy && !connected} aria-describedby={channel.participants.length>0?`dashboard-room-${spaceId}-${channel.channelId}-people`:undefined} aria-label={connected ? messages.voice.connectedChannel(channel.name) :
         messages.voice.joinChannel(channel.name)} onClick={(event) => voice.onJoin(spaceId, channel.channelId, event)}>
       <span data-user-text="">{channel.name}</span>

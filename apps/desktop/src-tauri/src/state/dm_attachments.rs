@@ -516,7 +516,7 @@ fn map_dm_history_error(error: MessageHistoryError) -> DesktopStateError {
     }
 }
 
-fn parse_content_id(value: &str) -> Result<ContentId, DesktopStateError> {
+pub(super) fn parse_content_id(value: &str) -> Result<ContentId, DesktopStateError> {
     decode_hex_32(value)
         .map(ContentId::from_bytes)
         .ok_or(dm_error(DmAttachmentErrorKind::InvalidInput))

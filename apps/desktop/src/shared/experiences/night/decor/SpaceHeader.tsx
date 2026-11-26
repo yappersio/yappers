@@ -70,7 +70,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry }: SpaceHeade
           {retrying && (mobile ? (
             <HubIconButton label={shellText.retry} icon={<RotateCcw aria-hidden="true" />} onClick={onRetry} />
           ) : (
-            <HubButton variant="quiet" size="xs" onClick={onRetry}>
+            <HubButton variant="ghost" size="xs" onClick={onRetry}>
               {shellText.retry}
             </HubButton>
           ))}

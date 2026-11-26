@@ -13,8 +13,7 @@
 //!
 //! A version this build does not read is [`SettingsFileError::NeedsNewerApp`]: the data is
 //! good, updating the app reads it, and [`write_settings_file`] refuses to overwrite it. A
-//! pre-version file (the shape before this baseline) is read as version 1 once; every later
-//! write uses the envelope.
+//! document without the current envelope is invalid; there is no pre-version shape.
 
 use std::{
     fmt,
@@ -115,21 +114,25 @@ fn read_value(
 }
 
 fn decode_value<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, SettingsFileError> {
-    if let Some(version) = file_version(&value) {
-        if version > SETTINGS_FORMAT_VERSION {
-            return Err(SettingsFileError::NeedsNewerApp { found: version });
-        }
-        if version == SETTINGS_FORMAT_VERSION {
-            let Some(inner) = value.as_object().and_then(|object| object.get("value")) else {
-                // A pre-envelope struct may carry its own `version` field. Read it as the whole
-                // document, which is the one-time version-1 legacy shape.
-                return serde_json::from_value(value).map_err(SettingsFileError::from);
-            };
-            return serde_json::from_value(inner.clone()).map_err(SettingsFileError::from);
-        }
+    let Some(version) = file_version(&value) else {
+        return Err(SettingsFileError::Parse(
+            "settings file has no format version".to_owned(),
+        ));
+    };
+    if version > SETTINGS_FORMAT_VERSION {
+        return Err(SettingsFileError::NeedsNewerApp { found: version });
     }
-    // A pre-version document: the one-time version-1 shape.
-    serde_json::from_value(value).map_err(SettingsFileError::from)
+    if version != SETTINGS_FORMAT_VERSION {
+        return Err(SettingsFileError::Parse(format!(
+            "settings file has unsupported format version {version}"
+        )));
+    }
+    let Some(inner) = value.as_object().and_then(|object| object.get("value")) else {
+        return Err(SettingsFileError::Parse(
+            "settings file has no value".to_owned(),
+        ));
+    };
+    serde_json::from_value(inner.clone()).map_err(SettingsFileError::from)
 }
 
 /// Writes `setting` to `path` durably (see the module doc). Refuses to replace a document a
@@ -227,16 +230,5 @@ mod tests {
         ));
         assert!(write_settings_file(&path, &vec![1_u32]).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), newer);
-    }
-
-    #[test]
-    fn a_pre_version_document_reads_once_as_version_one() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("legacy.json");
-        std::fs::write(&path, b"[1,2]").unwrap();
-        assert_eq!(
-            read_settings_file::<Vec<u32>>(&path).unwrap(),
-            Some(vec![1, 2])
-        );
     }
 }

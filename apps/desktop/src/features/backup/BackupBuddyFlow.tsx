@@ -122,7 +122,7 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
           <HubButton
             variant="primary"
             data-backup-buddy-action=""
-            busy={busy}
+            state={Boolean(busy) ? "busy" : "idle"}
             disabled={busy || !status || !friend}
             onClick={() => void change()}
           >

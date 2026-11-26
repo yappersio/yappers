@@ -201,7 +201,7 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
     </div>
     {tabs}
   </>;
-  const danger = <HubButton variant="quiet" size="sm" className="group-danger-button"
+  const danger = <HubButton variant="ghost" size="sm" className="group-danger-button"
     icon={info.isOwner ? <Trash2 size={16} aria-hidden="true" /> : <LogOut size={16} aria-hidden="true" />}
     onClick={() => void exit()}>{info.isOwner ? copy.delete : copy.leave}</HubButton>;
   const modals = <>

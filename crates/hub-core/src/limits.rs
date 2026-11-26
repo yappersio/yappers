@@ -5,10 +5,8 @@ use crate::message::MessageType;
 pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 /// P-FORWARD-COMPAT D9: the format this build reads. It rises when a build learns a kind or a
-/// field an older one parked as unknown, so the parked rows run again once at startup. ADR 0064
-/// reset it to 1 for the generation-1 tag; level 2 adds the DM poll and DM GIF content types,
-/// which a build without them parked as visible unknowns.
-pub const FORMAT_LEVEL: u32 = 2;
+/// field an older one parked as unknown, so the parked rows run again once at startup.
+pub const FORMAT_LEVEL: u32 = 1;
 /// The most fields one extension region holds, known and unknown together.
 pub const MAX_EXTENSION_ENTRIES: usize = 32;
 /// The extension region cap of a governance action, an account operation, a writer action and a
@@ -426,18 +424,18 @@ pub const COMPACT_KEY_GRANT_DEVICE_BYTES: usize = 32 + 5 + 32 + 48 + 1 + 48;
 /// [`KEY_GRANT_DEVICES_PER_ACCOUNT`] maximal devices = 96 + 1 + 5 * 166 = 927.
 pub const COMPACT_KEY_GRANT_GROUP_BYTES: usize =
     3 * 32 + 1 + KEY_GRANT_DEVICES_PER_ACCOUNT * COMPACT_KEY_GRANT_DEVICE_BYTES;
-/// The most account groups one `KEYS_SEALED_V2` carries (P-KEY-BUNDLE): a join or a reseal
+/// The most account groups one `KEYS_SEALED` carries (P-KEY-BUNDLE): a join or a reseal
 /// seals one, an inline rotation up to this many per operation.
-pub const ROOM_SCOPED_KEYS_SEALED_V2_GROUPS: usize = 64;
-/// Exact maximum canonical `KEYS_SEALED_V2` writer-lane action (P-KEY-BUNDLE D4): V1 byte +
+pub const ROOM_SCOPED_KEYS_SEALED_GROUPS: usize = 64;
+/// Exact maximum canonical `KEYS_SEALED` writer-lane action (P-KEY-BUNDLE D4): V1 byte +
 /// one-byte Postcard varint action kind (6) + 32-byte epoch id + a one-byte group count and
-/// [`ROOM_SCOPED_KEYS_SEALED_V2_GROUPS`] maximal groups = 1 + 1 + 32 + 1 + 64 * 927 = 59,363.
-pub const ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES: usize =
-    1 + 1 + 32 + 1 + ROOM_SCOPED_KEYS_SEALED_V2_GROUPS * COMPACT_KEY_GRANT_GROUP_BYTES;
+/// [`ROOM_SCOPED_KEYS_SEALED_GROUPS`] maximal groups = 1 + 1 + 32 + 1 + 64 * 927 = 59,363.
+pub const ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_KEYS_SEALED_GROUPS * COMPACT_KEY_GRANT_GROUP_BYTES;
 const _: () = assert!(
-    ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES + SMALL_EXTENSION_BYTES
+    ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES
         <= ROOM_OPERATION_BODY_BYTES,
-    "a KEYS_SEALED_V2 action must fit one scoped operation's body"
+    "a KEYS_SEALED action must fit one scoped operation's body"
 );
 /// P-KEY-BUNDLE: the most devices one key bundle chunk seals to.
 pub const KEY_BUNDLE_CHUNK_DEVICES: usize = 128;

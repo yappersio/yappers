@@ -2,6 +2,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "swarm-hooks")]
+static SWARM_CLOCK_OFFSET_MS: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(i64::MIN);
+
 /// Why the system clock could not be read as Unix milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ClockError {
@@ -27,18 +31,25 @@ pub fn unix_now_ms() -> Result<u64, ClockError> {
 /// process has no offset.
 #[cfg(feature = "swarm-hooks")]
 fn shift_with_harness_offset(now_ms: u64) -> u64 {
-    use std::sync::OnceLock;
+    use std::sync::atomic::Ordering;
 
-    static OFFSET: OnceLock<i64> = OnceLock::new();
-    shift(
-        now_ms,
-        *OFFSET.get_or_init(|| {
-            std::env::var("HUB_E2E_CLOCK_OFFSET_MS")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(0)
-        }),
-    )
+    let mut offset = SWARM_CLOCK_OFFSET_MS.load(Ordering::Acquire);
+    if offset == i64::MIN {
+        offset = std::env::var("HUB_E2E_CLOCK_OFFSET_MS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        SWARM_CLOCK_OFFSET_MS.store(offset, Ordering::Release);
+    }
+    shift(now_ms, offset)
+}
+
+/// Runtime harness only: moves this client's clock by `offset_ms` (negative
+/// moves it back). A swarm bot sets it per process before the actions it
+/// wants skewed; a product process never calls this.
+#[cfg(feature = "swarm-hooks")]
+pub fn set_swarm_clock_offset_ms(offset_ms: i64) {
+    SWARM_CLOCK_OFFSET_MS.store(offset_ms, std::sync::atomic::Ordering::Release);
 }
 
 /// Moves `now_ms` by `offset_ms`, saturating at zero.
