@@ -596,6 +596,9 @@ pub const ROOM_MESSAGE_PINNED_ACTION_BYTES: usize = 1 + 32;
 /// Exact canonical `MESSAGE_UNPINNED` body (ADR 0055 plan slice S41a): V1
 /// byte + the 32-byte pin it ends = 33.
 pub const ROOM_MESSAGE_UNPINNED_ACTION_BYTES: usize = 1 + 32;
+/// Exact canonical `LOSS_VOIDED` body (ADR 0066 section 7): V1 byte + the
+/// 32-byte loss it voids = 33.
+pub const ROOM_LOSS_VOIDED_ACTION_BYTES: usize = 1 + 32;
 const _: () = assert!(
     ROOM_CHANNEL_TOPIC_BYTES >= 1 << 7
         && ROOM_CHANNEL_TOPIC_BYTES < 1 << 14

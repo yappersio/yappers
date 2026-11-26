@@ -343,6 +343,28 @@ impl RoomMessageUnpinnedAction {
     }
 }
 
+/// ADR 0066 section 7 (review G2): the Space owner voids one loss -- a kick,
+/// a ban, a role or Admin removal, a role or mask reduction, an access
+/// revocation -- which then takes nothing, on every member, as if it had
+/// never been signed. It undoes a loss a manager dated back to hide honest
+/// history. A member's own leave and an ownership acceptance cannot be
+/// voided.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomLossVoidedAction {
+    pub version: WireVersion,
+    pub loss_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomLossVoidedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.loss_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
 /// One entry of the Space's word filter (test round 1, T34): its text, how
 /// it matches -- a whole word, or a word's start (`PREFIX`, shown as
 /// `salak*`, for suffixed forms) -- and what a match does. The text is
