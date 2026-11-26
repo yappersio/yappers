@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
     view::ContactView,
     wire::{ContactState, WireVersion},
 };
@@ -153,17 +154,69 @@ impl RequestEvent {
     }
 }
 
+/// The signed time at which the pair's current request generation began: after its latest
+/// block, unblock, or removal. Those operations end the pair's earlier request state even when
+/// they did not name it -- a device was offline while the request or the operation was signed --
+/// so a request must be signed after this time, within the shared clock-skew allowance below, to
+/// stand. The rule reads signed evidence only, so every device reduces the same history to the
+/// same state whatever order it arrived in.
+fn request_generation_start(
+    public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
+    private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
+) -> u64 {
+    private
+        .values()
+        .filter(|policy| {
+            matches!(
+                policy.kind,
+                PrivateRelationshipPolicyKind::Block | PrivateRelationshipPolicyKind::Unblock
+            )
+        })
+        .map(|policy| policy.created_at_ms)
+        .chain(
+            public
+                .values()
+                .filter(|event| event.kind == PublicRelationshipEventKind::Removed)
+                .map(|event| event.created_at_ms),
+        )
+        .max()
+        .unwrap_or(0)
+}
+
+/// Whether a request signed at `created_at_ms` belongs to the generation that began at
+/// `generation_start`. The times are on different devices' clocks, so the request gets the
+/// shared clock-skew allowance: a peer four minutes behind still signed its request after our
+/// unblock. A request outside that window, such as one signed twenty minutes earlier, stays in
+/// the ended generation. A request node is a mailbox record with no causal parents (its signed
+/// body carries only its creation time), so there is no sequence or anchor to compare instead.
+fn request_is_after_generation(created_at_ms: u64, generation_start: u64) -> bool {
+    created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS) > generation_start
+}
+
+/// Whether `requested` is a request of the pair's current generation.
+fn request_is_current(
+    requested: RelationshipEventId,
+    public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
+    generation_start: u64,
+) -> bool {
+    public.get(&requested).is_some_and(|request| {
+        request.kind == PublicRelationshipEventKind::Requested
+            && request_is_after_generation(request.created_at_ms, generation_start)
+    })
+}
+
 /// US-05: until when the peer's new requests are filed silently with its ignored one: the
 /// latest ignore, by its signed time, plus [`IGNORE_COOLDOWN_MS`], of every live ignore policy
-/// of a request the peer made -- not inert, and not taken off the Ignored list by this
-/// account's own expire of it. What a later closure of the ignored request selected does not
-/// matter (F1): the peer withdrawing it and sending again keeps the hold. A pending request the
-/// peer made before that end is no candidate: no pending row, no notification, no slot of the
-/// pending window.
+/// of a request the peer made -- not inert, not taken off the Ignored list by this account's
+/// own expire of it, and not ended by a later block, unblock or removal of the pair. What a
+/// later closure of the ignored request selected does not matter (F1): the peer withdrawing it
+/// and sending again keeps the hold. A pending request the peer made before that end is no
+/// candidate: no pending row, no notification, no slot of the pending window.
 fn ignore_cooldown_end(
     peer_account: AccountId,
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
+    generation_start: u64,
 ) -> Option<u64> {
     let removed: BTreeSet<OperationId> = private
         .values()
@@ -174,6 +227,7 @@ fn ignore_cooldown_end(
         .values()
         .filter(|policy| {
             policy.kind == PrivateRelationshipPolicyKind::Ignore
+                && policy.created_at_ms > generation_start
                 && !removed.contains(&policy.operation_id)
                 && policy
                     .relationship_reference
@@ -396,18 +450,24 @@ fn project_request_contact(
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
     traversal_steps: &mut usize,
 ) -> Result<(Option<ContactView>, bool), RelationshipContactProjectionError> {
+    let generation_start = request_generation_start(public, private);
     let mut requests = BTreeMap::<RequestKey, Vec<RequestEvent>>::new();
     for event in public.values() {
         match event.kind {
-            PublicRelationshipEventKind::Requested => requests
-                .entry(RequestKey {
-                    request_id: event.request_id,
-                    requester: event.event_account,
-                })
-                .or_default()
-                .push(RequestEvent::Pending {
-                    requested: event.event_id,
-                }),
+            PublicRelationshipEventKind::Requested => {
+                if !request_is_current(event.event_id, public, generation_start) {
+                    continue;
+                }
+                requests
+                    .entry(RequestKey {
+                        request_id: event.request_id,
+                        requester: event.event_account,
+                    })
+                    .or_default()
+                    .push(RequestEvent::Pending {
+                        requested: event.event_id,
+                    });
+            }
             PublicRelationshipEventKind::Accepted => {
                 let Some(requested) = event.referenced_event_id else {
                     continue;
@@ -415,6 +475,9 @@ fn project_request_contact(
                 let Some(request) = public.get(&requested) else {
                     continue;
                 };
+                if !request_is_current(requested, public, generation_start) {
+                    continue;
+                }
                 requests
                     .entry(RequestKey {
                         request_id: event.request_id,
@@ -433,6 +496,9 @@ fn project_request_contact(
                 let Some(request) = public.get(&requested) else {
                     continue;
                 };
+                if !request_is_current(requested, public, generation_start) {
+                    continue;
+                }
                 requests
                     .entry(RequestKey {
                         request_id: event.request_id,
@@ -457,6 +523,9 @@ fn project_request_contact(
                 let Some(request) = public.get(&requested) else {
                     continue;
                 };
+                if !request_is_current(requested, public, generation_start) {
+                    continue;
+                }
                 requests
                     .entry(RequestKey {
                         request_id: event.request_id,
@@ -474,6 +543,9 @@ fn project_request_contact(
         let Some(requested) = policy.relationship_reference else {
             continue;
         };
+        if !request_is_current(requested, public, generation_start) {
+            continue;
+        }
         let (Some(request_id), Some(request)) = (policy.request_id, public.get(&requested)) else {
             continue;
         };
@@ -506,6 +578,9 @@ fn project_request_contact(
             continue;
         }
         for requested in requested_ancestors(node, public, parents, traversal_steps)? {
+            if !request_is_current(requested, public, generation_start) {
+                continue;
+            }
             let request = public[&requested];
             requests
                 .entry(RequestKey {
@@ -517,7 +592,7 @@ fn project_request_contact(
         }
     }
 
-    let cooldown_end = ignore_cooldown_end(peer_account, public, private);
+    let cooldown_end = ignore_cooldown_end(peer_account, public, private, generation_start);
     let mut candidates = Vec::new();
     for (key, events) in requests {
         // A public closure is terminal for its request, whatever the causality: the pair
@@ -564,8 +639,14 @@ fn project_request_contact(
         let Some(view) = request_view(peer_account, key, selected, public) else {
             continue;
         };
+        // A renewed request is newer than every row it supersedes: within one contact rank the
+        // newest signed request shows, so an old outbound row cannot mask a fresh inbound one.
+        let created_at = public
+            .get(&selected.requested())
+            .map_or(0, |request| request.created_at_ms);
         let tuple = (
             selected.contact_rank(),
+            created_at,
             selected.node().bytes(),
             selected.requested(),
             key,
