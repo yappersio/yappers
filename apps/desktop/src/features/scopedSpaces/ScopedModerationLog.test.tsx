@@ -13,7 +13,7 @@ const page: ModerationLogPage = { accountId: "a".repeat(64), localDeviceId: "b".
     createdAtMs: 500, actorAccountId: "d".repeat(64), actorDisplayName: index === 2 ? null : "Ada",
     action: "message_deleted", status: status as "effective" | "without_effect" | "held",
     reason: status === "held" ? "awaiting_evidence" : status === "without_effect" ? "rules_without_effect" : null,
-    targetAccountId: "e".repeat(64), channelId: "f".repeat(64), targetOperationId: "4".repeat(64), roleId: "5".repeat(64) })) };
+    targetAccountId: "e".repeat(64), channelId: "f".repeat(64), targetOperationId: "4".repeat(64), roleId: "5".repeat(64), voidable: false })) };
 function render(state: ModerationLogState, locale: "en" | "tr" = "en") {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
     <ScopedModerationLogView state={state} onRefresh={() => {}} onNext={() => {}}
@@ -47,7 +47,7 @@ describe("moderation log view", () => {
   });
   it("uses the stable identity when a departed target has no currently known name", () => {
     const html = render({ phase: "ready", page: { ...page, rows: [{ ...page.rows[0]!,
-      targetAccountId: "9".repeat(64), channelId: null, roleId: null }] }, pending: false, errorCode: null, stale: false });
+      targetAccountId: "9".repeat(64), channelId: null, roleId: null, voidable: false }] }, pending: false, errorCode: null, stale: false });
     expect(html).toContain('aria-label="' + "9".repeat(64) + '"');
     expect(html).not.toContain("Current member");
     expect(html).not.toContain("Current channel");

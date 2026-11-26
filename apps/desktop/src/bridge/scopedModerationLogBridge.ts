@@ -8,7 +8,8 @@ export const MODERATION_LOG_ACTIONS = ["message_deleted", "member_kicked", "memb
   "channel_access_changed", "category_created", "category_updated", "category_archived", "role_created",
   "role_updated", "role_deleted", "role_assigned", "role_unassigned", "admin_appointed", "admin_removed",
   "ownership_transferred", "word_filter_changed", "member_purged", "content_pruned", "slow_mode_set",
-  "new_member_wait_set", "sound_added", "sound_updated", "sound_removed"] as const;
+  "new_member_wait_set", "sound_added", "sound_updated", "sound_removed", "permissions_changed",
+  "loss_voided"] as const;
 export const MODERATION_LOG_STATUSES = ["effective", "without_effect", "held"] as const;
 export const MODERATION_LOG_REASONS = ["rules_without_effect", "awaiting_evidence", "invalid_target"] as const;
 export type ModerationLogAction = (typeof MODERATION_LOG_ACTIONS)[number];
@@ -33,6 +34,8 @@ export interface ModerationLogRow {
   channelId: string | null;
   targetOperationId: string | null;
   roleId: string | null;
+  /** The local account, the Space's owner, may void this loss (ADR 0066). */
+  voidable: boolean;
 }
 export interface ModerationLogPage extends ModerationLogBinding {
   capturedAtMs: number;
@@ -57,7 +60,7 @@ function binding(value: ModerationLogBinding) {
 function row(value: unknown): ModerationLogRow {
   const item = record(value, "Moderation row");
   exactKeys(item, ["operationId", "createdAtMs", "actorAccountId", "actorDisplayName", "action", "status",
-    "reason", "targetAccountId", "channelId", "targetOperationId", "roleId"], "Moderation row");
+    "reason", "targetAccountId", "channelId", "targetOperationId", "roleId", "voidable"], "Moderation row");
   assertScopedId(item.operationId, "Moderation operation");
   assertScopedId(item.actorAccountId, "Moderation actor");
   assertOptionalString(item.actorDisplayName, "Moderation actor name");
@@ -70,10 +73,11 @@ function row(value: unknown): ModerationLogRow {
   assertOptionalScopedId(item.channelId, "Moderation channel");
   assertOptionalScopedId(item.targetOperationId, "Moderation target operation");
   assertOptionalScopedId(item.roleId, "Moderation role");
+  assertBoolean(item.voidable, "Moderation voidable");
   return { operationId: item.operationId, createdAtMs: item.createdAtMs, actorAccountId: item.actorAccountId,
     actorDisplayName: item.actorDisplayName, action: item.action, status: item.status, reason: item.reason,
     targetAccountId: item.targetAccountId, channelId: item.channelId, targetOperationId: item.targetOperationId,
-    roleId: item.roleId };
+    roleId: item.roleId, voidable: item.voidable };
 }
 export function parseModerationLogPage(value: unknown, expected: ModerationLogBinding): ModerationLogPage {
   binding(expected);
@@ -93,6 +97,13 @@ export function parseModerationLogPage(value: unknown, expected: ModerationLogBi
   if (new Set(rows.map((item) => item.operationId)).size !== rows.length) throw new BridgeValidationError("Duplicate moderation row");
   return { ...expected, capturedAtMs: page.capturedAtMs, rows, partial: page.partial, nextCursor: page.nextCursor };
 }
+/** ADR 0066: the Space owner voids one loss, which then takes nothing. */
+export async function scopedVoidLoss(spaceId: string, lossOperationId: string): Promise<void> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(lossOperationId, "lossOperationId");
+  await invoke<unknown>("scoped_void_loss", { spaceId, lossOperationId });
+}
+
 export async function scopedModerationLog(expected: ModerationLogBinding, after: string | null = null) {
   binding(expected); cursor(after);
   return parseModerationLogPage(await invoke("scoped_moderation_log", { spaceId: expected.spaceId, cursor: after }), expected);

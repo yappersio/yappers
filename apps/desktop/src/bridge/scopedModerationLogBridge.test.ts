@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1, spaceId: "c".repeat(64) };
 const row: ModerationLogRow = { operationId: "d".repeat(64), actorAccountId: "e".repeat(64), actorDisplayName: "Ada",
   createdAtMs: 1234, action: "message_deleted", status: "effective", reason: null, targetAccountId: null,
-  channelId: "f".repeat(64), targetOperationId: "1".repeat(64), roleId: null };
+  channelId: "f".repeat(64), targetOperationId: "1".repeat(64), roleId: null, voidable: false };
 const page = (): ModerationLogPage => ({ ...binding, capturedAtMs: 1235, rows: [{ ...row }], partial: true, nextCursor: '{"scope":"opaque"}' });
 beforeEach(() => vi.mocked(invoke).mockReset());
 describe("moderation log bridge", () => {

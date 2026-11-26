@@ -33,6 +33,7 @@ struct Row {
     channel_id: Option<String>,
     target_operation_id: Option<String>,
     role_id: Option<String>,
+    voidable: bool,
 }
 fn row(value: ScopedModerationLogRow) -> Row {
     Row {
@@ -47,6 +48,7 @@ fn row(value: ScopedModerationLogRow) -> Row {
         channel_id: value.channel_id.map(|id| encode_id(id.as_bytes())),
         target_operation_id: value.target_operation_id.map(|id| encode_id(id.as_bytes())),
         role_id: value.role_id.map(|id| encode_id(id.as_bytes())),
+        voidable: value.voidable,
     }
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

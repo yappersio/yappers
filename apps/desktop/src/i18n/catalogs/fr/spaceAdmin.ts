@@ -34,6 +34,10 @@ export const spaceAdminMessages = {
       awaiting_evidence: "En attente des détails manquants.",
       invalid_target: "La cible ne respecte pas les règles de cette action."
     },
+    void: "Annuler",
+    voidTitle: "Annuler ce changement ?",
+    voidDetail: "Tout ce que ce changement a retiré revient pour tous les membres, comme s’il n’avait jamais eu lieu.",
+    voidConfirm: "Annuler le changement",
     actions: {
       message_deleted: "Suppression de message",
       member_kicked: "Exclusion d'un membre",
@@ -63,7 +67,9 @@ export const spaceAdminMessages = {
       new_member_wait_set: "Changement de l'attente des nouveaux membres",
       sound_added: "Son ajouté",
       sound_updated: "Changement de son",
-      sound_removed: "Son retiré"
+      sound_removed: "Son retiré",
+      permissions_changed: "Changement de permissions",
+      loss_voided: "Changement annulé par le propriétaire"
     },
     count: (count: number) => {
       const plural = new Intl.PluralRules("fr-FR").select(count);

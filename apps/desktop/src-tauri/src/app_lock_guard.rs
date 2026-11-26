@@ -457,6 +457,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_voice_set_peer_volume",
     "scoped_voice_set_push_to_talk",
     "scoped_voice_try_another_route",
+    "scoped_void_loss",
     "screen_share_ack_frames",
     "screen_share_arm_capture",
     "screen_share_cancel_pick_native",

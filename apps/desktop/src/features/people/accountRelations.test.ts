@@ -58,6 +58,7 @@ function row(
     channelId: null,
     targetOperationId: null,
     roleId: null,
+    voidable: false,
   };
 }
 

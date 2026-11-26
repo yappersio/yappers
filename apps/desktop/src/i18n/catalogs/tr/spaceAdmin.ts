@@ -33,6 +33,10 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
       awaiting_evidence: "Eksik bilgiler gelene kadar bekletiliyor.",
       invalid_target: "Hedef, bu işlemin kurallarını karşılamıyor."
     },
+    void: "Geri al",
+    voidTitle: "Bu değişiklik geri alınsın mı?",
+    voidDetail: "Bu değişikliğin aldığı her şey, hiç olmamış gibi tüm üyelere geri döner.",
+    voidConfirm: "Değişikliği geri al",
     actions: {
       message_deleted: "Mesaj silme",
       member_kicked: "Üye çıkarma",
@@ -62,7 +66,9 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
       new_member_wait_set: "Yeni üye beklemesi değişikliği",
       sound_added: "Ses ekleme",
       sound_updated: "Ses değişikliği",
-      sound_removed: "Ses kaldırma"
+      sound_removed: "Ses kaldırma",
+      permissions_changed: "İzin değişikliği",
+      loss_voided: "Sahibin geri aldığı değişiklik"
     },
     count: (count: number) => `Bu sayfada ${count} kayıt`,
   },

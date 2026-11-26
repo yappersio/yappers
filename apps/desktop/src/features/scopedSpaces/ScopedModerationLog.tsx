@@ -1,6 +1,8 @@
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { scopedModerationLog, type ModerationLogBinding } from "../../bridge/scopedModerationLogBridge";
+import { scopedModerationLog, scopedVoidLoss, type ModerationLogBinding } from "../../bridge/scopedModerationLogBridge";
+import { commandErrorCode } from "../../bridge/commandErrors";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatDateTime } from "../../i18n/format";
@@ -41,7 +43,28 @@ function BoundModerationLog({ binding, names }: { binding: ModerationLogBinding;
   }), [accountId, localDeviceId, localDeviceGeneration, spaceId]);
   const state = useSyncExternalStore(query.subscribe, query.getSnapshot, query.getSnapshot);
   useLayoutEffect(() => { query.start(); return () => query.stop(); }, [query]);
-  return <ScopedModerationLogView state={state} names={names} onRefresh={query.refresh} onNext={query.next} />;
+  const confirm = useConfirm();
+  const { messages } = useI18n();
+  const onVoid = (lossOperationId: string) => {
+    const text = messages.spaceAdmin.moderationLog;
+    void confirm({
+      title: text.voidTitle,
+      description: text.voidDetail,
+      confirmLabel: text.voidConfirm,
+      tone: "danger",
+      action: async () => {
+        try {
+          await scopedVoidLoss(spaceId, lossOperationId);
+          query.refresh();
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, message: messages.scopedSpaces.errorMessage(commandErrorCode(error)) };
+        }
+      },
+    });
+  };
+  return <ScopedModerationLogView state={state} names={names} onRefresh={query.refresh} onNext={query.next}
+    onVoid={onVoid} />;
 }
 
 function Id({ value }: { value: string }) {
@@ -51,8 +74,9 @@ function NamedId({ value, names }: { value: string; names: ReadonlyMap<string, s
   const name = names.get(value);
   return <>{name !== undefined && <><span dir="auto" data-user-text="">{name}</span> · </>}<Id value={value} /></>;
 }
-export function ScopedModerationLogView({ state, onRefresh, onNext, names = NO_NAMES }: {
-  state: ModerationLogState; onRefresh(): void; onNext(): void; names?: ModerationLogNames;
+export function ScopedModerationLogView({ state, onRefresh, onNext, onVoid, names = NO_NAMES }: {
+  state: ModerationLogState; onRefresh(): void; onNext(): void; onVoid?(lossOperationId: string): void;
+  names?: ModerationLogNames;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.spaceAdmin.moderationLog;
@@ -94,6 +118,8 @@ export function ScopedModerationLogView({ state, onRefresh, onNext, names = NO_N
             <span data-type="caption" data-scope="moderation-log" data-part="verdict"
               className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-verdict"
             >{text.statuses[row.status]}</span>
+            {row.voidable && onVoid !== undefined && <HubButton size="sm" variant="ghost"
+              onClick={() => onVoid(row.operationId)}>{text.void}</HubButton>}
           </div>
           <p><span dir="auto" data-user-text={row.actorDisplayName === null ? undefined : ""}>
             {row.actorDisplayName ?? text.account}</span> · <Id value={row.actorAccountId} /></p>

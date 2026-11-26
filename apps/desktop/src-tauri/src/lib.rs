@@ -943,6 +943,7 @@ pub fn run() {
             attachment_safety_commands::attachment_content_safety,
             attachment_safety_commands::attachment_reveal_saved,
             scoped_moderation_commands::scoped_kick_member,
+            scoped_moderation_commands::scoped_void_loss,
             scoped_moderation_commands::scoped_purge_member,
             scoped_moderation_commands::scoped_purge_preview,
             scoped_moderation_commands::scoped_prune_content,

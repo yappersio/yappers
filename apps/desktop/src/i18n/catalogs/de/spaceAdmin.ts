@@ -34,6 +34,10 @@ export const spaceAdminMessages = {
       awaiting_evidence: "Zurückgehalten, bis fehlende Angaben eintreffen.",
       invalid_target: "Das Ziel erfüllt die Regeln dieser Aktion nicht."
     },
+    void: "Rückgängig",
+    voidTitle: "Diese Änderung rückgängig machen?",
+    voidDetail: "Alles, was diese Änderung genommen hat, kommt für alle Mitglieder zurück, als wäre sie nie passiert.",
+    voidConfirm: "Änderung rückgängig machen",
     actions: {
       message_deleted: "Nachricht gelöscht",
       member_kicked: "Mitglied entfernt",
@@ -63,7 +67,9 @@ export const spaceAdminMessages = {
       new_member_wait_set: "Wartezeit für neue Mitglieder geändert",
       sound_added: "Sound hinzugefügt",
       sound_updated: "Sound geändert",
-      sound_removed: "Sound entfernt"
+      sound_removed: "Sound entfernt",
+      permissions_changed: "Berechtigungsänderung",
+      loss_voided: "Vom Besitzer rückgängig gemacht"
     },
     count: (count: number) => `${count} Einträge auf dieser Seite`,
   },

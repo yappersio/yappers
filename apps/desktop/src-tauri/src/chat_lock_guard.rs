@@ -681,6 +681,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "presence, typing or voice metadata only; no message content.",
     ),
     (
+        "scoped_void_loss",
+        "membership and permission state only; no message content.",
+    ),
+    (
         "scoped_word_filter",
         "word-filter settings and the caller's own draft only; no stored message.",
     ),
@@ -1033,6 +1037,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_voice_set_input_sensitivity",
     "scoped_voice_set_noise_suppression",
     "scoped_voice_state",
+    "scoped_void_loss",
     "scoped_word_filter",
     "screen_share_ack_frames",
     "screen_share_arm_capture",

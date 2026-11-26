@@ -196,6 +196,22 @@ impl DesktopState {
         .await
     }
 
+    /// ADR 0066 section 7: the owner voids one loss the moderation log
+    /// lists as voidable.
+    pub async fn scoped_void_loss(
+        &self,
+        space_id: String,
+        loss_operation_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let loss = super::scoped_spaces::parse_scoped_operation_id(&loss_operation_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(move |device, now| {
+            scoped.void_loss(device, room_id, loss, now)
+        })
+        .await
+    }
+
     /// Needs `ban`; the account need not be a member, but the owner and an
     /// account already banned are refused (ADR 0055 plan slice S36a). With
     /// `purge`, the ban also deletes the account's messages within that
