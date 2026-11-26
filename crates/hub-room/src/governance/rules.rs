@@ -4667,6 +4667,12 @@ impl<'a> Ctx<'a> {
         if creation && matches!(self.record(loss).action, Action::OwnershipAccepted(_)) {
             return Kept::Keeps;
         }
+        // ADR 0066 section 5 for channel records (review G1(d)): a record
+        // whose anchor already holds the loss had seen it, whatever time it
+        // claims.
+        if judged.channel() == Some(channel) && self.anchor_head_holds(node, loss) {
+            return Kept::Cuts;
+        }
         // Latest-state (owner decision 2026-11-25): a record signed more
         // than the shared clock skew past the loss is refused; a record at or
         // inside the window keeps what the loss does not take by normal
@@ -5103,6 +5109,26 @@ impl<'a> Ctx<'a> {
                     .map(|stub| stub.created_at_ms),
             }
             && signed_at > record.body().created_at_ms
+        {
+            return Some(reject(ScopedRejectReason::ClockBeforeParent));
+        }
+        // ADR 0066 section 7 (review G2): nor before, beyond the slack, any
+        // record it names -- the authority it relies on, the versions it
+        // supersedes, what it read -- or the grant it removes, so a loss
+        // reaches back at most to its author's appointment and to its
+        // subject's grant.
+        if subject::is_loss(&record.action)
+            && record
+                .named()
+                .into_iter()
+                .chain(subject::action_references(&record.action))
+                .any(|named| {
+                    let signed_at = match self.lookup(named) {
+                        Some(named) => Some(self.record(named).body().created_at_ms),
+                        None => self.graph.stubs.get(&named).map(|stub| stub.created_at_ms),
+                    };
+                    signed_at.is_some_and(|signed_at| signed_at > floor)
+                })
         {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));
         }
@@ -7632,6 +7658,18 @@ impl<'a> Ctx<'a> {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
         };
         self.channel_exists(channel)?;
+        // Review G1(b): a prune covers only what was signed before it, never
+        // content to come.
+        if let Action::ContentPruned(action) = &self.record(node).action
+            && action.before_ms
+                > self
+                    .record(node)
+                    .body()
+                    .created_at_ms
+                    .saturating_add(FUTURE_DATED_MS)
+        {
+            return Ok(reject(ScopedRejectReason::InvalidPayload));
+        }
         self.require_channel(
             node,
             RoomPermissions::MANAGE_CHANNELS.union(RoomPermissions::DELETE_OTHERS_MESSAGES),

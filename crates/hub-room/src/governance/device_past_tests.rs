@@ -420,3 +420,69 @@ fn a_loss_dated_before_its_authors_previous_record_is_refused() {
     assert_eq!(state.rejection_reason(backdated), Some(&refused));
     assert!(state.is_member(MEMBER), "the backdated kick took nothing");
 }
+
+/// Review G1(b): a prune covers only what was signed before it. One whose
+/// cutoff lies past its own signing time -- `u64::MAX`, every future
+/// message -- is refused by the evaluator and the fold alike.
+#[test]
+fn a_prune_of_content_to_come_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 80, member_bits());
+    join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    story.tick();
+    let prune = |before_ms| {
+        RoomScopedControlAction::content_pruned(&RoomContentPrunedAction {
+            version: WireVersion::new(),
+            before_ms,
+            kept: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    let honest = story.channel_record(0, channel, &prune(5), vec![creation]);
+    story.tick();
+    let forever = story.channel_record(0, channel, &prune(u64::MAX), vec![honest]);
+    let evaluator = assert_order_independent(&story, 80);
+    let state = fold(&story);
+    assert_verdict_matches_fold(&evaluator, &state, honest, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        forever,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::InvalidPayload,
+        )),
+    );
+}
+
+/// Review G2: a loss is never dated before, beyond the slack, the grant it
+/// removes -- here a kick from a chain with no earlier record, naming only
+/// the genesis, dated before the membership it ends. The evaluator and the
+/// fold refuse it alike.
+#[test]
+fn a_loss_dated_before_the_grant_it_removes_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 81, member_bits());
+    let genesis = story.genesis;
+    story.builder.step = 2_000_000;
+    let (member, _) = join_both(&mut story);
+    story.builder.step = 1;
+    let backdated = story.deny(
+        1,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![genesis],
+    );
+    let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+    evaluator.insert(story.inputs());
+    let refused = ScopedRejectReason::ClockBeforeParent;
+    assert_eq!(
+        verdict(&evaluator, backdated),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(refused))
+    );
+    let state = reduce_scoped_space(story.room(), story.history()).unwrap();
+    assert_eq!(state.rejection_reason(backdated), Some(&refused));
+    assert!(state.is_member(MEMBER), "the backdated kick took nothing");
+}

@@ -404,6 +404,37 @@ fn ids_of(ctx: &Ctx<'_>, nodes: &[NodeId]) -> BoundedVec<RoomOperationId, GOVERN
 }
 
 impl GovernanceEvaluator {
+    /// ADR 0066 section 7 (review G2): the latest signed time among the
+    /// records a loss with `header` and `action` names -- the versions it
+    /// supersedes, what it read, its named authority, the records its action
+    /// references -- and the `anchor` heads, as this device holds them. An
+    /// honest author dates the loss no earlier than that, less the slack,
+    /// which every member refuses otherwise.
+    #[must_use]
+    pub fn named_signed_at(
+        &self,
+        header: &GovernanceHeader,
+        action: &Action,
+        anchor: &[RoomOperationId],
+    ) -> Option<u64> {
+        let mut named = super::subject::action_references(action);
+        for write in header.writes.as_slice() {
+            named.extend(write.supersedes.as_slice().iter().copied());
+        }
+        for read in header.reads.as_slice() {
+            named.extend(read.seen.as_slice().iter().copied());
+        }
+        named.extend(header.authority.as_slice().iter().copied());
+        named.extend(anchor.iter().copied());
+        named
+            .into_iter()
+            .filter_map(|id| match self.graph.get(id) {
+                Some(node) => Some(self.graph.nodes[node].body().created_at_ms),
+                None => self.graph.stubs.get(&id).map(|stub| stub.created_at_ms),
+            })
+            .max()
+    }
+
     /// The header an honest author signs `draft` with (see the module
     /// documentation): the subjects its kind writes, each superseding the
     /// heads of it this device holds; the subjects it reads, each naming those

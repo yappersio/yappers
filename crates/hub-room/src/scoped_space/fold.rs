@@ -3221,6 +3221,22 @@ fn authorize_governance(
     {
         return ScopedAuthorization::Reject(ScopedRejectReason::ClockBeforeParent);
     }
+    // Review G2: nor before, beyond the slack, any record it names or the
+    // grant it removes.
+    if crate::governance::subject::is_loss(&decoded)
+        && governance_named(operation, &decoded)
+            .into_iter()
+            .any(|named| {
+                state.admitted.get(&named).is_some_and(|named| {
+                    named.unsigned.id_body.created_at_ms
+                        > body
+                            .created_at_ms
+                            .saturating_add(crate::governance::FUTURE_DATED_MS)
+                })
+            })
+    {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ClockBeforeParent);
+    }
     if let Some(genesis) = &state.genesis
         && let Some(restriction) = genesis.identity.group_restriction(operation, &decoded)
     {
@@ -5159,6 +5175,35 @@ fn authorize_member_purged(
     verdict
 }
 
+/// Every record a governance record names (review G2): the versions its
+/// header supersedes, the heads it read, its named authority, the Space
+/// heads its anchor names, and the records its action references.
+fn governance_named(
+    operation: &SignedRoomScopedOperation,
+    decoded: &DecodedRoomScopedControlAction,
+) -> Vec<RoomOperationId> {
+    let mut named = crate::governance::subject::action_references(decoded);
+    if let Ok(record) =
+        decode_governance_record_body(operation.unsigned.id_body.operation_body.as_slice())
+    {
+        let header = &record.header;
+        for write in header.writes.as_slice() {
+            named.extend(write.supersedes.as_slice().iter().copied());
+        }
+        for read in header.reads.as_slice() {
+            named.extend(read.seen.as_slice().iter().copied());
+        }
+        named.extend(header.authority.as_slice().iter().copied());
+        if operation.unsigned.id_body.scope.channel_id.is_some()
+            && let Some(anchor) = record.action.ext.anchor
+        {
+            named.extend(anchor.space.into_inner());
+        }
+    }
+    named.retain(|named| *named != operation.unsigned.operation_id);
+    named
+}
+
 /// Prunes a channel's content (P-MODERATION-SCALE section 3) under the rule
 /// [`authorize_channel_setting`] gives a channel's settings, needing
 /// `delete_others_messages` beside `manage_channels`.
@@ -5171,6 +5216,18 @@ fn authorize_content_pruned(
     };
     if !state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    // Review G1(b): a prune covers only what was signed before it.
+    if let Ok(DecodedRoomScopedControlAction::ContentPruned(action)) =
+        decode_room_scoped_control_action(operation)
+        && action.before_ms
+            > operation
+                .unsigned
+                .id_body
+                .created_at_ms
+                .saturating_add(crate::governance::FUTURE_DATED_MS)
+    {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     }
     require_channel_permission(
         state,
@@ -6520,20 +6577,42 @@ impl GovernanceView for ScopedSpaceState {
 /// window judges (ADR 0066).
 struct ChainPosition {
     created_at_ms: u64,
+    /// The Space heads a channel-scope record's anchor names.
+    anchor_heads: Vec<RoomOperationId>,
 }
 
 impl ChainPosition {
     fn of(operation: &SignedRoomScopedOperation) -> Self {
+        let body = &operation.unsigned.id_body;
+        let anchor_heads = body
+            .scope
+            .channel_id
+            .and_then(|_| decode_governance_record_body(body.operation_body.as_slice()).ok())
+            .and_then(|record| record.action.ext.anchor)
+            .map(|anchor| anchor.space.into_inner())
+            .unwrap_or_default();
         Self {
-            created_at_ms: operation.unsigned.id_body.created_at_ms,
+            created_at_ms: body.created_at_ms,
+            anchor_heads,
         }
     }
 
-    /// How the loss `revocation_id` judges this position (ADR 0066).
+    /// How the loss `revocation_id` judges this position (ADR 0066): a
+    /// record whose anchor already holds the loss had seen it (review
+    /// G1(d)), else by the signed times.
     fn verdict(&self, state: &ScopedSpaceState, revocation_id: RoomOperationId) -> RecordVerdict {
         let Some(loss) = state.admitted.get(&revocation_id) else {
             return RecordVerdict::Missing;
         };
+        if self.anchor_heads.iter().any(|head| {
+            *head == revocation_id
+                || state
+                    .admitted
+                    .get(head)
+                    .is_some_and(|head| causal_past(state, head).contains(&revocation_id))
+        }) {
+            return RecordVerdict::Cuts;
+        }
         if crate::scoped_space::judge::loss_refuses(
             loss.unsigned.id_body.created_at_ms,
             self.created_at_ms,
