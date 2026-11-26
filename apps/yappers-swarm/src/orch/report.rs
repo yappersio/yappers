@@ -260,6 +260,7 @@ pub struct ReportInput<'a> {
     pub extra_findings: &'a [Finding],
     pub warnings: &'a [WarningPattern],
     pub voice: &'a super::voice::VoiceReport,
+    pub hosts: Option<&'a super::hosts::HostsReport>,
 }
 
 /// One kind of warning or error line in the bots' logs, with ids and
@@ -649,6 +650,7 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
         "devices": ledger.devices,
         "warnings": input.warnings,
         "voice": input.voice,
+        "hosts": input.hosts,
     });
 
     let mut md = String::new();
@@ -691,7 +693,60 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
         input.convergence_rounds,
         findings_line(hard as u64, (findings.len() - hard) as u64),
     );
-    let _ = writeln!(md, "## Phases\n\n| phase | duration |\n|---|---|");
+    if let Some(hosts) = input.hosts.filter(|hosts| !hosts.hosts.is_empty()) {
+        let _ = writeln!(
+            md,
+            "\n## Hosts\n\n{}; expected bot build commit {}.\n\n| host | kind | weight | devices | clock offset | round trip | build commit | hard findings | soft findings |\n|---|---|---|---|---|---|---|---|---|",
+            if hosts.multi_host {
+                "One swarm over several machines"
+            } else {
+                "Devices placed through a hosts file"
+            },
+            hosts.expected_commit.as_deref().unwrap_or("-")
+        );
+        for host in &hosts.hosts {
+            let on_host = |finding: &&Finding| {
+                finding
+                    .device
+                    .as_ref()
+                    .is_some_and(|device| host.devices.contains(device))
+            };
+            let hard = findings
+                .iter()
+                .filter(|finding| finding.hard && on_host(finding))
+                .count();
+            let soft = findings
+                .iter()
+                .filter(|finding| !finding.hard && on_host(finding))
+                .count();
+            let _ = writeln!(
+                md,
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                host.name,
+                host.kind,
+                host.weight,
+                host.device_list(),
+                host.offset_text(),
+                host.round_trip_ms
+                    .map_or_else(|| "-".to_owned(), |ms| format!("{ms} ms")),
+                host.build_commit.as_deref().unwrap_or("-"),
+                hard,
+                soft
+            );
+            if let Some(error) = &host.collection_error {
+                let _ = writeln!(
+                    md,
+                    "\nLog collection for `{}` was incomplete: {error}\n",
+                    host.name
+                );
+            }
+        }
+        let _ = writeln!(
+            md,
+            "\nRemote logs and evidence are under `hosts/<host>/<device>/`."
+        );
+    }
+    let _ = writeln!(md, "\n## Phases\n\n| phase | duration |\n|---|---|");
     for (name, start, end) in &ledger.phases {
         let _ = writeln!(
             md,
@@ -926,6 +981,45 @@ mod tests {
         );
         assert_eq!(percentile(&[1, 2, 3, 4], 50), Some(2));
         assert_eq!(percentile(&[], 50), None);
+    }
+
+    #[test]
+    fn cross_host_latency_subtracts_the_clock_offset() {
+        use super::super::ledger::{DeviceRecord, ItemRecord};
+        let mut ledger = Ledger::default();
+        ledger.devices.insert(
+            "linux-d1".to_owned(),
+            DeviceRecord {
+                account: "b".to_owned(),
+                online: vec![(0, None)],
+                ..DeviceRecord::default()
+            },
+        );
+        let sent = crate::orch::hosts::to_local_ms(190_000, 90_000);
+        let seen = crate::orch::hosts::to_local_ms(103_000, 0);
+        ledger.items.insert(
+            "n1".to_owned(),
+            ItemRecord {
+                kind: "dm".to_owned(),
+                nonce: "n1".to_owned(),
+                from: "a".to_owned(),
+                to: Some("b".to_owned()),
+                sent_at: Some(sent),
+                outcome: "ok".to_owned(),
+                ..ItemRecord::default()
+            },
+        );
+        ledger
+            .seen
+            .insert(("linux-d1".to_owned(), "n1".to_owned()), seen);
+        let verification = Verification {
+            visible: vec![("n1".to_owned(), "linux-d1".to_owned())],
+            ..Verification::default()
+        };
+        let rows = latencies(&ledger, &verification);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].count, 1);
+        assert_eq!(rows[0].p50_ms, Some(3_000));
     }
 
     #[test]

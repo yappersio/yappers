@@ -68,6 +68,9 @@ pub fn spawn_sampler(fleet: Arc<Fleet>, interval: Duration, csv: &Path) -> Share
             {
                 let mut resources = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 for slot in fleet.slots() {
+                    if slot.is_remote() {
+                        continue;
+                    }
                     let pid = slot.pid();
                     let Some(sample) = sample_process(pid) else {
                         continue;

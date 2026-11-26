@@ -276,7 +276,7 @@ mod isolation_tests {
             .chain(16..=27)
             .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43])
             .chain(44..=48)
-            .chain(50..=55)
+            .chain(50..=56)
             .chain([58, 59, 60, 61])
         {
             let plan = fixture_plan(&base, rank);
@@ -425,6 +425,8 @@ mod isolation_tests {
         assert_eq!(friendships(54), 1);
         assert_eq!(devices(55), [2, 2, 1]);
         assert_eq!(friendships(55), 2);
+        assert_eq!(devices(56), [1, 1]);
+        assert_eq!(friendships(56), 1);
         assert_eq!(devices(59), [1, 1, 1, 1]);
         assert_eq!(friendships(59), 3);
         assert_eq!(devices(60), [1, 1, 1]);

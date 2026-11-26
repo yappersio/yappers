@@ -23,6 +23,7 @@ mod moderation;
 mod seeder;
 mod soundboard;
 mod spam;
+mod speed;
 mod view;
 mod watcher;
 
@@ -92,6 +93,9 @@ pub fn main_entry() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(args.worker_threads.max(2))
         .thread_name("bot-worker")
+        // A debug build's account and Space futures nest deep enough that a
+        // tokio worker's default 2 MiB stack overflows (a release build fits).
+        .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()
     {
