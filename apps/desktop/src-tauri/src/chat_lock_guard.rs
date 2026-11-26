@@ -1137,7 +1137,6 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_open",
     "webxdc_platform_status",
     "webxdc_remove_instance",
-    "webxdc_compact_room",
     "webxdc_set_bounds",
     "webxdc_set_visible",
     "webxdc_status",
