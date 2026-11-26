@@ -66,6 +66,48 @@ pub(crate) const INSTALL_GRACE: Duration = Duration::from_secs(5);
 /// #59: how soon an accepted friend is asked again for this account's backup.
 const FRIEND_ASK_EVERY: Duration = Duration::from_secs(60);
 const MAX_RETRIEVES: usize = 4;
+
+/// Where a retrieve came from: the search's own ask over a friend's known addresses, or a
+/// friend's offer answering the locator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetrieveKind {
+    Direct,
+    Offered,
+}
+
+/// The retrieves in flight, counted per kind. A friend that answers the locator is reachable
+/// now, so its offer never waits behind direct asks to stale addresses: each kind has its own
+/// [`MAX_RETRIEVES`] slots.
+#[derive(Debug, Default)]
+struct RetrieveSlots {
+    direct: usize,
+    offered: usize,
+}
+
+impl RetrieveSlots {
+    fn free(&self, kind: RetrieveKind) -> bool {
+        match kind {
+            RetrieveKind::Direct => self.direct < MAX_RETRIEVES,
+            RetrieveKind::Offered => self.offered < MAX_RETRIEVES,
+        }
+    }
+
+    fn count(&mut self, kind: RetrieveKind) -> &mut usize {
+        match kind {
+            RetrieveKind::Direct => &mut self.direct,
+            RetrieveKind::Offered => &mut self.offered,
+        }
+    }
+
+    fn take(&mut self, kind: RetrieveKind) {
+        *self.count(kind) += 1;
+    }
+
+    fn give_back(&mut self, kind: RetrieveKind) {
+        let count = self.count(kind);
+        *count = count.saturating_sub(1);
+    }
+}
 const REACHABLE_WAIT: Duration = Duration::from_secs(10);
 /// How soon the locator is published again, drawn in this range: well inside its lifetime.
 pub(crate) const RENEW_EVERY: (Duration, Duration) =
@@ -1265,6 +1307,9 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
         }
     }
     let mut retrieves = JoinSet::new();
+    // The kind of each retrieve in flight, so a finished one gives back its own slot.
+    let mut slots = RetrieveSlots::default();
+    let mut kinds = std::collections::HashMap::<tokio::task::Id, RetrieveKind>::new();
     // REC-11: the proven friends the restore met before Ready, then each one this search meets.
     let mut relinks = JoinSet::new();
     if let Some(app) = app.upgrade() {
@@ -1325,15 +1370,17 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     ask_friends_at.get_or_insert(Instant::now() + Duration::from_secs(1));
                 }
             }
-            () = std::future::ready(()), if !direct.is_empty() && retrieves.len() < MAX_RETRIEVES => {
+            () = std::future::ready(()), if !direct.is_empty() && slots.free(RetrieveKind::Direct) => {
                 let (Some((candidate, holder)), Some(app)) = (direct.pop_front(), app.upgrade()) else {
                     continue;
                 };
                 let endpoint = search.endpoint.clone();
                 let identity = search.identity;
-                retrieves.spawn(async move {
+                let task = retrieves.spawn(async move {
                     (retrieve(app, endpoint, identity, candidate).await, holder)
                 });
+                slots.take(RetrieveKind::Direct);
+                kinds.insert(task.id(), RetrieveKind::Direct);
             }
             () = tokio::time::sleep_until(deadline) => {
                 if let Some(app) = app.upgrade() {
@@ -1356,7 +1403,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 let Some(next) = or_cancel(&cancel, search.renew()).await else { break };
                 renew_at = next;
             }
-            candidate = search.prepared.candidates.recv(), if retrieves.len() < MAX_RETRIEVES => {
+            candidate = search.prepared.candidates.recv(), if slots.free(RetrieveKind::Offered) => {
                 let (Some((candidate, holder)), Some(app)) = (candidate, app.upgrade()) else {
                     break;
                 };
@@ -1386,9 +1433,11 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         .await,
                     )
                 });
-                retrieves.spawn(async move {
+                let task = retrieves.spawn(async move {
                     (retrieve(app, endpoint, identity, candidate).await, holder)
                 });
+                slots.take(RetrieveKind::Offered);
+                kinds.insert(task.id(), RetrieveKind::Offered);
             }
             result = relinks.join_next(), if !relinks.is_empty() => {
                 if let Some(Ok((holder, Some(outcome)))) = result
@@ -1400,9 +1449,16 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         .remove(app.store().data_dir(), holder);
                 }
             }
-            Some(result) = retrieves.join_next(), if !retrieves.is_empty() => {
+            Some(result) = retrieves.join_next_with_id(), if !retrieves.is_empty() => {
+                let id = match &result {
+                    Ok((id, _)) => *id,
+                    Err(error) => error.id(),
+                };
+                if let Some(kind) = kinds.remove(&id) {
+                    slots.give_back(kind);
+                }
                 let Some(app) = app.upgrade() else { break };
-                match result.ok() {
+                match result.ok().map(|(_, value)| value) {
                     Some((None, holder)) => {
                         search.prepared.handler.release(holder);
                         app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
@@ -1466,6 +1522,32 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The flaky restore: direct asks to a friend's stale addresses fill every slot while the
+    /// friend itself answers the locator. Its offer still starts at once, and a finished ask
+    /// gives back only its own slot.
+    #[test]
+    fn an_offer_never_waits_behind_stale_direct_asks() {
+        let mut slots = RetrieveSlots::default();
+        for _ in 0..MAX_RETRIEVES {
+            assert!(slots.free(RetrieveKind::Direct));
+            slots.take(RetrieveKind::Direct);
+        }
+        assert!(!slots.free(RetrieveKind::Direct), "direct asks are bounded");
+        for _ in 0..MAX_RETRIEVES {
+            assert!(
+                slots.free(RetrieveKind::Offered),
+                "an offer waited behind direct asks"
+            );
+            slots.take(RetrieveKind::Offered);
+        }
+        assert!(!slots.free(RetrieveKind::Offered), "offers are bounded too");
+        slots.give_back(RetrieveKind::Direct);
+        assert!(slots.free(RetrieveKind::Direct));
+        assert!(!slots.free(RetrieveKind::Offered));
+        slots.give_back(RetrieveKind::Offered);
+        assert!(slots.free(RetrieveKind::Offered));
+    }
 
     fn journaled_search() -> (
         tempfile::TempDir,
