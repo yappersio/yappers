@@ -292,6 +292,76 @@ async fn hunt_recovery_1_empty_restored_chain_never_replaces_the_richer_copy() {
     service.shutdown().await;
 }
 
+/// A restore whose 7-day search closes without adopting anything and without "Skip backup"
+/// still keeps its backups held back: its empty account must never seal a partial copy that a
+/// buddy without an older copy would accept and a later restore would pick by version alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_search_without_an_adoption_still_holds_backups_back() {
+    let service = CurrentService::new(None).await;
+    let fixture = bounded(start_empty_restore(&service)).await;
+    let (owner, restored, owner_account) = (&fixture.owner, &fixture.restored, fixture.account);
+    let holder = friend_with_copy(owner, owner_account);
+
+    let mut window = restored
+        .store()
+        .restore_backup_search_window()
+        .unwrap()
+        .expect("the restore opened a search window");
+    window.until_ms = now_ms().saturating_sub(1);
+    restored
+        .store()
+        .write_restore_backup_search_window(window)
+        .unwrap();
+    assert!(
+        restored.backups_held_back_for_restore(),
+        "a closed search without an adoption let the empty restored account seal backups"
+    );
+    // Even a manual seal stays a no-lineage partial; the rich copy a buddy holds stays.
+    let mut empty = Vec::new();
+    for _ in 0..5 {
+        empty.push(seal(restored));
+    }
+    let verified =
+        hub_crypto::account_backup::verify_account_backup(&empty[4], owner_account).unwrap();
+    assert!(
+        verified
+            .envelope()
+            .unsigned
+            .ext
+            .restored_without_lineage
+            .is_some(),
+        "a no-lineage restored seal was not marked as a partial baseline"
+    );
+    assert_eq!(
+        holder.offer_all(owner_account, &empty),
+        holder.full,
+        "the partial backup replaced the friend's richer copy"
+    );
+    // Even with no older copy held, a buddy refuses the marked partial baseline.
+    assert!(
+        holder
+            .friend
+            .store()
+            .backup_buddies()
+            .drop_held(owner_account)
+            .unwrap()
+    );
+    assert!(matches!(
+        holder.friend.store().backup_buddies().hold(
+            holder.account,
+            owner_account,
+            &empty[4],
+            now_ms()
+        ),
+        Err(hub_store::BackupBuddyStoreError::NotDescendant)
+    ));
+    assert!(matches!(
+        restored.adopt_account_backup(Some(&root(restored)), &empty[4]),
+        Err(crate::AccountBackupImportError::NoLineage)
+    ));
+    service.shutdown().await;
+}
+
 /// HUNT-recovery-1 exit: "Start empty" can still back itself up. Only the person's explicit
 /// choice to replace the earlier backup makes its copies a fresh start that a friend takes; it
 /// also ends the search and the hold-back.

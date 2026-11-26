@@ -303,6 +303,7 @@ impl FriendPacketIngress {
             && !self.app.live_dm_rate.admit(
                 envelope.to_account,
                 envelope.from_account,
+                u64::try_from(envelope.ciphertext.len()).unwrap_or(u64::MAX),
                 tokio::time::Instant::now(),
             )
         {

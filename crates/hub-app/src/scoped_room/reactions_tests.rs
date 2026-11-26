@@ -39,9 +39,9 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
     MAX_SCOPED_PINNED_PAGE_MESSAGES, ScopedAdmissionReport, ScopedMessageContent,
-    ScopedMessagePageRequest, ScopedMessageView, ScopedOutgoingAttachment, ScopedReactionSummary,
-    ScopedRoomError, authoring, derived, epoch_rotation, governance, index, reaction_states,
-    reaction_sync,
+    ScopedMessagePageRequest, ScopedMessageView, ScopedOutgoingAttachment, ScopedPurgeWindow,
+    ScopedReactionSummary, ScopedRoomError, authoring, derived, epoch_rotation, governance, index,
+    reaction_states, reaction_sync,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -2907,5 +2907,52 @@ fn a_backdated_reaction_counts_no_earlier_than_its_target_message() {
         .unwrap()
         .set,
         stored.set
+    );
+}
+
+/// A purge window bounds the messages it covers. It must not drop the subject's reactions
+/// or votes on older messages: only the covered targets' own reaction rows go.
+#[test]
+fn a_windowed_purge_keeps_reactions_on_messages_before_its_window() {
+    let owner = TestAccount::create("dataloss-purge-owner");
+    let member = TestAccount::create("dataloss-purge-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 9_000_000);
+    let message = send(
+        &owner,
+        room_id,
+        channel_id,
+        "before the purge window",
+        10_000_000,
+    );
+    catch_up(&owner, &member, room_id, channel_id);
+    react(&member, message, THUMBS_UP, true, 10_000_100);
+    move_states(&member, &owner, room_id, channel_id);
+    assert_eq!(
+        view_of(&owner, message).reactions,
+        vec![chip(THUMBS_UP, 1, false)]
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .purge_member_messages(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            ScopedPurgeWindow::LastHour,
+            10_000_000 + 3_600_001,
+        )
+        .expect("purge the member's last hour");
+    for _ in 0..4 {
+        super::purge::continue_moderation_deletion(&owner.app, room_id);
+        owner
+            .app
+            .scoped_rooms()
+            .run_decrypt_chunk(owner.device(), room_id)
+            .unwrap();
+    }
+    assert_eq!(
+        view_of(&owner, message).reactions,
+        vec![chip(THUMBS_UP, 1, false)],
+        "a windowed purge dropped a reaction on a message outside its window"
     );
 }

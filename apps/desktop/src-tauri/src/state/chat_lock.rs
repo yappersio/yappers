@@ -30,12 +30,27 @@ use crate::presence::{self, Presence};
 
 /// A session that saw no input for this long closes by itself.
 pub(crate) const CHAT_LOCK_IDLE_MS: u64 = 5 * 60 * 1_000;
-/// How many wrong secret codes in a row make further attempts wait.
-const WRONG_CODE_LIMIT: u32 = 10;
-/// How long those attempts are refused, even a right one.
-const WRONG_CODE_PAUSE_MS: u64 = 30_000;
+/// The first wrong codes cost nothing; the next ones wait.
+const WRONG_CODE_FREE_ATTEMPTS: u32 = 5;
+/// The first pause; each further miss doubles it up to the maximum.
+const WRONG_CODE_START_PAUSE_MS: u64 = 30_000;
+const WRONG_CODE_MAX_PAUSE_MS: u64 = 15 * 60 * 1_000;
 /// How long without a wrong code resets the counter.
 const WRONG_CODE_QUIET_MS: u64 = 10 * 60 * 1_000;
+/// The maximum doubling steps (30s, 1m, 2m, 4m, 8m, then the cap).
+const WRONG_CODE_DOUBLINGS: u32 = 5;
+
+/// How long attempt `wrong` is refused for. Only the sixth and later misses wait.
+#[must_use]
+pub(crate) fn wrong_code_pause_ms(wrong: u32) -> u64 {
+    if wrong <= WRONG_CODE_FREE_ATTEMPTS {
+        return 0;
+    }
+    let step = (wrong - WRONG_CODE_FREE_ATTEMPTS - 1).min(WRONG_CODE_DOUBLINGS);
+    WRONG_CODE_START_PAUSE_MS
+        .saturating_mul(1_u64 << step)
+        .min(WRONG_CODE_MAX_PAUSE_MS)
+}
 
 /// One gate attempt as the UI asked for it: the printed reason, whether the user chose the app
 /// password, and that password when they did.
@@ -87,9 +102,6 @@ struct State {
     /// read succeeds: a newer row version must never silently unlock.
     read_failed: bool,
     session_open: bool,
-    wrong_codes: u32,
-    last_wrong_ms: u64,
-    blocked_until_ms: u64,
     last_activity: Instant,
     /// The unread count of the last full status read, so a cheap status stays well formed.
     entry_unread: u32,
@@ -103,9 +115,6 @@ impl State {
             settings: ChatLockSettings::default(),
             read_failed: false,
             session_open: false,
-            wrong_codes: 0,
-            last_wrong_ms: 0,
-            blocked_until_ms: 0,
             last_activity: Instant::now(),
             entry_unread: 0,
         }
@@ -192,9 +201,6 @@ impl DesktopChatLock {
                     settings,
                     read_failed: false,
                     session_open: false,
-                    wrong_codes: 0,
-                    last_wrong_ms: 0,
-                    blocked_until_ms: 0,
                     last_activity: Instant::now(),
                     entry_unread: 0,
                 };
@@ -424,42 +430,54 @@ impl DesktopChatLock {
         now_ms: u64,
     ) -> Result<(), CommandError> {
         self.sync(app);
-        let stored = {
-            let mut state = self.state();
+        let (stored, account) = {
+            let state = self.state();
             let Some(stored) = state.settings.code else {
                 return Err(CommandError::from_code("chat_lock_no_match"));
             };
-            if state.wrong_codes > 0
-                && now_ms.saturating_sub(state.last_wrong_ms) >= WRONG_CODE_QUIET_MS
-            {
-                state.wrong_codes = 0;
-            }
-            if now_ms < state.blocked_until_ms {
-                return Err(CommandError::from_code("chat_lock_no_match"));
-            }
-            stored
+            let account = state
+                .account
+                .ok_or_else(|| CommandError::from_code("account_not_initialized"))?;
+            (stored, account)
         };
+        let repository = app.store().chat_locks();
+        let mut attempts = repository
+            .attempts(account)
+            .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
+        if attempts.wrong > 0
+            && now_ms.saturating_sub(attempts.last_wrong_ms) >= WRONG_CODE_QUIET_MS
+        {
+            attempts = hub_store::ChatLockAttempts::default();
+            repository
+                .set_attempts(account, attempts)
+                .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
+        }
+        if now_ms < attempts.blocked_until_ms {
+            return Err(CommandError::from_code("chat_lock_no_match"));
+        }
         let candidate = code.to_owned();
         let matches =
             tokio::task::spawn_blocking(move || HubApp::chat_lock_code_matches(&candidate, stored))
                 .await
                 .map_err(|_| CommandError::from_code("chat_lock_failed"))?
                 .map_err(chat_lock_error)?;
-        let mut state = self.state();
         if matches {
-            state.wrong_codes = 0;
-            state.blocked_until_ms = 0;
+            repository
+                .set_attempts(account, hub_store::ChatLockAttempts::default())
+                .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
+            let mut state = self.state();
             state.session_open = true;
             state.last_activity = Instant::now();
             drop(state);
             self.bump();
             return Ok(());
         }
-        state.wrong_codes = state.wrong_codes.saturating_add(1);
-        state.last_wrong_ms = now_ms;
-        if state.wrong_codes >= WRONG_CODE_LIMIT {
-            state.blocked_until_ms = now_ms.saturating_add(WRONG_CODE_PAUSE_MS);
-        }
+        attempts.wrong = attempts.wrong.saturating_add(1);
+        attempts.last_wrong_ms = now_ms;
+        attempts.blocked_until_ms = now_ms.saturating_add(wrong_code_pause_ms(attempts.wrong));
+        repository
+            .set_attempts(account, attempts)
+            .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
         Err(CommandError::from_code("chat_lock_no_match"))
     }
 
@@ -604,6 +622,10 @@ impl DesktopChatLock {
         }
         app.chat_lock_write_settings(account, settings)
             .map_err(chat_lock_error)?;
+        app.store()
+            .chat_locks()
+            .set_attempts(account, hub_store::ChatLockAttempts::default())
+            .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
         let mut state = self.state();
         state.settings = settings;
         state.last_activity = Instant::now();
@@ -657,6 +679,10 @@ impl DesktopChatLock {
         settings.entry_hidden = false;
         app.chat_lock_write_settings(account, settings)
             .map_err(chat_lock_error)?;
+        app.store()
+            .chat_locks()
+            .set_attempts(account, hub_store::ChatLockAttempts::default())
+            .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
         state.settings = settings;
         state.last_activity = Instant::now();
         drop(state);
@@ -1324,32 +1350,53 @@ mod tests {
         assert!(hidden.status.code_set);
     }
 
-    /// #173 test 8: a match opens, a miss is `chat_lock_no_match`, and the 11th miss in a row is
-    /// refused even when right until 30 seconds pass; hiding without a code is refused.
+    /// A five-character code is refused and a six-character one is accepted.
     #[tokio::test]
-    async fn the_secret_code_opens_and_ten_wrong_codes_pause_the_next_attempt() {
+    async fn a_secret_code_needs_six_characters() {
         let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        assert_eq!(
+            code(state.chat_lock_set_code(Some("12345")).await.unwrap_err()),
+            "chat_lock_code_invalid"
+        );
+        state
+            .chat_lock_set_code(Some("123456"))
+            .await
+            .expect("six characters are enough");
+    }
+
+    /// The delay grows after the free misses and has a ceiling.
+    #[test]
+    fn wrong_code_pauses_grow_and_stop_at_the_ceiling() {
+        assert_eq!(wrong_code_pause_ms(5), 0);
+        assert_eq!(wrong_code_pause_ms(6), 30_000);
+        assert_eq!(wrong_code_pause_ms(7), 60_000);
+        assert_eq!(wrong_code_pause_ms(8), 120_000);
+        assert_eq!(wrong_code_pause_ms(20), WRONG_CODE_MAX_PAUSE_MS);
+    }
+
+    /// A match opens; the sixth miss in a row pauses even a right code, and the durable throttle
+    /// survives a restart with the next pause doubled.
+    #[tokio::test]
+    async fn the_secret_code_opens_and_its_lockout_survives_restart() {
+        let (directory, state) = ready_state(Some("gate-pass")).await;
         state.chat_lock_open(gate("gate-pass")).await.unwrap();
         state.chat_lock_set_code(Some("kilit-1234")).await.unwrap();
         state.chat_lock_close();
 
-        assert_eq!(
-            code(
-                state
-                    .chat_lock
-                    .open_with_code(&state.app, "wrong", 1_000)
-                    .await
-                    .unwrap_err()
-            ),
-            "chat_lock_no_match"
-        );
-        for _ in 0..9 {
-            let _ = state
-                .chat_lock
-                .open_with_code(&state.app, "wrong", 1_000)
-                .await;
+        for _ in 0..6 {
+            assert_eq!(
+                code(
+                    state
+                        .chat_lock
+                        .open_with_code(&state.app, "wrong", 1_000)
+                        .await
+                        .unwrap_err()
+                ),
+                "chat_lock_no_match"
+            );
         }
-        // Ten misses are now remembered; the right code waits.
+        // Six misses now mean the right code waits until 31 s.
         assert_eq!(
             code(
                 state
@@ -1360,12 +1407,46 @@ mod tests {
             ),
             "chat_lock_no_match"
         );
-        state
+        drop(state);
+        let reopened = DesktopState::open(Some(directory.path())).unwrap();
+        // A process restart does not clear the lockout.
+        assert_eq!(
+            code(
+                reopened
+                    .chat_lock
+                    .open_with_code(&reopened.app, "kilit-1234", 30_999)
+                    .await
+                    .unwrap_err()
+            ),
+            "chat_lock_no_match"
+        );
+        // The seventh miss doubles the next pause; the durable count is what decides.
+        assert_eq!(
+            code(
+                reopened
+                    .chat_lock
+                    .open_with_code(&reopened.app, "wrong", 31_000)
+                    .await
+                    .unwrap_err()
+            ),
+            "chat_lock_no_match"
+        );
+        assert_eq!(
+            code(
+                reopened
+                    .chat_lock
+                    .open_with_code(&reopened.app, "kilit-1234", 31_001)
+                    .await
+                    .unwrap_err()
+            ),
+            "chat_lock_no_match"
+        );
+        reopened
             .chat_lock
-            .open_with_code(&state.app, "kilit-1234", 32_001)
+            .open_with_code(&reopened.app, "kilit-1234", 91_000)
             .await
-            .expect("a right code opens after the 30 s pause");
-        assert!(state.chat_lock.is_open(&state.app));
+            .expect("the right code opens after the doubled pause");
+        assert!(reopened.chat_lock.is_open(&reopened.app));
     }
 
     /// #173 test 8: hiding needs a code, and a reset keeps the chats while bringing the entry back.

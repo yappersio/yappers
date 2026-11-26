@@ -84,7 +84,11 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             .get(done.key.as_slice())?
             .map(|value| decode_conversation_usage(value.value()))
             .transpose()?;
-        if stored != Some(done.usage) {
+        // The declared-file byte counter follows the file index, which has its own repair; the
+        // archive audit judges the record counters it can rebuild alone.
+        if stored.is_none_or(|stored| {
+            stored.records != done.usage.records || stored.bytes != done.usage.bytes
+        }) {
             return Err(corrupt("archive conversation usage mismatch"));
         }
         let floor = floors.get(done.key.as_slice())?.map(|value| value.value());

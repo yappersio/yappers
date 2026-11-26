@@ -326,6 +326,7 @@ impl Store {
             charged_bytes: charge,
             author_slot: placement.author_slot,
             pool: placement.pool,
+            retained_for_backfill: false,
             ext: hub_core::mailbox::storage_types::data_rows::CopyMetaExtensions {
                 sender_age: placement
                     .sender_age

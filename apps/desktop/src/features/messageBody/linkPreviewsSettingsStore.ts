@@ -60,7 +60,10 @@ export function useLinkPreviewsSetting(): LinkPreviewsState {
   return useStore(linkPreviewsStore);
 }
 
-/** False until the host says otherwise, so no link is fetched from a guess. */
+/**
+ * Whether a link fetch may go out now. `allowed`, not `previews`: Private mode keeps the
+ * reader's explicit choice but refuses every fetch, and the UI must not offer one.
+ */
 export function usePreviewsEnabled(): boolean {
-  return useStore(linkPreviewsStore, (state) => state.setting?.previews ?? false);
+  return useStore(linkPreviewsStore, (state) => state.setting?.allowed ?? false);
 }

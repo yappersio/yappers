@@ -645,6 +645,10 @@ pub(crate) const WEBXDC_INSTANCE_MESSAGES: TableDefinition<&[u8], &[u8]> =
 /// -> the update row (`webxdc_updates`).
 pub(crate) const WEBXDC_UPDATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_updates");
+/// The stored rows and sealed bytes one instance holds, account || instance -> count, bytes.
+/// Kept beside the rows so the per-instance bound is one point read, not a scan.
+pub(crate) const WEBXDC_UPDATE_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_update_usage");
 /// Note 33 S3: dedupe by an update's author and its per-device sequence, account || instance ||
 /// author account || author device || author serial -> local serial (`webxdc_update_authors`).
 pub(crate) const WEBXDC_UPDATE_AUTHORS: TableDefinition<&[u8], &[u8]> =
@@ -714,3 +718,7 @@ pub(crate) const FRIEND_SAFETY_VERIFICATIONS: TableDefinition<&[u8], u64> =
 pub(crate) const CHAT_LOCKS: TableDefinition<&[u8], u64> = TableDefinition::new("chat_locks");
 pub(crate) const CHAT_LOCK_SETTINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("chat_lock_settings");
+/// The durable secret-code attempt throttle: account -> wrong count, last miss and blocked-until
+/// times. Device-local; it goes with the rest of the data directory.
+pub(crate) const CHAT_LOCK_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("chat_lock_attempts");
