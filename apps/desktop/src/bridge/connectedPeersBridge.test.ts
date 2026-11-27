@@ -53,6 +53,15 @@ describe("connected peer native boundary", () => {
     Object.assign(value.peers[0], { deviceGeneration: 1, directIp: "192.0.2.1" });
     expect(() => parseConnectedPeers(value, binding)).toThrow("shape");
   });
+  it("keeps a sibling own device bound to this account", () => {
+    const value = snapshot();
+    Object.assign(value.peers[0], { kind: "own_device", isSibling: true, accountId: binding.accountId,
+      deviceId: "f".repeat(64), deviceGeneration: 1 });
+    expect(parseConnectedPeers(value, binding).peers[0]).toMatchObject({ kind: "own_device",
+      isSibling: true, accountId: binding.accountId, deviceId: "f".repeat(64) });
+    Object.assign(value.peers[0], { accountId: "e".repeat(64) });
+    expect(() => parseConnectedPeers(value, binding)).toThrow("sibling");
+  });
   it("keeps server kinds and a mirror's Space, and rejects contradictory ones", () => {
     const value = snapshot(); value.peers[0].kind = "mailbox";
     expect(parseConnectedPeers(value, binding).peers[0].kind).toBe("mailbox");

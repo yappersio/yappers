@@ -103,7 +103,6 @@ function peer(value: unknown): ConnectedPeer {
   }
   if (kind !== "mirror" && row.mirrorSpaceName !== null) throw new BridgeValidationError("Incomplete connected mirror");
   if ((kind === "own_device") !== row.isSibling) throw new BridgeValidationError("Invalid sibling kind");
-  if (kind === "own_device" && row.accountId !== null) throw new BridgeValidationError("Invalid own device account");
   if (kind === "person" && row.accountId === null) throw new BridgeValidationError("Connected person has no account");
   assertOptionalString(row.displayName, "Connected display name");
   if (row.displayName !== null && [...row.displayName].length > 128) throw new BridgeValidationError("Connected name too long");
