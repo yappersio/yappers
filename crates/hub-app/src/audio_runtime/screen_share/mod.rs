@@ -58,6 +58,7 @@
 
 mod audio;
 mod carrier;
+mod draw;
 mod frame;
 mod hub;
 mod keys;
@@ -99,7 +100,9 @@ pub(crate) use audio::StreamAudioOutput;
 pub(crate) use carrier::{
     CarrierPeer, DirectCarrier, StreamCarrier, StreamInbox, VoiceLinkCarrier,
 };
+pub use draw::{DrawStatus, Drawers, DrawnStroke, StrokeInput};
 use hub::{HubCommand, HubHandle, HubInput};
+pub use hub_core::video_media::DrawPoint;
 pub use rate::{
     CameraEncoding, ShareBestFor, ShareFrameRate, ShareQuality, ShareResolution, camera_encodings,
 };
@@ -228,6 +231,11 @@ pub enum SharerEvent {
     Notice(SharerNotice),
     /// Everyone who watches now, relayed viewers included.
     Viewers(Vec<StreamPeer>),
+    /// Who asks to draw on this screen and who draws now, at every change.
+    Drawers(Drawers),
+    /// A stroke batch an allowed viewer drew, for the overlay on this
+    /// device's real screen.
+    Stroke(DrawnStroke),
     Ended(ShareEnd),
 }
 
@@ -292,6 +300,11 @@ pub enum ViewerEvent {
     Notice(ViewerNotice),
     /// The publisher lowered this subscription from what it asked.
     Serving(hub_core::video_media::StreamServing),
+    /// The publisher's answer to this device's request to draw, or a change
+    /// of it.
+    Draw(DrawStatus),
+    /// A stroke batch another viewer drew, relayed by the publisher.
+    Stroke(DrawnStroke),
     Ended(WatchEnd),
 }
 
@@ -492,6 +505,12 @@ pub enum ScreenShareError {
     InvalidSettings,
     #[error("the frame is empty, too large or of another codec")]
     InvalidFrame,
+    #[error("this device asked to draw too soon after the last answer")]
+    DrawTooSoon,
+    #[error("that viewer has no draw request waiting")]
+    NoDrawRequest,
+    #[error("that device does not draw")]
+    NotDrawing,
 }
 
 /// The call a hub serves: a Space voice participation or a DM call.
@@ -867,6 +886,46 @@ impl ScreenShareRuntime {
             .await
     }
 
+    async fn answer_draw(
+        &self,
+        track: TrackKind,
+        viewer: StreamPeer,
+        allow: bool,
+    ) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::AnswerDraw {
+            track,
+            viewer,
+            allow,
+            reply,
+        })
+        .await
+    }
+
+    async fn revoke_draw(
+        &self,
+        track: TrackKind,
+        viewer: StreamPeer,
+    ) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::RevokeDraw {
+            track,
+            viewer,
+            reply,
+        })
+        .await
+    }
+
+    async fn request_draw(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::RequestDraw { id, reply })
+            .await
+    }
+
+    fn send_stroke(&self, id: u64, stroke: StrokeInput) {
+        let current = lock(&self.current);
+        if let Some(hub) = current.as_ref() {
+            hub.input(HubInput::Stroke { id, stroke });
+        }
+    }
+
     async fn watch_status(&self, id: u64) -> Result<WatchStatus, ScreenShareError> {
         self.ask(|reply| HubCommand::WatchStatus { id, reply })
             .await
@@ -1001,6 +1060,40 @@ impl ScreenShareUseCases {
     /// while this device watches nothing. For diagnostics and load tests.
     pub async fn watch_status(&self, id: u64) -> Option<WatchStatus> {
         self.runtime().watch_status(id).await.ok()
+    }
+
+    /// The sharer allows or declines `viewer`'s waiting request to draw on
+    /// its `track` (see [`draw`]).
+    pub async fn answer_draw(
+        &self,
+        track: TrackKind,
+        viewer: StreamPeer,
+        allow: bool,
+    ) -> Result<(), ScreenShareError> {
+        self.runtime().answer_draw(track, viewer, allow).await
+    }
+
+    /// The sharer takes drawing on its `track` back from `viewer`.
+    pub async fn revoke_draw(
+        &self,
+        track: TrackKind,
+        viewer: StreamPeer,
+    ) -> Result<(), ScreenShareError> {
+        self.runtime().revoke_draw(track, viewer).await
+    }
+
+    /// Asks the publisher of the screen watch `id` follows whether this device
+    /// may draw on it; the answer comes as [`ViewerEvent::Draw`]. Asking
+    /// again while asked or drawing sends nothing.
+    pub async fn request_draw(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.runtime().request_draw(id).await
+    }
+
+    /// One batch of a stroke this device draws on the screen watch `id`
+    /// follows, at once: dropped unless drawing is allowed and the batch
+    /// fits its bounds.
+    pub fn send_stroke(&self, id: u64, stroke: StrokeInput) {
+        self.runtime().send_stroke(id, stroke);
     }
 
     /// Explicit shutdown for a page reset; individual controls always require an ID.

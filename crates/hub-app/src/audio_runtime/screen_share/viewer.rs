@@ -28,6 +28,7 @@ use tokio::{
 use super::{
     LinkWants, ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd,
     WatchParent, WatchStatus, WatchTotals,
+    draw::DrawAsk,
     frame::ShareFrame,
     hub::ShareHub,
     receiver::{InboundFrame, OriginWindow, ReorderBuffer, Reordered},
@@ -145,6 +146,8 @@ pub(super) struct Viewer {
     /// keyframe, and asks for it only once the application has room again,
     /// so an application that is stuck costs the publisher no keyframes.
     app_behind: bool,
+    /// Whether this device asked to draw on the publication, or draws.
+    pub(super) draw: DrawAsk,
 }
 
 impl Viewer {
@@ -196,10 +199,11 @@ impl Viewer {
             capacity_sent: None,
             last_keyframe_bytes: 0,
             app_behind: false,
+            draw: DrawAsk::default(),
         }
     }
 
-    fn emit(&self, event: ViewerEvent) {
+    pub(super) fn emit(&self, event: ViewerEvent) {
         if self.events.try_send(event).is_err() {
             tracing::debug!("screen share: a viewer event was dropped");
         }
@@ -1267,7 +1271,8 @@ impl ShareHub {
             if !self.stream_allowed(viewer.sharer) || self.is_blocked(viewer.sharer) {
                 continue;
             }
-            if viewer.parent.flatten().is_none() {
+            // A request to draw and its strokes go to the publisher itself.
+            if viewer.parent.flatten().is_none() || viewer.draw.wants_publisher() {
                 wants.peers.insert(viewer.sharer);
                 wants.upstream.insert(viewer.sharer);
             }

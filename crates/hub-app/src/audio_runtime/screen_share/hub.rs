@@ -32,6 +32,7 @@ use super::{
     SharerEvent, ViewerEvent, WatchAsk, WatchEnd, WatchStatus,
     audio::{StreamAudioFrame, StreamAudioOutput},
     carrier::{CarrierPeer, LinkControl, StreamCarrier, StreamInbox},
+    draw::StrokeInput,
     keys::{LinkKeys, VideoOpeners, VideoSealer},
     receiver::{InboundFrame, LinkInbound, spawn_reader},
     sender::{LaneKey, LinkMux, UploadSnapshot},
@@ -109,6 +110,21 @@ pub(super) enum HubCommand {
         id: u64,
         reply: oneshot::Sender<Result<WatchStatus, ScreenShareError>>,
     },
+    AnswerDraw {
+        track: TrackKind,
+        viewer: StreamPeer,
+        allow: bool,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    RevokeDraw {
+        track: TrackKind,
+        viewer: StreamPeer,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    RequestDraw {
+        id: u64,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
 }
 
 pub(super) enum HubInput {
@@ -129,6 +145,12 @@ pub(super) enum HubInput {
         id: u64,
         queued: u16,
         decoded: u16,
+    },
+    /// A batch of a stroke this device draws on the publication watch `id`
+    /// follows.
+    Stroke {
+        id: u64,
+        stroke: StrokeInput,
     },
     /// The call is over for this device.
     End {
@@ -457,6 +479,7 @@ impl ShareHub {
         self.metadata_dirty |= !matches!(
             &input,
             HubInput::DecoderQueue { .. }
+                | HubInput::Stroke { .. }
                 | HubInput::Command(
                     HubCommand::WatchStatus { .. }
                         | HubCommand::WatchAsk { .. }
@@ -512,6 +535,9 @@ impl ShareHub {
                     viewer.decoded_frames = decoded;
                     Ok::<(), ScreenShareError>(())
                 });
+            }
+            HubInput::Stroke { id, stroke } => {
+                let _ = self.with_watch(id, |hub| hub.send_stroke(stroke));
             }
             HubInput::End { share, watch } => self.end(share, watch),
         }
@@ -585,6 +611,24 @@ impl ShareHub {
             HubCommand::WatchStatus { id, reply } => {
                 let _ = reply.send(self.with_watch(id, |hub| hub.watch_status()));
             }
+            HubCommand::AnswerDraw {
+                track,
+                viewer,
+                allow,
+                reply,
+            } => {
+                let _ = reply.send(self.answer_draw(track, viewer, allow));
+            }
+            HubCommand::RevokeDraw {
+                track,
+                viewer,
+                reply,
+            } => {
+                let _ = reply.send(self.revoke_draw(track, viewer));
+            }
+            HubCommand::RequestDraw { id, reply } => {
+                let _ = reply.send(self.with_watch(id, Self::request_draw));
+            }
         }
     }
 
@@ -636,6 +680,7 @@ impl ShareHub {
         self.links.insert(serial, link);
         self.peers.insert(peer.peer, serial);
         self.subscriptions_link_up(peer.peer);
+        self.draw_link_up(peer.peer);
     }
 
     /// A link of the call is gone: whatever this device published or watched
@@ -930,6 +975,7 @@ impl ShareHub {
         for key in keys {
             let _ = self.with_subscription(key, |hub| {
                 hub.viewer_tick();
+                hub.viewer_draw_tick();
                 Ok::<(), ScreenShareError>(())
             });
         }
@@ -954,6 +1000,10 @@ impl ShareHub {
                     | StreamControl::Unsubscribe { .. }
                     | StreamControl::Capacity { .. }
                     | StreamControl::Reparent { .. }
+                    | StreamControl::DrawRequest { .. }
+                    | StreamControl::DrawPermission { .. }
+                    | StreamControl::DrawStroke { .. }
+                    | StreamControl::DrawRelay { .. }
             ),
         };
         let Some(link) = self.links.get(&serial) else {
@@ -1070,6 +1120,24 @@ impl ShareHub {
                 let _ = self.with_subscription((from, track), |hub| {
                     hub.viewer_serving(serving);
                     Ok::<(), ScreenShareError>(())
+                });
+            }
+            StreamControl::DrawRequest { track, generation } => {
+                self.sharer_draw_request(from, track, generation);
+            }
+            StreamControl::DrawStroke { track, stroke } => {
+                self.sharer_draw_stroke(from, track, stroke);
+            }
+            // Only from the publisher's own link: the subscription is keyed
+            // by the link's verified peer.
+            StreamControl::DrawPermission { track, permission } => {
+                let _ = self.with_subscription((from, track), |hub| {
+                    hub.viewer_draw_permission(permission);
+                });
+            }
+            StreamControl::DrawRelay { track, relay } => {
+                let _ = self.with_subscription((from, track), |hub| {
+                    hub.viewer_draw_relay(relay);
                 });
             }
             // The link reader never decodes one; nothing to do.
