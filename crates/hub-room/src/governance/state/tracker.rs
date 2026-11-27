@@ -56,9 +56,10 @@ use super::{
     SpaceRowKey, conflict_key, current, current_app, effective_of,
 };
 use crate::{
-    GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
-    ScopedChannelKeyEpoch, ScopedRejectReason, ScopedSpaceAvatarState, ScopedSpaceChannel,
-    ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound, SpaceModeration,
+    GrantLoss, GrantLosses, JoinGuardVersion, ModerationPrune, ModerationPurge, ModerationRecord,
+    ModerationSetting, ModerationTimeout, ScopedChannelKeyEpoch, ScopedRejectReason,
+    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
+    ScopedSpaceRole, ScopedSpaceSound, SpaceModeration,
     governance::{
         GovernanceVerdict,
         cuts::{Cuts, ownership_of},
@@ -2186,7 +2187,9 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             Action::MemberPurged(_)
             | Action::ContentPruned(_)
             | Action::ChannelSlowModeSet(_)
-            | Action::NewMemberWaitSet(_),
+            | Action::NewMemberWaitSet(_)
+            | Action::MemberTimedOut(_)
+            | Action::SpaceJoinGuardSet(_),
             _,
         ) if effective => {
             if let Some(moderation) = moderation_record(ctx, node) {
@@ -2746,6 +2749,21 @@ fn moderation_record(ctx: &Ctx<'_>, node: NodeId) -> Option<ModerationRecord> {
             setting: setting(set.seconds),
         },
         Action::NewMemberWaitSet(set) => ModerationRecord::NewMemberWait(setting(set.minutes)),
+        Action::MemberTimedOut(timeout) => ModerationRecord::Timeout {
+            subject_account_id: timeout.subject_account_id,
+            timeout: ModerationTimeout {
+                operation_id,
+                created_at_ms,
+                until_ms: timeout.until_ms,
+            },
+        },
+        Action::SpaceJoinGuardSet(guard) => ModerationRecord::JoinGuard(JoinGuardVersion {
+            operation_id,
+            created_at_ms,
+            lockdown: guard.lockdown,
+            max_joins: guard.max_joins,
+            per_minutes: guard.per_minutes,
+        }),
         _ => return None,
     })
 }

@@ -718,6 +718,8 @@ pub(super) fn action_kind(
         Action::LossVoided(_) => "LossVoided",
         Action::ChannelSlowModeSet(_) => "ChannelSlowModeSet",
         Action::NewMemberWaitSet(_) => "NewMemberWaitSet",
+        Action::MemberTimedOut(_) => "MemberTimedOut",
+        Action::SpaceJoinGuardSet(_) => "SpaceJoinGuardSet",
         Action::JoinLinkCreated(_) => "JoinLinkCreated",
         Action::JoinLinkRevoked(_) => "JoinLinkRevoked",
         Action::SpaceSoundAdded(_) => "SpaceSoundAdded",

@@ -22,12 +22,32 @@
 //! - **New-member wait** (`NEW_MEMBER_WAIT_SET`, decision D7): a create
 //!   signed less than the wait in force after its incarnation's join -- the
 //!   later of its invite's and its acceptance's signed times.
+//! - **Timeout** (`MEMBER_TIMED_OUT`, moderation pack 2026-11-27): a create
+//!   of the subject signed before the `until_ms` of the timeout version in
+//!   force for it -- the latest of the subject's versions that was signed no
+//!   later than the create plus the skew, or that the create's lane anchor
+//!   holds. A version with `until_ms` 0 lifts it. See "Timeouts" below.
 //! - **Rate limit** (decision D3): a create whose author's previous
 //!   [`SPACE_MESSAGE_RATE_LIMIT_CREATES`] creates in the channel, merged
 //!   across its devices in signed-time order, all lie within
 //!   [`SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS`] before it.
 //! - **Lane times**: a create signed earlier than its predecessor in its
 //!   lane chain.
+//!
+//! # Timeouts
+//!
+//! A timeout is neither a loss nor a removal: its subject keeps its
+//! membership, roles and reading, so ADR 0066's loss rule does not apply
+//! and nothing is marked "arrived after removal". It is judged by the
+//! create's signed time as slow mode and the new-member wait are, with one
+//! causal addition, as a purge is: a create whose lane anchor already held a
+//! timeout version had seen it, so a timed-out author cannot sign a time
+//! before the version to escape it once its device holds it. A backdated
+//! create -- a modified client claiming a time before the timeout reached it,
+//! from an anchor that does not hold it -- stands, as its chain time allows
+//! (ADR 0066 "Open"); a moderator can still delete it. A timed-out member's
+//! reactions, poll votes, voice and app writes are refused by the same
+//! version in force ([`SpaceModeration::timeout_until_at`]).
 //!
 //! Every rule binds every create alike. A create at a lane position no anchor
 //! covers has no effect before any of them (P-SPACE-AUTHZ section 1, the
@@ -60,6 +80,8 @@ pub enum ModerationCover {
     RateLimited,
     SlowMode,
     NewMemberWait,
+    /// The `MEMBER_TIMED_OUT` version in force for the create.
+    TimedOut(RoomOperationId),
 }
 
 /// One effective `MEMBER_PURGED` of one subject.
@@ -116,6 +138,48 @@ pub fn prune_cutoff_allowed(before_ms: u64, signed_at_ms: u64) -> bool {
     before_ms <= signed_at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
 }
 
+/// One effective `MEMBER_TIMED_OUT` version of one subject: its subject
+/// may not post before `until_ms`; 0 lifts an earlier version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModerationTimeout {
+    pub operation_id: RoomOperationId,
+    pub created_at_ms: u64,
+    pub until_ms: u64,
+}
+
+impl ModerationTimeout {
+    /// Whether it covers a create signed at `created_at_ms`.
+    #[must_use]
+    pub fn covers(&self, created_at_ms: u64) -> bool {
+        created_at_ms < self.until_ms
+    }
+}
+
+/// Whether a timeout signed at `signed_at_ms` may end at `until_ms`: a lift
+/// (0), or no later than [`MEMBER_TIMEOUT_MAX_MS`] after its own signed time
+/// plus the allowed skew. Both the evaluator and the fold refuse a later one.
+///
+/// [`MEMBER_TIMEOUT_MAX_MS`]: hub_core::limits::MEMBER_TIMEOUT_MAX_MS
+#[must_use]
+pub fn timeout_until_allowed(until_ms: u64, signed_at_ms: u64) -> bool {
+    until_ms
+        <= signed_at_ms
+            .saturating_add(hub_core::limits::MEMBER_TIMEOUT_MAX_MS)
+            .saturating_add(ALLOWED_CLOCK_SKEW_MS)
+}
+
+/// One effective `SPACE_JOIN_GUARD_SET` version: the Space's lockdown and
+/// join rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JoinGuardVersion {
+    pub operation_id: RoomOperationId,
+    pub created_at_ms: u64,
+    pub lockdown: bool,
+    /// Link joins admitted at once per window; 0 for no rate.
+    pub max_joins: u32,
+    pub per_minutes: u32,
+}
+
 /// One effective version of a setting: slow mode's seconds or the
 /// new-member wait's minutes, 0 for off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +205,11 @@ pub enum ModerationRecord {
         setting: ModerationSetting,
     },
     NewMemberWait(ModerationSetting),
+    Timeout {
+        subject_account_id: AccountId,
+        timeout: ModerationTimeout,
+    },
+    JoinGuard(JoinGuardVersion),
 }
 
 /// Every effective moderation record of a Space, by what it binds, each
@@ -152,6 +221,8 @@ pub struct SpaceModeration {
     prunes: BTreeMap<RoomChannelId, Vec<ModerationPrune>>,
     slow_modes: BTreeMap<RoomChannelId, Vec<ModerationSetting>>,
     waits: Vec<ModerationSetting>,
+    timeouts: BTreeMap<AccountId, Vec<ModerationTimeout>>,
+    join_guards: Vec<JoinGuardVersion>,
 }
 
 impl SpaceModeration {
@@ -182,6 +253,15 @@ impl SpaceModeration {
                     .or_default()
                     .push(*setting),
                 ModerationRecord::NewMemberWait(setting) => moderation.waits.push(*setting),
+                ModerationRecord::Timeout {
+                    subject_account_id,
+                    timeout,
+                } => moderation
+                    .timeouts
+                    .entry(*subject_account_id)
+                    .or_default()
+                    .push(*timeout),
+                ModerationRecord::JoinGuard(version) => moderation.join_guards.push(*version),
             }
         }
         for purges in moderation.purges.values_mut() {
@@ -196,6 +276,12 @@ impl SpaceModeration {
         moderation
             .waits
             .sort_by_key(|setting| (setting.created_at_ms, setting.operation_id));
+        for timeouts in moderation.timeouts.values_mut() {
+            timeouts.sort_by_key(|timeout| (timeout.created_at_ms, timeout.operation_id));
+        }
+        moderation
+            .join_guards
+            .sort_by_key(|version| (version.created_at_ms, version.operation_id));
         moderation
     }
 
@@ -206,6 +292,75 @@ impl SpaceModeration {
             && self.prunes.is_empty()
             && self.slow_modes.is_empty()
             && self.waits.is_empty()
+            && self.timeouts.is_empty()
+            && self.join_guards.is_empty()
+    }
+
+    /// Every effective timeout version of `account_id`, oldest first.
+    #[must_use]
+    pub fn timeouts_of(&self, account_id: AccountId) -> &[ModerationTimeout] {
+        self.timeouts.get(&account_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every account with an effective timeout version, with its latest one.
+    pub fn latest_timeouts(&self) -> impl Iterator<Item = (AccountId, &ModerationTimeout)> + '_ {
+        self.timeouts
+            .iter()
+            .filter_map(|(account_id, versions)| Some((*account_id, versions.last()?)))
+    }
+
+    /// When `account_id`'s timeout in force at `at_ms` ends -- the latest of
+    /// its versions signed no later than `at_ms` plus the skew -- if it is
+    /// timed out then: what a reaction, a vote, voice and app writes, and an
+    /// honest composer read, by the action's signed time or the clock.
+    #[must_use]
+    pub fn timeout_until_at(&self, account_id: AccountId, at_ms: u64) -> Option<u64> {
+        let bound = at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
+        self.timeouts_of(account_id)
+            .iter()
+            .take_while(|timeout| timeout.created_at_ms <= bound)
+            .last()
+            .filter(|timeout| timeout.covers(at_ms))
+            .map(|timeout| timeout.until_ms)
+    }
+
+    /// The timeout version covering `account_id`'s create signed at
+    /// `created_at_ms`, if one does (see the module doc's "Timeouts"): the
+    /// newest version signed no later than the create plus the skew, or one
+    /// the create's anchor holds (`anchor_holds`, read only for versions
+    /// signed later than that), when it covers the create.
+    pub fn timeout_covering<E>(
+        &self,
+        account_id: AccountId,
+        created_at_ms: u64,
+        mut anchor_holds: impl FnMut(RoomOperationId) -> Result<bool, E>,
+    ) -> Result<Option<RoomOperationId>, E> {
+        let bound = created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
+        for timeout in self.timeouts_of(account_id).iter().rev() {
+            if timeout.created_at_ms <= bound || anchor_holds(timeout.operation_id)? {
+                return Ok(timeout
+                    .covers(created_at_ms)
+                    .then_some(timeout.operation_id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The join guard in force for a record signed at `at_ms`: the latest
+    /// version signed no later than `at_ms` plus the skew.
+    #[must_use]
+    pub fn join_guard_at(&self, at_ms: u64) -> Option<&JoinGuardVersion> {
+        let bound = at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
+        self.join_guards
+            .iter()
+            .take_while(|version| version.created_at_ms <= bound)
+            .last()
+    }
+
+    /// The current join guard, the latest version.
+    #[must_use]
+    pub fn join_guard(&self) -> Option<&JoinGuardVersion> {
+        self.join_guards.last()
     }
 
     /// Every account with an effective purge, with its purges, oldest

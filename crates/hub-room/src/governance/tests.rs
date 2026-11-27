@@ -11727,6 +11727,8 @@ mod cutoff_chain_tests;
 mod ban_invite_tests;
 #[path = "checkpoint_fork_tests.rs"]
 mod checkpoint_fork_tests;
+#[path = "moderation_pack_tests.rs"]
+mod moderation_pack_tests;
 #[path = "ownership_handover_tests.rs"]
 mod ownership_handover_tests;
 #[path = "ownership_loop_tests.rs"]

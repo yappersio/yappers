@@ -3220,6 +3220,18 @@ impl GovernanceState {
         self.joined_at.get(&membership).copied()
     }
 
+    /// How many incarnations joined at or after `since_ms`, counting no
+    /// further than `cap` (moderation pack, the join rate): a link device's
+    /// read before it admits a join, never per event.
+    #[must_use]
+    pub fn joins_since(&self, since_ms: u64, cap: usize) -> usize {
+        self.joined_at
+            .values()
+            .filter(|joined| **joined >= since_ms)
+            .take(cap)
+            .count()
+    }
+
     /// Whether an effective approval in `channel_id` names the message
     /// revision `revision_operation_id` (test round 1, T34).
     #[must_use]

@@ -241,3 +241,122 @@ fn two_arrival_orders_give_the_same_verdicts() {
     assert!(!forward.is_empty());
     assert!(SpaceModeration::default().is_empty());
 }
+
+fn timeout(byte: u8, created_at_ms: u64, until_ms: u64) -> ModerationRecord {
+    ModerationRecord::Timeout {
+        subject_account_id: SUBJECT,
+        timeout: ModerationTimeout {
+            operation_id: id(byte),
+            created_at_ms,
+            until_ms,
+        },
+    }
+}
+
+/// Moderation pack: a timeout covers its subject's creates signed while it
+/// is in force -- from its signed time less the skew until its end -- and
+/// none before or after it, whatever order the versions came in; a lift
+/// ends it early, and what was signed during it stays covered.
+#[test]
+fn a_timeout_covers_what_its_subject_signs_while_it_is_in_force() {
+    let at = 10_000_000;
+    let until = at + 3_600_000;
+    let lift_at = at + 1_200_000;
+    for records in [
+        vec![timeout(1, at, until), timeout(2, lift_at, 0)],
+        vec![timeout(2, lift_at, 0), timeout(1, at, until)],
+    ] {
+        let moderation = SpaceModeration::from_records(&records);
+        let covered = |signed| {
+            moderation
+                .timeout_covering(SUBJECT, signed, not_held)
+                .unwrap()
+        };
+        // Before: signed earlier than the timeout less the skew.
+        assert_eq!(covered(at - ALLOWED_CLOCK_SKEW_MS - 1), None);
+        // During, the skew included.
+        assert_eq!(covered(at - ALLOWED_CLOCK_SKEW_MS), Some(id(1)));
+        assert_eq!(covered(at + 60_000), Some(id(1)));
+        // After the lift (and within its skew) nothing is covered.
+        assert_eq!(covered(lift_at - ALLOWED_CLOCK_SKEW_MS), None);
+        assert_eq!(covered(lift_at + 1), None);
+        assert_eq!(
+            moderation.timeout_until_at(SUBJECT, at + 60_000),
+            Some(until)
+        );
+        assert_eq!(moderation.timeout_until_at(SUBJECT, lift_at + 1), None);
+        let other = AccountId::from_bytes([3; 32]);
+        assert_eq!(
+            moderation
+                .timeout_covering(other, at + 60_000, not_held)
+                .unwrap(),
+            None
+        );
+    }
+    // Without a lift, it ends at its end.
+    let moderation = SpaceModeration::from_records(&[timeout(1, at, until)]);
+    let covered = |signed| {
+        moderation
+            .timeout_covering(SUBJECT, signed, not_held)
+            .unwrap()
+    };
+    assert_eq!(covered(until - 1), Some(id(1)));
+    assert_eq!(covered(until), None);
+    assert_eq!(moderation.timeout_until_at(SUBJECT, until), None);
+}
+
+/// A create backdated before the timeout stands, unless its lane anchor
+/// held the timeout: its author had seen it.
+#[test]
+fn a_backdated_create_escapes_a_timeout_only_if_its_anchor_did_not_hold_it() {
+    let at = 10_000_000;
+    let moderation = SpaceModeration::from_records(&[timeout(1, at, at + 600_000)]);
+    let backdated = at - ALLOWED_CLOCK_SKEW_MS - 60_000;
+    assert_eq!(
+        moderation
+            .timeout_covering(SUBJECT, backdated, not_held)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        moderation
+            .timeout_covering(SUBJECT, backdated, |_| Ok::<_, Infallible>(true))
+            .unwrap(),
+        Some(id(1))
+    );
+}
+
+/// A timeout may end at most a week after it was signed, the skew included;
+/// a lift always may.
+#[test]
+fn a_timeout_ends_within_a_week_of_its_signing() {
+    let at = 10_000_000;
+    let week = hub_core::limits::MEMBER_TIMEOUT_MAX_MS;
+    assert!(timeout_until_allowed(0, at));
+    assert!(timeout_until_allowed(at + week + ALLOWED_CLOCK_SKEW_MS, at));
+    assert!(!timeout_until_allowed(
+        at + week + ALLOWED_CLOCK_SKEW_MS + 1,
+        at
+    ));
+}
+
+/// The join guard in force for a record is the latest version signed no
+/// later than it plus the skew.
+#[test]
+fn the_join_guard_in_force_is_the_latest_signed_before_the_record() {
+    let guard = |byte, created_at_ms, lockdown| {
+        ModerationRecord::JoinGuard(JoinGuardVersion {
+            operation_id: id(byte),
+            created_at_ms,
+            lockdown,
+            max_joins: 0,
+            per_minutes: 0,
+        })
+    };
+    let moderation =
+        SpaceModeration::from_records(&[guard(2, 20_000_000, false), guard(1, 10_000_000, true)]);
+    assert!(moderation.join_guard_at(9_000_000).is_none());
+    assert!(moderation.join_guard_at(15_000_000).unwrap().lockdown);
+    assert!(!moderation.join_guard_at(20_000_000).unwrap().lockdown);
+    assert!(!moderation.join_guard().unwrap().lockdown);
+}

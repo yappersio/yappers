@@ -5382,6 +5382,39 @@ impl<'a> Ctx<'a> {
             && self.graph.ancestor(top, top_record.seq() - record.seq()) == Some(node)
     }
 
+    /// Moderation pack: whether the latest effective join guard in `at`'s
+    /// causal past -- what its issuer had seen -- has the Space in lockdown.
+    /// Issuers do not write the guard's subject, so reachability selects
+    /// their past; a Space without a guard reads nothing.
+    fn locked_down(&self, at: NodeId) -> bool {
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinGuard.code());
+        let all: Vec<_> = self
+            .effective_of(subject)
+            .filter_map(|node| match &self.record(node).action {
+                Action::SpaceJoinGuardSet(set) => Some((node, set.lockdown)),
+                _ => None,
+            })
+            .collect();
+        // A Space that never locked down walks nothing.
+        if !all.iter().any(|(_, lockdown)| *lockdown) {
+            return false;
+        }
+        let guards: Vec<_> = all
+            .into_iter()
+            .filter(|(node, _)| self.graph.reaches(at, *node))
+            .collect();
+        guards
+            .iter()
+            .filter(|(node, _)| {
+                !guards
+                    .iter()
+                    .any(|(other, _)| self.dominates(*other, subject, *node))
+            })
+            .max_by_key(|(node, _)| self.conflict_key(*node))
+            .is_some_and(|(_, lockdown)| *lockdown)
+    }
+
     fn group_approval_required(&self, at: NodeId) -> bool {
         let Some(genesis) = self.genesis() else {
             return false;
@@ -5470,6 +5503,11 @@ impl<'a> Ctx<'a> {
                     if !approval.is_effective() {
                         return Ok(approval);
                     }
+                }
+                // Moderation pack: an issuer that had seen the Space's
+                // lockdown admits nobody.
+                if verdict.is_effective() && self.locked_down(node) {
+                    return Ok(no_effect(Reason::SpaceLockedDown));
                 }
                 match invite.ext.link {
                     Some(link) if verdict.is_effective() => self.link_admits(node, link),
@@ -5772,6 +5810,12 @@ impl<'a> Ctx<'a> {
                 node,
                 RoomPermissions::MANAGE_SPACE,
                 Reason::NewMemberWaitPermissionDenied,
+            ),
+            Action::MemberTimedOut(timeout) => self.timed_out(node, timeout),
+            Action::SpaceJoinGuardSet(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SPACE,
+                Reason::JoinGuardPermissionDenied,
             ),
             Action::GovernanceCheckpoint(checkpoint) => {
                 self.governance_checkpoint(node, checkpoint)
@@ -7709,6 +7753,44 @@ impl<'a> Ctx<'a> {
         }
         if self.owner_facing(node, subject) {
             return Ok(no_effect(Reason::OwnerCannotBePurged));
+        }
+        if !verdict.is_effective() || standing.owner {
+            return Ok(verdict);
+        }
+        if self.subject_is_admin(node, subject) || self.admin_racing(node, subject) {
+            return Ok(no_effect(Reason::PrivilegedSubject));
+        }
+        Ok(verdict)
+    }
+
+    /// A member's timeout (moderation pack, 2026-11-27): its author needs
+    /// `moderate_members`, it may end no later than a week after it was
+    /// signed, and it follows the role order a purge follows -- one facing
+    /// the owner has no effect, nor has one of an Admin by anyone but the
+    /// owner.
+    fn timed_out(
+        &self,
+        node: NodeId,
+        timeout: &hub_core::room_moderation_controls::RoomMemberTimedOutAction,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        if !crate::content_moderation::timeout_until_allowed(
+            timeout.until_ms,
+            self.record(node).body().created_at_ms,
+        ) {
+            return Ok(reject(Reason::TimeoutTooLong));
+        }
+        let subject = timeout.subject_account_id;
+        let standing = self.standing(node)?;
+        let verdict = standing.verdict(
+            RoomPermissions::MODERATE_MEMBERS,
+            Reason::TimeoutPermissionDenied,
+        );
+        if !verdict.is_admitted() {
+            return Ok(verdict);
+        }
+        if self.owner_facing(node, subject) {
+            return Ok(no_effect(Reason::OwnerCannotBeTimedOut));
         }
         if !verdict.is_effective() || standing.owner {
             return Ok(verdict);

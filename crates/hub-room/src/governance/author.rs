@@ -245,7 +245,10 @@ fn draft_writes(
             field: ChannelField::PermissionSync,
         }],
         Action::GovernanceCheckpoint(_) => vec![super::subject::checkpoint_subject(channel)],
-        Action::MemberPurged(_) | Action::ContentPruned(_) | Action::LossVoided(_) => Vec::new(),
+        Action::MemberPurged(_)
+        | Action::ContentPruned(_)
+        | Action::LossVoided(_)
+        | Action::MemberTimedOut(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![SubjectKey::ChannelField {
             channel_id: in_channel()?,
             field: ChannelField::SlowMode,
@@ -255,6 +258,7 @@ fn draft_writes(
             field: ChannelField::App,
         }],
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
+        Action::SpaceJoinGuardSet(_) => vec![SubjectKey::SpaceField(SpaceField::JoinGuard)],
         Action::SpaceSoundUpdated(update) => vec![SubjectKey::Sound(update.sound_id)],
         Action::SpaceSoundRemoved(removal) => vec![SubjectKey::Sound(removal.sound_id)],
         // A build never authors what it does not know.
@@ -533,6 +537,10 @@ fn draft_reads(
             membership.map(SubjectKey::Admin).into_iter().collect()
         }
         Action::MemberPurged(purge) => latest_membership(ctx, purge.subject_account_id)
+            .map(SubjectKey::Admin)
+            .into_iter()
+            .collect(),
+        Action::MemberTimedOut(timeout) => latest_membership(ctx, timeout.subject_account_id)
             .map(SubjectKey::Admin)
             .into_iter()
             .collect(),

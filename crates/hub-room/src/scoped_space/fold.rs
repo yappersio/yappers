@@ -3618,6 +3618,22 @@ fn authorize_governance(
             RoomPermissions::MANAGE_SPACE,
             ScopedRejectReason::NewMemberWaitPermissionDenied,
         ),
+        DecodedRoomScopedControlAction::MemberTimedOut(action) => {
+            if !crate::content_moderation::timeout_until_allowed(
+                action.until_ms,
+                operation.unsigned.id_body.created_at_ms,
+            ) {
+                ScopedAuthorization::Reject(ScopedRejectReason::TimeoutTooLong)
+            } else {
+                authorize_member_timed_out(state, operation, action.subject_account_id)
+            }
+        }
+        DecodedRoomScopedControlAction::SpaceJoinGuardSet(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_SPACE,
+            ScopedRejectReason::JoinGuardPermissionDenied,
+        ),
         DecodedRoomScopedControlAction::SpaceSoundAdded(_) => require_permission(
             state,
             operation,
@@ -3949,6 +3965,9 @@ fn authorize_target_invite_created(
     if permission != ScopedAuthorization::Admit {
         return permission;
     }
+    if locked_down_at(state, operation) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::SpaceLockedDown);
+    }
     if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
         && let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite)) =
             decode_room_scoped_control_action(operation)
@@ -3957,6 +3976,47 @@ fn authorize_target_invite_created(
         return group_link_admits(state, operation, link);
     }
     permission
+}
+
+/// Moderation pack: whether the latest effective join guard in
+/// `operation`'s causal past has the Space in lockdown, as
+/// `Ctx::locked_down` reads it.
+fn locked_down_at(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> bool {
+    let past = causal_past(state, operation);
+    let guards: Vec<_> = state
+        .admitted
+        .iter()
+        .filter(|(id, _)| past.contains(id) && state.is_effective(**id))
+        .filter_map(
+            |(id, record)| match decode_room_scoped_control_action(record).ok()? {
+                DecodedRoomScopedControlAction::SpaceJoinGuardSet(set) => {
+                    Some((*id, record, set.lockdown))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    guards
+        .iter()
+        .filter(|(id, _, _)| {
+            !guards
+                .iter()
+                .any(|(other, record, _)| other != id && causal_past(state, record).contains(id))
+        })
+        .max_by_key(|(id, record, _)| {
+            (
+                if state.owned_link(record).is_ok() {
+                    2
+                } else if author_is_admin(state, record) {
+                    1
+                } else {
+                    0
+                },
+                record.unsigned.id_body.created_at_ms,
+                *id,
+            )
+        })
+        .is_some_and(|(_, _, lockdown)| *lockdown)
 }
 
 fn authorize_target_invite_accepted(
@@ -5321,6 +5381,39 @@ fn authorize_member_purged(
     if admin_seen_at(state, &place, action.subject_account_id)
         || admin_racing_at(state, &place, action.subject_account_id)
     {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    verdict
+}
+
+/// A member's timeout (moderation pack): `moderate_members`, and the role
+/// order a purge follows ([`authorize_member_purged`]).
+fn authorize_member_timed_out(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+) -> ScopedAuthorization {
+    let verdict = require_permission(
+        state,
+        operation,
+        RoomPermissions::MODERATE_MEMBERS,
+        ScopedRejectReason::TimeoutPermissionDenied,
+    );
+    if !matches!(
+        verdict,
+        ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_)
+    ) {
+        return verdict;
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    if state.owner_facing(&place, subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBeTimedOut);
+    }
+    let by_owner = state.owned_link(operation).is_ok();
+    if verdict != ScopedAuthorization::Admit || by_owner {
+        return verdict;
+    }
+    if admin_seen_at(state, &place, subject) || admin_racing_at(state, &place, subject) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     verdict
@@ -9286,6 +9379,8 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::ContentPruned(_)
         | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
+        | DecodedRoomScopedControlAction::MemberTimedOut(_)
+        | DecodedRoomScopedControlAction::SpaceJoinGuardSet(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }

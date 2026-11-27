@@ -641,6 +641,21 @@ pub enum ScopedRejectReason {
     AppModeChangeDenied,
     #[error("issuer lacks manage_space permission for the new-member wait")]
     NewMemberWaitPermissionDenied,
+    /// Moderation pack (2026-11-27): a timeout needs `moderate_members`.
+    #[error("issuer lacks moderate_members permission for a timeout")]
+    TimeoutPermissionDenied,
+    #[error("the owner the timeout had seen cannot be timed out")]
+    OwnerCannotBeTimedOut,
+    /// A timeout may end no later than `MEMBER_TIMEOUT_MAX_MS` after its own
+    /// signed time plus the allowed clock skew.
+    #[error("the timeout ends later than the longest timeout after it was signed")]
+    TimeoutTooLong,
+    #[error("issuer lacks manage_space permission for the join guard")]
+    JoinGuardPermissionDenied,
+    /// Moderation pack: an invite whose issuer had seen the Space's lockdown
+    /// admits nobody.
+    #[error("the invite was signed while the Space was not accepting new members")]
+    SpaceLockedDown,
     /// 6e E1: a link invite or revocation names no join link of this room
     /// its record had seen.
     #[error("the join link the record names is no link its record had seen")]
@@ -759,6 +774,8 @@ impl ScopedRejectReason {
                 | Self::SlowModePermissionDenied
                 | Self::InstallAppPermissionDenied
                 | Self::NewMemberWaitPermissionDenied
+                | Self::TimeoutPermissionDenied
+                | Self::JoinGuardPermissionDenied
                 | Self::SoundPermissionDenied
         )
     }
