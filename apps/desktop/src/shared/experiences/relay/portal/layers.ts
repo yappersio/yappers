@@ -42,7 +42,7 @@ const PAPER = "#f2f4ec";
 const TEXT_1 = "#edf0e6";
 const TEXT_2 = "#a7ad9d";
 const TEXT_3 = "#878e81";
-const LINE_1 = "rgba(233, 240, 220, 0.075)";
+const RAIL = "rgba(233, 240, 220, 0.24)";
 const SCANLINE = "rgba(0, 0, 0, 0.32)";
 const HALFTONE_DOT = "rgba(0, 0, 0, 0.275)";
 const VIGNETTE_EDGE = "rgba(0, 0, 0, 0.45)";
@@ -51,13 +51,10 @@ const EDGE =
   "linear-gradient(90deg, rgba(212, 255, 0, 0), rgba(212, 255, 0, 0.22) 44%, #d4ff00 48.5%, #f4ffb8 50%, #d4ff00 51.5%, rgba(212, 255, 0, 0.22) 56%, rgba(212, 255, 0, 0))";
 export const BAND = "repeating-linear-gradient(135deg, #d4ff00 0 17px, #070806 17px 34px)";
 const BAND_EDGE = "inset 5px 0 0 #050604, inset -5px 0 0 #050604";
-const ROUTE = "linear-gradient(90deg, #ff5a1f, #d4ff00)";
-const PACKET = "#ffffff";
-const PACKET_GLOW = "0 0 12px #ffffff";
+const DOT_GLOW = "0 0 12px rgba(212, 255, 0, 0.55)";
+const DOT_PX = 9;
 
-const FONT_DISPLAY = "var(--hub-font-display)";
 const FONT_MONO = "var(--hub-font-mono)";
-const FONT_UI = "var(--hub-font-ui)";
 
 /** Canvas scales: the colour pictures at most 1x, the duotones and slices at most 0.5x. */
 const COLOUR_SCALE = 1;
@@ -69,8 +66,6 @@ const HALFTONE_PX = 4;
 const GRAIN_OPACITY = 0.08;
 /** The grain tile's side, baked once in the effects worker and repeated. */
 const GRAIN_TILE_PX = 180;
-/** The dotted leaders of the HUD log rows. */
-const LEADERS = " ..................";
 
 /** The words of the pack in the document's language (the portal runs outside React). */
 function relayText(doc: Document): MessageCatalog["experienceRelay"] {
@@ -525,12 +520,9 @@ function bottomClip(doc: Document): { outer: HTMLElement; inner: HTMLElement } {
 export interface JumpText {
   fromCode: string;
   toCode: string;
-  fromLabel: string;
   toLabel: string;
-  fromIndex: string | null;
-  toIndex: string | null;
-  fromMembers: number | null;
-  toMembers: number | null;
+  /** A route on this device (the onboarding handoff): "Local · encrypted". */
+  local: boolean;
 }
 
 export interface JumpLayers {
@@ -546,7 +538,6 @@ export interface JumpLayers {
   srcDuo: HTMLElement;
   /** The orange duotone's slice poses (`SLICE_POSES`), stepped by `translateY`. */
   srcSprite: HTMLCanvasElement;
-  fromHud: HTMLElement;
   dduo: SlidingWindow;
   dduoZoom: HTMLElement;
   dstSprite: HTMLCanvasElement;
@@ -558,10 +549,11 @@ export interface JumpLayers {
   blocks: HTMLElement[];
   slashes: HTMLElement[];
   scan: SlidingWindow;
-  toHud: HTMLElement;
   hud: HTMLElement;
-  packet: HTMLElement;
-  logLines: Array<{ outer: HTMLElement; inner: HTMLElement }>;
+  route: HTMLElement;
+  routeDot: HTMLElement;
+  /** How far the dot travels along its rail, in px. */
+  routeTravel: number;
   prog: HTMLElement;
   fill: { outer: HTMLElement; inner: HTMLElement };
   /** Redraws the departing (`source`) or arriving place once a late world bake lands. */
@@ -577,6 +569,8 @@ interface JumpLayerOptions {
   slashes: ReadonlyArray<{ y: number; w: number; h: number }>;
   /** The baked grain tile, when it is ready. */
   grain: ImageBitmap | null;
+  /** System or app reduced motion: the route line shows whole and still. */
+  reducedMotion: boolean;
 }
 
 function micro(size = 9.5): Style {
@@ -602,38 +596,104 @@ function slashed(doc: Document, pieces: readonly (string | HTMLElement)[], style
   return label;
 }
 
-function codeBlock(
+/**
+ * The centred route line: both codes in the mono display face, a thin rail
+ * with the signal dot and its arrowhead between them, and the caption under
+ * it. The dot travels the rail in phase A (unless motion is reduced, where
+ * the whole line shows at once).
+ */
+export function buildRouteLine(
   doc: Document,
-  part: "from" | "to",
-  label: readonly (string | HTMLElement)[],
-  code: string,
-  name: string,
-  facts: string | null,
-  align: "start" | "end",
-  bottom: number,
-  codeStyle: Style,
-): HTMLElement {
+  geometry: JumpGeometry,
+  text: JumpText,
+  copy: MessageCatalog["experienceRelay"],
+  reducedMotion: boolean,
+): { block: HTMLElement; dot: HTMLElement; travel: number } {
+  const { area } = geometry;
+  const gap = Math.round(Math.max(12, Math.min(22, area.w * 0.016)));
+  const railWidth = Math.round(Math.max(64, Math.min(220, area.w * 0.16)));
+  const codeSize = Math.round(Math.min(96, Math.max(34, area.w / (text.fromCode.length + text.toCode.length + 3))));
+  const travel = railWidth - DOT_PX;
   const block = el(
     doc,
     "div",
     {
       position: "absolute",
-      bottom: `${bottom}px`,
-      [align === "start" ? "left" : "right"]: "34px",
-      textAlign: align === "start" ? "left" : "right",
-      font: `400 13.5px/1.4 ${FONT_UI}`,
-      opacity: "0",
+      left: "50%",
+      top: "50%",
+      transform: "translate(-50%, -50%)",
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      gap: `${Math.round(gap * 0.8)}px`,
+      padding: `${Math.round(gap * 1.2)}px ${Math.round(gap * 1.4)}px`,
+      background: PANEL,
+      maxWidth: `calc(100% - ${gap * 2}px)`,
+      boxSizing: "border-box",
+      whiteSpace: "nowrap",
     },
-    part,
+    "route",
   );
-  const tag: Style = { display: "inline-block", padding: "6px 8px 5px", background: INK, color: TEXT_1, ...micro() };
-  const big = el(doc, "div", { font: `700 176px/.78 ${FONT_DISPLAY}`, fontStretch: "87.5%", letterSpacing: "-0.005em", padding: "22px 16px 10px", ...codeStyle }, `${part}-code`);
-  big.append(userText(doc, code));
-  const small = el(doc, "div", tag, `${part}-sub`);
-  small.append(userText(doc, name));
-  if (facts !== null) small.append(doc.createTextNode(` \u00b7 ${facts}`));
-  block.append(slashed(doc, label, tag), doc.createElement("br"), big, small);
-  return block;
+  const line = el(doc, "div", { display: "flex", alignItems: "center", gap: `${gap}px`, maxWidth: "100%" });
+  const code = (part: "route-from" | "route-to", value: string): HTMLElement => {
+    const span = el(
+      doc,
+      "span",
+      {
+        color: TEXT_1,
+        font: `700 ${codeSize}px/1 ${FONT_MONO}`,
+        fontVariantLigatures: "none",
+        letterSpacing: "0.02em",
+        flex: "none",
+      },
+      part,
+    );
+    span.append(userText(doc, value));
+    return span;
+  };
+  const rail = el(
+    doc,
+    "span",
+    { position: "relative", width: `${railWidth}px`, height: "1px", background: RAIL, flex: "none" },
+    "route-rail",
+  );
+  const dot = el(
+    doc,
+    "span",
+    {
+      position: "absolute",
+      top: `${-(DOT_PX - 1) / 2}px`,
+      left: "0",
+      width: `${DOT_PX}px`,
+      height: `${DOT_PX}px`,
+      background: LIME,
+      borderRadius: "50%",
+      boxShadow: DOT_GLOW,
+      transform: reducedMotion ? `translateX(${travel / 2}px)` : "none",
+    },
+    "route-dot",
+  );
+  const arrow = el(
+    doc,
+    "span",
+    {
+      position: "absolute",
+      right: "-1px",
+      top: "-5px",
+      width: "0",
+      height: "0",
+      borderTop: "6px solid transparent",
+      borderBottom: "6px solid transparent",
+      borderLeft: `9px solid ${LIME}`,
+    },
+    "route-arrow",
+  );
+  rail.append(dot, arrow);
+  const caption = el(doc, "div", { color: TEXT_2, ...micro(), textAlign: "center" }, "route-caption");
+  caption.append(doc.createTextNode(text.local ? copy.portal.caption.local : copy.portal.caption.peerToPeer));
+  line.append(code("route-from", text.fromCode), rail, code("route-to", text.toCode));
+  block.append(line, caption);
+  return { block, dot, travel };
 }
 
 function barcodeSvg(doc: Document, seed: string, width: number, height: number, colour: string): SVGSVGElement {
@@ -691,18 +751,7 @@ export function buildJumpLayers(
   srcDuo.append(srcSprite);
   departClip.inner.append(srcColour, srcDuo);
   depart.append(departClip.outer);
-  const fromHud = codeBlock(
-    doc,
-    "from",
-    text.fromIndex === null ? [copy.portal.from] : [copy.portal.from, copy.portal.node(text.fromIndex)],
-    text.fromCode,
-    text.fromLabel,
-    text.fromMembers === null ? null : copy.portal.members(text.fromMembers),
-    "start",
-    34,
-    { background: INK, color: ORANGE },
-  );
-  src.content.append(depart, ...(options.quick ? [] : [fromHud]));
+  src.content.append(depart);
 
   // The destination: lime duotone right of the band, colour right of the lime.
   const dduo = slidingWindow(doc, geometry, "right", "destination-duotone");
@@ -720,20 +769,6 @@ export function buildJumpLayers(
   dcolClip.inner.append(colourCanvas(doc, geometry, destination, SCRIM, destinationPainters));
   dcolZoom.append(dcolClip.outer);
   dcol.content.append(dcolZoom);
-
-  // The TO code rides with the arriving place.
-  const toHud = codeBlock(
-    doc,
-    "to",
-    text.toIndex === null ? [copy.portal.to] : [copy.portal.to, copy.portal.node(text.toIndex)],
-    text.toCode,
-    text.toLabel,
-    text.toMembers === null ? null : copy.portal.members(text.toMembers),
-    "end",
-    34,
-    { background: LIME, color: INK },
-  );
-  if (!options.quick) dcol.content.append(toHud);
 
   // The band group: the hazard band, the orange hairline, the lime scan edge and the tape.
   const bandGroup = layer(el(doc, "div", { position: "absolute", top: "-12px", bottom: "-12px", left: "0", width: "0" }, "band-group"));
@@ -812,8 +847,8 @@ export function buildJumpLayers(
   const vignette = layer(el(doc, "div", { ...FILL, opacity: "0" }, "vignette"));
   vignette.append(vignetteCanvas(doc, geometry));
 
-  // The HUD: brackets, the title with the route packet, the log.
-  const hud = layer(el(doc, "div", { ...FILL, opacity: "0" }, "hud"));
+  // The HUD: brackets, the kicker and the centred route line.
+  const hud = layer(el(doc, "div", { ...FILL, opacity: options.reducedMotion ? "1" : "0" }, "hud"));
   const bracket = (corner: "tl" | "tr" | "bl" | "br") => {
     const [v, h] = [corner[0] === "t" ? "top" : "bottom", corner[1] === "l" ? "left" : "right"];
     return el(doc, "i", {
@@ -829,65 +864,12 @@ export function buildJumpLayers(
   };
   hud.append(bracket("tl"), bracket("tr"), bracket("bl"), bracket("br"));
   const title = el(doc, "div", { position: "absolute", top: "34px", left: "34px", padding: "12px 14px", background: PANEL }, "title");
-  const kicker = slashed(doc, copy.portal.kicker, { color: TEXT_2, ...micro() });
-  const route = el(doc, "div", { marginTop: "9px", display: "flex", alignItems: "center", gap: "10px", font: `700 30px/1 ${FONT_DISPLAY}`, fontStretch: "87.5%", letterSpacing: "0.04em" });
-  const routeA = el(doc, "span", { color: ORANGE });
-  routeA.append(userText(doc, text.fromCode));
-  const line = el(doc, "span", { position: "relative", width: "120px", height: "2px", background: ROUTE });
-  const packet = el(doc, "span", { position: "absolute", top: "-4px", left: "0", width: "10px", height: "10px", background: PACKET, boxShadow: PACKET_GLOW });
-  line.append(packet);
-  const routeB = el(doc, "span", { color: LIME });
-  routeB.append(userText(doc, text.toCode));
-  route.append(routeA, line, routeB);
-  title.append(kicker, route);
-
-  const log = el(doc, "ol", {
-    position: "absolute",
-    top: "34px",
-    right: "34px",
-    width: "340px",
-    margin: "0",
-    padding: "12px 14px 10px",
-    listStyle: "none",
-    background: PANEL,
-    color: TEXT_2,
-    font: `500 10.5px/1 ${FONT_MONO}`,
-    letterSpacing: "0.08em",
-    textTransform: "uppercase",
-    fontVariantLigatures: "none",
-  }, "log");
-  const row = (label: string, detail: HTMLElement | string, status: HTMLElement | string, header: boolean, part: string) => {
-    const item = el(doc, header ? "li" : "div", { display: "flex", gap: "10px", height: header ? "20px" : "19px", alignItems: "center", whiteSpace: "nowrap", ...(header ? { borderBottom: `1px solid ${LINE_1}`, marginBottom: "6px", color: TEXT_3 } : {}) }, part);
-    const name = el(doc, "span", { color: TEXT_3, width: "38px", flex: "none" });
-    name.textContent = label;
-    const rest = el(doc, "span", { flex: "1", overflow: "hidden", color: TEXT_3 });
-    rest.append(detail);
-    if (!header) rest.append(doc.createTextNode(LEADERS));
-    const mark = el(doc, "em", { fontStyle: "normal", color: LIME });
-    mark.append(status);
-    item.append(name, rest, mark);
-    return item;
-  };
-  log.append(row(copy.portal.log, `${text.fromCode} \u2192 ${text.toCode}`, "", true, "log-head"));
-  const lines: Array<[string, HTMLElement | string, HTMLElement | string]> = [
-    [copy.portal.from, userText(doc, text.fromLabel), userText(doc, text.fromCode)],
-    [copy.portal.to, userText(doc, text.toLabel), userText(doc, text.toCode)],
-    [copy.portal.route, copy.portal.peerToPeer, copy.portal.local],
-    [copy.portal.open, "", copy.portal.ok],
-  ];
-  // Each row types in through a sliding window (the list item) over the row, which stays in place.
-  const logLines = lines.map(([label, detail, status]) => {
-    const outer = el(doc, "li", { display: "block", overflow: "hidden", height: "19px", transform: "translateX(-100%)" });
-    const inner = row(label, detail, status, false, "log-row");
-    inner.style.transform = "translateX(100%)";
-    outer.append(inner);
-    log.append(outer);
-    return { outer, inner };
-  });
-  hud.append(title, log);
+  title.append(slashed(doc, copy.portal.kicker, { color: TEXT_2, ...micro() }));
+  const route = buildRouteLine(doc, geometry, text, copy, options.reducedMotion);
+  hud.append(title, route.block);
 
   // The progress bar: a barcode filling left to right, "RESOLVING ISTANBUL".
-  const prog = layer(el(doc, "div", { position: "absolute", left: "50%", top: "auto", bottom: "36px", width: "300px", marginLeft: "-150px", padding: "10px 12px 9px", background: PANEL, opacity: "0" }, "progress"));
+  const prog = layer(el(doc, "div", { position: "absolute", left: "50%", top: "auto", bottom: "36px", width: "300px", marginLeft: "-150px", padding: "10px 12px 9px", background: PANEL, opacity: options.reducedMotion ? "1" : "0" }, "progress"));
   const bars = el(doc, "div", { position: "relative", height: "20px" });
   bars.append(barcodeSvg(doc, `prog-${text.toCode}`, 276, 20, TEXT_3));
   const fillOuter = el(doc, "div", { ...FILL, overflow: "hidden", transform: "translateX(-100%)" });
@@ -914,7 +896,6 @@ export function buildJumpLayers(
     srcColour,
     srcDuo,
     srcSprite,
-    fromHud,
     dduo,
     dduoZoom,
     dstSprite,
@@ -925,10 +906,10 @@ export function buildJumpLayers(
     blocks,
     slashes,
     scan,
-    toHud,
     hud,
-    packet,
-    logLines,
+    route: route.block,
+    routeDot: route.dot,
+    routeTravel: route.travel,
     prog,
     fill: { outer: fillOuter, inner: fillInner },
     paintLate(side, key) {

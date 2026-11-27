@@ -4,7 +4,7 @@
 // hard-cuts to its orange duotone with glitch slices; the hazard band sweeps
 // right to left, pulling the sliding windows with it (departing place, the
 // arriving place's lime duotone, then its full colour, which holds over the
-// whole covered area); the HUD logs the jump, slashes streak past, blocks
+// whole covered area); the HUD states the route, slashes streak past, blocks
 // flicker. Phase B (830 to 1150): the HUD fades, the arriving place collapses
 // into the new place card, the scrim lifts and the regions come in. Only
 // transform and opacity animate; the door column and the title bar stay live.
@@ -19,7 +19,6 @@ import type { PortalContext, PortalDirector, PortalRequest, PreparedPortal } fro
 import { baseSpaceCode } from "../../../ui/art/spaceCode";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
 import { bakeWorld, currentWorldTarget, worldKey } from "../../../ui/portal/worldBakeQueue";
-import { doorIndexStore } from "../doorIndex";
 import {
   BAND_KEYS,
   BAND_SKEW_DEG,
@@ -31,9 +30,6 @@ import {
   JUMP_COVER_AT,
   JUMP_MS,
   JUMP_REVEAL_AT,
-  LOG_MS,
-  LOG_STARTS,
-  LOG_STEPS,
   SLASHES,
   SLASH_FROM,
   SLASH_MS,
@@ -172,18 +168,11 @@ function clipTo(clip: { outer: Element; inner: Element }, from: number, to: numb
 }
 
 /** Phase A of the full jump: every layer starts at the shared clock and ends by `revealAt`. */
-export function jumpPhaseA(layers: JumpLayers, geometry: JumpGeometry): LayerAnimation[] {
+export function jumpPhaseA(layers: JumpLayers, geometry: JumpGeometry, reducedMotion = false): LayerAnimation[] {
   const A = JUMP_REVEAL_AT;
   const { bw, lag } = bandMeasures(geometry);
   const card = cardPose(geometry);
   const departEnd = 0.13 * JUMP_MS;
-  const steps = (element: Element, delay: number, from: string, to: string): LayerAnimation[] => [
-    {
-      element,
-      keyframes: [{ transform: from }, { transform: to }],
-      timing: { duration: LOG_MS, delay, easing: `steps(${LOG_STEPS}, end)`, fill: "backwards" },
-    },
-  ];
   return [
     // The scrim is the coverAt clock: it ends exactly at coverAt and holds.
     animate(
@@ -260,17 +249,21 @@ export function jumpPhaseA(layers: JumpLayers, geometry: JumpGeometry): LayerAni
       ],
       A,
     ),
-    // The HUD.
-    ...[layers.hud, layers.prog, layers.fromHud, layers.toHud].map((element) => hudIn(element, A)),
-    animate(
-      layers.packet,
-      [
-        { ms: 0, transform: "translateX(0px)" },
-        { ms: departEnd, easing: EASE.fill, transform: "translateX(0px)" },
-        { ms: A, transform: "translateX(110px)" },
-      ],
-      A,
-    ),
+    // The HUD; under reduced motion it is already whole, with the route dot still.
+    ...(reducedMotion ? [] : [layers.hud, layers.prog].map((element) => hudIn(element, A))),
+    ...(reducedMotion
+      ? []
+      : [
+          animate(
+            layers.routeDot,
+            [
+              { ms: 0, transform: "translateX(0px)" },
+              { ms: departEnd, easing: EASE.fill, transform: "translateX(0px)" },
+              { ms: A, transform: `translateX(${layers.routeTravel}px)` },
+            ],
+            A,
+          ),
+        ]),
     animate(
       layers.fill.outer,
       [
@@ -289,10 +282,6 @@ export function jumpPhaseA(layers: JumpLayers, geometry: JumpGeometry): LayerAni
       ],
       A,
     ),
-    ...layers.logLines.flatMap(({ outer, inner }, index) => [
-      ...steps(outer, LOG_STARTS[index], "translateX(-100%)", "translateX(0%)"),
-      ...steps(inner, LOG_STARTS[index], "translateX(100%)", "translateX(0%)"),
-    ]),
     ...layers.blocks.map((block, index) =>
       animate(
         block,
@@ -337,7 +326,7 @@ export function jumpPhaseB(layers: JumpLayers, geometry: JumpGeometry, regions: 
   const scrimFrom = at(0.748 * JUMP_MS);
   const scrimTo = at(0.92 * JUMP_MS);
   return [
-    ...[layers.hud, layers.prog, layers.fromHud, layers.toHud].map((element) => fadeOut(element, 0, at(899), B)),
+    ...[layers.hud, layers.prog].map((element) => fadeOut(element, 0, at(899), B)),
     fadeOut(layers.scrim, scrimFrom, scrimTo, B),
     fadeOut(layers.vignette, scrimFrom, scrimTo, B),
     // The lime duotone steps out under the colour at 851 ms.
@@ -392,20 +381,15 @@ function routeCode(label: string): string {
   return [...label].length <= ROUTE_CODE_MAX ? label : baseSpaceCode(label) || label;
 }
 
-/** The HUD's words: codes, names, the doors' indices ("NODE 01", by Space id) and the facts the backend reported. */
+/** The route line's words: both codes, the arriving name and whether the route stays on this device. */
 export function jumpText(req: PortalRequest): JumpText {
-  const { indices, current } = doorIndexStore.getState();
-  const leavingSpace = req.from.code !== undefined;
-  const toSpace = req.arrivalKey.startsWith("space:") ? req.arrivalKey.slice("space:".length) : null;
+  // The onboarding handoff is the one route that never leaves this device.
+  const local = req.kind === "handoff";
   return {
     fromCode: req.from.code ?? routeCode(req.from.label),
     toCode: req.to.code ?? routeCode(req.to.label),
-    fromLabel: req.from.label,
     toLabel: req.to.label,
-    fromIndex: leavingSpace && current !== null ? (indices.get(current) ?? null) : null,
-    toIndex: toSpace === null ? null : (indices.get(toSpace) ?? null),
-    fromMembers: req.from.facts?.members ?? null,
-    toMembers: req.to.facts?.members ?? null,
+    local,
   };
 }
 
@@ -458,13 +442,14 @@ export function createJumpDirector(options: JumpOptions): PortalDirector {
         blocks: BLOCKS,
         slashes: SLASHES,
         grain,
+        reducedMotion: ctx.reducedMotion,
       });
       const stopLate = paintLateBakes(layers, bakes, ready);
       const regions = [...ctx.regions.nav.parts, ...ctx.regions.stage.parts, ...ctx.regions.context.parts];
       const phases: Choreography[] = [];
       return {
         async cover() {
-          const phase = choreograph(jumpPhaseA(layers, geometry), { hold: true });
+          const phase = choreograph(jumpPhaseA(layers, geometry, ctx.reducedMotion), { hold: true });
           phases.push(phase);
           // The first layer is the scrim, whose animation ends at coverAt.
           await phase.animations[0].finished;

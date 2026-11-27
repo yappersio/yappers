@@ -108,6 +108,7 @@ export const quickPortal: PortalDirector = {
       blocks: [],
       slashes: [],
       grain: null,
+      reducedMotion: ctx.reducedMotion,
     });
     const stopLate = paintLateBakes(layers, bakes, ready);
     const regions = [...ctx.regions.nav.parts, ...ctx.regions.stage.parts, ...ctx.regions.context.parts];

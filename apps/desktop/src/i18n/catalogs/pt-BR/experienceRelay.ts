@@ -61,21 +61,13 @@ export const experienceRelayMessages = {
     yourDevice: "seu dispositivo",
   },
   portal: {
-    /** "RELAY JUMP // HOP 01 // PEER TO PEER". */
-    kicker: ["Salto de relay", "Salto 01", "Ponto a ponto"],
-    from: "De",
-    to: "Para",
-    node: (index: string) => `Nó ${index}`,
-    members: (count: number) => {
-      const plural = new Intl.PluralRules("pt-BR");
-      return `${count} ${plural.select(count) === "one" ? "membro" : "membros"}`;
+    /** "RELAY JUMP // HOP 01". */
+    kicker: ["Salto de relay", "Salto 01"],
+    /** The caption under the route line; the local variant for a route on this device. */
+    caption: {
+      peerToPeer: "Ponto a ponto · criptografado",
+      local: "Local · criptografado",
     },
-    log: "Registro",
-    route: "Rota",
-    local: "Local",
-    open: "Abrir",
-    peerToPeer: "Ponto a ponto",
-    ok: "OK",
     /** "RESOLVING ISTANBUL" (the name keeps its own language). */
     resolving: "Resolvendo {name}",
     /** One segment of the tape: "RELAY JUMP > TKY -> IST > HOP 01 > ". */
