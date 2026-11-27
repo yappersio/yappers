@@ -11,7 +11,7 @@ use hub_core::{
         EncryptedMediaDatagramError, MediaControlMessage, decode_encrypted_media_datagram,
         encode_encrypted_media_datagram,
     },
-    bounded::BoundedVec,
+    bounded::{BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
@@ -219,7 +219,72 @@ fn controls() -> Vec<StreamControl> {
                 signature: Ed25519Signature::from_bytes([0x0c; 64]),
             },
         },
+        StreamControl::ControlRequest {
+            track: TrackKind::SCREEN,
+            generation: GENERATION,
+        },
+        StreamControl::ControlPermission {
+            track: TrackKind::SCREEN,
+            permission: ControlPermission {
+                generation: GENERATION,
+                state: ControlPermission::GRANTED,
+                allow_shortcuts: false,
+                controller: Some(peer(0x61)),
+            },
+        },
+        StreamControl::ControlInput {
+            track: TrackKind::SCREEN,
+            input: control_input(1),
+        },
+        StreamControl::ControlRelease {
+            track: TrackKind::SCREEN,
+            generation: GENERATION,
+        },
     ]
+}
+
+/// One input batch of a move, a click, text and Enter.
+fn control_input(sequence: u64) -> ControlInput {
+    let text = |value: &str| BoundedString::new(value.to_owned()).unwrap();
+    ControlInput {
+        generation: GENERATION,
+        sequence,
+        events: BoundedVec::new(vec![
+            ControlEvent {
+                kind: ControlEvent::MOVE,
+                modifiers: 0,
+                x: 32_767,
+                y: 32_767,
+                code: 0,
+                text: text(""),
+            },
+            ControlEvent {
+                kind: ControlEvent::BUTTON_DOWN,
+                modifiers: 0,
+                x: 0,
+                y: 0,
+                code: 1,
+                text: text(""),
+            },
+            ControlEvent {
+                kind: ControlEvent::TEXT,
+                modifiers: 0,
+                x: 0,
+                y: 0,
+                code: 0,
+                text: text("héllo 🖐"),
+            },
+            ControlEvent {
+                kind: ControlEvent::KEY_DOWN,
+                modifiers: 0,
+                x: 0,
+                y: 0,
+                code: ControlKey::ENTER.0,
+                text: text(""),
+            },
+        ])
+        .unwrap(),
+    }
 }
 
 /// A stroke batch of `points` maximal points.
@@ -272,6 +337,148 @@ fn a_maximal_relayed_stroke_batch_stays_small() {
     assert!(
         BoundedVec::<DrawPoint, DRAW_BATCH_MAX_POINTS>::new(std::mem::take(&mut points)).is_err()
     );
+}
+
+/// Remote control's four tags: checked-in golden bytes, and a batch that a
+/// later event kind grows into without a wire change.
+#[test]
+fn remote_control_controls_keep_their_golden_bytes() {
+    // Tag, track, generation 1.
+    assert_eq!(
+        encode_canonical_body(&StreamControl::ControlRequest {
+            track: TrackKind::SCREEN,
+            generation: 1,
+        })
+        .unwrap(),
+        [20, 2, 1]
+    );
+    assert_eq!(
+        encode_canonical_body(&StreamControl::ControlRelease {
+            track: TrackKind::SCREEN,
+            generation: 1,
+        })
+        .unwrap(),
+        [23, 2, 1]
+    );
+    // Tag, track, generation, sequence, one move event: kind, modifiers,
+    // x = 1 (zigzag 2), y = 2 (zigzag 4), button 0 and empty text.
+    assert_eq!(
+        encode_canonical_body(&StreamControl::ControlInput {
+            track: TrackKind::SCREEN,
+            input: ControlInput {
+                generation: 1,
+                sequence: 1,
+                events: BoundedVec::new(vec![ControlEvent {
+                    kind: ControlEvent::MOVE,
+                    modifiers: 0,
+                    x: 1,
+                    y: 2,
+                    code: 0,
+                    text: BoundedString::new(String::new()).unwrap(),
+                }])
+                .unwrap(),
+            },
+        })
+        .unwrap(),
+        [22, 2, 1, 1, 1, 1, 0, 2, 4, 0, 0]
+    );
+    // A granted permission names its controller, and only a granted one may.
+    let peer = peer(1);
+    let mut golden = vec![21, 2, 1, ControlPermission::GRANTED, 0, 1];
+    golden.extend_from_slice(peer.account_id.as_bytes());
+    golden.extend_from_slice(peer.device_id.as_bytes());
+    assert_eq!(
+        encode_canonical_body(&StreamControl::ControlPermission {
+            track: TrackKind::SCREEN,
+            permission: ControlPermission {
+                generation: 1,
+                state: ControlPermission::GRANTED,
+                allow_shortcuts: false,
+                controller: Some(peer),
+            },
+        })
+        .unwrap(),
+        golden
+    );
+    for state in [
+        ControlPermission::AVAILABLE,
+        ControlPermission::DECLINED,
+        ControlPermission::REVOKED,
+        ControlPermission::EXPIRED,
+        ControlPermission::UNAVAILABLE,
+    ] {
+        let permission = ControlPermission {
+            generation: 1,
+            state,
+            allow_shortcuts: false,
+            controller: None,
+        };
+        permission.validate_shape().unwrap();
+        assert_eq!(
+            decode_canonical_body::<StreamControl>(
+                &encode_canonical_body(&StreamControl::ControlPermission {
+                    track: TrackKind::SCREEN,
+                    permission,
+                })
+                .unwrap()
+            )
+            .unwrap(),
+            StreamControl::ControlPermission {
+                track: TrackKind::SCREEN,
+                permission,
+            }
+        );
+    }
+    assert!(ControlKey::ENTER.is_known());
+    assert!(ControlKey::A.is_known() && ControlKey::Z.is_known());
+    assert!(!ControlKey(hub_core::video_media::ControlKey::Z.0 + 1).is_known());
+    // An event kind this build does not know decodes and is ignored later.
+    let mut newer = control_input(1);
+    newer.events = BoundedVec::new(vec![ControlEvent {
+        kind: 0x40,
+        modifiers: 0,
+        x: 0,
+        y: 0,
+        code: 0,
+        text: BoundedString::new(String::new()).unwrap(),
+    }])
+    .unwrap();
+    let encoded = encode_canonical_body(&StreamControl::ControlInput {
+        track: TrackKind::SCREEN,
+        input: newer.clone(),
+    })
+    .unwrap();
+    assert_eq!(
+        decode_canonical_body::<StreamControl>(&encoded).unwrap(),
+        StreamControl::ControlInput {
+            track: TrackKind::SCREEN,
+            input: newer,
+        }
+    );
+    // A control batch stays under its canonical bound.
+    let maximal = ControlInput {
+        generation: u64::MAX,
+        sequence: u64::MAX,
+        events: BoundedVec::new(
+            (0..hub_core::limits::CONTROL_BATCH_MAX_EVENTS)
+                .map(|_| ControlEvent {
+                    kind: ControlEvent::MOVE,
+                    modifiers: 0xff,
+                    x: i32::MIN,
+                    y: i32::MAX,
+                    code: u16::MAX,
+                    text: BoundedString::new(String::new()).unwrap(),
+                })
+                .collect(),
+        )
+        .unwrap(),
+    };
+    let encoded = encode_canonical_body(&StreamControl::ControlInput {
+        track: TrackKind::SCREEN,
+        input: maximal,
+    })
+    .unwrap();
+    assert!(encoded.len() < hub_core::limits::CONTROL_BATCH_BYTES);
 }
 
 fn origin(payload: &[u8]) -> VideoFrameOrigin {
@@ -400,8 +607,8 @@ fn every_stream_control_round_trips_and_keeps_its_bound() {
 #[test]
 fn stream_control_tags_and_codes_are_open() {
     // A tag this build does not know is unknown, never malformed. Tag 8 is
-    // the retired key grant.
-    for tag in [0, 8, 20, 0x7f] {
+    // the retired key grant; 24 is the next tag after remote control.
+    for tag in [0, 8, 24, 0x7f] {
         let mut encoded = encode_canonical_body(&StreamControl::Unsubscribe {
             track: TrackKind::SCREEN,
         })
@@ -642,9 +849,9 @@ fn an_unknown_stream_control_is_unknown_in_every_carrier() {
     // Drop the unsubscribe's tag and track; its unit slot is zero bytes.
     assert_eq!(voice_link_prefix.pop(), Some(2));
     assert_eq!(voice_link_prefix.pop(), Some(2));
-    // Tag 20 with no body, and with one this build cannot read.
+    // Tag 24 with no body, and with one this build cannot read.
     for body in [&[][..], &[0x2a, 0x07][..]] {
-        let mut control = vec![20];
+        let mut control = vec![24];
         control.extend_from_slice(body);
         let mut message = vec![2];
         message.extend_from_slice(&control);
@@ -653,7 +860,7 @@ fn an_unknown_stream_control_is_unknown_in_every_carrier() {
         let unknown = |result: Result<(), CanonicalWireError>| {
             matches!(
                 result,
-                Err(CanonicalWireError::Unknown(UnknownPart::Kind(20)))
+                Err(CanonicalWireError::Unknown(UnknownPart::Kind(24)))
             )
         };
         assert!(unknown(
@@ -798,6 +1005,56 @@ fn stream_controls_reject_what_does_not_fit_the_encoding() {
                 color: 8,
                 stroke: draw_stroke(1),
                 signature: Ed25519Signature::from_bytes([0x0c; 64]),
+            },
+        },
+        StreamControl::ControlRequest {
+            track: TrackKind::SCREEN,
+            generation: 0,
+        },
+        StreamControl::ControlRelease {
+            track: TrackKind::SCREEN,
+            generation: 0,
+        },
+        StreamControl::ControlPermission {
+            track: TrackKind::SCREEN,
+            permission: ControlPermission {
+                generation: GENERATION,
+                state: 0,
+                allow_shortcuts: false,
+                controller: None,
+            },
+        },
+        StreamControl::ControlPermission {
+            track: TrackKind::SCREEN,
+            permission: ControlPermission {
+                generation: GENERATION,
+                state: ControlPermission::GRANTED,
+                allow_shortcuts: false,
+                controller: None,
+            },
+        },
+        StreamControl::ControlInput {
+            track: TrackKind::SCREEN,
+            input: ControlInput {
+                generation: GENERATION,
+                sequence: 0,
+                events: control_input(1).events,
+            },
+        },
+        StreamControl::ControlInput {
+            track: TrackKind::SCREEN,
+            input: ControlInput {
+                generation: GENERATION,
+                sequence: 1,
+                events: BoundedVec::new(vec![ControlEvent {
+                    kind: ControlEvent::TEXT,
+                    modifiers: 0,
+                    x: 0,
+                    y: 0,
+                    code: 0,
+                    text: BoundedString::new(String::new()).unwrap(),
+                }])
+                .unwrap(),
             },
         },
     ];
