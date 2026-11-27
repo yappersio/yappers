@@ -37,6 +37,7 @@ import "../../mobile/MobileSettings.css";
 
 import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
 import { ScopedExpressionsSettings } from "./ScopedExpressionsSettings";
+import { ScopedStickerPackSettings } from "./ScopedStickerPackSettings";
 import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
 import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
 import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
@@ -89,7 +90,8 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
   if (can.manageSpace) sections.push("joining");
   if (can.invite) sections.push("requests");
   if (can.manageSpace) sections.push("history");
-  if (can.manageSpace) sections.push("expressions");
+  // The Space's sticker pack lives here, so a `manage_expressions` holder sees it too.
+  if (can.manageSpace || isOwner || permissions.includes("manage_expressions")) sections.push("expressions");
   if (can.manageRoles) sections.push("roles");
   if (can.moderationLog) sections.push("moderation");
   if (can.manageSounds) sections.push("sounds");
@@ -231,7 +233,16 @@ export function ScopedSpaceSettingsSections({
     ),
     requests: <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />,
     history: <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />,
-    expressions: <ScopedExpressionsSettings spaceId={spaceId} />,
+    expressions: (
+      <>
+        <ScopedExpressionsSettings spaceId={spaceId} />
+        <ScopedStickerPackSettings
+          spaceId={spaceId}
+          canManageExpressions={isOwner || permissions.includes("manage_expressions")}
+          canManageChannels={can.manageChannels}
+        />
+      </>
+    ),
     roles: <ScopedRolesSection spaceId={spaceId} entry={rolesEntry} held={permissions} />,
     moderation: (
       <ScopedModerationSection

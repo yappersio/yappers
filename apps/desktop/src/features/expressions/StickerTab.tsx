@@ -1,31 +1,30 @@
 import { Link2, Plus, Settings2, Star } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { useInRouterContext, useLocation, useNavigate } from "react-router";
 
 import {
+  buildSettingsRoute,
+  productLocationState,
+  type ProductLocationState,
+} from "../../app/router/routeDescriptors";
+import {
   expressionsStickerBytes,
-  scopedExpressionsAdd,
   scopedExpressionsItemBytes,
   scopedExpressionsList,
-  scopedExpressionsRemove,
   type ScopedExpressionsList,
-  type ScopedStickerPackItem,
 } from "../../bridge/scopedExpressionsBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
-import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { toast } from "../../shared/ui/overlay/toast";
-import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { AddStickerDialog, packTitle } from "./AddStickerDialog";
 import { ImportPackDialog } from "./ImportPackDialog";
 import {
   packStickers,
   spaceStickerKey,
   usePersonalStickers,
-  type PersonalSticker,
 } from "./personalStickerStore";
 import {
   BUILTIN_STICKER_PACKS,
@@ -49,7 +48,7 @@ export interface StickerSpaceContext {
 }
 
 /** Where a picker tile's bytes come from. */
-type TileSource =
+export type TileSource =
   | { kind: "personal"; stickerId: string }
   | { kind: "space"; spaceId: string; packItem: string }
   | { kind: "builtin"; sticker: BuiltinSticker };
@@ -72,13 +71,9 @@ export function StickerTab({
   const { locale, messages } = useI18n();
   const text = messages.expressions;
   const document = usePersonalStickers((state) => state.document);
-  const remove = usePersonalStickers((state) => state.remove);
-  const rename = usePersonalStickers((state) => state.rename);
   const toggleFavourite = usePersonalStickers((state) => state.toggleFavourite);
   const [query, setQuery] = useState("");
   const [pack, setPack] = useState<ScopedExpressionsList | null>(null);
-  const [packVersion, setPackVersion] = useState(0);
-  const [managerOpen, setManagerOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [importingPack, setImportingPack] = useState(false);
 
@@ -105,7 +100,7 @@ export function StickerTab({
     return () => {
       live = false;
     };
-  }, [spaceId, packVersion]);
+  }, [spaceId]);
 
   const search = query.trim().toLocaleLowerCase(locale);
   const matches = (title: string, emoji: readonly string[]) =>
@@ -119,6 +114,9 @@ export function StickerTab({
     }))
     .filter((entry) => entry.stickers.length > 0);
   const personalCount = personalPacks.reduce((sum, entry) => sum + entry.stickers.length, 0);
+  const favourites = document.stickers.filter(
+    (sticker) => document.favourites.includes(sticker.id) && matches(sticker.title, sticker.keywords),
+  );
   const spaceItems = (pack?.items ?? []).filter((item) =>
     item.title.toLocaleLowerCase(locale).includes(search),
   );
@@ -126,40 +124,11 @@ export function StickerTab({
     pack: builtin,
     stickers: builtin.stickers.filter((sticker) => matches(sticker.title, sticker.emoji)),
   })).filter((entry) => entry.stickers.length > 0);
-  const close = () => setManagerOpen(false);
 
   const pickBuiltin = async (sticker: BuiltinSticker) => {
     try {
       const stickerId = await builtinStickerId(sticker);
       await onPick?.({ kind: "personal", stickerId, title: sticker.title });
-    } catch (error) {
-      toast.show({
-        tone: "danger",
-        title: commandErrorMessage(locale, commandErrorCode(error)),
-        owner: "expressions",
-      });
-    }
-  };
-
-  const addToSpace = async (sticker: PersonalSticker) => {
-    if (space === undefined) return;
-    try {
-      await scopedExpressionsAdd(space.spaceId, sticker.id, sticker.title);
-      setPackVersion((value) => value + 1);
-    } catch (error) {
-      toast.show({
-        tone: "danger",
-        title: commandErrorMessage(locale, commandErrorCode(error)),
-        owner: "expressions",
-      });
-    }
-  };
-
-  const removeFromSpace = async (item: ScopedStickerPackItem) => {
-    if (space === undefined) return;
-    try {
-      await scopedExpressionsRemove(space.spaceId, item.createOperationId);
-      setPackVersion((value) => value + 1);
     } catch (error) {
       toast.show({
         tone: "danger",
@@ -189,11 +158,32 @@ export function StickerTab({
         <HubButton type="button" variant="ghost" size="sm" onClick={() => setImportingPack(true)}>
           <Link2 aria-hidden="true" size={14} /> {text.importLink.open}
         </HubButton>
-        <HubButton type="button" variant="ghost" size="sm" onClick={() => setManagerOpen(true)}>
-          <Settings2 aria-hidden="true" size={14} /> {text.sticker.manage}
-        </HubButton>
+        <ManageStickersLink label={text.sticker.manage} />
       </div>
       <div className="hub-expression-sticker-list">
+        {favourites.length > 0 && (
+          <section className="hub-expression-sticker-section">
+            <h3 data-type="caption" className="hub-expression-sticker-heading">{text.sticker.favourites}</h3>
+            <div
+              role="grid"
+              aria-label={text.sticker.favourites}
+              aria-rowcount={Math.ceil(favourites.length / 4)}
+              aria-colcount={4}
+              className="hub-expression-sticker-grid"
+            >
+              {favourites.map((sticker) => (
+                <StickerTile
+                  key={`favourite:${sticker.id}`}
+                  title={sticker.title}
+                  source={{ kind: "personal", stickerId: sticker.id }}
+                  favourite
+                  onFavourite={() => toggleFavourite(sticker.id)}
+                  onPick={() => void onPick?.({ kind: "personal", stickerId: sticker.id, title: sticker.title })}
+                />
+              ))}
+            </div>
+          </section>
+        )}
         {builtinPacks.map(({ pack: builtin, stickers }) => (
           <section key={builtin.id} className="hub-expression-sticker-section">
             <h3 data-type="caption" className="hub-expression-sticker-heading">{builtin.title[locale]}</h3>
@@ -292,20 +282,6 @@ export function StickerTab({
       )}
       {adding && <AddStickerDialog open onClose={() => setAdding(false)} />}
       {importingPack && <ImportPackDialog open onClose={() => setImportingPack(false)} />}
-      <StickerManagerDialog
-        open={managerOpen}
-        onClose={close}
-        personal={document.stickers}
-        favourites={document.favourites}
-        space={space}
-        pack={pack}
-        onImport={() => setAdding(true)}
-        onDelete={remove}
-        onRename={rename}
-        onFavourite={toggleFavourite}
-        onAddToSpace={(sticker) => void addToSpace(sticker)}
-        onRemoveFromSpace={(item) => void removeFromSpace(item)}
-      />
     </div>
   );
 }
@@ -358,7 +334,7 @@ function StickerTile({
   );
 }
 
-function useStickerSource(source: TileSource): StickerSource | null {
+export function useStickerSource(source: TileSource): StickerSource | null {
   const [picture, setPicture] = useState<StickerSource | null>(null);
   const key =
     source.kind === "personal"
@@ -395,226 +371,27 @@ function useStickerSource(source: TileSource): StickerSource | null {
   return picture;
 }
 
-/** The Manage stickers dialog; `portal={false}` renders it in place (tests). */
-export function StickerManagerDialog({
-  open,
-  portal,
-  onClose,
-  personal,
-  favourites,
-  space,
-  pack,
-  onImport,
-  onDelete,
-  onRename,
-  onFavourite,
-  onAddToSpace,
-  onRemoveFromSpace,
-}: {
-  open: boolean;
-  portal?: boolean;
-  onClose(): void;
-  personal: readonly PersonalSticker[];
-  favourites: readonly string[];
-  space?: StickerSpaceContext;
-  pack: ScopedExpressionsList | null;
-  onImport(): void;
-  onDelete(id: string): void;
-  onRename(id: string, title: string): void;
-  onFavourite(key: string): void;
-  onAddToSpace(sticker: PersonalSticker): void;
-  onRemoveFromSpace(item: ScopedStickerPackItem): void;
-}) {
-  const { messages } = useI18n();
-  const text = messages.expressions;
-  const confirm = useConfirm();
-  const favouriteStickers = useMemo(
-    () => personal.filter((sticker) => favourites.includes(sticker.id)),
-    [personal, favourites],
-  );
-  const packItems = pack?.items ?? [];
-  const favouritePackItems = useMemo(
-    () =>
-      space === undefined
-        ? []
-        : packItems.filter((item) =>
-            favourites.includes(spaceStickerKey(space.spaceId, item.messageId)),
-          ),
-    [favourites, packItems, space],
-  );
+/**
+ * "Manage stickers": a link to Settings → Stickers, where the person's packs
+ * live (a Space's own pack is managed in its settings → Expressions). It
+ * opens for the account the current route belongs to.
+ */
+function ManageStickersLink({ label }: { label: string }) {
+  return useInRouterContext() ? <RoutedManageStickersLink label={label} /> : null;
+}
+
+function RoutedManageStickersLink({ label }: { label: string }) {
+  const navigate = useNavigate();
+  const accountId = (useLocation().state as Partial<ProductLocationState> | null)?.accountId;
+  if (typeof accountId !== "string") return null;
   return (
-    <HubDialog
-      open={open}
-      portal={portal}
-      onClose={onClose}
-      title={text.sticker.manage}
-      closeLabel={messages.common.close}
-      size="md"
-      footer={
-        <HubButton type="button" variant="secondary" onClick={onClose}>
-          {messages.common.close}
-        </HubButton>
-      }
+    <HubButton
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={() => void navigate(buildSettingsRoute("stickers"), { state: productLocationState(accountId) })}
     >
-      <div className="hub-expression-sticker-manager">
-        <section>
-          <h3>{text.sticker.mine}</h3>
-          <div className="hub-expression-sticker-grid">
-            {personal.map((sticker) => (
-              <div key={sticker.id} className="hub-expression-sticker-entry">
-                <div className="hub-expression-sticker-tile">
-                  <StickerTile
-                    title={sticker.title}
-                    source={{ kind: "personal", stickerId: sticker.id }}
-                    favourite={favourites.includes(sticker.id)}
-                    onFavourite={() => onFavourite(sticker.id)}
-                    onPick={() => onFavourite(sticker.id)}
-                  />
-                  <button
-                    type="button"
-                    className="hub-expression-sticker-remove"
-                    aria-label={`${text.sticker.delete}: ${sticker.title}`}
-                    onClick={() => {
-                      void confirm({
-                        title: text.sticker.deleteConfirm,
-                        description: `${text.sticker.delete}: ${sticker.title}`,
-                        confirmLabel: text.sticker.delete,
-                        tone: "danger",
-                      }).then((answer) => {
-                        if (answer.status === "confirmed") onDelete(sticker.id);
-                      });
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-                {/* Review M10: the name every send carries is the person's own, empty by default. */}
-                <HubTextField
-                  size="sm"
-                  aria-label={text.sticker.name}
-                  placeholder={text.sticker.name}
-                  value={sticker.title}
-                  onChange={(event) => onRename(sticker.id, event.target.value)}
-                />
-                {space !== undefined && (
-                  <button
-                    type="button"
-                    className="hub-expression-sticker-space-add"
-                    onClick={() => onAddToSpace(sticker)}
-                  >
-                    {text.sticker.space.addToPack}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-          {personal.length === 0 && <p>{text.sticker.none}</p>}
-          <HubButton type="button" variant="secondary" size="sm" onClick={onImport}>
-            {text.sticker.add}
-          </HubButton>
-        </section>
-        <section>
-          <h3>{text.sticker.favourites}</h3>
-          <div className="hub-expression-sticker-grid">
-            {favouriteStickers.map((sticker) => (
-              <StickerTile
-                key={sticker.id}
-                title={sticker.title}
-                source={{ kind: "personal", stickerId: sticker.id }}
-                favourite
-                onFavourite={() => onFavourite(sticker.id)}
-                onPick={() => onFavourite(sticker.id)}
-              />
-            ))}
-            {space !== undefined && favouritePackItems.map((item) => (
-              <StickerTile
-                key={item.createOperationId}
-                title={item.title}
-                source={{ kind: "space", spaceId: space.spaceId, packItem: item.createOperationId }}
-                favourite
-                onFavourite={() => onFavourite(spaceStickerKey(space.spaceId, item.messageId))}
-                onPick={() => onFavourite(spaceStickerKey(space.spaceId, item.messageId))}
-              />
-            ))}
-          </div>
-          {favouriteStickers.length === 0 && favouritePackItems.length === 0 && (
-            <p>{text.sticker.emptyFavourites}</p>
-          )}
-        </section>
-        {space !== undefined && (
-          <section>
-            <h3>{text.sticker.space.pack}</h3>
-            {pack === null ? null : !pack.enabled ? (
-              <p>{text.sticker.space.notEnabled}</p>
-            ) : (
-              <div className="hub-expression-sticker-grid">
-                {packItems.map((item) => (
-                  <div key={item.createOperationId} className="hub-expression-sticker-tile">
-                    <StickerTile
-                      title={item.title}
-                      source={{
-                        kind: "space",
-                        spaceId: space.spaceId,
-                        packItem: item.createOperationId,
-                      }}
-                      favourite={favourites.includes(
-                        spaceStickerKey(space.spaceId, item.messageId),
-                      )}
-                      onFavourite={() =>
-                        onFavourite(spaceStickerKey(space.spaceId, item.messageId))
-                      }
-                      onPick={() => onFavourite(item.createOperationId)}
-                    />
-                    {space.canManageExpressions && (
-                      <button
-                        type="button"
-                        className="hub-expression-sticker-remove"
-                        aria-label={`${text.sticker.space.remove}: ${item.title}`}
-                        onClick={() => {
-                          void confirm({
-                            title: text.sticker.space.removeConfirm,
-                            description: `${text.sticker.space.remove}: ${item.title}`,
-                            confirmLabel: text.sticker.space.remove,
-                            tone: "danger",
-                          }).then((answer) => {
-                            if (answer.status === "confirmed") onRemoveFromSpace(item);
-                          });
-                        }}
-                      >
-                        ×
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-            {pack !== null && pack.enabled && packItems.length === 0 && (
-              <p>{text.sticker.noSpaceStickers}</p>
-            )}
-            {pack !== null && pack.maxItems > 0 && (
-              <p className="hub-expression-sticker-bound">
-                {packItems.length} / {pack.maxItems}
-              </p>
-            )}
-            {pack !== null && !pack.enabled && (
-              <HubButton
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={
-                  personal.length === 0 || !space.canManageExpressions || !space.canManageChannels
-                }
-                onClick={() => {
-                  const first = personal[0];
-                  if (first !== undefined) onAddToSpace(first);
-                }}
-              >
-                {text.sticker.space.enable}
-              </HubButton>
-            )}
-          </section>
-        )}
-      </div>
-    </HubDialog>
+      <Settings2 aria-hidden="true" size={14} /> {label}
+    </HubButton>
   );
 }

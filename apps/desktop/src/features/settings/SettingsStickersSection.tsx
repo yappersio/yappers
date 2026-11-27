@@ -167,18 +167,28 @@ function PackSticker({ packId, sticker }: { packId: string; sticker: PersonalSti
     };
   }, [sticker.id]);
   return (
-    <div className="hub-expression-sticker-tile">
-      <div className="hub-expression-sticker-pick">
-        {picture === null ? null : <StickerImage source={picture} alt={sticker.title} />}
+    <div className="hub-expression-sticker-entry">
+      <div className="hub-expression-sticker-tile">
+        <div className="hub-expression-sticker-pick">
+          {picture === null ? null : <StickerImage source={picture} alt={sticker.title} />}
+        </div>
+        <button
+          type="button"
+          className="hub-expression-sticker-remove"
+          aria-label={`${text.packs.removeSticker}: ${sticker.title}`}
+          onClick={() => usePersonalStickers.getState().removeFromPack(packId, sticker.id)}
+        >
+          ×
+        </button>
       </div>
-      <button
-        type="button"
-        className="hub-expression-sticker-remove"
-        aria-label={`${text.packs.removeSticker}: ${sticker.title}`}
-        onClick={() => usePersonalStickers.getState().removeFromPack(packId, sticker.id)}
-      >
-        ×
-      </button>
+      {/* Review M10: the name every send carries is the person's own, empty by default. */}
+      <HubTextField
+        size="sm"
+        aria-label={text.sticker.name}
+        placeholder={text.sticker.name}
+        value={sticker.title}
+        onChange={(event) => usePersonalStickers.getState().rename(sticker.id, event.target.value)}
+      />
     </div>
   );
 }
