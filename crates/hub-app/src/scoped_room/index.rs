@@ -1624,21 +1624,28 @@ impl<'a> Rows<'a> {
         if self.mirror.is_some() {
             // The source/snapshot guard is checked by range for every probe;
             // a live Store reverse lookup must never replace captured authority.
-            if table != Table::LaneAnchors || start.len() != end.len() || start.len() < 76 {
+            // Both tables read here key one chain's rows by a big-endian u64
+            // right after the lane chain -- a lane anchor's position, a chain
+            // time row's signed time (ADR 0066) -- so the last row is found by
+            // a bounded search on it.
+            if !matches!(table, Table::LaneAnchors | Table::ChainTimes)
+                || start.len() != end.len()
+                || start.len() < 76
+            {
                 return Err(ScopedRoomError::ActionAdmissionUnavailable);
             }
             let first = self.range(table, start, end, 1)?;
             let Some((key, _)) = first.first() else {
                 return Ok(None);
             };
-            let (mut low, mut high) = (position_of(key)?.0, position_of(end)?.0);
+            let (mut low, mut high) = (chain_ordinal(key)?, chain_ordinal(end)?);
             while low < high {
                 let middle = low + (high - low) / 2 + 1;
                 let mut floor = start.to_vec();
                 floor[68..76].copy_from_slice(&middle.to_be_bytes());
                 floor[76..].fill(0);
                 match self.range(table, &floor, end, 1)?.first() {
-                    Some((key, _)) => low = position_of(key)?.0,
+                    Some((key, _)) => low = chain_ordinal(key)?,
                     None => high = middle - 1,
                 }
             }
@@ -6827,6 +6834,15 @@ fn decode_position(
 }
 
 /// The position and operation a chain position key names.
+/// The big-endian u64 right after a key's lane chain: a lane anchor's
+/// position, or a chain time row's signed time.
+fn chain_ordinal(key: &[u8]) -> Result<u64, ScopedRoomError> {
+    key.get(LANE_CHAIN_KEY_BYTES..LANE_CHAIN_KEY_BYTES + 8)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u64::from_be_bytes)
+        .ok_or_else(corrupt)
+}
+
 fn position_of(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
     let mut input = RowReader(key);
     input.take(LANE_CHAIN_KEY_BYTES)?;

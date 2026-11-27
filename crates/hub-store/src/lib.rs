@@ -331,6 +331,8 @@ pub use identity_init::{
     InitialIdentity, LocalIdentity, LocalIdentityKind, PairedIdentity,
     PairingAttemptRecoverySnapshot, PairingAttemptSnapshot, PairingPublicationPermit,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use identity_init::{read_identity_file_for_test, write_identity_file_for_test};
 pub use inbox::{
     InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome, InboxRepository, InboxStoreError,
     ReplaySnapshot,

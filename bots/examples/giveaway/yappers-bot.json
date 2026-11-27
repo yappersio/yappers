@@ -1,0 +1,43 @@
+{
+  "v": 1,
+  "name": "giveaway",
+  "description": "Run reaction giveaways with timed draws, durable entries and rerolls.",
+  "author": "Yappers",
+  "license": "MIT",
+  "runtime": "node",
+  "entry": "giveaway.mjs",
+  "commands": [
+    {
+      "name": "giveaway",
+      "description": "Run a reaction giveaway",
+      "options": [
+        {
+          "name": "action",
+          "description": "start, end, reroll or list",
+          "type": "string",
+          "required": true,
+          "choices": [
+            { "name": "start", "value": "start" },
+            { "name": "end", "value": "end" },
+            { "name": "reroll", "value": "reroll" },
+            { "name": "list", "value": "list" }
+          ]
+        },
+        { "name": "prize", "description": "Prize to give away", "type": "string" },
+        {
+          "name": "duration",
+          "description": "How long it runs, such as 10m, 2h or 1d",
+          "type": "string"
+        },
+        {
+          "name": "winners",
+          "description": "How many winners, 1 to 20",
+          "type": "integer"
+        },
+        { "name": "id", "description": "Giveaway id", "type": "string" }
+      ]
+    }
+  ],
+  "permissions": ["read_messages", "send_messages", "add_reactions", "manage_messages"],
+  "homepage": "https://github.com/yappersio/yappers/tree/main/bots/examples/giveaway"
+}

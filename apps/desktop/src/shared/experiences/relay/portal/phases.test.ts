@@ -27,7 +27,6 @@ function fakeLayers(): JumpLayers {
     srcColour: fake("srcColour") as HTMLCanvasElement,
     srcDuo: fake("srcDuo"),
     srcSprite: fake("srcSprite") as HTMLCanvasElement,
-    fromHud: fake("fromHud"),
     dduo: fakeWindow("dduo", "right"),
     dduoZoom: fake("dduoZoom"),
     dstSprite: fake("dstSprite") as HTMLCanvasElement,
@@ -38,10 +37,10 @@ function fakeLayers(): JumpLayers {
     blocks: [0, 1, 2, 3].map((index) => fake(`block${index}`)),
     slashes: SLASHES.map((_, index) => fake(`slash${index}`)),
     scan: fakeWindow("scan", "left"),
-    toHud: fake("toHud"),
     hud: fake("hud"),
-    packet: fake("packet"),
-    logLines: [0, 1, 2, 3].map((index) => pair(`log${index}`)),
+    route: fake("route"),
+    routeDot: fake("routeDot"),
+    routeTravel: 100,
     prog: fake("prog"),
     fill: pair("fill"),
     paintLate: () => undefined,
@@ -155,6 +154,12 @@ describe("Relay jump phases as built", () => {
     expect(regionsShown(regions, phases)).toBe(true);
     expect(lastFrame(phases[0])).toBeLessThanOrEqual(JUMP_REVEAL_AT);
     expect(lastFrame(phases[1])).toBeCloseTo(JUMP_MS - JUMP_REVEAL_AT, 5);
+  });
+
+  it("keeps the route dot still under reduced motion, so the line shows whole at once", () => {
+    const layers = fakeLayers();
+    expect(jumpPhaseA(layers, GEOMETRY).some((animation) => animation.element === layers.routeDot)).toBe(true);
+    expect(jumpPhaseA(layers, GEOMETRY, true).some((animation) => animation.element === layers.routeDot)).toBe(false);
   });
 
   it("leaves nothing covering the new UI after the handoff (no card to collapse into)", () => {
