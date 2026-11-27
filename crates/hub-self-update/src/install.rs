@@ -30,11 +30,11 @@ pub(crate) fn install(verified: VerifiedBinary) -> Result<(), UpdateError> {
     let previous = previous_path(&target);
 
     remove_if_exists(&previous)?;
+    set_executable(&staged)?;
     let had_target = target.exists();
     if had_target {
         fs::rename(&target, &previous)?;
     }
-    set_executable(&staged)?;
     if let Err(error) = fs::rename(&staged, &target) {
         if had_target {
             let _ = fs::rename(&previous, &target);

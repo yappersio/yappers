@@ -10,7 +10,7 @@ pub(crate) fn decode_public_key(public_key: &str) -> Result<VerifyingKey, Update
         return Err(UpdateError::PlaceholderPublicKey);
     }
     let decoded = data_encoding::BASE64
-        .decode(public_key.trim().as_bytes())
+        .decode(&compact_text(public_key))
         .map_err(|_| UpdateError::InvalidPublicKey)?;
     let bytes: [u8; 32] = decoded
         .try_into()
@@ -22,12 +22,20 @@ pub(crate) fn decode_public_key(public_key: &str) -> Result<VerifyingKey, Update
 pub(crate) fn decode_signature(text: &[u8]) -> Result<Signature, UpdateError> {
     let text = std::str::from_utf8(text).map_err(|_| UpdateError::InvalidSignature)?;
     let decoded = data_encoding::BASE64
-        .decode(text.trim().as_bytes())
+        .decode(&compact_text(text))
         .map_err(|_| UpdateError::InvalidSignature)?;
     let bytes: [u8; 64] = decoded
         .try_into()
         .map_err(|_| UpdateError::InvalidSignature)?;
     Ok(Signature::from_bytes(&bytes))
+}
+
+/// Release files are often wrapped; base64 itself does not allow whitespace.
+fn compact_text(value: &str) -> Vec<u8> {
+    value
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect()
 }
 
 /// Verify a signature over a SHA-256 digest.
@@ -99,6 +107,10 @@ mod tests {
         let encoded = data_encoding::BASE64.encode(&signature.to_bytes());
         let decoded = decode_signature(encoded.as_bytes()).unwrap();
         assert_eq!(decoded, signature);
+        assert_eq!(
+            decode_signature(format!("{encoded}\n").as_bytes()).unwrap(),
+            signature
+        );
         assert!(decode_signature(b"not base64!").is_err());
         assert!(decode_signature(data_encoding::BASE64.encode(&[0_u8; 63]).as_bytes()).is_err());
     }
