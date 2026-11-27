@@ -19,7 +19,6 @@ export const threadsMessages = {
 
   threadsTitle: "Fils",
   threadsOpen: "Fils",
-  threadsClose: "Fermer les fils",
   threadsTabsLabel: "État du fil",
   threadsTabActive: "Actifs",
   threadsTabArchived: "Archivés",

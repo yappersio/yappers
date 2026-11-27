@@ -41,6 +41,20 @@ const NO_KEY_PENDING_STARTS: ReadonlySet<string> = new Set();
  */
 export interface ScopedTimelineGroup extends ScopedMessageGroup {
   blocked: ScopedMessageGroup[] | null;
+  /**
+   * The group is one standalone thread's "started a thread" system line
+   * (docs/design/threads.md): a row of its own with no author header, never
+   * grouped with the author's messages.
+   */
+  threadLine?: true;
+}
+
+/**
+ * Whether the channel timeline shows `message` as a "started a thread" system line: the first
+ * message of a standalone thread, whose summary the reader has.
+ */
+export function isScopedThreadStartLine(message: ScopedMessage): boolean {
+  return message.thread !== undefined && message.threadId === message.createOperationId;
 }
 
 /** A message's timeline key: its id, stable across edits and deletion. */
@@ -64,13 +78,16 @@ export function scopedBlockedAuthors(contacts: readonly ContactSnapshot[]): Read
  * across a calendar day, and never across the "New messages" divider, which
  * opens a group of its own at `dividerBeforeId`. Consecutive messages from
  * `blockedAuthors` form one collapsed run instead, whoever of them wrote and
- * however far apart, broken only by a day or the divider.
+ * however far apart, broken only by a day or the divider. With `threadLines`,
+ * each standalone thread's first message (`isScopedThreadStartLine`) is a
+ * group of its own marked `threadLine`, which breaks its author's group.
  */
 export function groupScopedMessages(
   newestFirst: readonly ScopedMessage[],
   dividerBeforeId: string | null,
   blockedAuthors: ReadonlySet<string>,
   dayOf: (timeMs: number) => string = localDayKey,
+  threadLines = false,
 ): ScopedTimelineGroup[] {
   const oldestFirst = [...newestFirst].reverse();
   const accessors: GroupingAccessors<ScopedMessage> = {
@@ -98,17 +115,38 @@ export function groupScopedMessages(
       end += 1;
     }
     const run = oldestFirst.slice(start, end);
-    const runGroups = groupMessages(run, accessors);
     if (firstBlocked) {
       groups.push({
         key: scopedMessageKey(first),
         author: first.authorAccountId,
         startedAtMs: first.createdAtMs,
         messages: run,
-        blocked: runGroups,
+        blocked: groupMessages(run, accessors),
       });
+    } else if (threadLines && run.some(isScopedThreadStartLine)) {
+      let segment: ScopedMessage[] = [];
+      const flush = () => {
+        for (const group of groupMessages(segment, accessors)) groups.push({ ...group, blocked: null });
+        segment = [];
+      };
+      for (const message of run) {
+        if (!isScopedThreadStartLine(message)) {
+          segment.push(message);
+          continue;
+        }
+        flush();
+        groups.push({
+          key: scopedMessageKey(message),
+          author: message.authorAccountId,
+          startedAtMs: message.createdAtMs,
+          messages: [message],
+          blocked: null,
+          threadLine: true,
+        });
+      }
+      flush();
     } else {
-      for (const group of runGroups) groups.push({ ...group, blocked: null });
+      for (const group of groupMessages(run, accessors)) groups.push({ ...group, blocked: null });
     }
     start = end;
   }
@@ -166,7 +204,7 @@ function sameStartSet(
 }
 
 function sameTimelineGroup(a: ScopedTimelineGroup, b: ScopedTimelineGroup): boolean {
-  if (!sameGroup(a, b)) return false;
+  if (!sameGroup(a, b) || a.threadLine !== b.threadLine) return false;
   if (a.blocked === null || b.blocked === null) return a.blocked === b.blocked;
   const other = b.blocked;
   return a.blocked.length === other.length && a.blocked.every((group, index) => sameGroup(group, other[index]));

@@ -176,11 +176,15 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   );
   // Groups whose messages did not change keep their objects, so only the touched ones re-render.
   const previousGroups = useRef<ScopedTimelineGroup[]>([]);
+  // Where threads are offered, a standalone thread's first message is a system line of its own
+  // in the channel; inside the thread (its panel) it is an ordinary message.
+  const threadActions = useThreadActions();
+  const threadLines = !inThread && threadActions !== null;
   const groups = useMemo(() => {
     previousGroups.current = reuseScopedGroups(previousGroups.current,
-      aliasGroupKeys(groupScopedMessages(newestFirst, newDividerId, blockedAuthors), rowKeys));
+      aliasGroupKeys(groupScopedMessages(newestFirst, newDividerId, blockedAuthors, localDayKey, threadLines), rowKeys));
     return previousGroups.current;
-  }, [blockedAuthors, newestFirst, newDividerId, rowKeys]);
+  }, [blockedAuthors, newestFirst, newDividerId, rowKeys, threadLines]);
   // Read while rendering rows (the groups change whenever these do).
   const pendingIds = useMemo(() => new Set(pending.map((message) => message.messageId)), [pending]);
   const rows = useRef({ pendingIds, rowKeys });
@@ -277,7 +281,6 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         canPin={canPin}
         canReact={canReact}
         editingStore={editing}
-        inThread={inThread}
         rowKeys={rows.current.rowKeys}
         pendingIds={rows.current.pendingIds}
         naming={naming}
@@ -294,7 +297,6 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       channelId,
       channelName,
       editing,
-      inThread,
       localAccountId,
       naming,
       onEdit,
@@ -308,12 +310,14 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
 
   const renderGroup = useCallback(
     (group: ScopedTimelineGroup, info: TimelineGroupInfo) =>
-      group.blocked === null ? (
+      group.threadLine === true && group.messages[0]?.thread !== undefined ? (
+        <ScopedThreadStartedLine thread={group.messages[0].thread} authorAccountId={group.author} naming={naming} />
+      ) : group.blocked === null ? (
         renderAuthorGroup(group, info)
       ) : (
         <ScopedBlockedRun group={group} info={info} store={revealed} renderAuthorGroup={renderAuthorGroup} />
       ),
-    [renderAuthorGroup, revealed],
+    [naming, renderAuthorGroup, revealed],
   );
 
   const isOwn = useCallback(
@@ -411,19 +415,10 @@ interface EditingState {
   id: string | null;
 }
 
-/**
- * A timeline row that reads whether it is the edited message from the timeline's editing store.
- * The first message of a standalone thread (it is its own thread's id) is one small system line in
- * the channel's timeline instead of a message; inside the thread it is an ordinary row.
- */
-export const TimelineRow = memo(function TimelineRow({ editingStore, inThread, ...props }:
-  Omit<ScopedMessageRowProps, "editing"> & { editingStore: StoreApi<EditingState>; inThread: boolean }) {
+/** A timeline row that reads whether it is the edited message from the timeline's editing store. */
+const TimelineRow = memo(function TimelineRow({ editingStore, ...props }:
+  Omit<ScopedMessageRowProps, "editing"> & { editingStore: StoreApi<EditingState> }) {
   const editing = useStore(editingStore, (state) => state.id === props.message.messageId);
-  const threads = useThreadActions();
-  const { message } = props;
-  if (!inThread && threads !== null && message.thread !== undefined && message.threadId === message.createOperationId) {
-    return <ScopedThreadStartedLine thread={message.thread} authorAccountId={message.authorAccountId} naming={props.naming} />;
-  }
   return <ScopedMessageRow {...props} editing={editing} />;
 });
 
@@ -443,7 +438,6 @@ const AuthorGroup = memo(function AuthorGroup({
   canPin,
   canReact,
   editingStore,
-  inThread,
   rowKeys,
   pendingIds,
   naming,
@@ -463,7 +457,6 @@ const AuthorGroup = memo(function AuthorGroup({
   canPin: boolean;
   canReact: boolean;
   editingStore: StoreApi<EditingState>;
-  inThread: boolean;
   rowKeys: ReadonlyMap<string, string>;
   pendingIds: ReadonlySet<string>;
   naming: ScopedMessageRowProps["naming"];
@@ -504,7 +497,6 @@ const AuthorGroup = memo(function AuthorGroup({
           <TimelineRow
             key={rowKeys.get(message.messageId) ?? message.messageId}
             editingStore={editingStore}
-            inThread={inThread}
             pendingId={pendingIds.has(message.messageId) ? message.messageId : null}
             keyPendingTip={group.keyPendingStarts?.has(message.messageId) ?? false}
             spaceId={spaceId}

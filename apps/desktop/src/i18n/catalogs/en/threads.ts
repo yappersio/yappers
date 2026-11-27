@@ -24,7 +24,6 @@ export const threadsMessages = {
   // The Threads list.
   threadsTitle: "Threads",
   threadsOpen: "Threads",
-  threadsClose: "Close threads",
   threadsTabsLabel: "Thread state",
   threadsTabActive: "Active",
   threadsTabArchived: "Archived",

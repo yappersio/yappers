@@ -1360,7 +1360,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
               onOpen={(thread) =>
                 requestThread({ kind: "thread", channelId: thread.channelId, anchor: thread.anchor, summary: thread })
               }
-              onClose={closePanel}
             />
           ),
         };

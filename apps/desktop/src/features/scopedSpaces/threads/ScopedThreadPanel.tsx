@@ -282,7 +282,10 @@ export function ScopedThreadPanel(props: ScopedThreadPanelProps) {
   );
 }
 
-/** The panel's header row: the title, the thread's actions, full size (not on a phone) and Close. */
+/**
+ * The panel's header row: the title, the thread's actions and full size (not on a phone). Close only
+ * at full size, on the stage: in the context column the shell's panel header has the one Close.
+ */
 function PanelHeader({
   title,
   full,
@@ -319,7 +322,9 @@ function PanelHeader({
           onClick={onToggleFull}
         />
       )}
-      <HubIconButton label={text.threadClose} size="sm" icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />
+      {full && (
+        <HubIconButton label={text.threadClose} size="sm" icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />
+      )}
     </header>
   );
 }

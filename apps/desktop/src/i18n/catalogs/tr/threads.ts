@@ -18,7 +18,6 @@ export const threadsMessages = {
 
   threadsTitle: "Konular",
   threadsOpen: "Konular",
-  threadsClose: "Konuları kapat",
   threadsTabsLabel: "Konu durumu",
   threadsTabActive: "Etkin",
   threadsTabArchived: "Arşivlenen",

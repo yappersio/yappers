@@ -1,0 +1,56 @@
+/*
+ * Threads (docs/design/threads.md): the "started a thread" system line in each look's chat
+ * surface. The line is a row of its own, so it takes the values the look's message groups set on
+ * themselves (styles/skins/spaces.css and shell-terminal.css: the inline padding, the avatar
+ * column and the gap) and starts its words on their text column. Imported into hub.skins by
+ * styles/imports/p3.css.
+ */
+
+/* Open Sky: .grp 38 px + 16, padding-inline 22 */
+.hub-exp-sky .hub-scope-space-thread-line.hub-part-root {
+  --hub-message-avatar: 38px;
+  --hub-message-gap: 16px;
+  --hub-message-pad-inline: 22px;
+}
+
+/* Night Transit: .grp 36 px + 12, padding-inline 22 */
+.hub-exp-night .hub-scope-space-thread-line.hub-part-root {
+  --hub-message-avatar: 36px;
+  --hub-message-gap: 12px;
+  --hub-message-pad-inline: 22px;
+}
+
+/* Aperture: .grp 36 px + 14, padding-inline 24 (its rows carry no padding of their own) */
+.hub-exp-lens .hub-scope-space-thread-line.hub-part-root {
+  --hub-message-avatar: 36px;
+  --hub-message-gap: 14px;
+  --hub-message-pad-inline: 24px;
+}
+
+/* Horizon: .grp 40 px + 14, padding-inline 22 */
+.hub-exp-horizon .hub-scope-space-thread-line.hub-part-root {
+  --hub-message-avatar: 40px;
+  --hub-message-gap: 14px;
+  --hub-message-pad-inline: 22px;
+}
+
+/* Pixel City: .grp 36 px + 14, padding-inline 24 */
+.hub-exp-pixel .hub-scope-space-thread-line.hub-part-root {
+  --hub-message-avatar: 36px;
+  --hub-message-gap: 14px;
+  --hub-message-pad-inline: 24px;
+}
+
+/* Relay: .grp 35 px + 14, padding-inline 24 */
+.hub-exp-relay .hub-scope-space-thread-line.hub-part-root {
+  --hub-message-avatar: 35px;
+  --hub-message-gap: 14px;
+  --hub-message-pad-inline: 24px;
+}
+
+/* Terminal: the look's own avatar column and gap, padding-inline space-8 */
+.hub-exp-terminal .hub-scope-space-thread-line.hub-part-root {
+  --hub-message-avatar: var(--hub-layout-msg-avatar);
+  --hub-message-gap: var(--hub-layout-msg-gap);
+  --hub-message-pad-inline: var(--hub-space-8);
+}

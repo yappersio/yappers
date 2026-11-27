@@ -19,7 +19,6 @@ export const threadsMessages = {
 
   threadsTitle: "Hilos",
   threadsOpen: "Hilos",
-  threadsClose: "Cerrar hilos",
   threadsTabsLabel: "Estado del hilo",
   threadsTabActive: "Activos",
   threadsTabArchived: "Archivados",

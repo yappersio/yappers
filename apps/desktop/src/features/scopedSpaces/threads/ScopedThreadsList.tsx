@@ -6,9 +6,8 @@ import { scopedUpdateThread } from "../../../bridge/scopedThreadsBridge";
 import { commandErrorCode } from "../../../bridge/scopedValidation";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { anatomyProps } from "../../../shared/ui/anatomy";
-import { CloseIcon } from "../../../shared/ui/icons/HubIcons";
 import { toast } from "../../../shared/ui/overlay/toast";
-import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../../shared/ui/primitive/HubEmptyState";
 import { HubSegmented } from "../../../shared/ui/primitive/HubSegmented";
 import { HubSkeleton, HubSkeletonGroup } from "../../../shared/ui/primitive/HubSkeleton";
@@ -38,7 +37,6 @@ export function ScopedThreadsList({
   initialTab = "active",
   onNewThread,
   onOpen,
-  onClose,
 }: {
   spaceId: string;
   channelId: string;
@@ -49,7 +47,6 @@ export function ScopedThreadsList({
   initialTab?: Tab;
   onNewThread(): void;
   onOpen(thread: ScopedThreadSummary): void;
-  onClose(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.threads;
@@ -91,7 +88,6 @@ export function ScopedThreadsList({
             {text.newThread}
           </HubButton>
         )}
-        <HubIconButton label={text.threadsClose} size="sm" icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />
       </header>
       <div {...anatomyProps("div", { "data-scope": "space-threads", "data-part": "tabs" })}>
         <HubSegmented

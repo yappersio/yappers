@@ -66,13 +66,23 @@
   background: var(--hub-accent);
 }
 
+/* A row of its own between author groups, never inside one: no avatar and no author header, its
+   words starting on the message text column (the group's inline padding, its avatar column and
+   the gap). Each look sets the three values its message groups use (styles/skins/threads.css). */
 .hub-scope-space-thread-line.hub-part-root {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--hub-space-1);
   margin: 0;
-  padding-block: var(--hub-space-0-5);
+  padding-block: var(--hub-space-1);
+  padding-inline:
+    calc(
+      var(--hub-message-pad-inline, var(--hub-space-4)) +
+      var(--hub-message-avatar, var(--hub-layout-msg-avatar)) +
+      var(--hub-message-gap, var(--hub-layout-msg-gap))
+    )
+    var(--hub-message-pad-inline, var(--hub-space-4));
   color: var(--hub-text-tertiary);
 }
 

@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createStore } from "zustand/vanilla";
 
 import type { ScopedMessage } from "../../../bridge/scopedMessageDto";
 import type { ScopedThreadSummary } from "../../../bridge/scopedThreadDto";
@@ -12,14 +11,14 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { byRole, hasPart, parseMarkup, textContent } from "../../../test/markup";
 import { MentionEnvironmentProvider } from "../../messageBody/mentionEnvironment";
 import { ScopedComposer } from "../ScopedComposer";
-import { TimelineRow } from "../ScopedChannelTimeline";
 import { ScopedMessageRow } from "../ScopedMessageRow";
 import { scopedSendKey, scopedTargetKey, sendScoped } from "../scopedSendQueue";
 import { encodeSendIntent, planHydration } from "../../../state/sendIntents";
-import { scopedTimeFormat } from "../scopedTimelineAdapter";
+import { groupScopedMessages, scopedTimeFormat } from "../scopedTimelineAdapter";
 
 import { ScopedForumView } from "./ScopedForumView";
 import { ScopedThreadPanel } from "./ScopedThreadPanel";
+import { ScopedThreadStartedLine } from "./ScopedThreadSummaryBox";
 import { threadScopeId } from "./threadModel";
 import { ScopedThreadsList } from "./ScopedThreadsList";
 import { SidebarThreadRows, SidebarThreadsContext } from "./ScopedSidebarThreads";
@@ -224,43 +223,77 @@ describe("layout contract: nothing new under an ordinary message", () => {
 });
 
 describe("a standalone thread's first message in the timeline", () => {
-  const first = (inThread: boolean, actions: ThreadActions | null = ACTIONS) =>
-    renderToStaticMarkup(
-      shell(
-        <TimelineRow
-          {...rowProps({ threadId: ANCHOR, thread: thread("1", { title: "Release notes", standalone: true }) })}
-          editingStore={createStore(() => ({ id: null as string | null }))}
-          inThread={inThread}
-        />,
-        actions,
-      ),
-    );
+  const LINE = message({ threadId: ANCHOR, thread: thread("1", { title: "Release notes", standalone: true }) });
+  // The author's ordinary messages just before and after the line, inside five minutes.
+  const before = message({ messageId: "1".repeat(64), createOperationId: "1".repeat(64), createdAtMs: LINE.createdAtMs - 60_000 });
+  const after = message({ messageId: "2".repeat(64), createOperationId: "2".repeat(64), createdAtMs: LINE.createdAtMs + 60_000 });
+  const newestFirst = [after, LINE, before];
+
+  it("is a group of its own, never inside its author's group", () => {
+    const groups = groupScopedMessages(newestFirst, null, new Set(), undefined, true);
+    expect(groups.map((group) => group.messages.map((one) => one.messageId))).toEqual([
+      [before.messageId],
+      [LINE.messageId],
+      [after.messageId],
+    ]);
+    expect(groups.map((group) => group.threadLine === true)).toEqual([false, true, false]);
+  });
+
+  it("is an ordinary message where the timeline shows no thread lines (inside the thread, or no threads)", () => {
+    const groups = groupScopedMessages(newestFirst, null, new Set());
+    expect(groups).toHaveLength(1);
+    expect(groups[0].threadLine).toBeUndefined();
+    expect(groups[0].messages).toHaveLength(3);
+  });
 
   it("is one small system line with the author, the title and a link to all threads", () => {
-    const html = first(false);
+    const html = renderToStaticMarkup(
+      shell(<ScopedThreadStartedLine thread={LINE.thread!} authorAccountId={AUTHOR} naming={NAMING} />),
+    );
     expect(count(html, "space-thread-line", "root")).toBe(1);
-    const line = parseMarkup(html);
-    const words = textContent(line);
+    const words = textContent(parseMarkup(html));
     expect(words).toContain("Sam");
     expect(words).toContain("started a thread:");
     expect(words).toContain("Release notes");
     expect(words).toContain("See all threads");
     expect(byRole(html, "button", "Open thread: Release notes")).not.toBeNull();
-    // Not a message row: no body, no toolbar.
+    // A row of its own: no author header, avatar, gutter or message row.
+    expect(html).not.toContain("message-group");
     expect(hasPart(html, "message-row", "row")).toBe(false);
+    expect(hasPart(html, "message-row", "gutter")).toBe(false);
+    expect(html).not.toContain('data-scope="avatar"');
     expect(html).not.toContain("hello");
   });
+});
 
-  it("is an ordinary message inside the thread itself", () => {
-    const html = first(true);
-    expect(count(html, "space-thread-line", "root")).toBe(0);
-    expect(html).toContain("hello");
-  });
+describe("the thread line's stylesheets", () => {
+  const nodeFs: string = "node:fs";
+  const read = async (path: string) =>
+    ((await import(/* @vite-ignore */ nodeFs)) as { readFileSync(path: URL, encoding: "utf8"): string })
+      .readFileSync(new URL(path, import.meta.url), "utf8");
 
-  it("stays an ordinary message where threads are not offered", () => {
-    const html = first(false, null);
-    expect(count(html, "space-thread-line", "root")).toBe(0);
-    expect(html).toContain("hello");
+  // The declarations of the rule that opens with `selector`.
+  const blockOf = (css: string, selector: string) => {
+    const start = css.indexOf(selector);
+    return start < 0 ? "" : css.slice(start + selector.length, css.indexOf("}", start));
+  };
+
+  it("starts the line on the message text column, with the message values of each of the seven looks", async () => {
+    const feature = await read("../../../styles/features/threads.css");
+    const root = blockOf(feature, ".hub-scope-space-thread-line.hub-part-root {");
+    const inline = /padding-inline:([^;]*);/u.exec(root)?.[1] ?? "";
+    for (const value of ["--hub-message-pad-inline", "--hub-message-avatar", "--hub-message-gap"]) {
+      expect(inline).toContain(value);
+    }
+    const skins = await read("../../../styles/skins/threads.css");
+    for (const look of ["sky", "night", "lens", "horizon", "pixel", "relay", "terminal"]) {
+      const block = blockOf(skins, `.hub-exp-${look} .hub-scope-space-thread-line.hub-part-root {`);
+      for (const value of ["--hub-message-pad-inline:", "--hub-message-avatar:", "--hub-message-gap:"]) {
+        expect(block, look).toContain(value);
+      }
+    }
+    const manifest = await read("../../../styles/imports/p3.css");
+    expect(manifest).toContain('@import url("../skins/threads.css") layer(hub.skins);');
   });
 });
 
@@ -332,10 +365,17 @@ describe("the Threads list", () => {
           initialTab={initialTab}
           onNewThread={() => undefined}
           onOpen={() => undefined}
-          onClose={() => undefined}
         />,
       ),
     );
+
+  it("leaves Close to the shell's panel header: no close of its own", () => {
+    reads.threads = ready([thread("1")]);
+    const html = list();
+    expect(byRole(html, "button", "Close threads")).toBeNull();
+    expect(html).not.toMatch(/aria-label="Close/u);
+    expect(byRole(html, "button", "New thread")).not.toBeNull();
+  });
 
   it("splits Active from Archived", () => {
     reads.threads = ready([
@@ -480,8 +520,18 @@ describe("the thread panel", () => {
     reads.threads = ready([thread("1")]);
     const html = panel();
     expect(html).toContain("This thread isn&#x27;t available anymore.");
-    expect(byRole(html, "button", "Close thread")).not.toBeNull();
     expect(byRole(html, "button", "Open full size")).not.toBeNull();
+  });
+
+  it("has no close of its own in the context column, where the shell's panel header has the one Close", () => {
+    reads.threads = ready([thread("1"), thread(ANCHOR.slice(0, 1))]);
+    expect(byRole(panel(), "button", "Close thread")).toBeNull();
+    expect(panel()).not.toMatch(/aria-label="Close/u);
+  });
+
+  it("keeps its Close at full size, where no panel header frames it", () => {
+    reads.threads = ready([]);
+    expect(byRole(panel(true), "button", "Close thread")).not.toBeNull();
   });
 
   it("shows nothing about a thread it is still waiting to read", () => {

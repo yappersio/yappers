@@ -4,6 +4,7 @@
 @import url("../features/spaces-channel.css") layer(hub.features);
 /* Threads and forum channels (docs/design/threads.md). */
 @import url("../features/threads.css") layer(hub.features);
+@import url("../skins/threads.css") layer(hub.skins);
 @import url("../skins/spaces.css") layer(hub.skins);
 @import url("../skins/spaces-reactions-dashboard.css") layer(hub.skins);
 /* Polls: the card in a message body and its create dialog. */
