@@ -1,3 +1,4 @@
+#[cfg(feature = "gui")]
 use sha2::{Digest, Sha256};
 use std::{
     env,
@@ -10,6 +11,7 @@ use std::{
 #[path = "src/build_guard.rs"]
 mod build_guard;
 
+#[cfg(feature = "gui")]
 const FRONTEND_DIST_HASH_DOMAIN: &[u8] = b"hub.desktop-frontend-dist.v1\0";
 
 fn main() {
@@ -39,7 +41,11 @@ fn main() {
     println!("cargo:rustc-env=HUB_DESKTOP_BUILD_TIMESTAMP={build_timestamp}");
     let source_sha = git_source_sha(&repo_root);
     let worktree_state = git_worktree_state(&repo_root);
+    // The webview's files are part of the app only; the headless server has none.
+    #[cfg(feature = "gui")]
     let frontend_dist_sha256 = frontend_dist_sha256(&manifest_dir.join("../dist"));
+    #[cfg(not(feature = "gui"))]
+    let frontend_dist_sha256 = "none";
     let profile = env::var("PROFILE").expect("desktop build profile");
     assert!(
         !profile.is_empty()
@@ -159,6 +165,7 @@ fn guard_runtime_e2e() {
     }
 }
 
+#[cfg(feature = "gui")]
 fn frontend_dist_sha256(root: &Path) -> String {
     let root = root
         .canonicalize()
@@ -193,6 +200,7 @@ fn frontend_dist_sha256(root: &Path) -> String {
     encoded
 }
 
+#[cfg(feature = "gui")]
 fn collect_dist_files(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf)>) {
     for entry in fs::read_dir(directory).expect("desktop frontend dist directory read failed") {
         let entry = entry.expect("desktop frontend dist entry read failed");
