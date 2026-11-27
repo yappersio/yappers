@@ -49,13 +49,18 @@ pub struct LoadedBot {
 impl LoadedBot {
     /// Opens the bot `name` in `bots_dir` (creating its folder and account when `create`; a
     /// failed create leaves nothing behind) and starts its account, host and owner service.
+    /// A bot sealed with the OS keystore ([`Protector::Platform`]) is a local bot of the
+    /// desktop app, which never takes code from an owner. `run_as` runs its script as that
+    /// user (a server's `YAPPERS_SERVER_SCRIPT_USER`).
     pub async fn open(
         bots_dir: &std::path::Path,
         name: &str,
         protector: Protector<'_>,
         create: bool,
+        run_as: Option<hub_bot_host::supervisor::RunAs>,
     ) -> Result<Self, AccountError> {
         use hub_bot_host::bot;
+        let local = matches!(protector, Protector::Platform);
         let root = if create {
             bot::create_root(bots_dir, name).map_err(AccountError::new)?
         } else {
@@ -89,7 +94,11 @@ impl LoadedBot {
             &root,
             bots_dir,
             account.clone(),
-            hub_bot_host::supervisor::Limits::default(),
+            hub_bot_host::supervisor::Limits {
+                run_as,
+                ..hub_bot_host::supervisor::Limits::default()
+            },
+            local,
         )
         .map_err(AccountError::new)?;
         let owner = hub_bot_host::owner::OwnerService::start(account.clone(), Arc::clone(&bot));

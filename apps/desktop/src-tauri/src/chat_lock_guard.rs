@@ -831,6 +831,27 @@ pub(crate) const PASSIVE: &[&str] = &[
     "scoped_voice_try_another_route",
 ];
 
+/// Commands refused whenever a chat is locked and the Locked chats session is closed: a local
+/// bot's script runs with the user's rights and could read a locked chat, so it is not managed
+/// (created, started, given code, paired) while one is locked.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const REFUSED_WHILE_CHATS_LOCKED: &[&str] = &[
+    "local_bot_create",
+    "local_bot_list",
+    "local_bot_control",
+    "local_bot_script_pick",
+    "local_bot_install",
+    "local_bot_owner_approve",
+    "local_bot_pair_code",
+    "local_bot_delete",
+];
+
+/// Whether `command` is refused now, `chats_locked` saying a chat is locked and the session
+/// closed.
+pub(crate) fn refused_while_chats_locked(command: &str, chats_locked: bool) -> bool {
+    chats_locked && REFUSED_WHILE_CHATS_LOCKED.contains(&command)
+}
+
 /// Every other registered command: it names no chat target.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const FREE: &[&str] = &[
@@ -839,12 +860,6 @@ pub(crate) const FREE: &[&str] = &[
     "bot_owner_bots",
     "bot_owner_control",
     "bot_owner_unpair",
-    "local_bot_create",
-    "local_bot_list",
-    "local_bot_control",
-    "local_bot_script_file",
-    "local_bot_pair_code",
-    "local_bot_delete",
     "abandon_account_restore",
     "accept_contact",
     "account_backup_status",
@@ -1271,6 +1286,11 @@ pub(crate) fn before_command(
     {
         return Decision::Refused;
     }
+    if REFUSED_WHILE_CHATS_LOCKED.contains(&command)
+        && refused_while_chats_locked(command, !state.chat_lock_blocked_targets().is_empty())
+    {
+        return Decision::Refused;
+    }
     Decision::Pass
 }
 
@@ -1430,6 +1450,18 @@ mod tests {
             .collect()
     }
 
+    /// M2: managing a local bot is refused while a chat is locked, allowed otherwise.
+    #[test]
+    fn local_bot_commands_are_refused_while_a_chat_is_locked() {
+        for command in REFUSED_WHILE_CHATS_LOCKED {
+            assert!(command.starts_with("local_bot_"));
+            assert!(refused_while_chats_locked(command, true));
+            assert!(!refused_while_chats_locked(command, false));
+        }
+        assert!(!FREE.iter().any(|command| command.starts_with("local_bot_")));
+        assert!(!refused_while_chats_locked("bot_owner_bots", true));
+    }
+
     #[test]
     fn every_registered_command_is_classified_exactly_once() {
         let registered = registered();
@@ -1438,21 +1470,30 @@ mod tests {
         let redacted: BTreeSet<_> = REDACTED.iter().map(|name| (*name).to_owned()).collect();
         let passive: BTreeSet<_> = PASSIVE.iter().map(|name| (*name).to_owned()).collect();
         let free: BTreeSet<_> = FREE.iter().map(|name| (*name).to_owned()).collect();
+        let locked: BTreeSet<_> = REFUSED_WHILE_CHATS_LOCKED
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
         for (class, list) in [
             ("targets", TARGETS.len()),
             ("redacted", REDACTED.len()),
             ("passive", PASSIVE.len()),
             ("free", FREE.len()),
+            (
+                "refused while chats are locked",
+                REFUSED_WHILE_CHATS_LOCKED.len(),
+            ),
         ] {
             let set = match class {
                 "targets" => targets.len(),
                 "redacted" => redacted.len(),
                 "passive" => passive.len(),
-                _ => free.len(),
+                "free" => free.len(),
+                _ => locked.len(),
             };
             assert_eq!(set, list, "a {class} name repeats");
         }
-        let classes = [&targets, &redacted, &passive, &free];
+        let classes = [&targets, &redacted, &passive, &free, &locked];
         for (index, left) in classes.iter().enumerate() {
             for right in &classes[index + 1..] {
                 let both: Vec<_> = left.intersection(right).collect();

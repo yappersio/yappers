@@ -2,6 +2,13 @@
 //! desktop app, each its own account (sealed with the OS keystore) and script, under
 //! `<root>/bots/`. They are this device's, whichever account is open. A local bot is managed
 //! through [`LocalController`], with the same commands an owner sends. Desktop only.
+//!
+//! Only the user installs a local bot's code, and only through native dialogs the backend
+//! opens: a script file comes from the system file picker ([`local_bot_script_pick`]), never a
+//! path the page sends; a package is fetched and then confirmed in a system dialog
+//! ([`local_bot_install`]), never by a hash the page could echo back. No owner installs code
+//! on a local bot (`hub_bot_host::bot`). While a chat is locked these commands are refused
+//! (`chat_lock_guard`).
 use crate::account_host::AccountHost;
 use crate::bot_commands::{BotCommandError, BotResult, parse_command};
 use crate::headless_account::{LoadedBot, Protector};
@@ -10,6 +17,15 @@ use hub_bot_host::control::{BotController, ControlCommand};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime};
+
+/// Whether the page may send `command` to a local bot itself: installing code goes only
+/// through the backend's own dialogs.
+pub(crate) fn page_may_send(command: &ControlCommand) -> bool {
+    !matches!(
+        command,
+        ControlCommand::ScriptSetFrom { .. } | ControlCommand::ScriptConfirm { .. }
+    )
+}
 
 /// The local bots this app runs, by name.
 #[derive(Default)]
@@ -31,7 +47,7 @@ impl LocalBots {
             return Ok(Arc::clone(bot));
         }
         let bot = Arc::new(
-            LoadedBot::open(bots_dir, name, Protector::Platform, false)
+            LoadedBot::open(bots_dir, name, Protector::Platform, false, None)
                 .await
                 .map_err(|e| BotCommandError::new(e.code, ""))?,
         );
@@ -49,7 +65,7 @@ pub async fn local_bot_create<R: Runtime>(
 ) -> BotResult<Value> {
     let dir = bots_dir(&app)?;
     let mut loaded = bots.loaded.lock().await;
-    let bot = LoadedBot::open(&dir, &name, Protector::Platform, true)
+    let bot = LoadedBot::open(&dir, &name, Protector::Platform, true, None)
         .await
         .map_err(|e| BotCommandError::new("invalid", e.code))?;
     let account = bot.account.account_id();
@@ -79,8 +95,8 @@ pub async fn local_bot_list<R: Runtime>(
     Ok(json!({ "bots": list }))
 }
 
-/// One control command to a local bot (the same commands an owner sends; a local bot may also
-/// take a script from a folder on this device).
+/// One control command to a local bot (the same commands an owner sends), except installing
+/// code ([`page_may_send`]): that is [`local_bot_install`] and [`local_bot_script_pick`].
 #[tauri::command]
 pub async fn local_bot_control<R: Runtime>(
     name: String,
@@ -89,25 +105,105 @@ pub async fn local_bot_control<R: Runtime>(
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let command = parse_command(command)?;
+    if !page_may_send(&command) {
+        return Err(BotCommandError::new(
+            "forbidden",
+            "install a local bot's code with local_bot_install or local_bot_script_pick",
+        ));
+    }
     let bot = bots.get(&bots_dir(&app)?, &name).await?;
     Ok(LocalController(Arc::clone(&bot.bot))
         .control(command)
         .await?)
 }
 
-/// A one-file script for a local bot (`.mjs`, `.js` or `.py` on this device).
+/// A one-file script for a local bot, chosen in the system file picker the backend opens
+/// (`.js`, `.mjs`, `.cjs` or `.py`). Answers `{set: false}` when the user cancels.
 #[tauri::command]
-pub async fn local_bot_script_file<R: Runtime>(
+pub async fn local_bot_script_pick<R: Runtime>(
     name: String,
-    path: String,
+    app: AppHandle<R>,
+    bots: tauri::State<'_, LocalBots>,
+) -> BotResult<Value> {
+    use tauri_plugin_dialog::DialogExt;
+    let bot = bots.get(&bots_dir(&app)?, &name).await?;
+    let picker = app.clone();
+    let picked = tokio::task::spawn_blocking(move || {
+        picker
+            .dialog()
+            .file()
+            .add_filter("Bot script", &["js", "mjs", "cjs", "py"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|_| BotCommandError::new("internal", "the file picker failed"))?;
+    let Some(picked) = picked else {
+        return Ok(json!({ "set": false }));
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| BotCommandError::new("invalid", "not a file on this device"))?;
+    bot.bot
+        .set_script_file(&path)
+        .map_err(BotCommandError::from)?;
+    Ok(json!({ "set": true }))
+}
+
+/// Fetches a package for a local bot (GitHub, an https zip, or a folder or zip on this
+/// device), shows its summary in a system dialog, and installs it only when the user confirms
+/// there. Answers `{installed: false}` when the user declines.
+#[tauri::command]
+pub async fn local_bot_install<R: Runtime>(
+    name: String,
+    source: String,
+    app: AppHandle<R>,
+    bots: tauri::State<'_, LocalBots>,
+) -> BotResult<Value> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let bot = bots.get(&bots_dir(&app)?, &name).await?;
+    let controller = LocalController(Arc::clone(&bot.bot));
+    let shown = controller
+        .control(ControlCommand::ScriptSetFrom { source })
+        .await?;
+    let hash = shown["hash"].as_str().unwrap_or_default().to_owned();
+    let summary = shown["summary"].as_str().unwrap_or_default().to_owned();
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let mut dialog = app
+        .dialog()
+        .message(format!(
+            "{summary}\nThis code will run on this computer with your rights."
+        ))
+        .title(format!("Install this bot's code for {name}?"))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Install".to_owned(),
+            "Cancel".to_owned(),
+        ));
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.parent(&window);
+    }
+    dialog.show(move |confirmed| {
+        let _ = answer.send(confirmed);
+    });
+    if answered.await != Ok(true) {
+        return Ok(json!({ "installed": false }));
+    }
+    let installed = controller
+        .control(ControlCommand::ScriptConfirm { hash })
+        .await?;
+    Ok(json!({ "installed": true, "result": installed }))
+}
+
+/// Makes a pending pairing of a local bot an owner, after the user compared the words.
+#[tauri::command]
+pub async fn local_bot_owner_approve<R: Runtime>(
+    name: String,
+    account: String,
     app: AppHandle<R>,
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let bot = bots.get(&bots_dir(&app)?, &name).await?;
-    bot.bot
-        .set_script_file(std::path::Path::new(&path))
-        .map_err(BotCommandError::from)?;
-    Ok(json!({}))
+    Ok(json!({ "text": bot.owner.approve(&account).await? }))
 }
 
 /// A pairing code for a local bot, for another device's app to enter.
@@ -138,4 +234,23 @@ pub async fn local_bot_delete<R: Runtime>(
     std::fs::remove_dir_all(dir.join(&name))
         .map_err(|e| BotCommandError::new("internal", e.to_string()))?;
     Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M2: the page cannot install a local bot's code through IPC alone: the fetch and the
+    /// confirm both go through the backend's own dialog.
+    #[test]
+    fn the_page_cannot_fetch_or_confirm_a_local_bots_code() {
+        assert!(!page_may_send(&ControlCommand::ScriptSetFrom {
+            source: "github:o/r".into()
+        }));
+        assert!(!page_may_send(&ControlCommand::ScriptConfirm {
+            hash: "00".repeat(32)
+        }));
+        assert!(page_may_send(&ControlCommand::Status));
+        assert!(page_may_send(&ControlCommand::ScriptRemove));
+    }
 }

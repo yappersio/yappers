@@ -1217,7 +1217,11 @@ pub fn run() {
             #[cfg(desktop)]
             local_bot_commands::local_bot_control,
             #[cfg(desktop)]
-            local_bot_commands::local_bot_script_file,
+            local_bot_commands::local_bot_script_pick,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_install,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_owner_approve,
             #[cfg(desktop)]
             local_bot_commands::local_bot_pair_code,
             #[cfg(desktop)]

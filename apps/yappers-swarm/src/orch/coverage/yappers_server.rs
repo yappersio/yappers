@@ -58,9 +58,15 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .join("cov66-bots");
     let bots_dir = root.join("bots");
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let loaded = LoadedBot::open(&bots_dir, "giveaway", Protector::Password(PASSPHRASE), true)
-        .await
-        .map_err(|e| format!("bot create failed: {}", e.code))?;
+    let loaded = LoadedBot::open(
+        &bots_dir,
+        "giveaway",
+        Protector::Password(PASSPHRASE),
+        true,
+        None,
+    )
+    .await
+    .map_err(|e| format!("bot create failed: {}", e.code))?;
     let loaded = Arc::new(loaded);
     let result = exercise(exec, &loaded, &space_id, &channel_id).await;
     loaded.close().await;

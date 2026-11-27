@@ -30,6 +30,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 const REPLY_WITHIN: Duration = Duration::from_secs(30);
 /// How long entering a bot's code waits for the bot to accept the friend request.
 const ACCEPT_WITHIN: Duration = Duration::from_secs(20);
+/// How long a proved pairing waits for the bot operator's approval (its grant).
+const APPROVAL_WITHIN_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Serialize)]
 pub struct BotCommandError {
@@ -138,9 +140,11 @@ impl OwnerLink for AppOwnerLink {
                 })?;
             match tokio::time::timeout(REPLY_WITHIN, reply).await {
                 Ok(Ok(reply)) => Ok(reply),
+                // A command queued longer than the freshness window is dropped by the bot
+                // (or answered `expired`): either way it did not run.
                 _ => Err(ControlError::new(
                     "bot_unreachable",
-                    "the bot did not answer; it may be offline",
+                    "the bot did not answer in time; the command did not run",
                 )),
             }
         })
@@ -171,6 +175,11 @@ async fn send_due_proofs(state: &DesktopState) -> BotResult<usize> {
     });
     let sent = due.len();
     for code in due {
+        // The operator approves after comparing the words; its grant may come much later.
+        state
+            .app()
+            .bot_owner()
+            .expect_until(code.issuer, now_ms().saturating_add(APPROVAL_WITHIN_MS));
         let proof = hub_app::bot_owner::prove(&code, own, now_ms());
         let payload = encode_canonical_body(&proof)
             .map_err(|_| BotCommandError::new("internal", "the proof could not be encoded"))?;
@@ -233,7 +242,11 @@ pub async fn bot_owner_enter_code(code: String, state: Active) -> BotResult<Valu
         ));
     }
     let bot = hub_app::bot_owner::account_hex(code.issuer);
-    let words = hub_app::bot_owner::pairing_words(&code);
+    let own = state
+        .event_account_id()
+        .ok_or_else(|| BotCommandError::new("state_unavailable", ""))?;
+    // The words of this redeemer: the bot's log shows the same ones beside this account.
+    let words = hub_app::bot_owner::redeemer_words(&code, own);
     state
         .app()
         .bot_owner()
@@ -253,7 +266,13 @@ pub async fn bot_owner_enter_code(code: String, state: Active) -> BotResult<Valu
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    Ok(json!({ "bot": bot, "words": words, "state": "waiting" }))
+    // Proved: the bot's operator approves it after comparing the words.
+    let waiting = if proved {
+        "waiting_approval"
+    } else {
+        "waiting"
+    };
+    Ok(json!({ "bot": bot, "words": words, "state": waiting }))
 }
 
 /// The bots this account owns, and those it is pairing with.
@@ -299,19 +318,37 @@ pub async fn bot_owner_control(bot: String, command: Value, state: Active) -> Bo
     Ok(RemoteController::new(link, bot).control(command).await?)
 }
 
-/// Stops owning `bot`: tells it (`owner_remove` of this account, best effort) and forgets it.
+/// Whether an unpair may forget the bot after the bot answered `answer`: only once the bot
+/// confirmed this account is no longer its owner (or never was).
+fn unpair_confirmed(answer: &Result<Value, ControlError>) -> bool {
+    match answer {
+        Ok(_) => true,
+        Err(error) => error.code == "not_found" || error.code == "not_paired",
+    }
+}
+
+/// Stops owning `bot`: tells it (`owner_remove` of this account) and forgets it once the bot
+/// confirmed. Without that answer the bot keeps this account as an owner, so the app keeps the
+/// bot and answers `still_an_owner` (try again when the bot is online).
 #[tauri::command]
 pub async fn bot_owner_unpair(bot: String, state: Active) -> BotResult<Value> {
     let bot_id = crate::state::parse_account_id(&bot)?;
-    if let Some(own) = state.event_account_id() {
-        let link: Arc<dyn OwnerLink> = Arc::new(AppOwnerLink {
-            state: Arc::clone(state.state()),
-        });
-        let _ = RemoteController::new(link, bot.clone())
-            .control(ControlCommand::OwnerRemove {
-                account: hub_app::bot_owner::account_hex(own),
-            })
-            .await;
+    let own = state
+        .event_account_id()
+        .ok_or_else(|| BotCommandError::new("state_unavailable", ""))?;
+    let link: Arc<dyn OwnerLink> = Arc::new(AppOwnerLink {
+        state: Arc::clone(state.state()),
+    });
+    let answer = RemoteController::new(link, bot.clone())
+        .control(ControlCommand::OwnerRemove {
+            account: hub_app::bot_owner::account_hex(own),
+        })
+        .await;
+    if !unpair_confirmed(&answer) {
+        return Err(BotCommandError::new(
+            "still_an_owner",
+            "the bot did not confirm; this account is still an owner on the bot",
+        ));
     }
     let data_dir = state.app().store().data_dir().to_path_buf();
     state
@@ -320,4 +357,22 @@ pub async fn bot_owner_unpair(bot: String, state: Active) -> BotResult<Value> {
         .forget(&data_dir, bot_id)
         .map_err(|_| BotCommandError::new("internal", "the owner's book could not be saved"))?;
     Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M3: a failed unpair keeps the bot listed; only the bot's confirmation forgets it.
+    #[test]
+    fn an_unpair_forgets_the_bot_only_once_the_bot_confirmed() {
+        assert!(unpair_confirmed(&Ok(json!({}))));
+        assert!(unpair_confirmed(&Err(ControlError::new("not_found", ""))));
+        for code in ["bot_unreachable", "expired", "internal", "forbidden"] {
+            assert!(
+                !unpair_confirmed(&Err(ControlError::new(code, ""))),
+                "{code}"
+            );
+        }
+    }
 }
