@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { enCatalog } from "../../i18n/catalogs/en";
-import { countRole, isChecked, parseMarkup, textContent } from "../../test/markup";
+import { byRole, countRole, isChecked, parseMarkup, textContent } from "../../test/markup";
 
 import { ControlGrantDialogView } from "./ControlRequestToasts";
 import { ControlGlowSwitch } from "./ControlGlowSwitch";
@@ -58,6 +58,28 @@ describe("the sharer's control request", () => {
     expect(isChecked(markup, enCatalog.screenShare.controlGlow)).toBe(true);
     expect(isChecked(markup, enCatalog.screenShare.controlAllowShortcuts)).toBe(false);
     expect(textContent(parseMarkup(markup))).toContain("Allow system shortcuts");
+  });
+
+  it("shows the Accessibility step and keeps Allow off until it is given", () => {
+    const markup = render(
+      <ControlGrantDialogView
+        name="Ada"
+        glow
+        allowShortcuts={false}
+        availability="accessibility"
+        onGlow={() => undefined}
+        onAllowShortcuts={() => undefined}
+        onDecline={() => undefined}
+        onAllow={() => undefined}
+        inline
+      />,
+    );
+    expect(textContent(parseMarkup(markup))).toContain(
+      "Allow Yappers in Privacy & Security → Accessibility",
+    );
+    const allow = byRole(markup, "button", enCatalog.screenShare.controlAllow);
+    expect(allow?.attrs["aria-disabled"]).toBe("true");
+    expect(countRole(markup, "button")).toBeGreaterThanOrEqual(3);
   });
 
   it("keeps the settings switch and the four choices", () => {
