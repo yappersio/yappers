@@ -749,6 +749,10 @@ impl DesktopNetwork {
         self.full_supervisor()?.dm_typing_sender()
     }
 
+    pub(crate) fn dm_poke_sender(&self) -> Option<hub_app::DmPokeSender> {
+        self.full_supervisor()?.dm_poke_sender()
+    }
+
     pub(crate) fn subscribe_dm_history(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<hub_app::DmHistoryRuntimeSnapshot>> {

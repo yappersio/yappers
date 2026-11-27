@@ -211,6 +211,7 @@ impl DesktopState {
                         // it could (plan slice M07i, test round 1, T39).
                         if condition.status == NetworkStatus::Ready {
                             self.push_settings.network_changed();
+                            self.apply_poke_settings();
                         }
                         retry_after
                     };

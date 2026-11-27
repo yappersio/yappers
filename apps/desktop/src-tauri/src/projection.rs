@@ -76,6 +76,7 @@ pub struct ProfileSnapshot {
     photo_hash: Option<String>,
     banner: Option<String>,
     revision: u64,
+    accepts_pokes: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -101,6 +102,7 @@ pub struct ContactProfileSnapshot {
     photo_hash: Option<String>,
     banner: Option<String>,
     revision: Option<u64>,
+    accepts_pokes: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -273,6 +275,7 @@ fn map_projection(
             photo_hash: profile.photo_hash.map(|hash| encode_id(&hash)),
             banner: profile.banner,
             revision: profile.revision,
+            accepts_pokes: profile.accepts_pokes,
         }),
         friend_invite,
         restored_at_ms: None,
@@ -299,6 +302,7 @@ fn map_projection(
                     photo_hash: profile.photo_hash.map(|hash| encode_id(&hash)),
                     banner: profile.banner,
                     revision: profile.revision,
+                    accepts_pokes: profile.accepts_pokes,
                 }),
                 can_accept: contact.can_accept,
                 can_ignore: contact.can_ignore,
