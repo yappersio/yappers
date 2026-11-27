@@ -3,7 +3,7 @@
 // no-method dialog, and leaves the row leaving the list to the list's own fade.
 
 import { Lock, LockKeyhole } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
@@ -18,6 +18,7 @@ import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import type { ChatKey } from "../groups/chatModel";
+import { isChatLockSubmit } from "./chatLockKeyboard";
 import { chatLockStore, chatLockIsLocked, useChatLockState } from "./chatLockStore";
 import { purgeChatLockTraces } from "./chatLockPurge";
 import { accountStorage } from "../../shared/storage/scopedStorage";
@@ -33,9 +34,12 @@ export function LockChatAction({ accountId, chat }: { accountId: string; chat: C
   const [password, setPassword] = useState("");
   const [gateError, setGateError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [noMethod, setNoMethod] = useState(false);
 
   async function run(usePassword: boolean) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setGateError(null);
     try {
@@ -65,6 +69,7 @@ export function LockChatAction({ accountId, chat }: { accountId: string; chat: C
         setGateError(commandErrorMessage(locale, code));
       }
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -113,10 +118,14 @@ export function LockChatAction({ accountId, chat }: { accountId: string; chat: C
           <HubField label={copy.passwordLabel} error={gateError} messageLines={2}>
             <HubSecretField value={password} revealLabel={copy.passwordShow} autoComplete="current-password" autoFocus
               onChange={(event) => setPassword(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter") void run(true); }} />
+              onKeyDown={(event) => {
+                if (!isChatLockSubmit(event.nativeEvent, busyRef.current)) return;
+                event.preventDefault();
+                void run(true);
+              }} />
           </HubField>
         </>}
-        footer={<HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} onClick={() => void run(true)}>{copy.passwordAction}</HubButton>} />
+        footer={<HubButton variant="primary" disabled={busy} state={Boolean(busy) ? "busy" : "idle"} onClick={() => void run(true)}>{copy.passwordAction}</HubButton>} />
       <HubStatusDialog open={noMethod} onClose={() => setNoMethod(false)} title={copy.noMethodTitle}
         closeLabel={copy.close} step={<p>{copy.noMethodText}</p>}
         footer={<HubButton variant="primary" onClick={() => { setNoMethod(false); void navigate(buildSettingsRoute("privacy"), { state: productLocationState(accountId) }); }}>{copy.noMethodAction}</HubButton>} />
