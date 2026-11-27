@@ -16,7 +16,6 @@ export const deviceMessages = {
   backToSettings: "Retour aux réglages",
   adminState: "Accès admin",
   fieldTitle: "Carte des appareils",
-  fieldDescription: "Une carte de tes appareils.",
   archiveTitle: "Appareils retirés",
   connectedTitle: "Connexions",
 
@@ -37,12 +36,10 @@ export const deviceMessages = {
   },
   connectedOtherPeer: (index: number) => `Autre ${index}`,
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direct" : path === "relayed" ? "Via relais" : "Chemin inconnu",
-  connectedHeldPath: (path: string) => `Connecté · ${path}`,
   connectedConnections: (count: number) => {
     const plural = new Intl.PluralRules("fr-FR").select(count);
     return plural === "one" ? `${count} connexion` : `${count} connexions`;
   },
-  connectedRtt: (ms: number) => `Aller-retour le plus court : ${ms < 1 ? "<1" : ms} ms`,
   ledgerTitle: "Tes appareils",
   ledgerDescription: "Cet appareil d'abord, puis tes autres appareils.",
   deviceCap: (active: number, limit: number) => `${active} sur ${limit} appareils`,
@@ -365,5 +362,21 @@ export const deviceMessages = {
   orbitOffline: "Hors ligne",
   orbitRtt: (ms: number) => `${ms < 1 ? "<1" : ms} ms`,
   orbitGate: (host: string) => `Serveur relais · ${host}`,
+  networkThisDevice: "Cet appareil",
+  networkDevice: "Appareil",
+  networkPrivacy: "Mode privé",
+  networkPrivacyState: (on: boolean) => on ? "Activé" : "Désactivé",
+  networkLinks: "Connexions",
+  networkLinksValue: (direct: number, relayed: number) => `${direct} directes · ${relayed} via relais`,
+  networkPeople: "Personnes et appareils",
+  hudYou: "Vous",
+  hudConnected: (count: number) => `Connectés ${count}`,
+  hudRelays: (count: number) => `Relais ${count}`,
+  hudAbstract: "Lieux abstraits · aucune IP",
+  legendDirect: "Directe",
+  legendRelay: "Via un relais",
+  logPing: "ping",
+  logEcho: "réponse",
+  logTyping: "écrit",
   error: (code: string): string => commandErrorMessage("fr", code, "devices.error"),
 } as const;

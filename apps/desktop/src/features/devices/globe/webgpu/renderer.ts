@@ -65,14 +65,14 @@ function lookUniform(style: OrbitStyle, palette: OrbitPalette): LookUniform {
   const core = rgb(palette.core), accent = rgb(palette.accent);
   if (style === "wire") {
     return { inner: scale(accent, 0.35, 0.18), outer: scale(accent, 0.1, 0.07), base: scale(accent, 0.9, 1),
-      emberA: scale(accent, 0.45, 0.4), emberB: scale(accent, 0.18, 0.18), lift: accent, crt: 1 };
+      emberA: scale(accent, 0.45, 0.4), emberB: scale(accent, 0.18, 0.18), lift: accent, crt: 1, sky: [0, 0, 0, 0] };
   }
   if (style === "soft") {
     return { inner: scale(core, 0.55, 0.26), outer: scale(core, 0.22, 0.12), base: [0.95, 0.95, 1, 1],
-      emberA: scale(core, 0.9, 0.6), emberB: scale(core, 0.45, 0.25), lift: core, crt: 0 };
+      emberA: scale(core, 0.9, 0.6), emberB: scale(core, 0.45, 0.25), lift: core, crt: 0, sky: [0.16, 0.3, 0.52, 1] };
   }
   return { inner: scale(core, 0.4, 0.22), outer: scale(core, 0.12, 0.09), base: [0.75, 0.83, 1, 1],
-    emberA: scale(core, 0.75, 0.55), emberB: scale(core, 0.3, 0.22), lift: core, crt: 0.6 };
+    emberA: scale(core, 0.75, 0.55), emberB: scale(core, 0.3, 0.22), lift: core, crt: 0.6, sky: [0.05, 0.02, 0.12, 1] };
 }
 
 interface Light {
@@ -168,7 +168,8 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     for (const light of lights) light.label.remove();
     const chosen = [...next.nodes].sort((a, b) => Number(a.path === "offline") - Number(b.path === "offline")).slice(0, MAX_LIGHTS);
     lights = chosen.map((node) => {
-      const radius = node.radius * 0.37;
+      // Spread across the frame: the inner orbit clears the core, the outer one stays inside the panel.
+      const radius = node.path === "offline" ? 1.9 : 0.62 + ((node.radius - 1.6) / 2.6) * 1.15;
       const label = document.createElement("div");
       label.className = `orbit-label${node.path === "offline" ? " orbit-label-dim" : ""}`;
       const name = document.createElement("span");

@@ -89,7 +89,7 @@ export function createEffects(gpu: Gpu, targets: Targets) {
     ),
     post: effect(gpu, postWgsl, {
       label: "particle-orbit-post",
-      set: { samp, params: { pointer: [0, 0], time: 0, aspect, crt: 1 } },
+      set: { samp, params: { pointer: [0, 0], time: 0, aspect, crt: 1, sky: [0, 0, 0, 0] } },
     }),
   };
 }
@@ -276,6 +276,7 @@ export interface LookUniform {
   emberB: [number, number, number, number];
   lift: [number, number, number, number];
   crt: number;
+  sky: [number, number, number, number];
 }
 
 export function setLights(effects: Effects, lights: LightsUniform): void {
@@ -286,5 +287,5 @@ export function setLook(effects: Effects, look: LookUniform): void {
   effects.nebula.set({ params: { inner: look.inner, outer: look.outer } });
   effects.stars.set({ params: { base: look.base } });
   effects.atmosphere.set({ params: { emberA: look.emberA, emberB: look.emberB, lift: look.lift } });
-  effects.post.set({ params: { crt: look.crt } });
+  effects.post.set({ params: { crt: look.crt, sky: look.sky } });
 }

@@ -9,6 +9,7 @@ struct Params {
   aspect: f32,
   pointer: vec2f,
   crt: f32,
+  sky: vec4f,
 }
 @group(0) @binding(4) var<uniform> params: Params;
 
@@ -53,6 +54,9 @@ fn hash01(seed: u32) -> f32 {
   let epoch = u32(params.time * 11.0);
   let grain = hash01(cell.x ^ pcg(cell.y ^ pcg(epoch)));
   color = mix(color, vec3f(grain), 0.025 * params.crt);
+
+  // A look's sky behind the scene (Sky: twilight blue), brighter toward the top.
+  color += params.sky.rgb * params.sky.a * mix(1.0, 0.45, uv.y) * (1.0 - clamp(dot(color, vec3f(0.33)), 0.0, 1.0));
 
   let vignette = 1.0 - smoothstep(0.55, 1.05, length(centered) * 1.9);
   color *= mix(0.62, 1.0, vignette);

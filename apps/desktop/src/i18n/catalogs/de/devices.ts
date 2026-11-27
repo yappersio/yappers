@@ -16,7 +16,6 @@ export const deviceMessages = {
   backToSettings: "Zurück zu den Einstellungen",
   adminState: "Admin-Zugriff",
   fieldTitle: "Gerätekarte",
-  fieldDescription: "Eine Karte deiner Geräte.",
   archiveTitle: "Entfernte Geräte",
   connectedTitle: "Verbindungen",
 
@@ -33,12 +32,10 @@ export const deviceMessages = {
   connectedCount: (count: number, partial: boolean) => `${partial ? "Mindestens " : ""}${count} verbunden`,
   connectedOtherPeer: (index: number) => `Weitere ${index}`,
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direkt" : path === "relayed" ? "Über Relay" : "Pfad unbekannt",
-  connectedHeldPath: (path: string) => `Verbunden · ${path}`,
   connectedConnections: (count: number) => {
     const plural = new Intl.PluralRules("de-DE").select(count);
     return `${count} ${plural === "one" ? "Verbindung" : "Verbindungen"}`;
   },
-  connectedRtt: (ms: number) => `Kürzeste Roundtrip-Zeit: ${ms < 1 ? "<1" : ms} ms`,
   ledgerTitle: "Deine Geräte",
   ledgerDescription: "Zuerst dieses Gerät, dann deine anderen Geräte.",
   deviceCap: (active: number, limit: number) => `${active} von ${limit} Geräten`,
@@ -342,5 +339,21 @@ export const deviceMessages = {
   orbitOffline: "Offline",
   orbitRtt: (ms: number) => `${ms < 1 ? "<1" : ms} ms`,
   orbitGate: (host: string) => `Relay-Server · ${host}`,
+  networkThisDevice: "Dieses Gerät",
+  networkDevice: "Gerät",
+  networkPrivacy: "Privater Modus",
+  networkPrivacyState: (on: boolean) => on ? "An" : "Aus",
+  networkLinks: "Verbindungen",
+  networkLinksValue: (direct: number, relayed: number) => `${direct} direkt · ${relayed} über Relay`,
+  networkPeople: "Personen und Geräte",
+  hudYou: "Du",
+  hudConnected: (count: number) => `Verbunden ${count}`,
+  hudRelays: (count: number) => `Relays ${count}`,
+  hudAbstract: "Orte abstrakt · keine IP",
+  legendDirect: "Direkt",
+  legendRelay: "Über ein Relay",
+  logPing: "Ping",
+  logEcho: "Antwort",
+  logTyping: "tippt",
   error: (code: string): string => commandErrorMessage("de", code, "devices.error"),
 } as const;

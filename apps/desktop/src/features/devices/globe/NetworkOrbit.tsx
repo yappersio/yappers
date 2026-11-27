@@ -1,8 +1,7 @@
 // The Devices screen's live connection view. WebGPU draws vgpu's particle-orbit scene fed with
 // this device's connections; without WebGPU (Linux WebKitGTK, older WebKit) the three.js view
 // takes over with the same model. Both load only when the Devices screen opens, so no other
-// screen pays for them. A ping and its echo fly to each connected peer on every refresh, timed
-// by its measured round trip.
+// screen pays for them. The page sends packets through `controller`.
 
 import { useEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
@@ -39,7 +38,13 @@ function reducedMotion(): boolean {
     document.documentElement.dataset.hubMotion === "reduced";
 }
 
-export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices }: {
+/** What the page drives the view with: one packet between this device and a peer. */
+export interface OrbitController {
+  packet(endpointId: string, direction: "in" | "out"): void;
+}
+
+export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, controller }: {
+  controller?: { current: OrbitController | null };
   snapshot: ConnectedPeersSnapshot;
   names: ReadonlyMap<string, string>;
   youLabel: string;
@@ -82,7 +87,7 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices }: {
       const { createGpuOrbit } = await import("./webgpu/renderer");
       if (cancelled) return;
       current = createGpuOrbit(surface, element, { style, palette, reducedMotion: reducedMotion(), text: orbitText,
-        onFailure: (error) => { console.warn("[orbit] WebGPU view failed, using WebGL", error); if (!cancelled) void startWebGl(); } });
+        onFailure: () => { if (!cancelled) void startWebGl(); } });
       current.setModel(modelRef.current);
       scene.current = current;
     };
@@ -99,17 +104,11 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices }: {
     scene.current?.setModel(model);
   }, [model]);
 
-  // A ping out and its echo back for each connected peer on every refresh, timed by its round trip.
   useEffect(() => {
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    snapshot.peers.forEach((peer, index) => {
-      timers.push(setTimeout(() => {
-        scene.current?.packet(peer.endpointId, "out");
-        timers.push(setTimeout(() => scene.current?.packet(peer.endpointId, "in"), 900 + Math.min(1500, peer.rttMs ?? 120)));
-      }, index * 260));
-    });
-    return () => { for (const timer of timers) clearTimeout(timer); };
-  }, [snapshot]);
+    if (controller === undefined) return;
+    controller.current = { packet: (id, direction) => scene.current?.packet(id, direction) };
+    return () => { controller.current = null; };
+  }, [controller]);
 
   return <div ref={host} className="network-orbit" data-orbit-style={style} role="img" aria-label={text.orbitLabel}>
     <canvas ref={canvas} className="network-orbit-canvas" />

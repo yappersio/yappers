@@ -5,9 +5,8 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
 import { deviceMessages as en } from "../../i18n/catalogs/en/devices";
 import { deviceMessages as tr } from "../../i18n/catalogs/tr/devices";
-import { summariseLinkMap } from "../../shared/theme/linkMapModel";
 import { ConnectedPeersView } from "./ConnectedPeers";
-import { connectedPeerNames, connectedPeersMap } from "./connectedPeersModel";
+import { connectedPeerNames } from "./connectedPeersModel";
 import type { ConnectedPeersQueryState } from "./connectedPeersQuery";
 
 const peer = (id: string, paths: ConnectedPeer["paths"]): ConnectedPeer => ({ endpointId: id.repeat(64),
@@ -58,22 +57,22 @@ describe("Connected peers presentation", () => {
       expect(render(null, locale)).toContain(text.connectedLoading);
     },
   );
-  it("shows mixed/unknown as connected with neutral geometry, keeps same-account devices distinct", () => {
+  it("lists mixed and unknown paths as connected, and counts the incomplete reading as a lower bound", () => {
     const data = snapshot({ partial: true, peers: [peer("c", ["direct", "relayed"]), peer("d", ["unknown"])] });
-    const map = connectedPeersMap(data, en, connectedPeerNames(data, en, () => null));
-    expect(map.edges.every(edge => edge.path === null && edge.connected && !edge.live)).toBe(true);
-    expect(map.nodes).toHaveLength(3);
-    expect(summariseLinkMap(map.nodes, map.edges).status).toEqual({ kind: "live", links: 2 });
     const html = render(data);
     expect(html).toContain("At least 2 connected");
     expect(html).toContain("Direct · Relayed"); expect(html).toContain("Path unknown");
-    expect(html).not.toContain("online, no live link");
-    expect(html).not.toContain('data-part="pulse"');
+    expect(html).toContain('data-path="direct"');
+  });
+  it("marks a relay-only peer as relayed in the list and counts it on the device card", () => {
+    const html = render(snapshot({ peers: [peer("c", ["direct"]), peer("d", ["relayed"])] }));
+    expect(html).toContain('data-path="relay"');
+    expect(html).toContain(en.networkLinksValue(1, 1));
   });
   it("renders Turkish and shortest-RTT wording without address secrets", () => {
-    const html = render(snapshot({ peers: [{ ...peer("c", ["direct"]), rttMs: 0, connectionCount: 2 }] }), "tr");
+    const html = render(snapshot({ peers: [{ ...peer("c", ["direct"]), rttMs: 3, connectionCount: 2 }] }), "tr");
     expect(html).toContain("Bağlantılar"); expect(html).toContain("Doğrudan");
-    expect(html).toContain("En kısa gecikme"); expect(html).not.toContain("127.0.0.1");
+    expect(html).toContain(tr.orbitRtt(3)); expect(html).not.toContain("127.0.0.1");
   });
   it("names a friend by their name and numbers the peers it cannot name, so labels fit", () => {
     const friend = { ...peer("e", ["direct"]), accountId: "f".repeat(64) };
@@ -81,7 +80,5 @@ describe("Connected peers presentation", () => {
     const names = connectedPeerNames(data, en,
       (accountId) => accountId === "f".repeat(64) ? "sam" : null);
     expect([...names.values()]).toEqual(["Other 1", "sam", "Other 2"]);
-    expect(connectedPeersMap(data, en, names).nodes.map((node) => node.label))
-      .toEqual(["This device", "Other 1", "sam", "Other 2"]);
   });
 });

@@ -16,7 +16,6 @@ export const deviceMessages = {
   backToSettings: "Volver a Ajustes",
   adminState: "Acceso de administrador",
   fieldTitle: "Mapa de dispositivos",
-  fieldDescription: "Un mapa de tus dispositivos.",
   archiveTitle: "Dispositivos revocados",
   connectedTitle: "Conexiones",
 
@@ -33,12 +32,10 @@ export const deviceMessages = {
   connectedCount: (count: number, partial: boolean) => `${partial ? "Al menos " : ""}${count} en conexión`,
   connectedOtherPeer: (index: number) => `Otro ${index}`,
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Directa" : path === "relayed" ? "Por retransmisión" : "Ruta desconocida",
-  connectedHeldPath: (path: string) => `Conectado · ${path}`,
   connectedConnections: (count: number) => {
     const rules = new Intl.PluralRules("es-ES");
     return rules.select(count) === "one" ? `${count} conexión` : `${count} conexiones`;
   },
-  connectedRtt: (ms: number) => `Ida y vuelta más corta: ${ms < 1 ? "<1" : ms} ms`,
   ledgerTitle: "Tus dispositivos",
   ledgerDescription: "Este dispositivo primero, luego tus otros dispositivos.",
   deviceCap: (active: number, limit: number) => `${active} de ${limit} dispositivos`,
@@ -343,5 +340,21 @@ export const deviceMessages = {
   orbitOffline: "Sin conexión",
   orbitRtt: (ms: number) => `${ms < 1 ? "<1" : ms} ms`,
   orbitGate: (host: string) => `Servidor relay · ${host}`,
+  networkThisDevice: "Este dispositivo",
+  networkDevice: "Dispositivo",
+  networkPrivacy: "Modo privado",
+  networkPrivacyState: (on: boolean) => on ? "Activado" : "Desactivado",
+  networkLinks: "Conexiones",
+  networkLinksValue: (direct: number, relayed: number) => `${direct} directas · ${relayed} por relay`,
+  networkPeople: "Personas y dispositivos",
+  hudYou: "Tú",
+  hudConnected: (count: number) => `Conectados ${count}`,
+  hudRelays: (count: number) => `Relays ${count}`,
+  hudAbstract: "Lugares abstractos · sin IP",
+  legendDirect: "Directa",
+  legendRelay: "Por un relay",
+  logPing: "ping",
+  logEcho: "respuesta",
+  logTyping: "escribiendo",
   error: (code: string): string => commandErrorMessage("en", code, "devices.error"),
 } as const;

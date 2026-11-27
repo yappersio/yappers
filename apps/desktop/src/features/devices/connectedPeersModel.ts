@@ -1,5 +1,4 @@
 import type { ConnectedPeer, ConnectedPeerBinding, ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
-import type { LinkEdge, LinkNode } from "../../shared/theme/decorSlots";
 import type { MessageCatalog } from "../../i18n/types";
 
 export function connectedBindingKey(binding: ConnectedPeerBinding): string {
@@ -34,20 +33,4 @@ export function connectedPeerNames(
 
 export function connectedPeerPath(peer: ConnectedPeer, text: MessageCatalog["devices"]): string {
   return peer.paths.map((path) => text.connectedPath(path)).join(" · ");
-}
-
-export function connectedPeersMap(snapshot: ConnectedPeersSnapshot, text: MessageCatalog["devices"],
-  names: ReadonlyMap<string, string>): {
-  nodes: LinkNode[]; edges: LinkEdge[];
-} {
-  const nodes: LinkNode[] = [{ id: "self", kind: "self", label: text.localDevice }];
-  const edges: LinkEdge[] = [];
-  for (const peer of snapshot.peers) {
-    const path = peer.paths.length === 1 && peer.paths[0] !== "unknown" ? peer.paths[0] : null;
-    nodes.push({ id: peer.endpointId, kind: peer.isSibling ? "device" : "peer",
-      label: names.get(peer.endpointId) ?? "", ...(path === null ? {} : { path }),
-      ...(path === null ? { detail: text.connectedHeldPath(connectedPeerPath(peer, text)) } : {}) });
-    edges.push({ from: "self", to: peer.endpointId, path, live: false, connected: true });
-  }
-  return { nodes, edges };
 }
