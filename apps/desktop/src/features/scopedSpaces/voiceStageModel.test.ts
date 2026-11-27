@@ -220,7 +220,7 @@ describe("naming", () => {
     accountId: MERT,
     state: "accepted" as const,
     requestId: null,
-    profile: { displayName: "Mert Kaya", about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName: "Mert Kaya", about: null, status: null, hasAvatar: false, photoHash: null, banner: null, automated: false, revision: 1 },
     canAccept: false,
     canIgnore: false,
     canBlock: true,

@@ -136,6 +136,8 @@ export const spaceAdminMessages = {
     return plural === "one" ? "Zeige das einzige Mitglied" : `Zeige alle ${total} Mitglieder`;
   },
   showHereNow: "Zeige, wer hier ist",
+  botsCount: (count: number) => (count === 1 ? "1 Bot" : `${count} Bots`),
+  botsCountHelp: "Bots lesen die Nachrichten dieses Space wie Mitglieder.",
   spaceIdLabel: "Space-ID",
   linkedPeers: (count: number) => {
     if (count === 0) return "Gerade keine aktiven Verbindungen";

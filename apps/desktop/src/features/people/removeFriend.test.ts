@@ -34,7 +34,7 @@ function contact(state: ContactSnapshot["state"]): ContactSnapshot {
     accountId: YUKI,
     state,
     requestId: state === "pending" ? "request-1" : null,
-    profile: { displayName: "Yuki", about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName: "Yuki", about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1, automated: false },
     canAccept: state === "pending",
     canIgnore: state === "pending",
     canBlock: state !== "blocked",

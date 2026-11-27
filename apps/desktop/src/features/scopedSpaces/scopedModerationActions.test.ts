@@ -77,6 +77,7 @@ const OWNER = {
   hasAvatar: false,
   photoHash: null,
   profileRevision: null,
+  automated: false,
 };
 const OWNER_STANDING = {
   canKick: true,
@@ -113,7 +114,7 @@ beforeEach(() => {
 describe("kickScopedMemberAction", () => {
   it("kicks through the bridge, then refetches the member list only", async () => {
     vi.mocked(scopedKickMember).mockResolvedValue({ operationId: OPERATION_ID });
-    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1, bots: 0 });
     const store = createScopedSpaceQueryStore();
 
     const result = await kickScopedMemberAction(store, SPACE_ID, MEMBER_ACCOUNT_ID);
@@ -148,7 +149,7 @@ describe("banScopedMemberAction", () => {
       bans: [{ accountId: MEMBER_ACCOUNT_ID, banOperationIds: [OPERATION_ID] }],
     };
     vi.mocked(scopedBanMember).mockResolvedValue({ operationId: OPERATION_ID });
-    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1, bots: 0 });
     vi.mocked(scopedSpaceModeration).mockResolvedValue(banned);
     const store = createScopedSpaceQueryStore();
 
@@ -211,7 +212,7 @@ describe("massDenyScopedMembersAction", () => {
     vi.mocked(scopedMassDeny)
       .mockResolvedValueOnce({ denied: ["a1"], skipped: [{ accountId: "s1", reason: "privileged" }] })
       .mockResolvedValueOnce({ denied: ["a2"], skipped: [] });
-    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1, bots: 0 });
     vi.mocked(scopedSpaceModeration).mockResolvedValue(OWNER_STANDING);
     const ids = Array.from({ length: 501 }, (_unused, index) => `${index}`.padStart(64, "0"));
     const store = createScopedSpaceQueryStore();
@@ -237,7 +238,7 @@ describe("massDenyScopedMembersAction", () => {
     expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
 
     vi.mocked(scopedMassDeny).mockResolvedValue({ denied: [MEMBER_ACCOUNT_ID], skipped: [] });
-    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1, bots: 0 });
     await massDenyScopedMembersAction(store, SPACE_ID, "kick", [MEMBER_ACCOUNT_ID]);
     expect(scopedSpaceModeration).not.toHaveBeenCalled();
   });
@@ -348,7 +349,7 @@ describe("moderationTargetListed", () => {
   function seed(status: "ready" | "refreshing" = "ready", withMember = true, withSpace = true, complete = true) {
     const store = createScopedSpaceQueryStore();
     resetScopedMemberPaging();
-    setScopedMemberPaging(SPACE_ID, { next: complete ? null : "f".repeat(64), total: 900 });
+    setScopedMemberPaging(SPACE_ID, { next: complete ? null : "f".repeat(64), total: 900, bots: 0 });
     store.getState().replace(scopedMembersKey(SPACE_ID), {
       ...base,
       kind: "members",
@@ -408,7 +409,7 @@ describe("runScopedModerationAction", () => {
     vi.mocked(scopedKickMember).mockResolvedValue({ operationId: OPERATION_ID });
     vi.mocked(scopedBanMember).mockResolvedValue({ operationId: OPERATION_ID });
     vi.mocked(scopedLeaveSpace).mockResolvedValue({ operationId: OPERATION_ID });
-    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1, bots: 0 });
     vi.mocked(scopedSpaceModeration).mockResolvedValue(OWNER_STANDING);
     vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
     const store = createScopedSpaceQueryStore();
@@ -447,7 +448,7 @@ describe("runScopedModerationAction", () => {
   it("runs the owner's confirmed Admin appointment and removal", async () => {
     vi.mocked(scopedAppointAdmin).mockResolvedValue({ operationId: OPERATION_ID });
     vi.mocked(scopedRemoveAdmin).mockResolvedValue({ operationIds: [OPERATION_ID] });
-    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1, bots: 0 });
     const store = createScopedSpaceQueryStore();
 
     await expect(

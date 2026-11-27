@@ -11,6 +11,8 @@ export interface ScopedMemberPaging {
   next: string | null;
   /** How many members the Space has. */
   total: number;
+  /** How many of them declare themselves automated (bots). */
+  bots: number;
 }
 
 interface ScopedMemberPagingState {
@@ -36,7 +38,7 @@ export function scopedMemberOnScreen(spaceId: string): string | null {
 
 export function setScopedMemberPaging(spaceId: string, paging: ScopedMemberPaging): void {
   const current = scopedMemberPaging.getState().pages[spaceId];
-  if (current?.next === paging.next && current.total === paging.total) return;
+  if (current?.next === paging.next && current.total === paging.total && current.bots === paging.bots) return;
   scopedMemberPaging.setState((state) => ({ pages: { ...state.pages, [spaceId]: paging } }));
 }
 

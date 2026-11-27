@@ -52,6 +52,7 @@ function member(overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
     hasAvatar: false,
     photoHash: null,
     profileRevision: null,
+    automated: false,
     ...overrides,
   };
 }

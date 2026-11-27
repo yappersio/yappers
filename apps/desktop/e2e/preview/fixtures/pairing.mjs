@@ -78,6 +78,7 @@ export function pairedAccount() {
       hasAvatar: false,
       photoHash: null,
       banner: null,
+      automated: false,
       revision: 1,
     },
     friendInvite: null,

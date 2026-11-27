@@ -139,6 +139,8 @@ export const spaceAdminMessages = {
     return rules.select(total) === "one" ? "Mostrar el único miembro" : `Mostrar los ${total} miembros`;
   },
   showHereNow: "Mostrar quién está aquí",
+  botsCount: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
+  botsCountHelp: "Los bots leen los mensajes de este Space como los miembros.",
   spaceIdLabel: "ID del Space",
   linkedPeers: (count: number) => {
     const rules = new Intl.PluralRules("es-ES");

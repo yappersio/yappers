@@ -183,6 +183,7 @@ describe("who a Space's message can mention", () => {
       hasAvatar: false,
       photoHash: null,
       profileRevision: null,
+      automated: false,
     };
   }
 
@@ -212,8 +213,8 @@ describe("who a Space's message can mention", () => {
 
   it("is everyone but the reader and those with no name, online as presence says", () => {
     expect(mentionCandidates(members, naming, presence)).toEqual([
-      { accountId: AIKO, name: "Aiko", online: true },
-      { accountId: KENJI, name: "Kenji", online: false },
+      { accountId: AIKO, name: "Aiko", online: true, bot: false },
+      { accountId: KENJI, name: "Kenji", online: false, bot: false },
     ]);
   });
 

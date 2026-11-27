@@ -15,6 +15,8 @@ export interface AuthorFacts {
   copiedName: string | null;
   /** Whether another member of this Space shows the same name. */
   sameNameMember: boolean;
+  /** The author's account declares itself automated: a BOT badge by the name. */
+  bot: boolean;
 }
 
 const facts = new Map<string, AuthorFacts>();
@@ -32,7 +34,7 @@ function sameFacts(a: AuthorFacts | undefined, b: AuthorFacts): boolean {
   return a !== undefined && a.name === b.name && a.roleLabel === b.roleLabel &&
     a.roleIsUserText === b.roleIsUserText && a.color === b.color &&
     a.badge?.icon === b.badge?.icon && a.badge?.roleName === b.badge?.roleName &&
-    a.copiedName === b.copiedName && a.sameNameMember === b.sameNameMember;
+    a.copiedName === b.copiedName && a.sameNameMember === b.sameNameMember && a.bot === b.bot;
 }
 
 /** Sets one key's newest facts; returns whether the visible facts changed. */

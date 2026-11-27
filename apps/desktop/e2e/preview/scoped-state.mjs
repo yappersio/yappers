@@ -473,6 +473,8 @@ export function memberView(space, member, account, photos = {}) {
     hasAvatar: photo !== undefined,
     photoHash: null,
     profileRevision: photo === undefined ? null : photo.revision,
+    // A preview member may run as a bot (docs/design/bot-accounts.md).
+    automated: member.automated === true,
   };
 }
 

@@ -11,7 +11,7 @@ const request = (accountId = BOB, displayName = "Bob") =>
     state: "pending",
     canAccept: true,
     requestId: "request-in",
-    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1, automated: false },
   });
 
 const sentRequest = (accountId = BOB, displayName = "Bob") =>
@@ -20,14 +20,14 @@ const sentRequest = (accountId = BOB, displayName = "Bob") =>
     state: "pending",
     canAccept: false,
     requestId: "request-out",
-    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1, automated: false },
   });
 
 const friend = (accountId = BOB, displayName = "Bob") =>
   contact({
     accountId,
     state: "accepted",
-    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1, automated: false },
   });
 
 beforeEach(() => vi.useFakeTimers());

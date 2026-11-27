@@ -48,6 +48,7 @@
   :root[data-mobile-runtime] .mobile-message-person:active { background: var(--hub-surface-pressed); }
   :root[data-mobile-runtime] .mobile-message-person-copy { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; overflow: hidden; }
   :root[data-mobile-runtime] .mobile-message-person-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :root[data-mobile-runtime] .mobile-message-person-name-line { display: flex; align-items: center; gap: 6px; min-inline-size: 0; }
   :root[data-mobile-runtime] .mobile-message-person-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--hub-type-caption); color: var(--hub-text-secondary); }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row:is([data-mobile-pressed], [data-actions-open]) { background: var(--hub-surface-pressed); }
   :root[data-mobile-runtime] .hub-scope-messages-timeline.hub-part-editor-actions { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); }

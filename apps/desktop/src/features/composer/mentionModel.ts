@@ -20,6 +20,8 @@ export interface MentionCandidate {
   name: string;
   /** Online now; null where the app does not know (a DM shows no presence; a Space's has not answered). */
   online: boolean | null;
+  /** The account declares itself automated: the row shows a BOT badge. */
+  bot?: boolean;
 }
 
 /** The "@" being typed: `[start, end)` holds it and what follows it, `query` the letters after the "@". */
@@ -147,6 +149,7 @@ export function mentionCandidates(
       accountId: member.accountId,
       name: author.name.trim(),
       online: presence === null ? null : (online.get(member.accountId) ?? false),
+      bot: member.automated,
     });
   }
   return candidates;

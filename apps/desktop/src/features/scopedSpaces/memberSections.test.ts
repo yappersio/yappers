@@ -45,6 +45,7 @@ function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): 
     hasAvatar: false,
     photoHash: null,
     profileRevision: null,
+    automated: false,
     ...overrides,
   };
 }
@@ -68,7 +69,7 @@ function friend(accountId: string, displayName: string): ContactSnapshot {
     accountId,
     state: "accepted",
     requestId: null,
-    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1, automated: false },
     canAccept: false,
     canIgnore: false,
     canBlock: true,

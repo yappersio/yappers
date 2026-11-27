@@ -743,3 +743,17 @@
     outline: var(--hub-focus-width) solid Highlight;
   }
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* The BOT badge by an automated account's name (features/people/BotBadge.tsx), and a Space's   */
+/* "N bots" in its member list header (features/scopedSpaces/ScopedBotsCount.tsx): the design   */
+/* system's label badge, which each look styles; these only keep it on the name's line.         */
+
+:is(.hub-scope-bot-badge.hub-part-root, .hub-scope-space-members.hub-part-bots) {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  vertical-align: middle;
+  line-height: 1;
+}

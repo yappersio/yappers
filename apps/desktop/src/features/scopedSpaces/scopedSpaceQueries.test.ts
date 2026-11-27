@@ -239,8 +239,9 @@ describe("fetchScopedSpaceMembers", () => {
       hasAvatar: false,
       photoHash: null,
       profileRevision: null,
+      automated: false,
     };
-    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [member], next: null, total: 1 });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [member], next: null, total: 1, bots: 0 });
     await fetchScopedSpaceMembers(store, SPACE_ID);
     expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
       kind: "members",
@@ -271,10 +272,11 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
     hasAvatar: false,
     photoHash: null,
     profileRevision: displayName === null ? null : 2,
+    automated: false,
   });
 
   async function loaded(store: ReturnType<typeof createScopedSpaceQueryStore>, members: ScopedSpaceMember[]) {
-    vi.mocked(scopedSpaceMembersPage).mockResolvedValueOnce({ members, next: "c".repeat(64), total: 4 });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValueOnce({ members, next: "c".repeat(64), total: 4, bots: 0 });
     await fetchScopedSpaceMembers(store, SPACE_ID);
     vi.mocked(scopedSpaceMembersPage).mockReset();
   }
@@ -305,14 +307,14 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
   it("waits for a reload in flight, then patches the rows changed meanwhile", async () => {
     const store = createScopedSpaceQueryStore();
     await loaded(store, [row("1")]);
-    const reload = deferred<{ members: ScopedSpaceMember[]; next: string | null; total: number }>();
+    const reload = deferred<{ members: ScopedSpaceMember[]; next: string | null; total: number; bots: number }>();
     vi.mocked(scopedSpaceMembersPage).mockReturnValueOnce(reload.promise);
     vi.mocked(scopedSpaceMembersById).mockResolvedValueOnce([row("1", "Ada")]);
 
     const reloading = fetchScopedSpaceMembers(store, SPACE_ID);
     const patching = refreshScopedSpaceMemberRows(store, SPACE_ID, ["1".repeat(64)]);
     expect(scopedSpaceMembersById).not.toHaveBeenCalled();
-    reload.resolve({ members: [row("1")], next: null, total: 1 });
+    reload.resolve({ members: [row("1")], next: null, total: 1, bots: 0 });
     await Promise.all([reloading, patching]);
 
     expect(scopedSpaceMembersById).toHaveBeenCalledTimes(1);
@@ -339,8 +341,8 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
     });
     rememberScopedMemberOnScreen(SPACE_ID, onScreen.accountId);
     vi.mocked(scopedSpaceMembersPage)
-      .mockResolvedValueOnce({ members: firstPage, next: "c".repeat(64), total: 501 })
-      .mockResolvedValueOnce({ members: [onScreen], next: null, total: 501 });
+      .mockResolvedValueOnce({ members: firstPage, next: "c".repeat(64), total: 501, bots: 0 })
+      .mockResolvedValueOnce({ members: [onScreen], next: null, total: 501, bots: 0 });
 
     await fetchScopedSpaceMembers(store, SPACE_ID);
 
@@ -370,6 +372,7 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
       members: firstPage,
       next: "c".repeat(64),
       total: 3,
+      bots: 0,
     });
 
     await fetchScopedSpaceMembers(store, SPACE_ID);
@@ -380,7 +383,7 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
   it("reads again a card that changed while the next page loaded, once the page is in", async () => {
     const store = createScopedSpaceQueryStore();
     await loaded(store, [row("1")]);
-    const page = deferred<{ members: ScopedSpaceMember[]; next: string | null; total: number }>();
+    const page = deferred<{ members: ScopedSpaceMember[]; next: string | null; total: number; bots: number }>();
     vi.mocked(scopedSpaceMembersPage).mockReturnValueOnce(page.promise);
     vi.mocked(scopedSpaceMembersById).mockResolvedValueOnce([row("d", "Ada")]);
 
@@ -388,7 +391,7 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
     await refreshScopedSpaceMemberRows(store, SPACE_ID, ["d".repeat(64)]);
     expect(scopedSpaceMembersById).not.toHaveBeenCalled();
     // The page was read before the card was stored.
-    page.resolve({ members: [row("d")], next: null, total: 2 });
+    page.resolve({ members: [row("d")], next: null, total: 2, bots: 0 });
     await more;
 
     await vi.waitFor(() =>
@@ -406,7 +409,7 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
       accountId: index.toString(16).padStart(64, "0"),
     }));
     await loaded(store, many);
-    vi.mocked(scopedSpaceMembersPage).mockResolvedValueOnce({ members: many, next: null, total: 501 });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValueOnce({ members: many, next: null, total: 501, bots: 0 });
 
     await refreshScopedSpaceMemberRows(
       store,
@@ -421,13 +424,13 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
   it("lets a page that was loading append after a row patch", async () => {
     const store = createScopedSpaceQueryStore();
     await loaded(store, [row("1")]);
-    const page = deferred<{ members: ScopedSpaceMember[]; next: string | null; total: number }>();
+    const page = deferred<{ members: ScopedSpaceMember[]; next: string | null; total: number; bots: number }>();
     vi.mocked(scopedSpaceMembersPage).mockReturnValueOnce(page.promise);
     vi.mocked(scopedSpaceMembersById).mockResolvedValueOnce([row("1", "Ada")]);
 
     const more = loadMoreScopedSpaceMembers(store, SPACE_ID);
     await refreshScopedSpaceMemberRows(store, SPACE_ID, ["1".repeat(64)]);
-    page.resolve({ members: [row("d")], next: null, total: 2 });
+    page.resolve({ members: [row("d")], next: null, total: 2, bots: 0 });
     await more;
 
     expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({

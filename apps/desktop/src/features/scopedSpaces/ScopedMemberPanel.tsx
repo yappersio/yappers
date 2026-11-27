@@ -83,6 +83,7 @@ import { voiceDeviceCode } from "./voiceStageModel";
 import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";import { useMemberSearch } from "./useMemberSearch";
 
 import { rememberScopedMemberOnScreen, useScopedMemberPaging } from "./scopedMemberPaging";
+import { ScopedBotsCount } from "./ScopedBotsCount";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
@@ -391,6 +392,7 @@ export function ScopedMemberPanel({
 
   if (mobile) return <>
     <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
+      bots={paging?.bots ?? 0}
       searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
       onShown={onShown} onOpen={view => openPersonProfile(view.accountId, spaceId)}
@@ -468,6 +470,7 @@ export function ScopedMemberPanel({
             {title}
           </h2>
           {normalPhase === "ready" && <MembersCount panel={dialect} tally={tally} />}
+          {normalPhase === "ready" && <ScopedBotsCount count={paging?.bots ?? 0} />}
         </div>
         {trailing === null && <>{selectControl}{actionControl}</>}
       </header>

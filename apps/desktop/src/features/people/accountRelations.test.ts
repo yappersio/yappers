@@ -19,7 +19,7 @@ function contact(state: ContactSnapshot["state"], displayName = "Hana Mori"): Co
     accountId: HANA,
     state,
     requestId: null,
-    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1, automated: false },
     canAccept: false,
     canIgnore: false,
     canBlock: state !== "blocked",

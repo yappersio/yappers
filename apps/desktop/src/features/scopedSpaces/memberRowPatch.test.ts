@@ -16,6 +16,7 @@ function member(byte: string, changes: Partial<ScopedSpaceMember> = {}): ScopedS
     hasAvatar: false,
     photoHash: null,
     profileRevision: null,
+    automated: false,
     ...changes,
   };
 }

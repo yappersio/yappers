@@ -27,6 +27,7 @@ const MERT_MEMBER: ScopedSpaceMember = {
   hasAvatar: false,
   photoHash: null,
   profileRevision: null,
+  automated: false,
 };
 
 const [MERT_VIEW] = memberViews(

@@ -130,6 +130,8 @@ export const spaceAdminMessages = {
   offlineReach: "Messages reach them when they're back",
   showAll: (total: number) => (total === 1 ? "Show the 1 member" : `Show all ${total} members`),
   showHereNow: "Show who's here",
+  botsCount: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
+  botsCountHelp: "Bots read this Space's messages like members do.",
   spaceIdLabel: "Space ID",
   linkedPeers: (count: number) =>
     count === 0 ? "No live links right now" : count === 1 ? "Connected to 1 person" : `Connected to ${count} people`,
