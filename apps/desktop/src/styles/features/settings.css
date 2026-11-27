@@ -322,6 +322,33 @@
   justify-content: flex-end;
 }
 
+/* GIF search: the key field and its two actions share one wrapping row, so a
+   phone stacks them without the field leaving the card. */
+.gif-search-controls {
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: var(--hub-space-2);
+}
+
+.gif-search-controls > .hub-scope-field.hub-part-root {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.gif-search-help,
+.gif-search-privacy {
+  margin: 0;
+  color: var(--hub-text-muted);
+}
+
+.gif-search-privacy {
+  padding-block-start: var(--hub-space-1);
+}
+
 /* A field placed as a row (HubField layout="row", F02): its label, then its description or error
    and its counter, left of the control, as a SettingsRow; the message measures in its own column.
    A narrow stage keeps the field's label above the control. */

@@ -94,6 +94,8 @@ mod device_catalog;
 mod device_connection_observations;
 mod device_management;
 mod direct_contacts;
+/// A Discord server template, read and mapped to a Space layout.
+pub mod discord_template;
 mod dm_attachment_audience;
 mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
@@ -343,12 +345,13 @@ pub use audio_runtime::{
     prepare_audio_session, run_live_audio_session,
 };
 pub use audio_runtime::{
-    CameraEncoding, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
-    PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases,
-    ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSession,
-    ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer,
-    StreamSettings, TrackKind, VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk,
-    WatchEnd, WatchParent, WatchSession, WatchStatus, WatchTotals, camera_encodings,
+    CameraEncoding, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame, EncoderTargets,
+    LiveShare, LiveViewer, LockStopped, PushOutcome, RelaySettings, ScreenShareError,
+    ScreenShareState, ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
+    ShareResolution, ShareSession, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
+    StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerEvent,
+    ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession, WatchStatus,
+    WatchTotals, camera_encodings,
 };
 pub use audio_runtime::{
     DEFAULT_SOUND_IDS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed,
@@ -630,6 +633,11 @@ pub use scoped_room::{
     ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
     establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
     scoped_session_initiate, spawn_scoped_sync,
+};
+pub use scoped_room::{
+    BlueprintBuilt, BlueprintCategory, BlueprintChannel, BlueprintChannelKind,
+    BlueprintChannelPermissions, BlueprintMissing, BlueprintOverride, BlueprintPart, BlueprintRole,
+    BlueprintTarget, SpaceBlueprint,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,

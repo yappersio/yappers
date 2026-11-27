@@ -314,6 +314,7 @@ fn signature_domain_registry_is_exact() {
         SignatureDomain::TypingSignal,
         SignatureDomain::CheckpointAttestation,
         SignatureDomain::VideoFrame,
+        SignatureDomain::DrawRelay,
         SignatureDomain::VoiceFrame,
         SignatureDomain::SoundboardPlay,
         SignatureDomain::AppRealtimeFrame,
@@ -604,6 +605,11 @@ fn signature_domain_registry_is_exact() {
         (
             SignatureDomain::VideoFrame,
             b"hub.video-frame-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
+            SignatureDomain::DrawRelay,
+            b"hub.draw-relay-signature.v1".as_slice(),
             MessageType::LiveAudio,
         ),
         (
@@ -1165,6 +1171,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::TypingSignal,
         SignatureDomain::CheckpointAttestation,
         SignatureDomain::VideoFrame,
+        SignatureDomain::DrawRelay,
         SignatureDomain::VoiceFrame,
         SignatureDomain::SoundboardPlay,
         SignatureDomain::AppRealtimeFrame,

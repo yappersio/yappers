@@ -881,7 +881,7 @@ fn stream_controls_ride_a_voice_link_under_their_own_tag() {
         },
     )))
     .unwrap();
-    unknown[2] = 16;
+    unknown[2] = 20;
     assert!(decode_canonical_body::<VoiceLinkFrame>(&unknown).is_err());
 
     let video = derive_voice_link_video_session_id(&digest());

@@ -4,7 +4,7 @@
 // and the chat loads; nothing else of the chat is drawn here.
 
 import { LockKeyhole } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { openChatLock } from "../../bridge/chatLockBridge";
@@ -16,6 +16,7 @@ import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
 import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import type { ChatKey } from "../groups/chatModel";
+import { isChatLockSubmit } from "./chatLockKeyboard";
 import { chatLockStore } from "./chatLockStore";
 import "./chatLock.css";
 
@@ -23,10 +24,13 @@ export function LockedChatGate({ chat, name }: { chat: ChatKey; name: string }) 
   const { messages, locale } = useI18n();
   const copy = messages.chatLock;
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [password, setPassword] = useState("");
 
   async function open(usePassword: boolean) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const session = await openChatLock(
@@ -46,6 +50,7 @@ export function LockedChatGate({ chat, name }: { chat: ChatKey; name: string }) 
         toast.show({ tone: "danger", title: copy.gateTitle, description: commandErrorMessage(locale, code) });
       }
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -63,10 +68,14 @@ export function LockedChatGate({ chat, name }: { chat: ChatKey; name: string }) 
           <HubField label={copy.passwordLabel} messageLines={2}>
             <HubSecretField value={password} revealLabel={copy.passwordShow} autoComplete="current-password" autoFocus
               onChange={(event) => setPassword(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter") void open(true); }} />
+              onKeyDown={(event) => {
+                if (!isChatLockSubmit(event.nativeEvent, busyRef.current)) return;
+                event.preventDefault();
+                void open(true);
+              }} />
           </HubField>
         </>}
-        footer={<HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} onClick={() => void open(true)}>{copy.passwordAction}</HubButton>} />
+        footer={<HubButton variant="primary" disabled={busy} state={Boolean(busy) ? "busy" : "idle"} onClick={() => void open(true)}>{copy.passwordAction}</HubButton>} />
     </section>
   );
 }

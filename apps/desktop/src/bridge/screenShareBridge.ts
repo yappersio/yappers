@@ -708,6 +708,138 @@ export function parseScreenShareState(value: unknown): ScreenShareState {
   };
 }
 
+// -- Drawing on a shared screen --
+
+/** What became of this device's request to draw on the screen it watches. */
+export type DrawStatus = "granted" | "declined" | "revoked" | "expired";
+const DRAW_STATUSES = ["granted", "declined", "revoked", "expired"] as const;
+/** The palette a sharer gives drawers their colour from (`DRAW_PALETTE` in `drawModel.ts`). */
+const DRAW_COLORS = 8;
+/** The most points one stroke batch carries, as x then y numbers. */
+export const DRAW_BATCH_MAX_POINTS = 64;
+/** The widest line, in thousandths of the frame's height. */
+export const DRAW_MAX_WIDTH = 32;
+
+/** One stroke batch to show. `points` is flat, x then y, each `0..=65535` across the frame. */
+export interface DrawnStroke {
+  drawer: StreamPeer;
+  color: number;
+  stroke: number;
+  width: number;
+  end: boolean;
+  points: number[];
+}
+
+/** One allowed drawer and its palette colour. */
+export interface Drawer {
+  peer: StreamPeer;
+  color: number;
+}
+
+/** One batch of a stroke this device draws. */
+export interface StrokeBatch {
+  stroke: number;
+  width: number;
+  end: boolean;
+  points: number[];
+}
+
+function parseDrawPoints(value: unknown, context: string): number[] {
+  const points = array(value, context);
+  if (points.length === 0 || points.length % 2 !== 0 || points.length > 2 * DRAW_BATCH_MAX_POINTS) {
+    throw new BridgeValidationError(`${context} has a bad length`);
+  }
+  for (const point of points) assertSafeCount(point, context, 65_535);
+  return points as number[];
+}
+
+function parseDrawnStroke(value: unknown, context: string): DrawnStroke {
+  const stroke = record(value, context);
+  exactKeys(stroke, ["drawer", "color", "stroke", "width", "end", "points"], context);
+  assertSafeCount(stroke.color, `${context} color`, DRAW_COLORS - 1);
+  assertSafeCount(stroke.stroke, `${context} stroke`, 4_294_967_295);
+  assertRange(stroke.width, 1, DRAW_MAX_WIDTH, `${context} width`);
+  if (typeof stroke.end !== "boolean") throw new BridgeValidationError(`${context} end`);
+  return {
+    drawer: parsePeer(stroke.drawer, `${context} drawer`),
+    color: stroke.color,
+    stroke: stroke.stroke,
+    width: stroke.width,
+    end: stroke.end,
+    points: parseDrawPoints(stroke.points, `${context} points`),
+  };
+}
+
+function parseDrawer(value: unknown): Drawer {
+  const drawer = record(value, "Drawer");
+  exactKeys(drawer, ["peer", "color"], "Drawer");
+  assertSafeCount(drawer.color, "Drawer color", DRAW_COLORS - 1);
+  return { peer: parsePeer(drawer.peer, "Drawer peer"), color: drawer.color };
+}
+
+/**
+ * The sharer allows or declines `viewer`'s request to draw on this device's screen. A request that
+ * is gone already (it expired, or the viewer left) is no error.
+ */
+export async function answerDrawRequest(viewer: StreamPeer, allow: boolean): Promise<void> {
+  await invoke<unknown>("screen_share_answer_draw", {
+    viewer: parsePeer({ ...viewer }, "viewer"),
+    allow,
+  }).catch(ignoreRefusals(["screen_share_no_draw_request", "screen_share_not_live", "screen_share_not_in_call"]));
+}
+
+/** The sharer takes drawing back from `viewer`; one that draws no more is no error. */
+export async function revokeDraw(viewer: StreamPeer): Promise<void> {
+  await invoke<unknown>("screen_share_revoke_draw", {
+    viewer: parsePeer({ ...viewer }, "viewer"),
+  }).catch(ignoreRefusals(["screen_share_not_drawing", "screen_share_not_live", "screen_share_not_in_call"]));
+}
+
+/** What a share's capture shares, for the sharer's draw overlay. */
+export interface OverlayTarget {
+  surface: "monitor" | "window" | "unknown";
+  width: number;
+  height: number;
+  /** A native capture: the host knows the captured monitor's place itself. */
+  native: boolean;
+}
+
+/** One stroke batch for the sharer's overlay: `key` names its stroke. */
+export interface OverlayStroke {
+  key: string;
+  color: number;
+  width: number;
+  end: boolean;
+  points: number[];
+}
+
+/**
+ * Shows the sharer's draw overlay over the shared monitor (desktop only). Answers whether one
+ * shows: a shared window, an unknown monitor or a platform without one keeps strokes on the
+ * viewers' pictures only.
+ */
+export async function showDrawOverlay(target: OverlayTarget): Promise<boolean> {
+  const shown = await invoke<unknown>("screen_share_overlay_show", {
+    target: {
+      surface: target.surface,
+      width: Math.max(0, Math.trunc(target.width)),
+      height: Math.max(0, Math.trunc(target.height)),
+      native: target.native,
+    },
+  });
+  return shown === true;
+}
+
+export async function hideDrawOverlay(): Promise<void> {
+  await invoke<unknown>("screen_share_overlay_hide");
+}
+
+/** Hands the overlay stroke batches; nothing while it is closed. */
+export async function drawOnOverlay(strokes: readonly OverlayStroke[]): Promise<void> {
+  if (strokes.length === 0) return;
+  await invoke<unknown>("screen_share_overlay_draw", { strokes: [...strokes] });
+}
+
 // -- Events of a share and of a subscription --
 
 /** What a share tells its sharer. */
@@ -719,6 +851,8 @@ export type SharerEvent =
   | { type: "capture_ended"; reason: CaptureEndReason }
   | { type: "sound_blocked" }
   | ({ type: "native_stats" } & NativeShareStats)
+  | { type: "drawers"; requests: StreamPeer[]; drawing: Drawer[] }
+  | { type: "stroke"; stroke: DrawnStroke }
   | { type: "ended"; reason: ShareEndReason };
 
 /** The event a share's channel carried, or `null` when it is malformed. */
@@ -762,6 +896,18 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
       case "sound_blocked":
         exactKeys(event, ["type"], "Sharer event");
         return { type: "sound_blocked" };
+      case "drawers":
+        exactKeys(event, ["type", "requests", "drawing"], "Sharer event");
+        return {
+          type: "drawers",
+          requests: array(event.requests, "Sharer event requests").map((peer) =>
+            parsePeer(peer, "Sharer event request"),
+          ),
+          drawing: array(event.drawing, "Sharer event drawing").map(parseDrawer),
+        };
+      case "stroke":
+        exactKeys(event, ["type", "stroke"], "Sharer event");
+        return { type: "stroke", stroke: parseDrawnStroke(event.stroke, "Sharer event stroke") };
       case "native_stats": {
         exactKeys(
           event,
@@ -801,6 +947,8 @@ export type ViewerEvent =
   | { type: "info"; info: StreamInfo }
   | { type: "notice"; notice: ViewerNotice }
   | { type: "serving"; generation: string; encoding: number | null; reason: number }
+  | { type: "draw"; status: DrawStatus; color: number }
+  | { type: "stroke"; stroke: DrawnStroke }
   | { type: "ended"; reason: WatchEndReason };
 
 /** The event a subscription carried, or `null` when it is malformed. */
@@ -823,6 +971,14 @@ export function parseViewerEvent(value: unknown): ViewerEvent | null {
         return { type: "serving", generation: event.generation,
           encoding: event.encoding as number | null, reason: event.reason };
       }
+      case "draw":
+        exactKeys(event, ["type", "status", "color"], "Viewer event");
+        assertClosedValue(event.status, DRAW_STATUSES, "Viewer event status");
+        assertSafeCount(event.color, "Viewer event color", DRAW_COLORS - 1);
+        return { type: "draw", status: event.status, color: event.color };
+      case "stroke":
+        exactKeys(event, ["type", "stroke"], "Viewer event");
+        return { type: "stroke", stroke: parseDrawnStroke(event.stroke, "Viewer event stroke") };
       case "ended":
         exactKeys(event, ["type", "reason"], "Viewer event");
         assertClosedValue(event.reason, WATCH_END_REASONS, "Viewer event reason");
@@ -1050,6 +1206,10 @@ export interface SharerHandlers {
   onSoundBlocked?(): void;
   /** A native capture's numbers, every 10 s (Windows). */
   onNativeStats?(stats: NativeShareStats): void;
+  /** Who asks to draw on this screen, oldest first, and who draws now: at every change. */
+  onDrawers?(requests: StreamPeer[], drawing: Drawer[]): void;
+  /** A stroke batch an allowed viewer drew, for the overlay. */
+  onStroke?(stroke: DrawnStroke): void;
   /** The share is over, whichever way; no other handler is called after it. */
   onEnded(reason: ShareEndReason): void;
 }
@@ -1101,6 +1261,12 @@ function dispatchSharerEvent(event: SharerEvent, handlers: SharerHandlers): void
       handlers.onNativeStats?.(stats);
       return;
     }
+    case "drawers":
+      handlers.onDrawers?.(event.requests, event.drawing);
+      return;
+    case "stroke":
+      handlers.onStroke?.(event.stroke);
+      return;
     case "ended":
       handlers.onEnded(event.reason);
   }
@@ -1404,6 +1570,10 @@ export interface WatchHandlers {
   onNotice(notice: ViewerNotice): void;
   /** The publisher lowered this subscription from what it asked. */
   onServing?(serving: { generation: string; encoding: number | null; reason: number }): void;
+  /** The publisher's answer to this device's request to draw, or a change of it. */
+  onDraw?(status: DrawStatus, color: number): void;
+  /** A stroke batch another viewer drew, relayed by the publisher. */
+  onStroke?(stroke: DrawnStroke): void;
   /** The subscription is over, whichever way; no other handler is called after it. */
   onEnded(reason: WatchEndReason): void;
 }
@@ -1417,6 +1587,13 @@ export interface WatchHandle {
   setWant(want: WatchWant): Promise<void>;
   /** The decoder needs a keyframe. */
   requestKeyframe(): Promise<void>;
+  /**
+   * Asks the publisher whether this device may draw on its screen; the answer comes to `onDraw`.
+   * Refused with `screen_share_draw_too_soon` within ten seconds of the last no.
+   */
+  requestDraw(): Promise<void>;
+  /** One batch of a stroke this device draws; dropped unless drawing is allowed. */
+  sendStroke(batch: StrokeBatch): void;
   /** The subscription's path, counted frames and measured bitrate. */
   status(): Promise<SubscriptionStatus>;
   /** How many frames wait in the decoder and how many it has drawn; sent in the next acknowledgement. */
@@ -1450,6 +1627,19 @@ let openingFrames: Promise<Channel<unknown>> | null = null;
 const heldMessages = new Map<number, unknown[]>();
 /** How many messages one unregistered subscription may hold; the oldest go first. */
 export const MAX_HELD_MESSAGES = 8;
+/** How many stopped subscription ids are remembered, so their late events are dropped unheld. */
+const RETIRED_SUBSCRIPTIONS = 64;
+const retiredSubscriptions = new Set<number>();
+
+/** Remembers a stopped subscription; its last events arrive after no one waits for them. */
+function retireSubscription(subscription: number): void {
+  retiredSubscriptions.delete(subscription);
+  retiredSubscriptions.add(subscription);
+  const oldest = retiredSubscriptions.values().next().value;
+  if (retiredSubscriptions.size > RETIRED_SUBSCRIPTIONS && oldest !== undefined) {
+    retiredSubscriptions.delete(oldest);
+  }
+}
 
 function parseSubscriptionEvent(value: unknown): { subscription: number; event: ViewerEvent } | null {
   try {
@@ -1550,6 +1740,7 @@ function dispatchMessage(message: unknown): void {
   if (parsed === null) return;
   const subscription = subscriptions.get(parsed.subscription);
   if (subscription === undefined) {
+    if (retiredSubscriptions.has(parsed.subscription)) return;
     const held = heldMessages.get(parsed.subscription) ?? [];
     held.push(message);
     if (held.length > MAX_HELD_MESSAGES) held.shift();
@@ -1590,6 +1781,7 @@ export function closeScreenShareFrames(): void {
   openingFrames = null;
   subscriptions.clear();
   heldMessages.clear();
+  retiredSubscriptions.clear();
 }
 
 /** A subscription's answer: the host-made number. */
@@ -1748,10 +1940,17 @@ async function subscribeOnce(
           handlers.onServing?.({ generation: event.generation, encoding: event.encoding,
             reason: event.reason });
           return;
+        case "draw":
+          handlers.onDraw?.(event.status, event.color);
+          return;
+        case "stroke":
+          handlers.onStroke?.(event.stroke);
+          return;
         case "ended":
           entry.over = true;
           subscriptions.delete(subscription);
           heldMessages.delete(subscription);
+          retireSubscription(subscription);
           handlers.onEnded(event.reason);
       }
     }),
@@ -1762,6 +1961,7 @@ async function subscribeOnce(
     decoded: null,
     acknowledgedDecoded: 0,
   };
+  retiredSubscriptions.delete(subscription);
   subscriptions.set(subscription, entry);
   afterCaller(() => {
     entry.gate.open();
@@ -1782,6 +1982,16 @@ async function subscribeOnce(
     async requestKeyframe() {
       await invoke<unknown>("screen_share_request_keyframe", { subscription }).catch(ifOver);
     },
+    async requestDraw() {
+      await invoke<unknown>("screen_share_request_draw", { subscription }).catch(ifOver);
+    },
+    sendStroke(batch) {
+      if (entry.over) return;
+      void invoke<unknown>("screen_share_send_stroke", {
+        subscription,
+        stroke: { stroke: batch.stroke, width: batch.width, end: batch.end, points: [...batch.points] },
+      }).catch(() => undefined);
+    },
     async status() {
       return invoke<unknown>("screen_share_subscription_status", { subscription }).then(parseStatus);
     },
@@ -1796,6 +2006,7 @@ async function subscribeOnce(
       entry.gate.discard();
       subscriptions.delete(subscription);
       heldMessages.delete(subscription);
+      retireSubscription(subscription);
       await invoke<unknown>("screen_share_unsubscribe", { subscription }).catch(ifOver);
     },
   };

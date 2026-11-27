@@ -115,7 +115,11 @@ async fn pairing_start_reservations_capture_the_saved_custom_relays() {
         let url = "https://relay.example.org/";
         std::fs::write(
             directory.path().join("relay-settings.json"),
-            serde_json::to_vec(&serde_json::json!({"choice": "custom", "urls": [url]})).unwrap(),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "value": {"choice": "custom", "urls": [url]},
+            }))
+            .unwrap(),
         )
         .unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();

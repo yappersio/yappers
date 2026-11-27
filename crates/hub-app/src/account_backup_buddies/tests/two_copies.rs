@@ -39,7 +39,8 @@ async fn a_restore_fetches_both_copies_and_merges_them() {
         .set_backup_buddy(Some(&buddy_root), owner_account, true)
         .unwrap();
 
-    // The rich copy: the account's friend, from the device that made the friendship.
+    // The rich copy: the account's friend and a Space, from the device that made them.
+    let rich_space = create_space(&owner, &owner_server, "Rich");
     let rich = owner
         .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
         .unwrap();
@@ -84,6 +85,9 @@ async fn a_restore_fetches_both_copies_and_merges_them() {
     // and the other is merged after the install.
     let (target, _target_dir) = fresh_sibling(&owner);
     let target_server = bounded(BuddyServer::start(target.clone())).await;
+    // A words restore installs every earlier manifest, so the rich copy's records signed under
+    // the account's first manifest verify here too.
+    super::restore::install_derived_manifest_history(&target, owner_account);
     let target_root = root(&target);
     assert_eq!(
         bounded(retrieve_backup_for_restore(
@@ -103,6 +107,10 @@ async fn a_restore_fetches_both_copies_and_merges_them() {
         "every found copy was merged"
     );
     let listed = listed_spaces(&target);
+    assert!(
+        listed.contains(&rich_space),
+        "the rich copy's Space was not restored"
+    );
     assert!(
         listed.contains(&diverged_space),
         "the second copy's Space was not merged"

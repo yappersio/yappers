@@ -25,6 +25,14 @@ vi.mock("./ScopedJoinWithLinkDialog", async () => {
   };
 });
 
+vi.mock("./DiscordTemplateImportDialog", async () => {
+  const { createElement } = await import("react");
+  return {
+    DiscordTemplateImportDialog: ({ open }: { open: boolean }) =>
+      createElement("i", { "data-dialog": "discord-import", "data-open": String(open) }),
+  };
+});
+
 /** The dialogs' markers, by dialog. */
 function render(dialogs: Pick<SpacesDialogs, "open" | "prefill">): Record<"create" | "join", MarkupNode> {
   const host = {

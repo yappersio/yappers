@@ -242,6 +242,77 @@ fn controls() -> Vec<(&'static str, StreamControl)> {
                 },
             },
         ),
+        (
+            "stream_control.draw_request",
+            StreamControl::DrawRequest {
+                track: TrackKind::SCREEN,
+                generation: GENERATION,
+            },
+        ),
+        (
+            "stream_control.draw_permission",
+            StreamControl::DrawPermission {
+                track: TrackKind::SCREEN,
+                permission: DrawPermission {
+                    generation: GENERATION,
+                    state: DrawPermission::GRANTED,
+                    color: 3,
+                },
+            },
+        ),
+        (
+            "stream_control.draw_stroke",
+            StreamControl::DrawStroke {
+                track: TrackKind::SCREEN,
+                stroke: DrawStroke {
+                    generation: GENERATION,
+                    stroke: 7,
+                    width: 4,
+                    end: true,
+                    points: BoundedVec::new(vec![
+                        DrawPoint { x: 0, y: 0 },
+                        DrawPoint {
+                            x: 32_768,
+                            y: 1_000,
+                        },
+                        DrawPoint {
+                            x: u16::MAX,
+                            y: u16::MAX,
+                        },
+                    ])
+                    .unwrap(),
+                },
+            },
+        ),
+        (
+            "stream_control.draw_relay",
+            StreamControl::DrawRelay {
+                track: TrackKind::SCREEN,
+                relay: DrawRelay {
+                    drawer: peer(0x51),
+                    color: 3,
+                    stroke: DrawStroke {
+                        generation: GENERATION,
+                        stroke: 7,
+                        width: 4,
+                        end: true,
+                        points: BoundedVec::new(vec![
+                            DrawPoint { x: 0, y: 0 },
+                            DrawPoint {
+                                x: 32_768,
+                                y: 1_000,
+                            },
+                            DrawPoint {
+                                x: u16::MAX,
+                                y: u16::MAX,
+                            },
+                        ])
+                        .unwrap(),
+                    },
+                    signature: Ed25519Signature::from_bytes([0x0c; 64]),
+                },
+            },
+        ),
     ]
 }
 

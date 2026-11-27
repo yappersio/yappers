@@ -21,7 +21,7 @@ import { MentionEnvironmentProvider, ChannelMentionProvider } from "../messageBo
 import { impersonatedFriendInLists, memberNameIndex, sameNameElsewhere } from "../people/nameMatch";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
-import { publishAuthorFacts, useAuthorFacts, type AuthorFacts } from "./scopedAuthorFacts";
+import { publishAuthorFacts, releaseAuthorFacts, useAuthorFacts, type AuthorFacts } from "./scopedAuthorFacts";
 import { ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
 import { ScopedRoleBadge } from "./ScopedRoleName";
 import { useRoleSurfaces } from "./useRoleColor";
@@ -243,12 +243,17 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     return entries;
   }, [backgrounds, contacts, effective.look, memberIndex, memberLooks, memberNameLookup, naming, newestFirst, ownerAccountId, roleLabels, roles]);
   // The first paint needs the facts before the headers read them; later changes publish after it.
+  const factsOwner = useRef<object>({});
   const factsPublished = useRef(false);
   if (!factsPublished.current) {
-    publishAuthorFacts(authorEntries);
+    publishAuthorFacts(spaceId, factsOwner.current, authorEntries);
     factsPublished.current = true;
   }
-  useLayoutEffect(() => publishAuthorFacts(authorEntries), [authorEntries]);
+  useLayoutEffect(
+    () => publishAuthorFacts(spaceId, factsOwner.current, authorEntries),
+    [authorEntries, spaceId],
+  );
+  useLayoutEffect(() => () => releaseAuthorFacts(factsOwner.current), []);
   const editingGroup = scopedGroupKeyOf(groups, editingId);
   const keepMounted = useMemo(() => (editingGroup === null ? [] : [editingGroup]), [editingGroup]);
   // The edited message, read by each row: an edit starting or ending re-renders two rows.
@@ -467,7 +472,7 @@ const AuthorGroup = memo(function AuthorGroup({
   onAuthorMenu(target: MemberMenuTarget): void;
   personColor(accountId: string): string | undefined;
 }) {
-  const facts = useAuthorFacts(group.author);
+  const facts = useAuthorFacts(spaceId, group.author);
   if (facts === undefined) return null;
   const own = group.author === localAccountId;
   const badge =

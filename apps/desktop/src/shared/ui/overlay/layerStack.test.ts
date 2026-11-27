@@ -145,6 +145,7 @@ function setup(
       altKey: false,
       metaKey: false,
       isComposing: false,
+      keyCode: 27,
       preventDefault: vi.fn(),
       stopPropagation: vi.fn(),
       ...overrides,
@@ -213,6 +214,16 @@ describe("layer stack", () => {
     expect(escape().preventDefault).not.toHaveBeenCalled();
     const composing = escape({ isComposing: true });
     expect(composing.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("ignores the Escape WebKit sends when an IME cancels its candidate", () => {
+    const { stack, escape } = setup();
+    const entry = layer(new FakeNode("dialog"), { kind: "dialog", modal: true });
+    stack.push(entry);
+    const event = escape({ isComposing: false, keyCode: 229 });
+    expect(entry.onDismiss).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(event.stopPropagation).not.toHaveBeenCalled();
   });
 
   it("swallows Escape while the top entry is locked", () => {

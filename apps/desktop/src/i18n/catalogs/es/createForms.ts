@@ -4,6 +4,7 @@
 // say when a step after the creation fails. Titles, name fields and the error
 // sentences stay in `scopedSpaces`.
 
+import type { DiscordMissingPart, DiscordSkipKind } from "../../../bridge/discordTemplateBridge";
 import type { ScopedJoinPolicy } from "../../../bridge/scopedJoinBridge";
 
 export const createFormsMessages = {
@@ -108,4 +109,89 @@ export const createFormsMessages = {
   channelIconMissing: "Este icono ya no está. Elige otro o quítalo.",
   channelIconSaving: "Guardando el icono…",
   channelIconSaveFailed: (reason: string) => `El icono no se guardó. ${reason}`,
+
+  // Import from a Discord template: its own dialog, opened from Create Space.
+  discordImport: {
+    entry: "Importar desde una plantilla de Discord",
+    title: "Importar desde Discord",
+    linkLabel: "Enlace de la plantilla",
+    linkHint: "Pega un enlace de discord.new o discord.com/template. Solo se trae la estructura: canales, categorías y roles.",
+    linkInvalid: "Eso no es un enlace de plantilla de Discord.",
+    preview: "Vista previa",
+    back: "Atrás",
+    create: "Crear Space",
+    fetching: "Obteniendo la plantilla de Discord…",
+    building: "Creando tu Space…",
+    nameLabel: "Nombre del Space",
+    channelsHeading: "Canales",
+    rolesHeading: "Roles",
+    skippedHeading: "No se traerá",
+    noRoles: "Sin roles aparte de Todos.",
+    uncategorized: "Sin categoría",
+    private: "Privado",
+    readOnly: "Solo lectura",
+    privacyTitle: "¿Contactar con Discord?",
+    privacyBody: "Para leer la plantilla, este dispositivo se la pide a discord.com, así que Discord verá tu dirección IP. No se envía nada de tu cuenta.",
+    privacyContinue: "Continuar",
+    privacyCancel: "Cancelar",
+    doneTitle: "Tu Space está listo",
+    doneMissing: "Algunas partes no se pudieron crear. Puedes añadirlas en los ajustes del Space.",
+    openSpace: "Abrir Space",
+    skipReason: (kind: DiscordSkipKind): string => {
+      switch (kind) {
+        case "administrator_on_everyone":
+          return "Administrador en @everyone no se traslada: daría todos los permisos a cada miembro.";
+        case "unmapped_permissions":
+          return "Yappers no tiene un permiso equivalente.";
+        case "member_overwrites":
+          return "Los ajustes para miembros concretos apuntan a personas del servidor de Discord.";
+        case "channel_permissions":
+          return "Los canales de Yappers no guardan estos ajustes de permisos.";
+        case "role_restriction":
+          return "Un rol no puede ocultarse ni quedar en solo lectura en un canal que usan todos los demás.";
+        case "slowmode":
+          return "El modo lento por canal no se traslada.";
+        case "voice_user_limit":
+          return "Aquí los canales de voz no tienen límite de personas.";
+        case "age_restricted":
+          return "La restricción de edad no se traslada.";
+        case "forum_as_text":
+          return "Los canales de foro y multimedia llegan como canales de texto.";
+        case "stage_as_voice":
+          return "Los canales de escenario llegan como canales de voz.";
+        case "unsupported_channel":
+          return "Yappers no tiene un canal de este tipo.";
+        case "afk_channel":
+          return "Yappers no tiene canal AFK.";
+        case "verification_level":
+          return "El nivel de verificación no se traslada. Elige quién puede unirse en los ajustes del Space.";
+        case "explicit_content_filter":
+          return "El filtro de contenido no se traslada. Los ajustes del Space tienen un filtro de palabras.";
+        case "role_icon":
+          return "Los iconos de rol no se trasladan.";
+        case "server_language":
+          return "El idioma del servidor no se traslada.";
+      }
+    },
+    missingPart: (part: DiscordMissingPart): string => {
+      switch (part) {
+        case "everyone":
+          return "Permisos de todos";
+        case "role":
+          return "Rol";
+        case "category":
+          return "Categoría";
+        case "category_permissions":
+          return "Permisos de la categoría";
+        case "channel":
+          return "Canal";
+        case "channel_topic":
+          return "Tema del canal";
+        case "channel_placement":
+          return "Categoría del canal";
+        case "channel_permissions":
+          return "Permisos del canal";
+      }
+    },
+  },
 } as const;

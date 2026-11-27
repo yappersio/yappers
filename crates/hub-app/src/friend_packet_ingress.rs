@@ -438,7 +438,9 @@ impl FriendPacketIngress {
                         )?
                     };
                 }
-                if dropped {
+                // A Yapp update written during the block is not dropped here: the store judges it
+                // out in its author's sequence, so the author's later updates do not wait for it.
+                if dropped && content != SupportedFriendPacketContent::DirectMessageAppUpdate {
                     return Ok(receive!(receive_dropped_with_prepared_authority));
                 }
                 Ok(match content {

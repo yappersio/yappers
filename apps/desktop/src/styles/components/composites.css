@@ -612,10 +612,38 @@ button.hub-scope-message-group.hub-part-author:hover {
   min-block-size: var(--hub-control-sm);
 }
 
-/* The tick follows the content's last line: the text's, or the files'. */
+/* A phone's tick follows the last line of text, or the files'. */
 .hub-scope-message-row.hub-part-meta {
   display: inline-flex;
   vertical-align: middle;
+}
+
+/* The delivery tick is the row's own last column, level with the first line: it never takes a line
+ * of its own and never wraps, and its box is fixed, so no state change moves the text (0.0.1 test
+ * #120). It takes the third column (implicit, auto width, row 1), so every look's own column template
+ * stands; a look that hides the gutter leaves an empty zero-width second column.
+ * Where a look writes the state in words (Relay's "SENT") the word sits beside the tick and gives
+ * way first: it shrinks to an ellipsis, and a narrow row drops it (the look's own rule). */
+.hub-scope-message-row.hub-part-tick {
+  grid-row: 1;
+  grid-column: 3;
+  align-self: start;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+  max-inline-size: 9rem;
+  min-block-size: 1lh;
+  margin-inline-start: var(--hub-space-1);
+  font: var(--hub-type-body);
+  color: var(--hub-text-tertiary);
+  white-space: nowrap;
+}
+
+.hub-scope-message-row.hub-part-tick > .hub-scope-space-message.hub-part-tick-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* The toolbar: an overlay at the row's top-end corner, revealed on hover and focus. */

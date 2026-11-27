@@ -290,7 +290,9 @@ mod dm_calls;
 pub(crate) mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
+mod gif_provider;
 pub(crate) mod mirror_spaces;
+pub use gif_provider::{GifKeyTestResponse, GifPageRequest, GifPageResponse};
 mod presence_settings;
 mod receipt_settings;
 mod space_relay_status;
@@ -351,6 +353,7 @@ pub use scoped_presence_scale::{
     ScopedSharedSpacesResponse, ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
     ScopedSpaceMembersPageResponse,
 };
+mod discord_template_build;
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_space_sounds;
@@ -439,8 +442,8 @@ pub use screen_share::{
     CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
     PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
     ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto, SubscriptionStatusDto, TrackDto,
-    WatchWantInput,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, StrokeInputDto, SubscriptionStatusDto,
+    TrackDto, WatchWantInput,
 };
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use screen_share::{NativeChangeInput, NativeShareInput, NativeUpdateInput};
@@ -1044,6 +1047,8 @@ impl fmt::Debug for AccountBackupResponse {
 #[derive(Debug)]
 pub enum DesktopStateError {
     StateUnavailable,
+    GifProviderUnavailable,
+    GifProviderInvalid,
     PushSettingsUnavailable,
     ConnectionPrivacyUnavailable,
     ConnectionPrivacyRestart,

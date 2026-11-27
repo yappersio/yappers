@@ -108,10 +108,14 @@ mod b1_measurement_tests;
 #[cfg(test)]
 mod idle_space_cost_tests;
 // Plan slice S40: the local account's blocks, as sessions, messages, voice,
-// presence and typing read them.
-mod blocks;
+// presence and typing read them, and the Yapp card's summary line.
+pub(crate) mod blocks;
 #[cfg(test)]
 mod blocks_tests;
+// A whole Space layout built in one go (the Discord template import).
+mod blueprint;
+#[cfg(test)]
+mod blueprint_tests;
 // ADR 0055 plan slice S34d: private channels, grants to a member, a role or
 // everyone, revokes, read-only channels and joins without channel grants.
 #[cfg(test)]
@@ -492,6 +496,11 @@ pub use probation::ScopedNewcomerRestriction;
 // `pub(crate)`: `crate::account_protocol_server` answers previews on its
 // router and `crate::account_network_runtime` keeps the asking side's
 // answers (test round 1, T8).
+pub use blueprint::{
+    BlueprintBuilt, BlueprintCategory, BlueprintChannel, BlueprintChannelKind,
+    BlueprintChannelPermissions, BlueprintMissing, BlueprintOverride, BlueprintPart, BlueprintRole,
+    BlueprintTarget, SpaceBlueprint,
+};
 pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server};
 pub use join_request::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,

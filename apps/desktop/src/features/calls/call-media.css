@@ -860,6 +860,24 @@
     color:transparent;
     cursor:zoom-in;
   }
+  /* Drawing on a watched screen: the layer over the picture takes the pointer only while the pen
+   * is on, above the tile's Watch press and below its bar. */
+  .call-tile-draw {
+    position:absolute;
+    inset:0;
+    inline-size:100%;
+    block-size:100%;
+    pointer-events:none;
+    touch-action:none;
+  }
+  .call-tile-draw[data-pen] {
+    z-index:var(--hub-layer-local-overlay);
+    pointer-events:auto;
+    cursor:crosshair;
+  }
+  .call-tile[data-drawing] .call-tile-bar {
+    z-index:var(--hub-layer-local-tooltip);
+  }
   .call-tile-pin:focus-visible {
     outline:var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
     outline-offset:calc(-1 * var(--hub-focus-width));

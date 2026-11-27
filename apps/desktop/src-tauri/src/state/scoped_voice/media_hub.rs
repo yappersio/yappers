@@ -499,11 +499,14 @@ mod tests {
         std::fs::write(
             &path,
             serde_json::to_vec(&serde_json::json!({
-                "volumes": {
-                    valid.clone(): { "gainPercent": 20, "muted": false },
-                    "not-an-account": { "gainPercent": 20, "muted": false },
-                    encode_id(account(5).as_bytes()): { "gainPercent": 900, "muted": false },
-                    encode_id(account(6).as_bytes()): { "gainPercent": 100, "muted": false },
+                "version": 1,
+                "value": {
+                    "volumes": {
+                        valid.clone(): { "gainPercent": 20, "muted": false },
+                        "not-an-account": { "gainPercent": 20, "muted": false },
+                        encode_id(account(5).as_bytes()): { "gainPercent": 900, "muted": false },
+                        encode_id(account(6).as_bytes()): { "gainPercent": 100, "muted": false },
+                    }
                 }
             }))
             .unwrap(),

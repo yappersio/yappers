@@ -1595,6 +1595,23 @@ pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 3 * VOICE_LINK_HEARTBEAT_INTERV
 /// fps, a three-byte bitrate and temporal layers) plus a 256-byte extension
 /// region.
 pub const STREAM_CONTROL_BYTES: usize = 1 + 1 + 10 + 1 + 1 + 3 * 271 + SMALL_EXTENSION_BYTES;
+/// Drawing on a shared screen: the most points one stroke batch carries. A
+/// maximal relayed batch (drawer, colour, generation, stroke id, width, end,
+/// 64 three-byte-varint points and the sharer's 64-byte signature) stays
+/// under 540 bytes, well inside [`STREAM_CONTROL_BYTES`].
+pub const DRAW_BATCH_MAX_POINTS: usize = 64;
+/// Drawing: the widest line, in thousandths of the shared frame's height.
+pub const DRAW_MAX_WIDTH: u8 = 32;
+/// Drawing: the size of the palette the sharer gives each drawer a colour from.
+pub const DRAW_PALETTE_COLORS: usize = 8;
+/// Drawing: the exact maximum canonical `DrawRelayOrigin` the sharer signs:
+/// the one-byte version, room, channel and sharer device ids (32 bytes
+/// each), the track byte, the drawer (two 32-byte ids), the colour byte, and
+/// a maximal stroke batch (a ten-byte generation, a five-byte stroke id, the
+/// width and end bytes, a one-byte count and 64 points of two three-byte
+/// varints) = 1 + 96 + 1 + 64 + 1 + 402 = 565.
+pub const DRAW_RELAY_ORIGIN_BYTES: usize =
+    1 + 3 * 32 + 1 + 2 * 32 + 1 + (10 + 5 + 1 + 1 + 1 + 64 * 6);
 /// T13: the most ciphertext one video frame carries on its stream, 2 MiB. A
 /// bigger frame is dropped and forces a keyframe.
 pub const VIDEO_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;

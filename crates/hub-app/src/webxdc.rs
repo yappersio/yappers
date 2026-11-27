@@ -161,6 +161,39 @@ impl<'app> WebxdcUseCases<'app> {
             .collect())
     }
 
+    /// The summary line of `record`'s newest update, for the host's card: `None` when there is
+    /// none, it set none, or its author is blocked here. A block hides only this notice; the
+    /// app's state and realtime are never filtered, and the app is never told who is blocked
+    /// (`scoped_room::blocks`). One row read.
+    pub fn latest_summary(
+        &self,
+        key: &WebxdcStorageKey,
+        record: &WebxdcInstance,
+    ) -> Result<Option<String>, WebxdcError> {
+        let Some(last) = record
+            .next_serial
+            .checked_sub(1)
+            .filter(|serial| *serial > 0)
+        else {
+            return Ok(None);
+        };
+        let newest = self.app.store().webxdc_state().updates(
+            key,
+            record.account,
+            &record.instance,
+            last - 1,
+            1,
+        )?;
+        Ok(newest
+            .into_iter()
+            .next()
+            .filter(|update| {
+                !crate::scoped_room::blocks::is_blocked(self.app, update.author_account)
+            })
+            .map(|update| update.summary)
+            .filter(|summary| !summary.is_empty()))
+    }
+
     /// Remember the newest local serial an open view has received.
     pub fn mark_seen(
         &self,

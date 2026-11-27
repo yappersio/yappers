@@ -29,6 +29,7 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { badgeIcon } from "./badgeIcon";
 import { CHANNEL_PAGE_LIMIT } from "./channelMessages";
 import { createNotificationEngine, type NotificationEngine } from "./notificationEngine";
+import { watchNotificationVisibility } from "./notificationVisibility";
 import { reportAccountUnread } from "../../features/accounts/unreadReport";
 import { notificationPreferencesStore } from "./notificationPreferences";
 import { createNotificationSounds, soundPlayer } from "./notificationSounds";
@@ -73,14 +74,7 @@ export function createDesktopNotificationEngine(
   let owner: string | null = null;
   // Mobile: what came while the app was hidden or closed was announced natively (m2).
   const away = isMobileRuntime() ? createAwayWindows() : null;
-  const visibility = () => {
-    if (document.visibilityState === "visible") away?.shown(Date.now());
-    else away?.hidden(Date.now());
-  };
-  if (away) {
-    if (document.visibilityState !== "visible") away.hidden(Date.now());
-    document.addEventListener("visibilitychange", visibility);
-  }
+  let stopVisibility = away === null ? null : watchNotificationVisibility(away);
   const engine = createNotificationEngine({
     awayNews: away
       ? (createdAtMs, arrivedAtMs, runStartedAtMs) => away.isAway(createdAtMs, arrivedAtMs, runStartedAtMs)
@@ -125,6 +119,9 @@ export function createDesktopNotificationEngine(
   let uninstall: (() => void) | null = null;
   return {
     start(accountId) {
+      if (stopVisibility === null && away !== null) {
+        stopVisibility = watchNotificationVisibility(away);
+      }
       uninstall?.();
       owner = accountId;
       uninstall = installInboxDelivery(
@@ -144,6 +141,8 @@ export function createDesktopNotificationEngine(
       engine.start(accountId);
     },
     stop() {
+      stopVisibility?.();
+      stopVisibility = null;
       engine.stop();
       owner = null;
       uninstall?.();

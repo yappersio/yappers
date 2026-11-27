@@ -958,8 +958,10 @@ async fn a_kicked_members_frames_stop_at_once() {
     peer_a.stop().await;
 }
 
+/// Owner decision 2026-11-26: a block only hides, so a blocked member's frames are delivered
+/// and forwarded like anyone's and the app's live state stays one for every member.
 #[tokio::test(start_paused = true)]
-async fn a_blocked_members_frames_are_neither_delivered_nor_forwarded_here() {
+async fn a_blocked_members_frames_are_delivered_and_forwarded_here() {
     let owner = TestAccount::create("live-block-owner").await;
     let a = TestAccount::create("live-block-a").await;
     let b = TestAccount::create("live-block-b").await;
@@ -983,6 +985,11 @@ async fn a_blocked_members_frames_are_neither_delivered_nor_forwarded_here() {
             b"blocked".to_vec(),
         )))
         .await;
+    assert_eq!(
+        peer_b.next_frame(LIVE_BOUND, carried).await,
+        Some(b"blocked".to_vec()),
+        "a blocked member's frame is forwarded"
+    );
     peer_b
         .write(data(signed_frame(
             &b,
@@ -1000,11 +1007,30 @@ async fn a_blocked_members_frames_are_neither_delivered_nor_forwarded_here() {
         "the blocked member still hears others through here"
     );
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(received(&mut channel), vec![b"heard".to_vec()]);
-    assert!(
-        peer_b.drain(carried).is_empty(),
-        "nothing of a blocked member is forwarded"
+    assert_eq!(
+        received(&mut channel),
+        vec![b"blocked".to_vec(), b"heard".to_vec()],
+        "the blocked member's frame reaches the app here"
     );
+    // After the unblock nothing changes for the app.
+    blocks::set_blocked_for_test(&owner.app, &[]);
+    peer_a
+        .write(data(signed_frame(
+            &a,
+            room_id,
+            channel_id,
+            instance,
+            [1; 16],
+            2,
+            b"unblocked".to_vec(),
+        )))
+        .await;
+    assert_eq!(
+        peer_b.next_frame(LIVE_BOUND, carried).await,
+        Some(b"unblocked".to_vec())
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(received(&mut channel), vec![b"unblocked".to_vec()]);
     peer_a.stop().await;
     peer_b.stop().await;
 }
