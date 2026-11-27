@@ -3815,7 +3815,9 @@ fn authorize_governance(
             authorize_ownership_offer_closed(state, operation, &action)
         }
         DecodedRoomScopedControlAction::WordFilterSet(_)
-        | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => require_permission(
+        | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
+        | DecodedRoomScopedControlAction::AutoModSet(_)
+        | DecodedRoomScopedControlAction::AutoModLinkDomainsSet(_) => require_permission(
             state,
             operation,
             RoomPermissions::MODERATE_MESSAGES,
@@ -9615,6 +9617,8 @@ fn apply_admitted_governance(
         // it carries the moderation records (P-MODERATION-SCALE).
         DecodedRoomScopedControlAction::WordFilterSet(_)
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
+        | DecodedRoomScopedControlAction::AutoModSet(_)
+        | DecodedRoomScopedControlAction::AutoModLinkDomainsSet(_)
         | DecodedRoomScopedControlAction::MessageApproved(_)
         | DecodedRoomScopedControlAction::MemberPurged(_)
         | DecodedRoomScopedControlAction::ContentPruned(_)
