@@ -1740,7 +1740,7 @@ impl RootVaultSession {
 }
 
 /// The install's data-at-rest key, sealed by the platform keystore exactly as a device vault is
-/// (ADR 0066). The app password never seals it: the store opens before that password is asked
+/// (ADR 0067). The app password never seals it: the store opens before that password is asked
 /// for, and the app password keeps guarding the device keys.
 impl VaultRecord {
     /// Seals `key` with this platform's keystore. Journal or write the record before

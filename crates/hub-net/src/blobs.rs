@@ -199,7 +199,7 @@ fn test_data_key() -> &'static hub_crypto::DataAtRestKey {
     })
 }
 
-/// Opens one of the content store's redb files encrypted under `key` (ADR 0066): `file` names
+/// Opens one of the content store's redb files encrypted under `key` (ADR 0067): `file` names
 /// it and separates its sector keys.
 pub(crate) fn open_encrypted_database(
     path: &Path,

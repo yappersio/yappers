@@ -23,7 +23,7 @@
 //!    eight digits (the ids of a log line stay comparable between two devices), any other run
 //!    with both letters and digits goes whole.
 //!
-//! A seventh pass, [`tag_ids`], runs where lines are kept (ADR 0066): the value of a field that
+//! A seventh pass, [`tag_ids`], runs where lines are kept (ADR 0067): the value of a field that
 //! names an account, a peer, a room, a device, an endpoint or an origin becomes a short salted
 //! tag (`~1a2b3c4d`). Lines of one install stay correlatable; the stored log names no one.
 //!

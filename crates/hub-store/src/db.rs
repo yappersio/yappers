@@ -16,7 +16,7 @@ const DATABASE_FILE: &str = "hub.redb";
 
 pub struct Store {
     data_dir: DataDir,
-    /// The folder's data-at-rest key (ADR 0066), for the files beside the database.
+    /// The folder's data-at-rest key (ADR 0067), for the files beside the database.
     data_key: hub_crypto::DataAtRestKey,
     /// The redb database, opened again in place after an I/O error (SW-16,
     /// see [`crate::database_handle`]).
@@ -84,7 +84,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// The folder's data-at-rest key (ADR 0066).
+    /// The folder's data-at-rest key (ADR 0067).
     pub fn data_key(&self) -> &hub_crypto::DataAtRestKey {
         &self.data_key
     }

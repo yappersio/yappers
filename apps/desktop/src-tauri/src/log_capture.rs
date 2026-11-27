@@ -2,7 +2,7 @@
 //! `<app data>/logs`. Redaction runs before either capture, and again on export; the values of
 //! id fields become salted tags (`log_redaction::tag_ids`).
 //!
-//! The files are encrypted at rest (ADR 0066): each line is one append-only record, its length
+//! The files are encrypted at rest (ADR 0067): each line is one append-only record, its length
 //! (u32, little endian) then the line sealed with XChaCha20-Poly1305 under the data folder's log
 //! key. A torn last record ends the read; "Save logs" decrypts the files into its archive.
 //!

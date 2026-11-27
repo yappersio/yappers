@@ -1,4 +1,4 @@
-//! The data folder's data-at-rest key (ADR 0066): one random key per data folder, sealed by the
+//! The data folder's data-at-rest key (ADR 0067): one random key per data folder, sealed by the
 //! OS keystore in the `data-key` file beside the database, and opened before anything else in the
 //! folder is read.
 //!
@@ -173,7 +173,7 @@ pub fn share_key(from: &Path, to: &Path) -> StoreResult<()> {
     Ok(())
 }
 
-/// The sealed document `name` in `data_dir` (ADR 0066: the folder's document key, the name
+/// The sealed document `name` in `data_dir` (ADR 0067: the folder's document key, the name
 /// bound as its purpose); `None` when it is missing or does not open, which callers treat as a
 /// fresh document.
 pub fn read_document(data_dir: &Path, name: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {

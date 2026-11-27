@@ -64,7 +64,7 @@ fn remove_cache_file(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::remove_file(path)
 }
 
-/// The folder of `owner`'s photos: named by a keyed hash of the account (ADR 0066), so the
+/// The folder of `owner`'s photos: named by a keyed hash of the account (ADR 0067), so the
 /// folder names do not list the accounts this device keeps photos of.
 pub(crate) fn owner_directory(app: &HubApp, owner: AccountId) -> PathBuf {
     app.data_dir()
@@ -156,7 +156,7 @@ pub(super) fn hex(bytes: &[u8; 32]) -> String {
     blake3::Hash::from(*bytes).to_hex().to_string()
 }
 
-/// A photo file's purpose name, bound into its sealing (ADR 0066).
+/// A photo file's purpose name, bound into its sealing (ADR 0067).
 const PHOTO_PURPOSE: &str = "profile-photo";
 /// What sealing adds to a photo: the layout tag, the nonce and the tag.
 const SEALING_BYTES: u64 = 4 + 24 + 16;

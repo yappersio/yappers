@@ -513,7 +513,7 @@ fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
     })
 }
 
-/// The opened marker at `path` (sealed at rest, ADR 0066).
+/// The opened marker at `path` (sealed at rest, ADR 0067).
 fn read_optional(path: &Path) -> StoreResult<Option<Vec<u8>>> {
     super::read_optional_with_limit(path, MAX_MARKER_BYTES)
 }

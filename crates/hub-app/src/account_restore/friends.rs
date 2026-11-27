@@ -635,7 +635,7 @@ impl ProbeSchedule {
             .map_or_else(Self::default, |bytes| Self::decode(&bytes, now_ms))
     }
 
-    /// Replaces the sealed file in one rename (ADR 0066): a crash leaves the old or the new
+    /// Replaces the sealed file in one rename (ADR 0067): a crash leaves the old or the new
     /// states, never a torn file.
     fn store(&self, data_dir: &Path) -> std::io::Result<()> {
         hub_store::data_key::write_document(data_dir, PROBES_FILE, &self.encode())

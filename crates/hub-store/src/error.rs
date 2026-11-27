@@ -93,7 +93,7 @@ pub enum StoreError {
         #[source]
         source: io::Error,
     },
-    /// The folder's data-at-rest key did not open (ADR 0066): a keystore that refused or is not
+    /// The folder's data-at-rest key did not open (ADR 0067): a keystore that refused or is not
     /// there, or a damaged `data-key` file.
     #[error("the data-at-rest key did not open: {0}")]
     DataKey(#[source] hub_crypto::VaultError),

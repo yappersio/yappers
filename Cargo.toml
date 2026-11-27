@@ -112,7 +112,7 @@ debug = false
 # iroh-blobs 0.103.1 with two local changes: each store's own tokio runtime runs a small fixed
 # worker count (`STORE_RUNTIME_WORKERS`) instead of one per CPU, so every seeded account's store
 # costs two threads, not 32 (real-network rank 41); and `Options::meta_db` lets the embedder open
-# the metadata database with its own (encrypted, ADR 0066) redb backend. The crate offers no way
+# the metadata database with its own (encrypted, ADR 0067) redb backend. The crate offers no way
 # to pass a runtime or a backend.
 [patch.crates-io]
 iroh-blobs = { path = "vendor/iroh-blobs" }

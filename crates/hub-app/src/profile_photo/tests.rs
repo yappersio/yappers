@@ -224,7 +224,7 @@ fn own_photos_are_never_deleted() {
         PhotoPresence::Present
     );
     // Own-account photos are user content: every revision stays. No staging copy outlives its
-    // publication (ADR 0066).
+    // publication (ADR 0067).
     assert!(photo_path(&app, local, &first).exists());
     assert!(!has_staging_twin(&app, local, &first));
     assert!(photo_path(&app, local, &changed).exists());

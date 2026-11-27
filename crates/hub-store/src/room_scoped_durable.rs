@@ -228,7 +228,7 @@ impl Store {
 
         let read = self.database().begin_read()?;
         let file = tempfile::tempfile_in(self.data_dir())?;
-        // The scratch rows reach the disk too: a throwaway key encrypts them (ADR 0066).
+        // The scratch rows reach the disk too: a throwaway key encrypts them (ADR 0067).
         let scratch_key = hub_crypto::DataAtRestKey::generate(&mut hub_crypto::OsEntropy)
             .map_err(|_| crate::StoreError::Corrupt("operating-system entropy is unavailable"))?;
         let scratch_database = redb::Database::builder()

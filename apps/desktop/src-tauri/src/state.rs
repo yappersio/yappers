@@ -2067,7 +2067,7 @@ impl DesktopState {
                 "iOS backup protection failed; continuing startup with a visible warning"
             );
         }
-        // ADR 0066: the folder's data-at-rest key opens (or is made) before anything in the
+        // ADR 0067: the folder's data-at-rest key opens (or is made) before anything in the
         // folder is read; a keystore that refuses it fails the start with Retry.
         hub_store::data_key::unlock_or_create(resolved.path()).await?;
         if crate::log_capture::persist(resolved.path()).is_err() {

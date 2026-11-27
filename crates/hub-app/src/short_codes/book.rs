@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// The book's purpose name, bound into its sealing (ADR 0066).
+/// The book's purpose name, bound into its sealing (ADR 0067).
 const BOOK_PURPOSE: &str = "short-codes";
 
 /// The book at `path`, sealed under `files` (the short-code key). A book that does not open is

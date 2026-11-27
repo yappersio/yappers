@@ -184,7 +184,7 @@ const FRIEND_CODE_HELD_FOR_MS: u64 = 24 * 60 * 60 * 1_000;
 /// The file the held friend codes are noted in, in the data directory.
 const HELD_FILE: &str = "short-codes-held.v1";
 const HELD_MAGIC: &[u8; 6] = b"hubsh1";
-/// The held-codes file's purpose name, bound into its sealing (ADR 0066).
+/// The held-codes file's purpose name, bound into its sealing (ADR 0067).
 const HELD_PURPOSE: &str = "short-codes-held";
 /// The held-codes file: the magic, then for each friend code -- short,
 /// permanent and member -- a flag, the fingerprint and when it was published.

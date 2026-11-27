@@ -1502,7 +1502,7 @@ fn quarantine_live_store_files(data_dir: &Path) -> Result<(), DeadhandError> {
 /// then every vault file.
 async fn destroy_keys(data_dir: &Path) -> Result<(), DeadhandError> {
     let mut records = read_vault_records(data_dir).map_err(DeadhandError::Store)?;
-    // The data-at-rest key goes with the vault keys (ADR 0066): without it nothing left in the
+    // The data-at-rest key goes with the vault keys (ADR 0067): without it nothing left in the
     // folder opens.
     records.extend(hub_store::data_key::read_data_key_record(data_dir));
     for record in &records {

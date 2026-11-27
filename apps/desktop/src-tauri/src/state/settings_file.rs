@@ -16,7 +16,7 @@
 //! document without the current envelope is invalid; there is no pre-version shape.
 //!
 //! Documents that hold personal data (who was called, which devices and Spaces, backup
-//! choices) are sealed at rest (ADR 0066): [`read_sealed_settings_file`] and
+//! choices) are sealed at rest (ADR 0067): [`read_sealed_settings_file`] and
 //! [`write_sealed_settings_file`] keep the same envelope inside XChaCha20-Poly1305 under the
 //! data folder's document key, the file name bound as associated data. Pure settings (voice,
 //! screen share, connection privacy, push, relays, link previews, notices) stay plain: they

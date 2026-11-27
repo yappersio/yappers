@@ -483,7 +483,7 @@ fn identity_purpose(path: &Path) -> String {
     name.strip_suffix(".tmp").unwrap_or(name).to_owned()
 }
 
-/// `plaintext` sealed as the identity file `name` of `data_dir` (ADR 0066: the folder's
+/// `plaintext` sealed as the identity file `name` of `data_dir` (ADR 0067: the folder's
 /// document key; these files name the account, its device and its endpoint).
 fn seal_identity_file(data_dir: &Path, name: &str, plaintext: &[u8]) -> StoreResult<Vec<u8>> {
     crate::data_key::for_data_dir(data_dir)?

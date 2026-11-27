@@ -1,4 +1,4 @@
-//! Local data at rest (ADR 0066): one random 256-bit key per data folder, sealed by the
+//! Local data at rest (ADR 0067): one random 256-bit key per data folder, sealed by the
 //! device's OS keystore (see [`crate::vault`]), and the ciphers built from it.
 //!
 //! - [`DataAtRestKey`] is the install key. It is wiped when dropped.
