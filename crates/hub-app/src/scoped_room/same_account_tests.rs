@@ -5503,3 +5503,110 @@ async fn a_sibling_deletes_its_removed_devices_recent_messages_everywhere() {
     ));
     assert!(shows_text(&owner, room_id, channel_id, "from the sibling"));
 }
+
+/// Space flood #1 from several devices: three devices of one account each
+/// post a message and flood it with large edits. A member that receives
+/// every device's lane keeps, of the account's 99 publications, only the
+/// three creates' objects and the three current revisions'.
+#[tokio::test]
+async fn an_edit_flood_from_three_devices_keeps_each_current_revision_only() {
+    const EDITS: u64 = 32;
+    let seed = fresh_seed();
+    let first = Device::import("flood3-first", &seed).await;
+    let second = Device::import("flood3-second", &seed).await;
+    let third = Device::import("flood3-third", &seed).await;
+    pair_all(&[&first, &second, &third]);
+    let reader = Device::create("flood3-reader").await;
+    let base = test_now_ms() - 3_600_000;
+    let (room_id, channel_id, _) = room_with_members(&first, &[&reader], base);
+    for device in [&second, &third] {
+        import_room(&first, device, room_id, channel_id);
+    }
+    // Four-byte characters: about 4 KiB of text within the character limit.
+    let large = |label: String| format!("{label} {}", "\u{1D54F}".repeat(1_000));
+    let mut lasts = Vec::new();
+    for (index, device) in [&first, &second, &third].into_iter().enumerate() {
+        let rooms = device.app.scoped_rooms();
+        let at = base + 10_000 + u64::try_from(index).unwrap() * 600_000;
+        rooms
+            .ensure_writer_lane(&device.device, room_id, channel_id, at)
+            .expect("open the writer lane");
+        let create = rooms
+            .send_text(&device.device, room_id, channel_id, "flood", at + 1)
+            .expect("post the message")
+            .operation_id;
+        let mut last = String::new();
+        for edit in 1..=EDITS {
+            last = large(format!("device {index} edit {edit}"));
+            rooms
+                .edit_text(
+                    &device.device,
+                    room_id,
+                    channel_id,
+                    create,
+                    &last,
+                    &[],
+                    at + 1 + edit * 2_000,
+                )
+                .expect("edit the message");
+        }
+        lasts.push((create, last));
+    }
+    for device in [&first, &second, &third] {
+        import_room(device, &reader, room_id, channel_id);
+    }
+    let membership = space_state(&first, room_id)
+        .channel_lane_basis(channel_id, first.account_id())
+        .expect("the account reads the channel");
+    let lane = authoring::writer_scope(room_id, channel_id, first.account_id(), membership);
+    let operations = authoring::fetch_scope_operations(reader.app.store(), lane)
+        .expect("read the account's lane");
+    let objects: Vec<_> = operations
+        .iter()
+        .filter(|operation| operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE)
+        .filter_map(|operation| {
+            let publication = decode_scoped_channel_publication(operation).ok()?;
+            derive_channel_object_commitment_digest(&publication.commitment).ok()
+        })
+        .collect();
+    assert_eq!(objects.len(), 3 * (1 + usize::try_from(EDITS).unwrap()));
+    let held = objects
+        .iter()
+        .filter(|digest| {
+            reader
+                .app
+                .store()
+                .room_scoped_object_exists(**digest)
+                .unwrap()
+        })
+        .count();
+    assert_eq!(held, 6, "the creates and the current revisions alone");
+    let page = reader
+        .app
+        .scoped_rooms()
+        .messages(
+            &reader.device,
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("read the channel")
+        .messages;
+    for (create, last) in lasts {
+        let view = page
+            .iter()
+            .find(|view| view.create_operation_id == create)
+            .expect("the message shows");
+        assert!(
+            matches!(
+                &view.content,
+                super::ScopedMessageContent::Available { text: Some(text), .. } if *text == last
+            ),
+            "{:?}",
+            view.content
+        );
+    }
+}

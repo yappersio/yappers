@@ -39,6 +39,7 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { useLayer } from "../../shared/ui/overlay/layerStack";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { ScopedInviteDialog } from "./ScopedInviteDialog";
@@ -191,6 +192,7 @@ export function ScopedMemberPanel({
   const [mobileInviteOpen, setMobileInviteOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selection, setSelection] = useState(EMPTY_MEMBER_SELECTION);
+  const panelRef = useRef<HTMLElement>(null);
   const trailing = useContextTrailingHost();
 
   const data = entry?.kind === "members" ? entry : null;
@@ -240,6 +242,12 @@ export function ScopedMemberPanel({
   const timeouts = useMemo(() => timeoutsByAccount(reported?.timedOut ?? []), [reported]);
   const canSelect = moderation !== null && (moderation.canKick || moderation.canBan);
   const selecting = selectMode && canSelect;
+  // The desktop select mode is a layer too (the phone list has its own): Escape leaves it.
+  useLayer(selecting && !mobile, {
+    kind: "inspector",
+    element: () => panelRef.current,
+    onDismiss: () => setSelectMode(false),
+  });
   const roles = useMemo(() => (rolesEntry?.kind === "roles" ? rolesEntry.roles : []), [rolesEntry]);
   const friends = contacts.length > 0 ? contacts : NO_CONTACTS;
   const memberNames = useMemo(() => scopedMemberNames(members), [members]);
@@ -446,6 +454,7 @@ export function ScopedMemberPanel({
 
   return (
     <section
+      ref={panelRef}
       data-scope="space-members"
       data-part="root"
       data-kind={dialect.kind}

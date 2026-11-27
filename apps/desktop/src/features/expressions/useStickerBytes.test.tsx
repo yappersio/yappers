@@ -19,7 +19,7 @@ describe("a received sticker's read", () => {
     expect(figure(STICKER_BYTES_START)).toContain('data-part="loading"');
     const shown = stickerBytesStep(STICKER_BYTES_START, {
       kind: "loaded",
-      source: { url: "blob:sticker", animationMs: null, width: 96, height: 96, bytes: new Uint8Array() },
+      source: { url: "blob:sticker", animationMs: null, width: 96, height: 96 },
     });
     const html = figure(shown);
     expect(html).toContain('src="blob:sticker"');
@@ -32,7 +32,7 @@ describe("a received sticker's read", () => {
   it("holds an animated sticker in a box of its own size until it is on screen", () => {
     const shown = stickerBytesStep(STICKER_BYTES_START, {
       kind: "loaded",
-      source: { url: "blob:dance", animationMs: 960, width: 128, height: 64, bytes: new Uint8Array() },
+      source: { url: "blob:dance", animationMs: 960, width: 128, height: 64 },
     });
     const html = figure(shown);
     expect(html).toContain('data-state="paused"');

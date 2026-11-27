@@ -636,7 +636,14 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
             index::edit_times(reactions.rows(), room_id, channel_id, *create, false)?;
         }
         budget = budget.saturating_sub(page.read);
-        objects.extend(page.objects);
+        // Space flood #1: each object goes through a reclaim row, in the
+        // commit below, crediting its author's budgets when it was held.
+        for (digest, charge) in page.objects {
+            if store.room_scoped_object_exists(digest)? {
+                reactions.credit_object(charge)?;
+            }
+            objects.push(digest);
+        }
         open |= page.next.is_some();
         delta.put(
             RoomScopedIndexTable::IndexMeta,
@@ -647,7 +654,13 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
     if !open {
         delta.put(RoomScopedIndexTable::IndexMeta, &done_key, &fingerprint);
     }
-    store.delete_room_scoped_objects(&objects)?;
+    for digest in objects {
+        reactions.rows().put(
+            RoomScopedIndexTable::ObjectReclaims,
+            &hub_store::object_reclaims_key(digest),
+            vec![index::flood::Reclaim::Moderated as u8],
+        );
+    }
     store.commit_room_scoped_index(&reactions.into_delta()?)?;
     store.commit_room_scoped_index(&delta)?;
     if !open {

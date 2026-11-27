@@ -47,8 +47,8 @@
 use std::{collections::BTreeMap, ops::Bound};
 
 use hub_core::ids::{
-    AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomMessageId,
-    RoomOperationId, RoomScopeId,
+    AccountId, ChainRef, ChannelKeyEpochId, ChannelObjectCommitmentDigest, DeviceId, RoomChannelId,
+    RoomId, RoomMessageId, RoomOperationId, RoomScopeId,
 };
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
@@ -714,6 +714,38 @@ pub fn thread_messages_key(
     ])
 }
 
+pub(crate) const OBJECT_RECLAIMS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_object_reclaims");
+/// One [`OBJECT_RECLAIMS`] key's length: the object's commitment digest.
+pub const OBJECT_RECLAIMS_KEY_BYTES: usize = 32;
+/// `object digest(32)` -> one reason byte (Space flood #1): this device keeps
+/// no channel object under the digest -- a superseded edit's, one whose
+/// plaintext is not a valid message body, or one past its author's byte
+/// budget. Applying a delta that puts the row deletes the object in the
+/// same write, and admission stores no object a row names; deleting the row
+/// lets the object be stored again.
+pub fn object_reclaims_key(
+    object: ChannelObjectCommitmentDigest,
+) -> [u8; OBJECT_RECLAIMS_KEY_BYTES] {
+    *object.as_bytes()
+}
+
+pub(crate) const OBJECT_BUDGETS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_object_budgets");
+/// One [`OBJECT_BUDGETS`] key's length: room(32) ++ topic(32) ++ account(32).
+pub const OBJECT_BUDGETS_KEY_BYTES: usize = 32 + 32 + 32;
+/// `room(32) ++ topic(32) ++ account(32)` -> the bytes of channel objects of
+/// that author under that topic -- a channel's, or the Space's own -- this
+/// device retains (Space flood #1): a latest-state counter read and written
+/// once per object. The room comes first, so a rebuild clears a room's.
+pub fn object_budgets_key(
+    room: RoomId,
+    topic: RoomScopeId,
+    account: AccountId,
+) -> [u8; OBJECT_BUDGETS_KEY_BYTES] {
+    concat_key(&[room.as_bytes(), topic.as_bytes(), account.as_bytes()])
+}
+
 pub(crate) const AUTOMOD_FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_automod_fingerprints");
 /// One [`AUTOMOD_FINGERPRINTS`] key's length: topic(32) ++ created_at(8) ++
@@ -983,6 +1015,9 @@ pub enum RoomScopedIndexTable {
     Mentions,
     /// AutoMod (2026-11-27): [`AUTOMOD_FINGERPRINTS`].
     AutoModFingerprints,
+    /// Space flood #1: [`OBJECT_RECLAIMS`] and [`OBJECT_BUDGETS`].
+    ObjectReclaims,
+    ObjectBudgets,
     UnreadCounters,
     /// docs/design/threads.md: [`thread_messages_key`], [`thread_counts_key`]
     /// and [`thread_of_key`], written by the decrypt worker.
@@ -1060,6 +1095,8 @@ impl RoomScopedIndexTable {
             Self::MessagePayloadRefs => PhysicalTable::alone(MESSAGE_PAYLOAD_REFS),
             Self::Mentions => PhysicalTable::alone(MENTIONS),
             Self::AutoModFingerprints => PhysicalTable::alone(AUTOMOD_FINGERPRINTS),
+            Self::ObjectReclaims => PhysicalTable::alone(OBJECT_RECLAIMS),
+            Self::ObjectBudgets => PhysicalTable::alone(OBJECT_BUDGETS),
             Self::Objectless => PhysicalTable::alone(OBJECTLESS),
             Self::GovRecords => PhysicalTable::alone(GOV_RECORDS),
             Self::GovPositions => PhysicalTable::alone(GOV_POSITIONS),
@@ -1225,6 +1262,16 @@ fn apply_index_delta<'w>(
                         physical.remove(open, key)?;
                     }
                 }
+            }
+        }
+    }
+    // Space flood #1: a reclaim row takes its object in the same write, so
+    // a reclaimed object never outlives the decision that reclaimed it.
+    if let Some(rows) = delta.tables.get(&RoomScopedIndexTable::ObjectReclaims) {
+        let mut objects = write.open_table(crate::schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
+        for (key, value) in rows {
+            if value.is_some() {
+                objects.remove(key.as_slice())?;
             }
         }
     }
@@ -1878,6 +1925,8 @@ mod tests {
             MESSAGE_PAYLOAD_REFS.name().to_owned(),
             MENTIONS.name().to_owned(),
             AUTOMOD_FINGERPRINTS.name().to_owned(),
+            OBJECT_RECLAIMS.name().to_owned(),
+            OBJECT_BUDGETS.name().to_owned(),
             OBJECTLESS.name().to_owned(),
             GOV_RECORDS.name().to_owned(),
             GOV_POSITIONS.name().to_owned(),

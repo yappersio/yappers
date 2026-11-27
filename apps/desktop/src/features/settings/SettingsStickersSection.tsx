@@ -1,7 +1,6 @@
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { expressionsStickerBytes } from "../../bridge/scopedExpressionsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -10,7 +9,8 @@ import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { AddStickerDialog, packTitle } from "../expressions/AddStickerDialog";
 import { ImportPackDialog } from "../expressions/ImportPackDialog";
 import { packStickers, usePersonalStickers, type PersonalPack, type PersonalSticker } from "../expressions/personalStickerStore";
-import { StickerImage, stickerSource, type StickerSource } from "../expressions/StickerImage";
+import { StickerImage } from "../expressions/StickerImage";
+import { useStickerSource } from "../expressions/StickerTab";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
 import "../expressions/expressions.css";
 
@@ -151,24 +151,11 @@ function PackGroup({
 function PackSticker({ packId, sticker }: { packId: string; sticker: PersonalSticker }) {
   const { messages } = useI18n();
   const text = messages.expressions;
-  const [picture, setPicture] = useState<StickerSource | null>(null);
-  useEffect(() => {
-    let live = true;
-    let created: string | null = null;
-    void expressionsStickerBytes(sticker.id).then((bytes) => {
-      if (!live) return;
-      const loaded = stickerSource(bytes);
-      created = loaded.url;
-      setPicture(loaded);
-    }).catch(() => undefined);
-    return () => {
-      live = false;
-      if (created !== null) URL.revokeObjectURL(created);
-    };
-  }, [sticker.id]);
+  const { picture, sentinel } = useStickerSource({ kind: "personal", stickerId: sticker.id });
   return (
     <div className="hub-expression-sticker-entry">
       <div className="hub-expression-sticker-tile">
+        <span ref={sentinel} aria-hidden="true" />
         <div className="hub-expression-sticker-pick">
           {picture === null ? null : <StickerImage source={picture} alt={sticker.title} />}
         </div>

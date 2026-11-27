@@ -879,7 +879,7 @@ pub use crate::state::swarm_coverage::{
 pub use crate::state::swarm_coverage::{
     create_closed_account, effective_space_relays, ensure_space_session, history_evidence,
     owed_rotation_due, own_operation_count, peer_devices, relationship_lane_evidence,
-    space_message_time, word_filter_position,
+    space_message_time, space_object_budget, word_filter_position,
 };
 
 /// Multi-account Seeder: an inactive slot's seeder a bot hosts beside its own account, started

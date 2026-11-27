@@ -532,6 +532,16 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "dm_poll_end" => dm_poll_end(bot, &a).await,
         "send_space_files" => send_space_files(bot, &a).await,
         "edit_space" => edit_space(bot, &a).await,
+        // Space flood #1 (rank 65): the object bytes an author keeps here.
+        "space_object_budget" => Ok(json!({
+            "bytes": swarm_hooks::space_object_budget(
+                &bot.state,
+                a.str("spaceId")?,
+                a.str("channelId")?,
+                a.str("accountId")?,
+            )
+            .map_err(|e| CmdError::new("space_object_budget", e))?
+        })),
         "delete_space" => delete_space(bot, &a).await,
         "react_space" => react_space(bot, &a).await,
         "pin_space" => pin_space(bot, &a).await,

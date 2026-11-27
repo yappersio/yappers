@@ -191,6 +191,11 @@ impl StorageBackend for EncryptedFileBackend {
 /// A read-only view of an encrypted database file: redb may write while it opens (its recovery
 /// flag, a repair), and those writes stay in memory, so the file itself is never changed. For
 /// reading a folder that must stay as it is (salvage, the release gate's fingerprint).
+///
+/// Memory bound: [`SnapshotState::changed`] keeps every sector redb writes during that open, so a
+/// repair of a damaged database can hold close to the database's size in memory. Callers that open
+/// large databases this way must budget for that; opening the database normally fails instead of
+/// repairing when no repair is acceptable.
 pub struct SnapshotBackend {
     inner: EncryptedFileBackend,
     state: Mutex<SnapshotState>,

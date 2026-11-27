@@ -64,7 +64,7 @@ describe("a received sticker's info sheet", () => {
         portal={false}
         onClose={() => {}}
         title="Wave"
-        source={{ url: "blob:wave", animationMs: null, width: 96, height: 96, bytes: new Uint8Array([1]) }}
+        source={{ url: "blob:wave", animationMs: null, width: 96, height: 96 }}
       />,
     );
     expect(html).toContain("Wave");
@@ -82,7 +82,7 @@ describe("a received sticker's info sheet", () => {
 
 describe("a received sticker from a public pack", () => {
   const PACK = { author: "a".repeat(64), packId: "b".repeat(32), manifest: "c".repeat(64) };
-  const SOURCE = { url: "blob:wave", animationMs: null, width: 96, height: 96, bytes: new Uint8Array([1]) };
+  const SOURCE = { url: "blob:wave", animationMs: null, width: 96, height: 96 };
 
   it("shows the pack's title, size and author once its manifest is read, and a short id for an unknown author", () => {
     const loading = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}

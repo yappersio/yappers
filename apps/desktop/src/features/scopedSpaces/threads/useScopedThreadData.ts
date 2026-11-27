@@ -45,7 +45,12 @@ export function useInvalidatedRead<T>(
   channelId: string | undefined,
   readKey: string,
   load: () => Promise<T>,
-  { enabled = true, minGapMs = 0 }: { enabled?: boolean; minGapMs?: number } = {},
+  {
+    enabled = true,
+    minGapMs = 0,
+    thread,
+    threadsOnly = false,
+  }: { enabled?: boolean; minGapMs?: number; thread?: string; threadsOnly?: boolean } = {},
 ): InvalidatedRead<T> {
   const [state, setState] = useState<ReadState<T>>({ status: "loading" });
   const loadRef = useRef(load);
@@ -120,7 +125,7 @@ export function useInvalidatedRead<T>(
     read();
   }, [read, readKey]);
 
-  useSpaceInvalidation(spaceId, requested, channelId);
+  useSpaceInvalidation(spaceId, requested, channelId, { thread, threadsOnly });
   const reload = useCallback(() => read(), [read]);
   return { state, reload };
 }
@@ -143,6 +148,7 @@ export function useSidebarThreads(
   return useInvalidatedRead(spaceId, undefined, spaceId, () => scopedSidebarThreads(spaceId), {
     enabled,
     minGapMs: 1_000,
+    threadsOnly: true,
   });
 }
 
@@ -181,7 +187,8 @@ export function useThreadMessages(
 ): ThreadMessagesView {
   const readKey = `${spaceId}:${channelId}:${anchor}`;
   const { state, reload } = useInvalidatedRead(spaceId, channelId, readKey, () =>
-    scopedThreadMessages(spaceId, channelId, anchor, null, THREAD_PAGE_LIMIT), { minGapMs: 250 });
+    scopedThreadMessages(spaceId, channelId, anchor, null, THREAD_PAGE_LIMIT),
+  { minGapMs: 250, thread: anchor });
   const [older, setOlder] = useState<{
     key: string;
     messages: ScopedMessage[];

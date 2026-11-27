@@ -53,12 +53,12 @@ pub async fn sticker_pack_link_sticker(
     link: String,
     file: String,
     _state: Active,
-) -> Result<Vec<u8>, CommandError> {
+) -> Result<tauri::ipc::Response, CommandError> {
     let source = crate::sticker_pack_link::HttpsPackSource::new()
         .map_err(|error| CommandError::from_code(error.code()))?;
     crate::sticker_pack_link::fetch_sticker(&source, &link, &file)
         .await
-        .map(|sticker| sticker.bytes)
+        .map(|sticker| tauri::ipc::Response::new(sticker.bytes))
         .map_err(|error| CommandError::from_code(error.code()))
 }
 
@@ -135,29 +135,32 @@ pub async fn expressions_delete(sticker_id: String, state: Active) -> Result<(),
     state.expressions_delete(&sticker_id).map_err(Into::into)
 }
 
-/// One personal sticker's canonical WebP, for a picker tile.
+/// One personal sticker's canonical WebP, for a picker tile: raw bytes (an
+/// `ArrayBuffer` in the webview), not a JSON number array.
 #[tauri::command]
 pub async fn expressions_sticker_bytes(
     sticker_id: String,
     state: Active,
-) -> Result<Vec<u8>, CommandError> {
+) -> Result<tauri::ipc::Response, CommandError> {
     state
         .expressions_sticker_bytes(&sticker_id)
+        .map(tauri::ipc::Response::new)
         .map_err(Into::into)
 }
 
 /// One Space sticker message's canonical WebP, checked against its id
-/// (review H2).
+/// (review H2), as raw bytes.
 #[tauri::command]
 pub async fn scoped_sticker_bytes(
     space_id: String,
     channel_id: String,
     create_operation_id: String,
     state: Active,
-) -> Result<Vec<u8>, CommandError> {
+) -> Result<tauri::ipc::Response, CommandError> {
     state
         .scoped_sticker_bytes(space_id, channel_id, create_operation_id)
         .await
+        .map(tauri::ipc::Response::new)
         .map_err(Into::into)
 }
 
@@ -193,10 +196,11 @@ pub async fn scoped_expressions_item_bytes(
     space_id: String,
     pack_item: String,
     state: Active,
-) -> Result<Vec<u8>, CommandError> {
+) -> Result<tauri::ipc::Response, CommandError> {
     state
         .scoped_expressions_item_bytes(space_id, pack_item)
         .await
+        .map(tauri::ipc::Response::new)
         .map_err(Into::into)
 }
 

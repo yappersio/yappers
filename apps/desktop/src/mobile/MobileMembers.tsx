@@ -56,6 +56,15 @@ export function MobileMembers({ items, phase, error, query, onQuery, onRetry, on
     kind: "inspector",
     element: () => panel.current,
     onDismiss: () => selection?.onCancel(),
+    onEscape: () => {
+      // Escape first clears a non-empty member search; only then does it leave selecting.
+      const active = document.activeElement;
+      if (active instanceof HTMLInputElement && active.type === "search" && active.value.length > 0) {
+        return false;
+      }
+      selection?.onCancel();
+      return true;
+    },
   });
   const list = items;
   const [heldId, setHeldId] = useState<string | null>(null);

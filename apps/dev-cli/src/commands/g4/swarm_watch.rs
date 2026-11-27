@@ -483,6 +483,8 @@ impl Recorder {
                     }
                     // Which hub serves the bot is a route detail the watch report does not track.
                     Some(ViewerEvent::Serving(_)) => {}
+                    // The bot never draws, so drawing events are not part of the watch report.
+                    Some(ViewerEvent::Draw(_) | ViewerEvent::Stroke(_)) => {}
                     Some(ViewerEvent::Ended(end)) => break Some(end),
                 },
                 _ = tick.tick() => {

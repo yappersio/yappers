@@ -110,6 +110,28 @@ pub fn space_message_time(
         .map_err(|e| e.to_string())
 }
 
+/// Space flood #1: the channel-object bytes of `account`'s in `channel` this
+/// device retains.
+pub fn space_object_budget(
+    state: &DesktopState,
+    room: String,
+    channel: String,
+    account: String,
+) -> Result<u64, String> {
+    use super::scoped_spaces::{
+        parse_scoped_account_id, parse_scoped_channel_id, parse_scoped_room_id,
+    };
+    state
+        .app
+        .scoped_rooms()
+        .swarm_object_budget(
+            parse_scoped_room_id(&room).map_err(|_| "invalid Space ID")?,
+            parse_scoped_channel_id(&channel).map_err(|_| "invalid channel ID")?,
+            parse_scoped_account_id(&account).map_err(|_| "invalid account ID")?,
+        )
+        .map_err(|e| e.to_string())
+}
+
 /// Signed causal evidence; the orchestrator independently judges its own rule writes.
 pub fn word_filter_position(
     state: &DesktopState,

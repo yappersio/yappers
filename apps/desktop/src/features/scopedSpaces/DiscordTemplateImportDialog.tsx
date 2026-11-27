@@ -16,6 +16,7 @@ import {
 } from "../../bridge/discordTemplateBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isImeKey } from "../../shared/ui/composite/sendMorphModel";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
@@ -224,7 +225,7 @@ export function DiscordTemplateImportView({
                   disabled={state.busy}
                   onChange={(event) => onLinkChange(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                    if (event.key !== "Enter" || isImeKey(event.nativeEvent)) return;
                     if (state.link.trim().length > 0 && !state.busy) onPreview();
                   }}
                 />
