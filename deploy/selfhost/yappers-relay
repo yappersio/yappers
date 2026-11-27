@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Installed by install.sh or relay-node.sh; shares its link format, layout and health checks.
+set -Eeuo pipefail
+
+# A relay node (relay-node.sh) keeps its options here; a self-host install in selfhost.conf.
+NODE_STATE_FILE=/etc/yappers/relay-node.conf
+NODE=0
+
+server_help() {
+    cat <<'EOF'
+Usage: yappers-relay [command]
+
+  link                    Rebuild and show the server link and terminal QR code.
+  status                  Show health, units, certificate expiry, disk and mailbox reserve.
+  mailbox-catalog         Print this mailbox as an app operator catalog JSON array.
+  upgrade                 Install the latest release with the saved options.
+                          On a relay node: re-run relay-node.sh with the saved options
+                          and any relay-node.sh options given after it.
+  reinstall               Re-run the installer for the currently installed release.
+  logs [relay|mailbox|pkarr] Show the last 200 journal entries (all services by default).
+  uninstall [--purge] [--yes] Stop and remove services; keep data unless --purge is given.
+                          Deleting data always requires typing the server's name.
+  help                    Show this help.
+
+With no command, opens a numbered menu on a terminal; otherwise shows help.
+Run server commands with sudo.
+EOF
+}
+
+server_link_show() {
+    local link
+    link=$(server_link "$DOMAIN" "$MAILBOX_DATA/mailbox-client.json" "$WITH_PKARR") ||
+        die "cannot read a valid mailbox route from $MAILBOX_DATA/mailbox-client.json"
+    printf '%s\n' "$link" >"$SERVER_LINK_FILE" || die "cannot refresh $SERVER_LINK_FILE"
+    printf '%s\n' "$link"
+    if command -v qrencode >/dev/null 2>&1; then
+        qrencode -t ANSIUTF8 "$link" || warn "QR code unavailable; use the link above"
+    fi
+}
+
+server_status() {
+    local name check unit active enabled expiry failed=0 units
+    printf 'Server: %s\n' "$DOMAIN"
+    units=("$RELAY_UNIT" "$MAILBOX_UNIT" "$PKARR_UNIT" "$FIREWALL_UNIT")
+    if ((NODE)); then
+        units+=("$NGINX_UNIT" yappers-time-sync.timer)
+        node_health || failed=1
+    fi
+    for name in relay mailbox pkarr; do
+        ((NODE)) && break
+        if [[ $name == pkarr && $WITH_PKARR != 1 ]]; then
+            printf 'pkarr health: disabled\n'
+            continue
+        fi
+        case $name in
+            relay) check=relay_healthy ;;
+            mailbox) check=mailbox_ready ;;
+            pkarr) check=pkarr_healthy ;;
+        esac
+        if "$check" >/dev/null 2>&1; then
+            printf '%s health: ready\n' "$name"
+        else
+            printf '%s health: FAILED\n' "$name"
+            failed=1
+        fi
+    done
+    for unit in "${units[@]}"; do
+        active=$(systemctl is-active "$unit" 2>/dev/null) || true
+        enabled=$(systemctl is-enabled "$unit" 2>/dev/null) || true
+        printf '%s: %s (%s)\n' "$unit" "${active:-unknown}" "${enabled:-unknown}"
+    done
+    # Read the certificate actually served, for both relay ACME and certbot installs.
+    if expiry=$(timeout 5 openssl s_client -connect 127.0.0.1:443 -servername "$DOMAIN" \
+        </dev/null 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null); then
+        printf 'Certificate expiry: %s\n' "${expiry#notAfter=}"
+    else
+        printf 'Certificate expiry: unavailable\n'
+        failed=1
+    fi
+    if ((NODE)) && [[ $WITH_MAILBOX != 1 ]]; then
+        return "$failed"
+    fi
+    printf 'Mailbox disk free:\n'
+    df -h --output=target,avail,pcent "$MAILBOX_DATA" || failed=1
+    printf 'Mailbox reserve: 8 GiB (fixed); inspect the unit journal for storage failures.\n'
+    return "$failed"
+}
+
+server_install() {
+    local mode=$1 current tag installer="$LIB_DIR/install.sh" temp
+    local args=()
+    shift
+    if ((NODE)); then
+        bash "$LIB_DIR/relay-node.sh" "$@"
+        return
+    fi
+    if [[ $mode == reinstall ]]; then
+        current=$(readlink "$OPT_DIR/current") || die "no installed release found"
+        tag=${current##*/}
+        valid_tag "$tag" || die "unexpected installed release: $current"
+    else
+        tag=$(release_tag) || return 1
+    fi
+    temp=$(mktemp -d /tmp/yappers-relay.XXXXXX) || die "cannot create temporary directory"
+    # Select once: installer, helpers and binaries all use this exact release.
+    (
+        trap 'rm -rf -- "$temp"' EXIT
+        WORK_DIR=$temp
+        fetch "https://github.com/$RELEASES_REPO/releases/download/$tag/SHA256SUMS" \
+            "$WORK_DIR/SHA256SUMS" || exit 1
+        stage_release_helpers "$tag" || exit 1
+        YAPPERS_RELEASES_REPO="$RELEASES_REPO" bash "$WORK_DIR/install.sh" --version "$tag"
+    )
+}
+
+server_logs() {
+    local units=()
+    case ${1:-} in
+        relay) units=(-u "$RELAY_UNIT") ;;
+        mailbox) units=(-u "$MAILBOX_UNIT") ;;
+        pkarr) units=(-u "$PKARR_UNIT") ;;
+        '')
+            units=(-u "$RELAY_UNIT" -u "$MAILBOX_UNIT")
+            [[ $WITH_PKARR != 1 ]] || units+=(-u "$PKARR_UNIT")
+            ;;
+    esac
+    journalctl "${units[@]}" -n 200 --no-pager
+}
+
+server_menu() {
+    local choice command
+    while true; do
+        printf '\n1) Show link\n2) Status\n3) Upgrade\n4) Reinstall\n5) Logs\n6) Uninstall\n7) Quit\n> '
+        read -r choice || return 0
+        case $choice in
+            1) command=link ;;
+            2) command=status ;;
+            3) command=upgrade ;;
+            4) command=reinstall ;;
+            5) command=logs ;;
+            6) command=uninstall ;;
+            7) return 0 ;;
+            *) printf 'Choose a number from 1 to 7.\n'; continue ;;
+        esac
+        # Isolate installer globals and errors so the menu survives a failed command.
+        (server_main "$command") || printf 'Command failed.\n' >&2
+    done
+}
+
+server_require_root() {
+    if ((EUID != 0)); then
+        printf 'ERROR: run with sudo: sudo yappers-relay %s\n' "$1" >&2
+        return 1
+    fi
+}
+
+server_load() {
+    local library=/usr/local/lib/yappers-selfhost/install.sh
+    if [[ -r $NODE_STATE_FILE ]]; then
+        NODE=1
+        library=/usr/local/lib/yappers-selfhost/relay-node.sh
+    fi
+    [[ -r $library ]] || { printf 'ERROR: missing %s; run the installer again\n' "$library" >&2; return 1; }
+    # relay-node.sh sources install.sh beside it and sets the node's layout.
+    # shellcheck source=deploy/selfhost/install.sh
+    YAPPERS_SELFHOST_LIBRARY=1 YAPPERS_NODE_LIBRARY=1 source "$library"
+    if ((NODE)); then
+        node_load_state
+    else
+        [[ -r $STATE_FILE ]] || die "missing $STATE_FILE; run install.sh again"
+        load_state
+    fi
+    [[ -n $DOMAIN ]] || die "no server name in $STATE_FILE; run install.sh again"
+}
+
+server_main() {
+    if (($# == 0)); then
+        if [[ -t 0 ]]; then server_menu; else server_help; fi
+        return
+    fi
+    local command=$1
+    shift
+    case $command in
+        help | --help | -h) server_help; return ;;
+        link | status | mailbox-catalog | reinstall) (($# == 0)) || { server_help >&2; return 1; } ;;
+        # A relay node passes relay-node.sh options through.
+        upgrade) (($# == 0)) || [[ -r $NODE_STATE_FILE ]] || { server_help >&2; return 1; } ;;
+        logs)
+            if (($# > 1)) || [[ ${1:-relay} != relay && ${1:-mailbox} != mailbox && ${1:-pkarr} != pkarr ]]; then
+                server_help >&2
+                return 1
+            fi
+            ;;
+        uninstall)
+            local option
+            for option in "$@"; do
+                case $option in --purge | --yes) ;; *) server_help >&2; return 1 ;; esac
+            done
+            ;;
+        *) server_help >&2; return 1 ;;
+    esac
+    server_require_root "$command" || return 1
+    server_load || return 1
+    case $command in
+        link) server_link_show ;;
+        status) server_status ;;
+        mailbox-catalog)
+            mailbox_ready || die "mailbox is not ready; run yappers-relay status"
+            printf '[%s]\n' "$(cat -- "$MAILBOX_DATA/mailbox-client.json")"
+            ;;
+        upgrade | reinstall) server_install "$command" "$@" ;;
+        logs) server_logs "$@" ;;
+        uninstall)
+            ((NODE == 0)) || die "a relay node is removed by hand: systemctl disable --now $RELAY_UNIT
+       $PKARR_UNIT $MAILBOX_UNIT $NGINX_UNIT; its data and configs stay (see relay-deployment.md)"
+            bash "$LIB_DIR/uninstall.sh" "$@"
+            ;;
+    esac
+}
+
+if [[ ${YAPPERS_RELAY_LIBRARY:-0} != 1 ]]; then
+    server_main "$@"
+fi

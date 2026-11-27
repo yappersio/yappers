@@ -84,7 +84,7 @@ export const networkMessages = {
       : `${host} antwortet nicht. Yappers verwendet ein anderes Relay.`,
   toastRecovered: (host: string) => `${host} antwortet wieder. Yappers verwendet es.`,
   serverTitle: "Server hinzufügen",
-  serverHint: "Legt dein Relay und deinen Briefkasten fest; yappers-server gibt dir den Link.",
+  serverHint: "Legt dein Relay und deinen Briefkasten fest; yappers-relay gibt dir den Link.",
   serverGuide: "Einrichtungsanleitung",
   serverLinkLabel: "Serverlink",
   serverLinkPlaceholder: "Füge deinen Serverlink ein",

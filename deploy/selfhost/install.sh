@@ -29,7 +29,7 @@ FIREWALL_RULES="$CONF_DIR/firewall.nft"
 SERVER_LINK_FILE="$CONF_DIR/server-link.txt"
 OPT_DIR=/opt/yappers
 LIB_DIR=/usr/local/lib/yappers-selfhost
-SERVER_CLI=/usr/local/bin/yappers-server
+SERVER_CLI=/usr/local/bin/yappers-relay
 CERT_DEPLOY_HOOK="$LIB_DIR/cert-deploy"
 UNIT_DIR=/etc/systemd/system
 RELAY_DATA=/var/lib/yappers-relay
@@ -435,7 +435,7 @@ parse_args() {
     done
 }
 
-# Reads data, never shell code. Also used by yappers-server without re-deriving the name.
+# Reads data, never shell code. Also used by yappers-relay without re-deriving the name.
 load_state() {
     local key value
     ALLOW_ACCOUNTS=()
@@ -681,7 +681,7 @@ fetch() {
 stage_release_helpers() {
     local tag=$1 name asset
     valid_tag "$tag" || die "invalid helper release tag"
-    for name in install.sh uninstall.sh time-sync.sh relay-node.sh yappers-server; do
+    for name in install.sh uninstall.sh time-sync.sh relay-node.sh yappers-relay; do
         asset=$(release_file "$tag" "selfhost-$name") || return 1
         bash -n "$asset" || return 1
         cp -- "$asset" "$WORK_DIR/$name" || return 1
@@ -693,7 +693,7 @@ install_cli() {
     for name in install.sh uninstall.sh time-sync.sh relay-node.sh; do
         write_file "$LIB_DIR/$name" 0755 root root <"$WORK_DIR/$name" || true
     done
-    write_file "$SERVER_CLI" 0755 root root <"$WORK_DIR/yappers-server" || true
+    write_file "$SERVER_CLI" 0755 root root <"$WORK_DIR/yappers-relay" || true
 }
 
 sha256_of() {
@@ -1175,7 +1175,7 @@ print_result() {
     printf '\n'
     note "Server link (in Yappers: Settings, Relays, Add your server):"
     printf '\n%s\n\n' "$link"
-    note "Show the link again, with a terminal QR code: sudo yappers-server link"
+    note "Show the link again, with a terminal QR code: sudo yappers-relay link"
     note "Back up $MAILBOX_DATA: it holds the StoreId, endpoint and service signing keys."
 }
 

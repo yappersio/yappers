@@ -69,7 +69,7 @@ yappers-server:eyJ2IjoxLCJyZWxheXMiOlsi...
 
 In Yappers, open **Settings > Relays > Add your server**, paste the link, press **Test**, then
 **Use this server**: the device uses your relay and your mailbox from then on. Do it on each
-device. Run `sudo yappers-server link` to show it again with a terminal QR code. This rebuilds
+device. Run `sudo yappers-relay link` to show it again with a terminal QR code. This rebuilds
 the link from the saved server settings and the live `/var/lib/yappers-mailbox/mailbox-client.json`
 catalog source every time, and refreshes `/etc/yappers/server-link.txt`. The installer installs
 `qrencode` with the other packages; if it is missing, the command prints the text link alone.
@@ -84,20 +84,20 @@ catalog entry and its pins into the app's configured source JSON.
 
 ## Manage the server
 
-The installer adds the Bash CLI `/usr/local/bin/yappers-server`. Run `sudo yappers-server`
+The installer adds the Bash CLI `/usr/local/bin/yappers-relay`. Run `sudo yappers-relay`
 for a numbered menu (Show link, Status, Upgrade, Reinstall, Logs, Uninstall, Quit), or use:
 
 ```bash
-sudo yappers-server link
-sudo yappers-server status
-sudo yappers-server mailbox-catalog       # JSON array for operator/mailbox-catalog.json
-sudo yappers-server upgrade
-sudo yappers-server reinstall
-sudo yappers-server logs                 # relay, mailbox and enabled pkarr
-sudo yappers-server logs mailbox         # or relay / pkarr
-sudo yappers-server uninstall            # keep data
-sudo yappers-server uninstall --purge    # type the server name before data is deleted
-yappers-server help
+sudo yappers-relay link
+sudo yappers-relay status
+sudo yappers-relay mailbox-catalog       # JSON array for operator/mailbox-catalog.json
+sudo yappers-relay upgrade
+sudo yappers-relay reinstall
+sudo yappers-relay logs                 # relay, mailbox and enabled pkarr
+sudo yappers-relay logs mailbox         # or relay / pkarr
+sudo yappers-relay uninstall            # keep data
+sudo yappers-relay uninstall --purge    # type the server name before data is deleted
+yappers-relay help
 ```
 
 `status` checks the relay's `/healthz`, the current mailbox systemd invocation's completed
@@ -132,7 +132,7 @@ months; without it, the relay gets and renews its certificate itself when you gi
 
 ## Upgrade
 
-Run `sudo yappers-server upgrade`, the same install command again, or `sudo bash install.sh`
+Run `sudo yappers-relay upgrade`, the same install command again, or `sudo bash install.sh`
 without options: it keeps the options of
 the last run (`/etc/yappers/selfhost.conf`), installs the latest release, and restarts only what
 changed. The mailbox StoreId in `store.env`, endpoint key, service signing key and databases
@@ -140,7 +140,7 @@ stay together in `/var/lib/yappers-mailbox`. A startup refusal leaves these file
 inspect the unit journal before another start. The installer keeps the running and previous
 release binaries and never removes queued data.
 
-`sudo yappers-server reinstall` re-runs the locally saved installer with `--version` set to
+`sudo yappers-relay reinstall` re-runs the locally saved installer with `--version` set to
 the release selected by `/opt/yappers/current`. Upgrade downloads the current installer and
 selects the latest release. Both use `/etc/yappers/selfhost.conf` for the saved options and
 keep the installer's confirmation prompt. Local installer and uninstaller copies live in
@@ -165,8 +165,8 @@ signed address records, which are public by design.
 ## Remove
 
 ```bash
-sudo yappers-server uninstall            # stop and remove the services; keep the data
-sudo yappers-server uninstall --purge    # also delete data after typing the server's name
+sudo yappers-relay uninstall            # stop and remove the services; keep the data
+sudo yappers-relay uninstall --purge    # also delete data after typing the server's name
 ```
 
 These call the saved `uninstall.sh`. `--yes` skips only the stop-services confirmation; it
@@ -186,7 +186,7 @@ long-term use, use your own domain.
 `relay-node.sh` sets up a node with the layout of the project's EU node instead of the layout
 above: `iroh-relay` on TCP 80/443 and UDP 7842, `iroh-dns-server` (pkarr) on 127.0.0.1:8444
 behind nginx on TCP 8443, certbot standalone, time sync and, with `--with-mailbox`, `hub-mailbox`
-on UDP 7843. It needs `install.sh`, `time-sync.sh`, `uninstall.sh` and `yappers-server` beside it,
+on UDP 7843. It needs `install.sh`, `time-sync.sh`, `uninstall.sh` and `yappers-relay` beside it,
 so copy the whole `deploy/selfhost` folder to the server:
 
 ```bash
@@ -206,7 +206,7 @@ when one is missing.
 Step by step: checks the system, DNS and ports (only its own units may hold them); asks once;
 installs the packages (nginx without its default site, which would take port 80); creates the
 `iroh-relay`, `iroh-dns` and `hub-mailbox` users; gets the binaries; installs this folder to
-`/usr/local/lib/yappers-selfhost` and the `yappers-server` CLI; sets up time sync; writes
+`/usr/local/lib/yappers-selfhost` and the `yappers-relay` CLI; sets up time sync; writes
 `/etc/iroh-relay/config.toml`, `/etc/iroh-dns-server/config.toml`, the nginx limits and site,
 the certbot hooks (`/etc/letsencrypt/renewal-hooks/{pre,post,deploy}`), the units
 `iroh-relay`, `iroh-dns-server` and `hub-mailbox` (with its current command flags and stable
@@ -241,11 +241,11 @@ node's ports, with forwarding and output left open. With ufw or firewalld active
 firewall to them. It prints how to undo both. Keep your SSH session open and test a new login
 before closing it.
 
-A re-run (or `sudo yappers-server upgrade [relay-node.sh options]`) upgrades in place with the
+A re-run (or `sudo yappers-relay upgrade [relay-node.sh options]`) upgrades in place with the
 saved options (`/etc/yappers/relay-node.conf`): each changed config is kept as
 `<file>.bak-<stamp>` (not the certbot hooks, which certbot would run), each replaced binary as
 `<binary>.prev-<stamp>`, and only changed services restart. Nothing in `/var/lib` is deleted;
-a mailbox startup refusal leaves its identity and store files untouched. `yappers-server status`, `logs` and
+a mailbox startup refusal leaves its identity and store files untouched. `yappers-relay status`, `logs` and
 `link` work on a node; `uninstall` does not (stop the units by hand).
 
 ## Maintainers
@@ -257,7 +257,7 @@ Include `hub-mailbox.service` and checksum entries for every server asset.
 
 Run `bash deploy/selfhost/package-helpers.sh <release-asset-directory>` from the
 same source commit. It packages `selfhost-install.sh`, `selfhost-uninstall.sh`,
-`selfhost-time-sync.sh`, `selfhost-relay-node.sh`, and `selfhost-yappers-server`;
+`selfhost-time-sync.sh`, `selfhost-relay-node.sh`, and `selfhost-yappers-relay`;
 it adds/replaces their SHA256SUMS entries while preserving binary entries. The
 release workflow attaches this helper set from its checked-out source commit to
 the owner-reviewed draft. The server publisher must supply its binary assets
@@ -277,7 +277,7 @@ Run the Bash helper harness without root or network access:
 
 ```bash
 bash deploy/selfhost/test-helpers.sh
-for file in deploy/selfhost/*.sh deploy/selfhost/yappers-server; do bash -n "$file"; done
+for file in deploy/selfhost/*.sh deploy/selfhost/yappers-relay; do bash -n "$file"; done
 ```
 
 

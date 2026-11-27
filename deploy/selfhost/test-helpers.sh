@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 YAPPERS_SELFHOST_LIBRARY=1 source "$HERE/install.sh"
-YAPPERS_SERVER_LIBRARY=1 source "$HERE/yappers-server"
+YAPPERS_RELAY_LIBRARY=1 source "$HERE/yappers-relay"
 TEST_DIR=$(mktemp -d)
 trap 'rm -rf -- "$TEST_DIR"' EXIT
 
@@ -94,7 +94,7 @@ for pkarr in 0 1; do
         write_file() { cat >"$1"; }
         output=$(print_result)
         contains "$output" "$expected"
-        contains "$output" 'sudo yappers-server link'
+        contains "$output" 'sudo yappers-relay link'
         assert_eq "$(cat "$SERVER_LINK_FILE")" "$expected"
     )
     # Force text fallback even on hosts with qrencode installed.
@@ -148,10 +148,10 @@ assert_eq "$(cat "$SERVER_LINK_FILE")" "$expected"
     contains "$output" 'Command failed.'
     server_menu </dev/null >/dev/null
 )
-assert_eq "$(bash "$HERE/yappers-server" </dev/null)" "$(server_help)"
-assert_eq "$(bash "$HERE/yappers-server" help)" "$(server_help)"
+assert_eq "$(bash "$HERE/yappers-relay" </dev/null)" "$(server_help)"
+assert_eq "$(bash "$HERE/yappers-relay" help)" "$(server_help)"
 if ((EUID != 0)); then
-    if output=$(bash "$HERE/yappers-server" link 2>&1); then exit 1; fi
+    if output=$(bash "$HERE/yappers-relay" link 2>&1); then exit 1; fi
     contains "$output" 'run with sudo'
 fi
 if server_main logs invalid >/dev/null 2>&1; then exit 1; fi
@@ -241,7 +241,7 @@ EOF
 # Stage all five checksum-bound assets before writing any root helper.
 (
     WORK_DIR="$TEST_DIR/staging" LIB_DIR="$TEST_DIR/helpers"
-    SERVER_CLI="$TEST_DIR/bin/yappers-server" RELEASE_TAG=v1.2.3
+    SERVER_CLI="$TEST_DIR/bin/yappers-relay" RELEASE_TAG=v1.2.3
     assets="$TEST_DIR/helper-assets"
     mkdir -p "$WORK_DIR" "$LIB_DIR" "$(dirname "$SERVER_CLI")" "$assets"
     printf '%064d  hub-mailbox-linux-x86_64\n' 1 >"$assets/SHA256SUMS"
@@ -262,10 +262,10 @@ EOF
     }
     install_cli
     for name in install.sh uninstall.sh time-sync.sh relay-node.sh; do cmp "$HERE/$name" "$LIB_DIR/$name"; done
-    cmp "$HERE/yappers-server" "$SERVER_CLI"
+    cmp "$HERE/yappers-relay" "$SERVER_CLI"
     assert_eq "$(wc -l <"$TEST_DIR/helper-writes" | tr -d ' ')" 5
     rm "$TEST_DIR/helper-writes"
-    printf '# tampered last helper\n' >>"$assets/selfhost-yappers-server"
+    printf '# tampered last helper\n' >>"$assets/selfhost-yappers-relay"
     if (install_cli) >/dev/null 2>&1; then exit 1; fi
     [[ ! -e $TEST_DIR/helper-writes ]]
     # Missing checksums are a refusal, with no main/legacy fallback.
@@ -707,7 +707,7 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
         assert_eq "$(cat "$TEST_DIR/harden-systemctl")" 'reload ssh'
     )
 
-    # yappers-server status on a node: the node's health, its units, no mailbox lines without it.
+    # yappers-relay status on a node: the node's health, its units, no mailbox lines without it.
     (
         NODE=1 WITH_MAILBOX=0 DOMAIN=us-1.relay.yappers.io
         node_health() { printf '  FAIL  relay\n'; return 1; }
@@ -726,7 +726,7 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
         if contains "$output" 'Mailbox'; then exit 1; fi
     )
 
-    # yappers-server on a node: node units, relay-node.sh re-run with options, no uninstall.
+    # yappers-relay on a node: node units, relay-node.sh re-run with options, no uninstall.
     (
         NODE=1 WITH_PKARR=1
         journalctl() { printf '%s\n' "$*"; }

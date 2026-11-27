@@ -82,7 +82,7 @@ export const networkMessages: MessageCatalog["network"] = {
     `${host} yeniden yanıt veriyor ve kullanılıyor.`,
   serverTitle: "Sunucunu ekle",
   serverHint:
-    "Aktarma sunucunu ve posta kutunu ayarlar; bağlantıyı yappers-server verir.",
+    "Aktarma sunucunu ve posta kutunu ayarlar; bağlantıyı yappers-relay verir.",
   serverGuide: "Kurulum rehberi",
   serverLinkLabel: "Sunucu bağlantısı",
   serverLinkPlaceholder: "Sunucu bağlantını yapıştır",
