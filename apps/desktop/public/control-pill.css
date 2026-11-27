@@ -1,0 +1,23 @@
+html, body { margin: 0; background: transparent; overflow: hidden; }
+      #pill {
+        display: flex; align-items: center; gap: 10px;
+        height: 100vh; box-sizing: border-box;
+        padding: 0 8px 0 16px;
+        border-radius: 999px;
+        background: rgba(18, 20, 24, 0.92);
+        border: 1px solid var(--control-color, #ffc857);
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35), 0 0 18px color-mix(in srgb, var(--control-color, #ffc857) 45%, transparent);
+        color: #f5f7fa;
+        font: 500 13px/1.2 "Segoe UI", system-ui, sans-serif;
+      }
+      #name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+      #stop {
+        flex: none;
+        border: 0; border-radius: 999px;
+        padding: 8px 14px;
+        background: var(--control-color, #ffc857);
+        color: #14161a;
+        font: inherit; font-weight: 700;
+        cursor: pointer;
+      }
+      #stop:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
