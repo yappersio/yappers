@@ -76,6 +76,13 @@ impl LoadedBot {
                     return Err(error);
                 }
             };
+        if let Err(error) = account.mark_automated(name).await {
+            if create {
+                account.shutdown().await;
+                let _ = std::fs::remove_dir_all(&root);
+            }
+            return Err(error);
+        }
         account.start().await;
         let bot = bot::Bot::open(
             name,
@@ -190,15 +197,22 @@ impl HeadlessAccount {
         if let Some(password) = password {
             state.app_unlock(password).await?;
         }
-        let account = Self { state, data_dir };
-        account.mark_automated();
-        Ok(account)
+        Ok(Self { state, data_dir })
     }
 
-    /// The BOT flag (lane feat/bot-account-flag, `HubApp::set_automated_account`): every
-    /// server account is marked automated at each open. SEAM: until that API lands on master
-    /// this sets nothing; wire it here and nowhere else.
-    fn mark_automated(&self) {}
+    /// Flags the account as a bot (a BOT badge by its name everywhere), giving it the profile
+    /// name `name` first when it has none; a no-op when it is flagged already.
+    pub async fn mark_automated(&self, name: &str) -> Result<(), AccountError> {
+        let snapshot = value(self.state.snapshot()?)?;
+        if snapshot["account"]["profile"]["displayName"]
+            .as_str()
+            .is_none_or(str::is_empty)
+        {
+            self.set_profile(Some(name.to_owned()), None, None).await?;
+        }
+        self.state.set_automated_account(true).await?;
+        Ok(())
+    }
 
     /// Starts the account's background services, the network and the mirror revocation
     /// follower, as the desktop app does after an unlock.

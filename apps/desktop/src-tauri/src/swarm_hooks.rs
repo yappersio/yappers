@@ -604,7 +604,7 @@ pub async fn set_automated_account(
     state: &DesktopState,
     automated: bool,
 ) -> Result<(), DesktopStateError> {
-    state.swarm_set_automated_account(automated).await
+    state.set_automated_account(automated).await
 }
 
 /// `scoped_set_mirror_space` for `space_id`, as the settings switch sends it.

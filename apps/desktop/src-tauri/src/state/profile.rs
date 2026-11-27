@@ -88,13 +88,10 @@ impl DesktopState {
         self.snapshot_for(account, revision)
     }
 
-    /// Swarm hooks: declares the local account automated (a bot) or a person, as the bot CLI
-    /// does through `hub_app::ProfileAuthoring::set_automated_account`.
-    #[cfg(feature = "swarm-hooks")]
-    pub async fn swarm_set_automated_account(
-        &self,
-        automated: bool,
-    ) -> Result<(), DesktopStateError> {
+    /// Declares the local account automated (a bot) or a person
+    /// (`hub_app::ProfileAuthoring::set_automated_account`): a bot account at every open, and
+    /// the swarm's hook.
+    pub async fn set_automated_account(&self, automated: bool) -> Result<(), DesktopStateError> {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
