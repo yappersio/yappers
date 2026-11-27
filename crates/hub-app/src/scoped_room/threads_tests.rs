@@ -1023,3 +1023,79 @@ fn a_followed_thread_raises_one_activity_per_new_message_and_a_left_one_none() {
         )));
     }
 }
+
+/// AutoMod (2026-11-27) reads an author's own timeline rows and text hashes;
+/// a thread's messages are channel messages, so they count exactly as the
+/// channel's do: two copies in a thread and a third in the channel make the
+/// third one repeat.
+#[test]
+fn automod_counts_thread_messages_like_channel_messages() {
+    use hub_core::room_scoped_control::{RoomAutoModAction, RoomAutoModLinkMode};
+    let owner = TestAccount::create("threads-automod-owner");
+    let member = TestAccount::create("threads-automod-member");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let base = now - 60 * 60_000;
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let rule = super::ScopedAutoModRule {
+        link_mode: RoomAutoModLinkMode::OFF,
+        link_action: RoomAutoModAction::HOLD,
+        link_exempt_role: None,
+        link_domains: Vec::new(),
+        mention_limit: 0,
+        mention_action: RoomAutoModAction::HOLD,
+        repeat_count: 3,
+        repeat_window_seconds: 60,
+        rate_count: 0,
+        exempt_roles: Vec::new(),
+    };
+    let owner_rooms = owner.app.scoped_rooms();
+    owner_rooms
+        .set_automod(owner.device(), room_id, &rule, base + 60_000)
+        .unwrap();
+    let anchor = send(
+        &owner,
+        room_id,
+        channel_id,
+        "topic",
+        None,
+        None,
+        base + 90_000,
+    )
+    .unwrap();
+    owner_rooms
+        .create_thread(
+            owner.device(),
+            room_id,
+            channel_id,
+            anchor,
+            "Busy",
+            base + 100_000,
+        )
+        .unwrap();
+    catch_up(&owner, &member, room_id, channel_id);
+    let at = base + 2 * 60_000;
+    for (step, thread) in [Some(anchor), Some(anchor), None].into_iter().enumerate() {
+        send(
+            &member,
+            room_id,
+            channel_id,
+            "the same text",
+            None,
+            thread,
+            at + step as u64 * 2_000,
+        )
+        .unwrap();
+        catch_up(&member, &owner, room_id, channel_id);
+        let _ = thread_timeline(&owner, room_id, channel_id, anchor);
+        let _ = main_timeline(&owner, room_id, channel_id);
+    }
+    let held = owner_rooms.held_messages(owner.device(), room_id).unwrap();
+    assert_eq!(held.len(), 1, "the third copy waits");
+    assert_eq!(
+        held[0].message.review.as_ref().expect("held").reasons,
+        [super::ScopedAutoModReason::Repeat]
+    );
+}
