@@ -1,86 +1,52 @@
-//! `--coverage yappers-server` (rank 66): the real `yappers-server` binary, as an operator runs
-//! it, joins a Space, answers a slash command through a bot script, and mirrors the Space for a
-//! member who was offline while the owner wrote.
+//! `--coverage yappers-server` (rank 66): a bot under load. A local-style bot, created in this
+//! process through the shared bot host (`hub-bot-host`, as the desktop app's local bots are),
+//! installs the giveaway example from `bots/examples/giveaway`, joins a Space with many members,
+//! and runs concurrent reaction giveaways; one ends with winners.
 //!
-//! The server is its own account in its own process, beside the swarm executable
-//! (`yappers-server[.exe]`), on the product network (`--network public`): its build has no
-//! swarm hooks. The bot is a small Node.js script, so `node` must be on the PATH.
-use super::{call, online, pair, poll, spaces::space_pair};
+//! Asserts, from the bot's own sealed storage:
+//! - every winner is an entrant, and every member who reacted is an entrant (no lost entries);
+//! - the bot's key-value storage stays within its 1 MiB quota;
+//! - the bot holds the Space lean: its join history is the newest week and it downloads no file
+//!   without a mirror.
+//!
+//! The p95 latency from a member's `/giveaway start` to the bot's announcement is written to the
+//! coverage log. Scale: `HUB_SWARM_BOT_LOAD_MEMBERS` (default 12, at most the plan's accounts)
+//! and `HUB_SWARM_BOT_LOAD_GIVEAWAYS` (default 3). The bot account is on the product network
+//! like a server's; `node` must be on the PATH.
+use super::{call, pair, poll, spaces::space_pair};
 use crate::orch::exec::Exec;
+use hub_bot_host::bot::LocalController;
+use hub_bot_host::control::{BotController, ControlCommand};
+use hub_desktop_lib::headless_account::{LoadedBot, Protector};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
-use tokio::process::Command;
 
-/// Registers `/ping` and answers `/ping <x>` with the marker of nonce `x`.
-const BOT: &str = r#"const lines = require('readline').createInterface({ input: process.stdin });
-const say = (value) => process.stdout.write(JSON.stringify(value) + '\n');
-let next = 0;
-lines.on('line', (line) => {
-  let m;
-  try { m = JSON.parse(line); } catch { return; }
-  if (m.type === 'hello') {
-    say({ v: 1, type: 'register_commands', id: 'register', commands: [{ name: 'ping', description: 'Answers pong' }] });
-  } else if (m.type === 'ping') {
-    say({ v: 1, type: 'pong', t: m.t });
-  } else if (m.type === 'event' && m.event === 'command' && m.name === 'ping') {
-    next += 1;
-    say({ v: 1, type: 'send_message', id: String(next), space: m.space, channel: m.channel,
-      text: 'pong [n:' + m.args.trim() + ']', reply_to: m.message.id });
-  }
-});
-"#;
+const PASSPHRASE: &str = "swarm coverage bot passphrase";
+const EMOJI: &str = "\u{1f389}";
+const WAIT: Duration = Duration::from_secs(180);
 
-struct Server {
-    exe: PathBuf,
-    config: PathBuf,
-    data: PathBuf,
+fn scale(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(default)
 }
 
-impl Server {
-    async fn cli(&self, exec: &Exec, args: &[&str]) -> Result<String, String> {
-        let mut command = self.command(args);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let child = exec.fleet.spawn_external(&mut command)?;
-        let output = tokio::time::timeout(Duration::from_secs(180), child.wait_with_output())
-            .await
-            .map_err(|_| format!("yappers-server {args:?} timed out"))?
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "yappers-server {args:?} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        String::from_utf8(output.stdout).map_err(|e| e.to_string())
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.exe);
-        command
-            .arg("--config-dir")
-            .arg(&self.config)
-            .arg("--data-dir")
-            .arg(&self.data)
-            .args(args)
-            .env(
-                "YAPPERS_SERVER_PASSPHRASE",
-                "swarm coverage server passphrase",
-            );
-        command
-    }
-
-    async fn status(&self, exec: &Exec) -> Result<Value, String> {
-        serde_json::from_str(&self.cli(exec, &["status"]).await?).map_err(|e| e.to_string())
-    }
+fn giveaway_example() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bots/examples/giveaway")
 }
 
 pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (owner, member, _, member_id) = pair(exec)?;
     let (space, channel) = space_pair(exec, &owner, &member, &member_id).await?;
+    let space_id = space.as_str().ok_or("space id")?.to_owned();
+    let channel_id = channel.as_str().ok_or("channel id")?.to_owned();
     let root = exec
         .fleet
         .slot(&owner.devices[0])
@@ -89,45 +55,77 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .parent()
         .and_then(Path::parent)
         .ok_or("bots root missing")?
-        .join("cov66-server");
-    let server = Server {
-        exe: std::env::current_exe()
-            .map_err(|e| e.to_string())?
-            .with_file_name(format!("yappers-server{}", std::env::consts::EXE_SUFFIX)),
-        config: root.join("config"),
-        data: root.join("data"),
-    };
+        .join("cov66-bots");
+    let bots_dir = root.join("bots");
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let script = root.join("ping-bot.cjs");
-    std::fs::write(&script, BOT).map_err(|e| e.to_string())?;
+    let loaded = LoadedBot::open(&bots_dir, "giveaway", Protector::Password(PASSPHRASE), true)
+        .await
+        .map_err(|e| format!("bot create failed: {}", e.code))?;
+    let loaded = Arc::new(loaded);
+    let result = exercise(exec, &loaded, &space_id, &channel_id).await;
+    loaded.close().await;
+    result
+}
 
-    server
-        .cli(exec, &["init", "--name", "Swarm server"])
-        .await?;
-    let link = call(
-        exec,
-        &owner.devices[0],
-        "join_link",
-        json!({"spaceId": space, "maxUses": 1}),
+async fn control(bot: &LoadedBot, command: ControlCommand) -> Result<Value, String> {
+    LocalController(Arc::clone(&bot.bot))
+        .control(command)
+        .await
+        .map_err(|e| format!("{}: {}", e.code, e.message))
+}
+
+/// The members who take part: the plan's accounts other than the owner, up to the scale.
+fn members(exec: &Exec, owner: &str) -> Vec<crate::orch::plan::PlanAccount> {
+    let wanted = scale("HUB_SWARM_BOT_LOAD_MEMBERS", 12);
+    exec.plan
+        .accounts
+        .iter()
+        .filter(|a| a.id != owner)
+        .take(wanted)
+        .cloned()
+        .collect()
+}
+
+async fn exercise(
+    exec: &Exec,
+    loaded: &LoadedBot,
+    space: &str,
+    channel: &str,
+) -> Result<(), String> {
+    let (owner, _, _, _) = pair(exec)?;
+    let crowd = members(exec, &owner.id);
+    let giveaways = scale("HUB_SWARM_BOT_LOAD_GIVEAWAYS", 3);
+
+    // The script: the giveaway example, fetched and shown, then confirmed by its hash.
+    let source = giveaway_example().display().to_string();
+    let shown = control(loaded, ControlCommand::ScriptSetFrom { source }).await?;
+    let hash = shown["hash"].as_str().ok_or("no manifest hash")?.to_owned();
+    control(loaded, ControlCommand::ScriptConfirm { hash }).await?;
+
+    // Everyone joins: the bot with an ordinary invite, then the crowd.
+    let link = |uses: usize| {
+        call(
+            exec,
+            &owner.devices[0],
+            "join_link",
+            json!({"spaceId": space, "requiresApproval": false, "maxUses": uses}),
+        )
+    };
+    let bot_link = link(1).await?;
+    control(
+        loaded,
+        ControlCommand::JoinSpace {
+            invite: bot_link["linkText"].as_str().ok_or("join link")?.to_owned(),
+        },
     )
     .await?;
-    let link = link["linkText"]
-        .as_str()
-        .ok_or("join link missing")?
-        .to_owned();
-    server.cli(exec, &["join", &link]).await?;
-    let account = server.status(exec).await?["account"]
-        .as_str()
-        .ok_or("server account missing")?
-        .to_owned();
-    // The server mirrors only with the role the Space gives it, as a person's device would.
-    let role = call(
-        exec,
-        &owner.devices[0],
-        "define_role",
-        json!({"spaceId": space, "name": "Server", "permissions": ["mirror_space", "send_message", "view_channel"]}),
-    )
-    .await?;
+    let crowd_link = link(crowd.len().max(1)).await?;
+    for person in &crowd {
+        let input = json!({"spaceId": space, "linkText": crowd_link["linkText"], "joinHistory": "last_7_days"});
+        // A member already in the Space (the fixture pair) refuses a second join: fine.
+        let _ = call(exec, &person.devices[0], "redeem_join_link", input).await;
+    }
+    let bot_account = loaded.account.account_id().ok_or("bot account")?;
     poll(
         exec,
         &owner.devices[0],
@@ -136,125 +134,192 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         |v| {
             v["members"]
                 .as_array()
-                .is_some_and(|rows| rows.iter().any(|m| m["accountId"] == account.as_str()))
+                .is_some_and(|rows| rows.iter().any(|m| m["accountId"] == bot_account.as_str()))
         },
     )
     .await?;
-    call(
-        exec,
-        &owner.devices[0],
-        "assign_role",
-        json!({"spaceId": space, "roleId": role["roleId"], "accountId": account}),
-    )
-    .await?;
-    let script_arg = script.display().to_string();
-    server
-        .cli(exec, &["bot", "add", "pinger", "--script", &script_arg])
-        .await?;
-    let space_id = space.as_str().ok_or("space id")?.to_owned();
-    // The role reaches the server's store a little after it is granted.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
-    while let Err(error) = server
-        .cli(
+    control(loaded, ControlCommand::Start).await?;
+
+    // Concurrent giveaways: each started by a member, each announced by the bot.
+    let kv = loaded.bot.host().kv();
+    let mut started = Vec::new();
+    for index in 0..giveaways {
+        let starter = &crowd[index % crowd.len()];
+        let prize = format!("cov66-prize-{index}");
+        let sent_at = Instant::now();
+        call(
             exec,
-            &["mirror", "on", &space_id, "--files", "all", "--limit", "1G"],
+            &starter.devices[0],
+            "send_space",
+            json!({"spaceId": space, "channelId": channel,
+                "text": format!("/giveaway start prize:{prize} duration:1h winners:2")}),
         )
-        .await
-    {
-        if tokio::time::Instant::now() >= deadline {
-            return Err(error);
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        .await?;
+        started.push((prize, sent_at));
+    }
+    let mut latencies = Vec::new();
+    let mut records = Vec::new();
+    for (prize, sent_at) in &started {
+        let deadline = Instant::now() + WAIT;
+        let record = loop {
+            let found = giveaway_records(kv)
+                .into_iter()
+                .find(|r| r["prize"] == prize.as_str() && r["message_id"].is_string());
+            if let Some(record) = found {
+                break record;
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("the bot never announced {prize}"));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        latencies.push(sent_at.elapsed().as_millis() as u64);
+        records.push(record);
     }
 
-    let log = std::fs::File::create(root.join("daemon.log")).map_err(|e| e.to_string())?;
-    let mut command = server.command(&["run"]);
-    command.stdout(Stdio::null()).stderr(log);
-    let mut daemon = exec.fleet.spawn_external(&mut command)?;
-    let result = exercise(exec, &server, &space, &channel).await;
-    let _ = daemon.kill().await;
-    let _ = daemon.wait().await;
-    result
+    // Entries: every member reacts to every announcement.
+    let mut expected: Vec<BTreeSet<String>> = vec![BTreeSet::new(); records.len()];
+    for person in &crowd {
+        let Some(account) = crate::orch::ledger::lock(&exec.ledger).account_id(&person.id) else {
+            continue;
+        };
+        for (index, record) in records.iter().enumerate() {
+            call(
+                exec,
+                &person.devices[0],
+                "react_space_id",
+                json!({"spaceId": space, "channelId": channel,
+                    "messageId": record["message_id"], "emoji": EMOJI}),
+            )
+            .await?;
+            expected[index].insert(account.clone());
+        }
+    }
+    for (index, record) in records.iter().enumerate() {
+        let id = record["id"].as_str().ok_or("giveaway id")?;
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let entrants = entrants(kv, id);
+            if expected[index].is_subset(&entrants) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let lost: Vec<_> = expected[index].difference(&entrants).collect();
+                return Err(format!("giveaway {id} lost entries: {lost:?}"));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    // One ends now, with winners from its entrants; the others stay open.
+    let first = records[0]["id"].as_str().ok_or("giveaway id")?.to_owned();
+    call(
+        exec,
+        &crowd[0].devices[0],
+        "send_space",
+        json!({"spaceId": space, "channelId": channel, "text": format!("/giveaway end id:{first}")}),
+    )
+    .await?;
+    let deadline = Instant::now() + WAIT;
+    let winners = loop {
+        let state = kv
+            .get(&format!("giveaway:{first}"))
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
+        if state["status"] == "ended" {
+            break state["winners_list"].clone();
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("giveaway {first} never ended"));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let winners: Vec<String> = winners
+        .as_array()
+        .ok_or("no winners list")?
+        .iter()
+        .filter_map(|w| w.as_str().map(str::to_owned))
+        .collect();
+    let pool = entrants(kv, &first);
+    if winners.is_empty() || winners.iter().any(|w| !pool.contains(w)) {
+        return Err(format!("winners {winners:?} are not all entrants"));
+    }
+    for record in &records[1..] {
+        let id = record["id"].as_str().unwrap_or_default();
+        let state = kv.get(&format!("giveaway:{id}")).ok().flatten();
+        if state.is_none_or(|s| s["status"] != "active") {
+            return Err(format!("giveaway {id} did not stay open"));
+        }
+    }
+
+    // Lean storage: the kv quota, no files without a mirror, the newest week of history.
+    let status = control(loaded, ControlCommand::Status).await?;
+    let storage = &status["storage"];
+    let kv_bytes = storage["kvBytes"].as_u64().ok_or("no kv bytes")?;
+    if kv_bytes > hub_bot_host::kv::MAX_TOTAL_BYTES as u64 {
+        return Err(format!("kv over quota: {kv_bytes}"));
+    }
+    if storage["filesBytes"].as_u64() != Some(0) {
+        return Err(format!(
+            "the bot downloaded files without a mirror: {storage}"
+        ));
+    }
+    let window = loaded
+        .account
+        .history_window(space)
+        .await
+        .map_err(|e| e.code)?;
+    if window != hub_desktop_lib::headless_account::BOT_JOIN_HISTORY {
+        return Err(format!("the bot holds {window} of the Space"));
+    }
+
+    latencies.sort_unstable();
+    let p95 = latencies[(latencies.len() * 95).div_ceil(100).saturating_sub(1)];
+    exec.log.write(&json!({
+        "event": "coverage_bot_load",
+        "spaceId": space,
+        "members": crowd.len(),
+        "giveaways": records.len(),
+        "commandToAnnouncementP95Ms": p95,
+        "host": loaded.bot.host().counters(),
+        "storage": storage,
+        "winners": winners.len(),
+    }));
+    Ok(())
 }
 
-async fn exercise(
-    exec: &Exec,
-    server: &Server,
-    space: &Value,
-    channel: &Value,
-) -> Result<(), String> {
-    let (owner, member, _, _) = pair(exec)?;
-    // The slash command: a member asks, the server's bot answers in the channel.
-    let answer = crate::nonce::item_nonce(exec.config.seed, "yappers-server-pong");
-    call(
-        exec,
-        &member.devices[0],
-        "send_space",
-        json!({"spaceId": space, "channelId": channel, "text": format!("/ping {answer}")}),
-    )
-    .await?;
-    poll(
-        exec,
-        &owner.devices[0],
-        "space_find",
-        json!({"spaceId": space, "channelId": channel, "nonce": answer}),
-        |v| !v.is_null(),
-    )
-    .await?;
-
-    // The mirror: the member is offline while the owner writes, then the owner goes offline.
-    online(exec, &member, false).await?;
-    let nonce = crate::nonce::item_nonce(exec.config.seed, "yappers-server-history");
-    let sent = call(
-        exec,
-        &owner.devices[0],
-        "send_space_files",
-        json!({"spaceId": space, "channelId": channel,
-            "text": crate::nonce::item_marker(&nonce),
-            "files": [{"name": "server.bin", "kind": "bin", "size": 4096, "seed": exec.config.seed}]}),
-    )
-    .await?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+/// Every key with `prefix`, page by page.
+fn all_keys(kv: &hub_bot_host::kv::KvStore, prefix: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut after: Option<String> = None;
     loop {
-        let held = server.status(exec).await.ok().is_some_and(|status| {
-            status["mirrors"].as_array().is_some_and(|rows| {
-                rows.iter().any(|row| {
-                    row["spaceId"] == *space && row["heldBytes"].as_u64().is_some_and(|n| n >= 4096)
-                })
-            })
-        });
-        if held {
-            break;
+        let (page, next) = kv.list(prefix, after.as_deref(), hub_bot_host::kv::MAX_LIST);
+        keys.extend(page);
+        match next {
+            Some(next) => after = Some(next),
+            None => return keys,
         }
-        if tokio::time::Instant::now() >= deadline {
-            return Err("the server mirror never held the owner's file".into());
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    online(exec, &owner, false).await?;
-    online(exec, &member, true).await?;
-    poll(
-        exec,
-        &member.devices[0],
-        "space_find",
-        json!({"spaceId": space, "channelId": channel, "nonce": nonce}),
-        |v| !v.is_null(),
-    )
-    .await?;
-    let files = call(
-        exec,
-        &member.devices[0],
-        "fetch_verify",
-        json!({"items": [{"key": "yappers-server-file", "kind": "space", "spaceId": space,
-            "channelId": channel, "nonce": nonce, "fileName": "server.bin",
-            "sha256": sent["files"][0]["sha256"]}]}),
-    )
-    .await?;
-    if files["results"][0]["ok"] != true {
-        return Err(format!("the mirrored file did not arrive: {files}"));
-    }
-    online(exec, &owner, true).await?;
-    exec.log
-        .write(&json!({"event": "coverage_yappers_server", "spaceId": space, "nonce": nonce}));
-    Ok(())
+}
+
+/// Every giveaway record in the bot's storage.
+fn giveaway_records(kv: &hub_bot_host::kv::KvStore) -> Vec<Value> {
+    all_keys(kv, "giveaway:")
+        .iter()
+        .filter(|k| k.matches(':').count() == 1 && *k != "giveaway:index")
+        .filter_map(|k| kv.get(k).ok().flatten())
+        .collect()
+}
+
+/// The entrants of giveaway `id`, across its pages.
+fn entrants(kv: &hub_bot_host::kv::KvStore, id: &str) -> BTreeSet<String> {
+    let prefix = format!("giveaway:{id}:entrants:");
+    all_keys(kv, &prefix)
+        .iter()
+        .filter_map(|k| kv.get(k).ok().flatten())
+        .filter_map(|page| page.as_array().cloned())
+        .flatten()
+        .filter_map(|a| a.as_str().map(str::to_owned))
+        .collect()
 }

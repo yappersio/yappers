@@ -544,6 +544,17 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         })),
         "delete_space" => delete_space(bot, &a).await,
         "react_space" => react_space(bot, &a).await,
+        "react_space_id" => to_json(
+            &bot.state
+                .scoped_set_reaction(
+                    a.str("spaceId")?,
+                    a.str("channelId")?,
+                    a.str("messageId")?,
+                    a.str("emoji")?,
+                    a.bool_or("present", true),
+                )
+                .await?,
+        ),
         "pin_space" => pin_space(bot, &a).await,
         "unpin_space" => {
             let message = view::find_space_message(

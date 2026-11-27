@@ -368,22 +368,6 @@ impl Fleet {
         Self::new(launch, devices, events)
     }
 
-    /// Starts a process that is not a swarm bot (the yappers-server probe's binary) under the
-    /// run's environment and job, so it ends with the run.
-    pub(super) fn spawn_external(
-        &self,
-        command: &mut tokio::process::Command,
-    ) -> Result<tokio::process::Child, String> {
-        command
-            .envs(self.launch.env.iter().map(|(key, value)| (key, value)))
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000 | 0x0000_0200);
-        let child = command.spawn().map_err(|e| e.to_string())?;
-        self.job.assign(&child);
-        Ok(child)
-    }
-
     #[must_use]
     pub fn slot(&self, id: &str) -> Option<Arc<BotSlot>> {
         self.bots.get(id).cloned()

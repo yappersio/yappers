@@ -524,7 +524,8 @@ fn remote_unsupported(args: &SwarmArgs, config: &Config) -> Option<&'static str>
 }
 
 /// The relay-route probe (rank 56) needs public relays: loopback has none. The yappers-server
-/// probe (rank 66) runs the product binary, which has no swarm hooks to reach a local network.
+/// probe (rank 66) runs a bot account over the headless runtime, which reaches only the product
+/// network.
 fn relay_route_network_ok(config: &Config) -> Result<(), String> {
     if config.coverage.contains(&56) && config.local_only() {
         return Err("coverage rank 56 (relay-route) requires --network public".to_owned());
