@@ -2528,15 +2528,22 @@ impl ScopedRoomUseCases {
                 state,
                 &window,
             )?;
-            for view in page.into_iter().filter(main_timeline_shows) {
+            let mut shown = page.into_iter().filter(main_timeline_shows);
+            for view in shown.by_ref() {
                 messages.push(view);
                 if messages.len() == limit {
                     break;
                 }
             }
             if messages.len() == limit {
-                next_position = messages
-                    .last()
+                // A full page resumes before its own oldest message only when
+                // something older is left: another shown message of this
+                // window, or older rows past it. `next_cursor` stays `None`
+                // at the channel's end.
+                let more = shown.next().is_some() || next.is_some();
+                next_position = more
+                    .then(|| messages.last())
+                    .flatten()
                     .map(|view| (view.created_at_ms, view.create_operation_id));
                 break;
             }
