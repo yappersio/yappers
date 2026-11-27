@@ -1,4 +1,4 @@
-//! Rank 62: threads and forum channels across bots (docs/design/threads.md).
+//! Rank 64: threads and forum channels across bots (docs/design/threads.md).
 //! A and B share a Space. A starts a thread on a channel message and writes in
 //! it; B sees the reply in the thread, never in the main timeline, and the
 //! anchor's summary counts it; B answers in the thread and A sees it. A
@@ -24,7 +24,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .accounts
         .iter()
         .find(|c| c.id != a.id && c.id != b.id && !exec.plan.deferred_accounts.contains(&c.id))
-        .ok_or("rank 62 needs a third account")?;
+        .ok_or("rank 64 needs a third account")?;
     let cid = exec.real_account(&c.id).ok_or("third account not ready")?;
     let (space, channel) = space_pair(exec, &a, &b, &bid).await?;
     let nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-threads");

@@ -1,4 +1,4 @@
-//! The commands the threads probe adds (`orch::coverage::threads`, rank 62):
+//! The commands the threads probe adds (`orch::coverage::threads`, rank 64):
 //! threads and forum channels through the same `DesktopState` calls the
 //! Tauri commands make.
 //!

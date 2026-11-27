@@ -251,9 +251,9 @@ fn the_thread_subject_is_tag_29_and_round_trips() {
 
 #[test]
 fn thread_permissions_are_new_bits_members_hold_by_default_and_channels_override() {
-    assert_eq!(RoomPermissions::CREATE_THREADS.bits(), 1 << 23);
-    assert_eq!(RoomPermissions::SEND_IN_THREADS.bits(), 1 << 24);
-    assert_eq!(RoomPermissions::MANAGE_THREADS.bits(), 1 << 25);
+    assert_eq!(RoomPermissions::CREATE_THREADS.bits(), 1 << 24);
+    assert_eq!(RoomPermissions::SEND_IN_THREADS.bits(), 1 << 25);
+    assert_eq!(RoomPermissions::MANAGE_THREADS.bits(), 1 << 26);
     assert!(RoomPermissions::ALL_ASSIGNABLE.contains(RoomPermissions::MANAGE_THREADS));
     assert!(
         RoomPermissions::THREADS_DEFAULT

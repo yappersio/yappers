@@ -61,12 +61,12 @@ impl RoomPermissions {
     pub const MANAGE_EXPRESSIONS: Self = Self(1 << 22);
     /// Start a thread in a channel, or a post in a forum channel
     /// (docs/design/threads.md). In the Space default; channel-overridable.
-    pub const CREATE_THREADS: Self = Self(1 << 23);
+    pub const CREATE_THREADS: Self = Self(1 << 24);
     /// Send messages in a channel's threads. In the Space default;
     /// channel-overridable.
-    pub const SEND_IN_THREADS: Self = Self(1 << 24);
+    pub const SEND_IN_THREADS: Self = Self(1 << 25);
     /// Rename, archive, lock and hide any thread of a channel.
-    pub const MANAGE_THREADS: Self = Self(1 << 25);
+    pub const MANAGE_THREADS: Self = Self(1 << 26);
     /// What a new Space's members may do with threads by default.
     pub const THREADS_DEFAULT: Self = Self::CREATE_THREADS.union(Self::SEND_IN_THREADS);
     pub const GROUP_MEMBER_BASE: Self = Self::VIEW_CHANNEL
@@ -90,8 +90,9 @@ impl RoomPermissions {
         .union(Self::SEND_IN_THREADS)
         .union(Self::MANAGE_THREADS);
 
-    /// Every permission this build knows: bits 0..=25.
-    pub const ALL_ASSIGNABLE: Self = Self(0x3ff_ffff);
+    /// Every permission this build knows: bits 0..=22 and 24..=26 (bit 23
+    /// is the moderation lane's `MODERATE_MEMBERS`).
+    pub const ALL_ASSIGNABLE: Self = Self(0x77f_ffff);
 
     /// Any mask, unknown bits included.
     #[must_use]

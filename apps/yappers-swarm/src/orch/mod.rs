@@ -489,7 +489,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 23] = [
     ("app-mirror", 59),
     ("app-room-window", 60),
     ("app-durability", 61),
-    ("threads", 62),
+    ("threads", 64),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
