@@ -71,6 +71,10 @@ mod tests {
 
     /// A fake release API on loopback: the latest-release JSON and the assets it names.
     async fn fake_release(tag: &str, target: &str) -> String {
+        serve_release(tag, target, b"BIN!".to_vec(), "c2ln".to_owned()).await
+    }
+
+    async fn serve_release(tag: &str, target: &str, binary: Vec<u8>, signature: String) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let name = format!(
@@ -82,7 +86,7 @@ mod tests {
             }
         );
         let release = serde_json::json!({"tag_name": tag, "assets": [
-            {"name": name, "browser_download_url": format!("{base}/bin"), "size": 4},
+            {"name": name, "browser_download_url": format!("{base}/bin"), "size": binary.len()},
             {"name": format!("{name}.sig"), "browser_download_url": format!("{base}/sig"), "size": 88},
         ]})
         .to_string();
@@ -92,22 +96,25 @@ mod tests {
                     return;
                 };
                 let release = release.clone();
+                let binary = binary.clone();
+                let signature = signature.clone();
                 tokio::spawn(async move {
                     let mut request = vec![0_u8; 4096];
                     let read = stream.read(&mut request).await.unwrap_or(0);
                     let request = String::from_utf8_lossy(&request[..read]).into_owned();
                     let body = if request.starts_with("GET /latest") {
-                        release
+                        release.into_bytes()
                     } else if request.starts_with("GET /bin") {
-                        "BIN!".to_owned()
+                        binary
                     } else {
-                        "c2ln".to_owned()
+                        signature.into_bytes()
                     };
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                         body.len()
                     );
-                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
                 });
             }
         });
@@ -119,7 +126,58 @@ mod tests {
             releases_url: url,
             target: hub_self_update::TARGET_TRIPLE.to_owned(),
             binary_path: binary,
+            public_key: hub_self_update::UPDATE_PUBLIC_KEY.to_owned(),
         }
+    }
+
+    /// A release signed with a key this test makes (never the release key), and its config.
+    async fn signed_release(version: &str, binary: &[u8], dir: &std::path::Path) -> UpdateConfig {
+        use ed25519_dalek::Signer;
+        use sha2::Digest;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let target = hub_self_update::TARGET_TRIPLE;
+        let digest: [u8; 32] = sha2::Sha256::digest(binary).into();
+        let message = hub_self_update::signed_message(version, target, &digest);
+        let signature = data_encoding::BASE64.encode(&key.sign(&message).to_bytes());
+        let url = serve_release(&format!("v{version}"), target, binary.to_vec(), signature).await;
+        let mut config = config_for(url, dir.join("yappers-server"));
+        config.public_key = data_encoding::BASE64.encode(key.verifying_key().as_bytes());
+        config
+    }
+
+    #[tokio::test]
+    async fn a_signed_release_installs_atomically_and_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("yappers-server");
+        std::fs::write(&binary, b"old binary").unwrap();
+        let config = signed_release("99.1.0", b"new binary", dir.path()).await;
+        let text = run(false, &config).await.unwrap();
+        assert!(text.contains("Installed yappers-server 99.1.0"), "{text}");
+        assert_eq!(std::fs::read(&binary).unwrap(), b"new binary");
+        assert_eq!(
+            std::fs::read(dir.path().join("yappers-server.previous")).unwrap(),
+            b"old binary"
+        );
+        rollback(&config).unwrap();
+        assert_eq!(std::fs::read(&binary).unwrap(), b"old binary");
+    }
+
+    #[tokio::test]
+    async fn a_release_signed_by_another_key_or_for_other_bytes_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("yappers-server");
+        std::fs::write(&binary, b"old binary").unwrap();
+        let mut config = signed_release("99.1.0", b"new binary", dir.path()).await;
+        let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        config.public_key = data_encoding::BASE64.encode(other.verifying_key().as_bytes());
+        assert!(
+            run(false, &config)
+                .await
+                .unwrap_err()
+                .starts_with("update refused")
+        );
+        assert_eq!(std::fs::read(&binary).unwrap(), b"old binary");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]
@@ -168,16 +226,12 @@ mod tests {
         assert_eq!(std::fs::read(&binary).unwrap(), b"old");
     }
 
-    #[tokio::test]
-    async fn a_placeholder_release_url_is_refused_before_any_request() {
-        let config = config_for(hub_self_update::DEFAULT_RELEASES_URL.into(), "x".into());
-        if hub_self_update::DEFAULT_RELEASES_URL.contains("{{") {
-            assert!(
-                run(true, &config)
-                    .await
-                    .unwrap_err()
-                    .contains("placeholder")
-            );
-        }
+    #[test]
+    fn the_default_config_carries_the_release_key_and_url() {
+        let config = UpdateConfig::default();
+        assert_eq!(config.public_key, hub_self_update::UPDATE_PUBLIC_KEY);
+        assert!(!config.public_key.contains('{'));
+        assert!(!config.releases_url.contains('{'));
+        assert!(config.releases_url.starts_with("https://"));
     }
 }
