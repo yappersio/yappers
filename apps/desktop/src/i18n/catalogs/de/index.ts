@@ -27,6 +27,7 @@ import { experiencePixelMessages } from "./experiencePixel";
 import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
+import { firstSpaceMessages } from "./firstSpace";
 import { expressionsMessages } from "./expressions";
 import { friendSafetyMessages } from "./friendSafety";
 import { groupsMessages } from "./groups";
@@ -86,6 +87,7 @@ export const deCatalog: MessageCatalog = isolateCatalog({
   diagnostics: diagnosticsMessages,
   dock: dockMessages,
   feedback: feedbackMessages,
+  firstSpace: firstSpaceMessages,
   expressions: expressionsMessages,
   groups: groupsMessages,
   home: homeMessages,
