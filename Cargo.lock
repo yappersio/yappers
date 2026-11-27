@@ -3061,6 +3061,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-bot-host"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "hub-app",
+ "hub-core",
+ "hub-net",
+ "hub-store",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "zip",
+]
+
+[[package]]
 name = "hub-core"
 version = "0.1.0"
 dependencies = [
@@ -3125,6 +3145,7 @@ dependencies = [
  "hub-app",
  "hub-audio",
  "hub-audio-platform",
+ "hub-bot-host",
  "hub-core",
  "hub-crypto",
  "hub-mailbox",
@@ -9861,7 +9882,9 @@ version = "0.0.2"
 dependencies = [
  "clap",
  "data-encoding",
+ "ed25519-dalek",
  "hub-app",
+ "hub-bot-host",
  "hub-crypto",
  "hub-desktop",
  "hub-net",
@@ -9888,6 +9911,7 @@ dependencies = [
  "clap",
  "data-encoding",
  "hub-app",
+ "hub-bot-host",
  "hub-core",
  "hub-crypto",
  "hub-desktop",

@@ -8,7 +8,7 @@
 //!   [`MAX_UNPACKED_BYTES`] unpacked; absolute paths, `..`, and symlinks are refused.
 //! - **Asked first:** the manifest is shown (with the plain statement that its code runs with
 //!   the server user's rights) and nothing is enabled before a `y` (or `--yes`).
-use super::protocol::{self, SlashCommand};
+use crate::protocol::{self, SlashCommand};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,

@@ -12,7 +12,8 @@
 //! The key file never lives inside the data folder: a copied or stolen data folder alone opens
 //! nothing. A key file that is a symlink, is not private (Unix), or does not hold a full key is
 //! refused.
-use crate::paths::{Paths, private_write};
+use crate::paths::Paths;
+use hub_bot_host::files::{private_directory, private_write};
 use std::{io::Read, path::Path};
 use zeroize::Zeroizing;
 
@@ -78,7 +79,7 @@ pub fn create(source: &Source) -> Result<Zeroizing<String>, String> {
             .map_err(|_| "no system randomness".to_owned())?;
         let hex = Zeroizing::new(data_encoding::HEXLOWER.encode(&bytes[..]));
         if let Some(parent) = path.parent() {
-            crate::paths::private_directory(parent)?;
+            private_directory(parent)?;
         }
         private_write(path, format!("{}\n", hex.as_str()).as_bytes())?;
     }

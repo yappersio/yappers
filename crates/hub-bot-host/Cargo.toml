@@ -1,0 +1,31 @@
+[package]
+name = "hub-bot-host"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The bot host shared by yappers-server and the desktop app's local bots"
+
+[dependencies]
+data-encoding.workspace = true
+hub-app.workspace = true
+hub-core.workspace = true
+hub-store.workspace = true
+# The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
+hub-net.workspace = true
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
+serde = { workspace = true, features = ["std", "derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "fs", "time"] }
+tracing.workspace = true
+url.workspace = true
+# Bot packages: the workspace's zip, already locked, with deflate only.
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+# Test folders keep their data-at-rest key in memory.
+hub-store = { workspace = true, features = ["test-support"] }
+tempfile = "=3.20.0"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }

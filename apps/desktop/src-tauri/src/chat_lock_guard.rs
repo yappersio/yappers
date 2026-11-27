@@ -834,6 +834,17 @@ pub(crate) const PASSIVE: &[&str] = &[
 /// Every other registered command: it names no chat target.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const FREE: &[&str] = &[
+    "bot_owner_issue_code",
+    "bot_owner_enter_code",
+    "bot_owner_bots",
+    "bot_owner_control",
+    "bot_owner_unpair",
+    "local_bot_create",
+    "local_bot_list",
+    "local_bot_control",
+    "local_bot_script_file",
+    "local_bot_pair_code",
+    "local_bot_delete",
     "abandon_account_restore",
     "accept_contact",
     "account_backup_status",

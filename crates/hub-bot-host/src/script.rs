@@ -1,17 +1,46 @@
-//! The bot runtime: scripts the operator adds run as child processes that speak the bot
-//! protocol (`docs/bots.md`) and act as the server's account.
-pub mod events;
-pub mod host;
-pub mod package;
-pub mod protocol;
-pub mod rate;
-pub mod supervisor;
-
-use crate::config::Bot;
+//! A bot's script: where it came from, how it runs, and the SDKs it finds beside it.
+use crate::files::{private_directory, private_write};
+use crate::package;
+use crate::supervisor;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// How a script runs: `.js`/`.mjs`/`.cjs` with node, `.py` with Python, anything else as is.
-pub fn command_for_script(script: &Path) -> Result<(String, Vec<String>, PathBuf), String> {
+/// Where a bot's code came from, and what it was pinned to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScriptSource {
+    /// A script path the operator manages (`--script`).
+    Script { path: String },
+    /// A package (`--from`): the source as given and its pin (a GitHub commit sha, or the
+    /// zip's or folder's sha256).
+    Package { from: String, pin: String },
+}
+
+/// How a bot's script runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptConfig {
+    pub source: ScriptSource,
+    /// The program and its arguments, resolved when the script was set.
+    pub program: String,
+    pub args: Vec<String>,
+    /// The folder it runs in; its only working folder.
+    pub dir: String,
+}
+
+impl ScriptConfig {
+    pub fn spec(&self, bot: &str) -> supervisor::Spec {
+        supervisor::Spec {
+            name: bot.to_owned(),
+            program: self.program.clone(),
+            args: self.args.clone(),
+            dir: PathBuf::from(&self.dir),
+            env: Vec::new(),
+        }
+    }
+}
+
+/// How a script file runs: `.js`/`.mjs`/`.cjs` with node, `.py` with Python, anything else as is.
+pub fn for_script_file(script: &Path) -> Result<ScriptConfig, String> {
     let script = script
         .canonicalize()
         .map_err(|e| format!("{}: {e}", script.display()))?;
@@ -24,41 +53,59 @@ pub fn command_for_script(script: &Path) -> Result<(String, Vec<String>, PathBuf
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
-    Ok(match extension.as_deref() {
-        Some("js" | "mjs" | "cjs") => ("node".into(), vec![file], dir),
-        Some("py") => (package::Runtime::Python.program().into(), vec![file], dir),
-        _ => (file, Vec::new(), dir),
+    let (program, args) = match extension.as_deref() {
+        Some("js" | "mjs" | "cjs") => ("node".to_owned(), vec![file.clone()]),
+        Some("py") => (
+            package::Runtime::Python.program().to_owned(),
+            vec![file.clone()],
+        ),
+        _ => (file.clone(), Vec::new()),
+    };
+    Ok(ScriptConfig {
+        source: ScriptSource::Script { path: file },
+        program,
+        args,
+        dir: dir.display().to_string(),
     })
 }
 
-/// The SDKs this release ships, written beside the packages (see [`crate::paths::Paths::packages_dir`]).
-const SDK_JS: &str = include_str!("../../../../bots/sdk-js/yappers-bot.mjs");
-const SDK_JS_TYPES: &str = include_str!("../../../../bots/sdk-js/yappers-bot.d.ts");
-const SDK_PY: &str = include_str!("../../../../bots/sdk-py/yappers_bot.py");
+/// How an installed package in `dir` runs.
+pub fn for_package(
+    dir: &Path,
+    manifest: &package::Manifest,
+    from: &str,
+    pin: &str,
+) -> ScriptConfig {
+    ScriptConfig {
+        source: ScriptSource::Package {
+            from: from.to_owned(),
+            pin: pin.to_owned(),
+        },
+        program: manifest.runtime.program().to_owned(),
+        args: vec![dir.join(&manifest.entry).display().to_string()],
+        dir: dir.display().to_string(),
+    }
+}
 
-/// Writes the shipped SDKs to `root/sdk-js` and `root/sdk-py`, replacing older copies.
-pub fn write_sdks(root: &Path) -> Result<(), String> {
+/// The SDKs this release ships. A package installed at `<bots>/<name>/package` imports
+/// `../../sdk-js/yappers-bot.mjs` (or puts `../../sdk-py` on its path), the same layout as the
+/// repository's `bots/examples/<name>`.
+const SDK_JS: &str = include_str!("../../../bots/sdk-js/yappers-bot.mjs");
+const SDK_JS_TYPES: &str = include_str!("../../../bots/sdk-js/yappers-bot.d.ts");
+const SDK_PY: &str = include_str!("../../../bots/sdk-py/yappers_bot.py");
+
+/// Writes the shipped SDKs to `bots/sdk-js` and `bots/sdk-py`, replacing older copies.
+pub fn write_sdks(bots: &Path) -> Result<(), String> {
     for (dir, file, text) in [
         ("sdk-js", "yappers-bot.mjs", SDK_JS),
         ("sdk-js", "yappers-bot.d.ts", SDK_JS_TYPES),
         ("sdk-py", "yappers_bot.py", SDK_PY),
     ] {
-        let dir = root.join(dir);
-        crate::paths::private_directory(&dir)?;
-        crate::paths::private_write(&dir.join(file), text.as_bytes())?;
+        let dir = bots.join(dir);
+        private_directory(&dir)?;
+        private_write(&dir.join(file), text.as_bytes())?;
     }
     Ok(())
-}
-
-/// A configured bot's start spec.
-pub fn spec(name: &str, bot: &Bot) -> supervisor::Spec {
-    supervisor::Spec {
-        name: name.to_owned(),
-        program: bot.program.clone(),
-        args: bot.args.clone(),
-        dir: PathBuf::from(&bot.dir),
-        env: Vec::new(),
-    }
 }
 
 #[cfg(test)]
@@ -75,15 +122,26 @@ mod tests {
         ] {
             let path = root.path().join(name);
             std::fs::write(&path, "").unwrap();
-            let (got, args, dir) = command_for_script(&path).unwrap();
-            assert_eq!(got, program);
-            assert_eq!(args.len(), 1);
-            assert_eq!(dir, root.path().canonicalize().unwrap());
+            let config = for_script_file(&path).unwrap();
+            assert_eq!(config.program, program);
+            assert_eq!(config.args.len(), 1);
+            assert_eq!(
+                PathBuf::from(&config.dir),
+                root.path().canonicalize().unwrap()
+            );
         }
         let binary = root.path().join("bot");
         std::fs::write(&binary, "").unwrap();
-        let (got, args, _) = command_for_script(&binary).unwrap();
-        assert!(got.ends_with("bot") && args.is_empty());
-        assert!(command_for_script(&root.path().join("missing.py")).is_err());
+        let config = for_script_file(&binary).unwrap();
+        assert!(config.program.ends_with("bot") && config.args.is_empty());
+        assert!(for_script_file(&root.path().join("missing.py")).is_err());
+    }
+
+    #[test]
+    fn the_sdks_are_written_beside_the_packages() {
+        let root = tempfile::tempdir().unwrap();
+        write_sdks(root.path()).unwrap();
+        assert!(root.path().join("sdk-js/yappers-bot.mjs").is_file());
+        assert!(root.path().join("sdk-py/yappers_bot.py").is_file());
     }
 }

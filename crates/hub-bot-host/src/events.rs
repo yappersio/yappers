@@ -7,9 +7,9 @@
 //! member. So the cost follows what changed, never the Space's size, and only Spaces a bot
 //! watches are read. The first look at a channel only records it: a bot sees what happens
 //! after it starts, not the backlog.
-use super::protocol;
+use crate::account::{AccountCall, BotAccount};
+use crate::protocol;
 use hub_app::{StateInvalidation, StateInvalidationScope};
-use hub_desktop_lib::server::ServerAccount;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tokio::sync::broadcast::error::RecvError;
@@ -237,9 +237,14 @@ impl EventSource {
     }
 
     /// Reads the first page of every text channel of `spaces` without events.
-    pub async fn prime(&mut self, account: &ServerAccount, spaces: &BTreeSet<String>) {
+    pub async fn prime(&mut self, account: &dyn BotAccount, spaces: &BTreeSet<String>) {
         for space in spaces {
-            let Ok(channels) = account.channels(space.clone()).await else {
+            let Ok(channels) = account
+                .call(AccountCall::Channels {
+                    space: space.clone(),
+                })
+                .await
+            else {
                 continue;
             };
             for channel in channels["channels"].as_array().into_iter().flatten() {
@@ -254,7 +259,7 @@ impl EventSource {
     /// every Space). A lagged subscription loses nothing a later read still shows.
     pub async fn next(
         &mut self,
-        account: &ServerAccount,
+        account: &dyn BotAccount,
         changes: &mut tokio::sync::broadcast::Receiver<StateInvalidation>,
         watched: Option<&BTreeSet<String>>,
     ) -> Option<Vec<Routed>> {
@@ -310,7 +315,7 @@ impl EventSource {
 
     async fn read_with_threads(
         &mut self,
-        account: &ServerAccount,
+        account: &dyn BotAccount,
         space: &str,
         channel: &str,
     ) -> Vec<Routed> {
@@ -328,13 +333,18 @@ impl EventSource {
 
     async fn read(
         &mut self,
-        account: &ServerAccount,
+        account: &dyn BotAccount,
         space: &str,
         channel: &str,
         thread: Option<String>,
     ) -> Vec<Routed> {
         let Ok(page) = account
-            .messages(space.to_owned(), channel.to_owned(), thread.clone(), PAGE)
+            .call(AccountCall::Messages {
+                space: space.to_owned(),
+                channel: channel.to_owned(),
+                thread: thread.clone(),
+                limit: PAGE,
+            })
             .await
         else {
             return Vec::new();
@@ -388,7 +398,7 @@ impl EventSource {
 
     async fn other_change(
         &mut self,
-        account: &ServerAccount,
+        account: &dyn BotAccount,
         space: &str,
         channel: &str,
         thread: &Option<String>,
@@ -412,13 +422,13 @@ impl EventSource {
                     // newest of them. Who took a reaction back is no longer listed.
                     let reactor = if added {
                         account
-                            .reactors(
-                                space.to_owned(),
-                                channel.to_owned(),
+                            .call(AccountCall::Reactors {
+                                space: space.to_owned(),
+                                channel: channel.to_owned(),
                                 message_id,
-                                emoji.clone(),
-                                REACTORS,
-                            )
+                                emoji: emoji.clone(),
+                                limit: REACTORS,
+                            })
                             .await
                             .ok()
                             .and_then(|r| {
@@ -463,13 +473,16 @@ impl EventSource {
         }
     }
 
-    async fn name(&mut self, account: &ServerAccount, space: &str, member: &str) -> String {
+    async fn name(&mut self, account: &dyn BotAccount, space: &str, member: &str) -> String {
         let key = (space.to_owned(), member.to_owned());
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
         let name = account
-            .members_by_id(space.to_owned(), vec![member.to_owned()])
+            .call(AccountCall::MembersById {
+                space: space.to_owned(),
+                accounts: vec![member.to_owned()],
+            })
             .await
             .ok()
             .and_then(|m| m["members"][0]["displayName"].as_str().map(str::to_owned))
@@ -483,19 +496,27 @@ impl EventSource {
 
     async fn member(
         &mut self,
-        account: &ServerAccount,
+        account: &dyn BotAccount,
         space: &str,
         member: &str,
     ) -> Option<Routed> {
         let found = account
-            .members_by_id(space.to_owned(), vec![member.to_owned()])
+            .call(AccountCall::MembersById {
+                space: space.to_owned(),
+                accounts: vec![member.to_owned()],
+            })
             .await
             .ok()?;
         let row = &found["members"][0];
         let state = if row.is_object() {
             MemberState::Present
         } else {
-            let bans = account.bans(space.to_owned()).await.ok()?;
+            let bans = account
+                .call(AccountCall::Bans {
+                    space: space.to_owned(),
+                })
+                .await
+                .ok()?;
             let banned = bans["bans"]
                 .as_array()
                 .into_iter()

@@ -22,6 +22,8 @@ pub enum ErrorCode {
     TimedOut,
     Paced,
     BlockedByAutomod,
+    /// The bot's key-value store is full.
+    Quota,
     Internal,
 }
 
@@ -35,6 +37,7 @@ impl ErrorCode {
             Self::TimedOut => "timed_out",
             Self::Paced => "paced",
             Self::BlockedByAutomod => "blocked_by_automod",
+            Self::Quota => "quota",
             Self::Internal => "internal",
         }
     }

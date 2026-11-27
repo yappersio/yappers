@@ -19,7 +19,8 @@ hub-crypto.workspace = true
 # The desktop runtime without a webview (`hub_desktop_lib::server`); no swarm hook.
 # Signed self-update from the GitHub releases (`update`).
 hub-self-update = { path = "../../crates/hub-self-update" }
-hub-desktop = { path = "../desktop/src-tauri", default-features = false, features = ["server"] }
+hub-desktop = { path = "../desktop/src-tauri", default-features = false }
+hub-bot-host.workspace = true
 # The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
 hub-net.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
@@ -38,4 +39,6 @@ zeroize.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+ed25519-dalek.workspace = true
+sha2.workspace = true
 tempfile = "=3.20.0"

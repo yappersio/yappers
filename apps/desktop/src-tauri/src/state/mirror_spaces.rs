@@ -511,7 +511,7 @@ impl DesktopState {
     }
 }
 
-#[cfg(any(feature = "swarm-hooks", feature = "server"))]
+#[cfg(desktop)]
 impl DesktopState {
     /// The headless runtimes (the headless server, the bot swarm): what `scoped_mirror_spaces`
     /// answers.
@@ -539,7 +539,6 @@ impl DesktopState {
     }
 
     /// `scoped_set_mirror_limit` for `space_id` (`None` is unlimited, otherwise at least 1 GB).
-    #[cfg(feature = "server")]
     pub(crate) async fn headless_set_mirror_limit(
         &self,
         space_id: String,

@@ -1,9 +1,6 @@
 // With `swarm-hooks` the test-only `swarm_hooks` module re-exports `DesktopState`, whose public
 // methods name crate-private types; only the harness sees them, through `Serialize`.
-#![cfg_attr(
-    any(feature = "swarm-hooks", feature = "server"),
-    allow(private_interfaces)
-)]
+#![cfg_attr(any(feature = "swarm-hooks", desktop), allow(private_interfaces))]
 // Without the app (the headless server's build) the commands and windows that use most of the
 // state layer are not compiled, so much of it is unused there; the app's build still checks it.
 #![cfg_attr(not(feature = "gui"), allow(dead_code, unused_imports))]
@@ -46,6 +43,8 @@ mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
 pub mod audio;
 mod background_notify;
+#[cfg(all(desktop, feature = "gui"))]
+mod bot_commands;
 #[cfg(test)]
 mod build_guard;
 #[cfg(feature = "gui")]
@@ -80,7 +79,9 @@ mod friend_safety_commands;
 mod gif_provider_commands;
 #[cfg(feature = "gui")]
 mod group_commands;
-#[cfg(any(feature = "swarm-hooks", feature = "server"))]
+#[cfg(desktop)]
+pub mod headless_account;
+#[cfg(desktop)]
 mod headless_runtime;
 mod heap_trim;
 #[cfg(windows)]
@@ -184,8 +185,6 @@ mod screen_share_overlay;
 mod secret_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod seeder_pool;
-#[cfg(feature = "server")]
-pub mod server;
 #[cfg(feature = "gui")]
 mod server_link_commands;
 #[cfg(feature = "gui")]
@@ -529,6 +528,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(update_commands::DesktopUpdateState::default());
+    #[cfg(desktop)]
+    let builder = builder.manage(bot_commands::LocalBots::default());
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(
         tauri::plugin::Builder::<tauri::Wry>::new("ios-runtime")
@@ -1202,6 +1203,28 @@ pub fn run() {
             screen_share_commands::screen_share_revoke_draw,
             screen_share_commands::screen_share_request_draw,
             screen_share_commands::screen_share_send_stroke,
+            #[cfg(desktop)]
+            bot_commands::bot_owner_issue_code,
+            #[cfg(desktop)]
+            bot_commands::bot_owner_enter_code,
+            #[cfg(desktop)]
+            bot_commands::bot_owner_bots,
+            #[cfg(desktop)]
+            bot_commands::bot_owner_control,
+            #[cfg(desktop)]
+            bot_commands::bot_owner_unpair,
+            #[cfg(desktop)]
+            bot_commands::local_bot_create,
+            #[cfg(desktop)]
+            bot_commands::local_bot_list,
+            #[cfg(desktop)]
+            bot_commands::local_bot_control,
+            #[cfg(desktop)]
+            bot_commands::local_bot_script_file,
+            #[cfg(desktop)]
+            bot_commands::local_bot_pair_code,
+            #[cfg(desktop)]
+            bot_commands::local_bot_delete,
             #[cfg(desktop)]
             screen_share_overlay::screen_share_overlay_show,
             #[cfg(desktop)]

@@ -12,12 +12,10 @@
 //! - **Isolation:** the script runs with the server user's rights; the operator trusts their
 //!   own scripts. Nothing of the account's keys or the server password reaches it: its
 //!   environment is cleared to a short allowlist.
-use super::protocol::{self, ErrorCode, Incoming, Refusal};
-use super::rate::{Backoff, FloodMeter, TokenBucket};
+use crate::protocol::{self, ErrorCode, Incoming, Refusal};
+use crate::rate::{Backoff, FloodMeter, TokenBucket};
 use serde_json::Value;
 use std::{
-    future::Future,
-    pin::Pin,
     process::Stdio,
     sync::{
         Arc,
@@ -35,13 +33,15 @@ use tokio::{
 /// `timed_out`; requests run one at a time per bot.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(120);
 
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use crate::account::BoxFuture;
 
 /// What a bot's requests are executed by (the server's account, or a test double).
 pub trait Host: Send + Sync + 'static {
     /// The `hello` line a (re)started bot gets first.
     fn hello(&self, bot: &str) -> BoxFuture<'_, Value>;
     /// Executes one request of `kind`; the answer is the reply's `result` or its refusal.
+    /// One line of the bot's own log (its stderr, the supervisor's notes).
+    fn log(&self, _line: &str) {}
     fn handle<'a>(
         &'a self,
         bot: &'a str,
@@ -150,7 +150,7 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
         stop,
     };
     tokio::spawn(async move {
-        let mut backoff = Backoff::new();
+        let mut backoff = Backoff::default();
         loop {
             if *stopped.borrow() {
                 return;
@@ -164,7 +164,8 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
             match ended {
                 Ended::Stopped => return,
                 Ended::Failed(reason) => {
-                    tracing::warn!(bot = %spec.name, %reason, "bot stopped; restarting")
+                    tracing::warn!(bot = %spec.name, %reason, "bot stopped; restarting");
+                    host.log(&format!("stopped: {reason}; restarting"));
                 }
             }
             let wait = backoff.next(started.elapsed());
@@ -218,12 +219,12 @@ async fn run(
     else {
         return Ended::Failed("no stdio".into());
     };
-    let name = spec.name.clone();
+    // The script's stderr is its log: kept in the bot's sealed log ring, never the server's.
+    let log_host = Arc::clone(host);
     tokio::spawn(async move {
         let mut lines = BufReader::new(stderr.take(64 * 1024 * 1024)).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let line: String = line.chars().take(2_000).collect();
-            tracing::info!(bot = %name, "{line}");
+            log_host.log(&line);
         }
     });
     // Lines the bot sent, read with the line bound and the flood meter.
@@ -474,7 +475,7 @@ mod tests {
             program: std::env::current_exe().unwrap().display().to_string(),
             args: vec![
                 "--exact".into(),
-                "bots::supervisor::tests::fake_bot".into(),
+                "supervisor::tests::fake_bot".into(),
                 "--nocapture".into(),
                 "--test-threads".into(),
                 "1".into(),

@@ -1,34 +1,40 @@
-//! `yappers-server`: one headless process that mirrors Spaces and runs bots.
+//! `yappers-server`: one headless process that hosts many bots.
 //!
-//! The server is one ordinary Yappers account (flagged as a bot account) on this machine. It
-//! joins Spaces with an invite link, keeps the history and files of the Spaces the operator
-//! turns the mirror on for (it needs the `mirror_space` role there), and runs the operator's
-//! bot scripts as that account. See `deploy/server/README.md` and `docs/bots.md`.
-mod bots;
-mod config;
+//! Each bot is its own Yappers account (its own identity, name and avatar, flagged as a bot)
+//! with its own runtime in this one process; its script runs as a child process. A bot joins
+//! Spaces with invite links, can mirror Spaces it holds the `mirror_space` role in, and can be
+//! paired to an owner who manages it from the app. See `deploy/server/README.md` and
+//! `docs/bots.md`.
 mod control;
+
 mod paths;
 mod secret;
 mod update;
 
-use clap::{Parser, Subcommand};
-use config::{BotSource, Config, Files};
+use clap::{Args, Parser, Subcommand};
 use control::Request;
-use hub_desktop_lib::server::ServerAccount;
+use hub_bot_host::bot::{self, Origin};
+use hub_bot_host::control::ControlCommand;
+use hub_bot_host::files::private_directory;
+use hub_bot_host::package;
+use hub_desktop_lib::headless_account::{LoadedBot, Protector};
 use paths::Paths;
-use std::{collections::BTreeSet, path::PathBuf, process::ExitCode, sync::Arc};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 #[derive(Parser, Debug)]
-#[command(
-    name = "yappers-server",
-    version,
-    about = "Mirror Yappers Spaces and run bots"
-)]
+#[command(name = "yappers-server", version, about = "Host Yappers bots")]
 struct Cli {
-    /// The config folder (key file, server.json); default per platform, or YAPPERS_SERVER_CONFIG_DIR.
+    /// The config folder (key file, control address); default per platform, or
+    /// YAPPERS_SERVER_CONFIG_DIR.
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
-    /// The data folder (the account's store, bot packages); or YAPPERS_SERVER_DATA_DIR.
+    /// The data folder (the bots' accounts and packages); or YAPPERS_SERVER_DATA_DIR.
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -37,37 +43,17 @@ struct Cli {
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 enum Command {
-    /// Create the server's account (a bot account) and its key file.
-    Init {
-        /// The name members see.
-        #[arg(long, default_value = "Yappers server")]
-        name: String,
-    },
-    /// Join a Space with an invite or join link.
-    Join { link: String },
-    /// Leave a Space (its mirror stops first).
-    Leave { space: String },
-    /// Turn a Space's mirror on or off.
-    Mirror {
-        #[arg(value_parser = ["on", "off"])]
-        state: String,
-        space: String,
-        /// all, none, recent (30 days) or recent:<days>; history is kept in every mode.
-        #[arg(long)]
-        files: Option<String>,
-        /// The Space's storage limit: 25G, 2T, ... or unlimited.
-        #[arg(long)]
-        limit: Option<String>,
-    },
-    /// Add, update, remove or list bots.
+    /// Create the server key and folders.
+    Init,
+    /// Run in the foreground: every bot, until stopped.
+    Run,
+    /// Show every bot's status.
+    Status,
+    /// Create, manage and remove bots.
     Bot {
         #[command(subcommand)]
         command: BotCommand,
     },
-    /// Run in the foreground: mirrors and bots, until stopped.
-    Run,
-    /// Show the account, Spaces, mirrors, bots and network.
-    Status,
     /// Install the newest signed release, report it with --check, or `update rollback`.
     #[command(args_conflicts_with_subcommands = true)]
     Update {
@@ -86,34 +72,158 @@ enum UpdateAction {
     Rollback,
 }
 
+#[derive(Args, Debug, PartialEq, Eq)]
+struct ProfileArgs {
+    /// The name members see.
+    #[arg(long)]
+    name: Option<String>,
+    /// A PNG avatar (at most 512 px a side).
+    #[arg(long)]
+    avatar: Option<PathBuf>,
+    #[arg(long)]
+    about: Option<String>,
+}
+
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 enum BotCommand {
-    /// Add a bot from a script you manage, or a package (GitHub, zip URL, local zip or folder).
-    Add {
+    /// Create a bot: a new account flagged as a bot.
+    Create {
         name: String,
-        #[arg(long, conflicts_with = "from", required_unless_present = "from")]
-        script: Option<PathBuf>,
+        #[arg(long)]
+        avatar: Option<PathBuf>,
+        #[arg(long)]
+        about: Option<String>,
+    },
+    List,
+    /// The bot's settings, script and owners.
+    Show {
+        bot: String,
+    },
+    /// The bot's live status: Spaces, mirrors, network, script, storage.
+    Status {
+        bot: String,
+    },
+    /// The bot's log (its script's stderr and the supervisor's notes).
+    Logs {
+        bot: String,
+        #[arg(long, default_value_t = 50)]
+        lines: u16,
+        /// Keep printing new lines.
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Change the bot's profile.
+    Set {
+        bot: String,
+        #[command(flatten)]
+        profile: ProfileArgs,
+    },
+    Start {
+        bot: String,
+    },
+    Stop {
+        bot: String,
+    },
+    Restart {
+        bot: String,
+    },
+    /// Delete the bot and wipe its data.
+    Delete {
+        bot: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Join a Space with an invite or join link.
+    Join {
+        bot: String,
+        invite: String,
+    },
+    Leave {
+        bot: String,
+        space: String,
+    },
+    Friend {
+        #[command(subcommand)]
+        command: FriendCommand,
+    },
+    Owner {
+        #[command(subcommand)]
+        command: OwnerCommand,
+    },
+    Script {
+        #[command(subcommand)]
+        command: ScriptCommand,
+    },
+    /// Turn a Space's mirror on or off (the bot needs the Mirror Space role there).
+    Mirror {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+        bot: String,
+        space: String,
+        /// all, none, recent (30 days) or recent:<days>; history is kept in every mode.
+        #[arg(long)]
+        files: Option<String>,
+        /// The Space's storage limit: 25G, 2T, ... or unlimited.
+        #[arg(long)]
+        limit: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum FriendCommand {
+    /// Send a friend request with a friend invite link.
+    Add {
+        bot: String,
+        code: String,
+    },
+    List {
+        bot: String,
+    },
+    Remove {
+        bot: String,
+        account: String,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum OwnerCommand {
+    /// Print a one-time pairing code (10 minutes) for the owner to enter in the app.
+    Pair {
+        bot: String,
+    },
+    /// Pair with the code the owner's app shows.
+    Add {
+        bot: String,
+        code: String,
+    },
+    List {
+        bot: String,
+    },
+    Remove {
+        bot: String,
+        account: String,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum ScriptCommand {
+    /// Set the bot's script: a file you manage, or a package (GitHub, zip URL, local zip or
+    /// folder) shown first and installed after a y/N.
+    #[command(group = clap::ArgGroup::new("what").required(true).args(["path", "from"]))]
+    Set {
+        bot: String,
+        path: Option<PathBuf>,
         /// github:<owner>/<repo>[/<path>][@<ref>], https://github.com/.../tree/<ref>/<path>,
         /// https://.../bot.zip, or a local .zip or folder.
         #[arg(long)]
         from: Option<String>,
-        /// Only these Spaces' events reach it (repeatable); default every Space.
-        #[arg(long = "space")]
-        spaces: Vec<String>,
-        /// Enable a package without asking.
-        #[arg(long)]
-        yes: bool,
-    },
-    /// Fetch a package bot's source again, show what changed and ask again.
-    Update {
-        name: String,
+        /// Install a package without asking.
         #[arg(long)]
         yes: bool,
     },
     Remove {
-        name: String,
+        bot: String,
     },
-    List,
 }
 
 fn main() -> ExitCode {
@@ -161,8 +271,7 @@ fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<String, String> {
-    let command = cli.command;
-    match command {
+    match cli.command {
         Command::Version => return Ok(format!("yappers-server {}", update::VERSION)),
         Command::Update { check, action } => {
             let config = update::config();
@@ -174,81 +283,24 @@ async fn run(cli: Cli) -> Result<String, String> {
         _ => {}
     }
     let paths = Paths::resolve(cli.config_dir, cli.data_dir)?;
-    paths::private_directory(&paths.config)?;
-    paths::private_directory(&paths.data)?;
-    match command {
-        Command::Init { name } => init(&paths, name).await,
+    private_directory(&paths.config)?;
+    private_directory(&paths.data)?;
+    match cli.command {
+        Command::Init => init(&paths),
         Command::Run => daemon(&paths).await,
-        Command::Bot { command } => bot(&paths, command).await,
-        Command::Join { link } => forward(&paths, Request::Join { link }).await,
-        Command::Leave { space } => forward(&paths, Request::Leave { space }).await,
-        Command::Mirror {
-            state,
-            space,
-            files,
-            limit,
-        } => {
-            // Checked here, so a typo never reaches the daemon.
-            if let Some(files) = &files {
-                Files::parse(files)?;
-            }
-            if let Some(limit) = &limit {
-                config::parse_limit(limit)?;
-            }
-            forward(
-                &paths,
-                Request::Mirror {
-                    space,
-                    on: state == "on",
-                    files,
-                    limit,
-                },
-            )
-            .await
-        }
         Command::Status => forward(&paths, Request::Status).await,
+        Command::Bot { command } => bot_command(&paths, command).await,
         Command::Version | Command::Update { .. } => unreachable!("answered above"),
     }
 }
 
-async fn open(paths: &Paths, create: bool) -> Result<ServerAccount, String> {
+fn init(paths: &Paths) -> Result<String, String> {
     let source = secret::source(paths)?;
-    let password = if create {
-        secret::create(&source)?
-    } else {
-        secret::read(&source)?
-    };
-    ServerAccount::open(paths.account_dir(), &password, create)
-        .await
-        .map_err(|error| match error.code() {
-            "server_not_initialized" => "no server account here; run `yappers-server init`".into(),
-            "server_password_refused" => {
-                "the server key does not open this data folder (wrong key file or passphrase)"
-                    .into()
-            }
-            code => format!("cannot open the server account: {code}"),
-        })
-}
-
-async fn init(paths: &Paths, name: String) -> Result<String, String> {
-    if control::running(paths).await {
-        return Err("the server is running; stop it first".into());
-    }
-    if hub_desktop_lib::server::is_initialized(&paths.account_dir()) {
-        return Err(format!(
-            "{} already holds a server account",
-            paths.account_dir().display()
-        ));
-    }
-    let account = open(paths, true).await?;
-    let named = account.set_profile(Some(name), None).await;
-    let id = account.account_id().unwrap_or_default();
-    account.shutdown().await;
-    named.map_err(|e| e.to_string())?;
-    Config::load(paths)?.save(paths)?;
+    secret::create(&source)?;
+    private_directory(&paths.bots_dir())?;
     Ok(format!(
-        "Server account {id} created.\nKey file: {}\nData: {}\nKeep the key file safe and apart from the data; without it the data cannot be opened.",
-        match secret::source(paths)? {
+        "Server ready.\nKey: {}\nData: {}\nKeep the key apart from the data; without it the data cannot be opened.\nNext: yappers-server bot create <name>",
+        match source {
             secret::Source::KeyFile(path) => path.display().to_string(),
             secret::Source::Passphrase => format!("({} passphrase)", secret::PASSPHRASE_ENV),
         },
@@ -256,126 +308,168 @@ async fn init(paths: &Paths, name: String) -> Result<String, String> {
     ))
 }
 
-/// Hands `request` to a running server, or opens the account for it alone.
+fn password(paths: &Paths) -> Result<zeroize::Zeroizing<String>, String> {
+    secret::read(&secret::source(paths)?)
+        .map_err(|e| format!("{e} (run `yappers-server init` first)"))
+}
+
+fn bot_root(paths: &Paths, name: &str) -> Result<PathBuf, String> {
+    let root = paths.bots_dir().join(name);
+    if !hub_bot_host::protocol::valid_name(name) || !root.join(bot::SETTINGS_FILE).is_file() {
+        return Err(format!("no bot {name}"));
+    }
+    Ok(root)
+}
+
+/// Opens one bot's account and host.
+async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, String> {
+    if !create {
+        bot_root(paths, name)?;
+    }
+    let password = password(paths)?;
+    LoadedBot::open(
+        &paths.bots_dir(),
+        name,
+        Protector::Password(&password),
+        create,
+    )
+    .await
+    .map_err(|error| match error.code.as_str() {
+        "server_password_refused" => {
+            "the server key does not open this bot (wrong key file or passphrase)".into()
+        }
+        code if code.contains(' ') => code.to_owned(),
+        code => format!("cannot open bot {name}: {code}"),
+    })
+}
+
+/// The bots a running server holds.
+#[derive(Default)]
+struct Bots(Mutex<BTreeMap<String, Arc<LoadedBot>>>);
+
+impl Bots {
+    fn get(&self, name: &str) -> Option<Arc<LoadedBot>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned()
+    }
+
+    fn insert(&self, name: &str, loaded: LoadedBot) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), Arc::new(loaded));
+    }
+
+    fn remove(&self, name: &str) -> Option<Arc<LoadedBot>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name)
+    }
+
+    fn all(&self) -> Vec<Arc<LoadedBot>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+/// Hands `request` to a running server, or opens the bot it names for it alone.
 async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
     if let Some(reply) = control::request(paths, &request).await? {
         return Ok(reply);
     }
-    let account = Arc::new(open(paths, false).await?);
-    if !matches!(request, Request::Status) {
-        account.start().await;
+    let bots = Bots::default();
+    let name = match &request {
+        Request::Status | Request::Load { .. } | Request::Unload { .. } => None,
+        Request::Control { bot, .. }
+        | Request::ScriptFile { bot, .. }
+        | Request::OwnerPair { bot }
+        | Request::OwnerAdd { bot, .. } => Some(bot.clone()),
+    };
+    match &name {
+        Some(name) => bots.insert(name, open_bot(paths, name, false).await?),
+        None if matches!(request, Request::Status) => {
+            for (name, _) in bot::list_roots(&paths.bots_dir()) {
+                bots.insert(&name, open_bot(paths, &name, false).await?);
+            }
+        }
+        None => return Ok(String::new()),
     }
-    let result = execute(paths, &account, None, request).await;
-    account.shutdown().await;
+    let result = execute(paths, &bots, request).await;
+    for loaded in bots.all() {
+        loaded.close().await;
+    }
     result
 }
 
-/// Executes one request on an open account. With `bots`, a running server also restarts what
-/// changed.
-async fn execute(
-    paths: &Paths,
-    account: &Arc<ServerAccount>,
-    bots: Option<&Arc<bots::host::Runtime>>,
-    request: Request,
-) -> Result<String, String> {
-    match request {
-        Request::Join { link } => {
-            let space = account.join(link, None).await.map_err(|e| {
-                match e.code().strip_prefix("server_join_pending:") {
-                    Some(space) => format!("asked to join {space}; a moderator must approve it"),
-                    None => format!("join refused: {e}"),
-                }
-            })?;
-            Ok(format!("Joined {space}."))
-        }
-        Request::Leave { space } => {
-            account
-                .leave(space.clone())
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut config = Config::load(paths)?;
-            if config.mirrors.remove(&space).is_some() {
-                config.save(paths)?;
-                account.set_mirror_file_modes(&config.file_modes());
-            }
-            Ok(format!("Left {space}."))
-        }
-        Request::Mirror {
-            space,
-            on,
-            files,
-            limit,
-        } => {
-            let mut config = Config::load(paths)?;
-            let limit = limit.as_deref().map(config::parse_limit).transpose()?;
-            account
-                .set_mirror(space.clone(), on, limit)
-                .await
-                .map_err(|e| match e.code() {
-                    "scoped_mirror_not_permitted" => format!(
-                        "the server may not mirror {space}: give its account the Mirror Space role there"
-                    ),
-                    code => format!("mirror refused: {code}"),
-                })?;
-            if on {
-                let files = files.as_deref().map(Files::parse).transpose()?;
-                let entry = config
-                    .mirrors
-                    .entry(space.clone())
-                    .or_insert(config::Mirror { files: Files::All });
-                if let Some(files) = files {
-                    entry.files = files;
-                }
-            } else {
-                config.mirrors.remove(&space);
-            }
-            config.save(paths)?;
-            account.set_mirror_file_modes(&config.file_modes());
-            Ok(format!(
-                "Mirror {} for {space}.",
-                if on { "on" } else { "off" }
-            ))
-        }
-        Request::Status => {
-            let mut status = account.status().await.map_err(|e| e.to_string())?;
-            let config = Config::load(paths)?;
-            status["fileModes"] = serde_json::to_value(&config.mirrors).unwrap_or_default();
-            let counters = bots.map(|b| b.counters()).unwrap_or_default();
-            status["bots"] = config
-                .bots
-                .iter()
-                .map(|(name, bot)| {
-                    let running = counters.get(name);
-                    serde_json::json!({"name": name, "enabled": bot.enabled,
-                        "running": running.is_some(),
-                        "starts": running.map(|c| c.0),
-                        "droppedEvents": running.map(|c| c.1)})
-                })
-                .collect();
-            serde_json::to_string_pretty(&status).map_err(|e| e.to_string())
-        }
-        Request::ReloadBots => {
-            let Some(runtime) = bots else {
-                return Ok(String::new());
-            };
-            start_bots(runtime, &Config::load(paths)?);
-            Ok("Bots reloaded.".into())
-        }
-    }
+fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
 }
 
-/// Starts every enabled bot of `config` and stops the others.
-fn start_bots(runtime: &Arc<bots::host::Runtime>, config: &Config) {
-    for name in runtime.names() {
-        if !config.bots.get(&name).is_some_and(|bot| bot.enabled) {
-            runtime.stop(&name);
+/// Executes one request on the opened bots.
+async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String, String> {
+    let loaded = |name: &str| {
+        bots.get(name)
+            .ok_or_else(|| format!("no bot {name} is running"))
+    };
+    match request {
+        Request::Status => {
+            let mut all = Vec::new();
+            for loaded in bots.all() {
+                all.push(
+                    loaded
+                        .bot
+                        .execute(ControlCommand::Status, &Origin::Local)
+                        .await
+                        .unwrap_or_else(|e| json!({"name": loaded.bot.name(), "error": e.code})),
+                );
+            }
+            Ok(pretty(&json!({"version": update::VERSION, "bots": all})))
         }
-    }
-    for (name, bot) in config.bots.iter().filter(|(_, bot)| bot.enabled) {
-        runtime.start(
-            bots::spec(name, bot),
-            bot.spaces.iter().cloned().collect::<BTreeSet<_>>(),
-        );
+        Request::Load { bot } => {
+            if bots.get(&bot).is_none() {
+                bots.insert(&bot, open_bot(paths, &bot, false).await?);
+            }
+            Ok(format!("Loaded {bot}."))
+        }
+        Request::Unload { bot } => {
+            if let Some(loaded) = bots.remove(&bot) {
+                loaded.close().await;
+            }
+            Ok(String::new())
+        }
+        Request::Control { bot, command } => {
+            let answer = loaded(&bot)?
+                .bot
+                .execute(command, &Origin::Local)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(pretty(&answer))
+        }
+        Request::ScriptFile { bot, path } => {
+            loaded(&bot)?
+                .bot
+                .set_script_file(Path::new(&path))
+                .map_err(|e| e.to_string())?;
+            Ok(format!("Script set for {bot}."))
+        }
+        Request::OwnerPair { bot } => loaded(&bot)?
+            .owner
+            .pair_code()
+            .await
+            .map_err(|e| e.to_string()),
+        Request::OwnerAdd { bot, code } => loaded(&bot)?
+            .owner
+            .pair_with_owner_code(&code)
+            .await
+            .map_err(|e| e.to_string()),
     }
 }
 
@@ -383,31 +477,27 @@ async fn daemon(paths: &Paths) -> Result<String, String> {
     if control::running(paths).await {
         return Err("the server is already running".into());
     }
-    let account = Arc::new(open(paths, false).await?);
-    let config = Config::load(paths)?;
-    // Packages find the SDKs of this server's own release.
-    bots::write_sdks(&paths.sdk_root())?;
-    account.set_mirror_file_modes(&config.file_modes());
-    account.start().await;
-    let runtime =
-        bots::host::Runtime::new(Arc::clone(&account), bots::supervisor::Limits::default());
-    start_bots(&runtime, &config);
-    tokio::spawn(Arc::clone(&runtime).run_events());
-    tracing::info!(account = ?account.account_id(), "yappers-server running");
+    password(paths)?;
+    let bots = Arc::new(Bots::default());
+    for (name, _) in bot::list_roots(&paths.bots_dir()) {
+        match open_bot(paths, &name, false).await {
+            Ok(loaded) => bots.insert(&name, loaded),
+            Err(error) => tracing::error!(bot = %name, %error, "a bot did not open"),
+        }
+    }
+    tracing::info!(bots = bots.all().len(), "yappers-server running");
     let served = control::serve(
         paths,
         |request| {
-            let account = Arc::clone(&account);
-            let runtime = Arc::clone(&runtime);
-            async move { execute(paths, &account, Some(&runtime), request).await }
+            let bots = Arc::clone(&bots);
+            async move { execute(paths, &bots, request).await }
         },
         shutdown_signal(),
     )
     .await;
-    for name in runtime.names() {
-        runtime.stop(&name);
+    for loaded in bots.all() {
+        loaded.close().await;
     }
-    account.shutdown().await;
     served.map(|()| "Stopped.".into())
 }
 
@@ -426,167 +516,298 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-async fn bot(paths: &Paths, command: BotCommand) -> Result<String, String> {
-    let mut config = Config::load(paths)?;
-    let reply = match command {
-        BotCommand::List => {
-            if config.bots.is_empty() {
-                return Ok("No bots.".into());
-            }
-            return Ok(config
-                .bots
-                .iter()
-                .map(|(name, bot)| {
-                    let source = match &bot.source {
-                        BotSource::Script { path } => format!("script {path}"),
-                        BotSource::Package { from, pin } => format!("{from} @ {pin}"),
-                    };
-                    let spaces = if bot.spaces.is_empty() {
-                        "every Space".into()
-                    } else {
-                        bot.spaces.join(", ")
-                    };
-                    format!(
-                        "{name}  {}  {source}  ({spaces})",
-                        if bot.enabled { "on" } else { "off" }
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"));
+fn read_avatar(path: Option<&Path>) -> Result<Option<String>, String> {
+    path.map(|path| {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if bytes.len() > 512 * 1024 {
+            return Err(format!("{} is over 512 KiB", path.display()));
         }
-        BotCommand::Remove { name } => {
-            if config.bots.remove(&name).is_none() {
-                return Err(format!("no bot {name}"));
-            }
-            config.save(paths)?;
-            let _ = std::fs::remove_dir_all(paths.packages_dir().join(&name));
-            format!("Removed {name}.")
-        }
-        BotCommand::Add {
-            name,
-            script,
-            from,
-            spaces,
-            yes,
-        } => {
-            if !bots::protocol::valid_name(&name) {
-                return Err("a bot name is 1-32 of [a-z0-9_-]".into());
-            }
-            if config.bots.contains_key(&name) {
-                return Err(format!(
-                    "a bot {name} exists; `bot update {name}` or remove it first"
-                ));
-            }
-            let added = match (script, from) {
-                (Some(script), _) => {
-                    let (program, args, dir) = bots::command_for_script(&script)?;
-                    config::Bot {
-                        source: BotSource::Script {
-                            path: script.display().to_string(),
-                        },
-                        program,
-                        args,
-                        dir: dir.display().to_string(),
-                        spaces,
-                        enabled: true,
-                    }
-                }
-                (None, Some(from)) => {
-                    let Some(bot) = add_package(paths, &name, &from, spaces, yes, None).await?
-                    else {
-                        return Ok("Not added.".into());
-                    };
-                    bot
-                }
-                (None, None) => return Err("--script or --from is required".into()),
-            };
-            config.bots.insert(name.clone(), added);
-            config.save(paths)?;
-            format!("Added {name}.")
-        }
-        BotCommand::Update { name, yes } => {
-            let Some(current) = config.bots.get(&name).cloned() else {
-                return Err(format!("no bot {name}"));
-            };
-            let BotSource::Package { from, .. } = &current.source else {
-                return Err(format!(
-                    "{name} runs a script you manage; there is nothing to fetch"
-                ));
-            };
-            let old = bots::package::read_manifest(&paths.packages_dir().join(&name)).ok();
-            let Some(updated) = add_package(
-                paths,
-                &name,
-                from,
-                current.spaces.clone(),
-                yes,
-                old.as_ref(),
-            )
-            .await?
-            else {
-                return Ok("Not updated.".into());
-            };
-            config.bots.insert(name.clone(), updated);
-            config.save(paths)?;
-            format!("Updated {name}.")
-        }
-    };
-    let _ = control::request(paths, &Request::ReloadBots).await;
-    Ok(reply)
+        Ok(data_encoding::BASE64.encode(&bytes))
+    })
+    .transpose()
 }
 
-/// Fetches, shows and (once accepted) installs a package; `None` when the operator said no.
-async fn add_package(
-    paths: &Paths,
-    name: &str,
-    from: &str,
-    spaces: Vec<String>,
-    yes: bool,
-    previous: Option<&bots::package::Manifest>,
-) -> Result<Option<config::Bot>, String> {
-    use bots::package;
-    let source = package::Source::parse(from)?;
-    let bots_dir = paths.packages_dir();
-    paths::private_directory(&bots_dir)?;
-    bots::write_sdks(&paths.sdk_root())?;
-    let staging = bots_dir.join(format!(".staging-{name}"));
-    let _ = std::fs::remove_dir_all(&staging);
-    let fetched = match package::fetch(&source, &staging).await {
-        Ok(fetched) => fetched,
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(error);
-        }
-    };
-    let mut text = package::summary(&fetched.manifest, from, &fetched.pin);
-    if let Some(previous) = previous {
-        text.push_str("Changes since the installed version:\n");
-        text.push_str(&package::diff(previous, &fetched.manifest));
-    }
-    let accepted = package::confirm(
-        &text,
+fn ask(text: &str, yes: bool) -> bool {
+    package::confirm(
+        text,
         yes,
         &mut std::io::stdin().lock(),
         &mut std::io::stderr(),
-    );
-    if !accepted {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Ok(None);
-    }
-    let target = bots_dir.join(name);
-    package::install(&staging, &target)?;
-    let entry = target.join(&fetched.manifest.entry);
-    Ok(Some(config::Bot {
-        source: BotSource::Package {
-            from: from.to_owned(),
-            pin: fetched.pin,
+    )
+}
+
+fn control(bot: String, command: ControlCommand) -> Request {
+    Request::Control { bot, command }
+}
+
+async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, String> {
+    match command {
+        BotCommand::Create {
+            name,
+            avatar,
+            about,
+        } => {
+            let avatar = read_avatar(avatar.as_deref())?;
+            if control::running(paths).await {
+                // The running server holds the store; the new bot opens there.
+                let loaded = open_bot(paths, &name, true).await?;
+                set_initial_profile(&loaded, &name, about, avatar).await?;
+                let account = loaded.account.account_id().unwrap_or_default();
+                loaded.close().await;
+                control::request(paths, &Request::Load { bot: name.clone() }).await?;
+                return Ok(format!("Created bot {name} ({account})."));
+            }
+            let loaded = open_bot(paths, &name, true).await?;
+            let result = set_initial_profile(&loaded, &name, about, avatar).await;
+            let account = loaded.account.account_id().unwrap_or_default();
+            loaded.close().await;
+            result?;
+            Ok(format!(
+                "Created bot {name} ({account}).\nNext: yappers-server bot join {name} <invite>, then bot script set {name} ..."
+            ))
+        }
+        BotCommand::List => {
+            let roots = bot::list_roots(&paths.bots_dir());
+            if roots.is_empty() {
+                return Ok("No bots.".into());
+            }
+            Ok(roots
+                .into_iter()
+                .map(|(name, root)| {
+                    let settings = bot::Settings::load(&root).unwrap_or_default();
+                    let script = match settings.script.map(|s| s.source) {
+                        Some(hub_bot_host::script::ScriptSource::Script { path }) => {
+                            format!("script {path}")
+                        }
+                        Some(hub_bot_host::script::ScriptSource::Package { from, pin }) => {
+                            format!("{from} @ {pin}")
+                        }
+                        None => "no script".into(),
+                    };
+                    format!(
+                        "{name}  {}  {script}  owners {}",
+                        if settings.running { "on" } else { "off" },
+                        settings.owners.len()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        BotCommand::Show { bot } => {
+            let root = bot_root(paths, &bot)?;
+            Ok(pretty(
+                &serde_json::to_value(bot::Settings::load(&root)?).unwrap_or_default(),
+            ))
+        }
+        BotCommand::Status { bot } => forward(paths, control(bot, ControlCommand::Status)).await,
+        BotCommand::Logs { bot, lines, follow } => {
+            let tail = forward(
+                paths,
+                control(bot.clone(), ControlCommand::LogsTail { lines }),
+            )
+            .await?;
+            let mut shown: Vec<String> = serde_json::from_str::<Value>(&tail)
+                .ok()
+                .and_then(|v| v["lines"].as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|l| l.as_str().map(str::to_owned))
+                .collect();
+            for line in &shown {
+                println!("{line}");
+            }
+            if !follow {
+                return Ok(String::new());
+            }
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let tail = forward(
+                    paths,
+                    control(bot.clone(), ControlCommand::LogsTail { lines: 200 }),
+                )
+                .await?;
+                let now: Vec<String> = serde_json::from_str::<Value>(&tail)
+                    .ok()
+                    .and_then(|v| v["lines"].as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|l| l.as_str().map(str::to_owned))
+                    .collect();
+                let start = shown
+                    .last()
+                    .and_then(|last| now.iter().rposition(|line| line == last))
+                    .map_or(0, |at| at + 1);
+                for line in &now[start..] {
+                    println!("{line}");
+                }
+                shown = now;
+            }
+        }
+        BotCommand::Set { bot, profile } => {
+            let avatar_png = read_avatar(profile.avatar.as_deref())?;
+            forward(
+                paths,
+                control(
+                    bot,
+                    ControlCommand::SetProfile {
+                        name: profile.name,
+                        about: profile.about,
+                        avatar_png,
+                    },
+                ),
+            )
+            .await
+            .map(|_| "Profile set.".into())
+        }
+        BotCommand::Start { bot } => forward(paths, control(bot, ControlCommand::Start))
+            .await
+            .map(|_| "Started.".into()),
+        BotCommand::Stop { bot } => forward(paths, control(bot, ControlCommand::Stop))
+            .await
+            .map(|_| "Stopped.".into()),
+        BotCommand::Restart { bot } => forward(paths, control(bot, ControlCommand::Restart))
+            .await
+            .map(|_| "Restarted.".into()),
+        BotCommand::Delete { bot, yes } => {
+            let root = bot_root(paths, &bot)?;
+            let text = format!(
+                "Delete bot {bot}? Its account, keys, kv store, log and package are wiped; this cannot be undone.\n"
+            );
+            if !ask(&text, yes) {
+                return Ok("Not deleted.".into());
+            }
+            let _ = control::request(paths, &Request::Unload { bot: bot.clone() }).await?;
+            std::fs::remove_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+            Ok(format!("Deleted {bot}."))
+        }
+        BotCommand::Join { bot, invite } => {
+            forward(paths, control(bot, ControlCommand::JoinSpace { invite })).await
+        }
+        BotCommand::Leave { bot, space } => {
+            forward(paths, control(bot, ControlCommand::LeaveSpace { space }))
+                .await
+                .map(|_| "Left.".into())
+        }
+        BotCommand::Friend { command } => match command {
+            FriendCommand::Add { bot, code } => {
+                forward(paths, control(bot, ControlCommand::FriendAdd { code })).await
+            }
+            FriendCommand::List { bot } => {
+                forward(paths, control(bot, ControlCommand::FriendList)).await
+            }
+            FriendCommand::Remove { bot, account } => forward(
+                paths,
+                control(bot, ControlCommand::FriendRemove { account }),
+            )
+            .await
+            .map(|_| "Removed.".into()),
         },
-        program: fetched.manifest.runtime.program().to_owned(),
-        args: vec![entry.display().to_string()],
-        dir: target.display().to_string(),
-        spaces,
-        enabled: true,
-    }))
+        BotCommand::Owner { command } => match command {
+            OwnerCommand::Pair { bot } => forward(paths, Request::OwnerPair { bot }).await,
+            OwnerCommand::Add { bot, code } => {
+                forward(paths, Request::OwnerAdd { bot, code }).await
+            }
+            OwnerCommand::List { bot } => {
+                forward(paths, control(bot, ControlCommand::OwnerList)).await
+            }
+            OwnerCommand::Remove { bot, account } => {
+                forward(paths, control(bot, ControlCommand::OwnerRemove { account }))
+                    .await
+                    .map(|_| "Removed.".into())
+            }
+        },
+        BotCommand::Script { command } => match command {
+            ScriptCommand::Set {
+                bot,
+                path: Some(path),
+                ..
+            } => {
+                let path = path
+                    .canonicalize()
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                forward(
+                    paths,
+                    Request::ScriptFile {
+                        bot,
+                        path: path.display().to_string(),
+                    },
+                )
+                .await
+            }
+            ScriptCommand::Set {
+                bot,
+                from: Some(from),
+                yes,
+                ..
+            } => {
+                let fetched = forward(
+                    paths,
+                    control(bot.clone(), ControlCommand::ScriptSetFrom { source: from }),
+                )
+                .await?;
+                let fetched: Value = serde_json::from_str(&fetched).map_err(|e| e.to_string())?;
+                let mut text = fetched["summary"].as_str().unwrap_or_default().to_owned();
+                if let Some(changes) = fetched["changes"].as_str() {
+                    text.push_str("Changes since the installed version:\n");
+                    text.push_str(changes);
+                }
+                if !ask(&text, yes) {
+                    return Ok("Not installed.".into());
+                }
+                let hash = fetched["hash"].as_str().unwrap_or_default().to_owned();
+                forward(paths, control(bot, ControlCommand::ScriptConfirm { hash }))
+                    .await
+                    .map(|_| "Installed.".into())
+            }
+            ScriptCommand::Set { .. } => Err("give a script path or --from".into()),
+            ScriptCommand::Remove { bot } => {
+                forward(paths, control(bot, ControlCommand::ScriptRemove))
+                    .await
+                    .map(|_| "Removed.".into())
+            }
+        },
+        BotCommand::Mirror {
+            state,
+            bot,
+            space,
+            files,
+            limit,
+        } => forward(
+            paths,
+            control(
+                bot,
+                ControlCommand::MirrorSet {
+                    space,
+                    on: state == "on",
+                    files,
+                    limit,
+                },
+            ),
+        )
+        .await
+        .map(|_| "Done.".into()),
+    }
+}
+
+async fn set_initial_profile(
+    loaded: &LoadedBot,
+    name: &str,
+    about: Option<String>,
+    avatar_png: Option<String>,
+) -> Result<(), String> {
+    loaded
+        .bot
+        .execute(
+            ControlCommand::SetProfile {
+                name: Some(name.to_owned()),
+                about,
+                avatar_png,
+            },
+            &Origin::Local,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -597,91 +818,21 @@ mod tests {
         Cli::try_parse_from(std::iter::once("yappers-server").chain(args.iter().copied()))
     }
 
+    fn bot(args: &[&str]) -> BotCommand {
+        let mut all = vec!["bot"];
+        all.extend_from_slice(args);
+        match parse(&all).unwrap().command {
+            Command::Bot { command } => command,
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn the_cli_parses_every_command() {
-        assert_eq!(
-            parse(&["init"]).unwrap().command,
-            Command::Init {
-                name: "Yappers server".into()
-            }
-        );
-        assert_eq!(
-            parse(&["join", "https://yappers.io/j/x"]).unwrap().command,
-            Command::Join {
-                link: "https://yappers.io/j/x".into()
-            }
-        );
-        assert_eq!(
-            parse(&["leave", "ab"]).unwrap().command,
-            Command::Leave { space: "ab".into() }
-        );
-        assert_eq!(
-            parse(&[
-                "mirror", "on", "ab", "--files", "recent:7", "--limit", "25G"
-            ])
-            .unwrap()
-            .command,
-            Command::Mirror {
-                state: "on".into(),
-                space: "ab".into(),
-                files: Some("recent:7".into()),
-                limit: Some("25G".into())
-            }
-        );
-        assert!(parse(&["mirror", "maybe", "ab"]).is_err());
-        assert_eq!(
-            parse(&[
-                "bot", "add", "echo", "--script", "bot.mjs", "--space", "a", "--space", "b"
-            ])
-            .unwrap()
-            .command,
-            Command::Bot {
-                command: BotCommand::Add {
-                    name: "echo".into(),
-                    script: Some("bot.mjs".into()),
-                    from: None,
-                    spaces: vec!["a".into(), "b".into()],
-                    yes: false
-                }
-            }
-        );
-        assert!(matches!(
-            parse(&["bot", "add", "echo", "--from", "github:o/r", "--yes"])
-                .unwrap()
-                .command,
-            Command::Bot {
-                command: BotCommand::Add { yes: true, .. }
-            }
-        ));
-        assert!(parse(&["bot", "add", "echo"]).is_err());
-        assert!(parse(&["bot", "add", "echo", "--script", "a", "--from", "b"]).is_err());
-        assert!(matches!(
-            parse(&["bot", "update", "echo"]).unwrap().command,
-            Command::Bot {
-                command: BotCommand::Update { .. }
-            }
-        ));
-        assert!(matches!(
-            parse(&["bot", "remove", "echo"]).unwrap().command,
-            Command::Bot {
-                command: BotCommand::Remove { .. }
-            }
-        ));
-        assert!(matches!(
-            parse(&["bot", "list"]).unwrap().command,
-            Command::Bot {
-                command: BotCommand::List
-            }
-        ));
+        assert_eq!(parse(&["init"]).unwrap().command, Command::Init);
         assert_eq!(parse(&["run"]).unwrap().command, Command::Run);
         assert_eq!(parse(&["status"]).unwrap().command, Command::Status);
-        assert_eq!(
-            parse(&["update", "--check"]).unwrap().command,
-            Command::Update {
-                check: true,
-                action: None
-            }
-        );
+        assert_eq!(parse(&["version"]).unwrap().command, Command::Version);
         assert_eq!(
             parse(&["update", "rollback"]).unwrap().command,
             Command::Update {
@@ -690,40 +841,92 @@ mod tests {
             }
         );
         assert!(parse(&["update", "--check", "rollback"]).is_err());
-        assert_eq!(parse(&["version"]).unwrap().command, Command::Version);
+        assert_eq!(
+            bot(&["create", "dice", "--about", "Rolls"]),
+            BotCommand::Create {
+                name: "dice".into(),
+                avatar: None,
+                about: Some("Rolls".into())
+            }
+        );
+        assert_eq!(bot(&["list"]), BotCommand::List);
+        assert!(matches!(bot(&["show", "dice"]), BotCommand::Show { .. }));
+        assert!(matches!(
+            bot(&["status", "dice"]),
+            BotCommand::Status { .. }
+        ));
+        assert_eq!(
+            bot(&["logs", "dice", "--follow"]),
+            BotCommand::Logs {
+                bot: "dice".into(),
+                lines: 50,
+                follow: true
+            }
+        );
+        assert!(matches!(
+            bot(&["set", "dice", "--name", "Dice"]),
+            BotCommand::Set { .. }
+        ));
+        assert!(matches!(bot(&["start", "dice"]), BotCommand::Start { .. }));
+        assert!(matches!(bot(&["stop", "dice"]), BotCommand::Stop { .. }));
+        assert!(matches!(
+            bot(&["restart", "dice"]),
+            BotCommand::Restart { .. }
+        ));
+        assert!(matches!(
+            bot(&["delete", "dice", "--yes"]),
+            BotCommand::Delete { yes: true, .. }
+        ));
+        assert!(matches!(
+            bot(&["join", "dice", "link"]),
+            BotCommand::Join { .. }
+        ));
+        assert!(matches!(
+            bot(&["leave", "dice", "aa"]),
+            BotCommand::Leave { .. }
+        ));
+        assert!(matches!(
+            bot(&["friend", "add", "dice", "code"]),
+            BotCommand::Friend {
+                command: FriendCommand::Add { .. }
+            }
+        ));
+        assert!(matches!(
+            bot(&["owner", "pair", "dice"]),
+            BotCommand::Owner {
+                command: OwnerCommand::Pair { .. }
+            }
+        ));
+        assert!(matches!(
+            bot(&["owner", "remove", "dice", "aa"]),
+            BotCommand::Owner {
+                command: OwnerCommand::Remove { .. }
+            }
+        ));
+        assert!(matches!(
+            bot(&["script", "set", "dice", "--from", "github:o/r", "--yes"]),
+            BotCommand::Script {
+                command: ScriptCommand::Set { yes: true, .. }
+            }
+        ));
+        assert!(matches!(
+            bot(&["script", "set", "dice", "./bot.mjs"]),
+            BotCommand::Script {
+                command: ScriptCommand::Set { path: Some(_), .. }
+            }
+        ));
+        assert!(parse(&["bot", "script", "set", "dice"]).is_err());
+        assert!(parse(&["bot", "script", "set", "dice", "./x", "--from", "y"]).is_err());
+        assert!(matches!(
+            bot(&[
+                "mirror", "on", "dice", "aa", "--files", "recent:7", "--limit", "25G"
+            ]),
+            BotCommand::Mirror { .. }
+        ));
+        // The old one-step command is gone.
+        assert!(parse(&["bot", "add", "echo", "--from", "github:o/r"]).is_err());
         let dirs = parse(&["--config-dir", "/c", "status", "--data-dir", "/d"]).unwrap();
         assert_eq!(dirs.config_dir, Some("/c".into()));
         assert_eq!(dirs.data_dir, Some("/d".into()));
-    }
-
-    #[tokio::test]
-    async fn adding_a_package_asks_records_its_pin_and_yes_installs() {
-        let root = tempfile::tempdir().unwrap();
-        let paths = Paths {
-            config: root.path().join("config"),
-            data: root.path().join("data"),
-        };
-        let package = root.path().join("echo-src");
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(
-            package.join("yappers-bot.json"),
-            r#"{"v":1,"name":"echo","runtime":"node","entry":"bot.mjs","permissions":["send_message"]}"#,
-        )
-        .unwrap();
-        std::fs::write(package.join("bot.mjs"), "console.log(1)").unwrap();
-        let from = package.display().to_string();
-        let added = add_package(&paths, "echo", &from, vec![], true, None)
-            .await
-            .unwrap()
-            .unwrap();
-        let BotSource::Package { pin, .. } = &added.source else {
-            panic!()
-        };
-        assert_eq!(pin.len(), 64);
-        assert_eq!(added.program, "node");
-        assert!(PathBuf::from(&added.args[0]).ends_with("bot.mjs"));
-        assert!(paths.packages_dir().join("echo/bot.mjs").is_file());
-        assert!(paths.sdk_root().join("sdk-js/yappers-bot.mjs").is_file());
-        assert!(!paths.packages_dir().join(".staging-echo").exists());
     }
 }

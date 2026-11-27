@@ -4,7 +4,8 @@
 //! Loopback TCP on a random port; its port and a random token sit in `control.json` in the
 //! config folder (0600), so only the server user can use it. One JSON request line, one JSON
 //! reply line.
-use crate::paths::{Paths, private_write};
+use crate::paths::Paths;
+use hub_bot_host::files::private_write;
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::{
@@ -19,21 +20,23 @@ const MAX_REPLY: u64 = 8 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Request {
-    Join {
-        link: String,
-    },
-    Leave {
-        space: String,
-    },
-    Mirror {
-        space: String,
-        on: bool,
-        files: Option<String>,
-        limit: Option<String>,
-    },
+    /// Every bot's status.
     Status,
-    /// `server.json` changed (a bot was added, removed or updated): start what it lists.
-    ReloadBots,
+    /// A bot was created (`bot create`): open and start it.
+    Load { bot: String },
+    /// Stop and close a bot before its folder is deleted.
+    Unload { bot: String },
+    /// One control command for a bot.
+    Control {
+        bot: String,
+        command: hub_bot_host::control::ControlCommand,
+    },
+    /// A script file the operator manages (never a remote owner's).
+    ScriptFile { bot: String, path: String },
+    /// `bot owner pair`: a one-time pairing code.
+    OwnerPair { bot: String },
+    /// `bot owner add`: the code an owner's app shows.
+    OwnerAdd { bot: String, code: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,7 +182,7 @@ mod tests {
             config: root.path().join("c"),
             data: root.path().join("d"),
         };
-        crate::paths::private_directory(&paths.config).unwrap();
+        hub_bot_host::files::private_directory(&paths.config).unwrap();
         assert_eq!(request(&paths, &Request::Status).await.unwrap(), None);
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let server_paths = paths.clone();
@@ -188,7 +191,7 @@ mod tests {
                 &server_paths,
                 |request| async move {
                     match request {
-                        Request::Join { link } => Ok(format!("joined {link}")),
+                        Request::Load { bot } => Ok(format!("loaded {bot}")),
                         _ => Err("no".into()),
                     }
                 },
@@ -204,10 +207,10 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(
-            request(&paths, &Request::Join { link: "x".into() })
+            request(&paths, &Request::Load { bot: "x".into() })
                 .await
                 .unwrap(),
-            Some("joined x".into())
+            Some("loaded x".into())
         );
         assert!(request(&paths, &Request::Status).await.is_err());
         // A wrong token is refused without an answer.

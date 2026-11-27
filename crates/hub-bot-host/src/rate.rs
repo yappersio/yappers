@@ -73,15 +73,12 @@ impl FloodMeter {
 }
 
 /// The restart backoff: 1 s doubling to 60 s; a run that stayed up a minute starts it over.
+#[derive(Default)]
 pub struct Backoff {
     failures: u32,
 }
 
 impl Backoff {
-    pub const fn new() -> Self {
-        Self { failures: 0 }
-    }
-
     pub fn next(&mut self, ran_for: Duration) -> Duration {
         if ran_for >= Duration::from_secs(60) {
             self.failures = 0;
@@ -127,7 +124,7 @@ mod tests {
 
     #[test]
     fn backoff_doubles_to_a_minute_and_resets_after_a_long_run() {
-        let mut backoff = Backoff::new();
+        let mut backoff = Backoff::default();
         let short = Duration::from_secs(1);
         let waits: Vec<u64> = (0..8).map(|_| backoff.next(short).as_secs()).collect();
         assert_eq!(waits, vec![1, 2, 4, 8, 16, 32, 60, 60]);
