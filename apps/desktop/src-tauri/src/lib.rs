@@ -903,6 +903,7 @@ pub fn run() {
             scoped_commands::scoped_sidebar_threads,
             scoped_commands::scoped_start_thread,
             scoped_commands::scoped_thread_messages,
+            scoped_commands::scoped_thread_summary,
             scoped_commands::scoped_update_thread,
             scoped_commands::scoped_unpin_message,
             scoped_commands::scoped_pinned_messages,

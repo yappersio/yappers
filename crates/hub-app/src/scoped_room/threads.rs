@@ -102,6 +102,9 @@ pub struct ScopedThreadSummary {
     /// [`MAX_SCOPED_THREAD_UNREAD`]; 0 for a thread the reader does not
     /// follow.
     pub unread: u32,
+    /// The signed time of the newest thread message this device read, if
+    /// any: what a thread mention's inbox item clears against.
+    pub read_at_ms: Option<u64>,
     /// Whether the reader may rename, archive, lock or hide it.
     pub can_manage: bool,
 }
@@ -312,6 +315,7 @@ impl ScopedRoomUseCases {
             last_activity_ms,
             last_message,
             unread,
+            read_at_ms: local.read.map(|(at, _)| at),
             can_manage,
         })
     }
@@ -359,6 +363,36 @@ impl ScopedRoomUseCases {
             }
         }
         Ok(summaries)
+    }
+
+    /// The one thread whose messages name `anchor` in `channel_id`, with its
+    /// last message's preview: what a thread notification reads, in O(1).
+    /// `Ok(None)` when no thread stands on it here, or the local account may
+    /// not see it (hidden by a moderator and it does not manage threads).
+    /// Refused like [`Self::messages`].
+    pub fn thread_summary_of(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        anchor: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<Option<ScopedThreadSummary>, ScopedProjectionError> {
+        let (local_account_id, state, _history) = self.message_reading(room_id, channel_id)?;
+        let Some(thread) = state.thread_of_anchor(channel_id, anchor) else {
+            return Ok(None);
+        };
+        let topic = index::channel_topic(room_id, channel_id)?;
+        let summary = self.thread_summary(
+            Some(device),
+            room_id,
+            &state,
+            local_account_id,
+            topic,
+            thread,
+            now_ms,
+        )?;
+        Ok((!summary.hidden || summary.can_manage).then_some(summary))
     }
 
     /// The threads of `channel_id` the local account may list: each anchor's

@@ -927,3 +927,99 @@ fn the_main_timeline_reads_past_many_thread_messages_to_fill_a_page() {
         Some(60)
     );
 }
+
+/// The thread activities `account` publishes as it takes in `from`'s channel
+/// and derives it.
+fn thread_activity(
+    from: &TestAccount,
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<(RoomOperationId, bool)> {
+    let mut invalidations = account.app.subscribe_state_invalidations();
+    catch_up(from, account, room_id, channel_id);
+    let chunk = account
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(account.device(), room_id)
+        .expect("run a worker transaction");
+    super::derived::publish_thread_notices(&account.app, room_id, &chunk.thread_notices);
+    let mut seen = Vec::new();
+    while let Ok(invalidation) = invalidations.try_recv() {
+        for scope in invalidation.scopes.as_ref() {
+            if let crate::StateInvalidationScope::SpaceThreadActivity {
+                channel_id: activity_channel,
+                thread,
+                mention,
+                ..
+            } = *scope
+            {
+                assert_eq!(activity_channel, channel_id);
+                seen.push((thread, mention));
+            }
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_followed_thread_raises_one_activity_per_new_message_and_a_left_one_none() {
+    let owner = TestAccount::create("threads-activity-owner");
+    let member = TestAccount::create("threads-activity-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 10_000);
+    let anchor = send(&owner, room_id, channel_id, "topic", None, None, 10_100).unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .create_thread(owner.device(), room_id, channel_id, anchor, "Watch", 10_150)
+        .unwrap();
+    catch_up(&owner, &member, room_id, channel_id);
+    let member_rooms = member.app.scoped_rooms();
+    member_rooms
+        .set_thread_following(room_id, anchor, true)
+        .unwrap();
+    send(
+        &owner,
+        room_id,
+        channel_id,
+        "news",
+        None,
+        Some(anchor),
+        10_200,
+    )
+    .unwrap();
+    assert_eq!(
+        thread_activity(&owner, &member, room_id, channel_id),
+        vec![(anchor, false)]
+    );
+    // The same message again raises nothing; one the member left raises none.
+    assert!(thread_activity(&owner, &member, room_id, channel_id).is_empty());
+    member_rooms
+        .set_thread_following(room_id, anchor, false)
+        .unwrap();
+    send(
+        &owner,
+        room_id,
+        channel_id,
+        "more",
+        None,
+        Some(anchor),
+        10_300,
+    )
+    .unwrap();
+    assert!(thread_activity(&owner, &member, room_id, channel_id).is_empty());
+    // The author's own messages never raise one on its own device.
+    let mut own = owner.app.subscribe_state_invalidations();
+    let chunk = owner
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(owner.device(), room_id)
+        .unwrap();
+    assert!(chunk.thread_notices.is_empty());
+    while let Ok(invalidation) = own.try_recv() {
+        assert!(!invalidation.scopes.as_ref().iter().any(|scope| matches!(
+            scope,
+            crate::StateInvalidationScope::SpaceThreadActivity { .. }
+        )));
+    }
+}

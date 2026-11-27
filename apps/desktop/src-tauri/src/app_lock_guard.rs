@@ -411,6 +411,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_sidebar_threads",
     "scoped_start_thread",
     "scoped_thread_messages",
+    "scoped_thread_summary",
     "scoped_update_thread",
     "scoped_preview_attachment",
     "scoped_preview_join",

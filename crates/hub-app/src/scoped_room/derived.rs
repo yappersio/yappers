@@ -396,7 +396,7 @@ fn plan_thread(
     created_at_ms: u64,
     thread: Option<Option<RoomOperationId>>,
     mentions_reader: bool,
-) -> Result<(), ScopedRoomError> {
+) -> Result<Option<RoomOperationId>, ScopedRoomError> {
     let of_key = thread_of_key(target);
     let known = match rows.get(Table::ThreadOf, &of_key)? {
         Some(raw) if raw.len() == 72 => Some(RoomOperationId::from_bytes(id_at(&raw, 32)?)),
@@ -407,7 +407,7 @@ fn plan_thread(
     let thread = match (thread, known) {
         // Forgotten: the row stays filed under the thread it is known in.
         (None, Some(known)) => known,
-        (None, None) | (Some(None), None) => return Ok(()),
+        (None, None) | (Some(None), None) => return Ok(None),
         // The create decides once: a later revision never moves it.
         (Some(_), Some(known)) => known,
         (Some(Some(thread)), None) => {
@@ -428,7 +428,7 @@ fn plan_thread(
     };
     let mention_news = counts && mentions_reader && !mentioned;
     if filed == counts && !mention_news {
-        return Ok(());
+        return Ok(None);
     }
     if filed == counts {
         planned.put(
@@ -436,7 +436,7 @@ fn plan_thread(
             &count_key,
             encode_thread_count(count, true),
         );
-        return Ok(());
+        return Ok(None);
     }
     if counts {
         planned.put(Table::ThreadMessages, &filed_key, Vec::new());
@@ -462,7 +462,9 @@ fn plan_thread(
             ),
         }
     }
-    Ok(())
+    // A message first filed here is news; a re-filing after an edit or a
+    // restored standing is not.
+    Ok((counts && known.is_none()).then_some(thread))
 }
 
 /// A [`thread_counts_key`] row's value: the thread's message count, and
@@ -484,9 +486,30 @@ fn encode_thread_count(count: u32, mentioned: bool) -> Vec<u8> {
 /// Derived-row writes planned against a batch's rows and written only once
 /// every read they rest on succeeded, so a failure leaves no partial rows.
 #[derive(Default)]
-pub(super) struct PlannedRows(Vec<(Table, Vec<u8>, Option<Vec<u8>>)>, bool);
+pub(super) struct PlannedRows(
+    Vec<(Table, Vec<u8>, Option<Vec<u8>>)>,
+    bool,
+    Vec<ThreadNotice>,
+);
+
+/// docs/design/threads.md: a thread message of another account first filed
+/// here, in a thread the local account follows or naming it: what the
+/// thread's notification watcher reads, once the transaction that filed it
+/// commits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ThreadNotice {
+    pub(super) channel_id: RoomChannelId,
+    pub(super) thread: RoomOperationId,
+    /// The message mentions the local account, by name or by a role it holds.
+    pub(super) mention: bool,
+}
 
 impl PlannedRows {
+    /// The thread notices this plan raises.
+    pub(super) fn thread_notices(&self) -> &[ThreadNotice] {
+        &self.2
+    }
+
     /// B5: the plan notes a new mention of the local account, which the channel's invalidation
     /// then says (`StateInvalidationScope::SpaceChannelMention`).
     pub(super) fn mentions_reader(&self) -> bool {
@@ -720,6 +743,8 @@ struct Worker<'a> {
     channels: BTreeSet<RoomChannelId>,
     /// B5: the channels in which it found a new mention of the local account.
     mentioned: BTreeSet<RoomChannelId>,
+    /// docs/design/threads.md: the thread notices it raised.
+    thread_notices: Vec<ThreadNotice>,
     governance: Option<Arc<GovernanceState>>,
 }
 
@@ -1090,6 +1115,8 @@ impl Worker<'_> {
                 if planned.mentions_reader() {
                     self.mentioned.insert(item.channel_id);
                 }
+                self.thread_notices
+                    .extend(planned.thread_notices().iter().copied());
                 planned.apply(self.batch.rows());
                 self.channels.insert(item.channel_id);
             }
@@ -1223,7 +1250,7 @@ pub(super) fn plan_revision(
         }
         // The message counts; a body that does not open names no thread.
         let thread = Some(body.and_then(|body| body.payload.thread_of(item.target)));
-        plan_thread(
+        let arrived = plan_thread(
             batch.rows(),
             &mut planned,
             item.topic,
@@ -1232,6 +1259,18 @@ pub(super) fn plan_revision(
             thread,
             mention == Mention::Named,
         )?;
+        if let Some(thread) = arrived
+            && item.account_id != names.local_account_id
+        {
+            let mention = mention != Mention::None;
+            if mention || batch.follows_thread(names.local_account_id, item.channel_id, thread)? {
+                planned.2.push(ThreadNotice {
+                    channel_id: item.channel_id,
+                    thread,
+                    mention,
+                });
+            }
+        }
     }
     Ok(planned)
 }
@@ -1564,6 +1603,7 @@ impl ScopedRoomUseCases {
                 emptied: false,
                 channels: BTreeSet::new(),
                 mentioned: BTreeSet::new(),
+                thread_notices: Vec::new(),
                 permissions_settled: false,
             });
         }
@@ -1573,6 +1613,7 @@ impl ScopedRoomUseCases {
                 emptied: false,
                 channels: permissions.channels,
                 mentioned: BTreeSet::new(),
+                thread_notices: Vec::new(),
                 permissions_settled: false,
             });
         }
@@ -1588,6 +1629,7 @@ impl ScopedRoomUseCases {
             items: 0,
             channels: BTreeSet::new(),
             mentioned: BTreeSet::new(),
+            thread_notices: Vec::new(),
             governance: None,
         };
         let emptied = worker.run(derive_chunk_items(&self.app))?;
@@ -1598,6 +1640,7 @@ impl ScopedRoomUseCases {
             .note_derive(worker.items);
         let mut channels = std::mem::take(&mut worker.channels);
         let mentioned = std::mem::take(&mut worker.mentioned);
+        let thread_notices = std::mem::take(&mut worker.thread_notices);
         channels.extend(permissions.channels);
         // PERF1: derived rows do not wait for the disk, as a relayed
         // admission does not: a crash that loses this commit brings back
@@ -1608,6 +1651,7 @@ impl ScopedRoomUseCases {
             emptied,
             channels,
             mentioned,
+            thread_notices,
             permissions_settled,
         })
     }
@@ -1624,6 +1668,8 @@ pub(super) struct DecryptChunk {
     pub(super) channels: BTreeSet<RoomChannelId>,
     /// B5: those of them in which it found a new mention of the local account.
     pub(super) mentioned: BTreeSet<RoomChannelId>,
+    /// docs/design/threads.md: the thread notices it raised.
+    pub(super) thread_notices: Vec<ThreadNotice>,
     /// It cleared the room's last permission marker: the pending buffer is
     /// judged again at once.
     pub(super) permissions_settled: bool,
@@ -1673,6 +1719,38 @@ pub(super) fn publish_channels(
             );
             std::iter::once(channel).chain(mention)
         })
+        .collect();
+    for chunk in scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
+        let _ = app.publish_state_invalidation(local_account_id, chunk.iter().copied());
+    }
+}
+
+/// Publishes one `SpaceThreadActivity` per thread among `notices`, mention
+/// winning (docs/design/threads.md): what the followed-thread notification
+/// watcher reads, without scanning any list.
+pub(super) fn publish_thread_notices(app: &HubApp, room_id: RoomId, notices: &[ThreadNotice]) {
+    if notices.is_empty() {
+        return;
+    }
+    let Ok(local_account_id) = app.scoped_room_runtime.local_account_id(app.store()) else {
+        return;
+    };
+    let mut threads: BTreeMap<(RoomChannelId, RoomOperationId), bool> = BTreeMap::new();
+    for notice in notices {
+        *threads
+            .entry((notice.channel_id, notice.thread))
+            .or_default() |= notice.mention;
+    }
+    let scopes: Vec<StateInvalidationScope> = threads
+        .into_iter()
+        .map(
+            |((channel_id, thread), mention)| StateInvalidationScope::SpaceThreadActivity {
+                room_id,
+                channel_id,
+                thread,
+                mention,
+            },
+        )
         .collect();
     for chunk in scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
         let _ = app.publish_state_invalidation(local_account_id, chunk.iter().copied());
@@ -1811,6 +1889,7 @@ async fn work_room(
                     // wake defers it.
                     Ok(Ok(Some(chunk))) => {
                         publish_channels(&app, room_id, &chunk.channels, &chunk.mentioned);
+                        publish_thread_notices(&app, room_id, &chunk.thread_notices);
                         if chunk.permissions_settled {
                             super::admission::arm_trailing_sweep(&app, room_id);
                         }

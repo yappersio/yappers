@@ -258,6 +258,7 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ("scoped_sidebar_threads", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_start_thread", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_thread_messages", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_thread_summary", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_update_thread", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_unpin_message", TargetSpec::Field("spaceId", ROOM)),
     (

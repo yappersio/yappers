@@ -2408,6 +2408,7 @@ impl ScopedRoomUseCases {
         // their own; their channels are invalidated once it commits, as the
         // worker's would be.
         let mut mentioned_channels = BTreeSet::new();
+        let mut thread_notices = Vec::new();
         let folded_channels = index_batch.derive_folded(
             |digest| {
                 committed_digests
@@ -2417,6 +2418,7 @@ impl ScopedRoomUseCases {
                     .map(|object| object.ciphertext.as_slice())
             },
             &mut mentioned_channels,
+            &mut thread_notices,
         )?;
         arriving_channels.extend(folded_channels);
         #[cfg(any(test, feature = "swarm-hooks"))]
@@ -2726,6 +2728,7 @@ impl ScopedRoomUseCases {
             // rejected publishes nothing (see the callee's own doc).
             self.publish_admission_invalidations(room_id, &newly_admitted);
             derived::publish_channels(&self.app, room_id, &arriving_channels, &mentioned_channels);
+            derived::publish_thread_notices(&self.app, room_id, &thread_notices);
             // ADR 0055 plan slice S37d: the local account's membership
             // admitted here for the first time records how this device came
             // to hold the Space.

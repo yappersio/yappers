@@ -85,6 +85,16 @@ pub(crate) enum InvalidationScope {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         mentions_reader: bool,
     },
+    /// docs/design/threads.md: a message of another account arrived in a
+    /// thread the reader follows, or it mentions the reader (`mention`, sent
+    /// only when true).
+    SpaceThread {
+        space_id: String,
+        channel_id: String,
+        thread: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        mention: bool,
+    },
     /// Plan slice S44f: who of the Space's members is online, or an offline
     /// member's last seen, changed.
     SpacePresence {
@@ -680,6 +690,17 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         StateInvalidationScope::Mirror => InvalidationScope::Mirror,
         StateInvalidationScope::BackupBuddies => InvalidationScope::Account,
         StateInvalidationScope::ContactProfiles => InvalidationScope::Account,
+        StateInvalidationScope::SpaceThreadActivity {
+            room_id,
+            channel_id,
+            thread,
+            mention,
+        } => InvalidationScope::SpaceThread {
+            space_id: encode_id(room_id.as_bytes()),
+            channel_id: encode_id(channel_id.as_bytes()),
+            thread: encode_id(thread.as_bytes()),
+            mention,
+        },
         // Folded per Space, and per channel, by `InvalidationBatch::prepare_for`.
         StateInvalidationScope::SpaceMemberProfile { .. }
         | StateInvalidationScope::SpaceMember { .. }

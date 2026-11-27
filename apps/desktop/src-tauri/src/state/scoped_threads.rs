@@ -58,6 +58,7 @@ pub struct ScopedThreadSummaryDto {
     last_activity_ms: u64,
     last_message: Option<ScopedThreadLastMessageDto>,
     unread: u32,
+    read_at_ms: Option<u64>,
     can_manage: bool,
 }
 
@@ -106,6 +107,7 @@ pub(super) fn scoped_thread_summary_dto(summary: ScopedThreadSummary) -> ScopedT
             preview: last.preview,
         }),
         unread: summary.unread,
+        read_at_ms: summary.read_at_ms,
         can_manage: summary.can_manage,
     }
 }
@@ -194,6 +196,35 @@ impl DesktopState {
             .into_iter()
             .map(scoped_thread_summary_dto)
             .collect())
+    }
+
+    /// One thread's summary, with its last message's preview; `None` when
+    /// no thread stands on `anchor` here or the reader may not see it.
+    pub async fn scoped_thread_summary(
+        &self,
+        space_id: String,
+        channel_id: String,
+        anchor: String,
+    ) -> Result<Option<ScopedThreadSummaryDto>, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let anchor = parse_scoped_operation_id(&anchor)?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_read(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().thread_summary_of(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                anchor,
+                now,
+            )
+        });
+        Ok(result
+            .map_err(map_scoped_projection_error)?
+            .map(scoped_thread_summary_dto))
     }
 
     /// The sidebar's thread rows of a Space.

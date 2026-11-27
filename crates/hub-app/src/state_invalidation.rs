@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use hub_core::ids::{AccountId, DeliveryId, DeviceId, RoomChannelId, RoomId};
+use hub_core::ids::{AccountId, DeliveryId, DeviceId, RoomChannelId, RoomId, RoomOperationId};
 use tokio::sync::broadcast;
 
 pub const MAX_STATE_INVALIDATION_SCOPES: usize = 16;
@@ -76,6 +76,15 @@ pub enum StateInvalidationScope {
     SpaceChannelMention {
         room_id: RoomId,
         channel_id: RoomChannelId,
+    },
+    /// docs/design/threads.md: a message of another account arrived in the
+    /// thread `thread` names, which the local account follows or the message
+    /// mentions it: what the followed-thread notification watcher reads.
+    SpaceThreadActivity {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        thread: RoomOperationId,
+        mention: bool,
     },
     /// Plan slice S44e: who of the Space's members is online, or an offline
     /// member's last seen, changed; at most once per second per Space.

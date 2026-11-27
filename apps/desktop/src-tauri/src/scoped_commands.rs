@@ -816,3 +816,16 @@ pub fn scoped_mark_thread_read(
         .scoped_mark_thread_read(space_id, channel_id, anchor)
         .map_err(Into::into)
 }
+
+#[tauri::command]
+pub async fn scoped_thread_summary(
+    space_id: String,
+    channel_id: String,
+    anchor: String,
+    state: Active,
+) -> Result<Option<crate::state::ScopedThreadSummaryDto>, CommandError> {
+    state
+        .scoped_thread_summary(space_id, channel_id, anchor)
+        .await
+        .map_err(Into::into)
+}

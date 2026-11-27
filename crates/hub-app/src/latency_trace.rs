@@ -134,6 +134,9 @@ impl fmt::Display for Scopes<'_> {
                 StateInvalidationScope::SpaceChannelMention { channel_id, .. } => {
                     write!(formatter, "mention:{}", Short(channel_id.as_bytes()))?;
                 }
+                StateInvalidationScope::SpaceThreadActivity { thread, .. } => {
+                    write!(formatter, "thread:{}", Short(thread.as_bytes()))?;
+                }
                 StateInvalidationScope::SpacePresence { room_id } => {
                     write!(formatter, "spacePresence:{}", Short(room_id.as_bytes()))?;
                 }

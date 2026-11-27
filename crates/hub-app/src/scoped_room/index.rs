@@ -2292,6 +2292,44 @@ impl<'a> IndexBatch<'a> {
 
     /// The local account's name and current role names, read once per batch
     /// and matched against every derived message's text (`derived::plan_revision`).
+    /// docs/design/threads.md: whether `account` follows the thread `thread`
+    /// names in `channel_id`: it joined it, or neither joined nor left it and
+    /// started it or was named in it. A thread message's arrival reads this
+    /// once, in O(1).
+    pub(super) fn follows_thread(
+        &mut self,
+        account: AccountId,
+        channel_id: RoomChannelId,
+        thread: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let local = self
+            .app
+            .store()
+            .thread_local_state()
+            .get(account, self.room_id, thread);
+        Ok(match local.follow {
+            hub_store::ThreadFollow::Joined => true,
+            hub_store::ThreadFollow::Left => false,
+            hub_store::ThreadFollow::Unset => {
+                let state = self.state()?;
+                let started = state
+                    .thread_of_anchor(channel_id, thread)
+                    .is_some_and(|record| record.creator == account);
+                let topic = channel_topic(self.room_id, channel_id)?;
+                let named = self
+                    .rows
+                    .get(
+                        Table::ThreadCounts,
+                        &hub_store::thread_counts_key(topic, thread),
+                    )?
+                    .map(|raw| derived::thread_count_value(&raw))
+                    .transpose()?
+                    .is_some_and(|(_, mentioned)| mentioned);
+                started || named
+            }
+        })
+    }
+
     pub(super) fn mention_names(&mut self) -> Result<Arc<derived::MentionNames>, ScopedRoomError> {
         if let Some(names) = &self.mention_names {
             return Ok(Arc::clone(names));
@@ -6258,6 +6296,7 @@ impl<'a> IndexBatch<'a> {
         &mut self,
         objects: impl Fn(ChannelObjectCommitmentDigest) -> Option<&'o [u8]>,
         mentioned: &mut BTreeSet<RoomChannelId>,
+        thread_notices: &mut Vec<derived::ThreadNotice>,
     ) -> Result<BTreeSet<RoomChannelId>, ScopedRoomError> {
         let mut channels = BTreeSet::new();
         let Some(folds) = self.folds.take() else {
@@ -6270,6 +6309,7 @@ impl<'a> IndexBatch<'a> {
                     if planned.mentions_reader() {
                         mentioned.insert(channel_id);
                     }
+                    thread_notices.extend(planned.thread_notices().iter().copied());
                     planned.apply(&mut self.rows);
                     channels.insert(channel_id);
                 }
