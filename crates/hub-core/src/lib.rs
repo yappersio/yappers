@@ -21,6 +21,7 @@ pub mod audience_key;
 pub mod audio;
 pub mod audio_media;
 pub mod audio_session;
+pub mod bot_owner;
 pub mod bounded;
 pub mod channel_epoch_key_grant;
 pub mod channel_key_epoch;

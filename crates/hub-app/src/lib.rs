@@ -6,6 +6,7 @@ extern crate self as hub_app;
 mod account_attachment_fetcher;
 mod account_backup;
 mod account_state_export;
+pub mod bot_owner;
 #[cfg(any(test, feature = "scale-lab"))]
 #[doc(hidden)]
 pub mod friend_test_support;
@@ -991,6 +992,10 @@ pub struct HubApp {
     /// Note 33, S3: an accepted mini app update reached the store or a sibling
     /// copy applied, so an open app view reads what is new.
     webxdc_updates: tokio::sync::broadcast::Sender<crate::webxdc::WebxdcUpdateNotice>,
+    /// Bot owners: the received bot-owner packets (`bot_owner`).
+    bot_owner_packets: tokio::sync::broadcast::Sender<crate::bot_owner::BotOwnerPacket>,
+    /// Bot owners: this account's owner side.
+    bot_owner: crate::bot_owner::OwnerBook,
     /// Note 33, S7: the mini app realtime channels this device joined.
     webxdc_realtime: webxdc_realtime::WebxdcRealtimeRegistry,
     /// Multi-account Seeder: set once, before any runtime starts, for an inactive account's
@@ -1207,6 +1212,11 @@ impl HubApp {
             store_audits: store_audits::DeferredStoreAudits::default(),
             message_clock: message_clock::MessageClock::default(),
             webxdc_updates: tokio::sync::broadcast::channel(crate::webxdc::WEBXDC_UPDATE_NOTICES).0,
+            bot_owner_packets: tokio::sync::broadcast::channel(
+                crate::bot_owner::BOT_OWNER_PACKET_BACKLOG,
+            )
+            .0,
+            bot_owner: crate::bot_owner::OwnerBook::default(),
             webxdc_realtime: webxdc_realtime::WebxdcRealtimeRegistry::default(),
             serving_only: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
