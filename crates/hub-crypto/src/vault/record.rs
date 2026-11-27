@@ -14,6 +14,9 @@ const MAX_DPAPI_BLOB_BYTES: usize = 4 * 1024;
 pub enum VaultRecordKind {
     Root,
     Device,
+    /// The install's data-at-rest key (see [`crate::data_at_rest`]); its record names the
+    /// fixed [`super::DATA_KEY_ACCOUNT`], not an account.
+    DataKey,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,6 +3,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     AccountMnemonic, DeviceKeyBundle, DeviceRecoveryMaterial, EntropySource, IrohEndpointSecret,
+    data_at_rest::DataAtRestKey,
     provider::{open_payload, seal_payload},
 };
 
@@ -10,8 +11,9 @@ use super::{
     android_keystore::{self, AndroidDekStore, AndroidWrappedDek, PreparedAlias},
     dpapi, password,
     payload::{
-        decode_device_session, decode_root_session, dpapi_entropy, encode_device_payload,
-        encode_root_payload, password_wrap_aad, payload_aad, validate_plaintext,
+        DATA_KEY_ACCOUNT, decode_data_key, decode_device_session, decode_root_session,
+        dpapi_entropy, encode_data_key, encode_device_payload, encode_root_payload,
+        password_wrap_aad, payload_aad, validate_plaintext,
     },
     record::{ProtectorRecord, VaultProtectorKind, VaultRecord, VaultRecordKind},
     types::{
@@ -1734,5 +1736,106 @@ impl RootVaultSession {
         entropy: &mut impl EntropySource,
     ) -> Result<VaultRecord, VaultError> {
         VaultRecord::seal_root_windows(&self.mnemonic, entropy)
+    }
+}
+
+/// The install's data-at-rest key, sealed by the platform keystore exactly as a device vault is
+/// (ADR 0066). The app password never seals it: the store opens before that password is asked
+/// for, and the app password keeps guarding the device keys.
+impl VaultRecord {
+    /// Seals `key` with this platform's keystore. Journal or write the record before
+    /// `publish()`, as for a device vault.
+    pub async fn prepare_data_key_platform_user_async(
+        key: &DataAtRestKey,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let plaintext = encode_data_key(key)?;
+        #[cfg(target_os = "android")]
+        {
+            let material = Self::prepare_android_material(
+                VaultRecordKind::DataKey,
+                DATA_KEY_ACCOUNT,
+                plaintext.as_ref(),
+                entropy,
+            )?;
+            drop(plaintext);
+            android_keystore::blocking(android_keystore::system_store()?, move |store| {
+                Self::finish_android(material, store)
+            })
+            .await
+        }
+        #[cfg(windows)]
+        {
+            Self::seal_windows_raw(
+                VaultRecordKind::DataKey,
+                DATA_KEY_ACCOUNT,
+                plaintext.as_ref(),
+                entropy,
+            )
+            .map(|record| PreparedPlatformVaultRecord {
+                record,
+                dek: None,
+                android_alias: None,
+            })
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Self::prepare_external_raw(
+                VaultRecordKind::DataKey,
+                DATA_KEY_ACCOUNT,
+                plaintext.as_ref(),
+                entropy,
+                VaultProtectorKind::LinuxSecretService,
+            )
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            Self::prepare_external_raw(
+                VaultRecordKind::DataKey,
+                DATA_KEY_ACCOUNT,
+                plaintext.as_ref(),
+                entropy,
+                VaultProtectorKind::MacOsUserKeychain,
+            )
+        }
+        #[cfg(not(any(
+            windows,
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android"
+        )))]
+        {
+            let _ = (plaintext, entropy);
+            Err(VaultError::ProtectorUnavailable)
+        }
+    }
+
+    /// Opens the data-at-rest key this record seals with this platform's keystore.
+    pub async fn unlock_data_key_platform_user(&self) -> Result<DataAtRestKey, VaultError> {
+        self.require_kind(VaultRecordKind::DataKey)?;
+        #[cfg(target_os = "android")]
+        let plaintext = {
+            let record = self.clone();
+            android_keystore::blocking(android_keystore::system_store()?, move |store| {
+                record.unlock_android_raw_with(store.as_ref())
+            })
+            .await?
+        };
+        #[cfg(windows)]
+        let plaintext = self.unlock_windows_raw()?;
+        #[cfg(target_os = "linux")]
+        let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let plaintext = self.unlock_macos_raw_with(&SYSTEM_DEK_STORE).await?;
+        #[cfg(not(any(
+            windows,
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android"
+        )))]
+        let plaintext: Zeroizing<Vec<u8>> = return Err(VaultError::ProtectorUnavailable);
+        decode_data_key(self.account_id, &plaintext)
     }
 }

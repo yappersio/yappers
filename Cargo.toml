@@ -30,6 +30,7 @@ rust-version = "1.91"
 
 [workspace.dependencies]
 aho-corasick = "=1.1.4"
+aes = "=0.8.4"
 automerge = { version = "=0.10.0", default-features = false }
 audioadapter-buffers = "=4.0.0"
 axum = { version = "=0.8.4", default-features = false, features = ["http1", "tokio"] }
@@ -72,6 +73,7 @@ thiserror = "=2.0.18"
 time = { version = "=0.3.53", default-features = false }
 tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "=0.7.18", features = ["io-util"] }
+xts-mode = { version = "=0.5.1", default-features = false }
 toml = { version = "=1.1.2", default-features = false, features = ["parse", "serde", "std"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt", "env-filter"] }
@@ -107,8 +109,10 @@ debug = "line-tables-only"
 opt-level = 3
 debug = false
 
-# iroh-blobs 0.103.1 with one local change: each store's own tokio runtime runs a small fixed
+# iroh-blobs 0.103.1 with two local changes: each store's own tokio runtime runs a small fixed
 # worker count (`STORE_RUNTIME_WORKERS`) instead of one per CPU, so every seeded account's store
-# costs two threads, not 32 (real-network rank 41). The crate offers no way to pass a runtime.
+# costs two threads, not 32 (real-network rank 41); and `Options::meta_db` lets the embedder open
+# the metadata database with its own (encrypted, ADR 0066) redb backend. The crate offers no way
+# to pass a runtime or a backend.
 [patch.crates-io]
 iroh-blobs = { path = "vendor/iroh-blobs" }
