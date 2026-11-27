@@ -286,8 +286,8 @@ open_kind!(
     // AutoMod (2026-11-27): the link filter, mention limit and spam rules
     // beside the word filter, in SPACE_GOVERNANCE. Even codes: an older build
     // stores them without effect and keeps its full history.
-    AUTOMOD_SET = 66,
-    AUTOMOD_LINK_DOMAINS_SET = 68
+    AUTOMOD_SET = 72,
+    AUTOMOD_LINK_DOMAINS_SET = 74
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the

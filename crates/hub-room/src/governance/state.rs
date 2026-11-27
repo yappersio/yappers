@@ -691,8 +691,8 @@ mod row {
     pub(super) const DESCRIPTION: u8 = 21;
     pub(super) const INFRASTRUCTURE: u8 = 22;
     pub(super) const JOIN_LINK: u8 = 20;
-    pub(super) const AUTOMOD_SETTINGS: u8 = 23;
-    pub(super) const AUTOMOD_DOMAIN_PAGE: u8 = 24;
+    pub(super) const AUTOMOD_SETTINGS: u8 = 25;
+    pub(super) const AUTOMOD_DOMAIN_PAGE: u8 = 26;
     // A channel checkpoint's rows (slice SC5).
     pub(super) const CHANNEL: u8 = 32;
     pub(super) const PLACEMENT: u8 = 33;

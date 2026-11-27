@@ -723,7 +723,7 @@ pub const ROOM_AUTOMOD_EXEMPT_ROLES: usize = 8;
 /// is on: a product bound, checked where the setting is written.
 pub const ROOM_AUTOMOD_MAX_MENTIONS: u8 = 50;
 /// The most repeated copies of one text the repeat rule counts.
-pub const ROOM_AUTOMOD_MAX_REPEAT_COUNT: u8 = 20;
+pub const ROOM_AUTOMOD_MAX_REPEAT_COUNT: u8 = 10;
 /// The longest repeat window, in seconds.
 pub const ROOM_AUTOMOD_MAX_REPEAT_WINDOW_SECONDS: u16 = 300;
 /// The most messages the rate rule counts in its fixed ten-second window.

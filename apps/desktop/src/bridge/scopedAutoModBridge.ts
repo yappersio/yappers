@@ -49,7 +49,7 @@ export const SCOPED_AUTOMOD_MAX_EXEMPT_ROLES = 8;
 /** `AUTOMOD_MENTION_MAX`: the most distinct mentions a rule may cap. */
 export const SCOPED_AUTOMOD_MAX_MENTIONS = 50;
 /** `AUTOMOD_REPEAT_MAX`: the most copies the repeat rule counts. */
-export const SCOPED_AUTOMOD_MAX_REPEAT = 20;
+export const SCOPED_AUTOMOD_MAX_REPEAT = 10;
 /** `AUTOMOD_REPEAT_WINDOW_MAX_SECONDS`: the longest repeat window. */
 export const SCOPED_AUTOMOD_MAX_REPEAT_WINDOW_SECONDS = 300;
 /** `AUTOMOD_RATE_MAX`: the most messages the rate rule counts. */

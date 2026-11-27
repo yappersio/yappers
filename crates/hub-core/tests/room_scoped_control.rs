@@ -4075,12 +4075,12 @@ fn automod_controls_match_their_golden_vectors_at_their_exact_bounds() {
         (
             "automod_set",
             RoomScopedControlAction::automod_set(&automod_set()).unwrap(),
-            66,
+            72,
         ),
         (
             "automod_link_domains_set",
             RoomScopedControlAction::automod_link_domains_set(&automod_link_domains_set()).unwrap(),
-            68,
+            74,
         ),
     ];
     for (name, action, kind) in cases {
@@ -4204,7 +4204,7 @@ fn automod_controls_reject_malformed_bodies() {
             ..automod_set()
         },
         RoomAutoModSetAction {
-            repeat_count: 21,
+            repeat_count: 11,
             ..automod_set()
         },
         RoomAutoModSetAction {
