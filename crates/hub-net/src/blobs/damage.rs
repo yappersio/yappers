@@ -76,12 +76,17 @@ pub(super) async fn within_deadline<F: std::future::Future>(work: F) -> Option<F
 /// Opens Iroh Blobs' own database at `path` once with redb, repairing it after a crash as Iroh
 /// Blobs would, before Iroh Blobs opens it: Iroh Blobs' store actor dies on a damaged file
 /// without its load ever returning (HUNT-sync-1). A missing file is Iroh Blobs' to create.
-pub(super) async fn preflight_blob_database(path: PathBuf) -> Result<(), BlobStoreError> {
+pub(super) async fn preflight_blob_database(
+    path: PathBuf,
+    key: hub_crypto::DataAtRestKey,
+) -> Result<(), BlobStoreError> {
     open_bounded("blobs.db", "check the blob database", move || {
         if !path.exists() {
             return Ok(());
         }
-        drop(redb::Database::open(&path)?);
+        drop(super::open_encrypted_database(
+            &path, &key, "blobs.db", None,
+        )?);
         Ok(())
     })
     .await
