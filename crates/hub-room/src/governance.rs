@@ -343,9 +343,9 @@ pub(crate) use checkpoint::replaceable;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
 pub use state::{
-    BundleEpochStanding, GovernanceDenial, GovernanceJoinLink, GovernanceLossRecord,
-    GovernanceOwnershipOffer, GovernanceState, GovernanceWordFilterPart,
-    GovernanceWordFilterVersion,
+    BundleEpochStanding, GovernanceAutoModPart, GovernanceAutoModVersion, GovernanceDenial,
+    GovernanceJoinLink, GovernanceLossRecord, GovernanceOwnershipOffer, GovernanceState,
+    GovernanceWordFilterPart, GovernanceWordFilterVersion,
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;
@@ -707,6 +707,8 @@ pub(super) fn action_kind(
         Action::OwnershipOfferClosed(_) => "OwnershipOfferClosed",
         Action::WordFilterSet(_) => "WordFilterSet",
         Action::WordFilterEntriesSet(_) => "WordFilterEntriesSet",
+        Action::AutoModSet(_) => "AutoModSet",
+        Action::AutoModLinkDomainsSet(_) => "AutoModLinkDomainsSet",
         Action::MessageApproved(_) => "MessageApproved",
         Action::GovernanceCheckpoint(_) => "GovernanceCheckpoint",
         Action::SpaceEveryonePermissionsSet(_) => "SpaceEveryonePermissionsSet",

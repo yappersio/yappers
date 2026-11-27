@@ -251,6 +251,7 @@ describe("parseScopedMessage: review (test round 1, T34)", () => {
   const review = {
     revisionOperationId: REVISION_ID,
     entries: ["pills", "salak*"],
+    reasons: [],
     expiresAtMs: 1_737_604_800_000,
   };
 
@@ -261,6 +262,21 @@ describe("parseScopedMessage: review (test round 1, T34)", () => {
     });
     expect(held.review).toEqual(review);
     expect(parseScopedMessage(baseMessage({ kind: "deleted" })).review).toBeNull();
+  });
+
+  it("accepts an AutoMod reason with no word-filter entry", () => {
+    const automod = { ...review, entries: [], reasons: ["link", "rate"] };
+    const held = parseScopedMessage({
+      ...baseMessage(availableContent("a link", [])),
+      review: automod,
+    });
+    expect(held.review).toEqual(automod);
+    expect(() =>
+      parseScopedMessage({
+        ...baseMessage({ kind: "deleted" }),
+        review: { ...review, entries: [], reasons: [] },
+      }),
+    ).toThrow();
   });
 
   it("rejects a message missing the field or with a malformed review", () => {

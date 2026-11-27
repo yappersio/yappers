@@ -13,6 +13,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import type { ScopedAutoModReason } from "../../bridge/scopedAutoModBridge";
 import { scopedHeldMessages, type ScopedHeldMessage } from "../../bridge/scopedWordFilterBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
@@ -47,6 +48,7 @@ export interface QueueRow {
   body: string | null;
   createdAtMs: number;
   entries: readonly string[];
+  reasons: readonly ScopedAutoModReason[];
   expiresAtMs: number;
   canDelete: boolean;
   busy: "approving" | "deleting" | null;
@@ -80,6 +82,7 @@ export function queueRows(
     body: message.content.kind === "available" ? message.content.text : null,
     createdAtMs: message.createdAtMs,
     entries: message.review?.entries ?? [],
+    reasons: message.review?.reasons ?? [],
     expiresAtMs: message.review?.expiresAtMs ?? 0,
     canDelete: canDeleteHeld(message.authorAccountId, context.accountId, context.canDeleteOthers),
     busy: busy[message.createOperationId] ?? null,
@@ -292,11 +295,20 @@ export function ScopedReviewQueueView({
                             ),
                           )}
                     </p>
-                    <p data-scope="review-queue" data-part="matched" data-type="caption"
-                      className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-matched"
-                    >
-                      {text.queueMatched(entriesText(row.entries))}
-                    </p>
+                    {row.entries.length > 0 && (
+                      <p data-scope="review-queue" data-part="matched" data-type="caption"
+                        className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-matched"
+                      >
+                        {text.queueMatched(entriesText(row.entries))}
+                      </p>
+                    )}
+                    {row.reasons.length > 0 && (
+                      <p data-scope="review-queue" data-part="reason" data-type="caption"
+                        className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-reason"
+                      >
+                        {text.queueReasons(row.reasons.map((reason) => text.reasons[reason]).join(", "))}
+                      </p>
+                    )}
                     <p data-scope="review-queue" data-part="left" data-type="caption" data-numeric=""
                       className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-left"
                     >

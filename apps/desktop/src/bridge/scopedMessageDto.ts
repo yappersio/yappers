@@ -1,3 +1,7 @@
+import {
+  SCOPED_AUTOMOD_REASONS,
+  type ScopedAutoModReason,
+} from "./scopedAutoModBridge";
 import { BridgeValidationError } from "./commandErrors";
 import type { StickerPackRef } from "./backend";
 // The scoped message shape shared by every scoped surface that returns one
@@ -180,6 +184,7 @@ export interface ScopedMessageReply {
 export interface ScopedMessageReview {
   revisionOperationId: string;
   entries: string[];
+  reasons: ScopedAutoModReason[];
   expiresAtMs: number;
 }
 
@@ -547,17 +552,28 @@ function parseScopedMessageReply(value: unknown): ScopedMessageReply {
 
 function parseScopedMessageReview(value: unknown): ScopedMessageReview {
   const review = record(value, "Scoped message review");
-  exactKeys(review, ["revisionOperationId", "entries", "expiresAtMs"], "Scoped message review");
+  exactKeys(
+    review,
+    ["revisionOperationId", "entries", "reasons", "expiresAtMs"],
+    "Scoped message review",
+  );
   assertScopedId(review.revisionOperationId, "review revisionOperationId");
   const entries = array(review.entries, "Scoped message review entries").map((entry) => {
     assertNonEmptyString(entry, "Scoped message review entry");
     return entry;
   });
-  if (entries.length === 0) throw new BridgeValidationError("Scoped message review entries is invalid");
+  const reasons = array(review.reasons, "Scoped message review reasons").map((reason) => {
+    assertClosedValue(reason, SCOPED_AUTOMOD_REASONS, "Scoped message review reason");
+    return reason;
+  });
+  if (entries.length === 0 && reasons.length === 0) {
+    throw new BridgeValidationError("Scoped message review is invalid");
+  }
   assertSafeCount(review.expiresAtMs, "review expiresAtMs");
   return {
     revisionOperationId: review.revisionOperationId,
     entries,
+    reasons,
     expiresAtMs: review.expiresAtMs,
   };
 }

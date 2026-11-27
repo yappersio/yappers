@@ -27,29 +27,29 @@ function answering(check: ScopedOutgoingTextCheck) {
 
 describe("what the filter makes of an outgoing text", () => {
   it("asks about that text in that Space", async () => {
-    const check = answering({ blocked: [], held: [] });
+    const check = answering({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
     await screenOutgoingText(SPACE_ID, "hello", check);
     expect(check).toHaveBeenCalledWith(SPACE_ID, "hello");
   });
 
   it("is clear when nothing matched", async () => {
-    expect(await screenOutgoingText(SPACE_ID, "hello", answering({ blocked: [], held: [] }))).toEqual({
+    expect(await screenOutgoingText(SPACE_ID, "hello", answering({ blocked: [], held: [], blockedReasons: [], heldReasons: [] }))).toEqual({
       kind: "clear",
     });
   });
 
   it("names the entries that would hold it", async () => {
-    const verdict = await screenOutgoingText(SPACE_ID, "buy casino", answering({ blocked: [], held: ["casino"] }));
-    expect(verdict).toEqual({ kind: "held", entries: ["casino"] });
+    const verdict = await screenOutgoingText(SPACE_ID, "buy casino", answering({ blocked: [], held: ["casino"], blockedReasons: [], heldReasons: [] }));
+    expect(verdict).toEqual({ kind: "held", entries: ["casino"], reasons: [] });
   });
 
   it("names the entries that would refuse it, and refusing outranks holding", async () => {
     const verdict = await screenOutgoingText(
       SPACE_ID,
       "spam casino",
-      answering({ blocked: ["spam"], held: ["casino"] }),
+      answering({ blocked: ["spam"], held: ["casino"], blockedReasons: [], heldReasons: [] }),
     );
-    expect(verdict).toEqual({ kind: "blocked", entries: ["spam"] });
+    expect(verdict).toEqual({ kind: "blocked", entries: ["spam"], reasons: [] });
   });
 
   it("goes unchecked, never stopping the send, when the check cannot be made", async () => {
@@ -74,20 +74,20 @@ describe("the composer's screen", () => {
   }
 
   it("answers the verdict of the text it was given", async () => {
-    const screen = mount(answering({ blocked: ["spam"], held: [] }));
-    expect(await screen("spam")).toEqual({ kind: "blocked", entries: ["spam"] });
+    const screen = mount(answering({ blocked: ["spam"], held: [], blockedReasons: [], heldReasons: [] }));
+    expect(await screen("spam")).toEqual({ kind: "blocked", entries: ["spam"], reasons: [] });
   });
 
   it("answers busy while an earlier check is out, so a second Enter cannot send the text twice", async () => {
     const first = deferred<ScopedOutgoingTextCheck>();
-    const check = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ blocked: [], held: [] });
+    const check = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
     const screen = mount(check);
 
     const pending = screen("hello");
     expect(await screen("hello")).toBe("busy");
     expect(check).toHaveBeenCalledTimes(1);
 
-    first.resolve({ blocked: [], held: [] });
+    first.resolve({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
     expect(await pending).toEqual({ kind: "clear" });
     // Once the check has ended the next Enter is checked like the first.
     expect(await screen("hello")).toEqual({ kind: "clear" });
@@ -98,9 +98,9 @@ describe("the composer's screen", () => {
     const check = vi
       .fn()
       .mockRejectedValueOnce({ code: "scoped_network_unavailable" })
-      .mockResolvedValue({ blocked: [], held: ["casino"] });
+      .mockResolvedValue({ blocked: [], held: ["casino"], blockedReasons: [], heldReasons: [] });
     const screen = mount(check);
     expect(await screen("hello")).toEqual({ kind: "unchecked" });
-    expect(await screen("hello")).toEqual({ kind: "held", entries: ["casino"] });
+    expect(await screen("hello")).toEqual({ kind: "held", entries: ["casino"], reasons: [] });
   });
 });

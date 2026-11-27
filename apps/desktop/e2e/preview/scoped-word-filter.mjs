@@ -105,6 +105,19 @@ function masked(rule, text) {
 
 export function wordFilterHandlers(context, messages) {
   const rules = new Map();
+  const automodRules = new Map();
+  const AUTOMOD_OFF = {
+    linkMode: "off",
+    linkAction: "hold",
+    linkExemptRole: null,
+    linkDomains: [],
+    mentionLimit: 0,
+    mentionAction: "hold",
+    repeatCount: 0,
+    repeatWindowSeconds: 0,
+    rateCount: 0,
+    exemptRoles: [],
+  };
 
   function ruleOf(spaceId) {
     if (!rules.has(spaceId)) rules.set(spaceId, { entries: [], presets: [], holdDays: DEFAULT_HOLD_DAYS });
@@ -158,13 +171,19 @@ export function wordFilterHandlers(context, messages) {
 
   function screen(space, text) {
     const matches = matchesOf(ruleOf(space.spaceId), text);
-    return { blocked: labelsOf(matches, "block"), held: labelsOf(matches, "hold") };
+    return {
+      blocked: labelsOf(matches, "block"),
+      held: labelsOf(matches, "hold"),
+      blockedReasons: [],
+      heldReasons: [],
+    };
   }
 
   function holdMessage(space, message, entries) {
     message.review = {
       revisionOperationId: context.nextId("revision"),
       entries,
+      reasons: [],
       expiresAtMs: message.createdAtMs + ruleOf(space.spaceId).holdDays * DAY_MS,
     };
   }
@@ -218,6 +237,46 @@ export function wordFilterHandlers(context, messages) {
         presets: nextPresets.map((preset) => ({ ...preset })),
         holdDays: args.holdDays,
       });
+      if (operationIds.length > 0) context.invalidate(scope.space(space.spaceId));
+      return { operationIds };
+    },
+
+    scoped_automod(args) {
+      const space = context.memberSpace(args.spaceId);
+      const rule = automodRules.get(space.spaceId) ?? AUTOMOD_OFF;
+      return { ...rule, linkDomains: [...rule.linkDomains], exemptRoles: [...rule.exemptRoles], canModerate: canModerate(space) };
+    },
+
+    scoped_set_automod(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "moderate_messages");
+      const rule = args.rule ?? {};
+      if (
+        !["off", "blockAll", "allow", "block"].includes(rule.linkMode) ||
+        !["hold", "block"].includes(rule.linkAction) ||
+        !["hold", "block"].includes(rule.mentionAction) ||
+        !Array.isArray(rule.linkDomains) ||
+        rule.linkDomains.length > 200 ||
+        !Array.isArray(rule.exemptRoles) ||
+        rule.exemptRoles.length > 8
+      ) {
+        refuse("scoped_invalid_input");
+      }
+      const current = automodRules.get(space.spaceId) ?? AUTOMOD_OFF;
+      const next = {
+        linkMode: rule.linkMode,
+        linkAction: rule.linkAction,
+        linkExemptRole: rule.linkExemptRole ?? null,
+        linkDomains: [...rule.linkDomains].sort(),
+        mentionLimit: Number(rule.mentionLimit ?? 0),
+        mentionAction: rule.mentionAction,
+        repeatCount: Number(rule.repeatCount ?? 0),
+        repeatWindowSeconds: Number(rule.repeatWindowSeconds ?? 0),
+        rateCount: Number(rule.rateCount ?? 0),
+        exemptRoles: [...rule.exemptRoles].sort(),
+      };
+      automodRules.set(space.spaceId, next);
+      const operationIds = sameParts(current, next) ? [] : [context.nextId("automod")];
       if (operationIds.length > 0) context.invalidate(scope.space(space.spaceId));
       return { operationIds };
     },
@@ -301,7 +360,7 @@ export function wordFilterHandlers(context, messages) {
     // A send the filter blocks is refused whichever command it comes through; one it holds is sent held.
     async scoped_send_message(args) {
       const space = context.memberSpace(args.spaceId);
-      const verdict = typeof args.text === "string" ? screen(space, args.text) : { blocked: [], held: [] };
+      const verdict = typeof args.text === "string" ? screen(space, args.text) : { blocked: [], held: [], blockedReasons: [], heldReasons: [] };
       if (verdict.blocked.length > 0) refuse("scoped_word_filter_blocked");
       const sent = await messages.scoped_send_message(args);
       if (verdict.held.length > 0) {
@@ -314,7 +373,7 @@ export function wordFilterHandlers(context, messages) {
 
     async scoped_edit_message(args) {
       const space = context.memberSpace(args.spaceId);
-      const verdict = typeof args.text === "string" ? screen(space, args.text) : { blocked: [], held: [] };
+      const verdict = typeof args.text === "string" ? screen(space, args.text) : { blocked: [], held: [], blockedReasons: [], heldReasons: [] };
       if (verdict.blocked.length > 0) refuse("scoped_word_filter_blocked");
       const edited = await messages.scoped_edit_message(args);
       const channel = context.channel(space, args.channelId);

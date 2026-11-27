@@ -459,6 +459,9 @@ mod voice_soundboard;
 // and blocking by a signed Space rule every member enforces -- and its review
 // queue.
 mod word_filter;
+// AutoMod (2026-11-27): the link filter, mention limit and spam counters
+// beside the word filter, under the same signed Space governance.
+mod automod;
 // Bounded, opt-in fault-run metadata; absent from shipped builds.
 #[cfg(feature = "swarm-hooks")]
 mod sync_trace;
@@ -569,6 +572,11 @@ pub(crate) use space_directory::{
 // caller will need to name, so it is re-exported here and from this
 // crate's own root the same way `ScopedJoinError`/`ScopedSessionError`
 // already are.
+pub use automod::{
+    AUTOMOD_DOMAIN_MAX, AUTOMOD_EXEMPT_ROLES_MAX, AUTOMOD_MENTION_MAX, AUTOMOD_RATE_MAX,
+    AUTOMOD_REPEAT_MAX, AUTOMOD_REPEAT_WINDOW_MAX_SECONDS, ScopedAutoMod, ScopedAutoModReason,
+    ScopedAutoModRule, normalize_domain_input,
+};
 pub use session_runtime::{
     ScopedInviteRedemptionError, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
 };

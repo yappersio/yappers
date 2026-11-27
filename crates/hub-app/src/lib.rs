@@ -609,6 +609,13 @@ pub use scoped_room::{
     APP_REALTIME_INBOX_FRAMES, ScopedAppRealtimeChannel, ScopedAppRealtimeError,
 };
 pub use scoped_room::{
+    AUTOMOD_DOMAIN_MAX, AUTOMOD_EXEMPT_ROLES_MAX, AUTOMOD_MENTION_MAX, AUTOMOD_RATE_MAX,
+    AUTOMOD_REPEAT_MAX, AUTOMOD_REPEAT_WINDOW_MAX_SECONDS, MAX_SCOPED_HELD_MESSAGES,
+    SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedAutoMod, ScopedAutoModReason, ScopedAutoModRule,
+    ScopedHeldMessage, ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter,
+    ScopedWordFilterRule, normalize_domain_input,
+};
+pub use scoped_room::{
     AppCarryRequest, ChannelAppPin, ChannelAppPinRequest, ChannelAppSync, EstablishedScopedSession,
     JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
     MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS,
@@ -652,10 +659,6 @@ pub use scoped_room::{
     BlueprintBuilt, BlueprintCategory, BlueprintChannel, BlueprintChannelKind,
     BlueprintChannelPermissions, BlueprintMissing, BlueprintOverride, BlueprintPart, BlueprintRole,
     BlueprintTarget, SpaceBlueprint,
-};
-pub use scoped_room::{
-    MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
-    ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter, ScopedWordFilterRule,
 };
 pub use scoped_room::{
     ScopedAdmissionPending, ScopedAdmissionPendingReason, ScopedAdmissionRejectReason,

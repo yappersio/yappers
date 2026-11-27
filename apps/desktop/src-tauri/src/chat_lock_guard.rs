@@ -689,6 +689,14 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "word-filter settings and the caller's own draft only; no stored message.",
     ),
     (
+        "scoped_automod",
+        "AutoMod settings only; no message content.",
+    ),
+    (
+        "scoped_set_automod",
+        "AutoMod settings only; no message content.",
+    ),
+    (
         "screen_share_answer_draw",
         "the sharer's allow or decline of a draw request; no message content.",
     ),
@@ -1073,6 +1081,8 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_voice_set_noise_suppression",
     "scoped_voice_state",
     "scoped_word_filter",
+    "scoped_automod",
+    "scoped_set_automod",
     "screen_share_ack_frames",
     "screen_share_answer_draw",
     "screen_share_arm_capture",

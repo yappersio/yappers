@@ -90,7 +90,7 @@ describe("approveHeldMessageAction", () => {
       blockedAuthor: false,
       replyTo: null,
       review: reviewed
-        ? { revisionOperationId: REVISION_ID, entries: ["casino"], expiresAtMs: 9_000_000 }
+        ? { revisionOperationId: REVISION_ID, entries: ["casino"], reasons: [], expiresAtMs: 9_000_000 }
         : null,
     };
   }

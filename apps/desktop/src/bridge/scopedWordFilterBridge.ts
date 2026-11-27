@@ -29,6 +29,10 @@ import { BridgeValidationError } from "./commandErrors";
 
 import { invoke } from "@tauri-apps/api/core";
 
+import {
+  SCOPED_AUTOMOD_REASONS,
+  type ScopedAutoModReason,
+} from "./scopedAutoModBridge";
 import { parseScopedMessage, type ScopedMessage } from "./scopedMessageDto";
 import {
   array,
@@ -99,10 +103,12 @@ export interface ScopedHeldMessage {
   message: ScopedMessage;
 }
 
-/** What the filter makes of a text about to be sent now, by entry label: what refuses it, and what would hold it. */
+/** What the filter makes of a text about to be sent now, by entry label and AutoMod reason: what refuses it, and what would hold it. */
 export interface ScopedOutgoingTextCheck {
   blocked: string[];
   held: string[];
+  blockedReasons: ScopedAutoModReason[];
+  heldReasons: ScopedAutoModReason[];
 }
 
 /** The ids a filter write authored, one per part that changed: empty when nothing did. */
@@ -206,12 +212,31 @@ function parseLabels(value: unknown, field: string): string[] {
   });
 }
 
+function parseReasons(value: unknown, field: string): ScopedAutoModReason[] {
+  return array(value, field).map((reason) => {
+    assertClosedValue(reason, SCOPED_AUTOMOD_REASONS, field);
+    return reason;
+  });
+}
+
 function parseScopedOutgoingTextCheck(value: unknown): ScopedOutgoingTextCheck {
   const response = record(value, "Scoped outgoing text check");
-  exactKeys(response, ["blocked", "held"], "Scoped outgoing text check");
+  exactKeys(
+    response,
+    ["blocked", "held", "blockedReasons", "heldReasons"],
+    "Scoped outgoing text check",
+  );
   return {
     blocked: parseLabels(response.blocked, "Scoped outgoing text check blocked"),
     held: parseLabels(response.held, "Scoped outgoing text check held"),
+    blockedReasons: parseReasons(
+      response.blockedReasons,
+      "Scoped outgoing text check blockedReasons",
+    ),
+    heldReasons: parseReasons(
+      response.heldReasons,
+      "Scoped outgoing text check heldReasons",
+    ),
   };
 }
 

@@ -117,6 +117,13 @@ export const wordFilterMessages = {
     queueChannel: (name: string): string => `#${name}`,
     queueUnknownChannel: "um canal que você não pode ver",
     queueMatched: (entries: string): string => `Correspondência: ${entries}`,
+    queueReasons: (reasons: string): string => `Retido por: ${reasons}`,
+    reasons: {
+      link: "links",
+      mentions: "menções",
+      repeat: "texto repetido",
+      rate: "ritmo de mensagens",
+    },
     queueNotReadable: "Esta mensagem ainda não pode ser lida neste dispositivo.",
     queueCount: (count: number): string => {
       const plural = new Intl.PluralRules("pt-BR");

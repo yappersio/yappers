@@ -1,0 +1,69 @@
+//! Unit tests of AutoMod's pure rules (2026-11-27): URL normalisation and
+//! domain matching and the mention count. The spam rules read the index and
+//! are tested on real accounts (`word_filter`'s runtime tests).
+
+use hub_core::room_scoped_control::RoomAutoModLinkMode;
+
+use super::{
+    links::{domain_matches, normalise_domain, normalise_host, violates},
+    mentions,
+};
+
+#[test]
+fn urls_normalise_case_punycode_www_and_trailing_dots() {
+    assert_eq!(normalise_domain("WWW.Example.COM."), "example.com");
+    assert_eq!(normalise_domain("example.com."), "example.com");
+    assert_eq!(normalise_domain("B\u{fc}cher.DE"), "xn--bcher-kva.de");
+    assert_eq!(
+        normalise_host("https://WWW.B\u{fc}cher.DE./path?x=1").as_deref(),
+        Some("xn--bcher-kva.de")
+    );
+    assert_eq!(
+        normalise_host("(https://example.com/a).").as_deref(),
+        Some("example.com")
+    );
+    assert_eq!(
+        normalise_host("example.com:8080/x").as_deref(),
+        Some("example.com")
+    );
+    assert_eq!(normalise_host("mail@example.com"), None);
+    assert_eq!(normalise_host("not a link"), None);
+}
+
+#[test]
+fn a_listed_domain_covers_its_subdomains() {
+    assert!(domain_matches("example.com", "example.com"));
+    assert!(domain_matches("www.example.com", "example.com"));
+    assert!(domain_matches("a.b.example.com", "example.com"));
+    assert!(!domain_matches("example.com.evil", "example.com"));
+    assert!(!domain_matches("notexample.com", "example.com"));
+}
+
+#[test]
+fn link_modes_judge_the_normalised_hosts() {
+    let text = "see https://WWW.Example.com/x and www.spam.test";
+    assert!(!violates(RoomAutoModLinkMode::OFF, &[], text));
+    assert!(violates(RoomAutoModLinkMode::BLOCK_ALL, &[], text));
+    assert!(!violates(
+        RoomAutoModLinkMode::ALLOW,
+        &["example.com", "spam.test"],
+        text
+    ));
+    assert!(violates(RoomAutoModLinkMode::ALLOW, &["example.com"], text));
+    assert!(violates(RoomAutoModLinkMode::BLOCK, &["spam.test"], text));
+    assert!(!violates(
+        RoomAutoModLinkMode::BLOCK,
+        &["other.test"],
+        "www.example.com"
+    ));
+}
+
+#[test]
+fn mentions_count_each_distinct_name_once() {
+    assert_eq!(mentions::count("@ada @Grace @ada"), 2);
+    assert_eq!(mentions::count("@ada, @grace; @ada"), 2);
+    assert_eq!(mentions::count("mail@example.com"), 0);
+    assert_eq!(mentions::count("@a"), 0);
+    assert_eq!(mentions::count("@\u{130}pek @ipek"), 1);
+    assert_eq!(mentions::count("@ada-role @ada"), 2);
+}
