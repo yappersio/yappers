@@ -33,8 +33,9 @@ fn profile_bytes_stay_exact_and_the_avatar_ref_roundtrips_beside_unknown_fields(
 
     let mut referenced = profile();
     referenced.ext.small_avatar_ref = ProfileAvatarBlobRef::of(&[9; 400]);
-    // An unknown even field must survive alongside the newly understood photo reference.
-    let opaque: OpaqueExtensions = postcard::from_bytes(&[3, 6, 1, 9]).unwrap();
+    // An unknown even field must survive alongside the newly understood photo reference. Field 8:
+    // the profile's fields run to 6 (the bot command list reference).
+    let opaque: OpaqueExtensions = postcard::from_bytes(&[3, 8, 1, 9]).unwrap();
     referenced.ext.unknown = opaque.unknown;
     let encoded = encode_canonical_body(&referenced).unwrap();
     assert_eq!(
