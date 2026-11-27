@@ -420,8 +420,7 @@
   cursor: pointer;
 }
 
-.hub-sticker-info-trigger:focus-visible,
-.hub-sticker-add-picture:focus-visible {
+.hub-sticker-info-trigger:focus-visible {
   outline: 2px solid var(--hub-border-focus);
   outline-offset: 2px;
 }
@@ -454,7 +453,6 @@
   background: var(--hub-surface-content-muted);
   border: 1px dashed var(--hub-border-subtle);
   border-radius: var(--hub-radius-control);
-  cursor: pointer;
 }
 
 .hub-sticker-import-question,

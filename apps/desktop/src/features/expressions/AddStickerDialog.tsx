@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 
 import {
   expressionsDelete,
-  expressionsImport,
   expressionsStickerBytes,
+  expressionsStoreSticker,
   type ExpressionsSticker,
 } from "../../bridge/scopedExpressionsBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
@@ -11,11 +11,20 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
+import { PhotoCropDialog } from "../../shared/ui/photo/PhotoCropDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
 import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { stickerTitle, usePersonalStickers, type PersonalPack } from "./personalStickerStore";
 import { StickerImage, stickerSource, type StickerSource } from "./StickerImage";
+import {
+  STICKER_ACCEPT,
+  STICKER_CROP_SPEC,
+  STICKER_PICK_MAX_BYTES,
+  pictureKind,
+  rasterizeSvg,
+} from "./stickerPicture";
 
 const NEW_PACK = "new";
 
@@ -59,10 +68,11 @@ export function saveAddedSticker(
 }
 
 /**
- * Add sticker: pick a picture (the host fits it inside the 320 px square,
- * keeps its transparency and converts it into a sticker WebP within the
- * bounds), then name it, give it emoji and save it into a pack, or a new one.
- * Cancel deletes a converted file no pack holds.
+ * Add sticker: pick a picture with the WebView's own file input (desktop and
+ * phone alike); a still picture or an SVG is cropped square first
+ * (`stickerPicture.ts`), an animation goes as it is. The host converts it into
+ * a sticker WebP within the bounds. Then name it, give it emoji and save it
+ * into a pack, or a new one. Cancel deletes a converted file no pack holds.
  */
 export function AddStickerDialog({
   open,
@@ -83,6 +93,7 @@ export function AddStickerDialog({
   const [pack, setPack] = useState<string>(initialPackId ?? packs[0]?.id ?? NEW_PACK);
   const [newPackName, setNewPackName] = useState("");
   const [picking, setPicking] = useState(false);
+  const [cropping, setCropping] = useState<File | null>(null);
 
   useEffect(() => {
     if (sticker === null) return undefined;
@@ -113,13 +124,32 @@ export function AddStickerDialog({
     reset();
     onClose();
   };
-  const pick = async () => {
+  const failed = (error: unknown) =>
+    toast.show({ tone: "danger", title: commandErrorMessage(locale, commandErrorCode(error)), owner: "expressions" });
+  const store = async (bytes: Uint8Array) => {
+    const previous = sticker;
+    const stored = await expressionsStoreSticker(bytes);
+    const held = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === previous?.stickerId);
+    if (previous !== null && !held && previous.stickerId !== stored.stickerId) {
+      void expressionsDelete(previous.stickerId).catch(() => undefined);
+    }
+    setSticker(stored);
+  };
+  const pick = async (files: FileList) => {
+    const file = files[0];
+    if (file === undefined) return;
+    if (file.size === 0 || file.size > STICKER_PICK_MAX_BYTES) {
+      failed({ code: "sticker_too_large" });
+      return;
+    }
     setPicking(true);
     try {
-      const imported = await expressionsImport();
-      if (imported !== null) setSticker(imported);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const kind = pictureKind(file.name, file.type, bytes);
+      if (kind === "animated") await store(bytes);
+      else setCropping(kind === "svg" ? await rasterizeSvg(bytes) : file);
     } catch (error) {
-      toast.show({ tone: "danger", title: commandErrorMessage(locale, commandErrorCode(error)), owner: "expressions" });
+      failed(error);
     } finally {
       setPicking(false);
     }
@@ -161,9 +191,15 @@ export function AddStickerDialog({
       }
     >
       <div className="hub-sticker-add">
-        <button type="button" className="hub-sticker-add-picture" disabled={picking} onClick={() => void pick()}>
-          {picture === null ? <span>{text.addFlow.pick}</span> : <StickerImage source={picture} alt={title} />}
-        </button>
+        <div className="hub-sticker-add-picture">
+          {picture === null ? null : <StickerImage source={picture} alt={title} />}
+        </div>
+        <HubFileTrigger
+          label={text.addFlow.pick}
+          accept={STICKER_ACCEPT}
+          busy={picking}
+          onFiles={(files) => void pick(files)}
+        />
         <HubTextField
           aria-label={text.addFlow.name}
           placeholder={text.addFlow.name}
@@ -186,6 +222,24 @@ export function AddStickerDialog({
           />
         )}
       </div>
+      <PhotoCropDialog
+        open={cropping !== null}
+        file={cropping}
+        title={text.addFlow.title}
+        applyLabel={text.addFlow.save}
+        spec={STICKER_CROP_SPEC}
+        onApply={async (photo) => {
+          try {
+            await store(photo.bytes);
+            setCropping(null);
+            return { ok: true };
+          } catch (error) {
+            return { ok: false, message: commandErrorMessage(locale, commandErrorCode(error)) };
+          }
+        }}
+        onFileChange={(file) => setCropping(file)}
+        onClose={() => setCropping(null)}
+      />
     </HubDialog>
   );
 }
