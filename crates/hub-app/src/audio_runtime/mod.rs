@@ -40,15 +40,21 @@ pub use responder::{
 pub(crate) use ring_admission::{
     RingTargetsError, dm_call_current_authority, dm_call_ring_targets, prepare_ring,
 };
+#[cfg(feature = "swarm-hooks")]
+pub use screen_share::remote_control_swarm_probe;
 pub use screen_share::{
-    CameraEncoding, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame, EncoderTargets,
-    LiveShare, LiveViewer, LockStopped, PushOutcome, RelaySettings, ScreenShareError,
-    ScreenShareState, ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
-    ShareResolution, ShareSession, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
-    StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerEvent,
-    ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession, WatchStatus,
-    WatchTotals, camera_encodings,
+    CameraEncoding, ControlAvailability, ControlEnd, ControlPlatform, ControlStatus, Controls,
+    DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame, EncoderTargets, IdleSource,
+    InjectError, InjectEvent, InputInjector, LiveShare, LiveViewer, LockStopped, MonitorRect,
+    PushOutcome, RelaySettings, RemoteControl, ScreenShareError, ScreenShareState,
+    ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
+    ShareSession, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame, StreamInfo,
+    StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerEvent, ViewerFrame,
+    ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession, WatchStatus, WatchTotals,
+    WindowJudge, camera_encodings,
 };
+#[cfg(any(test, feature = "swarm-hooks"))]
+pub use screen_share::{FakeIdle, FakeInjector, FakeWindows};
 pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, VoiceLinkCarrier};
 pub use soundboard::{
     DEFAULT_SOUND_IDS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed,

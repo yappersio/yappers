@@ -508,7 +508,8 @@ async fn next_video_frame(watch: &mut WatchSession) -> ViewerFrame {
             | ViewerEvent::Notice(_)
             | ViewerEvent::Serving(_)
             | ViewerEvent::Draw(_)
-            | ViewerEvent::Stroke(_) => {}
+            | ViewerEvent::Stroke(_)
+            | ViewerEvent::Control(_) => {}
         }
     }
 }

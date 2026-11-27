@@ -189,9 +189,9 @@ use crate::{
     audio_runtime::{
         CallMode, ClaimStep, Directed, ForwardEvent, ForwardInbound, ForwarderElection,
         ForwardingPlan, ForwardingSettings, HomeCandidate, LinkRole, LiveAudioMediaControls,
-        LocalSpeech, ModeTracker, ScreenShareState, ShareScope, ShareScopeKey, SpaceLinkEnded,
-        SpaceLinkSetup, VoiceLinkCarrier, VoiceSpeaker, home_order, over_the_cap, relayed_slots,
-        reported_capacity, start_voice_session, voice_reserve, voice_upload_bps,
+        LocalSpeech, ModeTracker, RemoteControl, ScreenShareState, ShareScope, ShareScopeKey,
+        SpaceLinkEnded, SpaceLinkSetup, VoiceLinkCarrier, VoiceSpeaker, home_order, over_the_cap,
+        relayed_slots, reported_capacity, start_voice_session, voice_reserve, voice_upload_bps,
     },
 };
 
@@ -1463,6 +1463,7 @@ impl LinkManager {
                     voice_presence::set_streaming(&app, join_id, live);
                 }
             }),
+            control: Arc::new(RemoteControl::unsupported()),
         }
     }
 

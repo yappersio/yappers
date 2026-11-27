@@ -119,6 +119,31 @@ pub(super) fn watch_stop(track: &str, peer: &str, reason: &str) {
     tracing::info!(track, peer, reason, "media: unsubscribe");
 }
 
+/// Remote control started: the controller's tagged id, never a key, a text
+/// or a point.
+pub(super) fn control_start(peer: &str) {
+    tracing::info!(peer, "media: remote control start");
+}
+
+/// Remote control ended: the controller's tagged id and a closed reason.
+pub(super) fn control_stop(peer: &str, reason: &str) {
+    tracing::info!(peer, reason, "media: remote control stop");
+}
+
+/// A batch was skipped or cut for a closed reason: booleans only, never the
+/// event, its text, its key or its point.
+pub(super) fn control_injection_blocked(peer: &str, report: super::control::InjectReport) {
+    tracing::info!(
+        peer,
+        local_input = report.local_input,
+        app_window = report.app_window,
+        blocked_shortcut = report.blocked_shortcut,
+        elevated = report.elevated,
+        failed = report.failed,
+        "media: remote input skipped"
+    );
+}
+
 pub(super) fn refused(track: &str, peer: &str, reason: &str) {
     tracing::info!(track, peer, reason, "media: subscribe refused");
 }
