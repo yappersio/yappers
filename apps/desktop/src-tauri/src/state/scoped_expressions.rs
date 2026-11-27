@@ -31,12 +31,7 @@ use super::scoped_spaces::{
 };
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
-/// The account-local directory holding canonical sticker WebP files.
-const STICKER_DIRECTORY: &str = "expressions/stickers";
-
-/// The account-local directory holding the signed manifests of this
-/// account's public packs, one file per pack id.
-const PACK_MANIFEST_DIRECTORY: &str = "expressions/packs";
+use hub_app::{PACK_MANIFEST_DIRECTORY, STICKER_DIRECTORY};
 
 /// A sticker's public pack, as the webview reads it from a message.
 #[derive(Clone, Debug, Serialize)]
@@ -81,55 +76,37 @@ pub struct CopiedPackStickerDto {
     keywords: String,
 }
 
-/// A pack copied from its peers into this account's sticker store.
+/// A pack copied from its peers into this account's sticker store; this
+/// device now serves it too, until it is forgotten by `manifest_hash`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CopiedStickerPackDto {
     title: String,
+    manifest_hash: String,
     stickers: Vec<CopiedPackStickerDto>,
 }
 
-/// The pack source this build has: what this device already holds. A pack
-/// whose manifest or stickers are only on its author's or other peers'
-/// devices is [`hub_app::StickerPackError::OwnerOffline`] until the public
-/// pack transport lands.
-struct LocalStickerPackPeers {
-    stickers: PathBuf,
-    manifests: PathBuf,
+/// What the info sheet shows of a public pack before it is added: its
+/// verified manifest's title and size.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerPackPreviewDto {
+    title: String,
+    sticker_count: usize,
 }
 
-impl hub_app::StickerPackPeers for LocalStickerPackPeers {
-    async fn manifest(
-        &self,
-        hash: [u8; 32],
-        max_bytes: usize,
-    ) -> Result<Vec<u8>, hub_app::StickerPackError> {
-        let entries = std::fs::read_dir(&self.manifests)
-            .map_err(|_| hub_app::StickerPackError::OwnerOffline)?;
-        for entry in entries.flatten() {
-            if let Ok(bytes) = std::fs::read(entry.path())
-                && bytes.len() <= max_bytes
-                && *blake3::hash(&bytes).as_bytes() == hash
-            {
-                return Ok(bytes);
-            }
-        }
-        Err(hub_app::StickerPackError::OwnerOffline)
-    }
-
-    async fn sticker(
-        &self,
-        sticker_id: [u8; 32],
-        max_bytes: usize,
-    ) -> Result<Vec<u8>, hub_app::StickerPackError> {
-        let path = self
-            .stickers
-            .join(format!("{}.webp", encode_id(&sticker_id)));
-        match std::fs::read(path) {
-            Ok(bytes) if bytes.len() <= max_bytes => Ok(bytes),
-            _ => Err(hub_app::StickerPackError::OwnerOffline),
-        }
-    }
+/// A received sticker's public pack, as the webview names it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerPackSourceInput {
+    author: String,
+    pack_id: String,
+    manifest: String,
+    /// Who sent the sticker, a holder worth asking.
+    sender: Option<String>,
+    /// The Space it was seen in, whose governance knows the author's
+    /// devices. Never sent to any peer.
+    space_id: Option<String>,
 }
 
 /// The command code for one pack failure.
@@ -347,30 +324,117 @@ impl DesktopState {
         }
     }
 
-    /// Copies the public pack a received sticker names into this account's
-    /// sticker store: the manifest verified against the reference and its
-    /// author's device (from the governance held here, or the Space
-    /// `space_id` the sticker came from), then every missing sticker,
-    /// hash-checked and held to the received-sticker bounds.
-    pub async fn sticker_pack_copy(
+    /// The reference and the peers worth asking for the pack `source` names.
+    async fn pack_source(
         &self,
-        author: String,
-        pack_id: String,
-        manifest: String,
-        space_id: Option<String>,
-    ) -> Result<CopiedStickerPackDto, DesktopStateError> {
+        source: &StickerPackSourceInput,
+    ) -> Result<
+        (
+            hub_core::sticker::StickerPackRef,
+            Option<hub_core::ids::RoomId>,
+            hub_app::LocalThenNetwork<hub_app::EndpointDialer>,
+        ),
+        DesktopStateError,
+    > {
         let reference = hub_core::sticker::StickerPackRef {
             author: hub_core::ids::AccountId::from_bytes(
-                decode_hex_32(&author).ok_or_else(scoped_invalid_input)?,
+                decode_hex_32(&source.author).ok_or_else(scoped_invalid_input)?,
             ),
-            pack_id: parse_pack_id(&pack_id)?,
-            manifest: decode_hex_32(&manifest).ok_or_else(scoped_invalid_input)?,
+            pack_id: parse_pack_id(&source.pack_id)?,
+            manifest: decode_hex_32(&source.manifest).ok_or_else(scoped_invalid_input)?,
         };
-        let room = space_id.as_deref().map(parse_scoped_room_id).transpose()?;
-        let peers = LocalStickerPackPeers {
-            stickers: self.sticker_root(),
-            manifests: self.pack_manifest_root(),
+        let sender = source
+            .sender
+            .as_deref()
+            .map(|sender| {
+                decode_hex_32(sender)
+                    .map(hub_core::ids::AccountId::from_bytes)
+                    .ok_or_else(scoped_invalid_input)
+            })
+            .transpose()?;
+        let room = source
+            .space_id
+            .as_deref()
+            .map(parse_scoped_room_id)
+            .transpose()?;
+        let endpoint = self.network.lock().await.mailbox_endpoint();
+        let local_endpoint = self
+            .app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .map(|identity| identity.iroh_endpoint_id());
+        let peers = match (&endpoint, local_endpoint) {
+            (Some(_), Some(local)) => {
+                self.app
+                    .sticker_pack_peers(local, reference.author, sender, room)
+            }
+            _ => Vec::new(),
         };
+        let folders = hub_app::StickerPackFolders::of(self.app.store().data_dir());
+        let network = match endpoint {
+            Some(endpoint) => {
+                hub_app::NetworkStickerPackPeers::new(hub_app::EndpointDialer(endpoint), peers)
+            }
+            None => {
+                return Err(DesktopStateError::Scoped(
+                    ScopedErrorKind::StickerPackOwnerOffline,
+                ));
+            }
+        };
+        Ok((
+            reference,
+            room,
+            hub_app::LocalThenNetwork {
+                local: folders,
+                network,
+            },
+        ))
+    }
+
+    /// The title and size of the public pack `source` names, from its
+    /// manifest alone, verified against the reference and its author's
+    /// device; nothing is stored.
+    pub async fn sticker_pack_preview(
+        &self,
+        source: StickerPackSourceInput,
+    ) -> Result<StickerPackPreviewDto, DesktopStateError> {
+        use hub_app::StickerPackPeers as _;
+        let (reference, room, peers) = self.pack_source(&source).await?;
+        let bytes = peers
+            .manifest(
+                reference.manifest,
+                hub_core::sticker_pack::STICKER_PACK_MANIFEST_BYTES,
+            )
+            .await
+            .map_err(sticker_pack_error)?;
+        let app = std::sync::Arc::clone(&self.app);
+        let manifest = hub_app::verify_sticker_pack_manifest(
+            &bytes,
+            &reference,
+            |account, device, generation| {
+                app.sticker_pack_signer_key(account, device, generation, room)
+            },
+        )
+        .map_err(sticker_pack_error)?;
+        Ok(StickerPackPreviewDto {
+            title: manifest.unsigned.title.as_str().to_owned(),
+            sticker_count: manifest.unsigned.stickers.as_slice().len(),
+        })
+    }
+
+    /// Copies the public pack `source` names into this account's sticker
+    /// store: the manifest verified against the reference and its author's
+    /// device, then every missing sticker from this device, the author's
+    /// devices, the sender's or connected members of the Space, each
+    /// hash-checked and held to the received-sticker bounds. The copy is
+    /// kept so this device serves the pack to later copiers.
+    pub async fn sticker_pack_copy(
+        &self,
+        source: StickerPackSourceInput,
+    ) -> Result<CopiedStickerPackDto, DesktopStateError> {
+        let (reference, room, peers) = self.pack_source(&source).await?;
         let root = self.sticker_root();
         let app = std::sync::Arc::clone(&self.app);
         let copied = hub_app::copy_sticker_pack(
@@ -390,12 +454,15 @@ impl DesktopState {
             let sticker = import_sticker(bytes, "").map_err(sticker_import_error)?;
             self.store_sticker(&sticker)?;
         }
+        peers
+            .local
+            .keep_copied_manifest(&copied.manifest_bytes)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let mut stickers = Vec::new();
         for entry in copied.manifest.unsigned.stickers.as_slice() {
-            let id = encode_id(&entry.sticker_id);
             stickers.push(CopiedPackStickerDto {
                 sticker: ExpressionsStickerDto {
-                    sticker_id: id,
+                    sticker_id: encode_id(&entry.sticker_id),
                     title: entry.title.as_str().to_owned(),
                     width: entry.width,
                     height: entry.height,
@@ -406,8 +473,17 @@ impl DesktopState {
         }
         Ok(CopiedStickerPackDto {
             title: copied.manifest.unsigned.title.as_str().to_owned(),
+            manifest_hash: encode_id(&reference.manifest),
             stickers,
         })
+    }
+
+    /// Forgets a copied public pack: this device stops serving it.
+    pub fn sticker_pack_forget(&self, manifest_hash: &str) -> Result<(), DesktopStateError> {
+        let hash = decode_hex_32(manifest_hash).ok_or_else(scoped_invalid_input)?;
+        hub_app::StickerPackFolders::of(self.app.store().data_dir())
+            .forget_copied_manifest(&hash)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
 
     fn sticker_path(&self, sticker_id: &str) -> Result<PathBuf, DesktopStateError> {

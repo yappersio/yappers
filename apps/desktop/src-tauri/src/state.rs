@@ -386,8 +386,8 @@ pub use scoped_channel_permissions::{
 };
 pub use scoped_expressions::{
     CopiedStickerPackDto, ExpressionsStickerDto, PublishStickerInput,
-    ScopedExpressionsListResponse, ScopedGiphyRatingResponse, StickerPackPublishedDto,
-    StickerSendInput,
+    ScopedExpressionsListResponse, ScopedGiphyRatingResponse, StickerPackPreviewDto,
+    StickerPackPublishedDto, StickerPackSourceInput, StickerSendInput,
 };
 pub use scoped_moderation::{
     ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,

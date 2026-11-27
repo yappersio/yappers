@@ -82,18 +82,30 @@ pub async fn sticker_pack_unpublish(pack_id: String, state: Active) -> Result<()
     state.sticker_pack_unpublish(&pack_id).map_err(Into::into)
 }
 
+/// The title and size of the public pack a received sticker names, from
+/// its verified manifest alone.
+#[tauri::command]
+pub async fn sticker_pack_preview(
+    source: crate::state::StickerPackSourceInput,
+    state: Active,
+) -> Result<crate::state::StickerPackPreviewDto, CommandError> {
+    state.sticker_pack_preview(source).await.map_err(Into::into)
+}
+
 /// Copies the public pack a received sticker names into this account.
 #[tauri::command]
 pub async fn sticker_pack_copy(
-    author: String,
-    pack_id: String,
-    manifest: String,
-    space_id: Option<String>,
+    source: crate::state::StickerPackSourceInput,
     state: Active,
 ) -> Result<crate::state::CopiedStickerPackDto, CommandError> {
+    state.sticker_pack_copy(source).await.map_err(Into::into)
+}
+
+/// Forgets a copied public pack: this device stops serving it.
+#[tauri::command]
+pub async fn sticker_pack_forget(manifest_hash: String, state: Active) -> Result<(), CommandError> {
     state
-        .sticker_pack_copy(author, pack_id, manifest, space_id)
-        .await
+        .sticker_pack_forget(&manifest_hash)
         .map_err(Into::into)
 }
 
