@@ -58,6 +58,7 @@ pub const BOT_CONTROL_FRESH_MS: u64 = crate::limits::ALLOWED_CLOCK_SKEW_MS;
 
 const PROOF_CONTEXT: &str = "hub.bot-pair-proof.v1";
 const WORDS_CONTEXT: &str = "hub.bot-pair-words.v1";
+const REDEEMER_WORDS_CONTEXT: &str = "hub.bot-pair-redeemer-words.v1";
 
 /// Which side issued a pairing code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +127,16 @@ impl BotPairCode {
         hasher.update(self.issuer.as_bytes());
         hasher.update(&self.code_id);
         hasher.update(&self.secret);
+        *hasher.finalize().as_bytes()
+    }
+
+    /// The bytes of the words both sides show once `redeemer` proved the code: they bind who
+    /// redeemed it, so a code that leaked to someone else shows different words.
+    #[must_use]
+    pub fn redeemer_words(&self, redeemer: AccountId) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new_derive_key(REDEEMER_WORDS_CONTEXT);
+        hasher.update(&self.words());
+        hasher.update(redeemer.as_bytes());
         *hasher.finalize().as_bytes()
     }
 }

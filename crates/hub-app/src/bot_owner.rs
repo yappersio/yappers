@@ -76,6 +76,8 @@ impl BotOwnerPacketKind {
 pub struct BotOwnerPacket {
     pub local_account: AccountId,
     pub peer_account: AccountId,
+    /// The peer's device that sent it: control sequence numbers are kept per device.
+    pub peer_device: hub_core::ids::DeviceId,
     pub kind: BotOwnerPacketKind,
     pub plaintext: Vec<u8>,
     pub received_at_ms: u64,
@@ -194,6 +196,12 @@ impl OwnerBook {
         let mut expected = guard(&self.expected);
         expected.retain(|e| e.until_ms > now_ms);
         expected.iter().map(|e| e.bot).collect()
+    }
+
+    /// Keeps taking `bot`'s first grant until `until_ms` (an operator's approval may take a
+    /// while after the proof).
+    pub fn expect_until(&self, bot: AccountId, until_ms: u64) {
+        self.expect(bot, until_ms);
     }
 
     fn expect(&self, bot: AccountId, until_ms: u64) {
@@ -440,6 +448,13 @@ pub fn pairing_words(code: &BotPairCode) -> [&'static str; 4] {
     hub_crypto::pairing::comparison_words_from_bytes::<4>(&code.words())
 }
 
+/// The four words both sides show once `redeemer` proved `code`: the bot's operator compares
+/// them with the owner's app before approving, so a leaked code shows a stranger's words.
+#[must_use]
+pub fn redeemer_words(code: &BotPairCode, redeemer: AccountId) -> [&'static str; 4] {
+    hub_crypto::pairing::comparison_words_from_bytes::<4>(&code.redeemer_words(redeemer))
+}
+
 /// One bot this account owns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedBot {
@@ -568,6 +583,22 @@ mod tests {
     }
 
     #[test]
+    fn two_redeemers_of_one_code_see_different_words() {
+        let codes = PairingCodes::default();
+        let code = codes
+            .issue(BotPairRole::BOT, account(1), String::new(), NOW)
+            .unwrap();
+        assert_ne!(
+            redeemer_words(&code, account(2)),
+            redeemer_words(&code, account(3))
+        );
+        assert_eq!(
+            redeemer_words(&code, account(2)),
+            redeemer_words(&code, account(2))
+        );
+    }
+
+    #[test]
     fn a_wrong_sender_or_secret_spends_the_code() {
         let codes = PairingCodes::default();
         let bot = account(1);
@@ -636,6 +667,7 @@ mod tests {
         BotOwnerPacket {
             local_account: to,
             peer_account: from,
+            peer_device: hub_core::ids::DeviceId::from_bytes([4; 32]),
             kind,
             plaintext: hub_core::codec::encode_canonical_body(body).unwrap(),
             received_at_ms: NOW + 5,

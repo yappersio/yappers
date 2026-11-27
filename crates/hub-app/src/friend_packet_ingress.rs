@@ -706,6 +706,7 @@ impl FriendPacketIngress {
                     .publish_bot_owner_packet(crate::bot_owner::BotOwnerPacket {
                         local_account: envelope.to_account,
                         peer_account: envelope.from_account,
+                        peer_device: envelope.from_device,
                         kind,
                         plaintext: verified_packet.plaintext().to_vec(),
                         received_at_ms: now_ms,
