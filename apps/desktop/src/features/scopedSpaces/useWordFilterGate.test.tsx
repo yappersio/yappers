@@ -35,15 +35,22 @@ beforeEach(() => {
 
 describe("what the composer does with a verdict", () => {
   const en = enCatalog.wordFilter.composer;
+  const enReasons = enCatalog.wordFilter.section.reasons;
   const same = () => "hello";
 
   it("goes on with a text that is clear, or that could not be checked", () => {
-    expect(gateVerdict({ kind: "clear" }, "hello", same, en)).toEqual({ proceed: true, held: null });
-    expect(gateVerdict({ kind: "unchecked" }, "hello", same, en)).toEqual({ proceed: true, held: null });
+    expect(gateVerdict({ kind: "clear" }, "hello", same, en, enReasons)).toEqual({ proceed: true, held: null });
+    expect(gateVerdict({ kind: "unchecked" }, "hello", same, en, enReasons)).toEqual({ proceed: true, held: null });
   });
 
   it("stops a blocked text and names the words that stopped it", () => {
-    const result = gateVerdict({ kind: "blocked", entries: ["spam", "salak*"] }, "hello", same, en);
+    const result = gateVerdict(
+      { kind: "blocked", entries: ["spam", "salak*"], reasons: [] },
+      "hello",
+      same,
+      en,
+      enReasons,
+    );
     expect(result).toEqual({
       proceed: false,
       blocked: "This Space doesn't allow: spam, salak*. Change the message to send it.",
@@ -51,7 +58,7 @@ describe("what the composer does with a verdict", () => {
   });
 
   it("goes on with a held text and says it waits for a moderator, naming the words", () => {
-    const result = gateVerdict({ kind: "held", entries: ["casino"] }, "hello", same, en);
+    const result = gateVerdict({ kind: "held", entries: ["casino"], reasons: [] }, "hello", same, en, enReasons);
     expect(result).toEqual({
       proceed: true,
       held: {
@@ -62,17 +69,17 @@ describe("what the composer does with a verdict", () => {
   });
 
   it("stops quietly while an earlier check is out", () => {
-    expect(gateVerdict("busy", "hello", same, en)).toEqual({ proceed: false, blocked: null });
+    expect(gateVerdict("busy", "hello", same, en, enReasons)).toEqual({ proceed: false, blocked: null });
   });
 
   it("stops quietly, sending nothing, when the person typed more while the check ran", () => {
     const verdicts: OutgoingVerdict[] = [
       { kind: "clear" },
-      { kind: "held", entries: ["casino"] },
-      { kind: "blocked", entries: ["spam"] },
+      { kind: "held", entries: ["casino"], reasons: [] },
+      { kind: "blocked", entries: ["spam"], reasons: [] },
     ];
     for (const verdict of verdicts) {
-      expect(gateVerdict(verdict, "hello", () => "hello there", en)).toEqual({
+      expect(gateVerdict(verdict, "hello", () => "hello there", en, enReasons)).toEqual({
         proceed: false,
         blocked: null,
       });
@@ -81,12 +88,13 @@ describe("what the composer does with a verdict", () => {
 
   it("speaks Turkish", () => {
     const tr = trCatalog.wordFilter.composer;
-    expect(gateVerdict({ kind: "blocked", entries: ["salak*"] }, "x", () => "x", tr)).toEqual({
+    const trReasons = trCatalog.wordFilter.section.reasons;
+    expect(gateVerdict({ kind: "blocked", entries: ["salak*"], reasons: [] }, "x", () => "x", tr, trReasons)).toEqual({
       proceed: false,
       blocked:
         "Bu Space \u015funlara izin vermiyor: salak*. G\u00f6ndermek i\u00e7in mesaj\u0131 de\u011fi\u015ftir.",
     });
-    const held = gateVerdict({ kind: "held", entries: ["casino"] }, "x", () => "x", tr);
+    const held = gateVerdict({ kind: "held", entries: ["casino"], reasons: [] }, "x", () => "x", tr, trReasons);
     expect(held).toMatchObject({ proceed: true, held: { title: "\u0130ncelemede bekliyor" } });
   });
 });
@@ -118,7 +126,7 @@ describe("the gate on a Space's composer", () => {
   });
 
   it("lets a clear text go, with nothing said", async () => {
-    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: [], held: [] });
+    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
     const setFeedback = vi.fn();
     const gate = mount({ current: "hello" }, setFeedback);
     expect(await gate.passes("hello", "hello")).toBe(true);
@@ -128,7 +136,7 @@ describe("the gate on a Space's composer", () => {
   });
 
   it("keeps a blocked text in the composer with the words named", async () => {
-    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: ["spam"], held: [] });
+    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: ["spam"], held: [], blockedReasons: [], heldReasons: [] });
     const setFeedback = vi.fn();
     const gate = mount({ current: "spam" }, setFeedback);
     expect(await gate.passes("spam", "spam")).toBe(false);
@@ -140,7 +148,7 @@ describe("the gate on a Space's composer", () => {
   });
 
   it("lets a held text go and says once that it waits for review", async () => {
-    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: [], held: ["casino"] });
+    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: [], held: ["casino"], blockedReasons: [], heldReasons: [] });
     const setFeedback = vi.fn();
     const gate = mount({ current: "buy casino" }, setFeedback);
     expect(await gate.passes("buy casino", "buy casino")).toBe(true);
@@ -163,20 +171,20 @@ describe("the gate on a Space's composer", () => {
   });
 
   it("ignores a second Enter while the check is out, and checks and sends the text only once", async () => {
-    const answer = deferred<{ blocked: string[]; held: string[] }>();
+    const answer = deferred<{ blocked: string[]; held: string[]; blockedReasons: []; heldReasons: [] }>();
     vi.mocked(scopedCheckOutgoingText).mockReturnValueOnce(answer.promise);
     const gate = mount({ current: "hello" });
 
     const first = gate.passes("hello", "hello");
     expect(await gate.passes("hello", "hello")).toBe(false);
-    answer.resolve({ blocked: [], held: [] });
+    answer.resolve({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
 
     expect(await first).toBe(true);
     expect(scopedCheckOutgoingText).toHaveBeenCalledTimes(1);
   });
 
   it("sends nothing of a text the person kept typing on while it was checked", async () => {
-    const answer = deferred<{ blocked: string[]; held: string[] }>();
+    const answer = deferred<{ blocked: string[]; held: string[]; blockedReasons: []; heldReasons: [] }>();
     vi.mocked(scopedCheckOutgoingText).mockReturnValueOnce(answer.promise);
     const latest = { current: "hello" };
     const setFeedback = vi.fn();
@@ -184,7 +192,7 @@ describe("the gate on a Space's composer", () => {
 
     const pending = gate.passes("hello", "hello");
     latest.current = "hello world";
-    answer.resolve({ blocked: ["hello"], held: [] });
+    answer.resolve({ blocked: ["hello"], held: [], blockedReasons: [], heldReasons: [] });
 
     // The check was of "hello": it says nothing about "hello world", and nothing is sent yet.
     expect(await pending).toBe(false);
@@ -192,7 +200,7 @@ describe("the gate on a Space's composer", () => {
   });
 
   it("takes the note down when the person types again, and only a note it put up", async () => {
-    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: ["spam"], held: [] });
+    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: ["spam"], held: [], blockedReasons: [], heldReasons: [] });
     const setFeedback = vi.fn();
     const gate = mount({ current: "spam" }, setFeedback);
 
@@ -211,7 +219,7 @@ describe("the gate on a Space's composer", () => {
   });
 
   it("speaks Turkish when the app does", async () => {
-    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: ["salak*"], held: [] });
+    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: ["salak*"], held: [], blockedReasons: [], heldReasons: [] });
     const setFeedback = vi.fn();
     const gate = mount({ current: "salak" }, setFeedback, "tr");
     await gate.passes("salak", "salak");

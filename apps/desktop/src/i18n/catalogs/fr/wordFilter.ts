@@ -122,6 +122,13 @@ export const wordFilterMessages = {
     queueChannel: (name: string): string => `#${name}`,
     queueUnknownChannel: "un salon que tu ne peux pas voir",
     queueMatched: (entries: string): string => `Correspondances : ${entries}`,
+    queueReasons: (reasons: string): string => `Retenu pour : ${reasons}`,
+    reasons: {
+      link: "liens",
+      mentions: "mentions",
+      repeat: "texte répété",
+      rate: "débit de messages",
+    },
     queueNotReadable: "Ce message ne peut pas encore être lu sur cet appareil.",
     queueCount: (count: number): string => {
       const plural = new Intl.PluralRules("fr-FR").select(count);

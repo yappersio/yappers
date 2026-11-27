@@ -343,7 +343,10 @@ export function estimateScopedMessageBytes(message: ScopedMessage): number {
     bytes += 320 + text(message.replyTo.excerpt) + text(message.replyTo.authorDisplayName);
   }
   if (message.review !== null && message.review !== undefined) {
-    bytes += 200 + message.review.entries.reduce((sum, entry) => sum + 32 + text(entry), 0);
+    bytes +=
+      200 +
+      message.review.entries.reduce((sum, entry) => sum + 32 + text(entry), 0) +
+      message.review.reasons.reduce((sum, reason) => sum + 32 + text(reason), 0);
   }
   sizes.set(message, bytes);
   return bytes;

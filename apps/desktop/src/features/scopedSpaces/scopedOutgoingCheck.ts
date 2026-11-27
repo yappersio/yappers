@@ -7,6 +7,7 @@
 
 import { useCallback, useRef } from "react";
 
+import type { ScopedAutoModReason } from "../../bridge/scopedAutoModBridge";
 import {
   scopedCheckOutgoingText,
   type ScopedOutgoingTextCheck,
@@ -14,10 +15,10 @@ import {
 
 export type OutgoingVerdict =
   | { kind: "clear" }
-  /** The text would be held for review: the entries that hold it. */
-  | { kind: "held"; entries: string[] }
-  /** The text would be refused: the entries that refuse it. */
-  | { kind: "blocked"; entries: string[] }
+  /** The text would be held for review: the entries and AutoMod reasons that hold it. */
+  | { kind: "held"; entries: string[]; reasons: ScopedAutoModReason[] }
+  /** The text would be refused: the entries and AutoMod reasons that refuse it. */
+  | { kind: "blocked"; entries: string[]; reasons: ScopedAutoModReason[] }
   /** The check could not be made; the send goes on and the backend decides. */
   | { kind: "unchecked" };
 
@@ -31,8 +32,20 @@ export async function screenOutgoingText(
 ): Promise<OutgoingVerdict> {
   try {
     const result = await check(spaceId, text);
-    if (result.blocked.length > 0) return { kind: "blocked", entries: result.blocked };
-    if (result.held.length > 0) return { kind: "held", entries: result.held };
+    if (result.blocked.length > 0 || result.blockedReasons.length > 0) {
+      return {
+        kind: "blocked",
+        entries: result.blocked,
+        reasons: result.blockedReasons,
+      };
+    }
+    if (result.held.length > 0 || result.heldReasons.length > 0) {
+      return {
+        kind: "held",
+        entries: result.held,
+        reasons: result.heldReasons,
+      };
+    }
     return { kind: "clear" };
   } catch {
     return { kind: "unchecked" };
