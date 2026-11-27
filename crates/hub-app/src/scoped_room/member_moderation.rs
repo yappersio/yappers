@@ -1,0 +1,287 @@
+//! Moderation pack (2026-11-27): a member's timeout and the Space's join
+//! guard (lockdown and join rate), as an honest client authors and keeps
+//! them. Mass kick and ban live with the other denials (`super::denial`).
+//!
+//! **Timeout.** [`ScopedRoomUseCases::time_out_member`] authors one
+//! `MEMBER_TIMED_OUT` naming its subject and when it ends; lifting early is
+//! one more record ending at 0. Every device judges what the subject signs by
+//! the version in force (`hub_room::content_moderation`): its messages, thread
+//! replies included, have no effect while it lasts, and its reactions, poll
+//! votes, voice and app writes are refused by [`timed_out_until`]. It keeps
+//! its membership, roles and reading. An honest client refuses its own sends
+//! (`ScopedSendPace::TimedOut`) and shows the composer banner from it.
+//!
+//! **Join guard.** [`ScopedRoomUseCases::set_join_guard`] authors one
+//! `SPACE_JOIN_GUARD_SET` (`manage_space`). While `lockdown` is on, every
+//! invite whose issuer had seen it admits nobody, a link or approval device
+//! refuses joins before minting one, and a manager's device refuses to
+//! invite ([`ScopedRoomError::SpaceLockedDown`]). The join rate sends link
+//! joins past `max_joins` in the last `per_minutes` minutes -- counted from
+//! the members' signed join times, so every link device agrees -- to the
+//! approval book instead of admitting them ([`join_rate_exceeded`]).
+
+use hub_core::{
+    ids::{AccountId, RoomId, RoomOperationId},
+    limits::{JOIN_RATE_MAX_MINUTES, MEMBER_TIMEOUT_MAX_MS},
+    room_moderation_controls::{RoomMemberTimedOutAction, RoomSpaceJoinGuardSetAction},
+    room_permissions::RoomPermissions,
+    room_scoped_control::RoomScopedControlAction,
+    wire::WireVersion,
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_room::{GovernanceState, ScopedRejectReason};
+
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance, projection};
+use crate::StateInvalidationScope;
+
+/// The Space's join guard as a settings screen shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScopedJoinGuard {
+    pub lockdown: bool,
+    /// Link joins admitted at once per window; 0 for no rate.
+    pub max_joins: u32,
+    pub per_minutes: u32,
+}
+
+/// When `account_id`'s timeout in force at `at_ms` ends, if it is timed out
+/// then: what a reaction, a vote, voice and app writes are refused by, read
+/// at their signed time or this device's clock.
+#[must_use]
+pub(crate) fn timed_out_until(
+    state: &GovernanceState,
+    account_id: AccountId,
+    at_ms: u64,
+) -> Option<u64> {
+    state.moderation().timeout_until_at(account_id, at_ms)
+}
+
+/// Whether `account_id` speaks in `channel_id` now: voice standing Speak,
+/// and not in timeout by this device's clock. What voice links and an app
+/// room's live session read for the local account and each peer.
+#[must_use]
+pub(crate) fn speaks_now(
+    state: &GovernanceState,
+    account_id: AccountId,
+    channel_id: hub_core::ids::RoomChannelId,
+) -> bool {
+    state.voice_standing(account_id, channel_id) == Some(hub_room::ScopedVoiceStanding::Speak)
+        && timed_out_until(
+            state,
+            account_id,
+            hub_core::time::unix_now_ms().unwrap_or_default(),
+        )
+        .is_none()
+}
+
+/// Whether the Space is in lockdown now, by the latest join guard.
+#[must_use]
+pub(crate) fn locked_down(state: &GovernanceState) -> bool {
+    state
+        .moderation()
+        .join_guard()
+        .is_some_and(|guard| guard.lockdown)
+}
+
+/// Whether one more link join at `now_ms` would pass the Space's join rate:
+/// `max_joins` members or more joined -- by their signed join times -- in
+/// the last `per_minutes` minutes. Such a join waits for approval.
+#[must_use]
+pub(crate) fn join_rate_exceeded(state: &GovernanceState, now_ms: u64) -> bool {
+    let Some(guard) = state.moderation().join_guard() else {
+        return false;
+    };
+    if guard.max_joins == 0 {
+        return false;
+    }
+    let since = now_ms.saturating_sub(u64::from(guard.per_minutes) * 60_000);
+    state.joins_since(since, guard.max_joins as usize) >= guard.max_joins as usize
+}
+
+impl ScopedRoomUseCases {
+    /// Puts `subject_account_id` in timeout for `duration_ms` from `now_ms`,
+    /// or lifts its timeout with `None` (`MEMBER_TIMED_OUT`). Needs
+    /// `moderate_members`; the subject must be another current member, never
+    /// the owner, and an Admin only by the owner. A duration past a week is
+    /// refused ([`ScopedRoomError::Limit`]). Returns the record's id.
+    pub fn time_out_member(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        subject_account_id: AccountId,
+        duration_ms: Option<u64>,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let until_ms = match duration_ms {
+            None => 0,
+            Some(duration) if duration == 0 || duration > MEMBER_TIMEOUT_MAX_MS => {
+                return Err(ScopedRoomError::Limit(
+                    hub_core::bounded::LimitError::Items {
+                        actual: usize::try_from(duration).unwrap_or(usize::MAX),
+                        limit: usize::try_from(MEMBER_TIMEOUT_MAX_MS).unwrap_or(usize::MAX),
+                    },
+                ));
+            }
+            Some(duration) => now_ms.saturating_add(duration),
+        };
+        let account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        if !state
+            .permission_of(account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MODERATE_MEMBERS))
+        {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::TimeoutPermissionDenied,
+            ));
+        }
+        if subject_account_id == account_id || state.owner_account_id() == Some(subject_account_id)
+        {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::OwnerCannotBeTimedOut,
+            ));
+        }
+        if !state.is_member(subject_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: subject_account_id,
+            });
+        }
+        if state.owner_account_id() != Some(account_id) && state.is_admin(subject_account_id) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::PrivilegedSubject,
+            ));
+        }
+        let action = RoomMemberTimedOutAction {
+            version: WireVersion::new(),
+            subject_account_id,
+            until_ms,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::member_timed_out(&action)?;
+        // The subject's messages show or hide in every channel, and its
+        // badge in the member list.
+        let invalidations = every_channel(self, room_id)?;
+        self.author_space_setting(device, room_id, &control, invalidations, now_ms)
+    }
+
+    /// When `account_id`'s timeout in `room_id` ends, if it is in timeout
+    /// at `now_ms`: what the member list's badge shows.
+    pub fn member_timed_out_until(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<Option<u64>, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        Ok(timed_out_until(&state, account_id, now_ms))
+    }
+
+    /// Every member of `room_id` in timeout at `now_ms`, with when it ends.
+    pub fn timed_out_members(
+        &self,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> Result<Vec<(AccountId, u64)>, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        Ok(state
+            .moderation()
+            .latest_timeouts()
+            .filter_map(|(account_id, _)| {
+                timed_out_until(&state, account_id, now_ms).map(|until| (account_id, until))
+            })
+            .filter(|(account_id, _)| state.is_member(*account_id))
+            .collect())
+    }
+
+    /// Sets `room_id`'s join guard (`SPACE_JOIN_GUARD_SET`): the lockdown,
+    /// and `max_joins` link joins per `per_minutes` minutes, both 0 for no
+    /// rate. Needs `manage_space`; a window past a day or a rate naming one
+    /// number without the other is refused. Returns the record's id.
+    pub fn set_join_guard(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        guard: ScopedJoinGuard,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        if guard.per_minutes > JOIN_RATE_MAX_MINUTES {
+            return Err(ScopedRoomError::Limit(
+                hub_core::bounded::LimitError::Items {
+                    actual: guard.per_minutes as usize,
+                    limit: JOIN_RATE_MAX_MINUTES as usize,
+                },
+            ));
+        }
+        let action = RoomSpaceJoinGuardSetAction {
+            version: WireVersion::new(),
+            lockdown: guard.lockdown,
+            max_joins: guard.max_joins,
+            per_minutes: guard.per_minutes,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::space_join_guard_set(&action)?;
+        let account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        if !state
+            .permission_of(account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_SPACE))
+        {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::JoinGuardPermissionDenied,
+            ));
+        }
+        let invalidations = vec![
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceModeration { room_id },
+        ];
+        self.author_space_setting(device, room_id, &control, invalidations, now_ms)
+    }
+
+    /// `room_id`'s current join guard; the default when none was set.
+    pub fn join_guard(&self, room_id: RoomId) -> Result<ScopedJoinGuard, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        Ok(state
+            .moderation()
+            .join_guard()
+            .map_or_else(ScopedJoinGuard::default, |guard| ScopedJoinGuard {
+                lockdown: guard.lockdown,
+                max_joins: guard.max_joins,
+                per_minutes: guard.per_minutes,
+            }))
+    }
+
+    /// Refuses a join with [`ScopedRoomError::SpaceLockedDown`] while the
+    /// Space is in lockdown: what every invite, link join and approval path
+    /// asks before it mints an invite.
+    pub(super) fn refuse_locked_down(
+        &self,
+        state: &GovernanceState,
+        room_id: RoomId,
+    ) -> Result<(), ScopedRoomError> {
+        if locked_down(state) {
+            return Err(ScopedRoomError::SpaceLockedDown { room_id });
+        }
+        Ok(())
+    }
+}
+
+/// The Space's own scope and every channel's: what a timeout changes.
+fn every_channel(
+    rooms: &ScopedRoomUseCases,
+    room_id: RoomId,
+) -> Result<Vec<StateInvalidationScope>, ScopedRoomError> {
+    let mut invalidations = vec![
+        StateInvalidationScope::Space { room_id },
+        StateInvalidationScope::SpaceModeration { room_id },
+    ];
+    invalidations.extend(
+        projection::known_channel_ids(&rooms.app, room_id)?
+            .into_iter()
+            .map(|channel_id| StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            }),
+    );
+    Ok(invalidations)
+}

@@ -49,6 +49,11 @@ pub struct ScopedModerationLogRow {
     /// already held a later loss of its author's standing -- the "arrived
     /// after removal" note, so the owner can revoke what it gave. Local only.
     pub arrived_after_removal: bool,
+    /// Moderation pack: when a timeout row's timeout ends.
+    pub until_ms: Option<u64>,
+    /// Moderation pack: a join guard row's join rate, link joins per
+    /// minutes; `None` without a rate.
+    pub join_rate: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +72,8 @@ fn permitted(state: &GovernanceState, local: AccountId) -> bool {
                 RoomPermissions::BAN,
                 RoomPermissions::UNBAN,
                 RoomPermissions::MODERATE_MESSAGES,
+                RoomPermissions::MODERATE_MEMBERS,
+                RoomPermissions::MANAGE_SPACE,
             ]
             .into_iter()
             .any(|bit| held.contains(bit))
@@ -107,6 +114,8 @@ fn row(operation: &SignedRoomScopedOperation) -> ScopedModerationLogRow {
         role_id: None,
         voidable: false,
         arrived_after_removal: false,
+        until_ms: None,
+        join_rate: None,
     }
 }
 
@@ -477,6 +486,26 @@ impl ScopedRoomUseCases {
             }
             Action::ChannelSlowModeSet(_) => "slow_mode_set",
             Action::NewMemberWaitSet(_) => "new_member_wait_set",
+            // Moderation pack: a timeout names its subject and its end; a
+            // lift is a version ending at 0.
+            Action::MemberTimedOut(value) => {
+                entry.target_account_id = Some(value.subject_account_id);
+                if value.until_ms == 0 {
+                    "member_timeout_lifted"
+                } else {
+                    entry.until_ms = Some(value.until_ms);
+                    "member_timed_out"
+                }
+            }
+            Action::SpaceJoinGuardSet(value) => {
+                entry.join_rate =
+                    (value.max_joins > 0).then_some((value.max_joins, value.per_minutes));
+                if value.lockdown {
+                    "space_locked_down"
+                } else {
+                    "join_guard_set"
+                }
+            }
             // Soundboard: a sound pack record names its sound, the add's own
             // operation id.
             Action::SpaceSoundAdded(_) => {

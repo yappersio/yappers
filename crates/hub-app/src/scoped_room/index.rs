@@ -1777,6 +1777,8 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::ContentPruned(_)
             | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
             | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
+            | DecodedRoomScopedControlAction::MemberTimedOut(_)
+            | DecodedRoomScopedControlAction::SpaceJoinGuardSet(_)
             | DecodedRoomScopedControlAction::JoinLinkCreated(_)
             | DecodedRoomScopedControlAction::JoinLinkRevoked(_)
             // Soundboard: a Space sound pack record changes no message.
@@ -1803,7 +1805,8 @@ fn moderated_channels(
         match decode_room_scoped_control_action(operation) {
             Ok(
                 DecodedRoomScopedControlAction::MemberPurged(_)
-                | DecodedRoomScopedControlAction::NewMemberWaitSet(_),
+                | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
+                | DecodedRoomScopedControlAction::MemberTimedOut(_),
             ) => channels.extend(state.channels().map(|(channel_id, _)| channel_id)),
             Ok(
                 DecodedRoomScopedControlAction::ContentPruned(_)

@@ -1076,6 +1076,14 @@ impl ScopedRoomUseCases {
                 || unsigned.target_create_operation_id != target
                 || record.validate_shape().is_err()
                 || !super::reaction_states::reacts(&state, channel_id, unsigned.voter_account_id)
+                // Moderation pack: a vote of a member in timeout is not
+                // taken while it lasts, by this device's clock.
+                || super::member_moderation::timed_out_until(
+                    &state,
+                    unsigned.voter_account_id,
+                    hub_core::time::unix_now_ms().unwrap_or_default(),
+                )
+                .is_some()
                 || state.membership(unsigned.voter_account_id)
                     != Some(unsigned.membership_operation_id)
             {

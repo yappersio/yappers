@@ -62,7 +62,6 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, verify_app_realtime_frame_signature};
 use hub_net::voice_link::{VoiceLink, encode_app_frame_stream};
-use hub_room::ScopedVoiceStanding;
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 
 use crate::{HubApp, LiveAudioMediaHandle, live_audio_media_channel};
@@ -363,8 +362,7 @@ fn sender_verifies(app: &Arc<HubApp>, frame: &AppRealtimeFrame) -> bool {
         return false;
     }
     let speaks = governance::state(app, body.room_id).is_ok_and(|state| {
-        state.voice_standing(body.sender_account_id, body.channel_id)
-            == Some(ScopedVoiceStanding::Speak)
+        super::member_moderation::speaks_now(&state, body.sender_account_id, body.channel_id)
     });
     if !speaks {
         return false;
@@ -582,8 +580,11 @@ impl ScopedRoomUseCases {
             .as_ref()
             .map(|session| (session.room_id, session.channel_id, session.account_id))
             .ok_or(ScopedAppRealtimeError::NotJoined)?;
-        let speaks = governance::state(&self.app, room_id)?.voice_standing(account_id, channel_id)
-            == Some(ScopedVoiceStanding::Speak);
+        let speaks = super::member_moderation::speaks_now(
+            governance::state(&self.app, room_id)?.as_ref(),
+            account_id,
+            channel_id,
+        );
         if !speaks {
             return Err(ScopedAppRealtimeError::NoSpeak);
         }

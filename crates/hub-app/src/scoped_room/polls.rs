@@ -569,6 +569,16 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let account_id = self.local_account_id()?;
         authoring::require_space_member(state, room_id, account_id)?;
+        // Moderation pack: a member in timeout votes in nothing.
+        if reactions
+            && let Some(until_ms) = super::member_moderation::timed_out_until(
+                state,
+                account_id,
+                hub_core::time::unix_now_ms().unwrap_or_default(),
+            )
+        {
+            return Err(ScopedRoomError::TimedOut { room_id, until_ms });
+        }
         require_text_channel(state, channel_id)?;
         if state.channel_lane_basis(channel_id, account_id).is_none() {
             return Err(ScopedRoomError::NoChannelAccess {

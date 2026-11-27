@@ -104,6 +104,12 @@ impl ScopedRoomUseCases {
         self.settle_permissions(room_id, PermissionTarget::Channel(channel_id))?;
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
+        // Moderation pack: a member in timeout reacts to nothing.
+        if let Some(until_ms) =
+            super::member_moderation::timed_out_until(&state, account_id, now_ms)
+        {
+            return Err(ScopedRoomError::TimedOut { room_id, until_ms });
+        }
         let target_id = self.reaction_target(&state, room_id, channel_id, message_id)?;
         self.run_decrypt_chunk(device, room_id)?;
         let topic = index::channel_topic(room_id, channel_id)?;

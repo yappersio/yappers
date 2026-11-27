@@ -42,6 +42,14 @@ pub struct ScopedSpaceModeration {
     pub can_prune: bool,
     pub can_set_new_member_wait: bool,
     pub new_member_wait_minutes: u32,
+    /// Moderation pack: whether the local account may put members in
+    /// timeout (`moderate_members`) and set the join guard (`manage_space`).
+    pub can_time_out: bool,
+    pub can_set_join_guard: bool,
+    /// The Space's current join guard.
+    pub join_guard: super::ScopedJoinGuard,
+    /// Every current member in timeout now, with when it ends, by account.
+    pub timed_out: Vec<(AccountId, u64)>,
 }
 
 /// One banned account and every effective ban of it, in ascending operation
@@ -87,6 +95,13 @@ impl ScopedRoomUseCases {
             can_prune: can_purge && held.contains(RoomPermissions::MANAGE_CHANNELS),
             can_set_new_member_wait: held.contains(RoomPermissions::MANAGE_SPACE),
             new_member_wait_minutes: state.moderation().new_member_wait_minutes(),
+            can_time_out: held.contains(RoomPermissions::MODERATE_MEMBERS),
+            can_set_join_guard: held.contains(RoomPermissions::MANAGE_SPACE),
+            join_guard: self.join_guard(room_id)?,
+            timed_out: self.timed_out_members(
+                room_id,
+                hub_core::time::unix_now_ms().map_err(|_| ScopedRoomError::ClockUnavailable)?,
+            )?,
         })
     }
 
@@ -282,6 +297,10 @@ mod tests {
                 can_prune: true,
                 can_set_new_member_wait: true,
                 new_member_wait_minutes: 0,
+                can_time_out: true,
+                can_set_join_guard: true,
+                join_guard: super::super::ScopedJoinGuard::default(),
+                timed_out: Vec::new(),
             }
         );
         assert_eq!(
@@ -295,6 +314,10 @@ mod tests {
                 can_prune: false,
                 can_set_new_member_wait: false,
                 new_member_wait_minutes: 0,
+                can_time_out: false,
+                can_set_join_guard: false,
+                join_guard: super::super::ScopedJoinGuard::default(),
+                timed_out: Vec::new(),
             }
         );
     }
