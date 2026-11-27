@@ -136,6 +136,29 @@ impl MirrorFetchConfig {
     }
 }
 
+/// Which files a mirrored Space's mirror fetches; its message history is kept in every mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorFileMode {
+    /// Every readable file, within the storage limit.
+    All,
+    /// Only files sent within the last `max_age_ms`.
+    Recent { max_age_ms: u64 },
+    /// No files: history only.
+    None,
+}
+
+impl MirrorFileMode {
+    /// Whether a missing file sent at `created_at_ms` is fetched at `now_ms`.
+    #[must_use]
+    pub fn fetches(self, created_at_ms: u64, now_ms: u64) -> bool {
+        match self {
+            Self::All => true,
+            Self::Recent { max_age_ms } => created_at_ms >= now_ms.saturating_sub(max_age_ms),
+            Self::None => false,
+        }
+    }
+}
+
 /// What a cached mirror runtime fetches with (see the module doc).
 pub(crate) struct MirrorFiles {
     pub(crate) source: Arc<dyn MirrorFileSource>,
@@ -571,6 +594,17 @@ impl ScopedRoomUseCases {
         publish_mirror_change(&self.app);
     }
 
+    /// Device-local file modes of mirrored Spaces (a headless server's `--files`); a Space
+    /// left out fetches every file. Replaces every earlier mode. Message history is kept in
+    /// every mode, and nothing already held is deleted.
+    pub fn set_mirror_file_modes(&self, modes: BTreeMap<RoomId, MirrorFileMode>) {
+        self.app
+            .scoped_room_runtime
+            .cached_mirrors()
+            .set_file_modes(modes);
+        publish_mirror_change(&self.app);
+    }
+
     /// Frees what `room`'s mirror holds when it turns off next: the mirror owner of each file
     /// it kept is removed rather than handed to normal eviction, so a file no other owner holds
     /// is collected. A file the user downloaded or sent keeps its own owner and stays. Call it
@@ -590,6 +624,26 @@ impl ScopedRoomUseCases {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_modes_fetch_all_recent_or_nothing() {
+        const DAY: u64 = 86_400_000;
+        let now = 100 * DAY;
+        assert!(MirrorFileMode::All.fetches(0, now));
+        assert!(!MirrorFileMode::None.fetches(now, now));
+        let recent = MirrorFileMode::Recent {
+            max_age_ms: 30 * DAY,
+        };
+        assert!(recent.fetches(now - 30 * DAY, now));
+        assert!(recent.fetches(now, now));
+        assert!(!recent.fetches(now - 30 * DAY - 1, now));
+        assert!(
+            MirrorFileMode::Recent {
+                max_age_ms: u64::MAX
+            }
+            .fetches(0, now)
+        );
+    }
 
     fn space(free_gib: u64, total_gib: u64) -> Option<VolumeSpace> {
         Some(VolumeSpace {

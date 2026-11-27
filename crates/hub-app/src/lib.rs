@@ -602,7 +602,6 @@ pub use scoped_attachment_fetch::{
 pub use scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink, ScopedInviteLinkError};
 pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLinkError};
 pub use scoped_link_display_hint::ScopedLinkDisplayHint;
-pub use scoped_room::ScopedMirrorStatus;
 pub use scoped_room::app_bundle_hash;
 pub use scoped_room::{APP_LIVE_INBOX_FRAMES, ScopedAppLiveChannel, ScopedAppLiveError};
 pub use scoped_room::{
@@ -666,6 +665,7 @@ pub use scoped_room::{
     ScopedSidebarThreads, ScopedThreadLastMessage, ScopedThreadStarted, ScopedThreadSummary,
     ScopedThreadUpdate,
 };
+pub use scoped_room::{MirrorFileMode, ScopedMirrorStatus};
 pub use scoped_room::{
     ScopedAdmissionPending, ScopedAdmissionPendingReason, ScopedAdmissionRejectReason,
     ScopedAdmissionRejection, ScopedAdmissionReport, ScopedLaneGap, ScopedNewlyAdmitted,

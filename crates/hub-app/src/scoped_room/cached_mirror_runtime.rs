@@ -138,6 +138,8 @@ struct Book {
     limits: BTreeMap<RoomId, u64>,
     /// The mirrored Spaces whose fetching stopped at their limit.
     at_limit: BTreeSet<RoomId>,
+    /// Each Space's file mode (`mirror_files`); one absent fetches every file.
+    file_modes: BTreeMap<RoomId, super::MirrorFileMode>,
     /// The Spaces whose mirror the user freed: turning off removes their mirror custody
     /// rather than keeping it under normal eviction, until none is left.
     release: BTreeSet<RoomId>,
@@ -498,6 +500,35 @@ impl CachedMirrorBook {
                 self.enqueue(Some(room), true);
             }
         }
+    }
+    /// Replaces every Space's file mode; a Space whose mode changed is passed again at once.
+    pub(super) fn set_file_modes(&self, modes: BTreeMap<RoomId, super::MirrorFileMode>) {
+        let changed = {
+            let mut book = self.state();
+            let changed: Vec<RoomId> = book
+                .file_modes
+                .keys()
+                .chain(modes.keys())
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter(|room| book.file_modes.get(room) != modes.get(room))
+                .collect();
+            book.file_modes = modes;
+            changed
+        };
+        for room in changed {
+            if self.state().configured.contains(&room) {
+                self.enqueue(Some(room), true);
+            }
+        }
+    }
+    pub(super) fn file_mode(&self, room: RoomId) -> super::MirrorFileMode {
+        self.state()
+            .file_modes
+            .get(&room)
+            .copied()
+            .unwrap_or(super::MirrorFileMode::All)
     }
     pub(super) fn limit(&self, room: RoomId) -> Option<u64> {
         self.state().limits.get(&room).copied()
@@ -1431,6 +1462,11 @@ async fn keep_candidates(
     let Some(files) = files else {
         return Ok(Walked::On { gaps });
     };
+    // The Space's file mode: message history is kept in every mode; only what is fetched
+    // changes. A file left out by the mode is no gap.
+    let mode = app.scoped_room_runtime.cached_mirrors().file_mode(room);
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    missing.retain(|(created_at_ms, _, _)| mode.fetches(*created_at_ms, now_ms));
     // Newest first; each file fetched is kept as mirror custody at once.
     missing.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, candidate, binding) in missing {
