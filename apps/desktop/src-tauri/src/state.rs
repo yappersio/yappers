@@ -355,6 +355,8 @@ pub use scoped_presence_scale::{
 };
 mod discord_template_build;
 mod scoped_roles;
+mod scoped_space_templates;
+pub use scoped_space_templates::{SpaceTemplateCreated, SpaceTemplatePlan};
 mod scoped_space_settings;
 mod scoped_space_sounds;
 mod scoped_threads;
