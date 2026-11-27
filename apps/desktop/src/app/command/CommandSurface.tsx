@@ -52,6 +52,7 @@ import { commitSwitch, warmExperience } from "../../shared/theme/experienceSwitc
 import { EXPERIENCE_IDS, type ExperienceId } from "../../shared/theme/experiences";
 import { PALETTE_EXIT_MS, applyPickerInput, latchFor } from "../../shared/theme/experiencePickerModel";
 import { useAppearance } from "../../shared/theme/useAppearance";
+import { isImeKey } from "../../shared/ui/composite/sendMorphModel";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
@@ -382,7 +383,7 @@ export function CommandSurface() {
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing) return;
+    if (isImeKey(event.nativeEvent)) return;
     if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && selected !== null && sourceFor(selected)) {
       event.preventDefault();
       const anchor = listRef.current?.querySelector<HTMLElement>(`#${CSS.escape(optionDomId(selected.id))}`) ?? inputRef.current;

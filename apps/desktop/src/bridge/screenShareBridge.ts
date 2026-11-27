@@ -1627,6 +1627,19 @@ let openingFrames: Promise<Channel<unknown>> | null = null;
 const heldMessages = new Map<number, unknown[]>();
 /** How many messages one unregistered subscription may hold; the oldest go first. */
 export const MAX_HELD_MESSAGES = 8;
+/** How many stopped subscription ids are remembered, so their late events are dropped unheld. */
+const RETIRED_SUBSCRIPTIONS = 64;
+const retiredSubscriptions = new Set<number>();
+
+/** Remembers a stopped subscription; its last events arrive after no one waits for them. */
+function retireSubscription(subscription: number): void {
+  retiredSubscriptions.delete(subscription);
+  retiredSubscriptions.add(subscription);
+  const oldest = retiredSubscriptions.values().next().value;
+  if (retiredSubscriptions.size > RETIRED_SUBSCRIPTIONS && oldest !== undefined) {
+    retiredSubscriptions.delete(oldest);
+  }
+}
 
 function parseSubscriptionEvent(value: unknown): { subscription: number; event: ViewerEvent } | null {
   try {
@@ -1727,6 +1740,7 @@ function dispatchMessage(message: unknown): void {
   if (parsed === null) return;
   const subscription = subscriptions.get(parsed.subscription);
   if (subscription === undefined) {
+    if (retiredSubscriptions.has(parsed.subscription)) return;
     const held = heldMessages.get(parsed.subscription) ?? [];
     held.push(message);
     if (held.length > MAX_HELD_MESSAGES) held.shift();
@@ -1767,6 +1781,7 @@ export function closeScreenShareFrames(): void {
   openingFrames = null;
   subscriptions.clear();
   heldMessages.clear();
+  retiredSubscriptions.clear();
 }
 
 /** A subscription's answer: the host-made number. */
@@ -1935,6 +1950,7 @@ async function subscribeOnce(
           entry.over = true;
           subscriptions.delete(subscription);
           heldMessages.delete(subscription);
+          retireSubscription(subscription);
           handlers.onEnded(event.reason);
       }
     }),
@@ -1945,6 +1961,7 @@ async function subscribeOnce(
     decoded: null,
     acknowledgedDecoded: 0,
   };
+  retiredSubscriptions.delete(subscription);
   subscriptions.set(subscription, entry);
   afterCaller(() => {
     entry.gate.open();
@@ -1989,6 +2006,7 @@ async function subscribeOnce(
       entry.gate.discard();
       subscriptions.delete(subscription);
       heldMessages.delete(subscription);
+      retireSubscription(subscription);
       await invoke<unknown>("screen_share_unsubscribe", { subscription }).catch(ifOver);
     },
   };

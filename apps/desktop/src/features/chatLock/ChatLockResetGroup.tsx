@@ -3,7 +3,7 @@
 // chats stay locked.
 
 import { LockKeyhole } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { resetChatLockCode } from "../../bridge/chatLockBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
@@ -14,6 +14,7 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
 import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
 import { toast } from "../../shared/ui/overlay/toast";
+import { isChatLockSubmit } from "./chatLockKeyboard";
 import { chatLockStore } from "./chatLockStore";
 
 export function ChatLockResetGroup() {
@@ -22,9 +23,12 @@ export function ChatLockResetGroup() {
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   async function reset(usePassword: boolean) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -44,6 +48,7 @@ export function ChatLockResetGroup() {
         setError(commandErrorMessage(locale, code));
       }
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -74,13 +79,17 @@ export function ChatLockResetGroup() {
                 autoComplete="current-password"
                 autoFocus
                 onChange={(event) => setPassword(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter") void reset(true); }}
+                onKeyDown={(event) => {
+                  if (!isChatLockSubmit(event.nativeEvent, busyRef.current)) return;
+                  event.preventDefault();
+                  void reset(true);
+                }}
               />
             </HubField>
           </>
         }
         footer={
-          <HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} onClick={() => void reset(true)}>
+          <HubButton variant="primary" disabled={busy} state={Boolean(busy) ? "busy" : "idle"} onClick={() => void reset(true)}>
             {copy.resetAction}
           </HubButton>
         }

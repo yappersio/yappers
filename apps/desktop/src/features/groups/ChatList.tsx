@@ -35,6 +35,7 @@ import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
 import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
+import { isChatLockSubmit } from "../chatLock/chatLockKeyboard";
 import { chatLockStore, useChatLockState } from "../chatLock/chatLockStore";
 import { purgeChatLockTraces } from "../chatLock/chatLockPurge";
 import { useGroupSearch } from "./useGroupSearch";
@@ -93,6 +94,7 @@ export function ChatList({ accountId, contacts, active = null }: {
   const setLockedView = chatLockStore.getState().setLockedView;
   const [gate, setGate] = useState<GateRequest | null>(null);
   const [password, setPassword] = useState(""), [gateError, setGateError] = useState<string | null>(null), [gateBusy, setGateBusy] = useState(false);
+  const gateBusyRef = useRef(false);
   const [noMethod, setNoMethod] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The platform can gain or lose its prompt while the app runs (Windows Hello enrolment); the
@@ -164,6 +166,8 @@ export function ChatList({ accountId, contacts, active = null }: {
   }
 
   async function runGate(request: GateRequest, usePassword: boolean) {
+    if (gateBusyRef.current) return;
+    gateBusyRef.current = true;
     setGateBusy(true);
     setGateError(null);
     try {
@@ -185,6 +189,7 @@ export function ChatList({ accountId, contacts, active = null }: {
     } catch (error) {
       showGateFailure(error, request);
     } finally {
+      gateBusyRef.current = false;
       setGateBusy(false);
     }
   }
@@ -433,10 +438,14 @@ export function ChatList({ accountId, contacts, active = null }: {
         <HubField label={lockCopy.passwordLabel} error={gateError} messageLines={2}>
           <HubSecretField value={password} revealLabel={lockCopy.passwordShow} autoComplete="current-password" autoFocus
             onChange={(event) => setPassword(event.target.value)}
-            onKeyDown={(event) => { if (event.key === "Enter" && gate !== null) void runGate(gate, true); }} />
+            onKeyDown={(event) => {
+              if (gate === null || !isChatLockSubmit(event.nativeEvent, gateBusyRef.current)) return;
+              event.preventDefault();
+              void runGate(gate, true);
+            }} />
         </HubField>
       </>}
-      footer={<HubButton variant="primary" state={Boolean(gateBusy) ? "busy" : "idle"} onClick={() => gate !== null && void runGate(gate, true)}>{lockCopy.passwordAction}</HubButton>} />
+      footer={<HubButton variant="primary" disabled={gateBusy} state={Boolean(gateBusy) ? "busy" : "idle"} onClick={() => gate !== null && void runGate(gate, true)}>{lockCopy.passwordAction}</HubButton>} />
     <HubStatusDialog open={noMethod} onClose={() => setNoMethod(false)} title={lockCopy.noMethodTitle}
       closeLabel={lockCopy.close} step={<p>{lockCopy.noMethodText}</p>}
       footer={<HubButton variant="primary" onClick={() => {
