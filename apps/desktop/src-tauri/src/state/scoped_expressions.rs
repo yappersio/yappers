@@ -371,9 +371,14 @@ impl DesktopState {
         channel_id: String,
         sticker: StickerSendInput,
         reply_to: Option<String>,
+        thread: Option<String>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let thread = thread
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
         let reply_to = reply_to
             .as_deref()
             .map(parse_scoped_operation_id)
@@ -415,6 +420,7 @@ impl DesktopState {
                                 bytes,
                                 marker,
                                 reply_to,
+                                thread,
                                 now,
                             )
                             .await
@@ -435,6 +441,7 @@ impl DesktopState {
                         channel_id,
                         pack_item,
                         reply_to,
+                        thread,
                         now,
                     )
                     .await

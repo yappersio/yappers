@@ -75,6 +75,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         || rank == 42
         || rank == 43
         || rank == 60
+        || rank == 62
         || (rank == 7 && base.activity_ms > 150_000)
     {
         3

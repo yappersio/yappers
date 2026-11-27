@@ -120,6 +120,7 @@ async fn space_send_gif(bot: &Bot, args: &Value) -> CmdResult {
                 string(args, "channelId")?,
                 gif,
                 None,
+                None,
             )
             .await?,
     )
@@ -133,6 +134,7 @@ async fn space_send_sticker(bot: &Bot, args: &Value) -> CmdResult {
                 string(args, "spaceId")?,
                 string(args, "channelId")?,
                 sticker,
+                None,
                 None,
             )
             .await?,

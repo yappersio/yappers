@@ -1133,6 +1133,9 @@ async fn dispatch_module(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
     if let Some(result) = super::speed::dispatch(bot, cmd, args).await {
         return result;
     }
+    if let Some(result) = super::threads::dispatch(bot, cmd, args).await {
+        return result;
+    }
     Err(CmdError::new("unknown_command", cmd))
 }
 
@@ -1900,6 +1903,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("channelId")?,
                 a.str("text")?,
                 None,
+                None,
                 a.strings("mentions"),
                 None,
                 a.opt_str("requestId"),
@@ -1944,6 +1948,7 @@ async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 space.clone(),
                 channel.clone(),
                 Some(text),
+                None,
                 None,
                 Vec::new(),
                 None,

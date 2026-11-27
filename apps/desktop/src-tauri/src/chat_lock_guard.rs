@@ -239,6 +239,26 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ("scoped_shared_content", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_pinned_messages", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_pin_message", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_channel_threads", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_create_thread", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_forum_tags", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "scoped_mark_thread_read",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
+    ("scoped_set_forum_tags", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "scoped_set_thread_following",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
+    (
+        "scoped_set_thread_hidden_for_me",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
+    ("scoped_sidebar_threads", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_start_thread", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_thread_messages", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_update_thread", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_unpin_message", TargetSpec::Field("spaceId", ROOM)),
     (
         "scoped_message_reactors",

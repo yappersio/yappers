@@ -24,6 +24,7 @@ mod seeder;
 mod soundboard;
 mod spam;
 mod speed;
+mod threads;
 mod view;
 mod watcher;
 

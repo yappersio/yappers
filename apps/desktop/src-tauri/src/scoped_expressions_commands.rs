@@ -101,10 +101,11 @@ pub async fn scoped_send_sticker(
     channel_id: String,
     sticker: StickerSendInput,
     reply_to: Option<String>,
+    thread: Option<String>,
     state: Active,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
     state
-        .scoped_send_sticker(space_id, channel_id, sticker, reply_to)
+        .scoped_send_sticker(space_id, channel_id, sticker, reply_to, thread)
         .await
         .map_err(Into::into)
 }

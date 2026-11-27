@@ -537,6 +537,7 @@ mod tests {
                     channel.clone(),
                     format!("[n:{index:012x}] missed while offline"),
                     None,
+                    None,
                     Vec::new(),
                     None,
                     None,

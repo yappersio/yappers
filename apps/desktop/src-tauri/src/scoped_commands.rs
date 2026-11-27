@@ -115,6 +115,11 @@ pub async fn scoped_create_channel(
                 .scoped_create_app_channel(space_id, name, access, icon)
                 .await
         }
+        ScopedChannelType::Forum => {
+            state
+                .scoped_create_forum_channel(space_id, name, access, icon)
+                .await
+        }
     }
     .map_err(Into::into)
 }
@@ -173,6 +178,7 @@ pub async fn scoped_send_message(
     channel_id: String,
     text: String,
     reply_to: Option<String>,
+    thread: Option<String>,
     mentions: Option<Vec<String>>,
     references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     request_id: Option<String>,
@@ -184,6 +190,7 @@ pub async fn scoped_send_message(
             channel_id,
             text,
             reply_to,
+            thread,
             mentions.unwrap_or_default(),
             references,
             request_id,
@@ -201,10 +208,11 @@ pub async fn scoped_send_gif(
     channel_id: String,
     gif: crate::state::GifInput,
     reply_to: Option<String>,
+    thread: Option<String>,
     state: Active,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
     state
-        .scoped_send_gif(space_id, channel_id, gif, reply_to)
+        .scoped_send_gif(space_id, channel_id, gif, reply_to, thread)
         .await
         .map_err(Into::into)
 }
@@ -652,4 +660,157 @@ pub async fn contact_presence(
     state: Active,
 ) -> Result<crate::state::ContactPresenceResponse, CommandError> {
     state.contact_presence().await.map_err(Into::into)
+}
+
+// -- Threads and forum channels (docs/design/threads.md) --
+
+#[tauri::command]
+pub async fn scoped_channel_threads(
+    space_id: String,
+    channel_id: String,
+    state: Active,
+) -> Result<Vec<crate::state::ScopedThreadSummaryDto>, CommandError> {
+    state
+        .scoped_channel_threads(space_id, channel_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_sidebar_threads(
+    space_id: String,
+    state: Active,
+) -> Result<Vec<crate::state::ScopedSidebarThreadsDto>, CommandError> {
+    state
+        .scoped_sidebar_threads(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_thread_messages(
+    space_id: String,
+    channel_id: String,
+    anchor: String,
+    before: Option<String>,
+    limit: usize,
+    state: Active,
+) -> Result<ScopedMessagePageResponse, CommandError> {
+    state
+        .scoped_thread_messages(space_id, channel_id, anchor, before, limit)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_create_thread(
+    space_id: String,
+    channel_id: String,
+    anchor: String,
+    title: String,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_create_thread(space_id, channel_id, anchor, title)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn scoped_start_thread(
+    space_id: String,
+    channel_id: String,
+    title: String,
+    text: String,
+    references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
+    tags: Option<Vec<u16>>,
+    state: Active,
+) -> Result<crate::state::ScopedThreadStartedResponse, CommandError> {
+    state
+        .scoped_start_thread(
+            space_id,
+            channel_id,
+            title,
+            text,
+            references,
+            tags.unwrap_or_default(),
+        )
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_update_thread(
+    space_id: String,
+    channel_id: String,
+    thread_id: String,
+    update: crate::state::ScopedThreadUpdateInput,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_update_thread(space_id, channel_id, thread_id, update)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_forum_tags(
+    space_id: String,
+    channel_id: String,
+    state: Active,
+) -> Result<crate::state::ScopedForumTagsDto, CommandError> {
+    state
+        .scoped_forum_tags(space_id, channel_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_forum_tags(
+    space_id: String,
+    channel_id: String,
+    tags: crate::state::ScopedForumTagsDto,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_forum_tags(space_id, channel_id, tags)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn scoped_set_thread_following(
+    space_id: String,
+    anchor: String,
+    following: bool,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .scoped_set_thread_following(space_id, anchor, following)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn scoped_set_thread_hidden_for_me(
+    space_id: String,
+    anchor: String,
+    hidden: bool,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .scoped_set_thread_hidden_for_me(space_id, anchor, hidden)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn scoped_mark_thread_read(
+    space_id: String,
+    channel_id: String,
+    anchor: String,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .scoped_mark_thread_read(space_id, channel_id, anchor)
+        .map_err(Into::into)
 }

@@ -322,6 +322,7 @@ async fn mod_send(bot: &Bot, args: &Value) -> CmdResult {
             channel,
             text.clone(),
             None,
+            None,
             Vec::new(),
             None,
             None,

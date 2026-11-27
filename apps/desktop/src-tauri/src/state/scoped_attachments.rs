@@ -632,10 +632,15 @@ impl DesktopState {
         channel_id: String,
         text: Option<String>,
         reply_to: Option<String>,
+        thread: Option<String>,
         mentions: Vec<String>,
         references: Option<Vec<super::ScopedTextReferenceInput>>,
         attachment_selection: ScopedAttachmentSelectionRef,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
+        let thread = thread
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let refs = super::scoped_spaces::text_refs_for_caption(
@@ -675,6 +680,7 @@ impl DesktopState {
                 &text,
                 &refs,
                 reply_to,
+                thread,
                 &lease,
                 attachment_selection.allow_unstripped,
                 now,
@@ -728,6 +734,7 @@ impl DesktopState {
         text: &str,
         refs: &[hub_core::channel_message_payload::TextRef],
         reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
         lease: &AttachmentSelectionLease,
         allow_unstripped: bool,
         now: u64,
@@ -782,6 +789,7 @@ impl DesktopState {
                 refs,
                 reply_to,
                 app: None,
+                thread,
             },
             outgoing,
             &blobs,
@@ -852,6 +860,7 @@ impl DesktopState {
                     refs: &[],
                     reply_to: None,
                     app,
+                    thread: None,
                 },
                 outgoing,
                 &blobs,
@@ -892,6 +901,7 @@ impl DesktopState {
             refs,
             reply_to,
             app,
+            thread,
         } = message;
         let started = std::time::Instant::now();
         let files = outgoing.len();
@@ -938,6 +948,7 @@ impl DesktopState {
             device.lock();
             return Err(map_scoped_room_error(error));
         }
+        staged.set_thread(thread);
         let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
@@ -2004,6 +2015,8 @@ struct ScopedAttachmentMessage<'a> {
     /// The mini app the message starts: the manifest's name, the bundle icon's hash and the
     /// BLAKE3 hash of the plaintext bundle.
     app: Option<(String, Option<[u8; 32]>, [u8; 32])>,
+    /// docs/design/threads.md: the thread the message goes into.
+    thread: Option<RoomOperationId>,
 }
 
 #[cfg(test)]
@@ -2270,6 +2283,7 @@ mod tests {
                 channel_id.clone(),
                 Some("a caption".to_owned()),
                 None,
+                None,
                 Vec::new(),
                 None,
                 attachment_selection,
@@ -2422,6 +2436,7 @@ mod tests {
                 channel_id.clone(),
                 Some(over),
                 None,
+                None,
                 Vec::new(),
                 None,
                 selection,
@@ -2452,6 +2467,7 @@ mod tests {
                 space_id.clone(),
                 channel_id.clone(),
                 Some(exact.clone()),
+                None,
                 None,
                 Vec::new(),
                 None,
@@ -2493,6 +2509,7 @@ mod tests {
                 channel_id.clone(),
                 Some("look".to_owned()),
                 None,
+                None,
                 vec!["not-an-account".to_owned()],
                 None,
                 selection,
@@ -2516,6 +2533,7 @@ mod tests {
                 space_id.clone(),
                 channel_id.clone(),
                 Some("look".to_owned()),
+                None,
                 None,
                 vec![own_account, "ab".repeat(32)],
                 None,
@@ -2577,6 +2595,7 @@ mod tests {
                     channel_id.clone(),
                     Some("first".to_owned()),
                     None,
+                    None,
                     Vec::new(),
                     None,
                     first,
@@ -2618,6 +2637,7 @@ mod tests {
                         send_space,
                         send_channel,
                         Some("second".to_owned()),
+                        None,
                         None,
                         Vec::new(),
                         None,
@@ -2673,6 +2693,7 @@ mod tests {
                     space_id.clone(),
                     channel_id.clone(),
                     Some("second".to_owned()),
+                    None,
                     None,
                     Vec::new(),
                     None,
@@ -2771,6 +2792,7 @@ mod tests {
                 space_id.clone(),
                 channel_id.clone(),
                 Some("a caption".to_owned()),
+                None,
                 None,
                 Vec::new(),
                 None,
@@ -3400,7 +3422,16 @@ mod tests {
         };
         assert!(matches!(
             state
-                .scoped_send_attachments(space_id, channel_id, None, None, Vec::new(), None, bogus)
+                .scoped_send_attachments(
+                    space_id,
+                    channel_id,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    bogus
+                )
                 .await,
             Err(DesktopStateError::SpaceAttachmentSelectionInvalid)
         ));
@@ -3456,6 +3487,7 @@ mod tests {
                         send_space_id,
                         send_channel_id,
                         Some("staged caption".to_owned()),
+                        None,
                         None,
                         Vec::new(),
                         None,

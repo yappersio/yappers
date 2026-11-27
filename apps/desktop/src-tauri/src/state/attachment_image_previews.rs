@@ -613,6 +613,7 @@ mod tests {
                     channel_id.clone(),
                     Some("gif".into()),
                     None,
+                    None,
                     Vec::new(),
                     None,
                     selection,

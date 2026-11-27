@@ -51,6 +51,7 @@ mod safety_words;
 mod seeder;
 mod soundboard;
 mod spaces;
+mod threads;
 mod webxdc_lane;
 mod yapp_gate;
 
@@ -176,7 +177,23 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48 | 50..=57 | 61]
+                [
+                    9
+                    | 20
+                    | 22
+                    | 31
+                    | 32
+                    | 34
+                    | 35
+                    | 36
+                    | 37
+                    | 38
+                    | 41
+                    | 44..=48
+                    | 50..=57
+                    | 61
+                    | 62,
+                ]
             ) {
                 180
             } else {
@@ -478,6 +495,7 @@ coverage_ranks! {
     59 => app_mirror::run(exec).await,
     60 => app_mirror::windowed_room(exec).await,
     61 => app_durability::run(exec).await,
+    62 => threads::run(exec).await,
 }
 
 #[cfg(test)]

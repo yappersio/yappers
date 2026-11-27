@@ -86,9 +86,9 @@ pub use crate::state::{
     AppSnapshot, DesktopShutdownOutcome, DesktopState, DesktopStateError, DmAttachmentSelectionRef,
     DmExportAttachmentResponse, FriendRequestSourcesDto, GifInput, ProfileAvatarInput,
     ProfileBannerInput, RelaySetting, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
-    ScopedChannelGranteeInput, ScopedExportAttachmentResponse, ScopedPermissionTargetInput,
-    ScopedWordFilterEntryInput, ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings,
-    StickerSendInput,
+    ScopedChannelGranteeInput, ScopedExportAttachmentResponse, ScopedForumTagsDto,
+    ScopedPermissionTargetInput, ScopedWordFilterEntryInput, ScopedWordFilterPresetInput,
+    SoundRefDto, SoundboardSettings, StickerSendInput,
 };
 
 use crate::invalidation::{

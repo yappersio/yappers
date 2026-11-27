@@ -354,6 +354,11 @@ pub use scoped_presence_scale::{
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_space_sounds;
+mod scoped_threads;
+pub use scoped_threads::{
+    ScopedForumTagsDto, ScopedSidebarThreadsDto, ScopedThreadStartedResponse,
+    ScopedThreadSummaryDto, ScopedThreadUpdateInput,
+};
 mod scoped_spaces;
 pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
