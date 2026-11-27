@@ -25,6 +25,7 @@ describe("settings sections", () => {
       "privacy",
       "appearance",
       "language",
+      "chat",
       "voice",
       "stickers",
       "workspaces",

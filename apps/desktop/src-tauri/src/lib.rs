@@ -44,6 +44,7 @@ mod dm_call_commands;
 mod dm_history_share_commands;
 mod friend_request_settings_commands;
 mod friend_safety_commands;
+mod gif_provider_commands;
 mod group_commands;
 mod heap_trim;
 #[cfg(windows)]
@@ -579,6 +580,11 @@ pub fn run() {
             background_notify::set_background_notify_policy,
             notice_settings_commands::set_account_notice_policy,
             notice_settings_commands::set_account_notice_language,
+            gif_provider_commands::gif_provider_key_set,
+            gif_provider_commands::gif_provider_key_presence,
+            gif_provider_commands::gif_provider_key_clear,
+            gif_provider_commands::gif_provider_page,
+            gif_provider_commands::gif_provider_key_test,
             lock_settings_commands::lock_settings_status,
             lock_settings_commands::set_lock_calls_require_unlock,
             lock_settings_commands::biometric_unlock_enable,

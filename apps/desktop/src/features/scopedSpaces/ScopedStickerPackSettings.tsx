@@ -87,7 +87,10 @@ export function ScopedStickerPackSettings({
     && (pack.maxItems === 0 || pack.items.length < pack.maxItems);
   return (
     <div className="hub-sticker-space-pack">
-      <h3 data-type="caption" className="hub-expression-sticker-heading">{text.sticker.space.pack}</h3>
+      <h3 data-type="caption" className="hub-expression-sticker-heading">
+        {text.sticker.space.pack}
+        {pack.enabled && pack.maxItems > 0 ? ` · ${pack.items.length} / ${pack.maxItems}` : ""}
+      </h3>
       {!pack.enabled && <p className="hub-expression-sticker-note">{text.sticker.space.notEnabled}</p>}
       {pack.enabled && pack.items.length === 0 && (
         <p className="hub-expression-sticker-note">{text.sticker.noSpaceStickers}</p>

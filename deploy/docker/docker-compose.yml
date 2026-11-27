@@ -1,0 +1,81 @@
+name: yappers-selfhost
+
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: relay.Dockerfile
+    image: yappers/relay:local
+    restart: unless-stopped
+    environment:
+      RELAY_DOMAIN: ${DOMAIN:?set DOMAIN to the server's public DNS name}
+      RELAY_EMAIL: ${EMAIL:-}
+      RELAY_TLS_MODE: ${TLS_MODE:-acme}
+      RELAY_HTTP_BIND: 0.0.0.0:80
+      RELAY_HTTPS_BIND: 0.0.0.0:443
+      RELAY_QUIC_BIND: 0.0.0.0:7842
+      RELAY_METRICS_BIND: 127.0.0.1:9090
+      RELAY_RX_BYTES_PER_SECOND: ${RELAY_RX_BYTES_PER_SECOND:-2097152}
+      RELAY_RX_BURST_BYTES: ${RELAY_RX_BURST_BYTES:-8388608}
+    ports:
+      - "${RELAY_HTTP_PORT:-80}:80/tcp"
+      - "${RELAY_HTTPS_PORT:-443}:443/tcp"
+      - "${RELAY_QUIC_PORT:-7842}:7842/udp"
+    volumes:
+      - relay-data:/var/lib/iroh-relay
+      - ./certs:/certs:ro
+
+  mailbox:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/mailbox.Dockerfile
+    image: yappers/mailbox:local
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on:
+      relay:
+        condition: service_healthy
+    environment:
+      RELAY_DOMAIN: ${DOMAIN:?set DOMAIN to the server's public DNS name}
+      HUB_MAILBOX_DATA_DIR: /var/lib/hub-mailbox
+      HUB_MAILBOX_BIND_PORT: "7843"
+      HUB_MAILBOX_STORE_ID: ${HUB_MAILBOX_STORE_ID:-}
+      HUB_MAILBOX_ALLOW_ACCOUNTS: ${ALLOW_ACCOUNTS:-}
+      HUB_MAILBOX_PUSH_GATEWAY: ${HUB_MAILBOX_PUSH_GATEWAY:-}
+      HUB_MAILBOX_STATS_LISTEN: ${HUB_MAILBOX_STATS_LISTEN:-}
+      RUST_LOG: ${RUST_LOG:-warn}
+    ports:
+      - "${MAILBOX_PORT:-7843}:7843/udp"
+    volumes:
+      - mailbox-data:/var/lib/hub-mailbox
+
+  push-gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/push-gateway.Dockerfile
+    image: yappers/push-gateway:local
+    restart: unless-stopped
+    profiles: ["push"]
+    # The mailbox only sends push over HTTPS or to loopback, so the gateway shares
+    # the mailbox's network namespace and listens on 127.0.0.1:8450, as in systemd.
+    network_mode: "service:mailbox"
+    depends_on:
+      mailbox:
+        condition: service_started
+    environment:
+      PUSH_GATEWAY_DATA_DIR: /var/lib/hub-push-gateway
+      PUSH_GATEWAY_LISTEN: 127.0.0.1:8450
+      APNS_KEY_PATH: /run/secrets/apns.p8
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_BUNDLE_ID: ${APNS_BUNDLE_ID:-}
+      FCM_ACCOUNT_PATH: /run/secrets/fcm.json
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+    volumes:
+      - push-gateway-data:/var/lib/hub-push-gateway
+      - ./secrets:/run/secrets:ro
+
+volumes:
+  relay-data:
+  mailbox-data:
+  push-gateway-data:

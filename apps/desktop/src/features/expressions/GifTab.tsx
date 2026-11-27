@@ -4,31 +4,26 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
-import {
-  fetchGiphyPage,
-  GIPHY_MIN_QUERY,
-  type GiphyGifResult,
-  type GiphyPage,
-} from "./giphyClient";
-import { giphyConfigured } from "./giphyConfig";
-import { previewGiphyImage } from "./giphyPreview";
+import type { GifPage, GifResult } from "./gifProvider";
+import { defaultGifProvider } from "./gifProviderRegistry";
 import type { PickedGif } from "./ExpressionPicker";
 
 type View =
   | { kind: "loading" }
-  | { kind: "ready"; items: GiphyGifResult[]; nextOffset: number | null }
+  | { kind: "ready"; items: GifResult[]; nextOffset: number | null }
   | { kind: "empty" }
   | { kind: "offline" }
   | { kind: "unavailable" }
   | { kind: "rateLimited"; retryAtMs: number };
 
 const SEARCH_DEBOUNCE_MS = 350;
+const provider = defaultGifProvider();
 
 /**
  * The GIF tab: one trending call on opening, a search after two characters
  * and 350 ms, one request at a time, and "Load more" instead of infinite
- * scroll. No request is made without a key or before the privacy gate's
- * Continue; nothing here logs or stores the API key.
+ * scroll. It is mounted only when a key is saved, and no request is made
+ * before the privacy gate's Continue; nothing here reads or stores the key.
  */
 export function GifTab({
   confirmed,
@@ -48,7 +43,6 @@ export function GifTab({
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const [reducedMotion, setReducedMotion] = useState(false);
   const generation = useRef(0);
-  const controller = useRef<AbortController | null>(null);
   const grid = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -66,49 +60,45 @@ export function GifTab({
 
   const load = (offset: number, append: boolean) => {
     if (!confirmed || rating === null) return;
-    controller.current?.abort();
-    const request = new AbortController();
-    controller.current = request;
     const run = ++generation.current;
     if (!append) setView({ kind: "loading" });
-    void fetchGiphyPage({
-      query: [...search].length >= GIPHY_MIN_QUERY ? search : "",
+    const request = {
+      query: [...search].length >= provider.minQuery ? search : "",
       offset,
       rating,
       locale,
-      signal: request.signal,
-    })
-      .then((page: GiphyPage) => {
+    };
+    const page = request.query === ""
+      ? provider.trending(request)
+      : provider.search(request);
+    void page
+      .then((answer: GifPage) => {
         if (run !== generation.current) return;
-        if (page.state === "ready") {
+        if (answer.state === "ready") {
           setView((current) => ({
             kind: "ready",
             items: append && current.kind === "ready"
-              ? [...current.items, ...page.items]
-              : page.items,
-            nextOffset: page.nextOffset,
+              ? [...current.items, ...answer.items]
+              : answer.items,
+            nextOffset: answer.nextOffset,
           }));
-        } else if (page.state === "rateLimited") {
-          setView({ kind: "rateLimited", retryAtMs: page.retryAtMs });
+        } else if (answer.state === "rateLimited") {
+          setView({ kind: "rateLimited", retryAtMs: answer.retryAtMs });
         } else {
-          setView({ kind: page.state });
+          setView({ kind: answer.state });
         }
       })
-      .catch((error: unknown) => {
-        if (request.signal.aborted) return;
+      .catch(() => {
         if (run === generation.current) setView({ kind: "offline" });
-        void error;
       });
   };
 
   useEffect(() => {
     if (!confirmed || rating === null) return;
-    if (!giphyConfigured()) {
-      setView({ kind: "unavailable" });
-      return;
-    }
     load(0, false);
-    return () => controller.current?.abort();
+    return () => {
+      generation.current += 1;
+    };
     // The search change is the one reload trigger; the callbacks read the
     // current locale and rating from this render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -192,47 +182,50 @@ export function GifTab({
             aria-colcount={3}
             className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-gif-grid"
           >
-            {view.items.map((gif, index) => (
-              <button
-                key={gif.id}
-                type="button"
-                data-gif-tile=""
-                role="gridcell"
-                aria-label={`${gif.title === "" ? text.gif.title : gif.title}, GIF`}
-                className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-gif-tile"
-                onClick={() => void onPick?.({
-                  id: gif.id,
-                  title: gif.title,
-                  animatedUrl: gif.animatedUrl,
-                  stillUrl: gif.stillUrl,
-                  width: gif.width,
-                  height: gif.height,
-                })}
-                onKeyDown={(event) => move(event, index)}
-              >
-                {failed.has(gif.id) ? (
-                  <span data-part="gif-broken" className="hub-has-part hub-part-gif-broken">
-                    {text.gif.invalid}
-                  </span>
-                ) : (
-                  <img
-                    src={previewGiphyImage(reducedMotion ? gif.stillUrl : gif.animatedUrl)
-                      ?? (reducedMotion ? gif.stillUrl : gif.animatedUrl)}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    draggable={false}
-                    onError={() => fail(gif.id)}
-                    onLoad={(event) => {
-                      const image = event.currentTarget;
-                      if (image.naturalWidth > 800 || image.naturalHeight > 800
-                        || image.naturalWidth * image.naturalHeight > 4_000_000) fail(gif.id);
-                    }}
-                  />
-                )}
-              </button>
-            ))}
+            {view.items.map((gif, index) => {
+              const source = provider.previewUrl(gif, reducedMotion)
+                ?? provider.toUrl(gif, reducedMotion ? "still" : "animated");
+              return (
+                <button
+                  key={gif.id}
+                  type="button"
+                  data-gif-tile=""
+                  role="gridcell"
+                  aria-label={`${gif.title === "" ? text.gif.title : gif.title}, GIF`}
+                  className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-gif-tile"
+                  onClick={() => void onPick?.({
+                    id: gif.id,
+                    title: gif.title,
+                    animatedUrl: gif.animatedUrl,
+                    stillUrl: gif.stillUrl,
+                    width: gif.width,
+                    height: gif.height,
+                  })}
+                  onKeyDown={(event) => move(event, index)}
+                >
+                  {failed.has(gif.id) ? (
+                    <span data-part="gif-broken" className="hub-has-part hub-part-gif-broken">
+                      {text.gif.invalid}
+                    </span>
+                  ) : (
+                    <img
+                      src={source}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      draggable={false}
+                      onError={() => fail(gif.id)}
+                      onLoad={(event) => {
+                        const image = event.currentTarget;
+                        if (image.naturalWidth > 800 || image.naturalHeight > 800
+                          || image.naturalWidth * image.naturalHeight > 4_000_000) fail(gif.id);
+                      }}
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
           {view.nextOffset !== null && (
             <HubButton type="button" variant="secondary" size="sm" onClick={loadMore}>

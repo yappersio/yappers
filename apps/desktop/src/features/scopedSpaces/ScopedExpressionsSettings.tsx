@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 
 import {
-  scopedExpressionsList,
   scopedGiphyRating,
   scopedGiphyRatingSet,
 } from "../../bridge/scopedExpressionsBridge";
@@ -11,12 +10,11 @@ import { commandErrorMessage } from "../../i18n/commandErrors";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import { toast } from "../../shared/ui/overlay/toast";
 
-/** The Space's GIF rating and sticker pack (design slice D2/D8). */
+/** The Space's GIF rating (design slice D2); its sticker pack is `ScopedStickerPackSettings`. */
 export function ScopedExpressionsSettings({ spaceId }: { spaceId: string }) {
   const { locale, messages } = useI18n();
   const text = messages.expressions;
   const [rating, setRating] = useState<"g" | "pg" | "pg-13" | null>(null);
-  const [pack, setPack] = useState<{ count: number; max: number; enabled: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -27,13 +25,6 @@ export function ScopedExpressionsSettings({ spaceId }: { spaceId: string }) {
       })
       .catch(() => {
         if (live) setRating(null);
-      });
-    scopedExpressionsList(spaceId)
-      .then((value) => {
-        if (live) setPack({ count: value.items.length, max: value.maxItems, enabled: value.enabled });
-      })
-      .catch(() => {
-        if (live) setPack(null);
       });
     return () => {
       live = false;
@@ -90,24 +81,6 @@ export function ScopedExpressionsSettings({ spaceId }: { spaceId: string }) {
           />
         )}
       </div>
-      {pack !== null && (
-        <div
-          data-scope="space-settings"
-          data-part="setting"
-          className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting"
-        >
-          <span
-            data-scope="space-settings"
-            data-part="setting-text"
-            className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting-text"
-          >
-            <b>{text.sticker.space.pack}</b>
-            <span>
-              {pack.enabled ? `${pack.count} / ${pack.max}` : text.sticker.space.notEnabled}
-            </span>
-          </span>
-        </div>
-      )}
     </div>
   );
 }

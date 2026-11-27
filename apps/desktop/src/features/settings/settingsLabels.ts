@@ -28,6 +28,7 @@ export function sectionLabel(
     sectionAccounts: string;
     sectionAppearance: string;
     sectionLanguage: string;
+    sectionChat: string;
     sectionPrivacy: string;
     sectionContribution: string;
     sectionNetwork: string;
@@ -53,6 +54,8 @@ export function sectionLabel(
       return messages.sectionAppearance;
     case "language":
       return messages.sectionLanguage;
+    case "chat":
+      return messages.sectionChat;
     case "workspaces":
       return messages.sectionWorkspaces;
     case "voice":

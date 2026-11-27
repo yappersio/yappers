@@ -16,6 +16,8 @@ Choosing **Yappers mailboxes** uses the same check and confirmation flow to retu
 One command sets up a relay and a mailbox for Yappers on a small Linux server: the relay carries
 your devices' connections when they can't reach each other directly, and the mailbox holds
 messages for you while you are offline. Your friends keep reaching you whatever servers they use.
+To run the same services with Docker instead, see the
+[Docker quick start](../docker/README.md).
 
 ## What you need
 

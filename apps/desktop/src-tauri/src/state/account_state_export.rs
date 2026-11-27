@@ -13,6 +13,13 @@ use hub_store::VaultKey;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
+/// The native settings files an account backup carries. A user secret (the GIF
+/// provider key) is deliberately not here: it lives only on this device.
+pub(super) const EXPORTED_NATIVE_SETTINGS_FILES: [(&str, &str); 2] = [
+    ("relay-settings", "relay-settings.json"),
+    ("mailbox-settings", "mailbox-settings.json"),
+];
+
 #[derive(Debug, Serialize)]
 pub struct AccountExportCommandError {
     pub(crate) code: &'static str,
@@ -249,10 +256,7 @@ impl DesktopState {
                         .map_err(|_| error("account_export_preferences_unavailable"))?;
                 documents.insert("space-names".to_owned(), space_names);
                 // Only explicit settings files, not applied route/cache files or user data.
-                for (key, file_name) in [
-                    ("relay-settings", "relay-settings.json"),
-                    ("mailbox-settings", "mailbox-settings.json"),
-                ] {
+                for (key, file_name) in EXPORTED_NATIVE_SETTINGS_FILES {
                     use std::io::Read as _;
                     let value =
                         match std::fs::File::open(self.app.store().data_dir().join(file_name)) {
