@@ -10,10 +10,10 @@ use hub_core::{
     frame::FrameHeader, message::MessageType, sender_authority::FinalizedArtifactAuthorityEvidence,
 };
 use hub_net::{
-    EndpointConfig, EndpointMode, FriendControlBody, FriendRequestHandler, FriendRequestService,
-    FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder,
+    ConnectionPurpose, EndpointConfig, EndpointMode, FriendControlBody, FriendRequestHandler,
+    FriendRequestService, FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder,
     HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome, PreparedFriendReceipt,
-    ProtocolLimits,
+    ProtocolLimits, endpoint_purpose,
 };
 use iroh::SecretKey;
 
@@ -283,6 +283,11 @@ async fn two_exchanges_on_one_connection_both_complete() {
         .connect(&client, router.endpoint().addr())
         .await
         .unwrap();
+    assert_eq!(
+        endpoint_purpose(client.id()),
+        Some(ConnectionPurpose::friend_request()),
+        "the friend-request handler tags its authenticated peer"
+    );
     let body = request_body();
     exchange_request_on(&connection, &body).await;
     exchange_request_on(&connection, &body).await;

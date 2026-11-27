@@ -32,6 +32,11 @@ async fn real_signup_installs_fresh_control_before_allocate_then_root_can_close(
         .connect(node.endpoint(), service.endpoint_addr())
         .await
         .unwrap();
+    assert_eq!(
+        hub_net::endpoint_purpose(service.endpoint_addr().id),
+        Some(hub_net::ConnectionPurpose::mailbox()),
+        "the mailbox client tags its authenticated store"
+    );
     let coordinator = FetchCoordinator::new(account.id);
     let mut opportunity = coordinator.begin().unwrap();
     let mut turn = SignupTurn::new(opportunity.deadline());

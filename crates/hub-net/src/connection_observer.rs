@@ -241,7 +241,6 @@ pub struct EndpointConnectionSnapshot {
 struct Entry {
     ordinal: u64,
     stable_id: usize,
-    remote: EndpointId,
     connection: WeakConnectionHandle,
     observed_at_ms: u64,
 }
@@ -295,23 +294,12 @@ impl EndpointHooks for ConnectionObserverHook {
 impl ConnectionObserver {
     fn observe(&self, connection: &Connection) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut ended = BTreeSet::new();
         state.entries.retain(|entry| {
-            let live = entry
+            entry
                 .connection
                 .upgrade()
-                .is_some_and(|connection| connection.close_reason().is_none());
-            if !live {
-                ended.insert(entry.remote);
-            }
-            live
+                .is_some_and(|connection| connection.close_reason().is_none())
         });
-        let live: BTreeSet<EndpointId> = state.entries.iter().map(|entry| entry.remote).collect();
-        for remote in ended {
-            if !live.contains(&remote) {
-                clear_endpoint_purpose(remote);
-            }
-        }
         if state
             .entries
             .iter()
@@ -331,7 +319,6 @@ impl ConnectionObserver {
         state.entries.push(Entry {
             ordinal,
             stable_id: connection.stable_id(),
-            remote: connection.remote_id(),
             connection: connection.weak_handle(),
             observed_at_ms: hub_core::time::unix_now_ms_saturating(),
         });
