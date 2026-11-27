@@ -60,8 +60,6 @@ pub(crate) const POSTING_MESSAGE_IDS: u8 = 0x12;
 pub(crate) const POSTING_APP_UPDATE_QUEUE: u8 = 0x13;
 /// `RoomScopedIndexTable::AppUpdateLog`'s tag in [`POSTINGS`], owned by the instance.
 pub(crate) const POSTING_APP_UPDATE_LOG: u8 = 0x14;
-/// `RoomScopedIndexTable::AppBlockHeld`'s tag in [`POSTINGS`], owned by the instance.
-pub(crate) const POSTING_APP_BLOCK_HELD: u8 = 0x15;
 /// `RoomScopedIndexTable::AppPace`'s tag in [`POSTINGS`], owned by the lane scope.
 pub(crate) const POSTING_APP_PACE: u8 = 0x16;
 /// `RoomScopedIndexTable::EpochContent`'s tag in [`POSTINGS`].

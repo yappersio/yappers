@@ -126,6 +126,7 @@ export const settingsMessages = {
   sectionAccounts: "Konten",
   sectionAppearance: "Darstellung",
   sectionLanguage: "Sprache",
+  sectionChat: "Chat",
   sectionPrivacy: "Privatsphäre",
   sectionContribution: "Dateifreigabe",
   sectionNetwork: "Relays",
@@ -135,6 +136,8 @@ export const settingsMessages = {
   sectionHelp: "Hilfe",
   sectionWorkspaces: "Canvas",
   sectionVoice: "Sprachchat und Audio",
+  sectionStickers: "Sticker",
+  chatTitle: "Chat",
   languageSectionTitle: "Sprache",
   languagePickerLabel: "App-Sprache",
   languageSystem: (resolved: string): string => `Systemstandard (${resolved})`,
@@ -255,6 +258,8 @@ export const settingsMessages = {
   noiseCredit:
     "Die KI-Rauschunterdrückung verwendet RNNoise von Jean-Marc Valin, Mozilla und der Xiph.Org Foundation über die Bibliothek nnnoiseless von Joe Neeman (BSD-3-Clause).",
   noiseLicenseTrigger: "RNNoise-Lizenz",
+  stickersCreditTitle: "Sticker",
+  stickersCredit: (pack: string, author: string, license: string) => `${pack}: von ${author}, ${license}`,
   soundsCreditTitle: "Oberflächentöne",
   soundsCredit:
     "Die Oberflächentöne sind mit einer angepassten Kopie von Cuelume von Daniel Belyi synthetisiert, einer kuratierten Sammlung von Web-Audio-Interaktionstönen (MIT).",

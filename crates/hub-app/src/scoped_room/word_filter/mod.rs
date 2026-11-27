@@ -66,7 +66,7 @@ mod tests;
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -155,6 +155,8 @@ pub struct ScopedWordFilterRule {
 pub struct ScopedMessageReview {
     pub revision_operation_id: RoomOperationId,
     pub entries: Vec<String>,
+    /// AutoMod's reasons (2026-11-27), beside the word-filter entries.
+    pub reasons: Vec<super::automod::ScopedAutoModReason>,
     pub expires_at_ms: u64,
 }
 
@@ -172,6 +174,10 @@ pub struct ScopedHeldMessage {
 pub struct ScopedOutgoingTextCheck {
     pub blocked: Vec<String>,
     pub held: Vec<String>,
+    /// AutoMod reasons that refuse the text, beside the word-filter entries.
+    pub blocked_reasons: Vec<super::automod::ScopedAutoModReason>,
+    /// AutoMod reasons that would hold the text.
+    pub held_reasons: Vec<super::automod::ScopedAutoModReason>,
 }
 
 /// A compiled matcher's or a revision outcome's key: what the records it
@@ -735,7 +741,9 @@ impl ScopedRoomUseCases {
             )
             .into());
         }
-        if state.word_filter_versions().is_empty() || state.is_archived() {
+        if (state.word_filter_versions().is_empty() && state.automod_versions().is_empty())
+            || state.is_archived()
+        {
             return Ok(Vec::new());
         }
         index::ensure_index_ready(&self.app, room_id)?;
@@ -794,43 +802,68 @@ impl ScopedRoomUseCases {
                 account_id: local_account_id,
             });
         }
-        Ok(self.outgoing_check(&state, text))
+        Ok(self.outgoing_check(&state, self.local_account_id()?, text))
     }
 
     /// The honest sender's refusal (see the module doc): `text`, about to be
     /// signed in `state`'s Space, is refused with
-    /// [`ScopedRoomError::WordFilterBlocked`] when a block entry matches it.
+    /// [`ScopedRoomError::WordFilterBlocked`] when a block entry or an
+    /// AutoMod block rule matches it.
     pub(super) fn refuse_blocked_text(
         &self,
         state: &GovernanceState,
         text: &str,
     ) -> Result<(), ScopedRoomError> {
-        let check = self.outgoing_check(state, text);
-        if check.blocked.is_empty() {
+        let check = self.outgoing_check(state, self.local_account_id()?, text);
+        if check.blocked.is_empty() && check.blocked_reasons.is_empty() {
             return Ok(());
         }
+        let mut entries = check.blocked;
+        entries.extend(
+            check
+                .blocked_reasons
+                .iter()
+                .map(|reason| reason.name().to_owned()),
+        );
         Err(ScopedRoomError::WordFilterBlocked {
             room_id: state.room_id(),
-            entries: check.blocked,
+            entries,
         })
     }
 
     /// Composer and send use the current rule, which honest authoring anchors.
-    fn outgoing_check(&self, state: &GovernanceState, text: &str) -> ScopedOutgoingTextCheck {
-        if state.word_filter_versions().is_empty() || text.is_empty() {
+    fn outgoing_check(
+        &self,
+        state: &GovernanceState,
+        account_id: AccountId,
+        text: &str,
+    ) -> ScopedOutgoingTextCheck {
+        if (state.word_filter_versions().is_empty() && state.automod_versions().is_empty())
+            || text.is_empty()
+        {
             return ScopedOutgoingTextCheck::default();
         }
-        let rule = FilterRule::current(state);
-        let filters = self.app.scoped_room_runtime.word_filters();
-        let matcher = filters.matcher(rule.key(Purpose::Hold), || {
-            Matcher::build(rule.terms(Purpose::Hold))
-        });
-        let found = matcher.find(&Normalized::of(text));
-        let blocked = |found: &&matcher::FilterMatch| found.action == RoomWordFilterAction::BLOCK;
-        ScopedOutgoingTextCheck {
-            blocked: labels(found.iter().filter(blocked)),
-            held: labels(found.iter().filter(|found| !blocked(found))),
+        let mut check = ScopedOutgoingTextCheck::default();
+        if !state.word_filter_versions().is_empty() {
+            let rule = FilterRule::current(state);
+            let filters = self.app.scoped_room_runtime.word_filters();
+            let matcher = filters.matcher(rule.key(Purpose::Hold), || {
+                Matcher::build(rule.terms(Purpose::Hold))
+            });
+            let found = matcher.find(&Normalized::of(text));
+            let blocked =
+                |found: &&matcher::FilterMatch| found.action == RoomWordFilterAction::BLOCK;
+            check.blocked = labels(found.iter().filter(blocked));
+            check.held = labels(found.iter().filter(|found| !blocked(found)));
         }
+        for (reason, action) in self.automod_outgoing(state, account_id, text) {
+            if action == hub_core::room_scoped_control::RoomAutoModAction::BLOCK {
+                check.blocked_reasons.push(reason);
+            } else {
+                check.held_reasons.push(reason);
+            }
+        }
+        check
     }
 
     /// Who reads `state`'s Space here, and when (see [`HeldReader`]).
@@ -981,16 +1014,28 @@ impl ScopedRoomUseCases {
                 review: None,
             });
         };
+        let revision_operation_id = revision.unsigned.operation_id;
+        let created_at_ms = revision.unsigned.id_body.created_at_ms;
+        let filters = self.app.scoped_room_runtime.word_filters();
+        let reasons =
+            super::automod::revision_reasons(&self.app, state, channel_id, revision, &text)?;
+        let approved = state.is_approved(channel_id, revision_operation_id);
         if state.word_filter_versions().is_empty() {
             let (text, references) = compose(&text, &[], refs);
+            let review = (!reasons.is_empty() && !approved).then(|| ScopedMessageReview {
+                revision_operation_id,
+                entries: Vec::new(),
+                reasons,
+                expires_at_ms: created_at_ms.saturating_add(
+                    u64::from(SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS).saturating_mul(DAY_MS),
+                ),
+            });
             return Ok(FilteredRevision {
                 text: Some(text),
                 references,
-                review: None,
+                review,
             });
         }
-        let revision_operation_id = revision.unsigned.operation_id;
-        let created_at_ms = revision.unsigned.id_body.created_at_ms;
         let current = FilterRule::current(state);
         let at = FilterRule::at_revision(&self.app, state, revision)?;
         let key = (
@@ -998,7 +1043,6 @@ impl ScopedRoomUseCases {
             current.key(Purpose::Mask),
             at.key(Purpose::Hold),
         );
-        let filters = self.app.scoped_room_runtime.word_filters();
         let outcome = filters.outcome(&key).unwrap_or_else(|| {
             let masking = filters.matcher(key.1, || Matcher::build(current.terms(Purpose::Mask)));
             let holding = filters.matcher(key.2, || Matcher::build(at.terms(Purpose::Hold)));
@@ -1015,13 +1059,14 @@ impl ScopedRoomUseCases {
             outcome
         });
         let (text, references) = compose(&text, &outcome.mask, refs);
-        let review = (!outcome.holds.is_empty()
-            && !state.is_approved(channel_id, revision_operation_id))
-        .then(|| ScopedMessageReview {
-            revision_operation_id,
-            entries: outcome.holds.clone(),
-            expires_at_ms: created_at_ms
-                .saturating_add(u64::from(current.hold_days()).saturating_mul(DAY_MS)),
+        let review = ((!outcome.holds.is_empty() || !reasons.is_empty()) && !approved).then(|| {
+            ScopedMessageReview {
+                revision_operation_id,
+                entries: outcome.holds.clone(),
+                reasons,
+                expires_at_ms: created_at_ms
+                    .saturating_add(u64::from(current.hold_days()).saturating_mul(DAY_MS)),
+            }
         });
         Ok(FilteredRevision {
             text: Some(text),
@@ -1042,6 +1087,12 @@ impl ScopedRoomUseCases {
         let revision_operation_id = revision.unsigned.operation_id;
         if state.is_approved(channel_id, revision_operation_id) {
             return Ok(true);
+        }
+        // AutoMod's link, mention and spam reasons depend on the text and the
+        // author's previous messages, so a revision it may hold is never
+        // skipped unread.
+        if !state.automod_versions().is_empty() {
+            return Ok(false);
         }
         let at = FilterRule::at_revision(&self.app, state, revision)?;
         let key = (
@@ -1074,8 +1125,7 @@ impl ScopedRoomUseCases {
         oldest_ms: u64,
         reader: &HeldReader,
     ) -> Result<Vec<ScopedMessageView>, ScopedProjectionError> {
-        let mut held = Vec::new();
-        let mut seen = BTreeSet::new();
+        let mut candidates: BTreeMap<RoomOperationId, (u64, bool)> = BTreeMap::new();
         let mut before = None;
         let mut inspected = 0_usize;
         'creates: loop {
@@ -1086,16 +1136,7 @@ impl ScopedRoomUseCases {
                     break 'creates;
                 }
                 inspected += 1;
-                seen.insert(*create_operation_id);
-                held.extend(self.held_view(
-                    device,
-                    room_id,
-                    channel_id,
-                    state,
-                    None,
-                    *create_operation_id,
-                    reader,
-                )?);
+                candidates.insert(*create_operation_id, (*created_at_ms, false));
             }
             match next {
                 Some(position) => before = Some(position),
@@ -1109,17 +1150,28 @@ impl ScopedRoomUseCases {
             oldest_ms,
             MAX_HELD_SCAN_PER_CHANNEL,
         )? {
-            if seen.insert(create_operation_id) {
-                held.extend(self.held_view(
-                    device,
-                    room_id,
-                    channel_id,
-                    state,
-                    Some(history),
-                    create_operation_id,
-                    reader,
-                )?);
-            }
+            candidates
+                .entry(create_operation_id)
+                .or_insert((oldest_ms, true));
+        }
+        let mut candidates: Vec<_> = candidates.into_iter().collect();
+        candidates.sort_by_key(|(_, (created_at_ms, _))| *created_at_ms);
+        let mut held = Vec::new();
+        for (create_operation_id, (created_at_ms, edited)) in candidates {
+            let Some(view) = self.held_view(
+                device,
+                room_id,
+                channel_id,
+                state,
+                edited.then_some(history),
+                create_operation_id,
+                reader,
+            )?
+            else {
+                continue;
+            };
+            let _ = created_at_ms;
+            held.push(view);
         }
         Ok(held)
     }

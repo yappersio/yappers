@@ -686,6 +686,10 @@ const MAX_INTRODUCTIONS_PER_OPERATION: usize = 8;
 /// oldest.
 const MAX_QUEUED_INTRODUCTIONS: usize = 16;
 
+/// ROOM-D01 holders: the most bundle hashes whose holder rounds one device
+/// remembers.
+const MAX_BUNDLE_DIAL_ROUNDS: usize = 256;
+
 /// The accounts one committed operation gave a private channel in `room_id`
 /// they could not read.
 struct Introduction {
@@ -727,6 +731,15 @@ pub(super) struct ScopedIntroductions {
     /// also make.
     #[cfg(test)]
     introduced: Mutex<Vec<(RoomId, AccountId)>>,
+    /// ROOM-D01 holders: per bundle hash, how many holder introductions this
+    /// device asked for its own part (`super::key_bundle_holders`). Bounded:
+    /// past [`MAX_BUNDLE_DIAL_ROUNDS`] hashes it starts over, which only
+    /// repeats a holder round.
+    bundle_rounds: Mutex<BTreeMap<[u8; 32], u8>>,
+    /// Test-only: every (room, account) asked for through [`Self::request`],
+    /// whether or not a runtime ran to take it.
+    #[cfg(test)]
+    requested: Mutex<Vec<(RoomId, AccountId)>>,
 }
 
 impl ScopedIntroductions {
@@ -745,6 +758,11 @@ impl ScopedIntroductions {
         if accounts.is_empty() {
             return;
         }
+        #[cfg(test)]
+        self.requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(accounts.iter().map(|account| (room_id, *account)));
         {
             let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(inbox) = inboxes.get_mut(&local_account_id) else {
@@ -808,6 +826,35 @@ impl ScopedIntroductions {
                 }
             }
         }
+    }
+
+    /// The holder round for `hash` this device is on, then one more.
+    pub(super) fn next_bundle_round(&self, hash: [u8; 32]) -> u8 {
+        let mut rounds = self
+            .bundle_rounds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if rounds.len() >= MAX_BUNDLE_DIAL_ROUNDS && !rounds.contains_key(&hash) {
+            rounds.clear();
+        }
+        let round = rounds.entry(hash).or_default();
+        let current = *round;
+        // The holder rotation wraps, so a long series of failed picks keeps
+        // cycling instead of sticking at one round.
+        *round = round.wrapping_add(1);
+        current
+    }
+
+    /// Test-only: how many times `account` in `room_id` was asked for
+    /// through [`Self::request`].
+    #[cfg(test)]
+    pub(super) fn requested_count(&self, room_id: RoomId, account: AccountId) -> usize {
+        self.requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|requested| **requested == (room_id, account))
+            .count()
     }
 
     /// Test-only: how many times a runtime introduced itself to `account`

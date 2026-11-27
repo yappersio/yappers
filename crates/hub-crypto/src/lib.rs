@@ -18,6 +18,8 @@ pub use channel_object_grant::{open_channel_object_key_grant, seal_channel_objec
 pub use signing::verify_channel_object_key_grant_signature;
 mod canonical;
 pub mod content;
+pub mod data_at_rest;
+pub use data_at_rest::{DataAtRestKey, DataPurpose};
 mod provider;
 
 #[cfg(test)]
@@ -200,8 +202,9 @@ pub use signing::{
     verify_catalog_request_signature, verify_checkpoint_attestation_signature,
     verify_current_carriage_proof_signature, verify_device_operation,
     verify_device_route_signature, verify_dm_history_share_grant_signature,
-    verify_friend_cancellation_signature, verify_friend_rejection_signature,
-    verify_friend_request_signature, verify_hub_card_governance_bootstrap_anchor_signature,
+    verify_draw_relay_signature, verify_friend_cancellation_signature,
+    verify_friend_rejection_signature, verify_friend_request_signature,
+    verify_hub_card_governance_bootstrap_anchor_signature,
     verify_hub_card_governance_bootstrap_page_signature, verify_hub_card_signature,
     verify_manifest_authority_binding_signature, verify_manifest_checkpoint,
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
@@ -214,7 +217,8 @@ pub use signing::{
     verify_room_scoped_poll_definition_state, verify_room_scoped_poll_end_state,
     verify_room_scoped_poll_vote_state, verify_room_scoped_reaction_state,
     verify_room_scoped_session_proof_signature, verify_room_target_join_request_signature,
-    verify_root_governance, verify_soundboard_play_signature, verify_typing_signal_signature,
+    verify_root_governance, verify_soundboard_play_signature,
+    verify_sticker_pack_manifest_signature, verify_typing_signal_signature,
     verify_video_frame_signature, verify_voice_frame_signature,
     verify_voice_link_device_proof_signature, verify_voice_state_signature,
 };

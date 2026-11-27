@@ -55,6 +55,7 @@ pub use android_keystore::{
 pub use operations::{PendingPlatformVaultRecord, PreparedPlatformVaultRecord};
 #[cfg(feature = "internal-test-hooks")]
 pub use operations::{platform_discard_calls_for_test, reset_platform_discard_calls_for_test};
+pub use payload::DATA_KEY_ACCOUNT;
 pub use record::{VaultProtectorKind, VaultRecord, VaultRecordKind};
 pub use recovery::DeviceRecoveryMaterial;
 pub use types::{

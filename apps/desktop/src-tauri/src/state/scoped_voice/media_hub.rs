@@ -33,7 +33,7 @@ use hub_app::{MAX_PEER_GAIN_PERCENT, PeerVolume, VoiceMediaSettings, VoiceTuning
 use hub_core::ids::AccountId;
 use serde::{Deserialize, Serialize};
 
-use super::super::settings_file::{read_settings_file, write_settings_file};
+use super::super::settings_file::{read_sealed_settings_file, write_sealed_settings_file};
 use super::super::{encode_id, parse_account_id};
 
 /// Where the volumes persist, in the data directory.
@@ -119,7 +119,7 @@ impl MediaHub {
     /// until told otherwise.
     pub(super) fn open(data_dir: &Path, tuning: VoiceTuning) -> Self {
         let path = data_dir.join(PEER_VOLUMES_FILE);
-        let stored = match read_settings_file::<StoredVolumes>(&path) {
+        let stored = match read_sealed_settings_file::<StoredVolumes>(&path) {
             Ok(stored) => stored.unwrap_or_default(),
             Err(error) => {
                 eprintln!("Hub desktop voice volumes unreadable, starting empty: {error}");
@@ -196,7 +196,7 @@ impl MediaHub {
     /// Imports a salvaged volumes file through the typed reader, refusing one whose entries do
     /// not all survive its bounds; writes through the one save path and updates every media.
     pub(super) fn import_salvaged(&self, from: &Path) -> bool {
-        let Ok(Some(stored)) = read_settings_file::<StoredVolumes>(from) else {
+        let Ok(Some(stored)) = read_sealed_settings_file::<StoredVolumes>(from) else {
             return false;
         };
         if stored.volumes.len() > MAX_PEER_VOLUMES {
@@ -221,7 +221,7 @@ impl MediaHub {
                 })
                 .collect(),
         };
-        if write_settings_file(&self.path, &file).is_err() {
+        if write_sealed_settings_file(&self.path, &file).is_err() {
             return false;
         }
         let mut state = self.state();
@@ -288,7 +288,7 @@ impl MediaHub {
                 })
                 .collect(),
         };
-        write_settings_file(&self.path, &stored).map_err(|error| {
+        write_sealed_settings_file(&self.path, &stored).map_err(|error| {
             eprintln!("Hub desktop voice volumes were not saved: {error}");
             VolumeError::NotSaved
         })
@@ -342,8 +342,9 @@ mod tests {
         hub.set_volume(account(3), PeerVolume::default(), true)
             .unwrap();
 
-        let stored = std::fs::read_to_string(directory.path().join(PEER_VOLUMES_FILE)).unwrap();
-        let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        let stored =
+            hub_store::data_key::read_document(directory.path(), PEER_VOLUMES_FILE).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&stored).unwrap();
         assert_eq!(
             stored,
             serde_json::json!({
@@ -470,8 +471,8 @@ mod tests {
     #[test]
     fn a_volume_that_could_not_be_saved_still_plays() {
         let directory = tempfile::tempdir().unwrap();
-        // The staged file cannot be created where a directory stands.
-        std::fs::create_dir(directory.path().join("voice-peer-volumes.json.tmp")).unwrap();
+        // The sealed file cannot replace a directory that stands in its place.
+        std::fs::create_dir(directory.path().join("voice-peer-volumes.json")).unwrap();
         let hub = MediaHub::open(directory.path(), tuned(0));
         let (handle, _io) = live_audio_media_channel();
         hub.bind(handle.settings());
@@ -496,14 +497,18 @@ mod tests {
         );
 
         let valid = encode_id(account(4).as_bytes());
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&serde_json::json!({
-                "volumes": {
-                    valid.clone(): { "gainPercent": 20, "muted": false },
-                    "not-an-account": { "gainPercent": 20, "muted": false },
-                    encode_id(account(5).as_bytes()): { "gainPercent": 900, "muted": false },
-                    encode_id(account(6).as_bytes()): { "gainPercent": 100, "muted": false },
+        hub_store::data_key::write_document(
+            directory.path(),
+            PEER_VOLUMES_FILE,
+            &serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "value": {
+                    "volumes": {
+                        valid.clone(): { "gainPercent": 20, "muted": false },
+                        "not-an-account": { "gainPercent": 20, "muted": false },
+                        encode_id(account(5).as_bytes()): { "gainPercent": 900, "muted": false },
+                        encode_id(account(6).as_bytes()): { "gainPercent": 100, "muted": false },
+                    }
                 }
             }))
             .unwrap(),

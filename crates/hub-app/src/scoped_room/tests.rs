@@ -3948,7 +3948,7 @@ fn channel_creation_announces_first_epoch_and_seals_it() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        hub_crypto::derive_channel_epoch_key_commitment(epoch_id, &key),
+        hub_crypto::derive_channel_epoch_key_commitment(&key),
         epoch.key_commitment
     );
     assert_eq!(grant.device.device_id, owner.device().device_id());

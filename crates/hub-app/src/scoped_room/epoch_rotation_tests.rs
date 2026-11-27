@@ -21,7 +21,7 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
-    room_permissions::RoomHistoryEntitlement,
+    room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction, RoomChannelAccessGrantee,
@@ -306,7 +306,7 @@ fn rotated_epoch(
         panic!("an epoch is announced by a CHANNEL_KEY_EPOCH operation");
     };
     assert_eq!(action.reason, ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED);
-    assert_eq!(action.previous_epoch_id, Some(replaced.epoch_id));
+    assert_eq!(action.epoch.previous_epoch_id, Some(replaced.epoch_id));
     rotated
 }
 
@@ -580,7 +580,7 @@ fn a_second_kick_within_ten_minutes_stays_lazy() {
         room_id,
         channel_id,
         "after the second kick",
-        700_020,
+        700_010 + super::denial::rotation_window_ms() + 1,
     );
     assert_ne!(
         current_epoch(&owner, room_id, channel_id),
@@ -910,11 +910,11 @@ fn kicked_device_cannot_open_a_message_written_after_the_rotation() {
     assert!(opens(&bob, owner_lane, after, &rotated_key));
 }
 
-/// A leave rotates nothing by itself: the leaver holds no
-/// `manage_channels`, nor does a member that admitted the leave and writes
-/// on under the old epoch. The owner's device, once it admitted the leave,
-/// rotates the channel the next time it writes there, before encrypting
-/// anything, and only that once.
+/// A leave rotates nothing by itself. Inside the ten-minute coalescing
+/// window a member that admitted the leave writes on under the old epoch
+/// too; the owner's device, once it admitted the leave, rotates the channel
+/// the next time it writes there, before encrypting anything, and only that
+/// once.
 #[test]
 fn leave_is_rotated_by_the_owners_next_send() {
     let owner = TestAccount::create("s32-leave-owner");
@@ -961,6 +961,436 @@ fn leave_is_rotated_by_the_owners_next_send() {
     let expected = ["carol first", "owner first", "owner second"];
     assert_eq!(readable_texts(&owner, room_id, channel_id), expected);
     assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
+}
+
+/// Final red-team finding 3: the inline rotation cost at the 5,000-member
+/// design point, measured from the exact fixture and the codec's maxima.
+/// Every account's five served devices gets one HPKE seal; the grants travel
+/// in `KEYS_SEALED` groups of 64 accounts.
+#[test]
+fn w5_inline_rotation_cost_at_5000_members() {
+    use hub_core::limits::{
+        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_KEYS_SEALED_GROUPS,
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
+    };
+
+    let owner = TestAccount::create("w5-cost-owner");
+    let (room, _) = room_with_members(&owner, &[], 1_000);
+    let mut others: BTreeSet<_> = (1..5_000u32)
+        .map(|n| {
+            let mut bytes = [0x6e; 32];
+            bytes[..4].copy_from_slice(&n.to_le_bytes());
+            AccountId::from_bytes(bytes)
+        })
+        .collect();
+    others.insert(owner.account_id());
+    let shaped = space_state(&owner, room).with_member_roster_for_test(others.iter().copied());
+    let members = shaped.members().count();
+    assert_eq!(members, 5_000);
+    let seals = members * KEY_GRANT_DEVICES_PER_ACCOUNT;
+    let groups = members.div_ceil(ROOM_SCOPED_KEYS_SEALED_GROUPS);
+    let lane_bytes = groups * ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES;
+    assert_eq!(seals, 25_000);
+    assert_eq!(groups, 79);
+    assert!(lane_bytes > 4_600_000 && lane_bytes < 4_800_000);
+}
+
+/// Cost round: a 5,000-member rotation's seals exceed half the loss-batch
+/// seal budget, so a Space-scope loss across many private channels can
+/// author at most one full rotation in one batch.
+#[test]
+fn a_5000_member_loss_batch_bounds_rotations_by_seals() {
+    let owner = TestAccount::create("w5-batch-bound-owner");
+    let (room, channel) = room_with_members(&owner, &[], 1_000);
+    let mut others: BTreeSet<_> = (1..5_000u32)
+        .map(|n| {
+            let mut bytes = [0x6f; 32];
+            bytes[..4].copy_from_slice(&n.to_le_bytes());
+            AccountId::from_bytes(bytes)
+        })
+        .collect();
+    others.insert(owner.account_id());
+    let shaped = space_state(&owner, room).with_member_roster_for_test(others.iter().copied());
+    let (_, seals, bytes) = super::denial::rotation_cost_bound_for(&shaped, channel);
+    assert_eq!(seals, 25_000);
+    assert!(bytes <= super::denial::MAX_LOSS_BATCH_ROTATION_BYTES);
+    let mut seal_budget = super::denial::MAX_LOSS_BATCH_SEALS;
+    assert!(seals <= seal_budget, "one full rotation fits");
+    seal_budget -= seals;
+    assert!(
+        seals > seal_budget,
+        "a second full rotation cannot fit the same batch"
+    );
+    let mut byte_budget = super::denial::MAX_LOSS_BATCH_ROTATION_BYTES;
+    byte_budget -= bytes;
+    assert!(bytes > byte_budget, "nor a second full byte budget");
+}
+
+/// Cost round: with bundle custody on, a reader's per-rotation storage is one
+/// own part and its traffic is the header plus one chunk, tens of KB rather
+/// than the inline megabytes. The sealer still performs 25,000 HPKE seals;
+/// this measures a representative batch and extrapolates.
+#[test]
+fn w5_bundle_reader_cost_and_sealer_cpu_at_5000_members() {
+    use hub_core::{
+        channel_epoch_key_grant::{CompactKeyGrantAad, KeyGrantor},
+        codec::{decode_canonical_body, encode_canonical_body},
+        ids::{DeviceId, ManifestId, RoomChannelId, RoomId},
+        key_bundle::{KeyBundle, KeyBundleChunk, KeyBundleEntry, KeyBundleIdentity},
+        wire::WireVersion,
+    };
+    use hub_crypto::{OsEntropy, seal_compact_key_grant};
+
+    // The design point: 5,000 reader accounts of 5 devices each. Every seal
+    // is a real HPKE seal; one recipient key stands for all (the HPKE cost
+    // does not depend on whose key it is), each device under its own id.
+    let accounts = 5_000_u32;
+    let per_account = u32::try_from(hub_core::limits::KEY_GRANT_DEVICES_PER_ACCOUNT).unwrap();
+    let recipient = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let epoch_key = ChannelEpochKey::generate(&mut OsEntropy).unwrap();
+    let epoch_id = ChannelKeyEpochId::from_bytes([7; 32]);
+    let sealer = KeyGrantor {
+        account_id: AccountId::from_bytes([8; 32]),
+        device_id: DeviceId::from_bytes([9; 32]),
+        device_generation: 1,
+        manifest_id: ManifestId::from_bytes([10; 32]),
+    };
+    let id = |kind: u8, index: u32| {
+        let mut bytes = [kind; 32];
+        bytes[..4].copy_from_slice(&index.to_be_bytes());
+        bytes
+    };
+    let started = std::time::Instant::now();
+    let mut entries = Vec::with_capacity((accounts * per_account) as usize);
+    for account in 0..accounts {
+        let target_account_id = AccountId::from_bytes(id(11, account));
+        let target_manifest_id = ManifestId::from_bytes(id(12, account));
+        let membership = RoomOperationId::from_bytes(id(13, account));
+        for device in 0..per_account {
+            let aad = CompactKeyGrantAad {
+                version: WireVersion::new(),
+                epoch_id,
+                grantor_account_id: sealer.account_id,
+                grantor_device_id: sealer.device_id,
+                grantor_device_generation: sealer.device_generation,
+                grantor_manifest_id: sealer.manifest_id,
+                target_account_id,
+                target_device_id: DeviceId::from_bytes(id(14, account * per_account + device)),
+                target_device_generation: 1,
+                target_manifest_id,
+                target_encryption_key_id: recipient.encryption_key().key_id(),
+                recipient_membership_operation_id: membership,
+            };
+            let sealed = seal_compact_key_grant(
+                recipient.encryption_key().public_key(),
+                &aad,
+                &epoch_key,
+                None,
+                &mut OsEntropy,
+            )
+            .unwrap();
+            entries.push(KeyBundleEntry {
+                target_account_id,
+                recipient_membership_operation_id: membership,
+                target_manifest_id,
+                device: sealed,
+            });
+        }
+    }
+    let sealed_in = started.elapsed();
+    let assembling = std::time::Instant::now();
+    let bundle = KeyBundle::assemble(
+        KeyBundleIdentity {
+            room_id: RoomId::from_bytes([15; 32]),
+            line_id: RoomChannelId::from_bytes([16; 32]),
+            epoch_id,
+            sealer,
+        },
+        entries,
+    )
+    .unwrap();
+    let assembled_in = assembling.elapsed();
+    assert_eq!(bundle.header.entry_count, accounts * per_account);
+    let header_bytes = bundle.header_bytes.len();
+    let largest_chunk = bundle.chunks.iter().map(Vec::len).max().unwrap();
+    let total = header_bytes + bundle.chunks.iter().map(Vec::len).sum::<usize>();
+    // One reader: the header and its own chunk on the wire, its own part on
+    // disk.
+    let reader = DeviceId::from_bytes(id(14, 12_345));
+    let index = bundle.header.chunk_for(reader).unwrap();
+    let chunk = decode_canonical_body::<KeyBundleChunk>(&bundle.chunks[index]).unwrap();
+    let part =
+        super::key_bundle::own_part(&bundle.header, &chunk, index, &bundle.chunks[index], reader)
+            .unwrap();
+    // Its stored row: the room/line/epoch key, the bundle hash, the sealer
+    // (account, device, generation, manifest) and its own one-device group,
+    // counted as a one-group chunk's encoding (a slight overestimate).
+    let own = KeyBundleChunk {
+        groups: hub_core::bounded::BoundedVec::new(vec![part.group.clone()]).unwrap(),
+        ..chunk.clone()
+    };
+    let part_bytes = 3 * 32 + 32 + (32 + 32 + 4 + 32) + encode_canonical_body(&own).unwrap().len();
+    let traffic = header_bytes + bundle.chunks[index].len();
+    eprintln!(
+        "W5_BUNDLE_COST accounts={accounts} devices={} chunks={} header_bytes={header_bytes} largest_chunk_bytes={largest_chunk} reader_traffic_bytes={traffic} reader_stored_part_bytes={part_bytes} bundle_total_bytes={total} seal_25k_ms={} assemble_ms={} build={}",
+        bundle.header.entry_count,
+        bundle.chunks.len(),
+        sealed_in.as_millis(),
+        assembled_in.as_millis(),
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
+    );
+    assert!(
+        traffic < 64 * 1_024,
+        "per-reader traffic {traffic} bytes must stay in KBs"
+    );
+    assert!(
+        part_bytes < 1_024,
+        "per-reader stored part {part_bytes} bytes"
+    );
+    assert!(
+        total < 8 * 1_024 * 1_024,
+        "the whole bundle, held by its sealer only, is {total} bytes"
+    );
+}
+
+/// Final red-team finding 3: the ten-minute coalescing window holds on the
+/// manager's send path. Leave/rejoin churn inside one window produces no
+/// rotation; the first send after the window rotates once, and churn inside
+/// the next window again waits.
+#[test]
+fn a_manager_send_rotates_at_most_once_per_coalescing_window() {
+    let owner = TestAccount::create("window-owner");
+    let bob = TestAccount::create("window-bob");
+    let carol = TestAccount::create("window-carol");
+    let (room, channel) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let window = super::denial::rotation_window_ms();
+    let first = current_epoch(&owner, room, channel);
+    let created = space_state(&owner, room)
+        .created_at(first.operation_id)
+        .expect("the first epoch has an admission time");
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, bob.account_id(), created + 100)
+        .expect("kick bob inside the window");
+    send(
+        &owner,
+        room,
+        channel,
+        "inside the first window",
+        created + 50,
+    );
+    assert_eq!(
+        current_epoch(&owner, room, channel).epoch_id,
+        first.epoch_id,
+        "a send inside the window does not rotate"
+    );
+
+    send(
+        &owner,
+        room,
+        channel,
+        "after the first window",
+        created + window + 1,
+    );
+    let second = current_epoch(&owner, room, channel);
+    assert_ne!(second.epoch_id, first.epoch_id);
+    let second_created = space_state(&owner, room)
+        .created_at(second.operation_id)
+        .expect("the second epoch has an admission time");
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(
+            owner.device(),
+            room,
+            carol.account_id(),
+            second_created + 100,
+        )
+        .expect("kick carol inside the second window");
+    send(
+        &owner,
+        room,
+        channel,
+        "inside the second window",
+        second_created + 50,
+    );
+    assert_eq!(
+        current_epoch(&owner, room, channel).epoch_id,
+        second.epoch_id,
+        "churn inside the next window still does not rotate"
+    );
+    send(
+        &owner,
+        room,
+        channel,
+        "after the second window",
+        second_created + window + 1,
+    );
+    assert_ne!(
+        current_epoch(&owner, room, channel).epoch_id,
+        second.epoch_id,
+        "the first send after the window rotates"
+    );
+}
+
+/// The deep red-team round: a current reader cannot author an epoch, even
+/// after a kick. Its send writes under the epoch it already has; only a
+/// manager rotates, and the reader's direct attempt is refused.
+#[test]
+fn a_non_manager_cannot_author_a_rotation() {
+    let owner = TestAccount::create("deep-nonmanager-owner");
+    let bob = TestAccount::create("deep-nonmanager-bob");
+    let carol = TestAccount::create("deep-nonmanager-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let replaced = current_epoch(&owner, room_id, channel_id);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
+    let channel = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &carol, room_id, channel);
+
+    let sent = send(
+        &carol,
+        room_id,
+        channel_id,
+        "reader after the kick",
+        700_000,
+    );
+    assert_eq!(
+        current_epoch(&carol, room_id, channel_id),
+        replaced,
+        "a reader's send does not author an epoch"
+    );
+    assert_eq!(
+        bound_epoch(&carol, room_id, channel_id, sent),
+        replaced.epoch_id
+    );
+    let state = space_state(&carol, room_id);
+    let refused = carol
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(carol.device(), &state, channel_id, 700_001)
+        .expect_err("a reader cannot author a rotation");
+    assert!(
+        matches!(
+            refused,
+            super::ScopedRoomError::Rejected(
+                hub_room::ScopedRejectReason::ChannelKeyEpochPermissionDenied
+            )
+        ),
+        "{refused:?}"
+    );
+
+    let owner_sent = send(
+        &owner,
+        room_id,
+        channel_id,
+        "manager after the kick",
+        700_010,
+    );
+    let rotated = rotated_epoch(&owner, room_id, channel_id, &replaced);
+    assert_eq!(
+        bound_epoch(&owner, room_id, channel_id, owner_sent),
+        rotated.epoch_id
+    );
+}
+
+/// A manager whose device cannot open the current epoch -- a peer's epoch it
+/// never received the key for -- rotates to a fresh epoch it can key before
+/// writing, so the line always recovers; but only once the epoch is older
+/// than the coalescing window, and never for a member's `KeyWanted` (review
+/// R2): a part not fetched yet is no reason to rotate.
+#[test]
+fn a_manager_recovers_a_channel_it_cannot_open() {
+    let owner = TestAccount::create("deep-recover-owner");
+    let carol = TestAccount::create("deep-recover-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&carol], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let role = owner_rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Managers",
+            RoomPermissions::MANAGE_CHANNELS,
+            Default::default(),
+            1_500,
+        )
+        .expect("define a manager role");
+    owner_rooms
+        .assign_role(owner.device(), room_id, role, carol.account_id(), 1_510)
+        .expect("assign the manager role");
+    let space = authoring::space_scope(room_id);
+    let channel = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &carol, room_id, space);
+    import_scope(&owner, &carol, room_id, channel);
+    let owner_lane = writer_lane(&owner, room_id, channel_id, &owner);
+    import_scope(&owner, &carol, room_id, owner_lane);
+
+    let owner_state = space_state(&owner, room_id);
+    owner_rooms
+        .rotate_channel_epoch(owner.device(), &owner_state, channel_id, 700_000)
+        .expect("owner rotates");
+    let hidden = current_epoch(&owner, room_id, channel_id);
+    import_scope(&owner, &carol, room_id, space);
+    import_scope(&owner, &carol, room_id, channel);
+    assert_eq!(
+        current_epoch(&carol, room_id, channel_id).epoch_id,
+        hidden.epoch_id,
+        "carol admits the announcement"
+    );
+    assert!(
+        carol
+            .app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room_id, channel_id, carol.device(), hidden.epoch_id)
+            .expect("resolve the hidden key")
+            .is_none(),
+        "carol did not receive the hidden epoch's key"
+    );
+
+    let carol_rooms = carol.app.scoped_rooms();
+    carol_rooms
+        .refresh_channel_epoch_under_room_lock(carol.device(), room_id, channel_id, 700_010)
+        .expect("refresh inside the window");
+    assert_eq!(
+        current_epoch(&carol, room_id, channel_id).epoch_id,
+        hidden.epoch_id,
+        "no recovery rotation inside the coalescing window"
+    );
+    carol_rooms
+        .reseal_wanted_under_room_lock(carol.device(), room_id, channel_id, 800_000)
+        .expect("answer a member's KeyWanted");
+    assert_eq!(
+        current_epoch(&carol, room_id, channel_id).epoch_id,
+        hidden.epoch_id,
+        "a KeyWanted never rotates, whatever the epoch's age"
+    );
+    send(&carol, room_id, channel_id, "manager recovers", 800_010);
+    let recovered = current_epoch(&carol, room_id, channel_id);
+    assert_ne!(
+        recovered.epoch_id, hidden.epoch_id,
+        "the manager rotated instead of waiting for a key it cannot open"
+    );
+    assert!(
+        carol
+            .app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room_id, channel_id, carol.device(), recovered.epoch_id)
+            .expect("resolve the recovered key")
+            .is_some(),
+        "the manager holds the recovered epoch's key"
+    );
 }
 
 /// P-KEY-BUNDLE D2: a voluntary leave from an OPEN Space buys nothing -- the
@@ -1264,6 +1694,57 @@ fn an_unverifiable_epoch_original_sends_with_member_independent_refresh_reads() 
     );
 }
 
+/// Cost round: a public channel's Space root also travels as one bundle at
+/// 65 devices, not as inline seals.
+#[test]
+fn a_65_device_public_root_is_one_bundle_carrier() {
+    use hub_core::room_scoped_control::{
+        DecodedRoomScopedControlAction, decode_room_scoped_control_action,
+    };
+    let owner = TestAccount::create("kb4-root65-owner");
+    let members: Vec<_> = (0..64)
+        .map(|index| TestAccount::create(&format!("kb4-root65-{index}")))
+        .collect();
+    let refs: Vec<_> = members.iter().collect();
+    let (room, channel) = room_with_members(&owner, &refs, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let authority = rooms.local_account_authority(room).unwrap();
+    let state = governance::state(&owner.app, room).unwrap();
+    let prepared = rooms
+        .author_channel_epoch_with_bundles(
+            owner.device(),
+            &authority,
+            &state,
+            channel,
+            &[],
+            10_000,
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        prepared.operations.len(),
+        2,
+        "the root carrier and its bound channel announcement, no seals"
+    );
+    let root = prepared
+        .operations
+        .iter()
+        .find_map(|operation| {
+            decode_room_scoped_control_action(operation)
+                .ok()
+                .and_then(|action| match action {
+                    DecodedRoomScopedControlAction::ChannelKeyEpoch(action)
+                        if action.ext.audience_root.is_some() =>
+                    {
+                        action.ext.key_bundle
+                    }
+                    _ => None,
+                })
+        })
+        .expect("the root carrier names a bundle");
+    assert_ne!(root.hash, [0; 32]);
+}
+
 /// KB4's real sealer at 65 current reader devices, plus the actual
 /// custodian server/reader handlers. No network poll or synthetic grants.
 #[test]
@@ -1279,7 +1760,27 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         .map(|index| TestAccount::create(&format!("kb4-real-65-{index}")))
         .collect();
     let refs: Vec<_> = members.iter().collect();
-    let (room, channel) = room_with_members(&owner, &refs, 1000);
+    let (room, _public) = room_with_members(&owner, &refs, 1000);
+    let before = space_state(&owner, room);
+    let access: Vec<_> = members
+        .iter()
+        .map(|member| {
+            (
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: before
+                        .membership(member.account_id())
+                        .expect("a current member"),
+                },
+                RoomChannelAccessMode::READ_WRITE,
+            )
+        })
+        .collect();
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(owner.device(), room, "private-65", &access, 1_100)
+        .expect("create a private channel for the 64 readers");
     let rooms = owner.app.scoped_rooms();
     let authority = rooms.local_account_authority(room).unwrap();
     let state = governance::state(&owner.app, room).unwrap();
@@ -1315,8 +1816,8 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         rooms
             .resolve_channel_epoch_key(room, channel, owner.device(), epoch)
             .unwrap()
-            .is_none(),
-        "cached plaintext cannot replace the missing durable ORIGINAL"
+            .is_some(),
+        "the sealer may use the key it just authored and cached"
     );
     let mut authorities = BTreeMap::new();
     authorities.insert((room, owner.account_id()), authority);
@@ -1391,7 +1892,16 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
     custodian
         .app
         .store()
-        .put_room_scoped_key_bundle(room, channel, &bundle, 10000)
+        .put_room_scoped_key_bundle(
+            room,
+            channel,
+            &bundle,
+            10000,
+            hub_store::HeldBundleBudget {
+                line_devices: 1_000,
+                space_devices: 1_000,
+            },
+        )
         .unwrap();
     let (request_queue, mut requested) = super::sync::WriterQueue::new_for_test();
     let (serve_queue, mut served) = super::sync::WriterQueue::new_for_test();
@@ -1564,6 +2074,144 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
             .unwrap()
             .is_some()
     );
+    // A checkpoint/stub-delivered epoch has no ORIGINAL here, but the reader
+    // still opens its own sealed part by the committed bundle hash.
+    super::key_bundle::hide_originals_for_test(true);
+    let checkpoint_state = governance::state(&reader.app, room).unwrap();
+    let checkpoint_epoch = checkpoint_state
+        .channel_key_epoch_by_id(channel, epoch)
+        .unwrap();
+    assert!(
+        super::key_bundle::open_saved_part(
+            &reader.app,
+            reader.device(),
+            &checkpoint_state,
+            checkpoint_epoch,
+        )
+        .unwrap()
+        .is_some(),
+        "the reader opens its own part after a checkpoint"
+    );
+    // A reader with no part yet and no ORIGINAL asks any holder for the
+    // bundle by the commitment its checkpoint state carries.
+    let late = &members[2];
+    import_scope(&owner, late, room, authoring::channel_scope(room, channel));
+    let (late_queue, mut late_requested) = super::sync::WriterQueue::new_for_test();
+    let mut late_probe = super::sync::BundleReadProbe::new();
+    late_probe.request(&late.app, room, &late_queue).unwrap();
+    let fetched = match late_requested.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::KeyBundleFetch { hash, .. } => hash,
+        other => panic!("checkpoint reader asks for the bundle header, got {other:?}"),
+    };
+    assert_eq!(fetched, commitment.hash);
+    // ... and completes: the holder serves the header and the late reader's
+    // own chunk, and the late reader keeps its part and opens the key, all
+    // with no ORIGINAL. Before the cost round the receipt stopped at the
+    // ORIGINAL-only custody note and the part was never kept.
+    let (late_serve, mut late_served) = super::sync::WriterQueue::new_for_test();
+    super::sync::serve_bundle_parts_for_test(
+        &custodian.app,
+        room,
+        late.account_id(),
+        &late_serve,
+        commitment.hash,
+        &[0],
+    )
+    .unwrap();
+    let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } =
+        late_served.try_recv().unwrap().frame.kind
+    else {
+        panic!("header reply to the late reader");
+    };
+    late_probe
+        .receive(
+            &late.app,
+            room,
+            late.device(),
+            &late_queue,
+            hash,
+            index,
+            bytes.as_slice(),
+        )
+        .unwrap();
+    let late_chunk = match late_requested.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::KeyBundleFetch { parts, .. } => parts,
+        other => panic!("late reader's own chunk fetch, got {other:?}"),
+    };
+    super::sync::serve_bundle_parts_for_test(
+        &custodian.app,
+        room,
+        late.account_id(),
+        &late_serve,
+        commitment.hash,
+        late_chunk.as_slice(),
+    )
+    .unwrap();
+    let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } =
+        late_served.try_recv().unwrap().frame.kind
+    else {
+        panic!("chunk reply to the late reader");
+    };
+    late_probe
+        .receive(
+            &late.app,
+            room,
+            late.device(),
+            &late_queue,
+            hash,
+            index,
+            bytes.as_slice(),
+        )
+        .unwrap();
+    let late_part = late
+        .app
+        .store()
+        .room_scoped_key_part(room, channel, epoch)
+        .unwrap()
+        .expect("the late reader keeps its own part with no ORIGINAL");
+    assert_eq!(late_part.group.target_account_id, late.account_id());
+    let late_state = governance::state(&late.app, room).unwrap();
+    assert!(
+        super::key_bundle::open_saved_part(
+            &late.app,
+            late.device(),
+            &late_state,
+            late_state.channel_key_epoch_by_id(channel, epoch).unwrap(),
+        )
+        .unwrap()
+        .is_some(),
+        "the late reader opens its key from a holder with no ORIGINAL"
+    );
+    super::key_bundle::hide_originals_for_test(false);
+    // A reader whose session peer never serves the bundle dials the sealer
+    // once its retries run out, rather than waiting for session rotation to
+    // meet it.
+    let stranded = &members[3];
+    import_scope(
+        &owner,
+        stranded,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    let (stranded_queue, _stranded_requested) = super::sync::WriterQueue::new_for_test();
+    let mut stranded_probe = super::sync::BundleReadProbe::new();
+    stranded_probe
+        .request(&stranded.app, room, &stranded_queue)
+        .unwrap();
+    let introductions = stranded.app.scoped_room_runtime.introductions();
+    for _ in 0..8 {
+        if introductions.requested_count(room, owner.account_id()) > 0 {
+            break;
+        }
+        let due = stranded_probe.next_due().expect("a pending bundle request");
+        stranded_probe
+            .retry_due(&stranded.app, room, stranded.device(), &stranded_queue, due)
+            .unwrap();
+    }
+    assert!(
+        introductions.requested_count(room, owner.account_id()) > 0,
+        "an unserved bundle request dials the epoch's sealer"
+    );
     assert!(
         super::key_bundle::open_part(
             &reader.app,
@@ -1590,10 +2238,11 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
     let mut extra_channels = Vec::new();
     for ordinal in 0..33u64 {
         let extra = rooms
-            .create_channel(
+            .create_channel_with_access(
                 owner.device(),
                 room,
                 &format!("bundle-refill-{ordinal}"),
+                &access,
                 11000 + ordinal * 20,
             )
             .unwrap();
@@ -1650,7 +2299,19 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         32,
         "only32 current requests may enter the session"
     );
-    let completed = *first_round.first().unwrap();
+    // The Space's custody budget keeps the newest bundles, not all 33; pick
+    // one the sealer still holds.
+    let completed = *first_round
+        .iter()
+        .find(|hash| {
+            owner
+                .app
+                .store()
+                .room_scoped_key_bundle_part(hash, 0)
+                .unwrap()
+                .is_some()
+        })
+        .expect("the sealer still holds a requested bundle");
     let bytes = owner
         .app
         .store()
@@ -1914,7 +2575,16 @@ fn key_bundle_parts_are_served_to_current_members_only() {
     owner
         .app
         .store()
-        .put_room_scoped_key_bundle(room, channel, &bundle, 10_000)
+        .put_room_scoped_key_bundle(
+            room,
+            channel,
+            &bundle,
+            10_000,
+            hub_store::HeldBundleBudget {
+                line_devices: 1_000,
+                space_devices: 1_000,
+            },
+        )
         .expect("hold the bundle");
     let hash = derive_key_bundle_hash(&bundle.header_bytes);
     let (queue, mut served) = super::sync::WriterQueue::new_for_test();
@@ -2293,13 +2963,19 @@ fn w5_offline_reader_recovers_every_epoch_after_many_bans_and_restart() {
             .root_id,
     );
     for (i, victim) in victims.iter().enumerate() {
-        let now = 3_000 + i as u64 * 100;
+        let now = 3_000 + i as u64 * (super::denial::rotation_window_ms() + 100);
         owner
             .app
             .scoped_rooms()
             .ban_member(owner.device(), room, victim.account_id(), None, now)
             .unwrap();
-        send(&owner, room, channel, &format!("epoch-{}", i + 1), now + 1);
+        send(
+            &owner,
+            room,
+            channel,
+            &format!("epoch-{}", i + 1),
+            now + super::denial::rotation_window_ms() + 1,
+        );
         assert!(
             roots.insert(
                 current_epoch(&owner, room, channel)
@@ -2648,7 +3324,13 @@ fn a_rotated_root_carries_a_link_to_the_one_before() {
         .scoped_rooms()
         .kick_member(owner.device(), room, carol.account_id(), 2_100)
         .unwrap();
-    send(&owner, room, channel, "second rotation", 2_110);
+    send(
+        &owner,
+        room,
+        channel,
+        "second rotation",
+        2_010 + super::denial::rotation_window_ms() + 1,
+    );
     let third = space_state(&owner, room)
         .channel_key_epoch(line)
         .unwrap()
@@ -2724,7 +3406,7 @@ fn a_retired_root_opens_through_the_history_link() {
         .channel_key(first_root, &first.epoch_id_body)
         .expect("the opened root derives the carrier's channel key");
     assert_eq!(
-        hub_crypto::derive_channel_epoch_key_commitment(first.epoch_id, &key),
+        hub_crypto::derive_channel_epoch_key_commitment(&key),
         first.key_commitment
     );
 }
@@ -2772,7 +3454,7 @@ fn opening_an_old_root_through_a_long_chain_scans_it_once() {
         .channel_key(first_root, &first.epoch_id_body)
         .expect("the opened root derives the carrier's channel key");
     assert_eq!(
-        hub_crypto::derive_channel_epoch_key_commitment(first.epoch_id, &key),
+        hub_crypto::derive_channel_epoch_key_commitment(&key),
         first.key_commitment
     );
 }
@@ -2829,4 +3511,549 @@ fn a_reader_without_the_history_root_does_not_follow_the_link() {
             .is_none(),
         "without the history root the link does not open"
     );
+}
+
+/// ROOM-D01 holders: a 65-reader private channel whose owner seals bundle
+/// epochs. Returns the owner, the 64 readers, the room and the channel.
+fn bundle_holder_fixture(tag: &str) -> (TestAccount, Vec<TestAccount>, RoomId, RoomChannelId) {
+    let owner = TestAccount::create(&format!("{tag}-owner"));
+    let members: Vec<_> = (0..64)
+        .map(|index| TestAccount::create(&format!("{tag}-{index}")))
+        .collect();
+    let refs: Vec<_> = members.iter().collect();
+    let (room, _public) = room_with_members(&owner, &refs, 1000);
+    let before = space_state(&owner, room);
+    let access: Vec<_> = members
+        .iter()
+        .map(|member| {
+            (
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: before
+                        .membership(member.account_id())
+                        .expect("a current member"),
+                },
+                RoomChannelAccessMode::READ_WRITE,
+            )
+        })
+        .collect();
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(owner.device(), room, "holders-65", &access, 1_100)
+        .expect("create a private channel for the 64 readers");
+    (owner, members, room, channel)
+}
+
+/// The owner seals and commits a new bundle epoch of `channel`; returns its
+/// epoch id and bundle hash.
+fn seal_bundle_epoch(
+    owner: &TestAccount,
+    room: RoomId,
+    channel: RoomChannelId,
+    now_ms: u64,
+) -> (ChannelKeyEpochId, [u8; 32]) {
+    let rooms = owner.app.scoped_rooms();
+    let authority = rooms.local_account_authority(room).unwrap();
+    let state = governance::state(&owner.app, room).unwrap();
+    let prepared = rooms
+        .author_channel_epoch_with_bundles(
+            owner.device(),
+            &authority,
+            &state,
+            channel,
+            &[],
+            now_ms,
+            true,
+        )
+        .unwrap();
+    assert_eq!(prepared.operations.len(), 1, "a bundle, no inline seals");
+    let DecodedRoomScopedControlAction::ChannelKeyEpoch(action) =
+        decode_room_scoped_control_action(&prepared.operations[0]).unwrap()
+    else {
+        panic!("announcement");
+    };
+    let hash = action.ext.key_bundle.unwrap().hash;
+    let epoch = prepared.epoch_id;
+    let mut authorities = std::collections::BTreeMap::new();
+    authorities.insert((room, owner.account_id()), authority);
+    rooms
+        .commit_operations(
+            room,
+            prepared.operations,
+            Vec::new(),
+            &authorities,
+            Vec::new(),
+        )
+        .unwrap();
+    (epoch, hash)
+}
+
+/// Turns `account` into a mirror of `room`: a holder of its bundles.
+fn make_mirror(account: &TestAccount, room: RoomId) {
+    account.app.scoped_room_runtime.cached_mirrors().configure(
+        (
+            account.account_id(),
+            account.device().device_id(),
+            account.device().generation(),
+        ),
+        1,
+        [room].into_iter().collect(),
+    );
+}
+
+/// Runs `asker`'s bundle requests against `source` until it asks no more;
+/// returns how many fetch frames it sent.
+fn serve_until_done(
+    asker: &TestAccount,
+    source: &TestAccount,
+    room: RoomId,
+    probe: &mut super::sync::BundleReadProbe,
+    queue: &super::sync::WriterQueue,
+    requested: &mut tokio::sync::mpsc::UnboundedReceiver<super::writer::QueuedFrame>,
+) -> usize {
+    use hub_core::room_scoped_session::RoomScopedFrameKind;
+    let (serve_queue, mut served) = super::sync::WriterQueue::new_for_test();
+    let mut fetches = 0;
+    while let Ok(frame) = requested.try_recv() {
+        let RoomScopedFrameKind::KeyBundleFetch { hash, parts } = frame.frame.kind else {
+            continue;
+        };
+        fetches += 1;
+        super::sync::serve_bundle_parts_for_test(
+            &source.app,
+            room,
+            asker.account_id(),
+            &serve_queue,
+            hash,
+            parts.as_slice(),
+        )
+        .unwrap();
+        while let Ok(reply) = served.try_recv() {
+            let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } = reply.frame.kind else {
+                continue;
+            };
+            probe
+                .receive(
+                    &asker.app,
+                    room,
+                    asker.device(),
+                    queue,
+                    hash,
+                    index,
+                    bytes.as_slice(),
+                )
+                .unwrap();
+        }
+        assert!(fetches < 1_000, "a bounded fetch");
+    }
+    fetches
+}
+
+/// ROOM-D01 holders: a mirror fetches the whole bundle from the sealer in
+/// batches, keeps its own part from it, and then serves a reader while the
+/// sealer is offline (never asked again). The fetch costs one header ask
+/// and one ask per batch of chunks: linear in the bundle.
+#[test]
+fn a_holder_serves_a_reader_while_the_sealer_is_offline() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-holder");
+    let (epoch, hash) = seal_bundle_epoch(&owner, room, channel, 10_000);
+    let holder = &members[1];
+    let reader = &members[2];
+    for account in [holder, reader] {
+        import_scope(
+            &owner,
+            account,
+            room,
+            authoring::channel_scope(room, channel),
+        );
+    }
+    make_mirror(holder, room);
+
+    let (holder_queue, mut holder_requested) = super::sync::WriterQueue::new_for_test();
+    let mut holder_probe = super::sync::BundleReadProbe::new();
+    holder_probe
+        .request(&holder.app, room, &holder_queue)
+        .unwrap();
+    let fetches = serve_until_done(
+        holder,
+        &owner,
+        room,
+        &mut holder_probe,
+        &holder_queue,
+        &mut holder_requested,
+    );
+    let chunks = {
+        let header = owner
+            .app
+            .store()
+            .room_scoped_key_bundle_part(&hash, 0)
+            .unwrap()
+            .unwrap();
+        hub_core::codec::decode_canonical_body::<hub_core::key_bundle::KeyBundleHeader>(&header)
+            .unwrap()
+            .chunks
+            .len()
+    };
+    assert_eq!(
+        fetches,
+        1 + chunks.div_ceil(hub_core::limits::ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS),
+        "one header ask and one ask per batch of chunks"
+    );
+    for part in 0..=chunks {
+        let part = u16::try_from(part).unwrap();
+        assert_eq!(
+            holder
+                .app
+                .store()
+                .room_scoped_key_bundle_part(&hash, part)
+                .unwrap(),
+            owner
+                .app
+                .store()
+                .room_scoped_key_bundle_part(&hash, part)
+                .unwrap(),
+            "the holder keeps the whole bundle"
+        );
+    }
+    assert!(
+        holder
+            .app
+            .store()
+            .room_scoped_key_part(room, channel, epoch)
+            .unwrap()
+            .is_some(),
+        "the holder keeps its own part from the bundle it holds"
+    );
+
+    // The sealer is offline from here on: only the holder serves.
+    let (reader_queue, mut reader_requested) = super::sync::WriterQueue::new_for_test();
+    let mut reader_probe = super::sync::BundleReadProbe::new();
+    reader_probe
+        .request(&reader.app, room, &reader_queue)
+        .unwrap();
+    let asked = serve_until_done(
+        reader,
+        holder,
+        room,
+        &mut reader_probe,
+        &reader_queue,
+        &mut reader_requested,
+    );
+    assert_eq!(asked, 2, "a reader asks for the header and its own chunk");
+    assert!(
+        reader
+            .app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room, channel, reader.device(), epoch)
+            .unwrap()
+            .is_some(),
+        "the reader opens its key from the holder alone"
+    );
+}
+
+/// ROOM-D01 holders: a holder keeps only the newest bundles of a line; a
+/// superseded one leaves when the next rotation's bundle arrives.
+#[test]
+fn a_holder_drops_superseded_bundles() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-drop");
+    let holder = &members[1];
+    make_mirror(holder, room);
+    let mut hashes = Vec::new();
+    for round in 0..3_u64 {
+        let (_, hash) = seal_bundle_epoch(&owner, room, channel, 10_000 + round * 1_000);
+        hashes.push(hash);
+        import_scope(
+            &owner,
+            holder,
+            room,
+            authoring::channel_scope(room, channel),
+        );
+        let (queue, mut requested) = super::sync::WriterQueue::new_for_test();
+        let mut probe = super::sync::BundleReadProbe::new();
+        probe.request(&holder.app, room, &queue).unwrap();
+        serve_until_done(holder, &owner, room, &mut probe, &queue, &mut requested);
+        assert!(
+            holder
+                .app
+                .store()
+                .room_scoped_key_bundle_part(&hash, 0)
+                .unwrap()
+                .is_some(),
+            "round {round}: the holder fetched the current bundle"
+        );
+    }
+    let held = holder
+        .app
+        .store()
+        .room_scoped_key_bundles_of_line(room, channel)
+        .unwrap();
+    assert_eq!(held, vec![hashes[2], hashes[1]], "the two newest only");
+    assert!(
+        holder
+            .app
+            .store()
+            .room_scoped_key_bundle_part(&hashes[0], 1)
+            .unwrap()
+            .is_none(),
+        "the superseded bundle's chunks are gone"
+    );
+}
+
+/// ROOM-D01 holders: an archived channel's own line drops its bundles and is
+/// never scanned for a whole-bundle fetch again.
+#[test]
+fn an_archived_channel_drops_its_held_bundles() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-archive");
+    let (_, hash) = seal_bundle_epoch(&owner, room, channel, 10_000);
+    let holder = &members[1];
+    import_scope(
+        &owner,
+        holder,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    make_mirror(holder, room);
+    let (queue, mut requested) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::BundleReadProbe::new();
+    probe.request(&holder.app, room, &queue).unwrap();
+    serve_until_done(holder, &owner, room, &mut probe, &queue, &mut requested);
+    assert!(
+        holder
+            .app
+            .store()
+            .room_scoped_key_bundles_of_line(room, channel)
+            .unwrap()
+            .contains(&hash),
+        "the holder holds the channel's bundle first"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .archive_channel(owner.device(), room, channel, 20_000)
+        .unwrap();
+    import_scope(
+        &owner,
+        holder,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    let (queue, mut requested) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::BundleReadProbe::new();
+    probe.request(&holder.app, room, &queue).unwrap();
+    assert!(
+        holder
+            .app
+            .store()
+            .room_scoped_key_bundles_of_line(room, channel)
+            .unwrap()
+            .is_empty(),
+        "the archived line's bundle is released"
+    );
+    while let Ok(frame) = requested.try_recv() {
+        assert!(
+            !matches!(
+                frame.frame.kind,
+                hub_core::room_scoped_session::RoomScopedFrameKind::KeyBundleFetch {
+                    hash: wanted,
+                    ..
+                } if wanted == hash
+            ),
+            "the archived channel is not fetched"
+        );
+    }
+}
+
+/// ROOM-D01 holders: one device runs at most two whole-bundle fetches; a
+/// finished session frees its slot.
+#[test]
+fn a_device_runs_at_most_two_holder_fetches() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-cap");
+    seal_bundle_epoch(&owner, room, channel, 10_000);
+    let holder = &members[1];
+    import_scope(
+        &owner,
+        holder,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    make_mirror(holder, room);
+
+    let mut probes = Vec::new();
+    for _ in 0..3 {
+        let (queue, _requested) = super::sync::WriterQueue::new_for_test();
+        let mut probe = super::sync::BundleReadProbe::new();
+        probe.request(&holder.app, room, &queue).unwrap();
+        probes.push(probe);
+    }
+    assert!(probes[0].holder_active(), "the first fetch runs");
+    assert!(probes[1].holder_active(), "the second fetch runs");
+    assert!(
+        !probes[2].holder_active(),
+        "a third whole-bundle fetch is refused"
+    );
+
+    drop(probes.remove(0));
+    let (queue, _requested) = super::sync::WriterQueue::new_for_test();
+    let mut fourth = super::sync::BundleReadProbe::new();
+    fourth.request(&holder.app, room, &queue).unwrap();
+    assert!(fourth.holder_active(), "a freed slot admits the next fetch");
+}
+
+/// ROOM-D01 holders: the 20 s patience is one total deadline per fetch. A
+/// peer that sends the header at 15 s cannot keep the fetch alive to 35 s.
+#[tokio::test(start_paused = true)]
+async fn a_slow_peer_cannot_extend_a_holder_fetch_deadline() {
+    let (owner, members, room, channel) = bundle_holder_fixture("kb-deadline");
+    let (_, hash) = seal_bundle_epoch(&owner, room, channel, 10_000);
+    let holder = &members[1];
+    import_scope(
+        &owner,
+        holder,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    make_mirror(holder, room);
+    let (queue, _requested) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::BundleReadProbe::new();
+    probe.request(&holder.app, room, &queue).unwrap();
+    assert!(probe.holder_active());
+
+    tokio::time::advance(std::time::Duration::from_secs(15)).await;
+    let header = owner
+        .app
+        .store()
+        .room_scoped_key_bundle_part(&hash, 0)
+        .unwrap()
+        .unwrap();
+    probe
+        .receive(&holder.app, room, holder.device(), &queue, hash, 0, &header)
+        .unwrap();
+    assert!(
+        probe.holder_active(),
+        "the fetch is still alive before its total deadline"
+    );
+
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    probe
+        .retry_due(
+            &holder.app,
+            room,
+            holder.device(),
+            &queue,
+            tokio::time::Instant::now(),
+        )
+        .unwrap();
+    assert!(
+        !probe.holder_active(),
+        "the total deadline ends the fetch even after a late part"
+    );
+}
+
+/// ROOM-D01 holders: after the first rounds a reader keeps cycling the
+/// managers, and the sealer is only one of them.
+#[test]
+fn holder_rounds_keep_cycling_past_the_sealer() {
+    let owner = TestAccount::create("kb-round-owner");
+    let carol = TestAccount::create("kb-round-carol");
+    let bob = TestAccount::create("kb-round-bob");
+    let (room, channel) = room_with_members(&owner, &[&carol, &bob], 1_000);
+    let role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room,
+            "Managers",
+            RoomPermissions::MANAGE_CHANNELS,
+            Default::default(),
+            1_500,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room, role, carol.account_id(), 1_510)
+        .unwrap();
+    let state = space_state(&owner, room);
+    let epoch = current_epoch(&owner, room, channel);
+    let hash = [0x5a; 32];
+    let picks: Vec<AccountId> = (0..6)
+        .map(|round| {
+            super::key_bundle_holders::holder_to_dial(
+                &state,
+                bob.account_id(),
+                bob.device().device_id(),
+                &epoch,
+                hash,
+                round,
+            )
+            .expect("a manager to dial")
+        })
+        .collect();
+    assert!(
+        picks.contains(&owner.account_id()),
+        "the sealer is a candidate"
+    );
+    assert!(
+        picks.contains(&carol.account_id()),
+        "another manager is too"
+    );
+    assert!(
+        picks[2..].contains(&carol.account_id()),
+        "rounds after the sealer window keep cycling the other managers"
+    );
+}
+
+/// Review R4/R5: a reader a bundle-sealed epoch skipped for want of its
+/// authority stays owed a reseal until a counted seal reaches it; a reader a
+/// seal already reaches is owed nothing.
+#[test]
+fn a_reader_a_bundle_skipped_stays_owed_until_sealed() {
+    let owner = TestAccount::create("r5-skipped-owner");
+    let bob = TestAccount::create("r5-skipped-bob");
+    let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
+    let epoch = current_epoch(&owner, room_id, general);
+    let state = space_state(&owner, room_id);
+    let stranger = AccountId::from_bytes([0x5a; 32]);
+    super::epoch_rotation::note_skipped(
+        owner.app.store(),
+        epoch.epoch_id,
+        &[bob.account_id(), stranger],
+    )
+    .expect("note the skipped readers");
+    let owed = super::epoch_rotation::skipped_owed(owner.app.store(), &state, epoch.epoch_id)
+        .expect("read the skipped readers");
+    assert!(
+        owed.contains(&stranger),
+        "an unsealed skipped reader is owed"
+    );
+    assert!(
+        !owed.contains(&bob.account_id()),
+        "a reader a counted seal reaches is owed nothing"
+    );
+}
+
+/// Holders review finding 6: a private channel's own key parts are never
+/// pruned -- no root history covers them -- whatever their age.
+#[test]
+fn private_channel_parts_are_never_pruned() {
+    let owner = TestAccount::create("f6-keep-owner");
+    let bob = TestAccount::create("f6-keep-bob");
+    let (room_id, _general) = room_with_members(&owner, &[&bob], 1_000);
+    let private = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(owner.device(), room_id, "keep", &[], 1_500)
+        .expect("create a private channel");
+    let state = space_state(&owner, room_id);
+    let epoch = state
+        .channel_key_epoch(private)
+        .expect("the private channel's epoch")
+        .clone();
+    let pruned =
+        super::audience_keys::prune_covered_root_parts(&owner.app, &state, &epoch, u64::MAX)
+            .expect("prune");
+    assert_eq!(pruned, 0, "a private channel's parts are never pruned");
 }

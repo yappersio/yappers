@@ -112,8 +112,16 @@ pub(crate) enum ScopedErrorKind {
     StickerInvalid,
     /// The sticker's canonical bytes are over 512 KiB.
     StickerTooLarge,
-    /// An animated image cannot be a sticker in 0.0.2.
+    /// An animated PNG, or an animation the sticker bounds cannot hold.
     StickerAnimated,
+    /// No peer that holds a public sticker pack can be reached now.
+    StickerPackOwnerOffline,
+    /// A public sticker pack needs a newer version of the app.
+    StickerPackNewerVersion,
+    /// A public sticker pack's manifest or stickers did not verify.
+    StickerPackUnsafe,
+    /// The person cancelled a public sticker pack copy.
+    StickerPackCancelled,
     /// The Space's sticker pack already lists its 120 items.
     ExpressionsFull,
     /// The local account lacks `manage_expressions` in this Space.
@@ -243,6 +251,10 @@ impl ScopedErrorKind {
             Self::StickerInvalid => "sticker_invalid",
             Self::StickerTooLarge => "sticker_too_large",
             Self::StickerAnimated => "sticker_animated",
+            Self::StickerPackOwnerOffline => "sticker_pack_owner_offline",
+            Self::StickerPackNewerVersion => "sticker_pack_newer_version",
+            Self::StickerPackUnsafe => "sticker_pack_unsafe",
+            Self::StickerPackCancelled => "sticker_pack_cancelled",
             Self::ExpressionsFull => "expressions_full",
             Self::ExpressionsPermission => "expressions_permission",
             Self::ExpressionsNotEnabled => "expressions_not_enabled",
@@ -810,6 +822,7 @@ struct ScopedTextReferenceDto {
 struct ScopedMessageReviewDto {
     revision_operation_id: String,
     entries: Vec<String>,
+    reasons: Vec<&'static str>,
     expires_at_ms: u64,
 }
 
@@ -906,6 +919,7 @@ struct ScopedStickerDto {
     height: u16,
     sticker_id: String,
     pack_item: Option<String>,
+    pack: Option<super::scoped_expressions::StickerPackRefDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1197,6 +1211,11 @@ fn scoped_message_review_dto(review: ScopedMessageReview) -> ScopedMessageReview
     ScopedMessageReviewDto {
         revision_operation_id: encode_id(review.revision_operation_id.as_bytes()),
         entries: review.entries,
+        reasons: review
+            .reasons
+            .into_iter()
+            .map(|reason| reason.name())
+            .collect(),
         expires_at_ms: review.expires_at_ms,
     }
 }
@@ -1298,6 +1317,7 @@ fn scoped_message_content_dto(content: ScopedMessageContent) -> ScopedMessageCon
                     pack_item: sticker
                         .pack_item
                         .map(|pack_item| encode_id(pack_item.as_bytes())),
+                    pack: sticker.ext.pack.map(Into::into),
                 })
             }),
         },
@@ -3694,8 +3714,8 @@ mod tests {
         let mut list_keys: Vec<&String> = listed.as_object().unwrap().keys().collect();
         list_keys.sort_unstable();
         assert_eq!(list_keys, ["directoryOverflow", "spaces", "syncing"]);
-        assert_eq!(listed["directoryOverflow"], serde_json::json!(0));
         assert_eq!(listed["syncing"], serde_json::json!([]));
+        assert_eq!(listed["directoryOverflow"], 0);
         let mut space_keys: Vec<&String> =
             listed["spaces"][0].as_object().unwrap().keys().collect();
         space_keys.sort_unstable();
@@ -4233,6 +4253,10 @@ mod tests {
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
             revision_operation_id: RoomOperationId::from_bytes([7; 32]),
             entries: vec!["pills".to_owned(), "salak*".to_owned()],
+            reasons: vec![
+                hub_app::ScopedAutoModReason::Link,
+                hub_app::ScopedAutoModReason::Rate,
+            ],
             expires_at_ms: 604_800_000,
         }))))
         .unwrap();
@@ -4241,6 +4265,7 @@ mod tests {
             serde_json::json!({
                 "revisionOperationId": encode_id(&[7; 32]),
                 "entries": ["pills", "salak*"],
+                "reasons": ["link", "rate"],
                 "expiresAtMs": 604_800_000_u64,
             })
         );

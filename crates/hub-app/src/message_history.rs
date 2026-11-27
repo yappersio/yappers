@@ -221,6 +221,8 @@ pub struct ConversationSticker {
     pub width: u16,
     pub height: u16,
     pub sticker_id: [u8; 32],
+    /// The public pack the sender sent it from, when they attached one.
+    pub pack: Option<hub_core::sticker::StickerPackRef>,
 }
 
 impl From<StickerMarker> for ConversationSticker {
@@ -230,6 +232,7 @@ impl From<StickerMarker> for ConversationSticker {
             width: marker.width,
             height: marker.height,
             sticker_id: marker.sticker_id,
+            pack: marker.ext.pack,
         }
     }
 }

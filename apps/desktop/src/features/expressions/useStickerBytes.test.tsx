@@ -1,24 +1,44 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { I18nProvider } from "../../i18n/I18nProvider";
 import { DM_STICKER_REFUSALS } from "../messages/DmStickerView";
 import { StickerFigure } from "./StickerFigure";
 import { STICKER_BYTES_START, stickerBytesStep, type StickerBytesState } from "./useStickerBytes";
 
 function figure(state: StickerBytesState): string {
   return renderToStaticMarkup(
-    <StickerFigure view={state.view} title="Wave" fallback={<p data-file-card="">wave.webp</p>} />,
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <StickerFigure view={state.view} title="Wave" fallback={<p data-file-card="">wave.webp</p>} />
+    </I18nProvider>,
   );
 }
 
 describe("a received sticker's read", () => {
   it("shows the loading tile while the host fetches it, then the sticker once its bytes arrive", () => {
     expect(figure(STICKER_BYTES_START)).toContain('data-part="loading"');
-    const shown = stickerBytesStep(STICKER_BYTES_START, { kind: "loaded", url: "blob:sticker" });
+    const shown = stickerBytesStep(STICKER_BYTES_START, {
+      kind: "loaded",
+      source: { url: "blob:sticker", animationMs: null, width: 96, height: 96, bytes: new Uint8Array() },
+    });
     const html = figure(shown);
     expect(html).toContain('src="blob:sticker"');
     expect(html).toContain('alt="Wave"');
     expect(html).not.toContain("data-file-card");
+    // A tap opens the sticker's info sheet.
+    expect(html).toContain('aria-haspopup="dialog"');
+  });
+
+  it("holds an animated sticker in a box of its own size until it is on screen", () => {
+    const shown = stickerBytesStep(STICKER_BYTES_START, {
+      kind: "loaded",
+      source: { url: "blob:dance", animationMs: 960, width: 128, height: 64, bytes: new Uint8Array() },
+    });
+    const html = figure(shown);
+    expect(html).toContain('data-state="paused"');
+    expect(html).toContain("--hub-sticker-ratio:128 / 64");
+    expect(html).toContain('aria-label="Wave"');
+    expect(html).not.toContain('src="blob:dance"');
   });
 
   it("falls back to the file card for good when the bytes do not match the sticker", () => {

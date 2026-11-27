@@ -493,7 +493,7 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
     let store = hub_store::Store::open(Some(directory.path())).unwrap();
     let database_path = store.database_path();
     drop(store);
-    let database = redb::Database::open(database_path).unwrap();
+    let database = hub_store::open_database_file(database_path, false).unwrap();
     let write = database.begin_write().unwrap();
     {
         // A newer build's store that this reader cannot read: its reader level is above ours.
@@ -547,7 +547,7 @@ async fn a_store_of_an_earlier_schema_offers_a_fresh_start() {
     let store = hub_store::Store::open(Some(directory.path())).unwrap();
     let database_path = store.database_path();
     drop(store);
-    let database = redb::Database::open(database_path).unwrap();
+    let database = hub_store::open_database_file(database_path, false).unwrap();
     let write = database.begin_write().unwrap();
     write
         .open_table(redb::TableDefinition::<&str, u64>::new("meta"))
@@ -593,7 +593,7 @@ async fn a_store_from_a_newer_app_asks_for_an_update_and_is_kept() {
     let store = hub_store::Store::open(Some(directory.path())).unwrap();
     let database_path = store.database_path();
     drop(store);
-    let database = redb::Database::open(&database_path).unwrap();
+    let database = hub_store::open_database_file(&database_path, false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut meta = write
@@ -624,7 +624,7 @@ async fn a_store_from_a_newer_app_asks_for_an_update_and_is_kept() {
     assert_eq!(failure.code(), "store_needs_newer_app");
     assert!(!failure.allows_fresh_start());
     // The store keeps its newer stamp: nothing rewrote or moved it.
-    let database = redb::Database::open(&database_path).unwrap();
+    let database = hub_store::open_database_file(&database_path, false).unwrap();
     let read = redb::ReadableDatabase::begin_read(&database).unwrap();
     let meta = read
         .open_table(redb::TableDefinition::<&str, u64>::new("meta"))
@@ -1702,7 +1702,9 @@ async fn content_storage_recovers_gc_claim_in_background_before_file_admission()
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
     let root = state.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
-    let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+    let blobs = FilesystemBlobStore::load_with_key(&root, state.app.store().data_key())
+        .await
+        .unwrap();
     let source = directory.path().join("claimed-ciphertext.bin");
     std::fs::write(&source, [17; 32]).unwrap();
     let content_id = hub_core::ids::ContentId::from_bytes([18; 32]);

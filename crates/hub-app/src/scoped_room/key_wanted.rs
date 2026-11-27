@@ -17,7 +17,6 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use hub_core::{
     ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomId, RoomOperationId},
-    room_permissions::RoomPermissions,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind},
     wire::WireVersion,
 };
@@ -128,9 +127,7 @@ pub(super) fn want(
 }
 
 fn manages_channels(state: &GovernanceState, account: AccountId) -> bool {
-    state
-        .permission_of(account)
-        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+    super::epoch_rotation::may_rotate(state, account)
 }
 
 /// `peer`'s `KeyWanted` for its `device_id` at `device_generation` (see the
@@ -241,7 +238,7 @@ pub(super) fn reseal(
         };
         if let Err(error) = app
             .scoped_rooms()
-            .refresh_channel_epoch_under_room_lock(&device, room_id, channel_id, now_ms)
+            .reseal_wanted_under_room_lock(&device, room_id, channel_id, now_ms)
         {
             tracing::debug!(room = ?room_id, ?error, "scoped key wanted: the reseal failed");
         }

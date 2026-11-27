@@ -151,7 +151,7 @@ async fn format_one_parked_reaction_replays_once_at_real_account_network_start()
     // build. The row is due only while its level is strictly lower than the
     // running FORMAT_LEVEL, so deriving it here keeps the test meaningful
     // after a future level bump instead of assuming a fixed level.
-    let database = redb::Database::open(database_path).unwrap();
+    let database = hub_store::open_database_file(database_path, false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut reactions = write

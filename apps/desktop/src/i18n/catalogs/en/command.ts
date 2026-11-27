@@ -41,7 +41,9 @@ export const commandMessages = {
     privacy: ["Privacy", "Identity and privacy", "identity"] as const,
     appearance: ["Appearance", "Experience, scheme and motion", "theme", "experience", "motion"] as const,
     language: ["Language", "The language Yappers speaks", "locale", "turkish", "english"] as const,
+    chat: ["Chat", "GIF search with your own key", "gif", "giphy"] as const,
     voice: ["Voice", "Devices, push to talk and levels", "microphone", "audio"] as const,
+    stickers: ["Stickers", "Your sticker packs", "packs", "emoji"] as const,
     notifications: [
       "Notifications",
       "Sounds, alerts and Do Not Disturb",

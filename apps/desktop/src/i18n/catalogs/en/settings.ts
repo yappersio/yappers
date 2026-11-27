@@ -116,6 +116,7 @@ export const settingsMessages = {
   sectionAccounts: "Accounts",
   sectionAppearance: "Appearance",
   sectionLanguage: "Language",
+  sectionChat: "Chat",
   sectionPrivacy: "Privacy",
   sectionContribution: "File sharing",
   sectionNetwork: "Relays",
@@ -125,6 +126,8 @@ export const settingsMessages = {
   sectionHelp: "Help",
   sectionWorkspaces: "Canvas",
   sectionVoice: "Voice & audio",
+  sectionStickers: "Stickers",
+  chatTitle: "Chat",
   languageSectionTitle: "Language",
   languagePickerLabel: "App language",
   languageSystem: (resolved: string): string => `System default (${resolved})`,
@@ -245,6 +248,8 @@ export const settingsMessages = {
   noiseCredit:
     "AI noise suppression uses RNNoise, by Jean-Marc Valin, Mozilla and the Xiph.Org Foundation, through the nnnoiseless library by Joe Neeman (BSD-3-Clause).",
   noiseLicenseTrigger: "RNNoise licence",
+  stickersCreditTitle: "Stickers",
+  stickersCredit: (pack: string, author: string, license: string) => `${pack}: by ${author}, ${license}`,
   soundsCreditTitle: "Interface sounds",
   soundsCredit:
     "Interface sounds are synthesized with an adapted copy of Cuelume, by Daniel Belyi, a curated set of Web Audio interaction sounds (MIT).",

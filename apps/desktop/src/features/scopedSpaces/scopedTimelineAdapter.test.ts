@@ -445,7 +445,7 @@ describe("message facts", () => {
     const sticker = message("m2", LOCAL, BASE + MINUTE, {
       content: {
         kind: "available", text: null, attachments: [], gif: null, gifInvalid: false,
-        sticker: { title: "", width: 64, height: 64, stickerId: "e".repeat(64), packItem: null },
+        sticker: { title: "", width: 64, height: 64, stickerId: "e".repeat(64), packItem: null, pack: null },
       },
     });
     const plain = message("m1", LOCAL, BASE);

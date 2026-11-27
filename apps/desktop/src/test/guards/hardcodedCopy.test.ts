@@ -20,7 +20,7 @@ const SOURCE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const ALLOWED_FILES = new Set(["shared/theme/TokenGallery.tsx"]);
 
 /** Brand, font and protocol-example strings that are not translated. */
-const ALLOWED_TEXT = new Set(["Monda", "Fira Code", "https://relay.example.org"]);
+const ALLOWED_TEXT = new Set(["Monda", "Fira Code", "https://relay.example.org", "developers.giphy.com"]);
 
 const COPY_ATTRIBUTES = new Set(["aria-label", "aria-description", "title", "placeholder", "alt"]);
 
@@ -115,5 +115,6 @@ describe("user-visible copy comes from a catalog", () => {
       violations.push(...jsxViolations(file, source, ast));
     }
     expect(violations).toEqual([]);
-  });
+    // Parses every source file: seconds of work that a loaded machine stretches past the default.
+  }, 60_000);
 });

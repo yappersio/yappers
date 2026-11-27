@@ -437,6 +437,16 @@ impl CachedMirrorBook {
     pub(super) fn configured_for_test(&self) -> BTreeSet<RoomId> {
         self.state.lock().unwrap().configured.clone()
     }
+    /// Whether this device mirrors `room` now: the book is configured and
+    /// names it. A mirror also holds the Space's key bundles
+    /// (`super::key_bundle_holders`).
+    pub(super) fn mirrors(&self, room: RoomId) -> bool {
+        let book = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        book.ready && book.configured.contains(&room)
+    }
     fn ready(&self) -> bool {
         self.state
             .lock()

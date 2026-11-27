@@ -11,6 +11,7 @@ import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
+import { ScopedAutoModEditor } from "./ScopedAutoModEditor";
 import { ScopedReviewQueue } from "./ScopedReviewQueue";
 import { ScopedWordFilterEditor } from "./ScopedWordFilterEditor";
 import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
@@ -92,8 +93,16 @@ export function ScopedModerationSection({
     () => new Map(channels.map((channel) => [channel.channelId, channel.name])),
     [channels],
   );
-  const roleNames = useMemo(() => new Map(rolesEntry?.kind === "roles"
-    ? rolesEntry.roles.map((role) => [role.roleId, role.name]) : []), [rolesEntry]);
+  const roles = useMemo(
+    () => (rolesEntry?.kind === "roles"
+      ? rolesEntry.roles.map((role) => ({ roleId: role.roleId, name: role.name }))
+      : []),
+    [rolesEntry],
+  );
+  const roleNames = useMemo(
+    () => new Map(roles.map((role) => [role.roleId, role.name])),
+    [roles],
+  );
   const logNames = useMemo(() => ({ accounts: memberNames, channels: channelNames, roles: roleNames }),
     [memberNames, channelNames, roleNames]);
 
@@ -131,6 +140,12 @@ export function ScopedModerationSection({
           {messages.wordFilter.section.filterTitle}
         </h5>
         <ScopedWordFilterEditor spaceId={spaceId} />
+        <h5 data-scope="automod" data-part="group-title" data-type="panel-title"
+          className="hub-has-scope hub-scope-automod hub-has-part hub-part-group-title"
+        >
+          {messages.autoMod.section.title}
+        </h5>
+        <ScopedAutoModEditor spaceId={spaceId} roles={roles} />
       </>}
     </div>
   );

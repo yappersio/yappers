@@ -214,6 +214,8 @@ impl From<DesktopStateError> for CommandError {
         };
         let code = match error {
             DesktopStateError::StateUnavailable => "state_unavailable",
+            DesktopStateError::GifProviderUnavailable => "gif_provider_unavailable",
+            DesktopStateError::GifProviderInvalid => "gif_provider_invalid",
             DesktopStateError::ConnectionPrivacyUnavailable => "connection_privacy_unavailable",
             DesktopStateError::ConnectionPrivacyRestart => "connection_privacy_restart",
             DesktopStateError::LinkPreviewsUnavailable => "link_previews_unavailable",
@@ -1910,11 +1912,12 @@ pub async fn dm_send_sticker(
     sticker_id: String,
     title: String,
     reply_to: Option<String>,
+    pack_id: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
-        .dm_send_sticker(peer_account_id, sticker_id, title, reply_to)
+        .dm_send_sticker(peer_account_id, sticker_id, title, reply_to, pack_id)
         .await;
     emit_dm_result(&app, &state, result)
 }

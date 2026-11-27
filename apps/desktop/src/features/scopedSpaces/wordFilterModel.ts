@@ -3,6 +3,7 @@
 // how long a held message still waits. No React, no store, no bridge calls, so every rule is a table
 // the tests walk. The protocol's own bounds (`bridge/scopedWordFilterBridge.ts`) are the ones used.
 
+import type { ScopedAutoModReason } from "../../bridge/scopedAutoModBridge";
 import {
   SCOPED_WORD_FILTER_ENTRY_BYTES,
   SCOPED_WORD_FILTER_LISTS,
@@ -269,6 +270,18 @@ export function timeLeft(expiresAtMs: number, now: number): TimeLeft {
 /** The entries that held a message, as a sentence lists them. */
 export function entriesText(entries: readonly string[]): string {
   return entries.join(", ");
+}
+
+/**
+ * The word-filter entries and AutoMod reasons that held or refused a text, as one list for a
+ * sentence. `words` names each reason in the reader's language.
+ */
+export function reviewLabels(
+  entries: readonly string[],
+  reasons: readonly ScopedAutoModReason[],
+  words: Record<ScopedAutoModReason, string>,
+): string[] {
+  return [...entries, ...reasons.map((reason) => words[reason])];
 }
 
 /** Who may delete a held message: its author, and holders of `delete_others_messages`. */

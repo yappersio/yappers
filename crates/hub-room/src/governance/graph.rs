@@ -13,7 +13,7 @@ use hub_core::{
         AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId,
         RoomOperationId, RoomScopeId,
     },
-    room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::DecodedRoomScopedControlAction,
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, decode_governance_record,
@@ -56,6 +56,11 @@ pub(super) enum Watch {
     CategoryOverridesOf(RoomCategoryId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
+    /// Every INITIAL `EPOCH(line, *)` (no previous epoch): what a later
+    /// INITIAL of the line is judged against (review R1, R3). A rotation
+    /// never touches it, so a rotation costs the line's INITIAL no judgment
+    /// (ROOM-D01 NEW-2).
+    EpochLineInitial(RoomChannelId),
     /// Every ownership record of one link (ADR 0063 OWN-4).
     OwnershipLink(RoomOperationId),
     /// Every acceptance or close of one ownership offer.
@@ -234,8 +239,10 @@ impl Node {
     }
 
     /// Every other record the header names: superseded and seen heads, then
-    /// the named authority, and the Space heads a channel-scope record's
-    /// anchor names. The genesis names itself as its authority, which it
+    /// the named authority, and every Space head the record's anchor names --
+    /// a channel-scope record's and a Space-scope root carrier's alike, so
+    /// the carrier waits for a head this device does not hold instead of
+    /// being refused. The genesis names itself as its authority, which it
     /// does not wait for.
     pub(super) fn named(&self) -> Vec<RoomOperationId> {
         let header = &self.header;
@@ -249,6 +256,16 @@ impl Node {
             named.extend(read.seen.as_slice().iter().copied());
         }
         named.extend(header.authority.as_slice().iter().copied());
+        // ROOM-D01: a Space-scope root carrier anchors its audience root to
+        // Space heads too. Include them so the carrier waits for one this
+        // device has not seen yet; `anchor_covers_parents` checks their scope
+        // once they arrive.
+        named.extend(
+            self.anchor
+                .as_ref()
+                .into_iter()
+                .flat_map(|anchor| anchor.space.as_slice().iter().copied()),
+        );
         named.extend(self.anchor_heads());
         named.retain(|named| *named != self.id());
         named.sort_unstable();
@@ -972,6 +989,10 @@ pub(super) struct Graph {
     /// The stubs standing in for records pruned below a final checkpoint
     /// (P-SPACE-CHECKPOINTS SC4b), by the pruned record's id.
     pub(super) stubs: BTreeMap<RoomOperationId, Stub>,
+    /// ROOM-D01: each epoch a stub stands for, by its line and epoch id, to
+    /// the stub's operation id and epoch number. A successor can then be
+    /// judged when the announcement itself is pruned.
+    pub(super) stub_epochs: BTreeMap<(RoomChannelId, ChannelKeyEpochId), (RoomOperationId, u32)>,
     /// Each present record that reaches a stub to the lowest stub id its
     /// parents and named records reach (see [`Graph::derive_stub_reach`]):
     /// what [`super::checkpoint::unresolved_stub`] reads instead of walking.
@@ -1185,6 +1206,44 @@ impl Graph {
     pub(super) fn chain_of(&self, operation: &SignedRoomScopedOperation) -> Option<usize> {
         let chain_ref = chain_ref(&operation.unsigned.id_body)?;
         self.chain_by_ref.get(&chain_ref).copied()
+    }
+
+    /// The scope the stub `stub` stands in (ROOM-D01: an anchor head may be
+    /// pruned, and its scope still decides whether it can witness a loss).
+    pub(super) fn stub_scope(&self, stub: &Stub) -> &RoomScopeIdBody {
+        &self.chains[stub.chain].scope
+    }
+
+    /// The stub standing for `channel`'s epoch `epoch_id`, if this device
+    /// pruned it (ROOM-D01): its operation id and epoch number.
+    pub(super) fn stub_epoch(
+        &self,
+        channel: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<(RoomOperationId, u32)> {
+        self.stub_epochs.get(&(channel, epoch_id)).copied()
+    }
+
+    /// The audience root a stubbed root carrier named: its root id and root
+    /// epoch. `None` when the stub is not a root carrier or this device never
+    /// stored that context.
+    pub(super) fn stub_epoch_root(
+        &self,
+        channel: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<([u8; 32], u32)> {
+        let (operation, _) = self.stub_epoch(channel, epoch_id)?;
+        let stub = self.stubs.get(&operation)?;
+        Some((stub.root_id?, stub.root_epoch?))
+    }
+
+    /// The scope of the record or stub `anchor_id` names, if this device
+    /// knows it.
+    fn anchor_head_scope(&self, anchor_id: RoomOperationId) -> Option<&RoomScopeIdBody> {
+        match self.get(anchor_id) {
+            Some(node) => Some(&self.nodes[node].body().scope),
+            None => self.stubs.get(&anchor_id).map(|stub| self.stub_scope(stub)),
+        }
     }
 
     /// Stores a record as waiting; `None` when its chain reference does not
@@ -2137,6 +2196,19 @@ impl Graph {
     /// are its anchor.
     fn anchor_covers_parents(&self, node: NodeId) -> bool {
         let record = &self.nodes[node];
+        let room = record.body().scope.room_id;
+        // ROOM-D01: an anchor's `space` part holds Space-scope heads only,
+        // whatever the record's own scope. A mixed anchor must not lend a
+        // channel-scope loss to another channel or to the Space line.
+        if let Some(anchor) = &record.anchor
+            && !anchor.space.as_slice().iter().all(|head| {
+                self.anchor_head_scope(*head).is_some_and(|scope| {
+                    scope.kind == RoomScopeKind::SPACE_GOVERNANCE && scope.room_id == room
+                })
+            })
+        {
+            return false;
+        }
         if record.channel().is_none() {
             return true;
         }
@@ -3181,6 +3253,11 @@ impl Graph {
             }
             DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
                 touched.push(Watch::OwnershipOffer(close.offer_operation_id));
+            }
+            DecodedRoomScopedControlAction::ChannelKeyEpoch(announcement)
+                if announcement.epoch.previous_epoch_id.is_none() =>
+            {
+                touched.push(Watch::EpochLineInitial(announcement.epoch.channel_id));
             }
             DecodedRoomScopedControlAction::LossVoided(void) => {
                 touched.push(Watch::LossVoids(void.loss_operation_id));

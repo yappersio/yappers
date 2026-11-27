@@ -237,20 +237,15 @@ pub fn open_channel_history_link(
 /// messages always derive distinct keys; any device holding the epoch key
 /// recomputes the same key from the published identity alone.
 /// The commitment a channel's epoch announcement carries to its key (ADR 0055
-/// plan slice S46a, decision 95): BLAKE3 derive-key
-/// `hub.channel-epoch-key-commitment.v1` over the epoch id and the key. A
-/// reader keeps a key a sealed grant opens to only when it matches, so a
-/// grant sealing any other key -- a member sealing garbage to others -- is
-/// skipped for the next, never used. It reveals nothing of the key.
+/// plan slice S46a, decision 95; deep red-team finding 4): BLAKE3 derive-key
+/// `hub.channel-epoch-key-commitment.v1` over the key alone. The epoch id
+/// commits to this value, so the value cannot also commit to the id. A reader
+/// keeps a key a sealed grant opens to only when it matches, so a grant
+/// sealing any other key -- a member sealing garbage to others -- is skipped
+/// for the next, never used. It reveals nothing of the key.
 #[must_use]
-pub fn derive_channel_epoch_key_commitment(
-    epoch_id: ChannelKeyEpochId,
-    epoch_key: &ChannelEpochKey,
-) -> [u8; 32] {
-    let mut material = Zeroizing::new([0_u8; 64]);
-    material[..32].copy_from_slice(epoch_id.as_bytes());
-    material[32..].copy_from_slice(epoch_key.as_bytes());
-    blake3::derive_key(CHANNEL_EPOCH_KEY_COMMITMENT_DOMAIN, &material[..])
+pub fn derive_channel_epoch_key_commitment(epoch_key: &ChannelEpochKey) -> [u8; 32] {
+    blake3::derive_key(CHANNEL_EPOCH_KEY_COMMITMENT_DOMAIN, epoch_key.as_bytes())
 }
 
 pub fn derive_channel_message_key(

@@ -1,8 +1,4 @@
-use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
-    path::Path,
-};
+use std::{fs::OpenOptions, io::Write, path::Path};
 
 use hub_core::{
     governance::GovernanceEnvelope,
@@ -231,8 +227,12 @@ pub(crate) fn ensure(store: &Store, identity: &LocalIdentity) -> StoreResult<()>
     let mut file = options
         .open(&temp)
         .map_err(|source| super::identity_io("create marker", &temp, source))?;
-    file.write_all(&encoded)
-        .map_err(|source| super::identity_io("write marker", &temp, source))?;
+    file.write_all(&super::seal_identity_file(
+        store.data_dir(),
+        MARKER_FILE,
+        &encoded,
+    )?)
+    .map_err(|source| super::identity_io("write marker", &temp, source))?;
     file.sync_all()
         .map_err(|source| super::identity_io("sync marker", &temp, source))?;
     move_file(&temp, &path, MoveFileMode::PublishNew)
@@ -513,25 +513,9 @@ fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
     })
 }
 
+/// The opened marker at `path` (sealed at rest, ADR 0067).
 fn read_optional(path: &Path) -> StoreResult<Option<Vec<u8>>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(super::identity_io("open marker", path, source)),
-    };
-    let length = file
-        .metadata()
-        .map_err(|source| super::identity_io("read marker metadata", path, source))?
-        .len();
-    if length > MAX_MARKER_BYTES as u64 {
-        return Err(StoreError::IdentityInitCorrupt(
-            "local identity marker exceeds its limit",
-        ));
-    }
-    let mut encoded = Vec::with_capacity(length as usize);
-    file.read_to_end(&mut encoded)
-        .map_err(|source| super::identity_io("read marker", path, source))?;
-    Ok(Some(encoded))
+    super::read_optional_with_limit(path, MAX_MARKER_BYTES)
 }
 
 fn remove_stale_temp(data_dir: &Path) -> StoreResult<()> {

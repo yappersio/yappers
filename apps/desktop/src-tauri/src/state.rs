@@ -290,7 +290,9 @@ mod dm_calls;
 pub(crate) mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
+mod gif_provider;
 pub(crate) mod mirror_spaces;
+pub use gif_provider::{GifKeyTestResponse, GifPageRequest, GifPageResponse};
 mod presence_settings;
 mod receipt_settings;
 mod space_relay_status;
@@ -351,6 +353,7 @@ pub use scoped_presence_scale::{
     ScopedSharedSpacesResponse, ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
     ScopedSpaceMembersPageResponse,
 };
+mod discord_template_build;
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_space_sounds;
@@ -361,6 +364,7 @@ pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
 pub(crate) mod notice_settings;
 mod push_settings;
 pub(crate) mod salvage;
+mod scoped_automod;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
@@ -377,6 +381,7 @@ pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
     ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse, ScopedSendAttachmentsResponse,
 };
+pub use scoped_automod::{ScopedAutoModInput, ScopedAutoModResponse};
 pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
 };
@@ -385,8 +390,9 @@ pub use scoped_channel_permissions::{
     ScopedPermissionTargetInput,
 };
 pub use scoped_expressions::{
-    ExpressionsStickerDto, ScopedExpressionsListResponse, ScopedGiphyRatingResponse,
-    StickerSendInput,
+    CopiedStickerPackDto, ExpressionsStickerDto, PublishStickerInput,
+    ScopedExpressionsListResponse, ScopedGiphyRatingResponse, StickerPackCopyProgressDto,
+    StickerPackPreviewDto, StickerPackPublishedDto, StickerPackSourceInput, StickerSendInput,
 };
 pub use scoped_moderation::{
     ScopedMassDenialResponse, ScopedPrunePreviewResponse, ScopedPurgePreviewResponse,
@@ -435,8 +441,8 @@ pub use screen_share::{
     CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
     PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
     ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto, SubscriptionStatusDto, TrackDto,
-    WatchWantInput,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, StrokeInputDto, SubscriptionStatusDto,
+    TrackDto, WatchWantInput,
 };
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use screen_share::{NativeChangeInput, NativeShareInput, NativeUpdateInput};
@@ -1040,6 +1046,8 @@ impl fmt::Debug for AccountBackupResponse {
 #[derive(Debug)]
 pub enum DesktopStateError {
     StateUnavailable,
+    GifProviderUnavailable,
+    GifProviderInvalid,
     PushSettingsUnavailable,
     ConnectionPrivacyUnavailable,
     ConnectionPrivacyRestart,
@@ -1692,6 +1700,7 @@ impl DesktopStartupFailure {
             StoreFailureKind::Busy => Self::StoreBusy,
             StoreFailureKind::DiskFull => Self::StoreDiskFull,
             StoreFailureKind::Corrupt => Self::StoreCorrupt,
+            StoreFailureKind::KeystoreUnavailable => Self::KeystoreUnavailable,
             StoreFailureKind::Other => Self::StoreOpen,
         }
     }
@@ -2063,6 +2072,9 @@ impl DesktopState {
                 "iOS backup protection failed; continuing startup with a visible warning"
             );
         }
+        // ADR 0067: the folder's data-at-rest key opens (or is made) before anything in the
+        // folder is read; a keystore that refuses it fails the start with Retry.
+        hub_store::data_key::unlock_or_create(resolved.path()).await?;
         if crate::log_capture::persist(resolved.path()).is_err() {
             tracing::warn!("persistent logs are unavailable");
         }
@@ -2460,48 +2472,49 @@ impl DesktopState {
         }
         let root = self.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
         let data_dir = self.app.store().data_dir().to_path_buf();
-        let blobs = match FilesystemBlobStore::load(&root).await {
-            Ok(blobs) => {
-                clear_content_store_retry(&data_dir);
-                blobs
-            }
-            Err(error) if error.is_corruption() => {
-                let decision = record_content_store_corruption(
-                    &data_dir,
-                    content_store_run_id(),
-                    reconciliation_now_ms,
-                );
-                if decision == ContentStoreCorruption::Wait {
-                    return Err(ContentPinReconciliationError::from(error).into());
+        let blobs =
+            match FilesystemBlobStore::load_with_key(&root, self.app.store().data_key()).await {
+                Ok(blobs) => {
+                    clear_content_store_retry(&data_dir);
+                    blobs
                 }
-                // D4: a different app run found the same damage, or it has stayed for an hour;
-                // move the folder aside and open an empty store. Reconciliation drops pins with
-                // no blob behind.
-                clear_content_store_retry(&data_dir);
-                let moved = crate::startup_recovery::move_path_aside(
-                    &root,
-                    hub_core::time::unix_now_ms_saturating() / 1_000,
-                )
-                .map_err(|source| {
-                    DesktopContentInitializationError::Reconciliation(
-                        ContentPinReconciliationError::BlobStore(
-                            hub_net::BlobStoreError::upstream(
-                                "move the damaged content store aside",
-                                source,
-                            ),
-                        ),
+                Err(error) if error.is_corruption() => {
+                    let decision = record_content_store_corruption(
+                        &data_dir,
+                        content_store_run_id(),
+                        reconciliation_now_ms,
+                    );
+                    if decision == ContentStoreCorruption::Wait {
+                        return Err(ContentPinReconciliationError::from(error).into());
+                    }
+                    // D4: a different app run found the same damage, or it has stayed for an hour;
+                    // move the folder aside and open an empty store. Reconciliation drops pins with
+                    // no blob behind.
+                    clear_content_store_retry(&data_dir);
+                    let moved = crate::startup_recovery::move_path_aside(
+                        &root,
+                        hub_core::time::unix_now_ms_saturating() / 1_000,
                     )
-                })?;
-                tracing::warn!(
-                    moved = %moved.display(),
-                    "the content store was damaged; opening an empty one"
-                );
-                FilesystemBlobStore::load(&root)
-                    .await
-                    .map_err(ContentPinReconciliationError::from)?
-            }
-            Err(error) => return Err(ContentPinReconciliationError::from(error).into()),
-        };
+                    .map_err(|source| {
+                        DesktopContentInitializationError::Reconciliation(
+                            ContentPinReconciliationError::BlobStore(
+                                hub_net::BlobStoreError::upstream(
+                                    "move the damaged content store aside",
+                                    source,
+                                ),
+                            ),
+                        )
+                    })?;
+                    tracing::warn!(
+                        moved = %moved.display(),
+                        "the content store was damaged; opening an empty one"
+                    );
+                    FilesystemBlobStore::load_with_key(&root, self.app.store().data_key())
+                        .await
+                        .map_err(ContentPinReconciliationError::from)?
+                }
+                Err(error) => return Err(ContentPinReconciliationError::from(error).into()),
+            };
         let initialization = self
             .start_content_reconciliation(&blobs, reconciliation_now_ms)
             .await;

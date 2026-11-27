@@ -334,24 +334,6 @@ pub fn app_update_queue_key(
     ])
 }
 
-/// One [`RoomScopedIndexTable::AppBlockHeld`] key's length: instance(32) ++ author(32) ++
-/// created(8) ++ op(32).
-pub const APP_BLOCK_HELD_KEY_BYTES: usize = 32 + 32 + 8 + 32;
-/// `instance op(32) ++ author account(32) ++ created_at_ms(8, big-endian) ++ op(32)`.
-pub fn app_block_held_key(
-    instance: RoomOperationId,
-    author: AccountId,
-    created_at_ms: u64,
-    op: RoomOperationId,
-) -> [u8; APP_BLOCK_HELD_KEY_BYTES] {
-    concat_key(&[
-        instance.as_bytes(),
-        author.as_bytes(),
-        &created_at_ms.to_be_bytes(),
-        op.as_bytes(),
-    ])
-}
-
 /// One [`RoomScopedIndexTable::AppPace`] key's length: lane chain(68) ++ paced(1) ++ seq(8).
 pub const APP_PACE_KEY_BYTES: usize = LANE_CHAIN_KEY_BYTES + 1 + 8;
 /// `lane chain(68) ++ paced(1) ++ author seq(8, big-endian)`: one app update of a writer
@@ -710,6 +692,30 @@ pub fn mentions_key(
     ])
 }
 
+pub(crate) const AUTOMOD_FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_automod_fingerprints");
+/// One [`AUTOMOD_FINGERPRINTS`] key's length: topic(32) ++ created_at(8) ++
+/// create(32).
+pub const AUTOMOD_FINGERPRINTS_KEY_BYTES: usize = 32 + 8 + 32;
+/// One [`AUTOMOD_FINGERPRINTS`] value's length: a short text hash.
+pub const AUTOMOD_FINGERPRINT_BYTES: usize = 8;
+/// `topic(32) ++ created_at_ms(8, big-endian) ++ create(32)` (AutoMod
+/// 2026-11-27): a short hash of the text of a message's current revision,
+/// filed by the decrypt worker under the create's timeline position, so the
+/// repeat rule compares an author's previous messages by point reads, never
+/// by decrypting them. Written by the worker; read by the repeat rule.
+pub fn automod_fingerprints_key(
+    topic: RoomScopeId,
+    created_at_ms: u64,
+    create: RoomOperationId,
+) -> [u8; AUTOMOD_FINGERPRINTS_KEY_BYTES] {
+    concat_key(&[
+        topic.as_bytes(),
+        &created_at_ms.to_be_bytes(),
+        create.as_bytes(),
+    ])
+}
+
 /// One [`RoomScopedIndexTable::UnreadCounters`] key's length: topic(32) ++
 /// account(32).
 pub const UNREAD_COUNTERS_KEY_BYTES: usize = 32 + 32;
@@ -901,10 +907,6 @@ pub enum RoomScopedIndexTable {
     /// Yapps rescan (review 5.8): every stored `APP_UPDATE` of an instance by
     /// [`app_update_queue_key`], never consumed, so a rebuilt instance row queues them again.
     AppUpdateLog,
-    /// Review 5.13: queued app updates of an account the local account blocks, by
-    /// [`app_block_held_key`], moved out of the queue so a pass never reads them again
-    /// until the block is lifted.
-    AppBlockHeld,
     /// Contract 4.5: each writer lane's app updates, by [`app_pace_key`]: the
     /// effective ones with their signed time, and the verdict of each one judged paced.
     AppPace,
@@ -937,6 +939,8 @@ pub enum RoomScopedIndexTable {
     MessagePayloadRefs,
     /// P2.1 (schema 88): [`MENTIONS`] and the unread counters.
     Mentions,
+    /// AutoMod (2026-11-27): [`AUTOMOD_FINGERPRINTS`].
+    AutoModFingerprints,
     UnreadCounters,
     Objectless,
     /// ADR 0055 plan slice S46m (schema 73): [`GOV_RECORDS`].
@@ -961,9 +965,9 @@ impl RoomScopedIndexTable {
     pub(crate) fn physical(self) -> PhysicalTable {
         use physical::{
             CHAIN_POSITION, CHAIN_ROWS, CHAIN_STATE, CHAIN_TIME, OP_CONTENT, OP_MESSAGES, OP_ROWS,
-            POSTING_APP_BLOCK_HELD, POSTING_APP_PACE, POSTING_APP_UPDATE_LOG,
-            POSTING_APP_UPDATE_QUEUE, POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE,
-            POSTING_UNREAD_COUNTERS, POSTINGS,
+            POSTING_APP_PACE, POSTING_APP_UPDATE_LOG, POSTING_APP_UPDATE_QUEUE,
+            POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE, POSTING_UNREAD_COUNTERS,
+            POSTINGS,
         };
         match self {
             Self::Content => PhysicalTable::tagged(OP_ROWS, OP_CONTENT),
@@ -974,7 +978,6 @@ impl RoomScopedIndexTable {
             Self::EpochContent => PhysicalTable::tagged(POSTINGS, POSTING_EPOCH_CONTENT),
             Self::AppUpdateQueue => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATE_QUEUE),
             Self::AppUpdateLog => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATE_LOG),
-            Self::AppBlockHeld => PhysicalTable::tagged(POSTINGS, POSTING_APP_BLOCK_HELD),
             Self::AppPace => PhysicalTable::tagged(POSTINGS, POSTING_APP_PACE),
             Self::ChainPositions => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_POSITION),
             Self::ChainTimes => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_TIME),
@@ -1005,6 +1008,7 @@ impl RoomScopedIndexTable {
             Self::AttachmentRefs => PhysicalTable::alone(ATTACHMENT_REFS),
             Self::MessagePayloadRefs => PhysicalTable::alone(MESSAGE_PAYLOAD_REFS),
             Self::Mentions => PhysicalTable::alone(MENTIONS),
+            Self::AutoModFingerprints => PhysicalTable::alone(AUTOMOD_FINGERPRINTS),
             Self::Objectless => PhysicalTable::alone(OBJECTLESS),
             Self::GovRecords => PhysicalTable::alone(GOV_RECORDS),
             Self::GovPositions => PhysicalTable::alone(GOV_POSITIONS),
@@ -1822,6 +1826,7 @@ mod tests {
             ATTACHMENT_REFS.name().to_owned(),
             MESSAGE_PAYLOAD_REFS.name().to_owned(),
             MENTIONS.name().to_owned(),
+            AUTOMOD_FINGERPRINTS.name().to_owned(),
             OBJECTLESS.name().to_owned(),
             GOV_RECORDS.name().to_owned(),
             GOV_POSITIONS.name().to_owned(),

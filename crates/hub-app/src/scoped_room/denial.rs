@@ -39,9 +39,10 @@
 //! when the line's current epoch is older than ten minutes. A later loss
 //! inside that window records a local owed rotation due a minute later
 //! (SEC-1; the row is written in the same commit), and a loss by anyone else
-//! waits for the send path or the sweep (`super::epoch_rotation` and
-//! `super::sweep`), so nothing written there from then on is readable to
-//! the subject. Everything commits in one batch. A batch of more than
+//! waits for a manager's send path or owed rotation, or the sweep (ADR 0055
+//! plan slices S32 and S34d; see `super::epoch_rotation` and `super::sweep`),
+//! so nothing written there from then on is readable to the subject.
+//! Everything commits in one batch. A batch of more than
 //! [`MAX_LOSS_BATCH_OPERATIONS`] operations is refused before anything is
 //! signed past the revocations, as [`ScopedRoomError::LossBatchTooLarge`]
 //! (P-SPACE-AUTHZ decision D5).
@@ -77,7 +78,11 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
-    limits::{MASS_MODERATION_MAX_MEMBERS, ROOM_SCOPED_KEYS_SEALED_GROUPS},
+    limits::{
+        KEY_BUNDLE_CHUNK_BYTES, KEY_BUNDLE_CHUNK_DEVICES, KEY_BUNDLE_CHUNK_REF_BYTES,
+        KEY_GRANT_DEVICES_PER_ACCOUNT, MASS_MODERATION_MAX_MEMBERS, ROOM_SCOPED_KEYS_SEALED_GROUPS,
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
+    },
     room_permissions::RoomPermissions,
     room_scoped_control::{
         RoomObservedUnbanAction, RoomScopedControlAction, RoomScopedDenialAction,
@@ -100,10 +105,37 @@ use crate::StateInvalidationScope;
 /// rather than failing its commit after holding the room's lock for seconds.
 pub(super) const MAX_LOSS_BATCH_OPERATIONS: usize = 5_000;
 
+/// The most HPKE seals one loss batch may author across all its rotations:
+/// one full 5,000-member design-point rotation. A second rotation in the same
+/// batch would cross it, so a Space-scope loss across many private channels
+/// rotates at most the first and leaves the rest to later windows.
+pub(super) const MAX_LOSS_BATCH_SEALS: usize = 25_000;
+
+/// The most rotation bytes one loss batch may author: one inline 5,000-member
+/// rotation's ~4.7 MB with headroom. The bundle path stores far less lane
+/// content; the seal bound is its primary bound.
+pub(super) const MAX_LOSS_BATCH_ROTATION_BYTES: usize = 8 * 1024 * 1024;
+
 /// A loss by a `manage_channels` holder rotates in its own batch only when its
 /// line's current epoch was announced more than this long before the loss;
 /// later losses inside the window wait for a send or the sweep.
-const IN_BATCH_ROTATION_WINDOW_MS: u64 = 10 * 60 * 1_000;
+pub(super) const IN_BATCH_ROTATION_WINDOW_MS: u64 = 10 * 60 * 1_000;
+
+/// The coalescing window every authoring path reads. Production uses the
+/// ten-minute value; the app's tests shorten it so their small millisecond
+/// clocks can exercise the boundary without spreading every fixture over ten
+/// minutes. The production constant is asserted separately.
+#[cfg(not(test))]
+const ROTATION_WINDOW_MS: u64 = IN_BATCH_ROTATION_WINDOW_MS;
+#[cfg(test)]
+pub(super) const TEST_ROTATION_WINDOW_MS: u64 = 100;
+#[cfg(test)]
+const ROTATION_WINDOW_MS: u64 = TEST_ROTATION_WINDOW_MS;
+
+/// [`ROTATION_WINDOW_MS`] for callers and tests.
+pub(super) fn rotation_window_ms() -> u64 {
+    ROTATION_WINDOW_MS
+}
 
 /// SEC-1: how long after a loss its skipped in-batch rotation stays owed. It
 /// keeps a raid clean-up's coalescing and is longer than the sweep's own wait,
@@ -155,16 +187,35 @@ fn line_rotation_due(
     revocations: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> bool {
-    line_rotation_due_for(state, loss_line(state, revocations), now_ms)
+    line_rotation_due_for_window(
+        state,
+        loss_line(state, revocations),
+        now_ms,
+        IN_BATCH_ROTATION_WINDOW_MS,
+    )
 }
 
 /// Whether `line`'s current epoch was announced more than
-/// [`IN_BATCH_ROTATION_WINDOW_MS`] before `now_ms`.
-fn line_rotation_due_for(state: &GovernanceState, line: RoomChannelId, now_ms: u64) -> bool {
+/// [`IN_BATCH_ROTATION_WINDOW_MS`] before `now_ms`: the loss batch's own
+/// window, always the production ten minutes.
+pub(super) fn line_rotation_due_for(
+    state: &GovernanceState,
+    line: RoomChannelId,
+    now_ms: u64,
+) -> bool {
+    line_rotation_due_for_window(state, line, now_ms, rotation_window_ms())
+}
+
+fn line_rotation_due_for_window(
+    state: &GovernanceState,
+    line: RoomChannelId,
+    now_ms: u64,
+    window_ms: u64,
+) -> bool {
     state
         .channel_key_epoch(line)
         .and_then(|current| state.created_at(current.operation_id))
-        .is_some_and(|created| now_ms.saturating_sub(created) > IN_BATCH_ROTATION_WINDOW_MS)
+        .is_some_and(|created| now_ms.saturating_sub(created) > window_ms)
 }
 
 impl ScopedRoomUseCases {
@@ -225,11 +276,11 @@ impl ScopedRoomUseCases {
     /// Leaves `room_id`'s Space: the local account's own `MEMBER_LEFT`,
     /// ending its current membership incarnation -- see the module doc. Needs no permission bit, only a
     /// membership to leave; the owner cannot leave. A leave is not a ban:
-    /// the account can join again through a fresh invite. It rotates no
-    /// key, which the leaver cannot do: a `manage_channels` holder's device
-    /// rotates each channel the leaver could read before it next writes
-    /// there (ADR 0055 plan slice S32, `super::epoch_rotation`). Returns the
-    /// leave's own operation id.
+    /// the account can join again through a fresh invite. It rotates no key
+    /// itself, which the leaver cannot do: a `manage_channels` holder's
+    /// device rotates each channel the leaver could read before it next
+    /// writes there (ADR 0055 plan slice S32, `super::epoch_rotation`).
+    /// Returns the leave's own operation id.
     pub fn leave_space(
         &self,
         device: &DeviceKeyBundle,
@@ -403,9 +454,7 @@ impl ScopedRoomUseCases {
         if purge.is_some() {
             invalidations.extend(super::purge::content_invalidations(&self.app, room_id)?);
         }
-        let manages_channels = state
-            .permission_of(account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = super::epoch_rotation::may_rotate(&state, account_id);
         let rotate = kind != RoomScopedDenialKind::MEMBER_LEFT && manages_channels;
         self.author_loss_batch(
             device,
@@ -471,9 +520,7 @@ impl ScopedRoomUseCases {
         let line = loss_line(&before, &revocations);
         let rotate_requested = rotate;
         let rotate = rotate_requested && line_rotation_due(&before, &revocations, now_ms);
-        let manages_channels = before
-            .permission_of(account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = super::epoch_rotation::may_rotate(&before, account_id);
         let channel_ids = match revocations
             .last()
             .and_then(|r| r.unsigned.id_body.scope.channel_id)
@@ -509,11 +556,22 @@ impl ScopedRoomUseCases {
         let mut context = revocations;
         let mut rotated_keys = Vec::new();
         let mut left_exposed = false;
-        let mut rotation_budget = loss_batch_limit();
+        // The revocations count against the batch bound before any rotation.
+        let mut rotation_budget = loss_batch_limit().saturating_sub(context.len());
+        let mut seal_budget = MAX_LOSS_BATCH_SEALS;
+        let mut byte_budget = MAX_LOSS_BATCH_ROTATION_BYTES;
         for channel_id in seen {
+            // Counted before anything is sealed: the announcement, a lane
+            // opening, one seal per reader device and the lane or bundle
+            // bytes. Operations alone would let 61 private channels of 5,000
+            // members fit the 5,000-operation budget while authoring 1.5M
+            // seals; the seal and byte budgets stop that.
+            let (ops, seals, bytes) = self.rotation_cost_bound(room_id, channel_id)?;
             let rotates_here = rotate
                 && !left_exposed
-                && self.rotation_ops_bound(room_id, channel_id)? <= rotation_budget;
+                && ops <= rotation_budget
+                && seals <= seal_budget
+                && bytes <= byte_budget;
             left_exposed |= rotate && !rotates_here;
             if rotates_here
                 && let Some(epoch) = self.rotate_exposed_channel(
@@ -521,6 +579,8 @@ impl ScopedRoomUseCases {
                 )?
             {
                 rotation_budget = rotation_budget.saturating_sub(epoch.operations.len());
+                seal_budget = seal_budget.saturating_sub(seals);
+                byte_budget = byte_budget.saturating_sub(bytes);
                 context.extend(epoch.operations);
                 rotated_keys.push((epoch.epoch_id, epoch.epoch_key));
             }
@@ -561,20 +621,13 @@ impl ScopedRoomUseCases {
     /// announcement, a writer-lane opening and one `KEYS_SEALED` per
     /// [`ROOM_SCOPED_KEYS_SEALED_GROUPS`] reading accounts -- read from the
     /// governance alone, before any key is sealed.
-    fn rotation_ops_bound(
+    fn rotation_cost_bound(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
-    ) -> Result<usize, ScopedRoomError> {
+    ) -> Result<(usize, usize, usize), ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
-        let readers = state
-            .members()
-            .filter(|(account_id, _)| state.channel_lane_basis(channel_id, *account_id).is_some())
-            .count();
-        Ok(
-            2 + usize::from(state.channel_audience(channel_id).is_some())
-                + readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_GROUPS),
-        )
+        Ok(rotation_cost_bound_for(&state, channel_id))
     }
 }
 
@@ -846,4 +899,46 @@ fn require_unprivileged(
         ));
     }
     Ok(())
+}
+
+/// The operations, HPKE seals and lane bytes a rotation of `channel_id` may
+/// author, from governance alone. Seals count the design-point maximum of
+/// [`KEY_GRANT_DEVICES_PER_ACCOUNT`] devices per current member; bytes are the
+/// inline lane groups, or the bundle header and chunks when bundle custody is
+/// on.
+pub(super) fn rotation_cost_bound_for(
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+) -> (usize, usize, usize) {
+    let readers = state
+        .members()
+        .filter(|(account_id, _)| state.channel_lane_basis(channel_id, *account_id).is_some())
+        .count();
+    let groups = readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_GROUPS);
+    let ops = 2 + usize::from(state.channel_audience(channel_id).is_some()) + groups;
+    let seals = readers.saturating_mul(KEY_GRANT_DEVICES_PER_ACCOUNT);
+    let bundle =
+        super::key_bundle::BUNDLE_ROTATIONS_ENABLED && readers > ROOM_SCOPED_KEYS_SEALED_GROUPS;
+    let bytes = if bundle {
+        let chunks = seals.div_ceil(KEY_BUNDLE_CHUNK_DEVICES);
+        1 + 6 * 32
+            + 5
+            + 3
+            + 2
+            + chunks * KEY_BUNDLE_CHUNK_REF_BYTES
+            + chunks * KEY_BUNDLE_CHUNK_BYTES
+    } else {
+        groups * ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES
+    };
+    (ops, seals, bytes)
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn the_production_coalescing_window_is_ten_minutes() {
+        assert_eq!(IN_BATCH_ROTATION_WINDOW_MS, 600_000);
+    }
 }

@@ -65,6 +65,62 @@ pub(in crate::scoped_room) fn pacing_exempt(
         .is_some_and(|held| held.intersection(MODERATION_EXEMPT) != RoomPermissions::NONE)
 }
 
+/// AutoMod (2026-11-27): the timeline position -- signed time and create id
+/// -- and the author of the message `operation_id` of `room_id`, a create
+/// or an edit of one, when this device stores it.
+pub(in crate::scoped_room) fn message_position(
+    app: &HubApp,
+    room_id: RoomId,
+    operation_id: RoomOperationId,
+) -> Result<Option<(u64, RoomOperationId, AccountId)>, ScopedRoomError> {
+    let batch = IndexBatch::new(app, room_id);
+    let Some(row) = batch.content(operation_id)? else {
+        return Ok(None);
+    };
+    let (create_id, create) = match (row.kind, row.target) {
+        (ContentKind::Create, _) => (operation_id, row),
+        (ContentKind::Edit, Some(target)) => match batch.content(target)? {
+            Some(create) if create.kind == ContentKind::Create => (target, create),
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    Ok(Some((
+        create.created_at_ms,
+        create_id,
+        create.chain.lane.account_id,
+    )))
+}
+
+/// AutoMod: the timeline positions of `account_id`'s listed creates in the
+/// channel `topic` signed at or after `floor_ms` and before the position
+/// `before`, newest first, at most `limit`: one ranged read of the author's
+/// own timeline rows, whatever the channel holds.
+pub(in crate::scoped_room) fn author_positions_before(
+    store: &Store,
+    topic: RoomScopeId,
+    account_id: AccountId,
+    before_position: TimelinePosition,
+    floor_ms: u64,
+    limit: usize,
+) -> Result<Vec<TimelinePosition>, ScopedRoomError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let author = author_topic(topic, account_id);
+    let floor = timeline_key(author, floor_ms, RoomOperationId::from_bytes(ZERO_ID));
+    let (created_at_ms, operation_id) = before_position;
+    let ceiling = before(&timeline_key(author, created_at_ms, operation_id));
+    if ceiling.as_slice() < floor.as_slice() {
+        return Ok(Vec::new());
+    }
+    store
+        .room_scoped_index_range_reverse(Table::Timeline, &floor, &ceiling, limit)?
+        .iter()
+        .map(|(key, _)| timeline_position(key))
+        .collect()
+}
+
 /// The signed times of `account_id`'s listed creates in the channel `topic`
 /// at or after `floor_ms` and strictly before `before`, newest first, at
 /// most `limit`, read from the committed index.

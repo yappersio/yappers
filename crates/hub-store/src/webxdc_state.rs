@@ -420,6 +420,9 @@ pub enum WebxdcUpdateOutcome {
     Pending,
     /// No instance of this account names that id.
     UnknownInstance,
+    /// A friend's DM update written while this account blocked its author: never applied, not
+    /// even after the unblock, but judged in its place so the author's later updates go on.
+    WrittenWhileBlocked,
 }
 
 /// One update that reached this device before the DM that carries its instance. The key is
@@ -2235,17 +2238,8 @@ pub(crate) fn apply_copied_update_in_write(
     update
         .validate_shape()
         .map_err(|_| WebxdcStateError::InvalidUpdate)?;
-    if entry.author_account != account
-        && crate::account_blocks::sent_while_blocked_in_write(
-            write,
-            account,
-            entry.author_account,
-            entry.signed_at_ms,
-        )?
-    {
-        // Dropped at the original receipt too: no row, here as there.
-        return Ok(WebxdcUpdateOutcome::UnknownInstance);
-    }
+    // An update written while its author was blocked is judged out in its place by the append,
+    // as at the original receipt: no row, here as there.
     append_update_in_write(
         write,
         key,
@@ -2370,15 +2364,29 @@ pub(crate) fn append_update_in_write(
             );
         }
         if author_serial == next {
+            let written_while_blocked = crate::account_blocks::sent_while_blocked_in_write(
+                write,
+                account,
+                author_account,
+                signed_at_ms,
+            )?;
             let signed_at_ms =
                 signed_at_ms.min(received_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS));
-            dm_pace = Some(DmPaceStep {
+            let step = DmPaceStep {
                 key: pace_key,
                 next,
                 paced: hub_core::webxdc_records::APP_UPDATE_PACE.paced(signed_at_ms, &times),
                 times,
                 signed_at_ms,
-            });
+            };
+            // What the author wrote while this account blocked it is never applied, not even
+            // after the unblock. It is still judged in its place, so the author's later updates
+            // are not left waiting for it.
+            if written_while_blocked {
+                step.judged(write, false)?;
+                return Ok(WebxdcUpdateOutcome::WrittenWhileBlocked);
+            }
+            dm_pace = Some(step);
         } else if write
             .open_table(schema::WEBXDC_UPDATE_AUTHORS)?
             .get(
@@ -3781,6 +3789,69 @@ mod tests {
             friend_update(&store, burst + 41, week + 60_000, week + 60_000),
             WebxdcUpdateOutcome::Inserted { .. }
         ));
+    }
+
+    /// An update its author wrote while this account blocked it is never applied, not even
+    /// after the unblock, but it is judged in its place: the author's later updates do not wait
+    /// for it, whichever arrives first.
+    #[test]
+    fn an_update_written_during_a_block_is_judged_out_and_never_holds_up_the_next() {
+        for successor_first in [false, true] {
+            let (store, _temp) = open();
+            let write = store.database().begin_write().unwrap();
+            crate::account_blocks::record_intervals_in_write(
+                &write,
+                ACCOUNT,
+                &std::collections::BTreeMap::from([(
+                    PEER,
+                    vec![hub_viewbase::BlockInterval {
+                        block_operation_id: hub_core::ids::OperationId::from_bytes([3; 32]),
+                        blocked_at_ms: 1_000,
+                        unblocked_at_ms: Some(2_000),
+                    }],
+                )]),
+            )
+            .unwrap();
+            write.commit().unwrap();
+            let arrived = 10_000;
+            assert!(matches!(
+                friend_update(&store, 1, arrived, 500),
+                WebxdcUpdateOutcome::Inserted { .. }
+            ));
+            if successor_first {
+                assert_eq!(
+                    friend_update(&store, 3, arrived, 2_500),
+                    WebxdcUpdateOutcome::Pending
+                );
+                assert_eq!(
+                    friend_update(&store, 2, arrived, 1_500),
+                    WebxdcUpdateOutcome::WrittenWhileBlocked
+                );
+            } else {
+                assert_eq!(
+                    friend_update(&store, 2, arrived, 1_500),
+                    WebxdcUpdateOutcome::WrittenWhileBlocked
+                );
+                assert!(matches!(
+                    friend_update(&store, 3, arrived, 2_500),
+                    WebxdcUpdateOutcome::Inserted { .. }
+                ));
+            }
+            // Judged once: a copy of it later is still out.
+            assert_eq!(
+                friend_update(&store, 2, arrived, 1_500),
+                WebxdcUpdateOutcome::TooFast
+            );
+            let mut held: Vec<u64> = store
+                .webxdc_state()
+                .updates(test_key(), ACCOUNT, &INSTANCE, 0, 100)
+                .unwrap()
+                .into_iter()
+                .map(|update| update.author_serial)
+                .collect();
+            held.sort_unstable();
+            assert_eq!(held, vec![1, 3], "successor first: {successor_first}");
+        }
     }
 
     /// A signed time ahead of this device's clock counts only up to the allowed skew.

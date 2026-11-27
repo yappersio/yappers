@@ -39,11 +39,14 @@ mod connection_privacy_commands;
 mod content_signals;
 mod crash_capture;
 mod deadhand_commands;
+mod discord_template;
+mod discord_template_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
 mod dm_history_share_commands;
 mod friend_request_settings_commands;
 mod friend_safety_commands;
+mod gif_provider_commands;
 mod group_commands;
 mod heap_trim;
 #[cfg(windows)]
@@ -95,6 +98,7 @@ pub mod runtime_mailbox;
 mod salvage_commands;
 mod save_file_commands;
 mod scoped_attachment_commands;
+mod scoped_automod_commands;
 mod scoped_channel_access_commands;
 mod scoped_channel_permission_commands;
 mod scoped_commands;
@@ -107,6 +111,8 @@ mod scoped_word_filter_commands;
 mod screen_share_commands;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod screen_share_native_commands;
+#[cfg(desktop)]
+mod screen_share_overlay;
 mod secret_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod seeder_pool;
@@ -119,6 +125,7 @@ mod soundboard_pack;
 mod startup_notice_commands;
 mod startup_recovery;
 mod state;
+mod sticker_pack_link;
 mod storage_compaction_commands;
 /// Headless access for the bot swarm test harness (`apps/yappers-swarm`); test-only.
 #[cfg(feature = "swarm-hooks")]
@@ -578,6 +585,11 @@ pub fn run() {
             background_notify::set_background_notify_policy,
             notice_settings_commands::set_account_notice_policy,
             notice_settings_commands::set_account_notice_language,
+            gif_provider_commands::gif_provider_key_set,
+            gif_provider_commands::gif_provider_key_presence,
+            gif_provider_commands::gif_provider_key_clear,
+            gif_provider_commands::gif_provider_page,
+            gif_provider_commands::gif_provider_key_test,
             lock_settings_commands::lock_settings_status,
             lock_settings_commands::set_lock_calls_require_unlock,
             lock_settings_commands::biometric_unlock_enable,
@@ -840,6 +852,8 @@ pub fn run() {
             scoped_commands::scoped_remove_syncing_space,
             scoped_commands::scoped_spaces_dashboard,
             scoped_commands::scoped_create_space,
+            discord_template_commands::discord_template_preview,
+            discord_template_commands::discord_template_create,
             scoped_commands::scoped_space_channels,
             scoped_commands::scoped_create_channel,
             scoped_commands::scoped_channel_messages,
@@ -854,7 +868,16 @@ pub fn run() {
             scoped_expressions_commands::scoped_expressions_remove,
             scoped_expressions_commands::scoped_giphy_rating,
             scoped_expressions_commands::scoped_giphy_rating_set,
-            scoped_expressions_commands::expressions_import,
+            scoped_expressions_commands::expressions_store_sticker,
+            scoped_expressions_commands::sticker_pack_copy,
+            scoped_expressions_commands::sticker_pack_copy_cancel,
+            scoped_expressions_commands::sticker_pack_copy_progress,
+            scoped_expressions_commands::sticker_pack_forget,
+            scoped_expressions_commands::sticker_pack_link_preview,
+            scoped_expressions_commands::sticker_pack_link_sticker,
+            scoped_expressions_commands::sticker_pack_preview,
+            scoped_expressions_commands::sticker_pack_publish,
+            scoped_expressions_commands::sticker_pack_unpublish,
             scoped_expressions_commands::expressions_delete,
             scoped_expressions_commands::expressions_sticker_bytes,
             scoped_commands::scoped_edit_message,
@@ -965,6 +988,8 @@ pub fn run() {
             reporting_commands::report_delivery_status,
             reporting_commands::private_report_facts,
             reporting_commands::resolve_private_report,
+            scoped_automod_commands::scoped_automod,
+            scoped_automod_commands::scoped_set_automod,
             scoped_word_filter_commands::scoped_word_filter,
             scoped_word_filter_commands::scoped_set_word_filter,
             scoped_word_filter_commands::scoped_held_messages,
@@ -1064,6 +1089,16 @@ pub fn run() {
             screen_share_commands::screen_share_unsubscribe,
             screen_share_commands::screen_share_unsubscribe_all,
             screen_share_commands::screen_share_report_stats,
+            screen_share_commands::screen_share_answer_draw,
+            screen_share_commands::screen_share_revoke_draw,
+            screen_share_commands::screen_share_request_draw,
+            screen_share_commands::screen_share_send_stroke,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_show,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_hide,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_draw,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_start_native,
             #[cfg(any(target_os = "macos", target_os = "windows"))]

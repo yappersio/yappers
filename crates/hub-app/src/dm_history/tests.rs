@@ -3394,7 +3394,8 @@ async fn parked_history_revoked_or_corrupt_oldest_does_not_block_current_sibling
             ]
             .concat();
             let value = [row.format_level.to_be_bytes().to_vec(), row.bytes.clone()].concat();
-            let database = redb::Database::open(dirs[0].path().join("hub.redb")).unwrap();
+            let database =
+                hub_store::open_database_file(dirs[0].path().join("hub.redb"), false).unwrap();
             let write = database.begin_write().unwrap();
             write
                 .open_table(redb::TableDefinition::<&[u8], &[u8]>::new("parked_unknown"))

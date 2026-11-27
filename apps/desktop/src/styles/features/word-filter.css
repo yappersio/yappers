@@ -234,9 +234,13 @@
   min-width: 0;
 }
 
-.hub-scope-review-queue:is(.hub-part-meta, .hub-part-matched, .hub-part-left) {
+.hub-scope-review-queue:is(.hub-part-meta, .hub-part-matched, .hub-part-reason, .hub-part-left) {
   margin: 0;
   color: var(--hub-text-tertiary);
+}
+
+.hub-scope-review-queue.hub-part-reason {
+  color: var(--hub-warning-ink);
 }
 
 .hub-scope-review-queue.hub-part-meta {

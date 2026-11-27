@@ -18,10 +18,12 @@ use crate::{
 };
 
 /// Immutable identity of one channel epoch key. Derived from the issuing
-/// device's account/device/generation plus a random nonce, so no other
-/// device can claim the same epoch identity; the `epoch` counter is the
-/// value context and later announcements compare against to enforce
-/// monotonic replacement (see `validate_channel_key_epoch_context`).
+/// device's account/device/generation, a random nonce, the epoch it replaces
+/// and the commitment to the key itself, so two different announcements --
+/// and in particular two different keys -- can never share an epoch id (deep
+/// red-team finding 4). The `epoch` counter is the value context and later
+/// announcements compare against to enforce monotonic replacement (see
+/// `validate_channel_key_epoch_context`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelKeyEpochIdBody {
     pub version: WireVersion,
@@ -32,6 +34,12 @@ pub struct ChannelKeyEpochIdBody {
     pub issuer_device_id: DeviceId,
     pub issuer_device_generation: u32,
     pub nonce: [u8; 32],
+    /// The epoch being replaced, absent for an initial epoch. Part of the id
+    /// so two announcements with different histories cannot share one.
+    pub previous_epoch_id: Option<ChannelKeyEpochId>,
+    /// The epoch key's commitment. Part of the id (deep red-team finding 4),
+    /// so two different keys can never share an epoch id.
+    pub key_commitment: [u8; 32],
 }
 
 impl ChannelKeyEpochIdBody {
@@ -43,6 +51,10 @@ impl ChannelKeyEpochIdBody {
             || self.issuer_device_id.as_bytes() == &[0; 32]
             || self.issuer_device_generation == 0
             || self.nonce == [0; 32]
+            || self.key_commitment == [0; 32]
+            || self
+                .previous_epoch_id
+                .is_some_and(|previous| previous.as_bytes() == &[0; 32])
         {
             return Err(ChannelKeyEpochShapeError::InvalidIdentity);
         }

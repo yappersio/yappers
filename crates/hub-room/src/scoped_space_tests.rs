@@ -98,8 +98,8 @@ use super::{
     ScopedAuthorization, ScopedChannelHistory, ScopedHistoryAnchor, ScopedRejectReason,
     ScopedSpaceReduction, ScopedSpaceState, apply_admitted_operation, apply_ineffective_operation,
     authorize_scoped_operation, canonical_operation_order, content_fingerprint,
-    extend_scoped_space, is_message_kind, lane_profile, lane_standing_at, reduce_scoped_space,
-    reduce_scoped_space_extensible, settle_unadmitted,
+    extend_scoped_space, is_message_kind, lane_profile, lane_standing_at, note_channel_creations,
+    reduce_scoped_space, reduce_scoped_space_extensible, settle_unadmitted,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -168,6 +168,7 @@ fn single_phase_reduction(
             .or_insert_with(|| Arc::new(operation.clone()));
     }
     let mut state = ScopedSpaceState::empty(room_id);
+    note_channel_creations(&mut state, &unadmitted);
     let order = canonical_operation_order(&unadmitted);
     loop {
         let mut progressed = false;
@@ -1264,13 +1265,17 @@ impl HistoryBuilder<'_> {
             issuer_device_id: issuer.key.device_id(),
             issuer_device_generation: issuer.key.generation(),
             nonce: self.nonce(),
+            previous_epoch_id: None,
+            key_commitment: [1; 32],
         };
         let action = ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
-            epoch,
+            epoch: ChannelKeyEpochIdBody {
+                previous_epoch_id: previous.map(|body| derive_channel_key_epoch_id(&body).unwrap()),
+                key_commitment: self.nonce(),
+                ..epoch
+            },
             reason,
-            previous_epoch_id: previous.map(|body| derive_channel_key_epoch_id(&body).unwrap()),
-            key_commitment: self.nonce(),
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
@@ -2276,6 +2281,17 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
 /// its final verdict, and that without the governance the fold left
 /// unadmitted, a message-kind delta extends a reduction exactly and every
 /// content verdict stays the same.
+/// The seed that showed the single fixed point not counting the channel
+/// creations it was handed, as the two-phase fold and the evaluator do
+/// (Space red team #3): both now read the same per-device count.
+#[test]
+fn two_phase_fold_equals_one_fixed_point_on_mixed_seed_one() {
+    let cast = cast();
+    let (room, history) = random_mixed_history(&cast, 1, false, false, false, false, false);
+    let full = reduce_scoped_space_extensible(room, &history).unwrap();
+    assert_eq!(full, single_phase_reduction(room, &history));
+}
+
 #[test]
 fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     let cast = cast();

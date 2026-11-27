@@ -1,4 +1,9 @@
+import {
+  SCOPED_AUTOMOD_REASONS,
+  type ScopedAutoModReason,
+} from "./scopedAutoModBridge";
 import { BridgeValidationError } from "./commandErrors";
+import type { StickerPackRef } from "./backend";
 // The scoped message shape shared by every scoped surface that returns one
 // -- `scoped_channel_messages`/`scoped_send_message`/`scoped_edit_message`
 // and `scoped_search_messages` -- mirroring `ScopedMessageDto`/
@@ -83,6 +88,8 @@ export interface ScopedMessageSticker {
   height: number;
   stickerId: string;
   packItem: string | null;
+  /** The public pack the sender sent it from, when they attached one. */
+  pack: StickerPackRef | null;
 }
 
 export type ScopedMessageContent =
@@ -177,6 +184,7 @@ export interface ScopedMessageReply {
 export interface ScopedMessageReview {
   revisionOperationId: string;
   entries: string[];
+  reasons: ScopedAutoModReason[];
   expiresAtMs: number;
 }
 
@@ -455,8 +463,9 @@ function parseScopedMessageGif(value: unknown): ScopedMessageGif {
 
 function parseScopedMessageSticker(value: unknown): ScopedMessageSticker {
   const sticker = record(value, "Scoped message sticker");
-  exactKeys(sticker, ["title", "width", "height", "stickerId", "packItem"],
+  exactKeys(sticker, ["title", "width", "height", "stickerId", "packItem", "pack"],
     "Scoped message sticker");
+  parseStickerPackRef(sticker.pack, "Scoped message sticker pack");
   if (typeof sticker.title !== "string") {
     throw new BridgeValidationError("Scoped message sticker title is invalid");
   }
@@ -545,17 +554,28 @@ function parseScopedMessageReply(value: unknown): ScopedMessageReply {
 
 function parseScopedMessageReview(value: unknown): ScopedMessageReview {
   const review = record(value, "Scoped message review");
-  exactKeys(review, ["revisionOperationId", "entries", "expiresAtMs"], "Scoped message review");
+  exactKeys(
+    review,
+    ["revisionOperationId", "entries", "reasons", "expiresAtMs"],
+    "Scoped message review",
+  );
   assertScopedId(review.revisionOperationId, "review revisionOperationId");
   const entries = array(review.entries, "Scoped message review entries").map((entry) => {
     assertNonEmptyString(entry, "Scoped message review entry");
     return entry;
   });
-  if (entries.length === 0) throw new BridgeValidationError("Scoped message review entries is invalid");
+  const reasons = array(review.reasons, "Scoped message review reasons").map((reason) => {
+    assertClosedValue(reason, SCOPED_AUTOMOD_REASONS, "Scoped message review reason");
+    return reason;
+  });
+  if (entries.length === 0 && reasons.length === 0) {
+    throw new BridgeValidationError("Scoped message review is invalid");
+  }
   assertSafeCount(review.expiresAtMs, "review expiresAtMs");
   return {
     revisionOperationId: review.revisionOperationId,
     entries,
+    reasons,
     expiresAtMs: review.expiresAtMs,
   };
 }
@@ -676,4 +696,16 @@ function parseScopedMessageReference(value: unknown): ScopedMessageReference {
 
 export function parseScopedMessageArray(value: unknown, field: string): ScopedMessage[] {
   return array(value, field).map(parseScopedMessage);
+}
+
+/** A sticker's public pack reference, or `null`: three hex ids. */
+export function parseStickerPackRef(value: unknown, context: string): void {
+  if (value === null || value === undefined) return;
+  const pack = record(value, context);
+  exactKeys(pack, ["author", "packId", "manifest"], context);
+  assertScopedId(pack.author, `${context} author`);
+  assertScopedId(pack.manifest, `${context} manifest`);
+  if (typeof pack.packId !== "string" || !/^[0-9a-f]{32}$/u.test(pack.packId)) {
+    throw new BridgeValidationError(`${context} pack id is invalid`);
+  }
 }

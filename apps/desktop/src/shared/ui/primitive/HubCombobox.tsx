@@ -22,6 +22,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { isImeKey } from "../composite/sendMorphModel";
 import { useLayer } from "../overlay/layerStack";
 import { useHubFloating } from "../overlay/useHubFloating";
 import { useLayerRoot } from "../overlay/useLayerRoot";
@@ -352,7 +353,7 @@ const DesktopHubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
             onFocus?.(event);
           },
 "onKeyDown": (event) => {
-            if (event.nativeEvent.isComposing) {
+            if (isImeKey(event.nativeEvent)) {
               onKeyDown?.(event);
               return;
             }

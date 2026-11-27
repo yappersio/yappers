@@ -1,5 +1,10 @@
-//! Recent tracing events: a 5 MiB memory ring plus three rotating 5 MiB files under
-//! `<app data>/logs`. Redaction runs before either capture, and again on export.
+//! Recent tracing events: a 5 MiB memory ring plus three rotating 2 MiB files under
+//! `<app data>/logs`. Redaction runs before either capture, and again on export; the values of
+//! id fields become salted tags (`log_redaction::tag_ids`).
+//!
+//! The files are encrypted at rest (ADR 0067): each line is one append-only record, its length
+//! (u32, little endian) then the line sealed with XChaCha20-Poly1305 under the data folder's log
+//! key. A torn last record ends the read; "Save logs" decrypts the files into its archive.
 //!
 //! What is kept: the warnings of every crate and the info lines of Hub's own (`hub_app`, this
 //! crate); `RUST_LOG` overrides that. With `HUB_TRACE_LATENCY` set the lines also go to stderr and
@@ -20,6 +25,13 @@ use crate::latency_trace;
 
 /// The most log text kept: the newest 5 MiB, in whole lines.
 pub(crate) const LOG_CAPTURE_MAX_BYTES: usize = 5 * 1024 * 1024;
+/// The most one log file holds, records included: three of them make the 6 MiB cap.
+pub(crate) const LOG_FILE_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// A log record's purpose name, bound into its sealing.
+const LOG_PURPOSE: &str = "app-log";
+/// What a record adds to its line: the length, the layout tag, the nonce and the tag.
+#[cfg(test)]
+pub(crate) const RECORD_OVERHEAD: usize = 4 + 4 + 24 + 16;
 /// The longest line kept whole; a longer one is cut and says so.
 const LOG_LINE_MAX_BYTES: usize = 16 * 1024;
 const LINE_CUT_MARK: &str = " ...[line cut]\n";
@@ -60,6 +72,18 @@ impl LogRing {
 
 static RING: Mutex<LogRing> = Mutex::new(LogRing::new(LOG_CAPTURE_MAX_BYTES));
 static FILES: Mutex<Option<RotatingLogs>> = Mutex::new(None);
+/// The install's id-tag salt, once the data folder's key opened; a random one per process
+/// before that.
+static ID_SALT: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+
+fn id_salt() -> [u8; 32] {
+    let mut salt = ID_SALT.lock_unpoisoned();
+    *salt.get_or_insert_with(|| {
+        let mut random = [0_u8; 32];
+        let _ = hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut random);
+        random
+    })
+}
 
 const LOG_NAMES: [&str; 3] = ["app.log", "app.1.log", "app.2.log"];
 
@@ -68,10 +92,34 @@ struct RotatingLogs {
     limit: usize,
     file: Option<File>,
     bytes: u64,
+    sealer: hub_crypto::data_at_rest::SealedFiles,
+}
+
+/// The lines of the records in `bytes`, in order; a record that is torn or does not open ends
+/// the read (a crash mid-write, or a file of another key).
+fn open_records(sealer: &hub_crypto::data_at_rest::SealedFiles, bytes: &[u8]) -> String {
+    let mut text = String::new();
+    let mut rest = bytes;
+    while rest.len() >= 4 {
+        let length = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        let Some(sealed) = rest.get(4..4 + length) else {
+            break;
+        };
+        let Ok(line) = sealer.open(LOG_PURPOSE, sealed) else {
+            break;
+        };
+        text.push_str(&String::from_utf8_lossy(&line));
+        rest = &rest[4 + length..];
+    }
+    text
 }
 
 impl RotatingLogs {
-    fn new(data_dir: &Path, limit: usize) -> io::Result<Self> {
+    fn new(
+        data_dir: &Path,
+        limit: usize,
+        sealer: hub_crypto::data_at_rest::SealedFiles,
+    ) -> io::Result<Self> {
         let folder = data_dir.join("logs");
         fs::create_dir_all(&folder)?;
         #[cfg(unix)]
@@ -79,11 +127,22 @@ impl RotatingLogs {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
         }
+        // A log another key or an older plain build wrote is not this install's to keep.
+        for name in LOG_NAMES {
+            let path = folder.join(name);
+            if let Ok(bytes) = fs::read(&path)
+                && !bytes.is_empty()
+                && open_records(&sealer, &bytes).is_empty()
+            {
+                fs::remove_file(&path)?;
+            }
+        }
         let mut logs = Self {
             folder,
             limit,
             file: None,
             bytes: 0,
+            sealer,
         };
         let file = logs.open_file()?;
         logs.bytes = file.metadata()?.len();
@@ -101,13 +160,20 @@ impl RotatingLogs {
     }
 
     fn append_line(&mut self, text: &str) -> io::Result<()> {
-        if text.len() > self.limit {
+        let sealed = self
+            .sealer
+            .seal(LOG_PURPOSE, text.as_bytes(), &mut hub_crypto::OsEntropy)
+            .map_err(io::Error::other)?;
+        let mut record = Vec::with_capacity(4 + sealed.len());
+        record.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
+        record.extend_from_slice(&sealed);
+        if record.len() > self.limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "log line exceeds limit",
             ));
         }
-        if self.bytes.saturating_add(text.len() as u64) > self.limit as u64 {
+        if self.bytes.saturating_add(record.len() as u64) > self.limit as u64 {
             // Close before renaming (especially on Windows).
             self.file = None;
             match fs::remove_file(self.folder.join(LOG_NAMES[2])) {
@@ -133,7 +199,7 @@ impl RotatingLogs {
         let Some(file) = self.file.as_mut() else {
             return Err(io::Error::other("log file unavailable"));
         };
-        let mut remaining = text.as_bytes();
+        let mut remaining = record.as_slice();
         while !remaining.is_empty() {
             match file.write(remaining) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -183,23 +249,27 @@ impl RotatingLogs {
             fs::File::open(path)?
                 .take(self.limit as u64)
                 .read_to_end(&mut bytes)?;
-            logs.push((
-                name.to_owned(),
-                String::from_utf8_lossy(&bytes).into_owned(),
-            ));
+            logs.push((name.to_owned(), open_records(&self.sealer, &bytes)));
         }
         Ok(logs)
     }
 }
 
-/// Start persistence once the actual store directory is resolved, including startup events.
+/// Start persistence once the actual store directory is resolved and its data-at-rest key is
+/// open, including startup events.
 pub(crate) fn persist(data_dir: &Path) -> io::Result<()> {
+    let key = hub_store::data_key::for_data_dir(data_dir).map_err(io::Error::other)?;
+    *ID_SALT.lock_unpoisoned() = Some(*key.subkey(hub_crypto::DataPurpose::LogIds));
     let held = ring();
     let mut files = FILES.lock_unpoisoned();
     let lines = held.lines.clone();
     drop(held);
     // Records can enter the ring while startup events are written to disk.
-    let mut logs = RotatingLogs::new(data_dir, LOG_CAPTURE_MAX_BYTES)?;
+    let mut logs = RotatingLogs::new(
+        data_dir,
+        LOG_FILE_MAX_BYTES,
+        key.sealed_files(hub_crypto::DataPurpose::Logs),
+    )?;
     let written = lines.iter().try_for_each(|line| logs.append(line));
     // Keep the writer installed after an initial write failure so later events can retry.
     *files = Some(logs);
@@ -260,8 +330,9 @@ fn kept_line(mut line: String) -> String {
 
 fn record(bytes: &[u8]) -> String {
     // Redact before truncation: cutting a quoted secret must never expose its prefix.
-    let line = kept_line(crate::log_redaction::redact_secrets(
-        &String::from_utf8_lossy(bytes),
+    let line = kept_line(crate::log_redaction::tag_ids(
+        &crate::log_redaction::redact_secrets(&String::from_utf8_lossy(bytes)),
+        &id_salt(),
     ));
     // Drop the ring guard before waiting for FILES or doing any file I/O.
     ring().push(line.clone());

@@ -76,6 +76,8 @@ function harness(options: {
       const handle: WatchHandle = {
         sharer: peer, track, subscription: subscriptions.length,
         setWant: async (want) => void subscription.wants.push(want),
+        requestDraw: async () => undefined,
+        sendStroke: () => undefined,
         requestKeyframe: async () => void (subscription.keyframes += 1),
         status: async () => ({ sharer: peer, track, generation: null, parent: null, depth: null,
           path: "direct", parentRttMs: 12, measuredBps: 2_000_000,

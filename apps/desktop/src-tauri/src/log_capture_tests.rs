@@ -3,6 +3,14 @@
 
 use super::*;
 
+fn sealer(key: &hub_crypto::DataAtRestKey) -> hub_crypto::data_at_rest::SealedFiles {
+    key.sealed_files(hub_crypto::DataPurpose::Logs)
+}
+
+fn test_key() -> hub_crypto::DataAtRestKey {
+    hub_crypto::DataAtRestKey::generate(&mut hub_crypto::OsEntropy).unwrap()
+}
+
 fn line(text: &str) -> String {
     format!("{text}\n")
 }
@@ -108,7 +116,9 @@ fn what_the_subscriber_formats_lands_in_the_ring() {
         .find(|logged| logged.contains("capture test marker warning"))
         .expect("the warning reached the ring");
     assert!(logged.contains("WARN"));
-    assert!(logged.contains("marker-peer"));
+    // The id field reaches the ring as a salted tag only.
+    assert!(logged.contains("peer=~"));
+    assert!(!logged.contains("marker-peer"));
 }
 
 #[test]
@@ -141,13 +151,16 @@ fn the_directives_parse_as_a_filter() {
 #[test]
 fn files_rotate_at_the_limit_keep_three_and_survive_restart() {
     let root = tempfile::tempdir().unwrap();
-    let mut logs = RotatingLogs::new(root.path(), 12).unwrap();
+    let key = test_key();
+    // Room for "fourth" and "last" in one file, never for two seven-byte lines.
+    let limit = 2 * RECORD_OVERHEAD + 12;
+    let mut logs = RotatingLogs::new(root.path(), limit, sealer(&key)).unwrap();
     for text in ["oldest\n", "second\n", "third!\n", "fourth\n"] {
         logs.append(text).unwrap();
     }
     // Reopen without truncation; another app start keeps the earlier runs.
     drop(logs);
-    let mut reopened = RotatingLogs::new(root.path(), 12).unwrap();
+    let mut reopened = RotatingLogs::new(root.path(), limit, sealer(&key)).unwrap();
     reopened.append("last\n").unwrap();
     let snapshot = reopened.snapshot().unwrap();
     assert_eq!(
@@ -162,6 +175,14 @@ fn files_rotate_at_the_limit_keep_three_and_survive_restart() {
     for (_, text) in snapshot {
         assert!(text.len() <= 12);
     }
+    for name in LOG_NAMES {
+        let raw = fs::read(root.path().join("logs").join(name)).unwrap();
+        assert!(raw.len() <= limit);
+        assert!(
+            !raw.windows(4)
+                .any(|window| window == b"last" || window == b"seco")
+        );
+    }
     // The size recovered at reopen must trigger the next rotation too.
     reopened.append("next\n").unwrap();
     let continued = reopened.snapshot().unwrap();
@@ -172,7 +193,8 @@ fn files_rotate_at_the_limit_keep_three_and_survive_restart() {
 #[test]
 fn capture_redacts_before_persistence_and_before_cutting_a_long_line() {
     let root = tempfile::tempdir().unwrap();
-    let mut logs = RotatingLogs::new(root.path(), LOG_CAPTURE_MAX_BYTES).unwrap();
+    let mut logs =
+        RotatingLogs::new(root.path(), LOG_CAPTURE_MAX_BYTES, sealer(&test_key())).unwrap();
     let secret = "private-message-fragment ".repeat(LOG_LINE_MAX_BYTES);
     let raw = format!("WARN hub_app: body=\"{secret}\" token=secret-value\n");
     let safe = record(raw.as_bytes());
@@ -187,8 +209,9 @@ fn capture_redacts_before_persistence_and_before_cutting_a_long_line() {
 #[test]
 fn rotation_keeps_newest_lines_with_at_most_three_bounded_files() {
     let root = tempfile::tempdir().unwrap();
-    let limit = 32;
-    let mut logs = RotatingLogs::new(root.path(), limit).unwrap();
+    // Four eight-byte lines a file.
+    let limit = 4 * (RECORD_OVERHEAD + 8);
+    let mut logs = RotatingLogs::new(root.path(), limit, sealer(&test_key())).unwrap();
     let mut emitted = String::new();
     for index in 0..100 {
         let text = format!("log {index:03}\n");
@@ -204,7 +227,7 @@ fn rotation_keeps_newest_lines_with_at_most_three_bounded_files() {
             .map(|(_, text)| text.as_str())
             .collect::<String>();
         // Two full backups plus the current file's one to four eight-byte lines.
-        let kept_bytes = emitted.len().min(2 * limit + (index % 4 + 1) * text.len());
+        let kept_bytes = emitted.len().min(2 * 32 + (index % 4 + 1) * text.len());
         assert_eq!(recent, emitted[emitted.len() - kept_bytes..]);
     }
 }
@@ -212,7 +235,7 @@ fn rotation_keeps_newest_lines_with_at_most_three_bounded_files() {
 #[test]
 fn a_failed_handle_is_dropped_and_the_next_line_reopens_the_file() {
     let root = tempfile::tempdir().unwrap();
-    let mut logs = RotatingLogs::new(root.path(), 32).unwrap();
+    let mut logs = RotatingLogs::new(root.path(), 1_024, sealer(&test_key())).unwrap();
     logs.append("before\n").unwrap();
     // A read-only handle deterministically refuses writes on every platform.
     logs.file = Some(File::open(root.path().join("logs/app.log")).unwrap());
@@ -222,5 +245,74 @@ fn a_failed_handle_is_dropped_and_the_next_line_reopens_the_file() {
     assert_eq!(
         logs.snapshot().unwrap(),
         [("app.log".into(), "before\nafter\n".into())]
+    );
+}
+
+#[test]
+fn a_log_file_is_records_another_key_cannot_read_and_export_decrypts_it() {
+    let root = tempfile::tempdir().unwrap();
+    let key = test_key();
+    let mut logs = RotatingLogs::new(root.path(), LOG_FILE_MAX_BYTES, sealer(&key)).unwrap();
+    logs.append("INFO hub_app: marker-of-a-log-line\n").unwrap();
+    let raw = fs::read(root.path().join("logs/app.log")).unwrap();
+    assert!(!raw.windows(6).any(|window| window == b"marker"));
+    // The export path: the snapshot opens every record.
+    assert_eq!(
+        logs.snapshot().unwrap(),
+        [(
+            "app.log".to_owned(),
+            "INFO hub_app: marker-of-a-log-line\n".to_owned()
+        )]
+    );
+    drop(logs);
+    // A torn last record ends the read without losing the ones before it.
+    let mut torn = raw.clone();
+    torn.extend_from_slice(&[200, 0, 0, 0, 1, 2, 3]);
+    fs::write(root.path().join("logs/app.log"), &torn).unwrap();
+    let reopened = RotatingLogs::new(root.path(), LOG_FILE_MAX_BYTES, sealer(&key)).unwrap();
+    drop(reopened);
+    assert!(
+        open_records(
+            &sealer(&key),
+            &fs::read(root.path().join("logs/app.log")).unwrap()
+        )
+        .contains("marker-of-a-log-line")
+    );
+    // Another key's log, or a plain one an older build wrote, is removed at open.
+    let mut other =
+        RotatingLogs::new(root.path(), LOG_FILE_MAX_BYTES, sealer(&test_key())).unwrap();
+    assert_eq!(
+        other.snapshot().unwrap(),
+        [("app.log".to_owned(), String::new())]
+    );
+    fs::write(root.path().join("logs/app.1.log"), b"INFO plain line\n").unwrap();
+    drop(other);
+    let _logs = RotatingLogs::new(root.path(), LOG_FILE_MAX_BYTES, sealer(&key)).unwrap();
+    assert!(!root.path().join("logs/app.1.log").exists());
+}
+
+#[test]
+fn id_fields_become_salted_tags_before_a_line_is_kept() {
+    let salt = [7_u8; 32];
+    let account = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    let tagged = crate::log_redaction::tag_ids(
+        &format!(
+            "INFO hub_app: joined account={account} room_id=\"0f1e2d\" peer: 1234abcd other=5"
+        ),
+        &salt,
+    );
+    assert!(!tagged.contains(account));
+    assert!(!tagged.contains("0f1e2d"));
+    assert!(!tagged.contains("1234abcd"));
+    assert!(tagged.contains("other=5"));
+    assert!(tagged.contains("account=~"));
+    // Stable for one install, so two lines about the same account still match.
+    assert_eq!(
+        crate::log_redaction::tag_ids(&format!("account={account}"), &salt),
+        crate::log_redaction::tag_ids(&format!("account={account}"), &salt)
+    );
+    assert_ne!(
+        crate::log_redaction::tag_ids(&format!("account={account}"), &salt),
+        crate::log_redaction::tag_ids(&format!("account={account}"), &[8_u8; 32])
     );
 }

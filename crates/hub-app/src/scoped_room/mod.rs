@@ -108,10 +108,14 @@ mod b1_measurement_tests;
 #[cfg(test)]
 mod idle_space_cost_tests;
 // Plan slice S40: the local account's blocks, as sessions, messages, voice,
-// presence and typing read them.
-mod blocks;
+// presence and typing read them, and the Yapp card's summary line.
+pub(crate) mod blocks;
 #[cfg(test)]
 mod blocks_tests;
+// A whole Space layout built in one go (the Discord template import).
+mod blueprint;
+#[cfg(test)]
+mod blueprint_tests;
 // ADR 0055 plan slice S34d: private channels, grants to a member, a role or
 // everyone, revokes, read-only channels and joins without channel grants.
 #[cfg(test)]
@@ -177,6 +181,7 @@ mod history_backfill;
 #[cfg(test)]
 mod hostile_receiver_tests;
 mod key_bundle;
+mod key_bundle_holders;
 mod key_bundle_sources;
 // ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
 // PlumTree over the room's sessions, the only live fan-out since M11d.
@@ -458,6 +463,9 @@ mod voice_soundboard;
 // and blocking by a signed Space rule every member enforces -- and its review
 // queue.
 mod word_filter;
+// AutoMod (2026-11-27): the link filter, mention limit and spam counters
+// beside the word filter, under the same signed Space governance.
+mod automod;
 // Bounded, opt-in fault-run metadata; absent from shipped builds.
 #[cfg(feature = "swarm-hooks")]
 mod sync_trace;
@@ -487,6 +495,11 @@ pub use probation::ScopedNewcomerRestriction;
 // `pub(crate)`: `crate::account_protocol_server` answers previews on its
 // router and `crate::account_network_runtime` keeps the asking side's
 // answers (test round 1, T8).
+pub use blueprint::{
+    BlueprintBuilt, BlueprintCategory, BlueprintChannel, BlueprintChannelKind,
+    BlueprintChannelPermissions, BlueprintMissing, BlueprintOverride, BlueprintPart, BlueprintRole,
+    BlueprintTarget, SpaceBlueprint,
+};
 pub use denial::{ScopedMassDenial, ScopedMassDenialReport, ScopedMassSkip};
 pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server};
 pub use join_request::{
@@ -565,6 +578,11 @@ pub(crate) use space_directory::{
 // caller will need to name, so it is re-exported here and from this
 // crate's own root the same way `ScopedJoinError`/`ScopedSessionError`
 // already are.
+pub use automod::{
+    AUTOMOD_DOMAIN_MAX, AUTOMOD_EXEMPT_ROLES_MAX, AUTOMOD_MENTION_MAX, AUTOMOD_RATE_MAX,
+    AUTOMOD_REPEAT_MAX, AUTOMOD_REPEAT_WINDOW_MAX_SECONDS, ScopedAutoMod, ScopedAutoModReason,
+    ScopedAutoModRule, normalize_domain_input,
+};
 pub use session_runtime::{
     ScopedInviteRedemptionError, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
 };
@@ -3119,9 +3137,7 @@ impl ScopedRoomUseCases {
             // A sync can hand the channel's permissions to the category, a
             // loss: the batch records it and rotates when its author manages
             // channels and the line is old enough.
-            let rotate = state
-                .permission_of(account_id)
-                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+            let rotate = epoch_rotation::may_rotate(&state, account_id);
             self.author_loss_batch(device, local_authority, batch, rotate, scopes, now_ms)?;
         } else {
             let mut authorities = BTreeMap::new();
@@ -5123,6 +5139,62 @@ impl ScopedRoomUseCases {
             .into_iter()
             .map(|(_, endpoint_id)| endpoint_id)
             .collect())
+    }
+
+    /// Stickers: the endpoints in Space `room_id` that may hold a public
+    /// sticker pack: the active devices of `accounts` (its author, the
+    /// sender), then up to `connected_limit` members this device is
+    /// connected to now. Known peers only; nothing is discovered or asked.
+    pub(crate) fn sticker_pack_room_endpoints(
+        &self,
+        room_id: RoomId,
+        accounts: &[AccountId],
+        connected_limit: usize,
+    ) -> Vec<IrohEndpointId> {
+        let mut endpoints = Vec::new();
+        for account in accounts {
+            if let Ok(devices) = self.peer_active_devices(room_id, *account) {
+                endpoints.extend(devices.into_iter().map(|(_, endpoint)| endpoint));
+            }
+        }
+        let mut connected = 0;
+        for (room, _, endpoint) in self
+            .app
+            .scoped_room_runtime
+            .voice_presence()
+            .connected_identity_candidates(256)
+        {
+            if connected >= connected_limit {
+                break;
+            }
+            if room == room_id && !endpoints.contains(&endpoint) {
+                endpoints.push(endpoint);
+                connected += 1;
+            }
+        }
+        endpoints.dedup();
+        endpoints
+    }
+
+    /// The signing key of `account_id`'s active device `device_id` at
+    /// `generation`, in the current manifest of the authority this Space
+    /// accepted for that account; `None` when it lists no such device.
+    pub(crate) fn member_device_signing_key(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        device_id: DeviceId,
+        generation: u32,
+    ) -> Option<hub_core::wire::Ed25519PublicKey> {
+        let authority = self.resolve_authority(room_id, account_id).ok()?;
+        authority
+            .current_manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| entry.device_id == device_id && entry.device_generation == generation)
+            .map(|entry| entry.signing_public_key)
     }
 
     /// [`Self::peer_active_endpoint_ids`] with each endpoint's device, in

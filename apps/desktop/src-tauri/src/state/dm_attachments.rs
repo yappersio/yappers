@@ -907,11 +907,13 @@ impl DesktopState {
         sticker_id: String,
         title: String,
         reply_to: Option<String>,
+        pack_id: Option<String>,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
         let bytes = self.expressions_sticker_bytes(&sticker_id)?;
-        let marker = super::scoped_expressions::personal_marker(&bytes, &title)?;
+        let pack = self.published_pack_ref(pack_id.as_deref(), blake3::hash(&bytes).as_bytes());
+        let marker = super::scoped_expressions::personal_marker(&bytes, &title, pack)?;
         let now = now_ms()?;
         let _content_operation = self
             .app
@@ -2612,14 +2614,11 @@ mod tests {
                     .unwrap();
                 crate::state::mailbox_test_support::wait_accepted(&state_a).await;
 
-                let files = tempfile::tempdir().unwrap();
-                let source = files.path().join("wave.png");
-                std::fs::write(&source, STICKER_PNG).unwrap();
-                let imported = json(state_a.expressions_import(&source).unwrap());
+                let imported = json(state_a.expressions_store_sticker(&STICKER_PNG).unwrap());
                 let sticker_id = imported["stickerId"].as_str().unwrap().to_owned();
                 let canonical = state_a.expressions_sticker_bytes(&sticker_id).unwrap();
                 state_a
-                    .dm_send_sticker(account_b.clone(), sticker_id, "wave".to_owned(), None)
+                    .dm_send_sticker(account_b.clone(), sticker_id, "wave".to_owned(), None, None)
                     .await
                     .unwrap();
 

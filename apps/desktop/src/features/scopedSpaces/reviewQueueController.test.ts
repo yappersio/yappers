@@ -29,7 +29,7 @@ function held(key: string, overrides: Partial<ScopedHeldMessage["message"]> = {}
       pinned: false,
       blockedAuthor: false,
       replyTo: null,
-      review: { revisionOperationId: "r".repeat(64), entries: ["casino"], expiresAtMs: 9_000_000 },
+      review: { revisionOperationId: "r".repeat(64), entries: ["casino"], reasons: [], expiresAtMs: 9_000_000 },
       ...overrides,
     },
   };

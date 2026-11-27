@@ -172,9 +172,27 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--hub-space-1-5);
+}
+
+/* The tab's packs scroll as one list: built-in packs, then the person's own
+   and the Space's stickers. */
+.hub-expression-sticker-list {
+  display: grid;
+  gap: var(--hub-space-2);
+  align-content: start;
   max-block-size: 260px;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.hub-expression-sticker-section {
+  display: grid;
+  gap: var(--hub-space-1-5);
+}
+
+.hub-expression-sticker-heading {
+  margin: 0;
+  color: var(--hub-text-secondary);
 }
 
 .hub-expression-sticker-tile {
@@ -204,8 +222,7 @@
 
 .hub-expression-sticker-pick:focus-visible,
 .hub-expression-sticker-star:focus-visible,
-.hub-expression-sticker-remove:focus-visible,
-.hub-expression-sticker-space-add:focus-visible {
+.hub-expression-sticker-remove:focus-visible {
   outline: 2px solid var(--hub-border-focus);
   outline-offset: 2px;
 }
@@ -235,8 +252,7 @@
   color: var(--hub-text-accent, var(--hub-text-primary));
 }
 
-.hub-expression-sticker-remove,
-.hub-expression-sticker-space-add {
+.hub-expression-sticker-remove {
   padding: 0 var(--hub-space-1);
   color: var(--hub-text-secondary);
   background: var(--hub-surface-overlay-solid, var(--hub-surface-content));
@@ -245,21 +261,13 @@
   cursor: pointer;
 }
 
-/* A personal sticker in the manager: its tile, then its Name field and its
-   Space pack button in flow below it, never over the field. */
+/* A sticker in Settings -> Stickers: its tile, then its Name field in flow
+   below it, never over the tile. */
 .hub-expression-sticker-entry {
   display: grid;
   align-content: start;
   gap: var(--hub-space-1);
   min-inline-size: 0;
-}
-
-.hub-expression-sticker-space-add {
-  justify-self: start;
-  max-inline-size: 100%;
-  font-size: var(--hub-font-size-xs);
-  text-align: start;
-  overflow-wrap: anywhere;
 }
 
 .hub-expression-sticker-remove {
@@ -270,22 +278,9 @@
   block-size: 20px;
 }
 
-.hub-expression-sticker-note,
-.hub-expression-sticker-bound {
+.hub-expression-sticker-note {
   color: var(--hub-text-secondary);
   text-align: center;
-}
-
-.hub-expression-sticker-manager {
-  display: grid;
-  gap: var(--hub-space-4);
-  max-block-size: min(60vh, 520px);
-  overflow-y: auto;
-}
-
-.hub-expression-sticker-manager h3 {
-  margin: 0 0 var(--hub-space-2);
-  font: var(--hub-font-title-sm);
 }
 
 @media (max-width: 640px) {
@@ -353,6 +348,30 @@
   display: block;
 }
 
+/* An animated sticker's box: the same size playing, paused on its first
+   frame, or empty while off screen, so the timeline never shifts. */
+.hub-sticker-image {
+  display: block;
+  inline-size: 100%;
+}
+
+.hub-sticker-image > img,
+.hub-sticker-image > [role="img"] {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+.hub-scope-sticker-message.hub-part-root .hub-sticker-image {
+  aspect-ratio: var(--hub-sticker-ratio, 1);
+  max-block-size: 160px;
+}
+
+.hub-expression-sticker-pick .hub-sticker-image {
+  block-size: 100%;
+}
+
 .hub-scope-sticker-message.hub-part-loading {
   inline-size: 96px;
   block-size: 96px;
@@ -362,6 +381,105 @@
 
 @media (forced-colors: active) {
   .hub-scope-sticker-message.hub-part-loading {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* A received sticker opens its info sheet on a tap: the picture is the button. */
+.hub-sticker-info-trigger {
+  display: block;
+  inline-size: 100%;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--hub-radius-control);
+  cursor: pointer;
+}
+
+.hub-sticker-info-trigger:focus-visible {
+  outline: 2px solid var(--hub-border-focus);
+  outline-offset: 2px;
+}
+
+.hub-sticker-info {
+  display: grid;
+  justify-items: center;
+}
+
+.hub-sticker-space-pack {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.hub-sticker-info-pack {
+  display: grid;
+  gap: var(--hub-space-1);
+  justify-items: center;
+  text-align: center;
+}
+
+.hub-sticker-info .hub-sticker-image,
+.hub-sticker-info > img {
+  max-inline-size: 200px;
+}
+
+/* Add sticker and Import pack: one column on the dialog's readable surface. */
+.hub-sticker-add,
+.hub-sticker-import {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-sticker-add-picture {
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  inline-size: 160px;
+  aspect-ratio: 1;
+  padding: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-content-muted);
+  border: 1px dashed var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+}
+
+.hub-sticker-import-question,
+.hub-sticker-import-title,
+.hub-sticker-import-note,
+.hub-sticker-import-error,
+.hub-sticker-settings-empty {
+  margin: 0;
+}
+
+.hub-sticker-import-note,
+.hub-sticker-settings-empty {
+  color: var(--hub-text-secondary);
+}
+
+.hub-sticker-import-error {
+  color: var(--hub-danger-ink);
+}
+
+/* Settings → Stickers: a pack's name field left, its controls right. */
+.hub-sticker-settings-pack {
+  display: flex;
+  gap: var(--hub-space-2);
+  align-items: center;
+}
+
+.hub-sticker-settings-pack > :first-child {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.hub-sticker-settings-actions {
+  display: flex;
+  gap: var(--hub-space-1);
+}
+
+@media (forced-colors: active) {
+  .hub-sticker-add-picture {
     border: 1px solid CanvasText;
   }
 }

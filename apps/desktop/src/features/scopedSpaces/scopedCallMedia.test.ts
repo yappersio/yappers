@@ -26,6 +26,8 @@ function fakeRegistry() {
     holdStage: () => () => undefined,
     stageShown: () => false,
     stopAll: async () => undefined,
+    requestDraw: async () => undefined,
+    sendStroke: () => undefined,
   };
   return { api, wants };
 }

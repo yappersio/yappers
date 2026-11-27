@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use super::account_state_export::{AccountExportCommandError as Error, AccountExportInput};
-use super::settings_file::{read_settings_file, write_settings_file};
+use super::settings_file::{read_sealed_settings_file, write_sealed_settings_file};
 use super::{DesktopState, StartupAccount, encode_id};
 
 const SETTINGS_FILE: &str = "backup-settings.json";
@@ -38,7 +38,7 @@ fn error(code: &'static str) -> Error {
 
 /// Writes the one setting this module owns through its durable settings writer.
 fn save_backup_settings(data_dir: &Path, enabled: bool) -> std::io::Result<()> {
-    write_settings_file(
+    write_sealed_settings_file(
         &data_dir.join(SETTINGS_FILE),
         &BackupSettingsFile {
             protect_trusted_friends: enabled,
@@ -48,7 +48,7 @@ fn save_backup_settings(data_dir: &Path, enabled: bool) -> std::io::Result<()> {
 
 /// Imports a salvaged backup setting through this owner's typed reader and writer.
 pub(super) fn import_backup_settings(data_dir: &Path, from: &Path) -> bool {
-    let Ok(Some(settings)) = read_settings_file::<BackupSettingsFile>(from) else {
+    let Ok(Some(settings)) = read_sealed_settings_file::<BackupSettingsFile>(from) else {
         return false;
     };
     save_backup_settings(data_dir, settings.protect_trusted_friends).is_ok()
@@ -85,7 +85,7 @@ impl DesktopState {
     /// fails closed (off): it may hold the user's "off".
     pub(crate) fn backup_friends_enabled(&self) -> bool {
         let path = self.app.store().data_dir().join(SETTINGS_FILE);
-        match read_settings_file::<BackupSettingsFile>(&path) {
+        match read_sealed_settings_file::<BackupSettingsFile>(&path) {
             Ok(Some(settings)) => settings.protect_trusted_friends,
             Ok(None) => true,
             Err(read_error) => {
@@ -106,7 +106,7 @@ impl DesktopState {
     /// Imports the webview's salvaged export preferences through the typed reader, the same
     /// bounds and account binding the live writer uses; whether it did.
     pub(super) fn import_backup_preferences_salvaged(&self, from: &Path) -> bool {
-        let Ok(Some(input)) = read_settings_file::<AccountExportInput>(from) else {
+        let Ok(Some(input)) = read_sealed_settings_file::<AccountExportInput>(from) else {
             return false;
         };
         let Ok(StartupAccount::Ready(identity)) = self.ready_account() else {
@@ -117,7 +117,8 @@ impl DesktopState {
         {
             return false;
         }
-        if write_settings_file(&self.app.store().data_dir().join(PREFERENCES_FILE), &input).is_err()
+        if write_sealed_settings_file(&self.app.store().data_dir().join(PREFERENCES_FILE), &input)
+            .is_err()
         {
             return false;
         }
@@ -141,7 +142,7 @@ impl DesktopState {
             return Err(error("account_export_stale"));
         }
         input.validate_bounds()?;
-        write_settings_file(&self.app.store().data_dir().join(PREFERENCES_FILE), &input)
+        write_sealed_settings_file(&self.app.store().data_dir().join(PREFERENCES_FILE), &input)
             .map_err(|_| error("account_export_preferences_unavailable"))?;
         self.backup_production.wake.notify_one();
         Ok(())
@@ -174,7 +175,7 @@ impl DesktopState {
             return false;
         }
         let path = self.app.store().data_dir().join(PREFERENCES_FILE);
-        let Ok(Some(input)) = read_settings_file::<AccountExportInput>(&path) else {
+        let Ok(Some(input)) = read_sealed_settings_file::<AccountExportInput>(&path) else {
             return false;
         };
         if input.account_id() != encode_id(identity.account_id().as_bytes()) {

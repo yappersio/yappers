@@ -94,6 +94,8 @@ mod device_catalog;
 mod device_connection_observations;
 mod device_management;
 mod direct_contacts;
+/// A Discord server template, read and mapped to a Space layout.
+pub mod discord_template;
 mod dm_attachment_audience;
 mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
@@ -114,7 +116,10 @@ mod runtime_actor;
 pub mod sibling_wake;
 pub use sibling_wake::ReadElsewhere;
 mod space_waker;
+mod sticker_animation;
 mod sticker_image;
+mod sticker_pack;
+mod sticker_pack_net;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 pub use webxdc_realtime::{
     WEBXDC_REALTIME_INBOX_FRAMES, WebxdcRealtimeChannel, WebxdcRealtimeError,
@@ -256,6 +261,17 @@ pub use sticker_image::{
     ImportedSticker, STICKER_SOURCE_MAX_BYTES, StickerImportError, import_sticker,
     validate_sticker_bytes,
 };
+pub use sticker_pack::{
+    CopiedStickerPack, PublishedSticker, StickerPackError, StickerPackPeers, copy_sticker_pack,
+    sign_sticker_pack_manifest, sticker_pack_ref, verify_sticker_pack_manifest,
+};
+pub use sticker_pack_net::{
+    COPIED_PACK_DIRECTORY, EndpointDialer, LocalThenNetwork, NetworkStickerPackPeers,
+    PACK_MANIFEST_DIRECTORY, PACK_MANIFEST_FILE_PURPOSE, STICKER_DIRECTORY, STICKER_FILE_PURPOSE,
+    StickerPackFolders, StickerPackPeerDialer,
+};
+/// The token that stops a sticker pack copy, the request in flight included.
+pub use tokio_util::sync::CancellationToken as StickerPackCancel;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -343,12 +359,13 @@ pub use audio_runtime::{
     prepare_audio_session, run_live_audio_session,
 };
 pub use audio_runtime::{
-    CameraEncoding, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
-    PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases,
-    ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSession,
-    ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer,
-    StreamSettings, TrackKind, VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk,
-    WatchEnd, WatchParent, WatchSession, WatchStatus, WatchTotals, camera_encodings,
+    CameraEncoding, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame, EncoderTargets,
+    LiveShare, LiveViewer, LockStopped, PushOutcome, RelaySettings, ScreenShareError,
+    ScreenShareState, ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
+    ShareResolution, ShareSession, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
+    StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerEvent,
+    ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession, WatchStatus,
+    WatchTotals, camera_encodings,
 };
 pub use audio_runtime::{
     DEFAULT_SOUND_IDS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed,
@@ -592,6 +609,13 @@ pub use scoped_room::{
     APP_REALTIME_INBOX_FRAMES, ScopedAppRealtimeChannel, ScopedAppRealtimeError,
 };
 pub use scoped_room::{
+    AUTOMOD_DOMAIN_MAX, AUTOMOD_EXEMPT_ROLES_MAX, AUTOMOD_MENTION_MAX, AUTOMOD_RATE_MAX,
+    AUTOMOD_REPEAT_MAX, AUTOMOD_REPEAT_WINDOW_MAX_SECONDS, MAX_SCOPED_HELD_MESSAGES,
+    SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedAutoMod, ScopedAutoModReason, ScopedAutoModRule,
+    ScopedHeldMessage, ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter,
+    ScopedWordFilterRule, normalize_domain_input,
+};
+pub use scoped_room::{
     AppCarryRequest, ChannelAppPin, ChannelAppPinRequest, ChannelAppSync, EstablishedScopedSession,
     JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
     MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS,
@@ -633,8 +657,9 @@ pub use scoped_room::{
     scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
-    MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
-    ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter, ScopedWordFilterRule,
+    BlueprintBuilt, BlueprintCategory, BlueprintChannel, BlueprintChannelKind,
+    BlueprintChannelPermissions, BlueprintMissing, BlueprintOverride, BlueprintPart, BlueprintRole,
+    BlueprintTarget, SpaceBlueprint,
 };
 pub use scoped_room::{
     ScopedAdmissionPending, ScopedAdmissionPendingReason, ScopedAdmissionRejectReason,
@@ -1059,6 +1084,8 @@ impl HubApp {
             }
         }
         let app = Self::from_shared_store(Arc::new(store));
+        // A crash mid photo write leaves a staging copy; publish or remove it (ADR 0067).
+        profile_photo::clean_profile_photo_staging(&app);
         // The checks whose cost grows with history run after the open; startup never waits.
         app.store_audits.start(&app.store);
         Ok(app)

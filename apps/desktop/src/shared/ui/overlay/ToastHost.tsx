@@ -334,7 +334,7 @@ function ToastItem({
       )}
       <button
         type="button"
-        aria-label={closeLabel}
+        aria-label={options.closeLabel ?? closeLabel}
         data-scope="toast"
         data-part="close"
         onClick={() => dismissToastByUser(record.id)}

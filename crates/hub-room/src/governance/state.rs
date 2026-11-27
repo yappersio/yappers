@@ -46,17 +46,20 @@ use std::{
 };
 
 use hub_core::{
+    bounded::BoundedString,
     governance_checkpoint::CheckpointEntry,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
         RoomOperationId, RoomScopeId,
     },
+    limits::ROOM_AUTOMOD_DOMAIN_BYTES,
     room::RoomName,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scoped_control::{
-        DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelAppSetAction, RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy,
-        RoomWordFilterEntry, RoomWordFilterSetAction, derive_space_key_line_id,
+        DecodedRoomScopedControlAction as Action, RoomAutoModSetAction, RoomChannelAccessGrantee,
+        RoomChannelAccessMode, RoomChannelAppSetAction, RoomChannelType, RoomScopedDenialKind,
+        RoomScopedJoinPolicy, RoomWordFilterEntry, RoomWordFilterSetAction,
+        derive_space_key_line_id,
     },
     room_scoped_governance::SubjectKey,
     wire::Ed25519PublicKey,
@@ -178,6 +181,30 @@ pub enum GovernanceWordFilterPart {
     },
 }
 
+/// One effective record of the Space's AutoMod rules (2026-11-27): its id,
+/// when it was signed, and what it sets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceAutoModVersion {
+    pub operation_id: RoomOperationId,
+    pub created_at_ms: u64,
+    pub part: GovernanceAutoModPart,
+    /// The earliest signing time of another record of the same part that had
+    /// seen this one (R5-D-02), as the word filter's versions carry.
+    pub seen_at_ms: Option<u64>,
+    /// Its place among the records of its part in the conflict order.
+    pub rank: u32,
+}
+
+/// What one AutoMod record sets: the rules, or one page of link domains.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GovernanceAutoModPart {
+    Settings(RoomAutoModSetAction),
+    LinkDomains {
+        page: u8,
+        domains: Vec<BoundedString<ROOM_AUTOMOD_DOMAIN_BYTES>>,
+    },
+}
+
 /// One live access grant of a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LiveGrant {
@@ -257,6 +284,9 @@ pub struct GovernanceState {
     /// The word filter's current settings and pages (test round 1, T34).
     word_filter_settings: Option<GovernanceWordFilterVersion>,
     word_filter_pages: BTreeMap<u8, GovernanceWordFilterVersion>,
+    /// AutoMod's current settings and link-domain pages (2026-11-27).
+    automod_settings: Option<GovernanceAutoModVersion>,
+    automod_domain_pages: BTreeMap<u8, GovernanceAutoModVersion>,
     // What each record gives on its own.
     /// Every admitted incarnation-founding record, with effect or without,
     /// to its account.
@@ -278,8 +308,8 @@ pub struct GovernanceState {
     roles: Sharded<RoomOperationId, ScopedSpaceRole>,
     /// Each effective epoch, to its effective announcements.
     epochs: Sharded<ChannelKeyEpochId, BTreeMap<RoomOperationId, ScopedChannelKeyEpoch>>,
-    /// Each channel's effective announcements, by (epoch, id): the last is
-    /// its current epoch.
+    /// Each channel's effective announcements, by (epoch, id): the highest
+    /// epoch number, and within it the smallest id, is its current epoch.
     channel_epochs: Sharded<RoomChannelId, BTreeMap<(u32, RoomOperationId), ChannelKeyEpochId>>,
     audience_successors: Sharded<[u8; 32], BTreeSet<RoomOperationId>>,
     #[expect(
@@ -303,6 +333,8 @@ pub struct GovernanceState {
     approvals: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
     /// Every effective word-filter record, ascending by (creation time, id).
     word_filter_versions: Arc<Vec<GovernanceWordFilterVersion>>,
+    /// Every effective AutoMod record, ascending by (creation time, id).
+    automod_versions: Arc<Vec<GovernanceAutoModVersion>>,
     /// Every effective moderation record (P-MODERATION-SCALE).
     moderation: Arc<SpaceModeration>,
     /// Every effective join link (6e E1), by its creation's id.
@@ -407,6 +439,8 @@ impl GovernanceState {
             history_policy: None,
             word_filter_settings: None,
             word_filter_pages: BTreeMap::new(),
+            automod_settings: None,
+            automod_domain_pages: BTreeMap::new(),
             founders: Sharded::default(),
             created: Sharded::default(),
             admitted: Sharded::default(),
@@ -426,6 +460,7 @@ impl GovernanceState {
             channel_apps: Sharded::default(),
             approvals: Sharded::default(),
             word_filter_versions: Arc::new(Vec::new()),
+            automod_versions: Arc::new(Vec::new()),
             moderation: Arc::new(SpaceModeration::default()),
             join_links: Sharded::default(),
             join_link_revocations: Sharded::default(),
@@ -515,6 +550,9 @@ impl GovernanceState {
             history_policy,
             word_filter_settings,
             word_filter_pages,
+            automod_settings,
+            automod_domain_pages,
+            automod_versions,
             founders,
             created,
             admitted,
@@ -590,6 +628,8 @@ mod row {
     pub(super) const DESCRIPTION: u8 = 21;
     pub(super) const INFRASTRUCTURE: u8 = 22;
     pub(super) const JOIN_LINK: u8 = 20;
+    pub(super) const AUTOMOD_SETTINGS: u8 = 25;
+    pub(super) const AUTOMOD_DOMAIN_PAGE: u8 = 26;
     // A channel checkpoint's rows (slice SC5).
     pub(super) const CHANNEL: u8 = 32;
     pub(super) const PLACEMENT: u8 = 33;
@@ -824,6 +864,19 @@ impl GovernanceState {
                 for (page, version) in &self.word_filter_pages {
                     push(
                         CheckpointEntry::new(row::WORD_FILTER_PAGE)
+                            .u32(u32::from(*page))
+                            .id(version.operation_id.as_bytes()),
+                    );
+                }
+                if let Some(settings) = &self.automod_settings {
+                    push(
+                        CheckpointEntry::new(row::AUTOMOD_SETTINGS)
+                            .id(settings.operation_id.as_bytes()),
+                    );
+                }
+                for (page, version) in &self.automod_domain_pages {
+                    push(
+                        CheckpointEntry::new(row::AUTOMOD_DOMAIN_PAGE)
                             .u32(u32::from(*page))
                             .id(version.operation_id.as_bytes()),
                     );
@@ -2739,11 +2792,11 @@ impl GovernanceState {
     }
 
     /// One effective epoch by its id: of its effective announcements, the
-    /// greatest by id.
+    /// smallest by id (the fold's canonical order).
     fn epoch(&self, epoch_id: &ChannelKeyEpochId) -> Option<&ScopedChannelKeyEpoch> {
         self.epochs
             .get(epoch_id)?
-            .last_key_value()
+            .first_key_value()
             .map(|(_, epoch)| epoch)
     }
 
@@ -2791,10 +2844,13 @@ impl GovernanceState {
     }
 
     /// The channel's current epoch: of its effective announcements, the
-    /// highest number, then the greatest operation id.
+    /// highest number, then the smallest operation id, exactly the first one
+    /// canonical order admits in the fold.
     #[must_use]
     pub fn channel_key_epoch(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelKeyEpoch> {
-        let (_, epoch_id) = self.channel_epochs.get(&channel_id)?.last_key_value()?;
+        let epochs = self.channel_epochs.get(&channel_id)?;
+        let (number, _) = *epochs.last_key_value()?.0;
+        let (_, epoch_id) = epochs.iter().find(|((epoch, _), _)| *epoch == number)?;
         self.epoch(epoch_id)
     }
 
@@ -3118,6 +3174,62 @@ impl GovernanceState {
             let slot = match &version.part {
                 GovernanceWordFilterPart::Settings(_) => &mut settings,
                 GovernanceWordFilterPart::Page { page, .. } => {
+                    let held = pages.get(page).copied();
+                    if held.is_none_or(|held| held.rank < version.rank) {
+                        pages.insert(*page, version);
+                    }
+                    continue;
+                }
+            };
+            if slot.is_none_or(|held| held.rank < version.rank) {
+                *slot = Some(version);
+            }
+        }
+        (settings, pages.into_values().collect())
+    }
+
+    /// AutoMod's current settings (2026-11-27), once a record set them; a
+    /// Space with none reads every rule as off.
+    #[must_use]
+    pub fn automod_settings(&self) -> Option<&GovernanceAutoModVersion> {
+        self.automod_settings.as_ref()
+    }
+
+    /// AutoMod's current link-domain page records, ascending by page.
+    pub fn automod_domain_pages(&self) -> impl Iterator<Item = &GovernanceAutoModVersion> + '_ {
+        self.automod_domain_pages.values()
+    }
+
+    /// Every effective AutoMod record, current or not, ascending by
+    /// (creation time, id): what the rules were when a message was written.
+    #[must_use]
+    pub fn automod_versions(&self) -> &[GovernanceAutoModVersion] {
+        &self.automod_versions
+    }
+
+    /// AutoMod in force for what was signed no later than `bound_ms`, the
+    /// word filter's own rule (R5-D-02): returns the settings, then the
+    /// domain pages ascending.
+    #[must_use]
+    pub fn automod_at(
+        &self,
+        bound_ms: u64,
+    ) -> (
+        Option<&GovernanceAutoModVersion>,
+        Vec<&GovernanceAutoModVersion>,
+    ) {
+        let mut settings: Option<&GovernanceAutoModVersion> = None;
+        let mut pages: BTreeMap<u8, &GovernanceAutoModVersion> = BTreeMap::new();
+        for version in self.automod_versions.iter() {
+            if version.created_at_ms > bound_ms {
+                break;
+            }
+            if version.seen_at_ms.is_some_and(|seen| seen <= bound_ms) {
+                continue;
+            }
+            let slot = match &version.part {
+                GovernanceAutoModPart::Settings(_) => &mut settings,
+                GovernanceAutoModPart::LinkDomains { page, .. } => {
                     let held = pages.get(page).copied();
                     if held.is_none_or(|held| held.rank < version.rank) {
                         pages.insert(*page, version);

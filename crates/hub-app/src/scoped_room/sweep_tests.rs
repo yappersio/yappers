@@ -526,7 +526,11 @@ fn an_in_window_kick_rotates_when_the_kickers_sweep_is_due() {
         "the second kick is lazy"
     );
 
-    sweep(&owner, room_id, 700_020);
+    sweep(
+        &owner,
+        room_id,
+        700_000 + super::denial::rotation_window_ms() + 1,
+    );
 
     assert_ne!(
         current_epoch(&owner, room_id, channel),
@@ -584,6 +588,16 @@ async fn wait_for_owed_payment(mut condition: impl FnMut() -> bool) {
         }
         tokio::task::yield_now().await;
     }
+    // The pay runs on a blocking thread the paused clock does not wait for:
+    // under a loaded test binary the yields above can end before it does, so
+    // give it real time too.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if condition() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
     panic!("the watcher never paid the owed rotation");
 }
 
@@ -602,7 +616,7 @@ async fn advance_until_watcher(mut condition: impl FnMut() -> bool) {
     }
     // The pass runs on a blocking thread the paused clock does not wait for: a fast machine
     // can spend the yields above before it ends, so give it real time without advancing.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         if condition() {
             return;
@@ -644,6 +658,9 @@ async fn the_watcher_pays_a_row_due_in_sixty_seconds() {
 /// SEC-1: a watcher starts before the loss, so the row exists only in the
 /// watcher's own running life: the authored loss batch re-arms it, and the
 /// next due row is paid. Without the re-arm the watcher sleeps for ever.
+/// The coalescing window is judged on the test's own clock
+/// (`governance::owed_rotation_clock_ms`), never on how fast the machine
+/// ran, so the test is deterministic.
 #[tokio::test(start_paused = true)]
 async fn a_watcher_started_before_the_loss_pays_the_row_it_records() {
     let owner = TestAccount::create("sec1-live-owner");
@@ -668,6 +685,8 @@ async fn a_watcher_started_before_the_loss_pays_the_row_it_records() {
         .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
         .expect("the second kick records a row");
     let before = current_epoch(&owner, room_id, channel);
+    // When the first row is paid, the line's epoch is past its window.
+    governance::set_admission_clock(&owner.app, now_ms + 1_000);
 
     let cancel = CancellationToken::new();
     let mut sweeps = ScopedSweeps::new(cancel.clone());
@@ -683,6 +702,9 @@ async fn a_watcher_started_before_the_loss_pays_the_row_it_records() {
     })
     .await;
     let paid = current_epoch(&owner, room_id, channel);
+    // The paid rotation was signed at the test's clock; the second row is
+    // paid once that epoch is past its window too.
+    governance::set_admission_clock(&owner.app, now_ms + 2_000);
 
     owner
         .app
@@ -1216,7 +1238,7 @@ fn one_pay_rotates_a_public_and_a_private_exposed_channel() {
 /// SEC-1: a private channel the manager does not read is not rotated and
 /// authors nothing; the public channel still rotates and the row clears.
 #[test]
-fn one_pay_skips_a_private_channel_the_manager_does_not_read() {
+fn one_pay_keeps_the_row_for_a_channel_the_manager_cannot_read() {
     let owner = TestAccount::create("sec1-pay-skip-owner");
     let manager = TestAccount::create("sec1-pay-skip-manager");
     let carol = TestAccount::create("sec1-pay-skip-carol");
@@ -1361,8 +1383,36 @@ fn one_pay_skips_a_private_channel_the_manager_does_not_read() {
             .store()
             .room_scoped_owed_rotation_earliest(room_id)
             .expect("read the owed rotation"),
-        None,
-        "the row is cleared"
+        Some(now_ms + 60_000),
+        "the row stays for a manager who can read the private channel"
+    );
+
+    // The owner reads both channels: its own row rotates the private one, and
+    // the kicked member cannot open the new staff epoch.
+    let owner_state = space_state(&owner, room_id);
+    owner
+        .app
+        .store()
+        .record_room_scoped_owed_rotation(room_id, owner_state.space_line(), now_ms + 60_000)
+        .expect("record the owner's row");
+    let staff_before_owner = current_epoch(&owner, room_id, staff);
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("the owner pays the Space line");
+    let staff_after = current_epoch(&owner, room_id, staff);
+    assert_ne!(staff_after, staff_before_owner, "the owner rotates staff");
+    import_channel(&owner, &carol, room_id, staff);
+    import_lane(&owner, &carol, room_id, staff);
+    assert!(
+        carol
+            .app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room_id, staff, carol.device(), staff_after)
+            .expect("resolve the new staff key")
+            .is_none(),
+        "the kicked member cannot read staff after the window"
     );
 }
 
@@ -2150,10 +2200,10 @@ fn a_manager_leaving_owes_the_rooms_rotation() {
     );
 }
 
-/// SEC-1: a device without `manage_channels` cannot pay a row: its first pass
-/// clears every row of the room and authors nothing.
+/// A device without `manage_channels` clears every row of the room and
+/// authors nothing, whether or not a line is exposed.
 #[tokio::test(start_paused = true)]
-async fn a_non_manager_clears_the_rooms_rows_and_authors_nothing() {
+async fn a_non_manager_clears_a_row_that_exposes_nothing_and_authors_nothing() {
     let owner = TestAccount::create("sec1-nonmanager-owner");
     let bob = TestAccount::create("sec1-nonmanager-bob");
     let room_id = space_with_members(&owner, &[&bob], 1_000);
@@ -2161,8 +2211,8 @@ async fn a_non_manager_clears_the_rooms_rows_and_authors_nothing() {
     let now_ms = current_time_ms().expect("the local clock is readable");
     bob.app
         .store()
-        .record_room_scoped_owed_rotation(room_id, line, now_ms + 60_000)
-        .expect("record a row");
+        .record_room_scoped_owed_rotation(room_id, line, now_ms)
+        .expect("record a due row");
     let epochs = space_state(&bob, room_id).channel_key_epochs(line).count();
 
     let cancel = CancellationToken::new();
@@ -2186,10 +2236,11 @@ async fn a_non_manager_clears_the_rooms_rows_and_authors_nothing() {
     sweeps.shutdown().await;
 }
 
-/// F4: a non-manager's send does not consume the window a lazy loss leaves;
-/// a manager's send still makes the rotation.
+/// F4 and ROOM-D01: inside the ten-minute coalescing window a non-manager's
+/// send leaves the lazy loss for the delayed rotation; a manager's send still
+/// makes it at once.
 #[test]
-fn a_non_managers_send_does_not_rotate_a_lazy_loss() {
+fn a_non_managers_send_inside_the_window_leaves_the_lazy_loss() {
     let owner = TestAccount::create("f4-sender-owner");
     let bob = TestAccount::create("f4-sender-bob");
     let carol = TestAccount::create("f4-sender-carol");
@@ -2220,10 +2271,16 @@ fn a_non_managers_send_does_not_rotate_a_lazy_loss() {
     assert_eq!(
         current_epoch(&owner, room_id, channel),
         before,
-        "a non-manager's send leaves the lazy loss for a manager"
+        "a non-manager's send inside the window leaves the lazy loss"
     );
 
-    send(&owner, room_id, channel, "owner", 700_030);
+    send(
+        &owner,
+        room_id,
+        channel,
+        "owner",
+        700_000 + super::denial::rotation_window_ms() + 1,
+    );
     assert_ne!(
         current_epoch(&owner, room_id, channel),
         before,

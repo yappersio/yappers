@@ -12,7 +12,7 @@ use super::*;
 use crate::{RoomScopedIndexDelta, RoomScopedIndexTable, Store};
 
 /// The consolidated tables and their logical key lengths.
-const MAPPED: [(RoomScopedIndexTable, usize); 13] = [
+const MAPPED: [(RoomScopedIndexTable, usize); 12] = [
     (RoomScopedIndexTable::Content, 32),
     (RoomScopedIndexTable::Messages, 32),
     (RoomScopedIndexTable::Timeline, 72),
@@ -21,7 +21,6 @@ const MAPPED: [(RoomScopedIndexTable, usize); 13] = [
     (RoomScopedIndexTable::EpochContent, 64),
     (RoomScopedIndexTable::AppUpdateQueue, 72),
     (RoomScopedIndexTable::AppUpdateLog, 72),
-    (RoomScopedIndexTable::AppBlockHeld, 104),
     (RoomScopedIndexTable::AppPace, 77),
     (RoomScopedIndexTable::ChainPositions, 108),
     (RoomScopedIndexTable::ChainTimes, 84),
@@ -484,7 +483,6 @@ fn every_logical_table_has_its_own_place() {
         T::EpochContent,
         T::AppUpdateQueue,
         T::AppUpdateLog,
-        T::AppBlockHeld,
         T::AppPace,
         T::KeyGrants,
         T::SealRecipients,
@@ -502,6 +500,7 @@ fn every_logical_table_has_its_own_place() {
         T::AttachmentRefs,
         T::MessagePayloadRefs,
         T::Mentions,
+        T::AutoModFingerprints,
         T::UnreadCounters,
         T::Objectless,
         T::GovRecords,

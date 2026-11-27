@@ -41,10 +41,10 @@ fn rotated() -> ChannelKeyEpochAnnouncementAction {
             issuer_device_id: DeviceId::from_bytes([4; 32]),
             issuer_device_generation: u32::MAX,
             nonce: [5; 32],
+            previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
+            key_commitment: [13; 32],
         },
         reason: ChannelKeyEpochReasonKind::ROTATED,
-        previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
-        key_commitment: [13; 32],
         ext: Default::default(),
     }
 }

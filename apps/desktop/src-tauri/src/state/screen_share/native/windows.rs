@@ -223,19 +223,28 @@ pub(crate) fn list_sources(surface: SurfaceDto) -> Vec<NativeSourceDto> {
 /// and it can still be shared.
 pub(crate) fn chosen_source(surface: SurfaceDto, id: &str) -> Option<PickedSource> {
     let (target, listed_as) = listed().lock_unpoisoned().get(id)?.clone();
-    let (width, height) = match (surface, target) {
+    let (width, height, bounds) = match (surface, target) {
         (SurfaceDto::Monitor, Target::Monitor(monitor)) => {
             let now = sources::monitors().into_iter().find(|each| {
                 each.monitor.adapter == monitor.adapter && each.monitor.output == monitor.output
             })?;
-            (now.monitor.desktop.width(), now.monitor.desktop.height())
+            let desktop = now.monitor.desktop;
+            // DXGI's desktop coordinates are physical pixels in this
+            // per-monitor DPI aware process, as the window's own are.
+            let bounds = super::MonitorBounds {
+                position: Some((desktop.left, desktop.top)),
+                width: desktop.width().max(1).unsigned_abs(),
+                height: desktop.height().max(1).unsigned_abs(),
+                scale_milli: None,
+            };
+            (desktop.width(), desktop.height(), Some(bounds))
         }
         (SurfaceDto::Window, Target::Window(window)) => {
             if !sources::still_listable(window) || sources::identity(window) != listed_as {
                 return None;
             }
             let geometry = sources::geometry(window)?;
-            (geometry.client.width(), geometry.client.height())
+            (geometry.client.width(), geometry.client.height(), None)
         }
         _ => return None,
     };
@@ -243,6 +252,7 @@ pub(crate) fn chosen_source(surface: SurfaceDto, id: &str) -> Option<PickedSourc
         surface,
         width: width.max(2).unsigned_abs(),
         height: height.max(2).unsigned_abs(),
+        monitor: bounds,
         content: Arc::new(target),
     })
 }

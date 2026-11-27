@@ -53,6 +53,9 @@ pub use room_member_profile_card::verify_room_member_profile_card;
 pub use room_target_join::verify_room_target_join_request_signature;
 mod typing_signal;
 pub use typing_signal::verify_typing_signal_signature;
+mod draw_relay;
+pub(crate) use draw_relay::sign_draw_relay;
+pub use draw_relay::verify_draw_relay_signature;
 mod video_frame;
 pub(crate) use video_frame::sign_video_frame;
 pub use video_frame::verify_video_frame_signature;
@@ -152,6 +155,15 @@ signed_body! {
     SoundboardPlay,
     device_signature;
     validate_shape, InvalidProtocolBody; pub verify_soundboard_play_signature;
+    [] []
+}
+
+signed_body! {
+    hub_core::sticker_pack::StickerPackManifest,
+    hub_core::sticker_pack::StickerPackManifestUnsigned,
+    StickerPackManifest,
+    device_signature;
+    validate_shape, InvalidProtocolBody; pub verify_sticker_pack_manifest_signature;
     [] []
 }
 
@@ -742,6 +754,7 @@ mod signed_domain_tests {
             <hub_core::media_admission::SignedMediaAdmissionLease as Signed>::DOMAIN,
             <hub_core::soundboard::SoundboardPlay as Signed>::DOMAIN,
             <hub_core::app_realtime::AppRealtimeFrame as Signed>::DOMAIN,
+            <hub_core::sticker_pack::StickerPackManifest as Signed>::DOMAIN,
         ];
         let mut seen = std::collections::HashSet::new();
         for domain in domains {

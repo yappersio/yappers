@@ -21,12 +21,12 @@ use hub_core::{
         RoomChannelAppSetAction, RoomChannelType, RoomGovernanceCheckpointAction,
         RoomScopedDenialKind, validate_admin_removal_context, validate_category_created_context,
         validate_channel_access_revocation_context, validate_channel_created_context,
-        validate_channel_key_epoch_context, validate_device_past_fixed_context,
-        validate_message_unpin_context, validate_ownership_acceptance_context,
-        validate_ownership_offer_closed_context, validate_ownership_offer_context,
-        validate_role_reference_context, validate_role_unassignment_context,
-        validate_scoped_denial_context, validate_space_created_context,
-        validate_target_invite_cancellation_context,
+        validate_channel_key_epoch_context, validate_channel_key_epoch_context_after_stub,
+        validate_device_past_fixed_context, validate_message_unpin_context,
+        validate_ownership_acceptance_context, validate_ownership_offer_closed_context,
+        validate_ownership_offer_context, validate_role_reference_context,
+        validate_role_unassignment_context, validate_scoped_denial_context,
+        validate_space_created_context, validate_target_invite_cancellation_context,
     },
 };
 
@@ -43,6 +43,20 @@ use crate::{AccessLevel, ScopedRejectReason};
 
 /// A judgment, or the verdict that ends it early.
 type Judged<T> = Result<T, GovernanceVerdict>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many INITIAL epoch judgments read the line's INITIALs
+    /// (holders review finding 5).
+    static INITIAL_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: how many INITIAL epoch judgments this thread scanned the
+/// line's INITIALs in since the last call.
+#[cfg(test)]
+pub(crate) fn take_initial_scans_for_test() -> u64 {
+    INITIAL_SCANS.with(|scans| scans.replace(0))
+}
 
 #[cfg(test)]
 thread_local! {
@@ -380,6 +394,14 @@ fn both(first: GovernanceVerdict, second: GovernanceVerdict) -> GovernanceVerdic
     } else {
         first
     }
+}
+
+/// The predecessor an epoch announcement names, as this device can still
+/// judge it: its present announcement, or the checkpoint stub left when it
+/// was pruned.
+enum EpochPredecessor {
+    Present(ChannelKeyEpochIdBody),
+    Stub { id: ChannelKeyEpochId, number: u32 },
 }
 
 /// How a loss's records in one channel judge one record there.
@@ -5591,7 +5613,11 @@ impl<'a> Ctx<'a> {
             }
             Action::ChannelKeyEpoch(announcement) => {
                 self.audience_binding(node, announcement)?;
-                self.epoch_announced(node, &announcement.epoch, announcement.previous_epoch_id)
+                self.epoch_announced(
+                    node,
+                    &announcement.epoch,
+                    announcement.epoch.previous_epoch_id,
+                )
             }
             Action::CategoryCreated(creation) => {
                 self.category_created(node, derive_room_category_id(&creation.category).ok())
@@ -5837,7 +5863,10 @@ impl<'a> Ctx<'a> {
             Action::OwnershipOffered(_) => self.ownership_offered(node),
             Action::OwnershipAccepted(_) => self.ownership_accepted(node),
             Action::OwnershipOfferClosed(_) => Ok(self.ownership_offer_closed(node)),
-            Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_) => self.require(
+            Action::WordFilterSet(_)
+            | Action::WordFilterEntriesSet(_)
+            | Action::AutoModSet(_)
+            | Action::AutoModLinkDomainsSet(_) => self.require(
                 node,
                 RoomPermissions::MODERATE_MESSAGES,
                 Reason::WordFilterPermissionDenied,
@@ -7084,9 +7113,11 @@ impl<'a> Ctx<'a> {
     /// An epoch announcement (today's `authorize_channel_key_epoch`); a second
     /// initial one is its own subject and stands (see the parent module's
     /// differences). Since P-KEY-BUNDLE an epoch names its line: a channel's,
-    /// announced in the channel's scope by a reader holding
-    /// `manage_channels`, or the Space's, announced in the Space scope by a
-    /// member holding it (D5); a line's previous epoch is of the same line.
+    /// announced in the channel's scope, or the Space's, announced in the
+    /// Space scope. A reader holding `manage_channels` announces one for any
+    /// reason (D5). A non-manager cannot announce one: the deep red-team round
+    /// removed the reader-authored successor because no fold-verifiable seal
+    /// set exists. A line's previous epoch is of the same line.
     fn audience_policy_at(&self, node: NodeId) -> Judged<([u8; 32], [u8; 32])> {
         let record = self.record(node);
         let room = record.body().scope.room_id;
@@ -7215,29 +7246,43 @@ impl<'a> Ctx<'a> {
             return Err(bad());
         }
         if carrier == node {
-            let previous = announcement.previous_epoch_id.and_then(|id| {
+            let previous = announcement.epoch.previous_epoch_id.and_then(|id| {
                 self.bucket(Watch::EpochId(id))
                     .iter()
                     .copied()
                     .find(|node| self.verdict(*node).is_effective())
             });
-            let previous_root = previous.and_then(|previous| {
-                let Action::ChannelKeyEpoch(action) = &self.record(previous).action else {
-                    return None;
-                };
-                let binding = action.ext.audience?;
-                let carrier = binding
-                    .operation
-                    .and_then(|id| self.lookup(id))
-                    .unwrap_or(previous);
-                match &self.record(carrier).action {
-                    Action::ChannelKeyEpoch(root) => root.ext.audience_root.as_ref(),
-                    _ => None,
-                }
-            });
-            if root.previous_root_id != previous_root.map(|r| r.root_id)
+            let previous_root = previous
+                .and_then(|previous| {
+                    let Action::ChannelKeyEpoch(action) = &self.record(previous).action else {
+                        return None;
+                    };
+                    let binding = action.ext.audience?;
+                    let carrier = binding
+                        .operation
+                        .and_then(|id| self.lookup(id))
+                        .unwrap_or(previous);
+                    match &self.record(carrier).action {
+                        Action::ChannelKeyEpoch(root) => root
+                            .ext
+                            .audience_root
+                            .as_ref()
+                            .map(|root| (root.root_id, root.epoch.epoch)),
+                        _ => None,
+                    }
+                })
+                .or_else(|| {
+                    // ROOM-D01 final round: the previous root carrier may be a
+                    // checkpoint stub; its optional region keeps the root id
+                    // and root epoch the successor needs.
+                    self.graph.stub_epoch_root(
+                        announcement.epoch.channel_id,
+                        announcement.epoch.previous_epoch_id?,
+                    )
+                });
+            if root.previous_root_id != previous_root.map(|(root_id, _)| root_id)
                 || Some(root.epoch.epoch)
-                    != previous_root.map_or(Some(1), |r| r.epoch.epoch.checked_add(1))
+                    != previous_root.map_or(Some(1), |(_, epoch)| epoch.checked_add(1))
             {
                 return Err(bad());
             }
@@ -7258,12 +7303,49 @@ impl<'a> Ctx<'a> {
         if let Some(channel) = channel {
             self.channel_exists(channel)?;
         }
-        let previous_body = match previous {
-            Some(previous) => Some(self.epoch_standing(line, previous)?),
+        let predecessor = match previous {
+            Some(previous) => match self.epoch_standing(line, previous) {
+                Ok(body) => Some(EpochPredecessor::Present(body)),
+                Err(verdict @ GovernanceVerdict::Pending(_)) => {
+                    let Some((_, number)) = self.graph.stub_epoch(line, previous) else {
+                        return Err(verdict);
+                    };
+                    Some(EpochPredecessor::Stub {
+                        id: previous,
+                        number,
+                    })
+                }
+                Err(verdict) => return Err(verdict),
+            },
             None => None,
         };
-        if validate_channel_key_epoch_context(&record.operation, previous_body.as_ref()).is_err() {
+        let context = match &predecessor {
+            Some(EpochPredecessor::Present(body)) => {
+                validate_channel_key_epoch_context(&record.operation, Some(body))
+            }
+            Some(EpochPredecessor::Stub { id, number }) => {
+                validate_channel_key_epoch_context_after_stub(&record.operation, *id, *number)
+            }
+            None => validate_channel_key_epoch_context(&record.operation, None),
+        };
+        if context.is_err() {
             return Ok(reject(Reason::InvalidChannelKeyEpochContext));
+        }
+        // Review G1(c): a rotation is never dated before its predecessor's
+        // announcement, beyond the future-dated slack, so a removed
+        // manager's stale device cannot slip a successor in under an epoch
+        // signed after its removal.
+        if let (Some(EpochPredecessor::Present(_)), Some(previous)) = (&predecessor, previous) {
+            let floor = record.body().created_at_ms.saturating_add(FUTURE_DATED_MS);
+            let predecessor_at = self
+                .bucket(Watch::EpochId(previous))
+                .iter()
+                .filter(|other| self.record(**other).verdict == GovernanceVerdict::Effective)
+                .map(|other| self.record(*other).body().created_at_ms)
+                .min();
+            if predecessor_at.is_some_and(|signed_at| signed_at > floor) {
+                return Ok(reject(Reason::ClockBeforeParent));
+            }
         }
         let Ok(epoch_id) = derive_channel_key_epoch_id(epoch) else {
             return Ok(reject(Reason::InvalidPayload));
@@ -7274,11 +7356,58 @@ impl<'a> Ctx<'a> {
         if repeated {
             return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
         }
-        let needed = RoomPermissions::MANAGE_CHANNELS;
-        let denied = Reason::ChannelKeyEpochPermissionDenied;
+        // Review R1 and R3: who may rotate is asked first, so a refused
+        // record pays no line scan (holders review finding 5). Concurrent
+        // INITIALs both stand, and the line's current epoch is the highest
+        // number, then the lowest operation id, as the state keeps it: a late
+        // lower-id INITIAL never rejects an established line. An INITIAL
+        // that already had an effective (or held) INITIAL of the line in its
+        // causal past re-initialises nothing and has no effect. Only the
+        // line's INITIALs are read, as a watched read of their verdicts, so
+        // an ineffective INITIAL blocks nothing and a re-judged one moves
+        // every peer alike.
+        let allowed = self.may_rotate_epoch(node, channel)?;
+        if allowed != GovernanceVerdict::Effective || epoch.previous_epoch_id.is_some() {
+            return Ok(allowed);
+        }
+        #[cfg(test)]
+        INITIAL_SCANS.with(|scans| scans.set(scans.get() + 1));
+        let in_past = self
+            .bucket(Watch::EpochLineInitial(line))
+            .iter()
+            .any(|other| {
+                *other != node
+                    && self.graph.reaches(node, *other)
+                    && matches!(
+                        self.verdict(*other),
+                        GovernanceVerdict::Effective | GovernanceVerdict::Held
+                    )
+            });
+        if in_past {
+            return Ok(no_effect(Reason::ChannelKeyEpochAlreadyInitialized));
+        }
+        Ok(allowed)
+    }
+
+    /// The single place that decides whether the author of the epoch
+    /// announcement `node` may rotate (announce a new key epoch for) its
+    /// line: `MANAGE_CHANNELS` in the channel for a channel-scope record, in
+    /// the Space for the Space line. A channel record's standing is ADR
+    /// 0066's latest-state judge (`require_channel` -> `channel_standing` ->
+    /// `record_kept`), so a demoted manager's stale device cannot rotate once
+    /// its signed time is past the window or its anchor holds the loss; the
+    /// Space line keeps the causal Space rule. Every other check of the rule
+    /// (context, repeat, dating, second INITIAL) is about the record. The
+    /// app's mirror is `hub_app::scoped_room::epoch_rotation::may_rotate`.
+    fn may_rotate_epoch(
+        &self,
+        node: NodeId,
+        channel: Option<RoomChannelId>,
+    ) -> Judged<GovernanceVerdict> {
+        let denied = ScopedRejectReason::ChannelKeyEpochPermissionDenied;
         match channel {
-            Some(_) => self.require_channel(node, needed, denied),
-            None => self.require(node, needed, denied),
+            Some(_) => self.require_channel(node, RoomPermissions::MANAGE_CHANNELS, denied),
+            None => self.require(node, RoomPermissions::MANAGE_CHANNELS, denied),
         }
     }
 

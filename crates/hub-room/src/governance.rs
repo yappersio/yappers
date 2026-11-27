@@ -329,6 +329,8 @@ mod input;
 mod member_chains;
 mod reader_index;
 mod rules;
+#[cfg(test)]
+pub(crate) use rules::take_initial_scans_for_test;
 mod sharded;
 mod state;
 mod store;
@@ -343,8 +345,9 @@ pub(crate) use checkpoint::replaceable;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
 pub use state::{
-    BundleEpochStanding, GovernanceDenial, GovernanceJoinLink, GovernanceOwnershipOffer,
-    GovernanceState, GovernanceWordFilterPart, GovernanceWordFilterVersion,
+    BundleEpochStanding, GovernanceAutoModPart, GovernanceAutoModVersion, GovernanceDenial,
+    GovernanceJoinLink, GovernanceOwnershipOffer, GovernanceState, GovernanceWordFilterPart,
+    GovernanceWordFilterVersion,
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;
@@ -706,6 +709,8 @@ pub(super) fn action_kind(
         Action::OwnershipOfferClosed(_) => "OwnershipOfferClosed",
         Action::WordFilterSet(_) => "WordFilterSet",
         Action::WordFilterEntriesSet(_) => "WordFilterEntriesSet",
+        Action::AutoModSet(_) => "AutoModSet",
+        Action::AutoModLinkDomainsSet(_) => "AutoModLinkDomainsSet",
         Action::MessageApproved(_) => "MessageApproved",
         Action::GovernanceCheckpoint(_) => "GovernanceCheckpoint",
         Action::SpaceEveryonePermissionsSet(_) => "SpaceEveryonePermissionsSet",

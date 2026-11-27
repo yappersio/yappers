@@ -101,10 +101,18 @@ fn message_codes_are_explicit_and_closed() {
         MessageType::from_code(0x002e),
         Some(MessageType::DmAppRealtime)
     );
-    assert_eq!(MessageType::from_code(0x002f), None);
+    assert_eq!(
+        MessageType::from_code(0x002f),
+        Some(MessageType::StickerPackRequest)
+    );
+    assert_eq!(
+        MessageType::from_code(0x0030),
+        Some(MessageType::StickerPackResponse)
+    );
+    assert_eq!(MessageType::from_code(0x0031), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x2f];
+    let invalid_postcard_code = [0x31];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 
     // The retired message types' codes are reserved: no type holds one, and a frame naming one is
@@ -314,6 +322,7 @@ fn signature_domain_registry_is_exact() {
         SignatureDomain::TypingSignal,
         SignatureDomain::CheckpointAttestation,
         SignatureDomain::VideoFrame,
+        SignatureDomain::DrawRelay,
         SignatureDomain::VoiceFrame,
         SignatureDomain::SoundboardPlay,
         SignatureDomain::AppRealtimeFrame,
@@ -324,6 +333,7 @@ fn signature_domain_registry_is_exact() {
         SignatureDomain::SpaceWakeRegistration,
         SignatureDomain::SpaceReport,
         SignatureDomain::SpaceReportStatus,
+        SignatureDomain::StickerPackManifest,
     );
     let table = [
         (
@@ -607,6 +617,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::LiveAudio,
         ),
         (
+            SignatureDomain::DrawRelay,
+            b"hub.draw-relay-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
             SignatureDomain::VoiceFrame,
             b"hub.voice-frame-signature.v1".as_slice(),
             MessageType::LiveAudio,
@@ -655,6 +670,11 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::SpaceReportStatus,
             b"hub.space-report-status-signature.v1".as_slice(),
             MessageType::RoomScoped,
+        ),
+        (
+            SignatureDomain::StickerPackManifest,
+            b"hub.sticker-pack-manifest-signature.v1".as_slice(),
+            MessageType::Content,
         ),
     ];
     assert_eq!(
@@ -1060,7 +1080,7 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, 512);
     assert_eq!(limits::RELATIONSHIP_LANE_OVERFLOW_EVENTS, 65);
     assert_eq!(limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS, 33);
-    assert_eq!(limits::CHANNEL_KEY_EPOCH_ID_BODY_BYTES, 171);
+    assert_eq!(limits::CHANNEL_KEY_EPOCH_ID_BODY_BYTES, 236);
     assert_eq!(limits::CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, 238);
     assert_eq!(limits::ROOM_SCOPED_DENIAL_ACTION_BYTES, 67);
     assert_eq!(limits::ROOM_OWNERSHIP_OFFERED_ACTION_BYTES, 129);
@@ -1070,6 +1090,10 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::ROOM_WORD_FILTER_SET_ACTION_BYTES, 7);
     assert_eq!(limits::ROOM_WORD_FILTER_ENTRY_ENCODED_BYTES, 67);
     assert_eq!(limits::ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, 6_703);
+    assert_eq!(limits::ROOM_AUTOMOD_DOMAIN_ENCODED_BYTES, 255);
+    assert_eq!(limits::ROOM_AUTOMOD_LINK_DOMAINS_SET_ACTION_BYTES, 6_378);
+    assert_eq!(limits::ROOM_AUTOMOD_SET_ACTION_BYTES, 299);
+    assert_eq!(limits::ROOM_AUTOMOD_RATE_WINDOW_MS, 10_000);
     assert_eq!(limits::ROOM_MESSAGE_APPROVED_ACTION_BYTES, 33);
     assert_eq!(limits::ROOM_OBSERVED_UNBAN_ACTION_BYTES, 4_131);
     assert_eq!(limits::GOVERNANCE_HEADER_WRITES, 3);
@@ -1165,6 +1189,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::TypingSignal,
         SignatureDomain::CheckpointAttestation,
         SignatureDomain::VideoFrame,
+        SignatureDomain::DrawRelay,
         SignatureDomain::VoiceFrame,
         SignatureDomain::SoundboardPlay,
         SignatureDomain::AppRealtimeFrame,
@@ -1175,6 +1200,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::SpaceWakeRegistration,
         SignatureDomain::SpaceReport,
         SignatureDomain::SpaceReportStatus,
+        SignatureDomain::StickerPackManifest,
     );
     let aad = every_domain!(AadDomain:
         AadDomain::ChannelObjectKeyGrant,

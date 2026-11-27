@@ -26,6 +26,7 @@ use tokio::{sync::mpsc, time::Instant};
 use super::{
     EncodedVideoFrame, ScreenShareError, ShareEnd, ShareSettings, SharerEvent, SharerNotice,
     audio::{ShareAudio, StreamAudioFrame},
+    draw::DrawBoard,
     frame::ShareFrame,
     hub::ShareHub,
     rate::{
@@ -119,6 +120,8 @@ pub(super) struct Sharer {
     next_audio_sequence: u64,
     /// The viewers waiting for a place, the oldest first.
     queue: VecDeque<Queued>,
+    /// Who asks to draw on this screen and who draws now.
+    pub(super) draw: DrawBoard,
     /// Whether a viewer's path was relayed at the last check: the bitrate
     /// steps down for room once when a path turns relayed, not every second
     /// it stays so.
@@ -212,10 +215,16 @@ impl Sharer {
         }
     }
 
-    fn emit(&self, event: SharerEvent) {
+    pub(super) fn emit(&self, event: SharerEvent) {
         if self.events.try_send(event).is_err() {
             tracing::debug!("screen share: a sharer event was dropped");
         }
+    }
+
+    /// Whether `viewer` watches this publication, placed or waiting for a
+    /// place.
+    pub(super) fn watched_by(&self, viewer: StreamPeer) -> bool {
+        self.tree.contains(viewer) || self.queue.iter().any(|queued| queued.viewer == viewer)
     }
 
     /// A lane's queue bound: half a second of the encoding's bitrate, or two
@@ -376,7 +385,7 @@ impl ShareHub {
     }
 
     /// Runs `action` on the publication of `track`, out of the map.
-    fn with_publication<T>(
+    pub(super) fn with_publication<T>(
         &mut self,
         track: TrackKind,
         action: impl FnOnce(&mut Self, &mut Sharer) -> T,
@@ -449,6 +458,7 @@ impl ShareHub {
                 .flatten(),
             next_audio_sequence: 0,
             queue: VecDeque::new(),
+            draw: DrawBoard::default(),
             relayed: false,
         };
         sharer.emit(SharerEvent::Targets(sharer.targets()));
@@ -1296,6 +1306,9 @@ impl ShareHub {
     pub(super) fn remove_viewer(&mut self, track: TrackKind, viewer: StreamPeer) {
         let Some((generation, parent, orphans)) = self
             .with_publication(track, |_, sharer| {
+                if sharer.draw.remove(viewer) {
+                    sharer.emit(SharerEvent::Drawers(sharer.draw.drawers()));
+                }
                 sharer.queue.retain(|queued| queued.viewer != viewer);
                 if !sharer.tree.contains(viewer) {
                     sharer.wish.remove(&viewer);
@@ -1694,6 +1707,7 @@ impl ShareHub {
     }
 
     fn publication_tick(&mut self, track: TrackKind) {
+        self.expire_draw_requests(track);
         let now = Instant::now();
         let budget = self.upload.budget();
         let reserved = self.root_reserved();

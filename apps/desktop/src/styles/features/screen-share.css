@@ -791,6 +791,12 @@
   min-width: 0;
 }
 
+/* A viewer who draws on the screen: its Stop drawing sits at the row's end. */
+.hub-scope-share-viewers.hub-part-item > [data-share-part="stop-drawing"] {
+  margin-inline-start: auto;
+  flex: none;
+}
+
 .hub-scope-share-viewers.hub-part-empty {
   margin: 0;
   color: var(--hub-text-secondary);

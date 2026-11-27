@@ -19,8 +19,8 @@
 //! A channel needs a new epoch exactly when its current one reached an
 //! account that no longer holds effective access there: some sealed key of
 //! the epoch that counts (`super::index::counted_key_holders`) targets a
-//! device of such an account ([`epoch_refresh`]). Only a `manage_channels`
-//! holder announces an epoch, and one rotates in three places:
+//! device of such an account ([`epoch_refresh`]). A `manage_channels` holder
+//! announces an epoch for any reason, and one rotates in three places:
 //!
 //! - **A loss.** A loss batch authored by a `manage_channels` holder rotates
 //!   every channel it reads that the loss leaves exposed -- and any an
@@ -38,20 +38,30 @@
 //!   Instead every use case that encrypts new content in a channel
 //!   -- a message, an edit, attachments -- first runs
 //!   [`ScopedRoomUseCases::refresh_channel_epoch`] under the room lock, and
-//!   on a `manage_channels` holder's device a channel its state shows
-//!   exposed is rotated right there, before anything is encrypted. So the
-//!   first time such a device writes in a channel after it admitted a loss
-//!   there, the loss is rotated away first -- after the device records, in
-//!   that channel, every loss whose author could not (see `super::denial`,
-//!   "Channels the author cannot see"). The hook sits in the send path
-//!   rather than the session runtime because only the send path is sure to
-//!   run before this device encrypts anything new, under the one lock that
-//!   also keeps an admission from landing in between; a runtime hook would
-//!   race the send it has to precede.
+//!   a channel its state shows exposed is rotated right there by a
+//!   `manage_channels` holder, before anything is encrypted. A reader without
+//!   that bit writes under the epoch it already has and waits for a manager.
+//!   So the first time such a device writes in
+//!   a channel after it admitted a loss there, the loss is rotated away
+//!   first -- after the device records, in that channel, every loss whose
+//!   author could not (see `super::denial`, "Channels the author cannot
+//!   see"). The hook sits in the send path rather than the session runtime
+//!   because only the send path is sure to run before this device encrypts
+//!   anything new, under the one lock that also keeps an admission from
+//!   landing in between; a runtime hook would race the send it has to
+//!   precede.
+//!
+//! The deep red-team round withdrew the reader-authored successor: a reader
+//! cannot prove a complete seal set in governance, so a modified reader could
+//! announce a random key with no grants and make the line unusable. Rotation
+//! is again a `manage_channels` holder's alone. A manager whose device cannot
+//! open the current epoch -- a peer's epoch it never received the key for --
+//! rotates to a fresh epoch it can key before writing, so the line always
+//! recovers. Readers simply wait for a manager's send or sweep.
 //!
 //! A deleted channel, and every channel of a deleted Space, never rotates or
-//! reseals in any of the three (ADR 0055 plan slice S41c, owner decision
-//! 71): nothing is ever encrypted there again.
+//! reseals in any of these (ADR 0055 plan slice S41c, owner decision 71):
+//! nothing is ever encrypted there again.
 //!
 //! # Concurrent rotations
 //!
@@ -176,6 +186,19 @@ pub(super) fn removed_member_may_read(
     removed_member_may_read_at(app, state, channel_id, now_ms)
 }
 
+/// GOV-D01 PLUG-IN POINT (app side): whether `account` may rotate a key line
+/// of `state` -- announce a channel key epoch -- and seal its keys to other
+/// accounts. Every app path that decides who rotates, seals, pays an owed
+/// rotation, sweeps or counts a seal asks this one function. It mirrors the
+/// evaluator's single judge, `may_rotate_epoch` in
+/// `hub-room/src/governance/rules.rs`; when GOV-D01's demotion judge lands,
+/// both bodies change together and no caller does.
+pub(super) fn may_rotate(state: &GovernanceState, account: AccountId) -> bool {
+    state
+        .permission_of(account)
+        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+}
+
 /// [`removed_member_may_read`] at `now_ms`, for a caller that already read the
 /// local clock and for tests.
 pub(super) fn removed_member_may_read_at(
@@ -187,10 +210,7 @@ pub(super) fn removed_member_may_read_at(
     let Ok(local_account_id) = app.scoped_rooms().local_account_id() else {
         return false;
     };
-    if state
-        .permission_of(local_account_id)
-        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
-    {
+    if may_rotate(state, local_account_id) {
         return false;
     }
     let Some(current) = state.channel_key_epoch(channel_id) else {
@@ -552,10 +572,7 @@ impl EpochDeviceHolders {
                         .ok_or(hub_store::StoreError::Corrupt("scoped own grant key"))?;
                     if grant.target_account_id == account
                         && grant.target_device_generation == device.device_generation
-                        && (grantor == account
-                            || state.permission_of(grantor).is_some_and(|held| {
-                                held.contains(RoomPermissions::MANAGE_CHANNELS)
-                            }))
+                        && (grantor == account || may_rotate(state, grantor))
                         && !super::key_wanted::is_disowned(
                             store,
                             epoch.epoch_id,
@@ -696,7 +713,7 @@ impl ScopedRoomUseCases {
             ),
             None => (1, ChannelKeyEpochReasonKind::INITIAL, None),
         };
-        let epoch_body = ChannelKeyEpochIdBody {
+        let mut epoch_body = ChannelKeyEpochIdBody {
             version: WireVersion::new(),
             room_id,
             channel_id,
@@ -705,24 +722,24 @@ impl ScopedRoomUseCases {
             issuer_device_id: device.device_id(),
             issuer_device_generation: device.generation(),
             nonce,
+            previous_epoch_id,
+            // A placeholder until the key is known; key derivation ignores it.
+            key_commitment: [1; 32],
         };
-        let epoch_id = derive_channel_key_epoch_id(&epoch_body)?;
-        // The independently gated bundle prototype retains its existing per-channel contract.
-        let audience = if bundles {
-            None
-        } else {
-            self.prepare_audience_epoch(device, state, &epoch_body, context, true, now_ms)?
-        };
+        // A public channel rotates the Space's audience root; a private
+        // channel's own epoch can travel as a bundle.
+        let audience =
+            self.prepare_audience_epoch(device, state, &epoch_body, context, true, now_ms)?;
         let epoch_key = match &audience {
             Some(material) => material.key.channel_key(&material.root, &epoch_body)?,
             None => ChannelEpochKey::generate(&mut entropy)?,
         };
+        epoch_body.key_commitment = derive_channel_epoch_key_commitment(&epoch_key);
+        let epoch_id = derive_channel_key_epoch_id(&epoch_body)?;
         let mut action = ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
             epoch: epoch_body,
             reason,
-            previous_epoch_id,
-            key_commitment: derive_channel_epoch_key_commitment(epoch_id, &epoch_key),
             ext: Default::default(),
         };
         if let Some(material) = &audience {
@@ -743,7 +760,7 @@ impl ScopedRoomUseCases {
         }
 
         let mut grants = Vec::new();
-        let mut missing_authority = None;
+        let mut missing_authority = Vec::new();
         let marks = governance::marks(&self.app, room_id)?;
         for (member_account_id, _) in state.members() {
             let Some(membership) = state.channel_lane_basis(channel_id, member_account_id) else {
@@ -755,7 +772,7 @@ impl ScopedRoomUseCases {
             let member = match self.resolve_authority(room_id, member_account_id) {
                 Ok(member) => member,
                 Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
-                    missing_authority = Some(member_account_id);
+                    missing_authority.push(member_account_id);
                     continue;
                 }
                 Err(other) => return Err(other),
@@ -770,13 +787,15 @@ impl ScopedRoomUseCases {
             });
         }
 
-        if bundles && let Some(account_id) = missing_authority {
-            return Err(ScopedRoomError::AuthorityUnavailable {
-                room_id,
-                account_id,
-            });
+        // Review R4/R5: a reader whose authority this device does not hold
+        // yet is sealed later, never a reason to hold the rotation. Inline
+        // seals find it unsealed by their own rows; a bundle names who it
+        // holds only in its header, so its skipped readers are kept as owed
+        // ([`note_skipped`]).
+        if bundles {
+            note_skipped(self.app.store(), epoch_id, &missing_authority)?;
         }
-        if bundles && grants.len() > 64 {
+        if bundles && audience.is_none() && grants.len() > 64 {
             let bundle = hub_core::key_bundle::KeyBundle::assemble(
                 hub_core::key_bundle::KeyBundleIdentity {
                     room_id,
@@ -800,11 +819,13 @@ impl ScopedRoomUseCases {
                 &self.app, device, channel, author, &control, context, now_ms,
             )?;
             // Derived HPKE ciphertext custody, never governance authority.
-            self.app.store().put_room_scoped_key_bundle(
+            let budget = super::key_bundle_holders::held_bundle_budget(state, channel_id);
+            let _held = self.app.store().put_room_scoped_key_bundle(
                 room_id,
                 channel_id,
                 &bundle,
                 u64::from(epoch),
+                budget,
             )?;
             if let Some(index) = bundle.header.chunk_for(device.device_id()) {
                 let chunk = hub_core::codec::decode_canonical_body::<
@@ -863,12 +884,16 @@ impl ScopedRoomUseCases {
     /// reads the channel's current epoch. Then every retained epoch a reader
     /// of the channel's whole history lacks is sealed to it
     /// ([`Self::reseal_channel_history`], ADR 0055 plan slice S35), in a
-    /// batch of its own. Does
-    /// nothing unless the local account holds `manage_channels`, since only
-    /// such a holder announces or seals an epoch, nor for a deleted channel
-    /// or Space (ADR 0055 plan slice S41c); for any other account it
-    /// costs one state read. The caller holds the room lock, so nothing is
-    /// admitted between this refresh and the write it precedes.
+    /// batch of its own.
+    ///
+    /// A local account without `manage_channels` authors nothing and costs
+    /// one state read: readers wait for a manager's send or sweep. A manager
+    /// whose device cannot open the current epoch -- one a peer announced but
+    /// did not seal to it -- rotates to a fresh epoch it can key before
+    /// writing, so a key line nobody honest can use always recovers. Neither
+    /// path does anything for a deleted channel or Space (ADR 0055 plan slice
+    /// S41c). The caller holds the room lock, so nothing is admitted between
+    /// this refresh and the write it precedes.
     pub(super) fn refresh_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
@@ -876,12 +901,26 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
+        self.refresh_channel_keys(device, room_id, channel_id, now_ms, Rotation::Allowed)
+    }
+
+    /// [`Self::refresh_channel_epoch`], rotating only when `rotation` allows
+    /// it: a member's `KeyWanted` reseals and never rotates (review R2).
+    fn refresh_channel_keys(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        now_ms: u64,
+        rotation: Rotation,
+    ) -> Result<(), ScopedRoomError> {
         let mut state = governance::state(&self.app, room_id)?;
-        let manages_channels = state
-            .permission_of(self.local_account_id()?)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = may_rotate(&state, self.local_account_id()?);
         let deleted = state.is_archived() || state.is_channel_archived(channel_id);
-        if !manages_channels || deleted {
+        if deleted {
+            return Ok(());
+        }
+        if !manages_channels {
             return Ok(());
         }
         // P-SPACE-SCALE SS5: a channel found complete under this governance and these seals
@@ -890,14 +929,41 @@ impl ScopedRoomUseCases {
         if runtime.channel_keys_complete(room_id, channel_id, &state) {
             return Ok(());
         }
+        // A manager that cannot open the current epoch rotates to one it can:
+        // a peer's epoch sealed to no one else must not brick the line. Only
+        // once the epoch is older than the coalescing window (review R2): a
+        // bundle part not fetched yet, or a seal still in flight, is no
+        // reason to rotate, and two managers fetching their parts must not
+        // rotate each other in turn. This check runs only when the channel's
+        // keys are not complete, so a repeated send under complete keys costs
+        // no key read.
+        if rotation == Rotation::Allowed
+            && let Some(current) = state.channel_key_epoch(channel_id)
+            && super::denial::line_rotation_due_for(&state, channel_id, now_ms)
+            && self
+                .resolve_channel_epoch_key(room_id, channel_id, device, current.epoch_id)?
+                .is_none()
+        {
+            self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
+            state = governance::state(&self.app, room_id)?;
+        }
         let seal_generation = runtime.seal_generation(room_id);
         let mut fresh = true;
         match epoch_refresh_with_bundles(&self.app, &state, channel_id)? {
             EpochRefresh::Fresh => {}
             EpochRefresh::Rotate => {
                 fresh = false;
-                self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
-                state = governance::state(&self.app, room_id)?;
+                // The ten-minute coalescing window holds on every authoring
+                // path, not only a loss batch: a leave/rejoin churn cannot
+                // turn every manager send into a full rotation. After the
+                // window the next send rotates; a manager that cannot open the
+                // current epoch recovered above.
+                if rotation == Rotation::Allowed
+                    && super::denial::line_rotation_due_for(&state, channel_id, now_ms)
+                {
+                    self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
+                    state = governance::state(&self.app, room_id)?;
+                }
             }
             EpochRefresh::Reseal(recipients) => {
                 fresh = false;
@@ -994,10 +1060,11 @@ impl ScopedRoomUseCases {
     /// a line still exposed gets the same lazy rotation the send path uses,
     /// signed with the local clock at this pass, and the row is cleared in a
     /// small write once nothing it covers is left exposed. A line no longer
-    /// exposed is only cleared. A device whose account no longer holds
-    /// `manage_channels` clears every row of the room and authors nothing. The
-    /// first exposure pass runs without the room lock; the lock is taken only
-    /// when a channel is exposed, and the state is read again under it. Every
+    /// exposed is only cleared. A device whose account holds no
+    /// `manage_channels` clears the room's due rows and authors nothing: only
+    /// a manager rotates. The first exposure pass runs without the room
+    /// lock; the lock is taken only when a channel is exposed, and the state
+    /// is read again under it. Every
     /// clear compares the row with the value read before the pass decided to
     /// clear it, so a loss this device authors on another task while the
     /// unlocked pass runs keeps its row for the next pass. A rotation that
@@ -1014,22 +1081,22 @@ impl ScopedRoomUseCases {
         if owed.is_empty() {
             return Ok(());
         }
+        let due = self
+            .app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, due_by_ms)?;
+        if due.is_empty() {
+            return Ok(());
+        }
         let local_account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
-        if !state
-            .permission_of(local_account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
-        {
+        if !may_rotate(&state, local_account_id) {
             self.app
                 .store()
                 .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
             return Ok(());
         }
-        let due = self
-            .app
-            .store()
-            .room_scoped_owed_rotations_due(room_id, due_by_ms)?;
-        let now_ms = super::session_runtime::current_time_ms().unwrap_or(due_by_ms);
+        let now_ms = governance::owed_rotation_clock_ms(&self.app).unwrap_or(due_by_ms);
         for (line, read) in due {
             // The Space's line carries every public channel's audience root;
             // one rotation of it is every exposed public channel's, as a loss
@@ -1062,14 +1129,28 @@ impl ScopedRoomUseCases {
             } else {
                 Vec::new()
             };
+            // A Space-line row covers every channel. A manager that cannot
+            // read one of them cannot know whether it is exposed, so it must
+            // not clear the row: a manager who can read it keeps the fallback.
+            let unreadable = line == state.space_line()
+                && state.channels().any(|(channel_id, _)| {
+                    !state.is_channel_archived(channel_id) && !reads(channel_id)
+                });
             // The first exposure pass runs unlocked: in the ordinary case a
             // ranked sweep already rotated, and this pass only clears the row.
             let mut exposed = Vec::new();
+            let mut young = false;
             let mut failed = false;
             for channel_id in channels {
                 let state = governance::state(&self.app, room_id)?;
                 match epoch_refresh_with_bundles(&self.app, &state, channel_id) {
-                    Ok(EpochRefresh::Rotate) => exposed.push(channel_id),
+                    Ok(EpochRefresh::Rotate) => {
+                        if super::denial::line_rotation_due_for(&state, channel_id, now_ms) {
+                            exposed.push(channel_id);
+                        } else {
+                            young = true;
+                        }
+                    }
                     Ok(_) => {}
                     Err(error) => {
                         tracing::warn!(
@@ -1086,6 +1167,11 @@ impl ScopedRoomUseCases {
                 continue;
             }
             if exposed.is_empty() {
+                if young || unreadable {
+                    // The line is exposed inside its window, or covers a
+                    // channel this manager cannot read: keep the row.
+                    continue;
+                }
                 #[cfg(test)]
                 run_before_owed_rotation_clear_for_test();
                 self.clear_owed_rotation(room_id, line, read)?;
@@ -1096,29 +1182,26 @@ impl ScopedRoomUseCases {
             let owner = self.room_owner(room_id)?;
             let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
             let state = governance::state(&self.app, room_id)?;
-            if !state
-                .permission_of(local_account_id)
-                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
-            {
-                self.app
-                    .store()
-                    .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
-                return Ok(());
-            }
             if state.is_archived() {
                 self.clear_owed_rotation(room_id, line, read)?;
                 continue;
             }
-            let exposed: Vec<RoomChannelId> = exposed
+            // A due channel this manager stopped reading under the lock is
+            // now one it cannot rotate: like an unreadable channel, it keeps
+            // the row for a manager who can.
+            let (exposed, lost): (Vec<RoomChannelId>, Vec<RoomChannelId>) = exposed
                 .into_iter()
-                .filter(|channel_id| {
-                    !state.is_channel_archived(*channel_id)
-                        && state
-                            .channel_lane_basis(*channel_id, local_account_id)
-                            .is_some()
-                })
-                .collect();
+                .filter(|channel_id| !state.is_channel_archived(*channel_id))
+                .partition(|channel_id| {
+                    state
+                        .channel_lane_basis(*channel_id, local_account_id)
+                        .is_some()
+                });
+            let unreadable = unreadable || !lost.is_empty();
             if exposed.is_empty() {
+                if young || unreadable {
+                    continue;
+                }
                 self.clear_owed_rotation(room_id, line, read)?;
                 continue;
             }
@@ -1127,7 +1210,9 @@ impl ScopedRoomUseCases {
                 // A sibling's rotation already covered this channel: read it
                 // again right before rotating, as a loss batch does.
                 match epoch_refresh_with_bundles(&self.app, &state, *channel_id) {
-                    Ok(EpochRefresh::Rotate) => {}
+                    Ok(EpochRefresh::Rotate)
+                        if super::denial::line_rotation_due_for(&state, *channel_id, now_ms) => {}
+                    Ok(EpochRefresh::Rotate) => continue,
                     Ok(_) => continue,
                     Err(error) => {
                         tracing::warn!(
@@ -1174,7 +1259,7 @@ impl ScopedRoomUseCases {
                     }
                 }
             }
-            if !still_exposed {
+            if !still_exposed && !young && !unreadable {
                 self.clear_owed_rotation(room_id, line, read)?;
             }
         }
@@ -1424,6 +1509,22 @@ impl ScopedRoomUseCases {
         self.refresh_channel_epoch(device, room_id, channel_id, now_ms)
     }
 
+    /// A member's `KeyWanted` answered (`super::key_wanted::reseal`): the
+    /// current epoch and history sealed again where they are owed, under the
+    /// room lock, and never a rotation (review R2) -- a member with sessions
+    /// to two managers must not drive them to rotate each other.
+    pub(super) fn reseal_wanted_under_room_lock(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.refresh_channel_keys(device, room_id, channel_id, now_ms, Rotation::Never)
+    }
+
     /// The rotation a loss carries for one channel (see the module doc):
     /// `channel_id`'s next epoch when, with `context` -- every record of the
     /// batch, uncommitted, the loss among them,
@@ -1443,6 +1544,7 @@ impl ScopedRoomUseCases {
         let deleted = state.is_archived() || state.is_channel_archived(channel_id);
         if deleted
             || epoch_refresh_with_bundles(&self.app, &state, channel_id)? != EpochRefresh::Rotate
+            || !super::denial::line_rotation_due_for(&state, channel_id, now_ms)
         {
             return Ok(None);
         }
@@ -1547,6 +1649,76 @@ pub(super) fn seal_epoch_to_devices(
     Ok(keys)
 }
 
+/// The `IndexMeta` rows' prefix of the readers a bundle-sealed epoch
+/// skipped for want of their authority: `BUNDLE_SKIPPED ++ epoch ++ account`.
+const BUNDLE_SKIPPED: &[u8] = b"hub.bundle-skipped.v1";
+
+/// Review R4/R5: records, on the sealer, that the bundle-sealed epoch
+/// `epoch_id` sealed nothing to `accounts`, whose authority it did not hold:
+/// they stay owed a reseal ([`skipped_owed`]) until a seal reaches them.
+/// Local only; a row for an epoch never committed is never read.
+pub(super) fn note_skipped(
+    store: &Store,
+    epoch_id: ChannelKeyEpochId,
+    accounts: &[AccountId],
+) -> Result<(), ScopedRoomError> {
+    if accounts.is_empty() {
+        return Ok(());
+    }
+    let mut delta = hub_store::RoomScopedIndexDelta::default();
+    for account in accounts {
+        let mut row = BUNDLE_SKIPPED.to_vec();
+        row.extend_from_slice(epoch_id.as_bytes());
+        row.extend_from_slice(account.as_bytes());
+        delta.put(hub_store::RoomScopedIndexTable::IndexMeta, &row, &[]);
+    }
+    store.commit_room_scoped_index(&delta)?;
+    Ok(())
+}
+
+/// The readers [`note_skipped`] recorded for `epoch_id` that no counted
+/// seal of it reaches yet: owed a reseal, as a bundle's causal standing
+/// alone would count them holders.
+pub(super) fn skipped_owed(
+    store: &Store,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
+    let mut start = BUNDLE_SKIPPED.to_vec();
+    start.extend_from_slice(epoch_id.as_bytes());
+    let mut end = start.clone();
+    end.extend_from_slice(&[u8::MAX; 32]);
+    let base = start.len();
+    let rows = store.room_scoped_index_range(
+        hub_store::RoomScopedIndexTable::IndexMeta,
+        &start,
+        &end,
+        usize::MAX,
+    )?;
+    if rows.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let sealed: BTreeSet<AccountId> = index::counted_key_holders(store, state, epoch_id)?
+        .into_iter()
+        .map(|(account, _, _)| account)
+        .collect();
+    Ok(rows
+        .into_iter()
+        .filter_map(|(row, _)| <[u8; 32]>::try_from(row.get(base..)?).ok())
+        .map(AccountId::from_bytes)
+        .filter(|account| !sealed.contains(account))
+        .collect())
+}
+
+/// Whether a key refresh may rotate the channel (review R2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rotation {
+    /// A manager's send or sweep: it may rotate.
+    Allowed,
+    /// A member's `KeyWanted`: it only seals.
+    Never,
+}
+
 pub(super) fn epoch_refresh_with_bundles(
     app: &std::sync::Arc<crate::HubApp>,
     state: &GovernanceState,
@@ -1576,7 +1748,10 @@ pub(super) fn epoch_refresh_with_bundles(
         &*governance::marks(app, state.room_id())?,
         state,
         channel,
-        standing.owed,
+        standing
+            .owed
+            .into_iter()
+            .chain(skipped_owed(app.store(), state, epoch.epoch_id)?),
     );
     Ok(if owed.is_empty() {
         EpochRefresh::Fresh
@@ -1699,7 +1874,10 @@ pub(super) fn unsealed_readers_with_bundles(
         &*governance::marks(app, state.room_id())?,
         state,
         channel,
-        standing.owed,
+        standing
+            .owed
+            .into_iter()
+            .chain(skipped_owed(app.store(), state, epoch.epoch_id)?),
     ))
 }
 

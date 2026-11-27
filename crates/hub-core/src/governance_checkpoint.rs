@@ -509,15 +509,36 @@ impl CheckpointEntry {
     }
 }
 
+crate::codec::extensions! {
+    /// A checkpoint stub's optional fields: the smallest additive region a
+    /// later build needs without a new entry kind (ROOM-D01).
+    pub struct CheckpointStubExtensions {
+        /// The epoch number of a stub standing for an effective
+        /// `CHANNEL_KEY_EPOCH`; absent for every other stub. A manager's or
+        /// reader's successor can then be judged after the announcement
+        /// itself is pruned.
+        2 => epoch: u32,
+        /// The audience root id when the pruned record is a Space-line root
+        /// carrier (ROOM-D01 final round): a successor root carrier names it
+        /// as its previous root. Absent for a channel epoch and for a
+        /// non-audience epoch.
+        4 => root_id: [u8; 32],
+        /// The pruned root carrier's own root epoch number, beside
+        /// [`Self::root_id`].
+        6 => root_epoch: u32,
+    }
+}
+
 /// The committed stub entry, independent of untrusted transport details:
 /// tag, operation id, chain ref, sequence, whether the stub carries a
 /// previous operation and that id, counted newest-loss ids, the counted
 /// causal frontier (`chain ref` then maximal operation id), depth:u32,
-/// ORIGINAL canonical body_bytes:u32, then the digest of the stub's
-/// per-subject write clocks, big-endian. The previous operation tells a fork
-/// below the stub apart: membership follows the stub's branch, not its
-/// sequence alone. The frontier is the past's maxima on every chain the
-/// record held, so a later record's frontier can be built from it.
+/// ORIGINAL canonical body_bytes:u32, the digest of the stub's per-subject
+/// write clocks, big-endian, then the stub's optional region behind its
+/// 4-byte length (ROOM-D01: an epoch number for an epoch stub). The previous
+/// operation tells a fork below the stub apart: membership follows the stub's
+/// branch, not its sequence alone. The frontier is the past's maxima on every
+/// chain the record held, so a later record's frontier can be built from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointStubCommitment {
     pub operation: RoomOperationId,
@@ -534,6 +555,9 @@ pub struct CheckpointStubCommitment {
     /// BLAKE3 derive-key digest of the stub's write clocks, in canonical
     /// subject order (`hub_room::governance::stub::write_clocks_digest`).
     pub write_clocks: [u8; 32],
+    /// The stub's optional region (ROOM-D01): the epoch number when the stub
+    /// stands for an epoch announcement.
+    pub ext: CheckpointStubExtensions,
 }
 
 impl CheckpointStubCommitment {
@@ -552,10 +576,17 @@ impl CheckpointStubCommitment {
         for (chain, seq, id) in &self.frontier {
             entry = entry.id(chain.as_bytes()).u64(*seq).id(id.as_bytes());
         }
+        // `CheckpointStubExtensions`'s serializer writes its region entries
+        // directly: the only fallible step is encoding a known `u32`, which
+        // cannot fail. A panic here would mean the type gained a fallible
+        // known field; that must not silently drop the region.
+        let ext = postcard::to_allocvec(&self.ext)
+            .expect("a checkpoint stub's extension region always encodes");
         entry
             .u32(self.depth)
             .u32(self.body_bytes)
             .id(&self.write_clocks)
+            .bytes(&ext)
             .into_bytes()
     }
 
@@ -620,9 +651,6 @@ impl CheckpointStubCommitment {
             return None;
         }
         let end = frontier_end;
-        if bytes.len() != end.checked_add(40)? {
-            return None;
-        }
         let depth = u32::from_be_bytes(bytes.get(end..end + 4)?.try_into().ok()?);
         let body_bytes = u32::from_be_bytes(bytes.get(end + 4..end + 8)?.try_into().ok()?);
         if body_bytes == 0
@@ -631,7 +659,30 @@ impl CheckpointStubCommitment {
             return None;
         }
         let write_clocks = bytes.get(end + 8..end + 40)?.try_into().ok()?;
-        Some(Self {
+        let ext_at = end.checked_add(40)?;
+        let ext_len = usize::try_from(u32::from_be_bytes(
+            bytes.get(ext_at..ext_at + 4)?.try_into().ok()?,
+        ))
+        .ok()?;
+        if ext_len > crate::limits::SMALL_EXTENSION_BYTES {
+            return None;
+        }
+        let ext_end = ext_at.checked_add(4)?.checked_add(ext_len)?;
+        if ext_end != bytes.len() {
+            return None;
+        }
+        // Decode like every other extension region: no trailing bytes, then
+        // the same caps every region gets, including the refusal of an
+        // unknown critical (odd) field.
+        let ext: CheckpointStubExtensions =
+            crate::codec::decode_extension_value(bytes.get(ext_at + 4..ext_end)?).ok()?;
+        crate::codec::validate_nested_region(
+            &ext,
+            crate::limits::SMALL_EXTENSION_BYTES,
+            "checkpoint-stub-extensions-v1",
+        )
+        .ok()?;
+        let value = Self {
             operation,
             chain,
             seq,
@@ -641,7 +692,15 @@ impl CheckpointStubCommitment {
             depth,
             body_bytes,
             write_clocks,
-        })
+            ext,
+        };
+        // One signed and checkpointed stub has one canonical encoding. This
+        // rejects overlong varints and any other byte form that decodes to
+        // the same value.
+        if value.to_entry() != bytes {
+            return None;
+        }
+        Some(value)
     }
 }
 
@@ -1165,6 +1224,10 @@ mod tests {
             depth: 7,
             body_bytes: 4096,
             write_clocks: [0x44; 32],
+            ext: CheckpointStubExtensions {
+                epoch: Some(7),
+                ..Default::default()
+            },
         }
     }
 
@@ -1182,10 +1245,12 @@ mod tests {
             CheckpointStubCommitment::from_entry(&entry),
             Some(committed.clone())
         );
-        // An entry without the trailing write-clock digest is not one.
-        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 32]).is_none());
-        // Nor is one without the depth and byte count before it.
+        // An entry without its trailing optional region is not one.
+        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 8]).is_none());
+        // Nor is one without the write-clock digest and the region before it.
         assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 40]).is_none());
+        // Nor is one without the depth and byte count before those.
+        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 48]).is_none());
         let mut set = CheckpointSet::new(CheckpointList::Stubs);
         set.add(&entry);
         let root = set.root();
@@ -1210,5 +1275,58 @@ mod tests {
                 &proof
             ));
         }
+    }
+
+    /// The region's 4-byte length and its decoded bytes, at the entry's end.
+    fn stub_ext(entry: &[u8]) -> (usize, usize) {
+        let len = usize::try_from(u32::from_be_bytes(
+            entry[entry.len() - 8..entry.len() - 4].try_into().unwrap(),
+        ))
+        .unwrap();
+        (entry.len() - 4 - len, len)
+    }
+
+    #[test]
+    fn stub_entry_refuses_trailing_junk_inside_the_optional_region() {
+        let mut entry = stub_commitment_sample().to_entry();
+        let (_, len) = stub_ext(&entry);
+        let at = entry.len() - 8;
+        entry[at..at + 4].copy_from_slice(&u32::try_from(len + 1).unwrap().to_be_bytes());
+        entry.push(0);
+        assert!(CheckpointStubCommitment::from_entry(&entry).is_none());
+    }
+
+    #[test]
+    fn stub_entry_refuses_an_oversize_optional_region() {
+        let mut sample = stub_commitment_sample();
+        sample
+            .ext
+            .unknown
+            .push(8, vec![0xaa; crate::limits::SMALL_EXTENSION_BYTES]);
+        assert!(CheckpointStubCommitment::from_entry(&sample.to_entry()).is_none());
+    }
+
+    #[test]
+    fn stub_entry_refuses_an_unknown_odd_field_and_keeps_an_even_one() {
+        let mut odd = stub_commitment_sample();
+        odd.ext.unknown.push(7, vec![1]);
+        assert!(CheckpointStubCommitment::from_entry(&odd.to_entry()).is_none());
+
+        let mut even = stub_commitment_sample();
+        even.ext.unknown.push(8, vec![2, 3]);
+        let entry = even.to_entry();
+        assert_eq!(CheckpointStubCommitment::from_entry(&entry), Some(even));
+    }
+
+    #[test]
+    fn stub_entry_refuses_a_noncanonical_region_encoding() {
+        let entry = stub_commitment_sample().to_entry();
+        let (ext_at, len) = stub_ext(&entry);
+        assert_eq!(len, 4);
+        // The region's own length prefix `03` in an overlong two-byte form.
+        let mut altered = entry[..ext_at - 4].to_vec();
+        altered.extend_from_slice(&5_u32.to_be_bytes());
+        altered.extend([0x83, 0x00, 0x02, 0x01, 0x07]);
+        assert!(CheckpointStubCommitment::from_entry(&altered).is_none());
     }
 }

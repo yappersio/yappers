@@ -118,6 +118,8 @@ struct ScopedHeldMessageDto {
 pub struct ScopedOutgoingTextCheckResponse {
     blocked: Vec<String>,
     held: Vec<String>,
+    blocked_reasons: Vec<&'static str>,
+    held_reasons: Vec<&'static str>,
 }
 
 // -- Wire names --
@@ -356,18 +358,34 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let _operation = self.operations.write().await;
         self.ready_account()?;
-        let ScopedOutgoingTextCheck { blocked, held } = self
+        let ScopedOutgoingTextCheck {
+            blocked,
+            held,
+            blocked_reasons,
+            held_reasons,
+        } = self
             .app
             .scoped_rooms()
             .check_outgoing_text(room_id, &text)
             .map_err(map_scoped_room_error)?;
-        Ok(ScopedOutgoingTextCheckResponse { blocked, held })
+        Ok(ScopedOutgoingTextCheckResponse {
+            blocked,
+            held,
+            blocked_reasons: blocked_reasons
+                .into_iter()
+                .map(|reason| reason.name())
+                .collect(),
+            held_reasons: held_reasons
+                .into_iter()
+                .map(|reason| reason.name())
+                .collect(),
+        })
     }
 
     /// The writes' shared order (see this module's own doc): `author` runs
     /// under `self.operations` with the unlocked device and the time read
     /// there.
-    async fn scoped_word_filter_write<T>(
+    pub(super) async fn scoped_word_filter_write<T>(
         &self,
         author: impl FnOnce(&DeviceKeyBundle, u64) -> Result<T, ScopedRoomError>,
     ) -> Result<T, DesktopStateError> {
@@ -543,7 +561,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::to_value(check).unwrap(),
-            json!({ "blocked": ["spam"], "held": ["salak*"] })
+            json!({
+                "blocked": ["spam"],
+                "held": ["salak*"],
+                "blockedReasons": [],
+                "heldReasons": [],
+            })
         );
         let held = owner.scoped_held_messages(space_id.clone()).await.unwrap();
         assert_eq!(

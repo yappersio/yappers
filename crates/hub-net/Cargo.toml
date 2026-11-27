@@ -47,6 +47,8 @@ zune-core.workspace = true
 zune-jpeg.workspace = true
 
 [dev-dependencies]
+# The integration tests open content stores under the shared test key (`FilesystemBlobStore::load`).
+hub-net = { path = ".", features = ["test-support"] }
 iroh = { workspace = true, features = ["test-utils"] }
 postcard.workspace = true
 tempfile = "=3.20.0"

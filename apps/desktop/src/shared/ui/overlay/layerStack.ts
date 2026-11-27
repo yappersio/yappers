@@ -22,6 +22,7 @@ import { useLayoutEffect, useRef } from "react";
 import { useMobileLayer } from "../../../mobile/useMobileLayer";
 
 import { uiSound, type UISoundEvent } from "../../../app/sounds/uiSounds";
+import { isImeKey } from "../composite/sendMorphModel";
 import { APP_ROOT_ID, getLayerRoots, LAYER_ROOT_NAMES, type LayerRootName } from "./useLayerRoot";
 
 export type LayerKind =
@@ -274,7 +275,7 @@ export function createLayerStack(host: LayerStackHost): LayerStack {
       trapTab(event);
       return;
     }
-    if (event.key !== "Escape" || event.isComposing) return;
+    if (event.key !== "Escape" || isImeKey(event)) return;
     const top = liveEntries().at(-1);
     if (top === undefined) return;
     if (top.options.locked?.() === true) {

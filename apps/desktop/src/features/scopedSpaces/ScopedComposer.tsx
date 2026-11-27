@@ -594,7 +594,7 @@ export function ScopedComposer({
     strip.clear();
     const outgoing =
       sticker.kind === "personal"
-        ? ({ kind: "personal", stickerId: sticker.stickerId, title: sticker.title } as const)
+        ? ({ kind: "personal", stickerId: sticker.stickerId, title: sticker.title, packId: sticker.packId ?? null } as const)
         : ({ kind: "space", packItem: sticker.packItem } as const);
     void scopedSendSticker(spaceId, channelId, outgoing, replyTo).catch((error) => {
       toast.show({
