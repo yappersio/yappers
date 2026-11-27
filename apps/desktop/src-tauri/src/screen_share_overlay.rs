@@ -36,6 +36,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use hub_app::MonitorRect;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
@@ -246,7 +247,7 @@ pub async fn screen_share_overlay_show(
     };
     let window = match app.get_webview_window(LABEL) {
         Some(window) => window,
-        None => match build(&app) {
+        None => match build_named(&app, LABEL, PAGE, true) {
             Some(window) => window,
             None => return Ok(false),
         },
@@ -303,19 +304,209 @@ pub fn screen_share_overlay_draw(
     Ok(())
 }
 
-/// Closes the overlay window the host owns: the page asks, and so does the
+/// Closes the overlay windows the host owns: the page asks, and so does the
 /// host when the screen publication ends. A show still building sees this
 /// epoch and closes what it opened.
 pub(crate) fn close(app: &AppHandle) {
     EPOCH.fetch_add(1, Ordering::AcqRel);
-    if let Some(window) = app.get_webview_window(LABEL) {
+    for label in [LABEL, CONTROL_LABEL, PILL_LABEL] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.destroy();
+        }
+    }
+}
+
+/// The control glow's window: over the controlled monitor, click-through and
+/// capture-excluded.
+const CONTROL_LABEL: &str = "control-glow";
+/// The Stop pill: the one clickable part, a small window in the monitor's
+/// corner.
+const PILL_LABEL: &str = "control-pill";
+const CONTROL_PAGE: &str = "control-overlay.html";
+const PILL_PAGE: &str = "control-pill.html";
+/// The pill's size and its margin from the monitor's corner, in physical
+/// pixels.
+const PILL_WIDTH: u32 = 300;
+const PILL_HEIGHT: u32 = 52;
+const PILL_MARGIN: i32 = 24;
+const MAX_NAME_LEN: usize = 80;
+
+/// One coloured glow state for the control overlay.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ControlGlow {
+    name: String,
+    color: String,
+    stop: String,
+    label: String,
+}
+
+/// What the control indicator shows: the controller's name, the pill's stop
+/// label and the full "X is controlling" line, and whether the glow is on.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ControlIndicatorInput {
+    name: String,
+    glow: bool,
+    color: String,
+    stop: String,
+    label: String,
+}
+
+/// Shows the controlled monitor's glow and the Stop pill, moves them to
+/// `area`, or closes them. `glow` off keeps the pill; the pill cannot be
+/// removed while control is active.
+#[tauri::command]
+pub async fn screen_share_overlay_control(
+    app: AppHandle,
+    target: OverlayTargetInput,
+    active: bool,
+    indicator: ControlIndicatorInput,
+    state: crate::account_host::Active,
+) -> Result<(), CommandError> {
+    if !active {
+        close_control(&app);
+        return Ok(());
+    }
+    let Some(area) = monitor_area(&app, target, &state) else {
+        // The page calls this only while a monitor share runs; a late call
+        // after it ended closes anything left.
+        close_control(&app);
+        return Ok(());
+    };
+    let name: String = indicator.name.chars().take(MAX_NAME_LEN).collect();
+    let stop: String = indicator.stop.chars().take(MAX_NAME_LEN).collect();
+    let label: String = indicator.label.chars().take(MAX_NAME_LEN * 2).collect();
+    let color = safe_color(&indicator.color);
+    let glow = indicator.glow;
+    if glow {
+        let window = match app.get_webview_window(CONTROL_LABEL) {
+            Some(window) => window,
+            None => match build_named(&app, CONTROL_LABEL, CONTROL_PAGE, true) {
+                Some(window) => window,
+                None => return Ok(()),
+            },
+        };
+        let _ = window.set_position(tauri::PhysicalPosition::new(area.x, area.y));
+        let _ = window.set_size(tauri::PhysicalSize::new(area.width, area.height));
+        let _ = window.set_ignore_cursor_events(true);
+        let _ = window.show();
+        if let Ok(json) = serde_json::to_string(&ControlGlow {
+            name: name.clone(),
+            color: color.clone(),
+            stop: stop.clone(),
+            label: label.clone(),
+        }) {
+            let _ = window.eval(format!(
+                "window.yappersControl && window.yappersControl({json});"
+            ));
+        }
+    } else {
+        close_window(&app, CONTROL_LABEL);
+    }
+    let pill = match app.get_webview_window(PILL_LABEL) {
+        Some(window) => window,
+        None => match build_named(&app, PILL_LABEL, PILL_PAGE, false) {
+            Some(window) => window,
+            None => return Ok(()),
+        },
+    };
+    let _ = pill.set_position(tauri::PhysicalPosition::new(
+        area.x + i32::try_from(area.width).unwrap_or(0)
+            - i32::try_from(PILL_WIDTH).unwrap_or(0)
+            - PILL_MARGIN,
+        area.y + PILL_MARGIN,
+    ));
+    let _ = pill.set_size(tauri::PhysicalSize::new(PILL_WIDTH, PILL_HEIGHT));
+    let _ = pill.show();
+    if let Ok(json) = serde_json::to_string(&ControlGlow {
+        name,
+        color,
+        stop,
+        label,
+    }) {
+        let _ = pill.eval(format!("window.yappersPill && window.yappersPill({json});"));
+    }
+    Ok(())
+}
+
+/// Closes the control glow and the Stop pill.
+pub(crate) fn close_control(app: &AppHandle) {
+    close_window(app, CONTROL_LABEL);
+    close_window(app, PILL_LABEL);
+}
+
+fn close_window(app: &AppHandle, label: &str) {
+    if let Some(window) = app.get_webview_window(label) {
         let _ = window.destroy();
+    }
+}
+
+/// The captured monitor's real bounds, for remote control. `None` for a
+/// window share, an unknown monitor or a platform without one.
+#[must_use]
+pub(crate) fn control_monitor(
+    target: OverlayTargetInput,
+    state: &crate::account_host::Active,
+    app: &AppHandle,
+) -> Option<MonitorRect> {
+    let area = monitor_area(app, target, state)?;
+    Some(MonitorRect {
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: area.height,
+    })
+}
+
+fn monitor_area(
+    app: &AppHandle,
+    target: OverlayTargetInput,
+    state: &crate::account_host::Active,
+) -> Option<Area> {
+    if target.surface != OverlaySurface::Monitor {
+        return None;
+    }
+    let shared = shared(target, state)?;
+    let screens: Vec<Screen> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|monitor| Screen {
+            area: Area {
+                x: monitor.position().x,
+                y: monitor.position().y,
+                width: monitor.size().width,
+                height: monitor.size().height,
+            },
+            scale_milli: (monitor.scale_factor() * 1_000.0)
+                .round()
+                .clamp(1.0, 100_000.0) as u32,
+        })
+        .collect();
+    pick_area(&screens, shared)
+}
+
+fn safe_color(color: &str) -> String {
+    let trimmed = color.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        trimmed.to_owned()
+    } else {
+        "#ffffff".to_owned()
     }
 }
 
 /// A hidden overlay window, built from the main window's configuration so it
 /// shares its WebView profile and browser arguments.
-fn build(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+fn build_named(
+    app: &AppHandle,
+    label: &str,
+    page: &str,
+    _interactive: bool,
+) -> Option<tauri::WebviewWindow> {
     let mut config = app
         .config()
         .app
@@ -323,8 +514,8 @@ fn build(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .iter()
         .find(|window| window.label == crate::window_lifecycle::MAIN_WINDOW_LABEL)?
         .clone();
-    config.label = LABEL.to_owned();
-    config.url = tauri::WebviewUrl::App(PAGE.into());
+    config.label = label.to_owned();
+    config.url = tauri::WebviewUrl::App(page.into());
     config.title = String::new();
     config.center = false;
     config.x = None;
@@ -475,6 +666,15 @@ mod tests {
             screen(2_880, 2_880, 1_800, 2_000),
         ];
         assert_eq!(pick_area(&same, scaled(2_000)), None);
+    }
+
+    #[test]
+    fn only_a_plain_hex_colour_reaches_the_control_glow() {
+        assert_eq!(safe_color("#ffc857"), "#ffc857");
+        assert_eq!(safe_color(" #AABBCC "), "#AABBCC");
+        for bad in ["red", "#fff", "#gggggg", "rgb(1,2,3)", "#123456;alert(1)"] {
+            assert_eq!(safe_color(bad), "#ffffff", "{bad}");
+        }
     }
 
     #[test]

@@ -66,6 +66,9 @@ pub async fn chat_lock_open(
             reason: copy.reason().to_owned(),
         })
         .await?;
+    let _ = state
+        .screen_share_stop_control(hub_app::ControlEnd::ChatLocked)
+        .await;
     arm_idle_close(&app, &state);
     emit(&app, &state, &session.status);
     Ok(session)
@@ -81,6 +84,9 @@ pub async fn chat_lock_open_with_code(
         return Err(CommandError::from_code("chat_lock_no_match"));
     }
     let session = state.chat_lock_open_with_code(&code).await?;
+    let _ = state
+        .screen_share_stop_control(hub_app::ControlEnd::ChatLocked)
+        .await;
     arm_idle_close(&app, &state);
     emit(&app, &state, &session.status);
     Ok(session)

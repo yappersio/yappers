@@ -6,11 +6,11 @@
 //! mirrors and checks every one of them.
 
 use hub_app::{
-    CameraEncoding, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncoderTargets, LiveShare,
-    LiveViewer, PeerVolume, RelaySettings, ScreenShareState, ShareBestFor, ShareEnd,
-    ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent, SharerNotice,
-    StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerNotice,
-    WatchAsk, WatchEnd, WatchStatus,
+    CameraEncoding, ControlAvailability, ControlEnd, ControlStatus, DrawPoint, DrawStatus, Drawers,
+    DrawnStroke, EncoderTargets, LiveShare, LiveViewer, PeerVolume, RelaySettings,
+    ScreenShareState, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
+    ShareSettings, SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, StrokeInput,
+    TrackKind, VideoDecoders, ViewerNotice, WatchAsk, WatchEnd, WatchStatus,
 };
 use hub_core::{
     ids::{AccountId, DeviceId},
@@ -1113,6 +1113,16 @@ pub enum SharerEventDto {
     },
     /// A stroke batch an allowed viewer drew, for the overlay.
     Stroke { stroke: DrawnStrokeDto },
+    /// Who asks to control this screen, who controls it now, and whether
+    /// this device can inject input here.
+    Controls {
+        requests: Vec<StreamPeerDto>,
+        controller: Option<StreamPeerDto>,
+        allow_shortcuts: bool,
+        availability: ControlAvailabilityDto,
+    },
+    /// Remote control ended, for the notice after it.
+    ControlEnded { reason: ControlEndDto },
     /// Everyone who watches now, relayed viewers included.
     Viewers { viewers: Vec<StreamPeerDto> },
     /// The native capture stopped on its own; the share stops next (SS8).
@@ -1179,6 +1189,64 @@ pub enum SharerNoticeDto {
     RelayBudget,
 }
 
+/// Whether this device can inject remote input here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlAvailabilityDto {
+    Ready,
+    /// macOS: Accessibility permission is missing.
+    Accessibility,
+    /// Wayland without an accepted portal crate.
+    Wayland,
+    Unsupported,
+}
+
+impl ControlAvailabilityDto {
+    pub(super) const fn of(availability: ControlAvailability) -> Self {
+        match availability {
+            ControlAvailability::Ready => Self::Ready,
+            ControlAvailability::Accessibility => Self::Accessibility,
+            ControlAvailability::Wayland => Self::Wayland,
+            ControlAvailability::Unsupported => Self::Unsupported,
+        }
+    }
+}
+
+/// Why remote control ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlEndDto {
+    Released,
+    Revoked,
+    ControllerLeft,
+    Idle,
+    Flood,
+    AppLocked,
+    ChatLocked,
+    ScreenLocked,
+    ShareEnded,
+    Replaced,
+    Hotkey,
+}
+
+impl ControlEndDto {
+    pub(super) const fn of(end: ControlEnd) -> Self {
+        match end {
+            ControlEnd::Released => Self::Released,
+            ControlEnd::Revoked => Self::Revoked,
+            ControlEnd::ControllerLeft => Self::ControllerLeft,
+            ControlEnd::Idle => Self::Idle,
+            ControlEnd::Flood => Self::Flood,
+            ControlEnd::AppLocked => Self::AppLocked,
+            ControlEnd::ChatLocked => Self::ChatLocked,
+            ControlEnd::ScreenLocked => Self::ScreenLocked,
+            ControlEnd::ShareEnded => Self::ShareEnded,
+            ControlEnd::Replaced => Self::Replaced,
+            ControlEnd::Hotkey => Self::Hotkey,
+        }
+    }
+}
+
 /// Why a share ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1226,6 +1294,22 @@ impl SharerEventDto {
             SharerEvent::Stroke(stroke) => Self::Stroke {
                 stroke: DrawnStrokeDto::of(stroke),
             },
+            SharerEvent::Controls {
+                controls,
+                availability,
+            } => Self::Controls {
+                requests: controls
+                    .requests
+                    .into_iter()
+                    .map(StreamPeerDto::of)
+                    .collect(),
+                controller: controls.controller.map(StreamPeerDto::of),
+                allow_shortcuts: controls.allow_shortcuts,
+                availability: ControlAvailabilityDto::of(availability),
+            },
+            SharerEvent::ControlEnded(reason) => Self::ControlEnded {
+                reason: ControlEndDto::of(reason),
+            },
             SharerEvent::Ended(end) => Self::Ended {
                 reason: match end {
                     ShareEnd::Stopped => ShareEndDto::Stopped,
@@ -1262,8 +1346,27 @@ pub enum ViewerEventDto {
     Draw { status: DrawStatusDto, color: u8 },
     /// A stroke batch another viewer drew, relayed by the publisher.
     Stroke { stroke: DrawnStrokeDto },
+    /// This device's control of the screen, or who controls it now.
+    Control {
+        status: ControlStatusDto,
+        controller: Option<StreamPeerDto>,
+        allow_shortcuts: bool,
+    },
     /// The watch ended; the channel closes after it.
     Ended { reason: WatchEndDto },
+}
+
+/// What became of this device's control of a screen, or who controls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlStatusDto {
+    Available,
+    Unavailable,
+    Granted,
+    Declined,
+    Revoked,
+    Expired,
+    Activity,
 }
 
 /// What became of this device's request to draw.
@@ -1310,6 +1413,63 @@ impl DrawnStrokeDto {
                 .into_iter()
                 .flat_map(|point| [point.x, point.y])
                 .collect(),
+        }
+    }
+}
+
+/// One remote input event as the page sends it. The page sends at most a
+/// batch's worth; anything past the bounds is refused whole.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ControlEventInput {
+    kind: u8,
+    modifiers: u8,
+    x: i32,
+    y: i32,
+    code: u16,
+    text: String,
+}
+
+impl ControlEventInput {
+    /// The event, or `None` when it is outside the wire's product bounds.
+    pub(crate) fn into_hub(self) -> Option<hub_core::video_media::ControlEvent> {
+        use hub_core::limits::CONTROL_TEXT_MAX_BYTES;
+        if self.text.len() > CONTROL_TEXT_MAX_BYTES
+            || self.text.chars().count() > hub_core::limits::CONTROL_TEXT_MAX_CHARS
+        {
+            return None;
+        }
+        Some(hub_core::video_media::ControlEvent {
+            kind: self.kind,
+            modifiers: self.modifiers,
+            x: self.x,
+            y: self.y,
+            code: self.code,
+            text: hub_core::bounded::BoundedString::new(self.text).ok()?,
+        })
+    }
+}
+
+/// Whether this device can inject remote input, and the monitor it maps to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenShareControlStateResponse {
+    /// `ready`, `accessibility`, `wayland` or `unsupported`.
+    pub availability: &'static str,
+    /// The share is a monitor and its bounds are known.
+    pub monitor: bool,
+}
+
+impl ScreenShareControlStateResponse {
+    pub(crate) fn of(availability: hub_app::ControlAvailability, monitor: bool) -> Self {
+        Self {
+            availability: match availability {
+                hub_app::ControlAvailability::Ready => "ready",
+                hub_app::ControlAvailability::Accessibility => "accessibility",
+                hub_app::ControlAvailability::Wayland => "wayland",
+                hub_app::ControlAvailability::Unsupported => "unsupported",
+            },
+            monitor,
         }
     }
 }
@@ -1411,6 +1571,29 @@ impl ViewerEventDto {
     pub(super) fn stroke(stroke: DrawnStroke) -> Self {
         Self::Stroke {
             stroke: DrawnStrokeDto::of(stroke),
+        }
+    }
+
+    pub(super) fn control(status: ControlStatus) -> Self {
+        let (status, controller, allow_shortcuts) = match status {
+            ControlStatus::Available => (ControlStatusDto::Available, None, false),
+            ControlStatus::Unavailable => (ControlStatusDto::Unavailable, None, false),
+            ControlStatus::Granted { allow_shortcuts } => {
+                (ControlStatusDto::Granted, None, allow_shortcuts)
+            }
+            ControlStatus::Declined => (ControlStatusDto::Declined, None, false),
+            ControlStatus::Revoked => (ControlStatusDto::Revoked, None, false),
+            ControlStatus::Expired => (ControlStatusDto::Expired, None, false),
+            ControlStatus::Activity { controller } => (
+                ControlStatusDto::Activity,
+                controller.map(StreamPeerDto::of),
+                false,
+            ),
+        };
+        Self::Control {
+            status,
+            controller,
+            allow_shortcuts,
         }
     }
 

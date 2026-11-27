@@ -59,12 +59,13 @@ use tauri::{
 
 use crate::account_host::Active;
 use crate::commands::{CommandError, json_body_bytes};
+use crate::screen_share_overlay::OverlayTargetInput;
 use crate::state::{
-    CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
-    PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
-    ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
-    ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto, StrokeInputDto,
-    SubscriptionStatusDto, TrackDto, WatchWantInput,
+    CodecDto, ControlEventInput, DecoderQueueInput, EncoderReportInput, MediaErrorInput,
+    MediaStatsInput, PushOutcomeDto, ScreenShareControlStateResponse, ScreenShareSettingsResponse,
+    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
+    ScreenShareSubscribedResponse, ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto,
+    StrokeInputDto, SubscriptionStatusDto, TrackDto, WatchWantInput,
 };
 
 pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
@@ -334,6 +335,106 @@ pub fn screen_share_send_stroke(
 ) -> Result<(), CommandError> {
     state
         .screen_share_send_stroke(subscription, stroke)
+        .map_err(Into::into)
+}
+
+/// The share's capture target: a monitor's real bounds go to the control
+/// guard, a window or an unknown monitor refuses control.
+#[tauri::command]
+pub fn screen_share_control_prepare(
+    target: OverlayTargetInput,
+    app: AppHandle,
+    state: Active,
+) -> ScreenShareControlStateResponse {
+    let monitor = crate::screen_share_overlay::control_monitor(target, &state, &app);
+    state.screen_share_set_control_monitor(monitor);
+    ScreenShareControlStateResponse::of(
+        state.screen_share_control_availability(),
+        monitor.is_some(),
+    )
+}
+
+/// The sharer allows or declines `viewer`'s control request.
+#[tauri::command]
+pub async fn screen_share_answer_control(
+    viewer: StreamPeerDto,
+    allow: bool,
+    allow_shortcuts: bool,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_answer_control(viewer, allow, allow_shortcuts)
+        .await
+        .map_err(Into::into)
+}
+
+/// The sharer takes control back from `viewer`.
+#[tauri::command]
+pub async fn screen_share_revoke_control(
+    viewer: StreamPeerDto,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_revoke_control(viewer)
+        .await
+        .map_err(Into::into)
+}
+
+/// Stops control on every screen publication: the Stop pill.
+#[tauri::command]
+pub async fn screen_share_stop_control(state: Active) -> Result<(), CommandError> {
+    state
+        .screen_share_stop_control(hub_app::ControlEnd::Revoked)
+        .await
+        .map_err(Into::into)
+}
+
+/// Asks the sharer of the watched screen whether this device may control it.
+#[tauri::command]
+pub async fn screen_share_request_control(
+    subscription: u32,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_request_control(subscription)
+        .await
+        .map_err(Into::into)
+}
+
+/// One batch of this device's input while it controls the watched screen.
+#[tauri::command]
+pub fn screen_share_send_control_input(
+    subscription: u32,
+    events: Vec<ControlEventInput>,
+    state: Active,
+) -> Result<(), CommandError> {
+    let unusable = || {
+        CommandError::from(crate::state::DesktopStateError::ScreenShare(
+            crate::state::ScreenShareErrorKind::NotControlling,
+        ))
+    };
+    if events.is_empty() || events.len() > hub_core::limits::CONTROL_BATCH_MAX_EVENTS {
+        return Err(unusable());
+    }
+    let events = events
+        .into_iter()
+        .map(ControlEventInput::into_hub)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(unusable)?;
+    state
+        .screen_share_send_control_input(subscription, events)
+        .map_err(Into::into)
+}
+
+/// This device gives control of the watched screen back.
+#[tauri::command]
+pub async fn screen_share_release_control(
+    subscription: u32,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_release_control(subscription)
+        .await
         .map_err(Into::into)
 }
 
