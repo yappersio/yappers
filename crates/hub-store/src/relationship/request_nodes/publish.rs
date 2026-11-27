@@ -90,6 +90,12 @@ fn publish(
     let baseline = crate::documents::load_relationship_document_in_write(write, &descriptor)?;
     let record = RelationshipDocumentRecord::mailbox_request(request)
         .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    let previous_records = match &baseline {
+        Some(previous) => {
+            RelationshipDocument::load(descriptor.id_body.clone(), &previous.bytes)?.records()?
+        }
+        None => Vec::new(),
+    };
     let publication = prepare_relationship_document_publication(
         descriptor.id_body.clone(),
         baseline
@@ -150,28 +156,17 @@ fn publish(
     {
         return Err(RelationshipStoreError::AccountDocumentReserveUnavailable);
     }
-    let previous_nodes = if let Some(previous) = &baseline {
-        let mut document = RelationshipDocument::load(descriptor.id_body.clone(), &previous.bytes)?;
-        usage(&document.records()?)?
-    } else {
-        Usage::default()
-    };
+    let previous_nodes = usage(&previous_records)?;
     let next_nodes = usage(publication.records())?;
-    rows::put(write, local, peer, publication.records())?;
+    rows::replace(write, local, peer, publication.records())?;
     let mut account = repository::read_account_usage(write, local)?;
     let mut directory = repository::read_directory_usage(write)?;
-    repository::apply_usage_delta(
+    super::replace_usage(
         write,
         &mut account,
         &mut directory,
-        next_nodes
-            .count
-            .checked_sub(previous_nodes.count)
-            .ok_or(RelationshipStoreError::InvalidDocumentPublication)?,
-        next_nodes
-            .bytes
-            .checked_sub(previous_nodes.bytes)
-            .ok_or(RelationshipStoreError::InvalidDocumentPublication)?,
+        previous_nodes,
+        next_nodes,
         created,
     )?;
     let document = crate::documents::replace_relationship_document_in_transaction(

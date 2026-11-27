@@ -657,6 +657,33 @@ pub(super) fn apply_usage_delta(
     Ok(())
 }
 
+/// Gives back the event count and bytes of records a restarted stranger-pair document dropped.
+pub(super) fn release_usage(
+    account: &mut repository_usage::RelationshipUsage,
+    directory: &mut repository_usage::RelationshipDirectoryUsage,
+    event_count: u64,
+    event_bytes: u64,
+) -> Result<(), RelationshipStoreError> {
+    let corrupt = || RelationshipStoreError::Corrupt("released relationship usage exceeds usage");
+    account.event_count = account
+        .event_count
+        .checked_sub(event_count)
+        .ok_or_else(corrupt)?;
+    directory.event_count = directory
+        .event_count
+        .checked_sub(event_count)
+        .ok_or_else(corrupt)?;
+    account.event_bytes = account
+        .event_bytes
+        .checked_sub(event_bytes)
+        .ok_or_else(corrupt)?;
+    directory.event_bytes = directory
+        .event_bytes
+        .checked_sub(event_bytes)
+        .ok_or_else(corrupt)?;
+    Ok(())
+}
+
 /// Writes the account and directory usage. The caller names the view touch the write makes:
 /// [`persist_peer_usage`] for one pair's evidence, [`persist_account_usage`] for the account's
 /// own. The reservations, publications and staging the view reads move together with the usage.

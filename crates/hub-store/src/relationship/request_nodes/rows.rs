@@ -122,6 +122,35 @@ pub(crate) fn records<T: ReadableTable<&'static [u8], &'static [u8]>>(
     Ok(records)
 }
 
+/// Makes the pair's rows exactly the document's request records: a restarted stranger pair
+/// drops the rows of the requests its latest one replaced, and every other document only adds.
+pub(crate) fn replace(
+    write: &WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+    records: &[RelationshipDocumentRecord],
+) -> Result<(), RelationshipStoreError> {
+    let kept = records
+        .iter()
+        .filter_map(|record| record.event_id)
+        .collect::<std::collections::BTreeSet<_>>();
+    let dropped = {
+        let table = write.open_table(schema::RELATIONSHIP_REQUEST_NODES)?;
+        self::records(local, peer, &table)?
+            .into_iter()
+            .filter_map(|record| record.event_id)
+            .filter(|node| !kept.contains(node))
+            .collect::<Vec<_>>()
+    };
+    if !dropped.is_empty() {
+        let mut table = write.open_table(schema::RELATIONSHIP_REQUEST_NODES)?;
+        for node in dropped {
+            table.remove(key(local, peer, node.as_bytes()).as_slice())?;
+        }
+    }
+    put(write, local, peer, records)
+}
+
 /// Stores only document-validated exact R values in the existing durable transaction.
 /// Caller enforces current-authority admission and shared usage deltas before commit.
 pub(crate) fn put(
