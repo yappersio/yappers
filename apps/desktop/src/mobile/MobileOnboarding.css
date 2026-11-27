@@ -76,6 +76,7 @@
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-progress {
     flex: 1 0 100%;
+    justify-content: center;
     margin-inline-start: 0;
     min-inline-size: 0;
     overflow: hidden;
@@ -90,6 +91,11 @@
   :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
     flex-shrink: 0;
     gap: 0;
+  }
+  /* The current step shows its name beside its marker: give them room. */
+  :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="current"] {
+    gap: var(--hub-space-2);
+    padding-inline: var(--hub-space-1);
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step::before,
   :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step::after {
