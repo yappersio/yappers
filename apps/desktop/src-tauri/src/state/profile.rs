@@ -88,6 +88,33 @@ impl DesktopState {
         self.snapshot_for(account, revision)
     }
 
+    /// Swarm hooks: declares the local account automated (a bot) or a person, as the bot CLI
+    /// does through `hub_app::ProfileAuthoring::set_automated_account`.
+    #[cfg(feature = "swarm-hooks")]
+    pub async fn swarm_set_automated_account(
+        &self,
+        automated: bool,
+    ) -> Result<(), DesktopStateError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.write().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::ProfileUpdate);
+        }
+        let result = self.app.profile_authoring().set_automated_account(
+            device.signing_device(),
+            automated,
+            now_ms()?,
+        );
+        device.lock();
+        result.map_err(map_profile_authoring_error)?;
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    }
+
     /// Test round 1, T9: the small profile photo this device holds of
     /// `account_id` -- the local account's, a friend's or a Space member's,
     /// or the preview a waiting friend request carried
@@ -126,6 +153,7 @@ fn validate_profile(
         status: optional_text(status)?,
         avatar: ProfileAvatarUpdate::Keep,
         banner: ProfileBannerUpdate::Keep,
+        automated: None,
     })
 }
 

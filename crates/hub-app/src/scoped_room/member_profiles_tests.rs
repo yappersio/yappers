@@ -143,6 +143,7 @@ impl TestAccount {
                     status: None,
                     avatar,
                     banner: crate::ProfileBannerUpdate::Keep,
+                    automated: None,
                 },
                 at_ms,
             )
@@ -1013,6 +1014,86 @@ async fn a_renamed_member_s_new_name_reaches_its_peers() {
     assert!(
         eventually(LIVE_BOUND, renamed).await,
         "the owner never showed the joiner's new name"
+    );
+
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// The automated-account flag travels with a member's card: once the joiner declares itself a
+/// bot, the owner's member list marks it and counts one bot, the joiner's own list too (from its
+/// profile), and declaring it a person again clears both.
+#[tokio::test(start_paused = true)]
+async fn a_member_s_bot_flag_reaches_its_peers_and_the_bot_count() {
+    let owner = TestAccount::create("bot-flag-owner", "Owner").await;
+    let joiner = TestAccount::create("bot-flag-joiner", "Helper").await;
+    let (room_id, ticket) = space_inviting(&owner, &joiner);
+    let joiner_id = joiner.account_id();
+
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (74, 75)).await;
+    let listed = |account: &TestAccount| {
+        account
+            .app
+            .scoped_rooms()
+            .space_members_page(room_id, None, 10)
+            .ok()
+            .map(|page| {
+                let flagged = page
+                    .members
+                    .iter()
+                    .find(|member| member.account_id == joiner_id)
+                    .map(|member| member.automated);
+                (flagged, page.bots)
+            })
+    };
+    let named = || name_of(&owner, room_id, joiner_id).as_deref() == Some("Helper");
+    assert!(
+        eventually(LIVE_BOUND, named).await,
+        "the owner never named the joiner"
+    );
+    assert_eq!(listed(&owner), Some((Some(false), 0)), "a person is no bot");
+
+    joiner
+        .app
+        .profile_authoring()
+        .set_automated_account(&joiner.device, true, 3_000)
+        .expect("declare the account a bot");
+    // The profile publication runtime announces every new revision, which also drops the
+    // kept local profile.
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    assert_eq!(
+        listed(&joiner),
+        Some((Some(true), 1)),
+        "the bot's own list marks it"
+    );
+    let flagged = || listed(&owner) == Some((Some(true), 1));
+    assert!(
+        eventually(LIVE_BOUND, flagged).await,
+        "the owner never saw the joiner's bot flag"
+    );
+    assert_eq!(
+        name_of(&owner, room_id, joiner_id).as_deref(),
+        Some("Helper")
+    );
+
+    joiner
+        .app
+        .profile_authoring()
+        .set_automated_account(&joiner.device, false, 4_000)
+        .expect("declare the account a person again");
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    let cleared = || listed(&owner) == Some((Some(false), 0));
+    assert!(
+        eventually(LIVE_BOUND, cleared).await,
+        "the owner kept a cleared bot flag"
     );
 
     let _ = joiner_session.stop().await;

@@ -305,6 +305,7 @@ async fn pairing_over_512_operations_completes_and_account_syncs() {
             display_name: hub_core::domain::ProfileDisplayName::new("After large pairing".to_owned()).unwrap(),
             about: None, status: None, avatar: hub_app::ProfileAvatarUpdate::Keep,
             banner: hub_app::ProfileBannerUpdate::Keep,
+            automated: None,
         }, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64).unwrap();
         let node = joiner
             .unlock_local_device_windows()
@@ -982,6 +983,7 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
                     status: None,
                     avatar: ProfileAvatarUpdate::Keep,
                     banner: hub_app::ProfileBannerUpdate::Keep,
+                    automated: None,
                 },
                 1,
             )

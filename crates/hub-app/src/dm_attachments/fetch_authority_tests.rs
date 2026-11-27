@@ -338,6 +338,7 @@ async fn a_dm_send_after_an_authority_change_waits_for_the_rebuilt_view() {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             system_now_ms(),
         )

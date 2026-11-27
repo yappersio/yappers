@@ -2463,6 +2463,7 @@ mod sibling_delta_tests {
                         status: None,
                         avatar: crate::ProfileAvatarUpdate::Keep,
                         banner: crate::ProfileBannerUpdate::Keep,
+                        automated: None,
                     },
                     now,
                 )

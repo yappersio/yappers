@@ -92,6 +92,7 @@ async fn account_sync_catalog_memo_makes_an_unchanged_pass_defer() {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             1,
         )
@@ -156,6 +157,7 @@ async fn account_sync_catalog_memo_makes_an_unchanged_pass_defer() {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             1,
         )
@@ -184,6 +186,7 @@ async fn account_sync_catalog_memo_makes_an_unchanged_pass_defer() {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             1,
         )

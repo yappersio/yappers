@@ -995,6 +995,7 @@ fn build_nodes(label: &str, online: usize) -> LabResult<Vec<NetNode>> {
                         status: None,
                         avatar: ProfileAvatarUpdate::Keep,
                         banner: ProfileBannerUpdate::Keep,
+                        automated: None,
                     },
                     PROFILE_SET_AT_MS,
                 )

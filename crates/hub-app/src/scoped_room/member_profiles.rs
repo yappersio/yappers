@@ -269,6 +269,9 @@ pub(super) struct ScopedMemberProfiles {
 struct HeldNames {
     by_account: BTreeMap<AccountId, RoomScopedMemberName>,
     by_photo: BTreeMap<CiphertextBlobHash, BTreeSet<AccountId>>,
+    /// The accounts whose card declares them automated (bots): few, kept as the rows change,
+    /// so the member list counts its bots without reading every row.
+    automated: BTreeSet<AccountId>,
     /// #52: each name from each of its word starts on, lowercased. B11: built
     /// only when a search asks for it, and dropped once no search used it for
     /// [`WORD_INDEX_IDLE`]: a Space no one searches holds no index.
@@ -410,6 +413,9 @@ impl HeldNames {
                 .or_default()
                 .insert(name.account_id);
         }
+        if name.automated {
+            self.automated.insert(name.account_id);
+        }
         self.by_account.insert(name.account_id, name);
     }
 
@@ -417,6 +423,7 @@ impl HeldNames {
         let Some(old) = self.by_account.remove(&account_id) else {
             return;
         };
+        self.automated.remove(&account_id);
         if let Some(by_word) = self.live_index() {
             for word in name_words(&old.display_name) {
                 by_word.remove(&(word, account_id));
@@ -1511,6 +1518,8 @@ pub(super) struct PhotoMark {
     pub(super) has_avatar: bool,
     /// R4-C-02: the photo's hash, which tells two photos of one revision apart.
     pub(super) photo_hash: Option<[u8; 32]>,
+    /// The card declares the account automated (a bot).
+    pub(super) automated: bool,
 }
 
 /// What a member list shows of the current member `account_id` of
@@ -1529,12 +1538,18 @@ pub(super) fn member_name(
             .profile_avatar_reference_for_operation(local_account_id, profile.operation_id)
             .ok()
             .flatten()?;
+        let automated = app
+            .profile_automated(local_account_id, profile.operation_id)
+            .ok()
+            .flatten()
+            .unwrap_or(false);
         return Some((
             profile.display_name.as_str().to_owned(),
             PhotoMark {
                 profile_revision: profile.revision,
                 has_avatar: reference.is_some(),
                 photo_hash: reference.map(|reference| reference.hash.into_bytes()),
+                automated,
             },
         ));
     }
@@ -1548,10 +1563,39 @@ pub(super) fn member_name(
                         profile_revision: name.profile_revision,
                         has_avatar: name.photo.is_some(),
                         photo_hash: name.photo.map(|photo| photo.hash.into_bytes()),
+                        automated: name.automated,
                     },
                 )
             })
         })
+}
+
+/// How many current members of `room_id` (by `state`) declare themselves
+/// automated (bots): the local account by its own profile, the others by the
+/// cards this device holds. It reads the few flagged rows, never every member.
+pub(super) fn member_bot_count(
+    app: &HubApp,
+    room_id: RoomId,
+    state: &GovernanceState,
+    local_account_id: AccountId,
+) -> usize {
+    let others = app
+        .scoped_room_runtime
+        .member_profiles()
+        .with_held(app, room_id, |names| {
+            names
+                .automated
+                .iter()
+                .filter(|account| **account != local_account_id && state.is_member(**account))
+                .count()
+        });
+    let local = local_profile(app, local_account_id).is_some_and(|profile| {
+        app.profile_automated(local_account_id, profile.operation_id)
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    });
+    others + usize::from(local)
 }
 
 /// #52: [`HeldNames::search`] over `room_id`'s names rows: `query` is
@@ -1661,6 +1705,11 @@ pub(super) fn local_card(
         Some(None) => None,
         None => return None,
     };
+    // The account profile's own flag: one source, every Space's card says the same.
+    let automated = app
+        .profile_automated(account_id, profile.operation_id)
+        .ok()
+        .flatten()?;
     let authority = app.scoped_rooms().local_account_authority(room_id).ok()?;
     let manifest = authority.current_manifest();
     let signed = device.sign_room_member_profile_card(RoomMemberProfileCardUnsigned {
@@ -1685,6 +1734,7 @@ pub(super) fn local_card(
                 .from_spaces
                 .then(|| app.short_codes().current_member_invite().ok().flatten())
                 .flatten(),
+            automated: automated.then_some(true),
             ..MemberCardExt::default()
         },
     });
@@ -1808,6 +1858,7 @@ mod tests {
             display_name: "name".to_owned(),
             photo,
             invite: None,
+            automated: false,
         };
         names.insert(row(account(1), Some(photo)));
         names.insert(row(account(2), Some(photo)));
@@ -1832,6 +1883,7 @@ mod tests {
             display_name: name.to_owned(),
             photo: None,
             invite: None,
+            automated: false,
         };
         names.insert(row(1, "Caner MacBook"));
         names.insert(row(2, "Mac Mac"));
@@ -1882,6 +1934,7 @@ mod tests {
                 display_name: "Caner".to_owned(),
                 photo: None,
                 invite: None,
+                automated: false,
             });
             names.search("can", None, 10, 40);
             assert!(names.by_word.is_some(), "the search built the index");
@@ -1924,6 +1977,7 @@ mod tests {
             display_name: "Aydın İlker".into(),
             photo: None,
             invite: None,
+            automated: false,
         });
         assert_eq!(names.search("AYDIN", None, 1, 4).accounts, vec![account(1)]);
         assert_eq!(names.search("İLK", None, 1, 4).accounts, vec![account(1)]);

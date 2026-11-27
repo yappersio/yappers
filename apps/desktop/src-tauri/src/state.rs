@@ -1412,6 +1412,7 @@ fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateErro
     }
     let reason = match &error {
         ProfileAuthoringError::AccountNotInitialized => "account_not_initialized",
+        ProfileAuthoringError::NoProfile => "no_profile",
         ProfileAuthoringError::InvalidAvatar(_) => "invalid_avatar",
         ProfileAuthoringError::LocalDeviceMismatch => "local_device_mismatch",
         ProfileAuthoringError::LocalDeviceInactive => "local_device_inactive",

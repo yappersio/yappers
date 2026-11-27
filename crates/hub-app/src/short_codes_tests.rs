@@ -1410,6 +1410,7 @@ fn name_profile(local: &LocalAccount, name: &str) {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             NOW_MS - 1_000,
         )

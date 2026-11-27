@@ -1659,6 +1659,7 @@ async fn a_device_without_the_root_does_no_contact_work_per_change() {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             2_000,
         )

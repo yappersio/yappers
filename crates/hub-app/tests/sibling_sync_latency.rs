@@ -316,6 +316,7 @@ async fn a_change_on_one_device_shows_on_its_online_siblings_within_seconds() {
                     status: None,
                     avatar: ProfileAvatarUpdate::Keep,
                     banner: ProfileBannerUpdate::Keep,
+                    automated: None,
                 },
                 1,
             )

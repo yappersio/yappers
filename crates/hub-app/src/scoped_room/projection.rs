@@ -343,6 +343,9 @@ pub struct ScopedSpaceMember {
     /// R4-C-02: the hash of that photo, so a view's read follows the photo
     /// itself rather than a revision two concurrent edits can share.
     pub photo_hash: Option<[u8; 32]>,
+    /// The member's account declares itself automated (a bot): its card says
+    /// so, or, for the local account, its own profile. Members see a BOT badge.
+    pub automated: bool,
 }
 
 /// P-PRESENCE-SCALE section 3: one page of a Space's members
@@ -355,6 +358,8 @@ pub struct ScopedSpaceMemberPage {
     pub next: Option<AccountId>,
     /// How many current members the Space has.
     pub total: usize,
+    /// How many of them declare themselves automated (bots).
+    pub bots: usize,
 }
 
 /// #52: one page of [`ScopedRoomUseCases::search_space_members`].
@@ -1864,6 +1869,7 @@ impl ScopedRoomUseCases {
             members,
             next,
             total: state.member_count(),
+            bots: member_profiles::member_bot_count(&self.app, room_id, &state, local_account_id),
         })
     }
 
@@ -2105,6 +2111,7 @@ impl ScopedRoomUseCases {
             has_avatar: named.as_ref().is_some_and(|(_, mark)| mark.has_avatar),
             profile_revision: named.as_ref().map(|(_, mark)| mark.profile_revision),
             photo_hash: named.as_ref().and_then(|(_, mark)| mark.photo_hash),
+            automated: named.as_ref().is_some_and(|(_, mark)| mark.automated),
         }
     }
 
