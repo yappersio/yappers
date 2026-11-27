@@ -161,6 +161,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "scoped_voice_speakers",
     "scoped_voice_state",
     "scoped_word_filter",
+    "scoped_automod",
+    "scoped_set_automod",
     "screen_share_disarm_capture",
     "screen_share_subscription_status",
     "screen_share_report_media_error",

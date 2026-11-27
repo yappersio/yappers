@@ -801,6 +801,7 @@ struct ScopedTextReferenceDto {
 struct ScopedMessageReviewDto {
     revision_operation_id: String,
     entries: Vec<String>,
+    reasons: Vec<&'static str>,
     expires_at_ms: u64,
 }
 
@@ -1186,6 +1187,11 @@ fn scoped_message_review_dto(review: ScopedMessageReview) -> ScopedMessageReview
     ScopedMessageReviewDto {
         revision_operation_id: encode_id(review.revision_operation_id.as_bytes()),
         entries: review.entries,
+        reasons: review
+            .reasons
+            .into_iter()
+            .map(|reason| reason.name())
+            .collect(),
         expires_at_ms: review.expires_at_ms,
     }
 }
@@ -4216,6 +4222,10 @@ mod tests {
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
             revision_operation_id: RoomOperationId::from_bytes([7; 32]),
             entries: vec!["pills".to_owned(), "salak*".to_owned()],
+            reasons: vec![
+                hub_app::ScopedAutoModReason::Link,
+                hub_app::ScopedAutoModReason::Rate,
+            ],
             expires_at_ms: 604_800_000,
         }))))
         .unwrap();
@@ -4224,6 +4234,7 @@ mod tests {
             serde_json::json!({
                 "revisionOperationId": encode_id(&[7; 32]),
                 "entries": ["pills", "salak*"],
+                "reasons": ["link", "rate"],
                 "expiresAtMs": 604_800_000_u64,
             })
         );

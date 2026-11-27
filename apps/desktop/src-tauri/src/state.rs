@@ -363,6 +363,7 @@ pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
 pub(crate) mod notice_settings;
 mod push_settings;
 pub(crate) mod salvage;
+mod scoped_automod;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
@@ -379,6 +380,7 @@ pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
     ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse, ScopedSendAttachmentsResponse,
 };
+pub use scoped_automod::{ScopedAutoModInput, ScopedAutoModResponse};
 pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
 };

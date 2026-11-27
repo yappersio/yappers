@@ -96,6 +96,7 @@ pub mod runtime_mailbox;
 mod salvage_commands;
 mod save_file_commands;
 mod scoped_attachment_commands;
+mod scoped_automod_commands;
 mod scoped_channel_access_commands;
 mod scoped_channel_permission_commands;
 mod scoped_commands;
@@ -966,6 +967,8 @@ pub fn run() {
             reporting_commands::report_delivery_status,
             reporting_commands::private_report_facts,
             reporting_commands::resolve_private_report,
+            scoped_automod_commands::scoped_automod,
+            scoped_automod_commands::scoped_set_automod,
             scoped_word_filter_commands::scoped_word_filter,
             scoped_word_filter_commands::scoped_set_word_filter,
             scoped_word_filter_commands::scoped_held_messages,
