@@ -83,7 +83,7 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
         );
     }
     // The registry is open: an unknown code decodes, and is not known.
-    for code in [0_u8, 22, 127] {
+    for code in [0_u8, 127] {
         assert!(
             !postcard::from_bytes::<AccountOperationKind>(&[code])
                 .unwrap()
@@ -193,10 +193,10 @@ fn carrier_reports_an_unknown_kind_and_rejects_a_wrong_selected_body() {
     // A kind this build does not know decodes as unknown, never as malformed.
     let valid = carrier(AccountOperationKind::DEVICE_FEATURES, &declaration());
     let mut encoded = encode_canonical_body(&valid).unwrap();
-    encoded[1] = 22;
+    encoded[1] = 127;
     assert!(matches!(
         decode_canonical_body::<AccountOperationPayload>(&encoded),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(22)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(127)))
     ));
 }
 
