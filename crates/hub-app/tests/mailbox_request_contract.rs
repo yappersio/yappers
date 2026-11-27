@@ -23,6 +23,8 @@ mod ownership;
 mod paired;
 #[path = "mailbox_request_contract/receipt_policy.rs"]
 mod receipt_policy;
+#[path = "mailbox_request_contract/renewal.rs"]
+mod renewal;
 #[path = "mailbox_request_contract/revocation.rs"]
 mod revocation;
 #[path = "mailbox_request_contract/siblings.rs"]

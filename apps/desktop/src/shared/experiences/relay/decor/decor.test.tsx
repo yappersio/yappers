@@ -329,15 +329,15 @@ describe("Relay door column", () => {
     expect(findAll(root, { "data-overflow": "" })).toHaveLength(0);
   });
 
-  it("writes the foot's tag with its lime word in both languages", () => {
+  it("writes the app name as the foot's lime tag in every language", () => {
     const tag = (locale: Locale) =>
       findAll(parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />, locale)), {
         "data-scope": "relay-doors",
         "data-part": "tag",
       })[0];
-    expect(textContent(tag("en"))).toBe("People connect directly");
-    expect(textContent(tag("tr"))).toBe("Herkes doğrudan bağlanır");
-    expect(tag("tr").children.find((child) => child.tag === "b")?.children[0]?.text).toBe("do\u011frudan");
+    expect(textContent(tag("en"))).toBe("Yappers");
+    expect(textContent(tag("tr"))).toBe("Yappers");
+    expect(tag("tr").children.find((child) => child.tag === "b")?.children[0]?.text).toBe("Yappers");
   });
 
   it("prints the app's own build version at the foot, beside the barcode", () => {

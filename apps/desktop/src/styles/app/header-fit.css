@@ -32,6 +32,8 @@
   block-size: 100%;
   gap: var(--hub-space-1);
 }
+/* No boxes unless a look draws them (Sky: one glass pill for the destinations and the tools). */
+.hub-scope-shell:is(.hub-part-header-tools, .hub-part-header-dock) { display: contents; }
 header.hub-scope-shell.hub-part-titlebar :is(
   .hub-scope-voice-chip.hub-part-root, .hub-scope-status-pill.hub-part-root
 ) {
