@@ -13,6 +13,7 @@ import type { ScopedJoinHistoryChoice } from "../../bridge/scopedHistoryBridge";
 import { FirstSpaceDialog } from "../onboarding/firstSpace/FirstSpaceDialog";
 import { firstRunPreferencesStore } from "../onboarding/firstSpace/firstRunPreferences";
 import { useFirstRunFacts } from "../onboarding/firstSpace/useFirstRun";
+import { ImportSpaceTemplateDialog } from "../spaceTemplates/ImportSpaceTemplateDialog";
 
 import { DiscordTemplateImportDialog } from "./DiscordTemplateImportDialog";
 import { ScopedJoinWithLinkDialog } from "./ScopedJoinWithLinkDialog";
@@ -77,6 +78,7 @@ export function useSpacesDialogs(accountId: string): SpacesDialogs {
  */
 export function SpacesDialogsHost({ accountId, dialogs }: { accountId: string; dialogs: SpacesDialogs }) {
   const [importOpen, setImportOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
   const facts = useFirstRunFacts(accountId);
   return (
     <>
@@ -92,6 +94,11 @@ export function SpacesDialogsHost({ accountId, dialogs }: { accountId: string; d
           firstRunPreferencesStore.getState().dismissWelcome();
           dialogs.show("join");
         }}
+        onImportTemplate={() => {
+          firstRunPreferencesStore.getState().dismissWelcome();
+          dialogs.close();
+          setTemplateOpen(true);
+        }}
         onImportDiscord={() => {
           firstRunPreferencesStore.getState().dismissWelcome();
           dialogs.close();
@@ -102,6 +109,11 @@ export function SpacesDialogsHost({ accountId, dialogs }: { accountId: string; d
         accountId={accountId}
         open={importOpen}
         onClose={() => setImportOpen(false)}
+      />
+      <ImportSpaceTemplateDialog
+        accountId={accountId}
+        open={templateOpen}
+        onClose={() => setTemplateOpen(false)}
       />
       <ScopedJoinWithLinkDialog
         accountId={accountId}

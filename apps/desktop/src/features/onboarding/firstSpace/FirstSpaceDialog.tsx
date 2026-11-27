@@ -1,10 +1,8 @@
 // "Create your first Space" (owner 2026-11-27): one window with each look's
-// own art, "Make my own" and five starter templates, then a second step for
-// the name and optional icon. Picking a template makes the Space through the
-// ordinary Create Space flow and then applies the template's channels through
-// the ordinary channel action; the Discord import stays one row of the
-// template list and hands over to its existing dialog. The view is in
-// `FirstSpaceDialogView.tsx`; this file owns the state and the creation.
+// own art, "Make my own" and the five bundled starter templates, then a
+// second step for the name and optional icon. A template is a v1 plan and
+// goes through the one applier; "Make my own" keeps the ordinary Create Space
+// flow. The view is in `FirstSpaceDialogView.tsx`.
 
 import { useEffect, useReducer, useRef, useState } from "react";
 import { useNavigate } from "react-router";
@@ -22,19 +20,18 @@ import {
   CREATE_SPACE_START,
   createSpaceReducer,
   spaceIconChoice,
+  spaceNameError,
 } from "../../scopedSpaces/scopedCreateSpaceFlow";
 import { SCOPED_SPACE_LIST_KEY } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { spaceIconSpec } from "../../scopedSpaces/spaceIconPhoto";
+import { iconFromAvatar } from "../../spaceTemplates/icon";
+import { builtinSpaceTemplate } from "../../spaceTemplates/builtinSpaceTemplates";
+import { createSpaceFromTemplatePlan } from "../../spaceTemplates/applySpaceTemplate";
+import type { SpaceTemplatePlan } from "../../spaceTemplates/format";
 
-import { applyFirstSpaceTemplate } from "./createFirstSpaceFromTemplate";
 import { FirstSpaceDialogView } from "./FirstSpaceDialogView";
-import {
-  firstSpaceTemplateOf,
-  type FirstSpaceChoice,
-  type FirstSpaceStep,
-  type FirstSpaceTemplateId,
-} from "./firstRunModel";
+import type { FirstSpaceChoice, FirstSpaceStep, FirstSpaceTemplateId } from "./firstRunModel";
 
 export function FirstSpaceDialog({
   accountId,
@@ -42,6 +39,7 @@ export function FirstSpaceDialog({
   firstRun = false,
   onClose,
   onJoin,
+  onImportTemplate,
   onImportDiscord,
   portal,
 }: {
@@ -52,29 +50,32 @@ export function FirstSpaceDialog({
   /** Closes the window; the host remembers the dismissal. */
   onClose(): void;
   onJoin(): void;
+  /** Leaves for the v1 template import; omitted where that dialog is not hosted. */
+  onImportTemplate?(): void;
   /** Leaves for the existing Discord-template import; omitted where that dialog is not hosted. */
   onImportDiscord?(): void;
   /** `false`: a static specimen (markup tests), rendered in place. */
   portal?: boolean;
 }) {
-  const { localeTag, messages } = useI18n();
+  const { localeTag, messages, locale } = useI18n();
   const text = messages.firstSpace;
   const navigate = useNavigate();
   const travel = useSpaceTravel();
   const nameRef = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState<FirstSpaceStep>("list");
   const [choice, setChoice] = useState<FirstSpaceChoice | null>(null);
+  const [template, setTemplate] = useState<SpaceTemplatePlan | null>(null);
   const [state, dispatch] = useReducer(createSpaceReducer, CREATE_SPACE_START);
   const [busy, setBusy] = useState(false);
   const [picked, setPicked] = useState<File | null>(null);
   const [cropOpen, setCropOpen] = useState(false);
   const previewUrl = useObjectUrl(state.icon?.file ?? null);
-  const template = choice === null || choice === "own" ? null : firstSpaceTemplateOf(choice);
 
   useEffect(() => {
     if (!open) return;
     setStep("list");
     setChoice(null);
+    setTemplate(null);
     setBusy(false);
     setPicked(null);
     setCropOpen(false);
@@ -90,14 +91,17 @@ export function FirstSpaceDialog({
   }, [open, step]);
 
   function startTemplate(id: FirstSpaceTemplateId) {
+    const plan = builtinSpaceTemplate(locale, id);
     dispatch({ kind: "open" });
-    dispatch({ kind: "name", value: text.templates[id] });
+    dispatch({ kind: "name", value: plan.name });
+    setTemplate(plan);
     setChoice(id);
     setStep("details");
   }
 
   function startOwn() {
     dispatch({ kind: "open" });
+    setTemplate(null);
     setChoice("own");
     setStep("details");
   }
@@ -112,10 +116,51 @@ export function FirstSpaceDialog({
     }
   }
 
+  async function createTemplate(plan: SpaceTemplatePlan) {
+    const nameError = spaceNameError(state.name, messages);
+    if (nameError !== null) {
+      dispatch({ kind: "nameError", message: nameError });
+      nameRef.current?.focus();
+      return;
+    }
+    const userIcon = state.icon === null
+      ? null
+      : await iconFromAvatar({
+          mediaType: "image/png",
+          dataBase64: state.icon.avatarBase64,
+          pixelWidth: 0,
+          pixelHeight: 0,
+        });
+    let result;
+    try {
+      result = await createSpaceFromTemplatePlan(plan, state.name, userIcon);
+    } catch {
+      toast.show({ tone: "danger", title: text.createFailed });
+      return;
+    }
+    if (!result.ok) {
+      toast.show({
+        tone: "danger",
+        title: text.createFailed,
+        description: messages.scopedSpaces.errorMessage(result.errorCode),
+      });
+      return;
+    }
+    if (result.missing.length > 0) {
+      const names = new Intl.ListFormat(localeTag, { type: "conjunction" }).format(result.missing);
+      toast.show({ tone: "warning", title: text.templateMissingTitle, description: text.templateMissing(names) });
+    }
+    openSpace(result.spaceId);
+  }
+
   async function create() {
     if (choice === null || busy) return;
     setBusy(true);
     try {
+      if (template !== null) {
+        await createTemplate(template);
+        return;
+      }
       const attempt = await attemptCreateSpace(state, messages);
       if (attempt.kind === "nameError") {
         dispatch({ kind: "nameError", message: attempt.message });
@@ -145,18 +190,6 @@ export function FirstSpaceDialog({
       if (stepError !== null) {
         announceMessage(stepError);
         return;
-      }
-      if (template !== null) {
-        const missing = await applyFirstSpaceTemplate(
-          scopedSpaceQueryStore,
-          attempt.progress.spaceId,
-          template,
-          messages,
-        );
-        if (missing.length > 0) {
-          const names = new Intl.ListFormat(localeTag, { type: "conjunction" }).format(missing);
-          toast.show({ tone: "warning", title: text.channelsMissingTitle, description: text.channelsMissing(names) });
-        }
       }
       openSpace(attempt.progress.spaceId);
     } finally {
@@ -190,6 +223,7 @@ export function FirstSpaceDialog({
         }}
         onIconRemove={() => dispatch({ kind: "iconRemoved" })}
         onJoin={onJoin}
+        onImportTemplate={onImportTemplate}
         onImportDiscord={onImportDiscord}
         onCreate={() => void create()}
         onClose={() => {

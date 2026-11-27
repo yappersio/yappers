@@ -25,6 +25,14 @@ vi.mock("./ScopedJoinWithLinkDialog", async () => {
   };
 });
 
+vi.mock("../spaceTemplates/ImportSpaceTemplateDialog", async () => {
+  const { createElement } = await import("react");
+  return {
+    ImportSpaceTemplateDialog: ({ open }: { open: boolean }) =>
+      createElement("i", { "data-dialog": "template-import", "data-open": String(open) }),
+  };
+});
+
 vi.mock("./DiscordTemplateImportDialog", async () => {
   const { createElement } = await import("react");
   return {

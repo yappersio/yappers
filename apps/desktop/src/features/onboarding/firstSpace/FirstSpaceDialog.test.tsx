@@ -6,10 +6,10 @@ import { byRole } from "../../../test/markup";
 import { CREATE_SPACE_START } from "../../scopedSpaces/scopedCreateSpaceFlow";
 
 import { FirstSpaceDialogView } from "./FirstSpaceDialogView";
-import { firstSpaceTemplateOf } from "./firstRunModel";
+import { builtinSpaceTemplate } from "../../spaceTemplates/builtinSpaceTemplates";
 
 function render(step: "list" | "details" = "list") {
-  const template = step === "details" ? firstSpaceTemplateOf("gaming") : null;
+  const template = step === "details" ? builtinSpaceTemplate("en", "gaming") : null;
   return renderToStaticMarkup(
     <I18nProvider initialPreference="en" systemLanguages={["en"]}>
       <FirstSpaceDialogView
@@ -19,7 +19,7 @@ function render(step: "list" | "details" = "list") {
         step={step}
         choice={step === "details" ? "gaming" : null}
         template={template}
-        state={{ ...CREATE_SPACE_START, name: template === null ? "" : "Gaming" }}
+        state={{ ...CREATE_SPACE_START, name: template === null ? "" : template.name }}
         previewUrl={null}
         busy={false}
         onChooseTemplate={() => {}}

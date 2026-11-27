@@ -1,98 +1,15 @@
-// The first-run welcome's rules and starter templates (owner 2026-11-27), pure:
-// when Home offers "Create your first Space", when the dock pulses, and which
-// channels each client-side template makes. The names of a template are
-// catalog keys; `firstSpaceChannels` resolves them for the active language.
+// The first-run welcome's rules (owner 2026-11-27), pure: when Home offers
+// "Create your first Space" and when the dock pulses. The starter templates
+// themselves are the bundled v1 JSON files under `features/spaceTemplates`.
 
-import type { MessageCatalog } from "../../../i18n/types";
-
-export type FirstSpaceTemplateId = "gaming" | "friends" | "study" | "community" | "creators";
+export const FIRST_SPACE_TEMPLATE_IDS = ["gaming", "friends", "study", "community", "creators"] as const;
+export type FirstSpaceTemplateId = (typeof FIRST_SPACE_TEMPLATE_IDS)[number];
 
 /** The window's two panes: the list of choices, then the name and icon. */
 export type FirstSpaceStep = "list" | "details";
 
 /** What the person chose in the list. */
 export type FirstSpaceChoice = FirstSpaceTemplateId | "own";
-
-export type FirstSpaceChannelKind = "text" | "voice" | "announcement";
-
-/** One channel a starter template makes; `announcement` is a text channel members read only. */
-export interface FirstSpaceChannelSpec {
-  /** The catalog key under `firstSpace.channels`. */
-  readonly nameKey: keyof MessageCatalog["firstSpace"]["channels"];
-  readonly kind: FirstSpaceChannelKind;
-}
-
-export interface FirstSpaceTemplate {
-  readonly id: FirstSpaceTemplateId;
-  readonly channels: readonly FirstSpaceChannelSpec[];
-}
-
-/** The starter templates, in the order the window offers them. */
-export const FIRST_SPACE_TEMPLATES: readonly FirstSpaceTemplate[] = [
-  {
-    id: "gaming",
-    channels: [
-      { nameKey: "general", kind: "text" },
-      { nameKey: "clips", kind: "text" },
-      { nameKey: "lookingForGroup", kind: "text" },
-      { nameKey: "lobby", kind: "voice" },
-      { nameKey: "squad", kind: "voice" },
-    ],
-  },
-  {
-    id: "friends",
-    channels: [
-      { nameKey: "general", kind: "text" },
-      { nameKey: "memes", kind: "text" },
-      { nameKey: "plans", kind: "text" },
-      { nameKey: "hangout", kind: "voice" },
-    ],
-  },
-  {
-    id: "study",
-    channels: [
-      { nameKey: "general", kind: "text" },
-      { nameKey: "resources", kind: "text" },
-      { nameKey: "homeworkHelp", kind: "text" },
-      { nameKey: "studyRoom", kind: "voice" },
-    ],
-  },
-  {
-    id: "community",
-    channels: [
-      { nameKey: "welcome", kind: "announcement" },
-      { nameKey: "general", kind: "text" },
-      { nameKey: "announcements", kind: "text" },
-      { nameKey: "offTopic", kind: "text" },
-      { nameKey: "voice", kind: "voice" },
-    ],
-  },
-  {
-    id: "creators",
-    channels: [
-      { nameKey: "general", kind: "text" },
-      { nameKey: "showcase", kind: "text" },
-      { nameKey: "feedback", kind: "text" },
-      { nameKey: "stage", kind: "voice" },
-    ],
-  },
-];
-
-/** The template `id` names, else `null` (an unknown or stale value). */
-export function firstSpaceTemplateOf(id: string | null): FirstSpaceTemplate | null {
-  return FIRST_SPACE_TEMPLATES.find((template) => template.id === id) ?? null;
-}
-
-/** A template's channels with their names in `messages`' language. */
-export function firstSpaceChannels(
-  template: FirstSpaceTemplate,
-  messages: MessageCatalog,
-): readonly { name: string; kind: FirstSpaceChannelKind }[] {
-  return template.channels.map((channel) => ({
-    name: messages.firstSpace.channels[channel.nameKey],
-    kind: channel.kind,
-  }));
-}
 
 /** The facts that decide the Home window. */
 export interface FirstSpaceWelcomeFacts {

@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { enCatalog } from "../../../i18n/catalogs/en";
-
 import {
-  FIRST_SPACE_TEMPLATES,
-  firstSpaceChannels,
-  firstSpaceTemplateOf,
+  FIRST_SPACE_TEMPLATE_IDS,
   shouldPulseFriends,
   shouldPulseSpaces,
   shouldShowFirstSpaceWelcome,
@@ -52,46 +48,10 @@ describe("the two dock hints", () => {
   });
 });
 
-describe("starter templates", () => {
+describe("starter template list", () => {
   it("offers the five templates in the window's order", () => {
-    expect(FIRST_SPACE_TEMPLATES.map((template) => template.id)).toEqual([
+    expect(FIRST_SPACE_TEMPLATE_IDS).toEqual([
       "gaming", "friends", "study", "community", "creators",
     ]);
-  });
-
-  it("maps Gaming to its text and voice channels", () => {
-    const gaming = firstSpaceTemplateOf("gaming");
-    expect(gaming).not.toBeNull();
-    expect(firstSpaceChannels(gaming!, enCatalog).map((channel) => [channel.name, channel.kind])).toEqual([
-      ["general", "text"],
-      ["clips", "text"],
-      ["looking-for-group", "text"],
-      ["Lobby", "voice"],
-      ["Squad", "voice"],
-    ]);
-  });
-
-  it("maps Friends and Study group to their channels", () => {
-    expect(firstSpaceChannels(firstSpaceTemplateOf("friends")!, enCatalog).map((channel) => channel.name))
-      .toEqual(["general", "memes", "plans", "Hangout"]);
-    expect(firstSpaceChannels(firstSpaceTemplateOf("study")!, enCatalog).map((channel) => channel.name))
-      .toEqual(["general", "resources", "homework-help", "Study room"]);
-  });
-
-  it("makes Community's welcome read-only for members", () => {
-    const channels = firstSpaceChannels(firstSpaceTemplateOf("community")!, enCatalog);
-    expect(channels.map((channel) => [channel.name, channel.kind])).toEqual([
-      ["welcome", "announcement"],
-      ["general", "text"],
-      ["announcements", "text"],
-      ["off-topic", "text"],
-      ["Voice", "voice"],
-    ]);
-  });
-
-  it("maps Creators to its channels and rejects an unknown template", () => {
-    expect(firstSpaceChannels(firstSpaceTemplateOf("creators")!, enCatalog).map((channel) => channel.name))
-      .toEqual(["general", "showcase", "feedback", "Stage"]);
-    expect(firstSpaceTemplateOf("unknown")).toBeNull();
   });
 });

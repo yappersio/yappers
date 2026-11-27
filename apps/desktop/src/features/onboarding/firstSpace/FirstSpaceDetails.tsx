@@ -2,7 +2,7 @@
 // join, the template's channels and the optional icon. It is a real form, so
 // Enter creates and an IME composition's Enter never does.
 
-import { Eye, Globe2, Hash, PenLine, UsersRound, Volume2 } from "lucide-react";
+import { Globe2, Hash, MessageSquare, PenLine, UsersRound, Volume2 } from "lucide-react";
 import type { RefObject } from "react";
 
 import type { ScopedJoinPolicy } from "../../../bridge/scopedJoinBridge";
@@ -19,11 +19,8 @@ import {
 } from "../../scopedSpaces/scopedCreateSpaceFlow";
 import { ScopedSpaceIconPicker } from "../../scopedSpaces/ScopedSpaceIconPicker";
 
-import {
-  firstSpaceChannels,
-  type FirstSpaceChoice,
-  type FirstSpaceTemplate,
-} from "./firstRunModel";
+import type { SpaceTemplatePlan } from "../../spaceTemplates/format";
+import type { FirstSpaceChoice } from "./firstRunModel";
 
 const ADMISSION_ICON = { invite_only: PenLine, approval: UsersRound, open: Globe2 } as const;
 
@@ -43,7 +40,7 @@ export function FirstSpaceDetails({
 }: {
   formId: string;
   choice: FirstSpaceChoice | null;
-  template: FirstSpaceTemplate | null;
+  template: SpaceTemplatePlan | null;
   state: CreateSpaceState;
   previewUrl: string | null;
   busy: boolean;
@@ -57,7 +54,7 @@ export function FirstSpaceDetails({
   const { messages } = useI18n();
   const text = messages.firstSpace;
   const form = messages.createForms;
-  const channels = template === null ? [] : firstSpaceChannels(template, messages);
+  const channels = template?.channels ?? [];
   return (
     <form
       id={formId}
@@ -115,7 +112,7 @@ export function FirstSpaceDetails({
             className="hub-has-scope hub-scope-first-space hub-has-part hub-part-channel-list"
           >
             {channels.map((channel) => {
-              const Icon = channel.kind === "voice" ? Volume2 : channel.kind === "announcement" ? Eye : Hash;
+              const Icon = channel.kind === "voice" ? Volume2 : channel.kind === "forum" ? MessageSquare : Hash;
               return (
                 <li key={`${channel.kind}:${channel.name}`} data-type="caption"
                   data-scope="first-space" data-part="channel"
@@ -123,7 +120,7 @@ export function FirstSpaceDetails({
                 >
                   <Icon aria-hidden="true" size={14} />
                   <span>{channel.name}</span>
-                  {channel.kind === "announcement" && <span data-type="meta">{text.channelReadOnly}</span>}
+                  {channel.readOnlyFor.length > 0 && <span data-type="meta">{text.channelReadOnly}</span>}
                 </li>
               );
             })}

@@ -55,6 +55,7 @@ import { threadsMessages } from "./threads";
 import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
 import { sharedContentMessages } from "./sharedContent";
+import { spaceTemplatesMessages } from "./spaceTemplates";
 import { shellMessages } from "./shell";
 import { shortCodesMessages } from "./shortCodes";
 import { syncStatusMessages } from "./syncStatus";
@@ -124,6 +125,7 @@ export const esCatalog: MessageCatalog = isolateCatalog({
   iconPicker: iconPickerMessages,
   inviteFlow: inviteFlowMessages,
   viewer: viewerMessages,
+  spaceTemplates: spaceTemplatesMessages,
   shell: shellMessages,
   syncStatus: syncStatusMessages,
   spaceAdmin: spaceAdminMessages,

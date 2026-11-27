@@ -21,9 +21,9 @@ import "./firstSpaceMobile.css";
 import type {
   FirstSpaceChoice,
   FirstSpaceStep,
-  FirstSpaceTemplate,
   FirstSpaceTemplateId,
 } from "./firstRunModel";
+import type { SpaceTemplatePlan } from "../../spaceTemplates/format";
 
 /** The window as `step` shows it, presentational (the dialog holds the state). */
 export function FirstSpaceDialogView({
@@ -45,6 +45,7 @@ export function FirstSpaceDialogView({
   onIconPick,
   onIconRemove,
   onJoin,
+  onImportTemplate,
   onImportDiscord,
   onCreate,
   onClose,
@@ -53,7 +54,7 @@ export function FirstSpaceDialogView({
   firstRun?: boolean;
   step: FirstSpaceStep;
   choice: FirstSpaceChoice | null;
-  template: FirstSpaceTemplate | null;
+  template: SpaceTemplatePlan | null;
   state: CreateSpaceState;
   previewUrl: string | null;
   busy: boolean;
@@ -67,6 +68,7 @@ export function FirstSpaceDialogView({
   onIconPick(file: File): void;
   onIconRemove(): void;
   onJoin(): void;
+  onImportTemplate?(): void;
   onImportDiscord?(): void;
   onCreate(): void;
   onClose(): void;
@@ -155,6 +157,7 @@ export function FirstSpaceDialogView({
             firstRowRef={firstRowRef}
             onChooseOwn={onChooseOwn}
             onChooseTemplate={onChooseTemplate}
+            onImportTemplate={onImportTemplate}
             onImportDiscord={onImportDiscord}
           />
         )}

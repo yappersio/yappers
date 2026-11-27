@@ -8,7 +8,8 @@ import { ptBrCatalog } from "../../../i18n/catalogs/pt-BR";
 import { trCatalog } from "../../../i18n/catalogs/tr";
 import type { MessageCatalog } from "../../../i18n/types";
 
-import { FIRST_SPACE_TEMPLATES, firstSpaceChannels } from "./firstRunModel";
+import { FIRST_SPACE_TEMPLATE_IDS } from "./firstRunModel";
+import { builtinSpaceTemplate } from "../../spaceTemplates/builtinSpaceTemplates";
 
 const CATALOGS: readonly [string, MessageCatalog][] = [
   ["en", enCatalog],
@@ -49,10 +50,11 @@ describe("first-run copy in all six catalogs", () => {
       expect(text.pulseSpacesLine.length, locale).toBeGreaterThan(0);
       expect(text.pulseFriendsTitle.length, locale).toBeGreaterThan(0);
       expect(text.pulseFriendsLine.length, locale).toBeGreaterThan(0);
-      for (const template of FIRST_SPACE_TEMPLATES) {
-        expect(text.templates[template.id].length, `${locale}.${template.id}`).toBeGreaterThan(0);
-        for (const channel of firstSpaceChannels(template, catalog)) {
-          expect(channel.name.length, `${locale}.${template.id}.${channel.kind}`).toBeGreaterThan(0);
+      for (const id of FIRST_SPACE_TEMPLATE_IDS) {
+        expect(text.templates[id].length, `${locale}.${id}`).toBeGreaterThan(0);
+        const template = builtinSpaceTemplate(locale, id);
+        for (const channel of template.channels) {
+          expect(channel.name.length, `${locale}.${id}.${channel.kind}`).toBeGreaterThan(0);
         }
       }
     }

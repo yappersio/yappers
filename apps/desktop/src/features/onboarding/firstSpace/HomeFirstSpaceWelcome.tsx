@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { useHandoffComplete } from "../../../app/shell/HandoffCompleteContext";
 import { DiscordTemplateImportDialog } from "../../scopedSpaces/DiscordTemplateImportDialog";
 import { ScopedJoinWithLinkDialog } from "../../scopedSpaces/ScopedJoinWithLinkDialog";
+import { ImportSpaceTemplateDialog } from "../../spaceTemplates/ImportSpaceTemplateDialog";
 
 import { FirstSpaceDialog } from "./FirstSpaceDialog";
 import { useFirstRunFacts } from "./useFirstRun";
@@ -22,6 +23,7 @@ export function HomeFirstSpaceWelcome({ accountId }: { accountId: string }) {
   const [open, setOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
   const offered = useRef(false);
 
   useEffect(() => {
@@ -53,6 +55,11 @@ export function HomeFirstSpaceWelcome({ accountId }: { accountId: string }) {
           closeWelcome();
           setJoinOpen(true);
         }}
+        onImportTemplate={() => {
+          dismissWelcome();
+          closeWelcome();
+          setTemplateOpen(true);
+        }}
         onImportDiscord={() => {
           dismissWelcome();
           closeWelcome();
@@ -69,6 +76,11 @@ export function HomeFirstSpaceWelcome({ accountId }: { accountId: string }) {
         accountId={accountId}
         open={importOpen}
         onClose={() => setImportOpen(false)}
+      />
+      <ImportSpaceTemplateDialog
+        accountId={accountId}
+        open={templateOpen}
+        onClose={() => setTemplateOpen(false)}
       />
     </>
   );
