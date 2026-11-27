@@ -91,7 +91,14 @@ fetch() {
         -o "$2" "$1" || fail "download failed: $1"
 }
 
-printf 'Downloading %s for %s...\n' "$BINARY" "$target"
+printf 'Reading release version...\n'
+fetch "$base/VERSION" "$downloads/VERSION"
+version=$(tr -d '\r\n' < "$downloads/VERSION")
+version=${version#v}
+case "$version" in
+    ''|*[!0-9A-Za-z.+-]*) fail "release VERSION is missing or invalid" ;;
+esac
+printf 'Downloading %s %s for %s...\n' "$BINARY" "$version" "$target"
 fetch "$base/$asset" "$downloads/$asset"
 fetch "$base/$asset.sig" "$downloads/$asset.sig"
 
@@ -115,9 +122,15 @@ verify_with_openssl() {
         || fail "could not decode $asset.sig"
     openssl dgst -sha256 -binary -out "$downloads/$asset.sha256" "$downloads/$asset" \
         >/dev/null 2>&1 || fail "could not hash $asset"
-    # Releases sign the SHA-256 digest, not the whole file.
+    # Releases sign: prefix || version || target || SHA-256 digest.
+    {
+        printf 'yappers-server-update-v1\n'
+        printf '%s\n' "$version"
+        printf '%s\n' "$target"
+        cat "$downloads/$asset.sha256"
+    } > "$downloads/$asset.message" || fail "could not build the signed message"
     openssl pkeyutl -verify -pubin -inkey "$downloads/update-key.pem" -rawin \
-        -in "$downloads/$asset.sha256" -sigfile "$downloads/$asset.sig.bin" \
+        -in "$downloads/$asset.message" -sigfile "$downloads/$asset.sig.bin" \
         >/dev/null 2>&1 || fail "signature verification failed for $asset"
 }
 

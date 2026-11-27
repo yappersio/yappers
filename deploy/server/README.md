@@ -20,18 +20,48 @@ The crate's default release API is
 
 - `yappers-server-<target-triple>` (or `.exe` on Windows)
 - `yappers-server-<target-triple>[.exe].sig`
+- `VERSION`
 - `install.sh`
 - `yappers-server.service`
 - `yappers-server-update.service`
 - `yappers-server-update.timer`
 
-A `.sig` file is the base64 encoding of a 64-byte Ed25519 signature over the
-32-byte SHA-256 digest of the binary, not over the whole file. The updater
-crate verifies that signature before staging an update. `install.sh` verifies it
-with OpenSSL 3 when available; when OpenSSL 3 is missing, it installs the binary
-and prints that the first `yappers-server update --check` is responsible for
-signature verification. Install OpenSSL 3 if you want the installer itself to
-reject a bad download.
+`VERSION` contains the release version. A single leading `v` is stripped, so
+`v1.2.3` and `1.2.3` name the same release and the signed form is `1.2.3`. It
+must match the release tag after that same normalization.
+
+A `.sig` file is the base64 encoding of a 64-byte Ed25519 signature over this
+exact message:
+
+```text
+b"yappers-server-update-v1\n" || version || b"\n" || target || b"\n" || sha256(binary)
+```
+
+`version` is the normalized release version from `VERSION`, `target` is the
+exact target triple in the asset name, and `sha256(binary)` is the 32-byte
+digest of the binary. Binding both version and target prevents an older signed
+binary from being relabelled as a newer release, and prevents a signature made
+for one platform from being reused on another.
+
+To sign a release:
+
+```sh
+openssl dgst -sha256 -binary -out digest "$binary"
+{
+  printf 'yappers-server-update-v1\n'
+  printf '%s\n' "$VERSION"
+  printf '%s\n' "$TARGET"
+  cat digest
+} > signed-message
+openssl pkeyutl -sign -inkey release-key.pem -rawin -in signed-message -out signature.bin
+openssl base64 -A -in signature.bin -out "${binary}.sig"
+```
+
+The updater crate verifies that signature before staging an update. `install.sh`
+reads `VERSION`, builds the same message, and verifies it with OpenSSL 3 when
+available; when OpenSSL 3 is missing, it installs the binary and prints that the
+first `yappers-server update --check` is responsible for signature verification.
+Install OpenSSL 3 if you want the installer itself to reject a bad download.
 
 ## Install
 
