@@ -264,6 +264,7 @@ fn a_reply_resolves_its_target_once_held_and_mentions_only_the_answered_author()
             target_operation_id: lunch,
             state: ScopedReplyState::Missing,
             expression: None,
+            command: None,
         })
     );
 
@@ -407,6 +408,7 @@ fn a_reply_to_a_message_of_another_channel_is_refused_or_reads_missing() {
             target_operation_id: elsewhere,
             state: ScopedReplyState::Missing,
             expression: None,
+            command: None,
         })
     );
     assert!(matches!(
@@ -822,4 +824,95 @@ fn an_edit_below_the_after_cursor_gives_a_gap() {
             .is_none(),
         "an edit below the cursor asks for the newest page"
     );
+}
+
+/// A slash command (docs/design/bot-accounts.md, "Commands") travels as a message whose create
+/// carries the invocation beside its `/name …` text: the bot reads the invocation from the
+/// message view, and its reply names the command for a "used /roll" line. A command for an
+/// account that is no member, or whose text does not start with `/<name>`, is refused.
+#[test]
+fn a_slash_command_carries_its_invocation_and_a_reply_names_it() {
+    use hub_core::{
+        bot_commands::{
+            BotCommandName, BotInvocation, BotInvocationOption, BotOptionValue, TypedBotOptionValue,
+        },
+        bounded::BoundedVec,
+    };
+
+    let owner = TestAccount::create("bot-command-owner");
+    let member = TestAccount::create("bot-command-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 3_000);
+    let invocation = |bot: AccountId| BotInvocation {
+        bot,
+        name: BotCommandName::new("roll").expect("a name"),
+        options: BoundedVec::new(vec![BotInvocationOption {
+            name: BotCommandName::new("sides").expect("a name"),
+            value: BotOptionValue::new(&TypedBotOptionValue::Integer(20)).expect("a value"),
+        }])
+        .expect("one option"),
+    };
+    // The owner plays the bot here: a member runs its command.
+    let scoped = member.app.scoped_rooms();
+    let sent = scoped
+        .send_bot_command(
+            member.device(),
+            room_id,
+            channel_id,
+            None,
+            invocation(owner.account_id()),
+            "/roll sides:20",
+            3_100,
+        )
+        .expect("run the command");
+    let view = view_of(&member, room_id, channel_id, sent.operation_id);
+    assert_eq!(
+        view.bot_command.as_deref(),
+        Some(&invocation(owner.account_id()))
+    );
+
+    catch_up(&member, &owner, room_id, channel_id);
+    let read = view_of(&owner, room_id, channel_id, sent.operation_id);
+    assert_eq!(
+        read.bot_command.as_deref(),
+        Some(&invocation(owner.account_id()))
+    );
+    let reply = send(
+        &owner,
+        room_id,
+        channel_id,
+        "You rolled 7",
+        Some(sent.operation_id),
+        3_200,
+    );
+    assert_eq!(
+        view_of(&owner, room_id, channel_id, reply)
+            .reply_to
+            .and_then(|reply| reply.command),
+        Some("roll".to_owned())
+    );
+
+    assert!(matches!(
+        scoped.send_bot_command(
+            member.device(),
+            room_id,
+            channel_id,
+            None,
+            invocation(AccountId::from_bytes([0x55; 32])),
+            "/roll sides:20",
+            3_300,
+        ),
+        Err(ScopedRoomError::InvalidBotCommand)
+    ));
+    assert!(matches!(
+        scoped.send_bot_command(
+            member.device(),
+            room_id,
+            channel_id,
+            None,
+            invocation(owner.account_id()),
+            "/rolled sides:20",
+            3_400,
+        ),
+        Err(ScopedRoomError::InvalidBotCommand)
+    ));
 }

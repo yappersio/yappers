@@ -670,6 +670,41 @@ pub async fn set_automated_account(
     state.swarm_set_automated_account(automated).await
 }
 
+/// Publishes this bot's slash commands (docs/design/bot-accounts.md), as the bot runtime does
+/// through `hub_app::ProfileAuthoring::set_bot_commands`; `None` withdraws them.
+pub async fn set_bot_commands(
+    state: &DesktopState,
+    commands: Option<hub_core::bot_commands::BotCommandList>,
+) -> Result<(), DesktopStateError> {
+    state.swarm_set_bot_commands(commands).await
+}
+
+/// Runs the slash command `name` of `bot_account_id` in `channel_id` of `space_id`, as the
+/// composer's command form sends it.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_bot_command(
+    state: &DesktopState,
+    space_id: String,
+    channel_id: String,
+    bot_account_id: String,
+    name: String,
+    options: Vec<crate::state::ScopedBotOptionInput>,
+    text: String,
+) -> Result<(), DesktopStateError> {
+    state
+        .scoped_send_bot_command(
+            space_id,
+            channel_id,
+            None,
+            bot_account_id,
+            name,
+            options,
+            text,
+        )
+        .await
+        .map(|_| ())
+}
+
 /// `scoped_set_mirror_space` for `space_id`, as the settings switch sends it.
 pub async fn set_mirror_space(
     state: &DesktopState,

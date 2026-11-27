@@ -446,6 +446,21 @@ impl ScopedRoomUseCases {
                     ciphertext_bytes: u64::from(photo.bytes),
                 });
             }
+            // A bot's command list, named by its hash (docs/design/bot-accounts.md).
+            if let Some((content_id, commands)) = super::bot_commands::bot_commands_permit(
+                &self.app,
+                room_id,
+                peer_account_id,
+                origin_operation_id,
+                state,
+            )? {
+                return Ok(ScopedAttachmentPermitOutcome::Granted {
+                    channel_id: None,
+                    content_id,
+                    ciphertext_blob_hash: commands.hash,
+                    ciphertext_bytes: u64::from(commands.bytes),
+                });
+            }
             if let Some(sound) = state.space_sound(origin_operation_id) {
                 return self.resolve_space_sound_permit(room_id, peer_account_id, sound, state);
             }

@@ -217,6 +217,48 @@ pub async fn scoped_send_gif(
         .map_err(Into::into)
 }
 
+/// The slash commands a member of a Space answers (docs/design/bot-accounts.md), fetched
+/// first when this device lacks them.
+#[tauri::command]
+pub async fn scoped_bot_commands(
+    space_id: String,
+    account_id: String,
+    state: Active,
+) -> Result<crate::state::ScopedBotCommandsResponse, CommandError> {
+    state
+        .scoped_bot_commands(space_id, account_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// Runs a bot's slash command in a channel (or a thread of it) as one message: the structured
+/// invocation and its readable `/name …` text.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn scoped_send_bot_command(
+    space_id: String,
+    channel_id: String,
+    thread: Option<String>,
+    bot_account_id: String,
+    name: String,
+    options: Vec<crate::state::ScopedBotOptionInput>,
+    text: String,
+    state: Active,
+) -> Result<ScopedMessageSentResponse, CommandError> {
+    state
+        .scoped_send_bot_command(
+            space_id,
+            channel_id,
+            thread,
+            bot_account_id,
+            name,
+            options,
+            text,
+        )
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn scoped_edit_message(
     space_id: String,

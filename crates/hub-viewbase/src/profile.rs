@@ -58,6 +58,9 @@ pub struct ProfileReduction {
     /// Whether `profile`'s operation declares the account automated (a bot), kept outside the
     /// stored ProfileView shape like the banner.
     pub automated: bool,
+    /// The command list `profile`'s operation names (a bot's slash commands), kept outside the
+    /// stored ProfileView shape like the banner.
+    pub commands: Option<hub_core::bot_commands::BotCommandsRef>,
     pub heads: Vec<OperationId>,
     pub accepted: Vec<AcceptedProfileOperation>,
     pub buffered: Vec<BufferedProfileOperation>,
@@ -378,6 +381,9 @@ fn reduce_profile_iter<'a>(
     let automated = profile.as_ref().is_some_and(|selected| {
         profile_body(selected.operation_id, &indexed).ext.automated == Some(true)
     });
+    let commands = profile
+        .as_ref()
+        .and_then(|selected| profile_body(selected.operation_id, &indexed).ext.commands);
 
     Ok(ProfileReduction {
         account_id,
@@ -385,6 +391,7 @@ fn reduce_profile_iter<'a>(
         banner,
         small_avatar_ref,
         automated,
+        commands,
         heads,
         accepted,
         buffered,

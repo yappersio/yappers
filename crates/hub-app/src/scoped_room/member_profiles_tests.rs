@@ -2546,3 +2546,157 @@ async fn a_pending_profile_photo_is_advertised_by_a_real_session_without_a_revis
     assert_eq!(hydrated.unsigned.ext.photo, advertised.unsigned.ext.photo);
     peer.stop().await;
 }
+
+/// A bot's slash commands (docs/design/bot-accounts.md, "Commands") travel with its card by
+/// reference: once the joiner publishes a list, the owner's list of members names it, reads
+/// it as not downloaded until it fetches it, and the joiner's device serves it to a member and
+/// to no one else; the joiner reads its own. Withdrawing the list clears the reference.
+#[tokio::test(start_paused = true)]
+async fn a_bot_s_command_list_travels_by_reference_and_is_served_to_members() {
+    use hub_core::{
+        bot_commands::{
+            BotCommand, BotCommandExt, BotCommandList, BotCommandListExt, BotCommandName,
+        },
+        bounded::{BoundedString, BoundedVec},
+    };
+
+    let owner = TestAccount::create("bot-commands-owner", "Owner").await;
+    let joiner = TestAccount::create("bot-commands-joiner", "Helper").await;
+    let (room_id, ticket) = space_inviting(&owner, &joiner);
+    let (owner_id, joiner_id) = (owner.account_id(), joiner.account_id());
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (76, 77)).await;
+    let named = || name_of(&owner, room_id, joiner_id).as_deref() == Some("Helper");
+    assert!(
+        eventually(LIVE_BOUND, named).await,
+        "the owner never named the joiner"
+    );
+
+    let list = BotCommandList {
+        version: WireVersion::new(),
+        commands: BoundedVec::new(vec![BotCommand {
+            name: BotCommandName::new("ping").expect("a name"),
+            description: BoundedString::new("Answers pong".to_owned()).expect("a description"),
+            options: BoundedVec::default(),
+            ext: BotCommandExt::default(),
+        }])
+        .expect("one command"),
+        ext: BotCommandListExt::default(),
+    };
+    let (_, reference) = list.reference().expect("encode the list");
+    joiner
+        .app
+        .profile_authoring()
+        .set_bot_commands(&joiner.device, Some(&list), 3_000)
+        .expect("publish the commands");
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    let referenced = || {
+        owner
+            .app
+            .scoped_rooms()
+            .bot_commands_reference(room_id, joiner_id)
+            .ok()
+            .flatten()
+            .map(|held| held.commands)
+            == Some(reference)
+    };
+    assert!(
+        eventually(LIVE_BOUND, referenced).await,
+        "the owner never saw the joiner's command list reference"
+    );
+
+    let owner_blobs = FilesystemBlobStore::load(owner._dir.path().join("blobs"))
+        .await
+        .expect("load the owner's blob store");
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .bot_commands(&owner_blobs, room_id, joiner_id)
+            .await
+            .expect("read the commands"),
+        super::ScopedBotCommands::NotDownloaded
+    );
+    let joiner_blobs = FilesystemBlobStore::load(joiner._dir.path().join("blobs"))
+        .await
+        .expect("load the joiner's blob store");
+    super::custody_own_bot_commands(&joiner.app, &joiner_blobs)
+        .await
+        .expect("keep the joiner's list");
+    let held = joiner
+        .app
+        .scoped_rooms()
+        .bot_commands_reference(room_id, joiner_id)
+        .expect("read the own reference")
+        .expect("the joiner names a list");
+    assert!(held.available, "the joiner's device holds its list");
+    let permit = |peer: AccountId| {
+        joiner
+            .app
+            .scoped_rooms()
+            .resolve_scoped_attachment_permit(room_id, peer, held.origin_operation_id(), None)
+            .expect("decide a permit")
+    };
+    assert!(
+        matches!(
+            permit(owner_id),
+            ScopedAttachmentPermitOutcome::Granted { content_id, .. }
+                if content_id == held.content_id
+        ),
+        "a member is granted the list"
+    );
+    assert!(
+        matches!(
+            permit(AccountId::from_bytes([0x77; 32])),
+            ScopedAttachmentPermitOutcome::Refused(_)
+        ),
+        "an account that is no member is refused"
+    );
+    assert_eq!(
+        joiner
+            .app
+            .scoped_rooms()
+            .bot_commands(&joiner_blobs, room_id, joiner_id)
+            .await
+            .expect("read the own list"),
+        super::ScopedBotCommands::List(list)
+    );
+
+    joiner
+        .app
+        .profile_authoring()
+        .set_bot_commands(&joiner.device, None, 4_000)
+        .expect("withdraw the commands");
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    let cleared = || {
+        owner
+            .app
+            .scoped_rooms()
+            .bot_commands_reference(room_id, joiner_id)
+            .ok()
+            .flatten()
+            .is_none()
+    };
+    assert!(
+        eventually(LIVE_BOUND, cleared).await,
+        "the owner kept a withdrawn command list"
+    );
+
+    owner_blobs
+        .shutdown()
+        .await
+        .expect("close the owner's blobs");
+    joiner_blobs
+        .shutdown()
+        .await
+        .expect("close the joiner's blobs");
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
+}

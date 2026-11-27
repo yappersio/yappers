@@ -1,4 +1,5 @@
 use hub_core::{
+    bot_commands::{BotCommandList, BotCommandsRef},
     bounded::LimitError,
     codec::{CanonicalWireError, encode_canonical_body},
     domain::{
@@ -99,7 +100,7 @@ impl<'app> ProfileAuthoring<'app> {
             inspect_small_avatar(avatar.as_slice())
                 .map_err(ProfileAuthoringError::InvalidAvatar)?;
         }
-        self.write(device, &update, None, created_at_ms)
+        self.write(device, &update, None, None, created_at_ms)
     }
 
     /// Declares the local account automated (a bot, `automated` true) or a person: the next
@@ -128,7 +129,46 @@ impl<'app> ProfileAuthoring<'app> {
             banner: ProfileBannerUpdate::Keep,
             automated: Some(automated),
         };
-        self.write(device, &update, None, created_at_ms)
+        self.write(device, &update, None, None, created_at_ms)
+    }
+
+    /// Publishes the local account's slash commands (docs/design/bot-accounts.md, "Commands"):
+    /// keeps `commands`' canonical bytes on this device, where its devices serve them to
+    /// members who fetch them by hash, and writes the next profile revision naming them, with
+    /// everything else kept. `None` withdraws the commands. Nothing is written when the profile
+    /// already names the same list. The bot runtime calls this when its command set changes.
+    pub fn set_bot_commands(
+        &self,
+        device: &DeviceKeyBundle,
+        commands: Option<&BotCommandList>,
+        created_at_ms: u64,
+    ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(ProfileAuthoringError::AccountNotInitialized)?
+            .account_id();
+        let reference = match commands {
+            Some(list) => {
+                let (bytes, reference) = list.reference()?;
+                crate::bot_command_files::keep(self.app, account_id, &reference, &bytes)
+                    .map_err(ProfileAuthoringError::CommandFile)?;
+                Some(reference)
+            }
+            None => None,
+        };
+        let view = self.app.current_view(account_id)?;
+        let profile = view.profile().ok_or(ProfileAuthoringError::NoProfile)?;
+        let update = ProfileUpdate {
+            display_name: profile.display_name.clone(),
+            about: profile.about.clone(),
+            status: profile.status.clone(),
+            avatar: ProfileAvatarUpdate::Keep,
+            banner: ProfileBannerUpdate::Keep,
+            automated: None,
+        };
+        self.write(device, &update, None, Some(reference), created_at_ms)
     }
 
     /// P-ACCOUNT-LOG AL6 B2: writes `lost`, an edit of this device that lost to a concurrent
@@ -156,15 +196,23 @@ impl<'app> ProfileAuthoring<'app> {
                 .map_or(ProfileBannerUpdate::Remove, ProfileBannerUpdate::Set),
             automated: Some(lost.ext.automated == Some(true)),
         };
-        self.write(device, &update, reference, created_at_ms)
+        self.write(
+            device,
+            &update,
+            reference,
+            Some(lost.ext.commands),
+            created_at_ms,
+        )
     }
 
-    /// `reference`, when set, is the photo reference to write in place of `update.avatar`.
+    /// `reference`, when set, is the photo reference to write in place of `update.avatar`;
+    /// `commands`, when set, the command list reference to write (`None` keeps the current one).
     fn write(
         &self,
         device: &DeviceKeyBundle,
         update: &ProfileUpdate,
         reference: Option<Option<ProfileAvatarBlobRef>>,
+        commands: Option<Option<BotCommandsRef>>,
         created_at_ms: u64,
     ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
         let identity = self
@@ -210,7 +258,9 @@ impl<'app> ProfileAuthoring<'app> {
                 (None, ProfileAvatarUpdate::Keep) => reduction.profile().small_avatar_ref,
                 (None, ProfileAvatarUpdate::Remove) => None,
             };
+            let commands = commands.unwrap_or(reduction.profile().commands);
             if let Some(profile) = reduction.profile().profile.as_ref()
+                && commands == reduction.profile().commands
                 && profile_matches(
                     profile,
                     reduction.profile().banner.as_ref(),
@@ -236,6 +286,7 @@ impl<'app> ProfileAuthoring<'app> {
                 reduction.profile(),
                 update,
                 small_avatar_ref,
+                commands,
                 created_at_ms,
             )?;
             let local = &operation;
@@ -413,6 +464,7 @@ fn build_operation(
     reduction: &hub_viewbase::ProfileReduction,
     update: &ProfileUpdate,
     small_avatar_ref: Option<ProfileAvatarBlobRef>,
+    commands: Option<BotCommandsRef>,
     created_at_ms: u64,
 ) -> Result<hub_core::governance::SignedOp, ProfileAuthoringError> {
     let revision = reduction
@@ -445,6 +497,7 @@ fn build_operation(
                 .automated
                 .unwrap_or(reduction.automated)
                 .then_some(true),
+            commands,
             ..ProfileSetExt::default()
         },
     };
@@ -488,6 +541,8 @@ pub enum ProfileAuthoringError {
     AccountNotInitialized,
     #[error("the local account has no profile yet")]
     NoProfile,
+    #[error("the command list could not be kept on this device")]
+    CommandFile(#[source] std::io::Error),
     /// Test round 1, T9: the photo to set is no small avatar.
     #[error("profile photo is no small avatar")]
     InvalidAvatar(SmallAvatarError),

@@ -354,10 +354,12 @@ pub use scoped_presence_scale::{
     ScopedSpaceMembersPageResponse,
 };
 mod discord_template_build;
+mod scoped_bot_commands;
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_space_sounds;
 mod scoped_threads;
+pub use scoped_bot_commands::{ScopedBotCommandsResponse, ScopedBotOptionInput};
 pub use scoped_threads::{
     ScopedForumTagsDto, ScopedSidebarThreadsDto, ScopedThreadStartedResponse,
     ScopedThreadSummaryDto, ScopedThreadUpdateInput,
@@ -1413,6 +1415,7 @@ fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateErro
     let reason = match &error {
         ProfileAuthoringError::AccountNotInitialized => "account_not_initialized",
         ProfileAuthoringError::NoProfile => "no_profile",
+        ProfileAuthoringError::CommandFile(_) => "bot_commands_unavailable",
         ProfileAuthoringError::InvalidAvatar(_) => "invalid_avatar",
         ProfileAuthoringError::LocalDeviceMismatch => "local_device_mismatch",
         ProfileAuthoringError::LocalDeviceInactive => "local_device_inactive",
