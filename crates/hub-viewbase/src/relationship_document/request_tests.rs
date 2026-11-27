@@ -49,3 +49,100 @@ fn request_nodes_hit_event_count_and_byte_caps_without_charging_duplicates() {
         assert_eq!(doc.metrics().freeze_count, 0);
     }
 }
+
+/// Two siblings that admitted different renewals of one stranger's request converge, through
+/// ordinary Automerge sync, on byte-identical history holding only the latest request; an older
+/// request merged in later is dropped again and never comes back.
+#[test]
+fn pending_inbound_restart_converges_siblings_on_the_latest_request() {
+    let owner = AccountId::from_bytes([1; 32]);
+    let peer = AccountId::from_bytes([2; 32]);
+    let descriptor = RelationshipDocumentIdBody {
+        version: hub_core::wire::WireVersion::new(),
+        owner_account: owner,
+        peer_account: peer,
+        generation: 1,
+    };
+    let renewal = |marker: u8, created_at: u64| {
+        let mut request = fixture::request(peer, owner, ManifestId::from_bytes([3; 32]));
+        request.request_id = [marker; 16];
+        request.created_at = created_at;
+        RelationshipDocumentRecord::mailbox_request(&request).unwrap()
+    };
+    let (first, second, third) = (renewal(31, 10), renewal(32, 20), renewal(33, 30));
+    let mut left = RelationshipDocument::new(descriptor.clone()).unwrap();
+    left.apply_records(&[first.clone(), second.clone()])
+        .unwrap();
+    assert!(left.restart_pending_inbound().unwrap());
+    assert_eq!(left.records().unwrap(), vec![second.clone()]);
+    let mut right = RelationshipDocument::new(descriptor.clone()).unwrap();
+    right
+        .apply_records(&[first.clone(), third.clone()])
+        .unwrap();
+    assert!(right.restart_pending_inbound().unwrap());
+
+    let (mut left_state, mut right_state) = (State::new(), State::new());
+    settle(&mut left, &mut left_state, &mut right, &mut right_state);
+    assert_eq!(left.records().unwrap(), vec![third.clone()]);
+    assert_eq!(left.save().unwrap(), right.save().unwrap());
+    assert_eq!(left.metrics().change_count, 1);
+
+    // The next renewal restarts one side, which drops the point both last shared; the kept
+    // sync states still settle on it rather than resetting each other forever.
+    let fourth = renewal(35, 40);
+    right.apply_record(&fourth).unwrap();
+    assert!(right.restart_pending_inbound().unwrap());
+    settle(&mut left, &mut left_state, &mut right, &mut right_state);
+    assert_eq!(left.records().unwrap(), vec![fourth.clone()]);
+    assert_eq!(left.save().unwrap(), right.save().unwrap());
+
+    // A late sibling still holding the first request merges it in; the restart drops it again.
+    let mut stale = RelationshipDocument::new(descriptor.clone()).unwrap();
+    stale.apply_record(&first).unwrap();
+    let before = left.save().unwrap();
+    let mut late = left.fork_candidate();
+    late.document.merge(&mut stale.document).unwrap();
+    assert!(late.restart_pending_inbound().unwrap());
+    assert_eq!(late.save().unwrap(), before);
+
+    // Any other history -- here an own request -- is ordinary append-only history.
+    let mut own = fixture::request(owner, peer, ManifestId::from_bytes([4; 32]));
+    own.request_id = [34; 16];
+    let mut mixed = RelationshipDocument::new(descriptor).unwrap();
+    mixed
+        .apply_records(&[
+            first,
+            third,
+            RelationshipDocumentRecord::mailbox_request(&own).unwrap(),
+        ])
+        .unwrap();
+    assert!(!mixed.restart_pending_inbound().unwrap());
+    assert_eq!(mixed.records().unwrap().len(), 3);
+}
+
+/// Runs Automerge sync between two siblings, restarting each after every turn, until neither
+/// has a message left.
+fn settle(
+    left: &mut RelationshipDocument,
+    left_state: &mut State,
+    right: &mut RelationshipDocument,
+    right_state: &mut State,
+) {
+    for _ in 0..16 {
+        let mut sent = false;
+        if let Some(message) = left.generate_sync_message(left_state) {
+            right.receive_sync_message(right_state, message).unwrap();
+            right.restart_pending_inbound().unwrap();
+            sent = true;
+        }
+        if let Some(message) = right.generate_sync_message(right_state) {
+            left.receive_sync_message(left_state, message).unwrap();
+            left.restart_pending_inbound().unwrap();
+            sent = true;
+        }
+        if !sent {
+            return;
+        }
+    }
+    panic!("sync never settles");
+}
