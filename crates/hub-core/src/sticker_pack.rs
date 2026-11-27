@@ -15,9 +15,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalShapeError, CanonicalWireError, OpaqueExtensions, encode_canonical_body},
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        WireBody, encode_canonical_body, private,
+    },
     ids::{AccountId, DeviceId},
+    limits::FRAME_EXTENSION_BYTES,
+    message::MessageType,
     sticker::{STICKER_MAX_BYTES, STICKER_MAX_DIMENSION, StickerPackId, StickerTitle},
     wire::{Ed25519Signature, WireVersion},
 };
@@ -213,3 +218,99 @@ crate::codec::canonical_body!(
     StickerPackManifest::validate_shape => sticker_pack_shape_error;
     nested = |value: &StickerPackManifest| crate::codec::validate_nested_body(&value.unsigned)
 );
+
+/// What a public pack item request asks for. An open kind: a code this
+/// build does not know is refused as unknown, never malformed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerPackItemKind(pub u16);
+
+impl StickerPackItemKind {
+    /// A signed manifest, by BLAKE3 of its canonical bytes.
+    pub const MANIFEST: Self = Self(1);
+    /// A sticker's canonical WebP, by its sticker id.
+    pub const STICKER: Self = Self(2);
+}
+
+/// The largest item a holder serves: a manifest or a sticker.
+pub const STICKER_PACK_ITEM_MAX_BYTES: usize =
+    if STICKER_PACK_MANIFEST_BYTES > STICKER_MAX_BYTES as usize {
+        STICKER_PACK_MANIFEST_BYTES
+    } else {
+        STICKER_MAX_BYTES as usize
+    };
+
+/// The request's worst case: version (1), kind (3), hash (32) and the
+/// extension region.
+pub const STICKER_PACK_REQUEST_BODY_BYTES: usize = 1 + 3 + 32 + FRAME_EXTENSION_BYTES;
+/// The response's worst case: version (1), the item (1 + 3-byte varint +
+/// the item) and the extension region.
+pub const STICKER_PACK_RESPONSE_BODY_BYTES: usize =
+    1 + 1 + 3 + STICKER_PACK_ITEM_MAX_BYTES + FRAME_EXTENSION_BYTES;
+
+/// One public pack item, asked by its hash alone: the request names no
+/// conversation, Space or sender.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerPackRequest {
+    pub version: WireVersion,
+    pub kind: StickerPackItemKind,
+    pub hash: [u8; 32],
+    pub ext: OpaqueExtensions,
+}
+
+/// The item's bytes when the holder serves it, else none. The requester
+/// re-hashes them; nothing here is trusted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerPackResponse {
+    pub version: WireVersion,
+    pub item: Option<BoundedBytes<STICKER_PACK_ITEM_MAX_BYTES>>,
+    pub ext: OpaqueExtensions,
+}
+
+impl private::Sealed for StickerPackRequest {}
+impl CanonicalBody for StickerPackRequest {
+    const BODY_NAME: &'static str = "sticker-pack-request-v1";
+    const MAX_BODY_BYTES: usize = STICKER_PACK_REQUEST_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.kind != StickerPackItemKind::MANIFEST && self.kind != StickerPackItemKind::STICKER {
+            return Err(CanonicalShapeError::unknown(self.kind.0));
+        }
+        if self.hash == [0; 32] {
+            return Err(CanonicalShapeError::new(
+                "sticker pack request names no item",
+            ));
+        }
+        Ok(())
+    }
+}
+impl WireBody for StickerPackRequest {
+    const MESSAGE_TYPE: MessageType = MessageType::StickerPackRequest;
+}
+
+impl private::Sealed for StickerPackResponse {}
+impl CanonicalBody for StickerPackResponse {
+    const BODY_NAME: &'static str = "sticker-pack-response-v1";
+    const MAX_BODY_BYTES: usize = STICKER_PACK_RESPONSE_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self
+            .item
+            .as_ref()
+            .is_some_and(|item| item.as_slice().is_empty())
+        {
+            return Err(CanonicalShapeError::new(
+                "sticker pack response item is empty",
+            ));
+        }
+        Ok(())
+    }
+}
+impl WireBody for StickerPackResponse {
+    const MESSAGE_TYPE: MessageType = MessageType::StickerPackResponse;
+}

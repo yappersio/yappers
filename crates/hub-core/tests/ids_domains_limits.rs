@@ -101,10 +101,18 @@ fn message_codes_are_explicit_and_closed() {
         MessageType::from_code(0x002e),
         Some(MessageType::DmAppRealtime)
     );
-    assert_eq!(MessageType::from_code(0x002f), None);
+    assert_eq!(
+        MessageType::from_code(0x002f),
+        Some(MessageType::StickerPackRequest)
+    );
+    assert_eq!(
+        MessageType::from_code(0x0030),
+        Some(MessageType::StickerPackResponse)
+    );
+    assert_eq!(MessageType::from_code(0x0031), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x2f];
+    let invalid_postcard_code = [0x31];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 
     // The retired message types' codes are reserved: no type holds one, and a frame naming one is

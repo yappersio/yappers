@@ -1979,5 +1979,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::ProfilePhotoResponse => {
             crate::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES
         }
+        MessageType::StickerPackRequest => crate::sticker_pack::STICKER_PACK_REQUEST_BODY_BYTES,
+        MessageType::StickerPackResponse => crate::sticker_pack::STICKER_PACK_RESPONSE_BODY_BYTES,
     }
 }

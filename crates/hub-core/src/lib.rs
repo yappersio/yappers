@@ -172,6 +172,8 @@ pub const ALPN_DM_HISTORY: &[u8] = b"/hub/dm-history/1";
 /// #182: an approved DM-history share from one of a friend's devices (`dm_history_share`).
 pub const ALPN_DM_HISTORY_SHARE: &[u8] = b"/hub/dm-history-share/1";
 pub const ALPN_PROFILE_PHOTO: &[u8] = b"/hub/profile-photo/1";
+/// Stickers: public sticker pack items (manifests and stickers) by hash.
+pub const ALPN_STICKER_PACK: &[u8] = b"/hub/sticker-pack/1";
 pub const ALPN_ACCOUNT_BACKUP: &[u8] = b"/hub/account-backup/1";
 
 /// ALPNs of retired protocols: never registered, so a connection naming one fails its handshake,
