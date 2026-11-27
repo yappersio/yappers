@@ -17,7 +17,7 @@ struct Lights {
   orbit: array<vec4f, 8>,
   color: array<vec4f, 8>,
   sparks: array<vec4f, 16>,
-  gates: array<vec4f, 2>,
+  gates: array<vec4f, 4>,
 }
 @group(0) @binding(3) var<uniform> lights: Lights;
 

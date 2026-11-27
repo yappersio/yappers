@@ -29,6 +29,7 @@ import {
   type LookUniform,
 } from "./pipeline";
 import { createDust, type Dust } from "./dust";
+import { placeOrbitLabels, type OrbitLabelPlacement } from "../orbitLabels";
 import {
   createRadiance,
   destroyRadiance,
@@ -66,18 +67,48 @@ function rgb(css: string, alpha = 1): Vec4 {
 
 const scale = (c: Vec4, k: number, a: number): Vec4 => [c[0] * k, c[1] * k, c[2] * k, a];
 
+const mix = (a: Vec4, b: Vec4, t: number): Vec4 =>
+  [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t];
+const black = (color: Vec4): Vec4 => scale(color, 0.035, 1);
+
 function lookUniform(style: OrbitStyle, palette: OrbitPalette): LookUniform {
-  const core = rgb(palette.core), accent = rgb(palette.accent);
-  if (style === "wire") {
-    return { inner: scale(accent, 0.35, 0.18), outer: scale(accent, 0.1, 0.07), base: scale(accent, 0.9, 1),
-      emberA: scale(accent, 0.45, 0.4), emberB: scale(accent, 0.18, 0.18), lift: accent, crt: 1, sky: [0, 0, 0, 0] };
+  const accent = rgb(palette.accent), info = rgb(palette.info), warning = rgb(palette.warning);
+  const paper = rgb(palette.paper), ink = rgb(palette.ink), text = rgb(palette.text);
+  if (style === "relay") {
+    return { inner: scale(accent, 0.5, 0.6), outer: scale(accent, 0.15, 0.3), base: scale(accent, 0.55, 1),
+      emberA: scale(accent, 0.7, 0.6), emberB: scale(accent, 0.2, 0.2), lift: accent,
+      paper: black(accent), ink: accent, warm: accent, crt: 0.9, sky: [0, 0, 0, 0],
+      mode: 1, bloom: 0.22, pixel: 0 };
   }
-  if (style === "soft") {
-    return { inner: scale(core, 0.55, 0.26), outer: scale(core, 0.22, 0.12), base: [0.95, 0.95, 1, 1],
-      emberA: scale(core, 0.9, 0.6), emberB: scale(core, 0.45, 0.25), lift: core, crt: 0, sky: [0.16, 0.3, 0.52, 1] };
+  if (style === "terminal") {
+    return { inner: mix(paper, ink, 0.2), outer: mix(paper, ink, 0.09), base: ink,
+      emberA: mix(paper, ink, 0.55), emberB: mix(paper, ink, 0.3), lift: ink,
+      paper, ink, warm: ink, crt: 0.25, sky: paper, mode: 2, bloom: 0.08, pixel: 0 };
   }
-  return { inner: scale(core, 0.4, 0.22), outer: scale(core, 0.12, 0.09), base: [0.75, 0.83, 1, 1],
-    emberA: scale(core, 0.75, 0.55), emberB: scale(core, 0.3, 0.22), lift: core, crt: 0.6, sky: [0.05, 0.02, 0.12, 1] };
+  if (style === "night") {
+    return { inner: accent, outer: info, base: text, emberA: scale(accent, 0.9, 0.45),
+      emberB: scale(info, 0.7, 0.25), lift: info, paper: black(info), ink: accent, warm: warning,
+      crt: 0.12, sky: scale(info, 0.16, 1), mode: 3, bloom: 0.8, pixel: 0 };
+  }
+  if (style === "lens") {
+    return { inner: info, outer: accent, base: text, emberA: scale(info, 0.9, 0.4),
+      emberB: scale(accent, 0.6, 0.25), lift: info, paper: black(info), ink: info, warm: warning,
+      crt: 0.04, sky: scale(info, 0.2, 1), mode: 4, bloom: 0.85, pixel: 0 };
+  }
+  if (style === "sky") {
+    return { inner: info, outer: warning, base: text, emberA: scale(warning, 0.9, 0.7),
+      emberB: scale(info, 0.7, 0.35), lift: warning, paper: text, ink: info, warm: scale(warning, 0.6, 1),
+      crt: 0, sky: scale(info, 0.55, 0.2), mode: 5, bloom: 0.35, pixel: 0 };
+  }
+  if (style === "horizon") {
+    return { inner: warning, outer: accent, base: text, emberA: scale(warning, 0.9, 0.75),
+      emberB: scale(accent, 0.6, 0.35), lift: warning, paper, ink: info,
+      warm: scale(warning, 0.75, 1), crt: 0, sky: scale(info, 0.35, 0.2), mode: 6, bloom: 0.5, pixel: 0 };
+  }
+  return { inner: accent, outer: info, base: text, emberA: scale(accent, 0.9, 0.7),
+    emberB: scale(info, 0.7, 0.4), lift: accent, paper, ink: accent,
+    warm: warning, crt: 0, sky: scale(info, 0.22, 1), mode: 7, bloom: 0.2, pixel: 1 };
 }
 
 interface Light {
@@ -109,6 +140,7 @@ export interface GpuOrbitOptions {
 export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, options: GpuOrbitOptions): OrbitScene {
   let disposed = false;
   let style = options.style, palette = options.palette;
+  let look = lookUniform(style, palette);
   const { text } = options;
   let gpu: Gpu | undefined;
   let canvasSurface: Surface | undefined;
@@ -144,7 +176,7 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     const relayColour = rgb(palette.relay);
     return {
       count: lights.length,
-      crt: 0,
+      crt: look.mode,
       pad: [0, 0],
       ember: scale(rgb(palette.core), 1.4, 1),
       relay: relayColour,
@@ -161,13 +193,14 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     };
   };
   const push = () => {
-    if (effects === undefined) return;
+    if (disposed || effects === undefined) return;
     const value = uniform();
     setLights(effects, value);
     if (radiance !== undefined) setRadianceLights(radiance, value);
   };
 
   const setModel = (next: OrbitModel) => {
+    if (disposed) return;
     model = next;
     coreLabel.textContent = next.youLabel;
     for (const light of lights) light.label.remove();
@@ -202,7 +235,7 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
   };
 
   const packet = (nodeId: string, direction: "in" | "out") => {
-    if (options.reducedMotion) return;
+    if (disposed || options.reducedMotion) return;
     const index = lights.findIndex((light) => light.node.id === nodeId);
     if (index < 0 || lights[index]!.node.path === "offline") return;
     const node = lights[index]!.node;
@@ -212,11 +245,15 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     push();
   };
 
-  const place = (element: HTMLElement, p: readonly [number, number, number], width: number, height: number, lift = 0) => {
+  const screen = (p: readonly [number, number, number], width: number, height: number, lift = 0) => {
     const px = toPx(p);
     const aspect = width / height;
     const x = (px[0] / (HALF_HEIGHT_PX * aspect) + 1) / 2 * width;
     const y = (1 - (px[1] + lift) / HALF_HEIGHT_PX) / 2 * height;
+    return [x, y] as const;
+  };
+  const place = (element: HTMLElement, p: readonly [number, number, number], width: number, height: number, lift = 0) => {
+    const [x, y] = screen(p, width, height, lift);
     element.style.transform = `translate(${x}px, ${y}px) translate(-50%, 10px)`;
     return [x, y] as const;
   };
@@ -304,7 +341,7 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     effects.stars.set({ particles: dustBuffer });
     dust.setLightField(radiance.irradiance.color.view);
     setBindings(effects, targets, radiance);
-    setLook(effects, lookUniform(style, palette));
+    setLook(effects, look);
     push();
     await Promise.all([prewarm(effects, targets, canvasSurface), prewarmRadiance(radiance)]);
     if (disposed) return;
@@ -324,8 +361,19 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
       pointer = [pointer[0] + (pointerTarget[0] - pointer[0]) * 0.06, pointer[1] + (pointerTarget[1] - pointer[1]) * 0.06];
       setPointer(effects, pointer);
       renderChain(frame, effects, targets, canvasSurface, scene, radiance);
-      for (const light of lights) place(light.label, head(light.orbit, time), width, height);
-      model?.relays.slice(0, GATES.length).forEach((_, i) => { const label = gateLabels[i]; if (label) place(label, GATES[i]!, width, height); });
+      const placements: OrbitLabelPlacement[] = [];
+      for (const light of lights) {
+        const [x, y] = screen(head(light.orbit, time), width, height);
+        placements.push({ element: light.label, x, y });
+      }
+      model?.relays.slice(0, GATES.length).forEach((_, i) => {
+        const label = gateLabels[i];
+        if (label) {
+          const [x, y] = screen(GATES[i]!, width, height);
+          placements.push({ element: label, x, y });
+        }
+      });
+      placeOrbitLabels(placements, width, height);
       place(coreLabel, [0, 0, 3.2], width, height, 70);
     });
   };
@@ -339,7 +387,8 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     setModel,
     setStyle(nextStyle, nextPalette) {
       style = nextStyle; palette = nextPalette;
-      if (effects !== undefined) setLook(effects, lookUniform(style, palette));
+      look = lookUniform(style, palette);
+      if (effects !== undefined) setLook(effects, look);
       push();
     },
     packet,

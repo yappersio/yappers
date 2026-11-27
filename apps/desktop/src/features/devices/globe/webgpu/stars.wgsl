@@ -1,4 +1,4 @@
-// Motes from the TypeGPU simulation buffer vgpu wraps for rendering. This
+// Dust from the TypeGPU simulation buffer vgpu wraps for rendering. This
 // struct matches TypeGPU's 48-byte Particle layout.
 struct Particle {
   position: vec2f,
@@ -13,6 +13,11 @@ struct Params {
   aspect: f32,
   pad: vec2f,
   base: vec4f,
+  ink: vec4f,
+  paper: vec4f,
+  mode: f32,
+  pad2: f32,
+  pad3: f32,
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
@@ -37,8 +42,11 @@ struct VertexOut {
   );
   let corner = quad[vertex];
   let mote = particles[instance];
+  let mode = u32(params.mode + 0.5);
 
-  let radius = 0.7 + mote.seed * 1.4 + mote.energy * 2.2;
+  var radius = 0.7 + mote.seed * 1.4 + mote.energy * 2.2;
+  if (mode == 4u) { radius *= 2.6; }
+  if (mode == 7u) { radius = max(1.0, radius * 0.75); }
   let twinkle = 0.5 + 0.5 * (0.5 + 0.5 * sin(params.time * (0.8 + mote.seed * 2.2) + f32(instance)));
 
   let px = mote.position + corner * radius;
@@ -46,6 +54,15 @@ struct VertexOut {
   out.position = vec4f(px.x / (HALF_HEIGHT_PX * params.aspect), px.y / HALF_HEIGHT_PX, 0.0, 1.0);
   out.local = corner;
   out.alpha = twinkle * mix(0.24, 0.62, mote.seed) + mote.energy * 0.5;
+  if (mode == 2u) {
+    out.alpha = twinkle * 0.5;
+  } else if (mode == 4u) {
+    out.alpha = 0.1 + twinkle * 0.12;
+  } else if (mode == 5u) {
+    out.alpha = 0.2 + twinkle * 0.5;
+  } else if (mode == 7u) {
+    out.alpha = step(0.3, twinkle) * 0.9;
+  }
   out.heat = mote.energy;
   out.tint = mote.tint;
   return out;
@@ -57,9 +74,26 @@ struct VertexOut {
   @location(2) heat: f32,
   @location(3) tint: vec3f,
 ) -> @location(0) vec4f {
+  let mode = u32(params.mode + 0.5);
   let falloff = max(0.0, 1.0 - length(local));
-  // Excited motes flare white; the rest glow with the light they soaked up.
   var color = mix(params.base.rgb, vec3f(1.0, 0.98, 0.92), heat);
   color += tint * 1.6;
+  if (mode == 1u) {
+    // Square lime dust, never a soft round star.
+    let square = step(abs(local.x), 0.55) * step(abs(local.y), 0.55);
+    return vec4f(params.ink.rgb, alpha * square);
+  }
+  if (mode == 2u) {
+    let ink = params.ink.rgb;
+    let bit = step(0.42, fract(local.x * 3.0 + local.y * 2.0));
+    return vec4f(ink, alpha * bit);
+  }
+  if (mode == 7u) {
+    let square = step(abs(local.x), 0.6) * step(abs(local.y), 0.6);
+    return vec4f(color, alpha * square);
+  }
+  if (mode == 4u) {
+    return vec4f(color, alpha * smoothstep(1.0, 0.15, length(local)));
+  }
   return vec4f(color, alpha * falloff * falloff);
 }

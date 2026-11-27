@@ -51,7 +51,9 @@ export function createEffects(gpu: Gpu, targets: Targets) {
   return {
     nebula: effect(gpu, nebulaWgsl, {
       label: "particle-orbit-nebula",
-      set: { params: { time: 0, aspect, pad: [0, 0], inner: [0.157, 0.275, 0.667, 0.2], outer: [0.039, 0.078, 0.275, 0.08] } },
+      set: { params: { time: 0, aspect, pad: [0, 0], inner: [0.157, 0.275, 0.667, 0.2],
+        outer: [0.039, 0.078, 0.275, 0.08], paper: [0, 0, 0, 1], ink: [0.75, 0.9, 0.2, 1],
+        warm: [0.6, 0.3, 0.1, 1], sky: [0, 0, 0, 0], mode: 0, crt: 0, bloom: 0, pixel: 0 } },
     }),
     stars: draw(gpu, {
       shader: starsWgsl,
@@ -59,12 +61,14 @@ export function createEffects(gpu: Gpu, targets: Targets) {
       instances: DUST_COUNT,
       blend: additive,
       label: "particle-orbit-stars",
-      set: { params: { time: 0, aspect, pad: [0, 0], base: [0.75, 0.83, 1, 1] } },
+      set: { params: { time: 0, aspect, pad: [0, 0], base: [0.75, 0.83, 1, 1],
+        ink: [0.8, 0.9, 0.2, 1], paper: [0, 0, 0, 1], mode: 0, pad2: 0, pad3: 0 } },
     }),
     atmosphere: effect(gpu, atmosphereWgsl, {
       label: "particle-orbit-atmosphere",
       set: { samp, params: { time: 0, aspect, pad: [0, 0], emberA: [0.275, 0.431, 0.941, 0.55],
-        emberB: [0.118, 0.235, 0.667, 0.22], lift: [0.25, 0.45, 1, 1] } },
+        emberB: [0.118, 0.235, 0.667, 0.22], lift: [0.25, 0.45, 1, 1],
+        paper: [0, 0, 0, 1], ink: [0.75, 0.9, 0.2, 1], mode: 0, pad2: 0, pad3: 0 } },
     }),
     trails: draw(gpu, {
       shader: trailsWgsl,
@@ -89,7 +93,9 @@ export function createEffects(gpu: Gpu, targets: Targets) {
     ),
     post: effect(gpu, postWgsl, {
       label: "particle-orbit-post",
-      set: { samp, params: { pointer: [0, 0], time: 0, aspect, crt: 1, sky: [0, 0, 0, 0] } },
+      set: { samp, params: { pointer: [0, 0], time: 0, aspect, crt: 1, sky: [0, 0, 0, 0],
+        paper: [0, 0, 0, 1], ink: [0.75, 0.9, 0.2, 1], inner: [0.2, 0.8, 0.9, 1],
+        outer: [0.8, 0.3, 0.8, 1], warm: [0.9, 0.5, 0.2, 1], mode: 0, bloom: 0.55, pixel: 0, pad: 0 } },
     }),
   };
 }
@@ -275,8 +281,14 @@ export interface LookUniform {
   emberA: [number, number, number, number];
   emberB: [number, number, number, number];
   lift: [number, number, number, number];
+  paper: [number, number, number, number];
+  ink: [number, number, number, number];
+  warm: [number, number, number, number];
   crt: number;
   sky: [number, number, number, number];
+  mode: number;
+  bloom: number;
+  pixel: number;
 }
 
 export function setLights(effects: Effects, lights: LightsUniform): void {
@@ -284,8 +296,12 @@ export function setLights(effects: Effects, lights: LightsUniform): void {
 }
 
 export function setLook(effects: Effects, look: LookUniform): void {
-  effects.nebula.set({ params: { inner: look.inner, outer: look.outer } });
-  effects.stars.set({ params: { base: look.base } });
-  effects.atmosphere.set({ params: { emberA: look.emberA, emberB: look.emberB, lift: look.lift } });
-  effects.post.set({ params: { crt: look.crt, sky: look.sky } });
+  effects.nebula.set({ params: { inner: look.inner, outer: look.outer, paper: look.paper, ink: look.ink,
+    warm: look.warm, sky: look.sky, mode: look.mode, crt: look.crt, bloom: look.bloom, pixel: look.pixel } });
+  effects.stars.set({ params: { base: look.base, ink: look.ink, paper: look.paper, mode: look.mode } });
+  effects.atmosphere.set({ params: { emberA: look.emberA, emberB: look.emberB, lift: look.lift,
+    paper: look.paper, ink: look.ink, mode: look.mode } });
+  effects.post.set({ params: { crt: look.crt, sky: look.sky, paper: look.paper, ink: look.ink,
+    inner: look.inner, outer: look.outer, warm: look.warm, mode: look.mode, bloom: look.bloom,
+    pixel: look.pixel } });
 }

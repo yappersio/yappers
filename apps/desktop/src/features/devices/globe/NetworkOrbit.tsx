@@ -8,6 +8,7 @@ import { useStore } from "zustand";
 import type { ConnectedPeersSnapshot } from "../../../bridge/connectedPeersBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
+import { currentTheme, themeStateStore } from "../../../shared/theme/themeState";
 import { orbitStyleFor } from "../../../shared/theme/orbitStyle";
 import { orbitModel } from "./globeModel";
 import type { OrbitPalette, OrbitScene, OrbitStyle, OrbitText } from "./orbitScene";
@@ -24,7 +25,11 @@ function readPalette(element: HTMLElement, style: OrbitStyle): OrbitPalette {
     device: info,
     text: token("--hub-text-primary", "#ffffff"),
     muted: token("--hub-text-tertiary", "#8a9080"),
-    core: style === "wire" ? accent : style === "neon" ? info : warning,
+    core: style === "relay" || style === "terminal" ? accent : style === "night" || style === "lens" ? info : warning,
+    paper: token("--hub-bg-window", "#101010"),
+    ink: token("--hub-accent", accent),
+    info,
+    warning,
   };
 }
 
@@ -50,8 +55,9 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<OrbitScene | null>(null);
-  const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
-  const style = orbitStyleFor(experience);
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
+  const theme = useStore(themeStateStore, (state) => currentTheme(state));
+  const style = orbitStyleFor(look);
   const model = useMemo(() => orbitModel({ snapshot, names, youLabel,
     homeRelayHost: snapshot.homeRelayHost, offlineDevices }),
   [snapshot, names, youLabel, offlineDevices]);
@@ -70,6 +76,13 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
     let cancelled = false;
     let current: OrbitScene | null = null;
     const palette = readPalette(element, style);
+    const stage = element.parentElement;
+    if (stage !== null) {
+      stage.dataset.orbitStyle = style;
+      stage.style.setProperty("--orbit-ink", palette.text);
+      stage.style.setProperty("--orbit-ink-muted", palette.muted);
+      stage.style.setProperty("--orbit-shade", palette.paper);
+    }
     const startWebGl = async () => {
       const { createOrbitScene } = await import("./orbitScene");
       if (cancelled) return;
@@ -79,6 +92,7 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
       canvas.current = fresh;
       current = createOrbitScene(fresh, element, { style, palette, reducedMotion: reducedMotion(), text: orbitText });
       current.setModel(modelRef.current);
+      element.dataset.orbitRenderer = "webgl";
       scene.current = current;
     };
     const start = async () => {
@@ -86,18 +100,20 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
       const { createGpuOrbit } = await import("./webgpu/renderer");
       if (cancelled) return;
       current = createGpuOrbit(surface, element, { style, palette, reducedMotion: reducedMotion(), text: orbitText,
-        onFailure: () => { if (!cancelled) void startWebGl(); } });
+        onFailure: (error) => { if (import.meta.env.DEV) console.warn("WebGPU orbit unavailable", error); if (!cancelled) void startWebGl(); } });
       current.setModel(modelRef.current);
+      element.dataset.orbitRenderer = "webgpu";
       scene.current = current;
     };
     void start();
     return () => {
       cancelled = true;
-      current?.destroy();
       scene.current = null;
+      current?.destroy();
+      current = null;
     };
     // The scene reads the model through modelRef; a new model is pushed by the effect below.
-  }, [style, orbitText]);
+  }, [style, orbitText, theme]);
 
   useEffect(() => {
     scene.current?.setModel(model);

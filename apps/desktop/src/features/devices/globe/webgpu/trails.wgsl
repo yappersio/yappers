@@ -16,7 +16,7 @@ struct Lights {
   orbit: array<vec4f, 8>,
   color: array<vec4f, 8>,
   sparks: array<vec4f, 16>,
-  gates: array<vec4f, 2>,
+  gates: array<vec4f, 4>,
 }
 @group(0) @binding(1) var<uniform> lights: Lights;
 
@@ -32,11 +32,13 @@ const CORE_FEATHER_PX = 18.0;
 fn orbit(index: u32, time: f32) -> vec3f {
   let o = lights.orbit[index];
   let angle = time * o.y + o.w;
-  let local = vec2f(cos(angle) * o.x, sin(angle) * o.x * 0.62);
+  let tilt = select(0.62, 0.34, u32(lights.crt + 0.5) == 6u);
+  let local = vec2f(cos(angle) * o.x, sin(angle) * o.x * tilt);
   let c = cos(o.z);
   let s = sin(o.z);
   let xy = vec2f(local.x * c - local.y * s, local.x * s + local.y * c);
-  return vec3f(xy, 3.2 + sin(angle) * 0.28);
+  let z = select(3.2 + sin(angle) * 0.28, 3.2 + sin(angle) * 0.1, u32(lights.crt + 0.5) == 6u);
+  return vec3f(xy, z);
 }
 
 fn project(p: vec3f) -> vec2f {
@@ -135,6 +137,9 @@ struct VertexOut {
     return out;
   }
 
+  let mode = u32(lights.crt + 0.5);
+  if (mode == 1u && (segment % 7u) < 3u) { return out; }
+  if (mode == 7u && (segment % 5u) < 2u) { return out; }
   let fade = 1.0 - f32(segment + 1u) / f32(POINTS);
   let t0 = params.time - f32(segment) * HISTORY_DT;
   let t1 = params.time - f32(segment + 1u) * HISTORY_DT;
@@ -161,11 +166,20 @@ struct VertexOut {
   @location(3) halo: f32,
 ) -> @location(0) vec4f {
   // Halo: canvas radial-gradient stops 1.0 at the center, 0.5 midway, 0 at the rim.
+  let mode = u32(lights.crt + 0.5);
   let r = length(local);
   let ring = select(
     clamp(mix(0.5, 0.0, (r - 0.5) * 2.0), 0.0, 1.0),
     mix(1.0, 0.5, r * 2.0),
     r < 0.5,
   );
-  return vec4f(color, mix(alpha, ring, halo));
+  var a = mix(alpha, ring, halo);
+  if (mode == 1u) {
+    a *= select(step(0.5, fract(local.y * 2.0)), 1.0, halo > 0.5);
+  } else if (mode == 2u) {
+    a *= step(0.5, fract(local.x * 3.0 + local.y * 2.0));
+  } else if (mode == 7u) {
+    a *= select(step(0.5, fract(local.y * 2.5)), 1.0, halo > 0.5);
+  }
+  return vec4f(color, a);
 }

@@ -200,6 +200,9 @@
 .devices-network-stage .network-orbit { block-size: clamp(380px, 62vh, 680px); }
 .devices-network-hud {
   position: absolute; z-index: 1; display: grid; gap: 2px; pointer-events: none;
+  padding: 2px var(--hub-space-2, 8px);
+  background: var(--orbit-shade);
+  background: color-mix(in srgb, var(--orbit-shade) 82%, transparent);
   font: var(--hub-type-caption); font-family: var(--hub-font-mono, ui-monospace, monospace);
   letter-spacing: 0.04em; color: var(--orbit-ink-muted); text-shadow: 0 0 6px var(--orbit-shade);
 }
@@ -212,8 +215,11 @@
 .devices-network-legend i[data-line="relay"] { border-block-start: 2px dashed var(--hub-warning); }
 .devices-network-log {
   position: absolute; z-index: 1; inset-block-end: var(--hub-space-4); inset-inline-end: var(--hub-space-4);
-  inline-size: min(380px, 55%); margin: 0; padding: 0; list-style: none; pointer-events: none;
+  inline-size: min(380px, 55%); margin: 0; padding: var(--hub-space-1, 4px) var(--hub-space-2, 8px); list-style: none;
+  pointer-events: none;
   display: grid; gap: 1px; justify-items: end;
+  background: var(--orbit-shade);
+  background: color-mix(in srgb, var(--orbit-shade) 82%, transparent);
   font: var(--hub-type-caption); font-family: var(--hub-font-mono, ui-monospace, monospace);
   color: var(--orbit-ink-muted); text-shadow: 0 0 6px var(--orbit-shade);
   mask-image: linear-gradient(to bottom, transparent, #000 45%);
@@ -222,8 +228,14 @@
 .devices-network-log li:last-child { color: var(--orbit-ink); }
 .devices-network-log [data-direction="in"] { color: var(--hub-accent); }
 .devices-network-log [data-direction="out"] { color: var(--hub-warning); }
+.devices-network-stage[data-orbit-style="terminal"] :is(.devices-network-hud, .devices-network-log) {
+  padding: 2px var(--hub-space-2, 8px);
+  background: var(--orbit-shade);
+}
 @media (max-width: 600px) {
   .devices-network-log, .devices-network-hud[data-corner="top-end"] { display: none; }
+  /* The narrow map keeps peer names and RTT; gate and offline captions would cover them. */
+  .network-orbit .orbit-label.orbit-label-gate, .network-orbit .orbit-label.orbit-label-dim { display: none; }
 }
 .devices-network-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--hub-space-2) var(--hub-space-4); margin: 0; }
 .devices-network-facts dt { font: var(--hub-type-caption); letter-spacing: 0.06em; text-transform: uppercase; color: var(--hub-text-tertiary); }
@@ -515,10 +527,13 @@
   touch-action: none;
 }
 .network-orbit-canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; display: block; }
-.network-orbit .orbit-labels { position: absolute; inset: 0; pointer-events: none; }
+.network-orbit .orbit-labels { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .network-orbit .orbit-label {
   position: absolute; left: 0; top: 0;
   display: grid; justify-items: center; gap: 1px;
+  padding: 1px var(--hub-space-1, 4px);
+  background: var(--orbit-shade, var(--hub-bg-window));
+  background: color-mix(in srgb, var(--orbit-shade, var(--hub-bg-window)) 82%, transparent);
   font-family: var(--hub-font-mono, ui-monospace, monospace);
   font-size: 11px; line-height: 1.25; letter-spacing: 0.04em; white-space: nowrap;
   color: var(--orbit-ink, var(--hub-text-primary));
@@ -537,6 +552,17 @@
   font-family: var(--hub-font-mono, ui-monospace, monospace); font-size: 11px; line-height: 1.5;
   color: var(--orbit-ink, var(--hub-text-primary));
 }
-.network-orbit[data-orbit-style="soft"] .orbit-label { font-family: inherit; letter-spacing: 0; }
-.network-orbit[data-orbit-style="soft"] .orbit-tip { border-radius: 12px; border-color: transparent; font-family: inherit; }
-.network-orbit[data-orbit-style="neon"] .orbit-label span { text-shadow: 0 0 8px var(--hub-accent), 0 0 2px var(--hub-bg-window); }
+.network-orbit:is([data-orbit-style="lens"], [data-orbit-style="sky"], [data-orbit-style="horizon"]) .orbit-label {
+  font-family: inherit; letter-spacing: 0;
+}
+.network-orbit:is([data-orbit-style="lens"], [data-orbit-style="sky"], [data-orbit-style="horizon"]) .orbit-tip {
+  border-radius: 12px; border-color: transparent; font-family: inherit;
+}
+.network-orbit[data-orbit-style="night"] .orbit-label span {
+  text-shadow: 0 0 8px var(--hub-accent), 0 0 2px var(--orbit-shade);
+}
+/* The glyph field is deliberately busy; a paper plate keeps the two-colour labels readable. */
+.network-orbit[data-orbit-style="terminal"] .orbit-label {
+  padding: 1px var(--hub-space-1, 4px);
+  background: var(--orbit-shade);
+}

@@ -9,6 +9,11 @@ struct Params {
   emberA: vec4f,
   emberB: vec4f,
   lift: vec4f,
+  paper: vec4f,
+  ink: vec4f,
+  mode: f32,
+  pad2: f32,
+  pad3: f32,
 }
 @group(0) @binding(2) var<uniform> params: Params;
 
@@ -38,15 +43,33 @@ fn fogTint(t: f32) -> vec3f {
 
 @fragment fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
   var color = textureSampleLevel(src, samp, uv, 0.0).rgb;
+  let mode = u32(params.mode + 0.5);
   let p = (uv - vec2f(0.5)) * vec2f(params.aspect, 1.0) * FRAME;
+  if (mode == 1u || mode == 2u || mode == 7u) {
+    return vec4f(color, 1.0);
+  }
+  if (mode == 5u || mode == 6u) {
+    color += params.lift.rgb * 0.04 * exp(-dot(p, p) / 18000.0);
+    return vec4f(color, 1.0);
+  }
   color *= fogTint(clamp((length(p) - 50.0) / 240.0, 0.0, 1.0));
 
+  // Night wants a deep glow, Lens a small refraction source; neither may wash out the dust.
+  var coreSize = 1.0;
+  var coreGain = 1.0;
+  if (mode == 3u) {
+    coreSize = 0.78;
+    coreGain = 0.55;
+  } else if (mode == 4u) {
+    coreSize = 0.52;
+    coreGain = 0.35;
+  }
   // Four orbiting lobes, 'screen'-composited: stays below 1, never blows out.
   let orbit = params.time * 0.6;
   for (var i = 0u; i < 4u; i++) {
     let angle = f32(i) * 1.5707963 + orbit;
     let center = vec2f(cos(angle) * 18.0, sin(angle * 1.1) * 14.0);
-    let radius = 110.0 + 20.0 * sin(orbit * 1.4 + f32(i));
+    let radius = (110.0 + 20.0 * sin(orbit * 1.4 + f32(i))) * coreSize;
     let ember = gradientStops(
       clamp(length(p - center) / radius, 0.0, 1.0),
       0.4,
@@ -54,10 +77,10 @@ fn fogTint(t: f32) -> vec3f {
       params.emberB,
       vec4f(0.0),
     );
-    color += ember.a * ember.rgb * (1.0 - color);
+    color += ember.a * coreGain * ember.rgb * (1.0 - color);
   }
   // Gentle HDR lift for the bloom to shape, no edge introduced.
   let r = length(p);
-  color += params.lift.rgb * 0.05 * exp(-r * r / 3200.0);
+  color += params.lift.rgb * 0.05 * coreGain * exp(-r * r / 3200.0);
   return vec4f(color, 1.0);
 }

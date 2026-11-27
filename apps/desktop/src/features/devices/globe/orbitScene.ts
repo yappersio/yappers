@@ -10,7 +10,18 @@
 import * as THREE from "three";
 import { ORBIT_OUTER, type OrbitModel, type OrbitNode, type OrbitRelay } from "./globeModel";
 
-export type OrbitStyle = "wire" | "neon" | "soft";
+import type { OrbitStyle } from "../../../shared/theme/orbitStyle";
+import { orbitMotion } from "../../../shared/theme/orbitStyle";
+import { createGalaxyBackdrop } from "./galaxyBackdrop";
+import { placeOrbitLabels, type OrbitLabelPlacement } from "./orbitLabels";
+export type { OrbitStyle } from "../../../shared/theme/orbitStyle";
+
+type OrbitFamily = "wire" | "neon" | "soft";
+function family(style: OrbitStyle): OrbitFamily {
+  if (style === "relay" || style === "terminal") return "wire";
+  if (style === "night" || style === "lens") return "neon";
+  return "soft";
+}
 
 export interface OrbitPalette {
   accent: string;
@@ -19,6 +30,11 @@ export interface OrbitPalette {
   text: string;
   muted: string;
   core: string;
+  /** Threshold's paper and ink; other looks use them only as neutral shades. */
+  paper: string;
+  ink: string;
+  info: string;
+  warning: string;
 }
 
 export interface OrbitText {
@@ -100,6 +116,8 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
   const system = new THREE.Group();
   scene.add(system);
+  const backdrop = createGalaxyBackdrop(style, palette, reducedMotion);
+  scene.add(backdrop.group);
   const glow = glowTexture();
   const disposables: { dispose(): void }[] = [glow];
   const track = <T extends { dispose(): void }>(item: T): T => { disposables.push(item); return item; };
@@ -169,7 +187,7 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
 
   function buildRing(orbiter: Orbiter): THREE.Line {
     const points = new Array(97).fill(0).map((_, i) => orbitPoint(orbiter, i / 96 * Math.PI * 2, new THREE.Vector3()));
-    const material = style === "wire"
+    const material = family(style) === "wire"
       ? new THREE.LineDashedMaterial({ transparent: true, dashSize: 0.06, gapSize: 0.08 })
       : new THREE.LineBasicMaterial({ transparent: true });
     const ring = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), material);
@@ -190,21 +208,21 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     const colour = colourOf(orbiter.node);
     orbiter.head.material.color = colour;
     orbiter.head.material.opacity = orbiter.node.path === "offline" ? 0.35 : 1;
-    const size = style === "soft" ? 0.42 : style === "neon" ? 0.5 : 0.34;
+    const size = family(style) === "soft" ? 0.42 : family(style) === "neon" ? 0.5 : 0.34;
     orbiter.head.scale.setScalar(orbiter.node.path === "offline" ? size * 0.6 : size);
     if (orbiter.ring) { system.remove(orbiter.ring); orbiter.ring.geometry.dispose(); (orbiter.ring.material as THREE.Material).dispose(); orbiter.ring = null; }
-    if (style !== "neon") {
+    if (family(style) !== "neon") {
       orbiter.ring = buildRing(orbiter);
       const material = orbiter.ring.material as THREE.LineBasicMaterial;
       material.color = colour;
-      material.opacity = style === "wire" ? 0.35 : 0.22;
+      material.opacity = family(style) === "wire" ? 0.35 : 0.22;
       system.add(orbiter.ring);
     }
     const colours = orbiter.trail.geometry.getAttribute("color") as THREE.BufferAttribute;
     const shifted = new THREE.Color(palette.core);
     for (let i = 0; i < TRAIL; i += 1) {
       const fade = 1 - i / TRAIL;
-      const c = style === "neon" ? colour.clone().lerp(shifted, i / TRAIL) : colour;
+      const c = family(style) === "neon" ? colour.clone().lerp(shifted, i / TRAIL) : colour;
       colours.setXYZ(i, c.r * fade, c.g * fade, c.b * fade);
     }
     colours.needsUpdate = true;
@@ -270,24 +288,25 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     const accent = new THREE.Color(palette.accent);
     const relay = new THREE.Color(palette.relay);
     coreGlow.material.color = core;
-    coreGlow.scale.setScalar(style === "neon" ? 4.2 : style === "soft" ? 3.4 : 1.8);
-    coreWire.visible = style === "wire";
+    coreGlow.scale.setScalar(family(style) === "neon" ? 4.2 : family(style) === "soft" ? 3.4 : 1.8);
+    coreGlow.visible = style !== "terminal";
+    coreWire.visible = style === "relay";
     (coreWire.material as THREE.LineBasicMaterial).color = accent;
-    coreBody.visible = style !== "neon";
-    coreBody.material.color = style === "soft" ? core.clone().lerp(new THREE.Color("#ffffff"), 0.5) : accent;
-    coreBody.scale.setScalar(style === "soft" ? 1.6 : 1);
-    dustMaterial.color = style === "wire" ? accent : core.clone().lerp(new THREE.Color("#ffffff"), 0.6);
-    dustMaterial.size = style === "wire" ? 0.035 : style === "neon" ? 0.07 : 0.06;
-    dustMaterial.opacity = style === "soft" ? 0.35 : 0.7;
+    coreBody.visible = family(style) !== "neon" && style !== "terminal";
+    coreBody.material.color = family(style) === "soft" ? core.clone().lerp(new THREE.Color("#ffffff"), 0.5) : accent;
+    coreBody.scale.setScalar(family(style) === "soft" ? 1.6 : 1);
+    dustMaterial.color = family(style) === "wire" ? accent : core.clone().lerp(new THREE.Color("#ffffff"), 0.6);
+    dustMaterial.size = family(style) === "wire" ? 0.035 : family(style) === "neon" ? 0.07 : 0.06;
+    dustMaterial.opacity = family(style) === "soft" ? 0.35 : 0.7;
     gateMaterial.color = relay;
     gateSpriteMaterial.color = relay;
-    gateSpriteMaterial.opacity = style === "wire" ? 0.35 : 0.8;
+    gateSpriteMaterial.opacity = family(style) === "wire" ? 0.35 : 0.8;
     (outerRing.material as THREE.LineDashedMaterial).color = relay;
-    (outerRing.material as THREE.LineDashedMaterial).opacity = style === "neon" ? 0.12 : 0.28;
+    (outerRing.material as THREE.LineDashedMaterial).opacity = family(style) === "neon" ? 0.12 : 0.28;
     sparkMaterialIn.color = accent;
     sparkMaterialRelay.color = relay;
     for (const orbiter of orbiters.values()) styleOrbiter(orbiter);
-    camera.position.set(0, style === "soft" ? 5.4 : 4.4, style === "soft" ? 11.5 : 10.5);
+    camera.position.set(0, family(style) === "soft" ? 5.4 : 4.4, family(style) === "soft" ? 11.5 : 10.5);
     camera.lookAt(0, -0.3, 0);
   }
 
@@ -299,7 +318,7 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     const gate = orbiter.node.relay === null ? null : gates.get(orbiter.node.relay) ?? null;
     const viaPoint = gate === null ? null : () => gate.position.clone();
     const sprite = new THREE.Sprite(gate === null ? sparkMaterialIn : sparkMaterialRelay);
-    sprite.scale.setScalar(style === "wire" ? 0.16 : 0.24);
+    sprite.scale.setScalar(family(style) === "wire" ? 0.16 : 0.24);
     system.add(sprite);
     const ms = orbiter.node.rttMs ?? 120;
     sparks.push({ sprite, from: direction === "out" ? corePoint : nodePoint, via: viaPoint,
@@ -356,7 +375,13 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
   const resize = () => {
     const width = host.clientWidth, height = host.clientHeight;
     if (width === 0 || height === 0) return;
-    renderer.setSize(width, height, false);
+    const pixelated = style === "pixel";
+    renderer.setPixelRatio(pixelated ? 1 : Math.min(window.devicePixelRatio, 1.75));
+    renderer.setSize(pixelated ? Math.max(120, Math.round(width / 3)) : width,
+      pixelated ? Math.max(80, Math.round(height / 3)) : height, false);
+    canvas.style.width = "100%";
+    canvas.style.height = "100%";
+    canvas.style.imageRendering = pixelated ? "pixelated" : "";
     camera.aspect = width / height;
     camera.fov = width < 560 ? 60 : 42;
     camera.updateProjectionMatrix();
@@ -375,7 +400,8 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     if (document.hidden || now - last < 33) return;
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    const motion = reducedMotion ? 0 : 1;
+    const motion = orbitMotion(reducedMotion);
+    backdrop.update(now / 1000, reducedMotion);
     system.rotation.set(0.12 + pitch, yaw + (drag === null ? now * 0.00002 * motion : 0), 0);
     coreWire.rotation.y += dt * 0.3 * motion;
     coreGlow.material.opacity = 0.85 + Math.sin(now * 0.002) * 0.12 * motion;
@@ -390,15 +416,15 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
         trail.setXYZ(i, point.x, point.y, point.z);
       }
       trail.needsUpdate = true;
-      orbiter.trail.visible = orbiter.node.path !== "offline" && style !== "soft" || orbiter.node.path !== "offline";
+      orbiter.trail.visible = orbiter.node.path !== "offline" && family(style) !== "soft" || orbiter.node.path !== "offline";
     }
     if (motion) {
       const lights = [...orbiters.values()].filter((o) => o.node.path !== "offline").map((o) => o.head.position);
       for (let i = 0; i < DUST; i += 1) {
         const d = dustState[i]!;
-        d.a += d.w * dt * (style === "soft" ? 0.5 : 1);
+        d.a += d.w * dt * (family(style) === "soft" ? 0.5 : 1);
         scratch.set(Math.cos(d.a) * d.r, d.y, Math.sin(d.a) * d.r);
-        if (lights.length > 0 && style !== "soft") {
+        if (lights.length > 0 && family(style) !== "soft") {
           let best = Infinity;
           for (const light of lights) { const dist = scratch.distanceToSquared(light); if (dist < best) { best = dist; nearest.copy(light); } }
           if (best < 1.2) scratch.lerp(nearest, (1.2 - best) * 0.25);
@@ -425,14 +451,32 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     }
     scene.updateMatrixWorld();
     const width = host.clientWidth, height = host.clientHeight;
-    const place = (element: HTMLElement, object: THREE.Object3D, lift = 0) => {
+    const screen = (object: THREE.Object3D, lift = 0) => {
       object.getWorldPosition(scratch);
       scratch.y += lift;
       scratch.project(camera);
-      element.style.transform = `translate(${((scratch.x + 1) / 2) * width}px, ${((1 - scratch.y) / 2) * height}px) translate(-50%, 10px)`;
+      return [((scratch.x + 1) / 2) * width, ((1 - scratch.y) / 2) * height] as const;
     };
-    for (const orbiter of orbiters.values()) place(orbiter.label, orbiter.head);
-    for (const gate of gates.values()) place(gate.label, gate.mesh);
+    const place = (element: HTMLElement, object: THREE.Object3D, lift = 0) => {
+      const [x, y] = screen(object, lift);
+      element.style.transform = `translate(${x}px, ${y}px) translate(-50%, 10px)`;
+    };
+    const placements: OrbitLabelPlacement[] = [];
+    for (const orbiter of orbiters.values()) {
+      if (orbiter.node.path === "offline") continue;
+      const [x, y] = screen(orbiter.head);
+      placements.push({ element: orbiter.label, x, y });
+    }
+    for (const orbiter of orbiters.values()) {
+      if (orbiter.node.path !== "offline") continue;
+      const [x, y] = screen(orbiter.head);
+      placements.push({ element: orbiter.label, x, y });
+    }
+    for (const gate of gates.values()) {
+      const [x, y] = screen(gate.mesh);
+      placements.push({ element: gate.label, x, y });
+    }
+    placeOrbitLabels(placements, width, height);
     place(coreLabel, coreBody, 0.45);
     renderer.render(scene, camera);
   };
@@ -442,11 +486,16 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
 
   return {
     setModel,
-    setStyle(nextStyle, nextPalette) { style = nextStyle; palette = nextPalette; applyStyle(); },
+    setStyle(nextStyle, nextPalette) {
+      style = nextStyle; palette = nextPalette; applyStyle();
+      backdrop.setStyle(style, palette);
+      resize();
+    },
     packet,
     destroy() {
       stopped = true;
       cancelAnimationFrame(frameId);
+      backdrop.destroy();
       observer.disconnect();
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointerup", onUp);

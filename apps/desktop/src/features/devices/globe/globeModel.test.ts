@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectedPeer, ConnectedPeersSnapshot } from "../../../bridge/connectedPeersBridge";
 import { ORBIT_INNER, ORBIT_OFFLINE, ORBIT_OUTER, ORBIT_RELAYS, ORBIT_SERVER, orbitModel, orbitRadius } from "./globeModel";
-import { orbitStyleFor } from "../../../shared/theme/orbitStyle";
+import { LOOK_IDS } from "../../../shared/theme/experiences";
+import { orbitMotion, orbitStyleFor } from "../../../shared/theme/orbitStyle";
 
 const peer = (id: string, paths: ConnectedPeer["paths"], rttMs: number | null, extra: Partial<ConnectedPeer> = {}): ConnectedPeer => ({
   endpointId: id.repeat(64), accountId: null, deviceId: null, deviceGeneration: null, isSibling: false,
@@ -64,12 +65,15 @@ describe("connection orbit model", () => {
     expect(json).not.toMatch(/\d+\.\d+\.\d+\.\d+|lat|lon|city|:443/u);
   });
 
-  it("gives each look family its own structure", () => {
-    expect(orbitStyleFor("relay")).toBe("wire");
-    expect(orbitStyleFor("terminal")).toBe("wire");
-    expect(orbitStyleFor("night")).toBe("neon");
-    expect(orbitStyleFor("lens")).toBe("neon");
-    expect(orbitStyleFor("sky")).toBe("soft");
-    expect(orbitStyleFor("horizon")).toBe("soft");
+  it("gives every look id its own galaxy family", () => {
+    const expected = {
+      "sky-light": "sky", "sky-dark": "sky", "night-dark": "night",
+      "lens-light": "lens", "lens-dark": "lens", "horizon-dark": "horizon",
+      "pixel-light": "pixel", "pixel-dark": "pixel", "relay-dark": "relay",
+      "terminal-dark": "terminal",
+    } as const;
+    for (const look of LOOK_IDS) expect(orbitStyleFor(look)).toBe(expected[look]);
+    expect(orbitMotion(true)).toBe(0);
+    expect(orbitMotion(false)).toBe(1);
   });
 });
