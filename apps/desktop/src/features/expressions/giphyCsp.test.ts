@@ -20,7 +20,7 @@ const MEDIA_ORIGINS = GIPHY_MEDIA_HOSTS.map((host) => `https://${host}`);
 
 describe("the GIPHY content security policy", () => {
   for (const key of ["csp", "devCsp"] as const) {
-    it(`${key} allows exactly the enumerated media hosts and the API host`, () => {
+    it(`${key} allows exactly the enumerated media hosts and no GIPHY API host`, () => {
       const csp = CONFIG.app.security[key];
       expect(directive(csp, "img-src")).toEqual([
         "img-src",
@@ -28,21 +28,19 @@ describe("the GIPHY content security policy", () => {
         "blob:",
         ...MEDIA_ORIGINS,
       ]);
-      expect(directive(csp, "connect-src")).toContain("https://api.giphy.com");
+      expect(directive(csp, "connect-src").some((token) => token.includes("giphy"))).toBe(false);
       expect(csp).not.toContain("*.giphy.com");
       expect(csp).not.toContain("https://giphy.com ");
       expect(directive(csp, "media-src")).toEqual(["media-src", "'self'", "blob:"]);
     });
   }
 
-  it("adds the same GIPHY origins to the dev policy", () => {
-    for (const name of ["img-src", "connect-src"] as const) {
-      const production = directive(CONFIG.app.security.csp, name).filter((token) =>
-        token.includes("giphy"));
-      const development = directive(CONFIG.app.security.devCsp, name).filter((token) =>
-        token.includes("giphy"));
-      expect(development).toEqual(production);
-    }
+  it("adds the same GIPHY media origins to the dev policy", () => {
+    const production = directive(CONFIG.app.security.csp, "img-src").filter((token) =>
+      token.includes("giphy"));
+    const development = directive(CONFIG.app.security.devCsp, "img-src").filter((token) =>
+      token.includes("giphy"));
+    expect(development).toEqual(production);
   });
 });
 
