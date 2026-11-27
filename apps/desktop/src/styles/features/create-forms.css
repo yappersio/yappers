@@ -58,3 +58,94 @@
   align-items: center;
   gap: var(--hub-space-1-5);
 }
+
+/*
+ * Import from a Discord template: the link or the preview in one column. The preview's channel
+ * tree, role list and "won't come over" list sit on the dialog's own surface and scroll with it.
+ */
+.hub-scope-discord-import.hub-part-body {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+}
+
+.hub-scope-discord-import.hub-part-section {
+  display: grid;
+  gap: var(--hub-space-1-5);
+  min-inline-size: 0;
+}
+
+.hub-scope-discord-import.hub-part-section > h3,
+.hub-scope-discord-import.hub-part-body > p {
+  margin: 0;
+}
+
+.hub-scope-discord-import.hub-part-tree,
+.hub-scope-discord-import.hub-part-roles,
+.hub-scope-discord-import.hub-part-skipped {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-inline-size: 0;
+}
+
+.hub-scope-discord-import.hub-part-tree .hub-scope-discord-import.hub-part-tree {
+  padding-inline-start: var(--hub-space-3);
+  margin-block-start: var(--hub-space-1);
+}
+
+.hub-scope-discord-import.hub-part-category {
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-discord-import.hub-part-channel {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  min-inline-size: 0;
+  color: var(--hub-text-body);
+}
+
+.hub-scope-discord-import.hub-part-channel > svg {
+  flex: none;
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-discord-import.hub-part-channel-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-discord-import.hub-part-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-1);
+  margin-inline-start: auto;
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-discord-import.hub-part-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1-5);
+}
+
+.hub-scope-discord-import.hub-part-skipped > li {
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-discord-import.hub-part-skipped strong {
+  color: var(--hub-text-body);
+  font-weight: inherit;
+}
+
+.hub-scope-discord-import.hub-part-details {
+  color: var(--hub-text-tertiary);
+}
