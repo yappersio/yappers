@@ -575,3 +575,78 @@ fn lockdown_refuses_joins_and_the_join_rate_queues_the_overflow() {
         ))
     ));
 }
+
+/// An invite minted before a lockdown admits nobody after it, and still
+/// none once the lockdown is lifted: lifting keeps the raised invite
+/// generation. A fresh invite of the new generation admits.
+#[test]
+fn an_invite_from_before_a_lockdown_stays_dead_after_it_is_lifted() {
+    let owner = TestAccount::create("mp-gen-owner");
+    let member = TestAccount::create("mp-gen-member");
+    let late = TestAccount::create("mp-gen-late");
+    let (room_id, _) = room_with_members(&owner, &[&member], 10_000);
+    register_all(room_id, &[&owner, &member, &late]);
+    let rooms = owner.app.scoped_rooms();
+    let old_ticket = rooms
+        .invite(owner.device(), room_id, late.account_id(), 20_000)
+        .expect("invite before the lockdown");
+    let guard = |lockdown| ScopedJoinGuard {
+        lockdown,
+        max_joins: 0,
+        per_minutes: 0,
+    };
+    rooms
+        .set_join_guard(owner.device(), room_id, guard(true), 400_000)
+        .unwrap();
+    assert_eq!(
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .moderation()
+            .join_guard()
+            .unwrap()
+            .invite_generation,
+        1
+    );
+    rooms
+        .set_join_guard(owner.device(), room_id, guard(false), 800_000)
+        .unwrap();
+    // Lifting keeps the generation.
+    assert_eq!(
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .moderation()
+            .join_guard()
+            .unwrap()
+            .invite_generation,
+        1
+    );
+    import_scope(&owner, &late, room_id, authoring::space_scope(room_id));
+    let request = late
+        .app
+        .scoped_rooms()
+        .request_join(late.device(), &old_ticket, 1_200_000)
+        .expect("build join request");
+    if let Ok(acceptance) =
+        late.app
+            .scoped_rooms()
+            .accept_join(late.device(), &old_ticket, request, 1_200_010)
+    {
+        let _ = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![acceptance], Vec::new());
+    }
+    assert!(
+        !governance::state(&owner.app, room_id)
+            .unwrap()
+            .is_member(late.account_id()),
+        "an invite from before the lockdown admitted"
+    );
+    // A fresh invite carries the new generation and admits.
+    join(&owner, &late, room_id, 1_300_000);
+    assert!(
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .is_member(late.account_id())
+    );
+}

@@ -3210,6 +3210,7 @@ impl ScopedRoomUseCases {
             expires_at_ms,
             ext: RoomTargetInviteExt {
                 link,
+                generation: member_moderation::invite_generation(&state),
                 ..RoomTargetInviteExt::default()
             },
         };

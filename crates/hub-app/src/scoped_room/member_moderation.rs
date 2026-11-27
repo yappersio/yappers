@@ -12,10 +12,12 @@
 //! (`ScopedSendPace::TimedOut`) and shows the composer banner from it.
 //!
 //! **Join guard.** [`ScopedRoomUseCases::set_join_guard`] authors one
-//! `SPACE_JOIN_GUARD_SET` (`manage_space`). While `lockdown` is on, every
-//! invite whose issuer had seen it admits nobody, a link or approval device
-//! refuses joins before minting one, and a manager's device refuses to
-//! invite ([`ScopedRoomError::SpaceLockedDown`]). The join rate sends link
+//! `SPACE_JOIN_GUARD_SET` (`manage_space`). While `lockdown` is on no join
+//! has effect, and turning it on raises the Space's invite generation, so a
+//! join through an invite or join link minted before it has none afterwards
+//! either, judged by signed times on every device; moderators mint new links.
+//! A link or approval device refuses joins before minting an invite, and a
+//! manager's device refuses to invite ([`ScopedRoomError::SpaceLockedDown`]). The join rate sends link
 //! joins past `max_joins` in the last `per_minutes` minutes -- counted from
 //! the members' signed join times, so every link device agrees -- to the
 //! approval book instead of admitting them ([`join_rate_exceeded`]).
@@ -71,6 +73,17 @@ pub(crate) fn speaks_now(
             hub_core::time::unix_now_ms().unwrap_or_default(),
         )
         .is_none()
+}
+
+/// The invite generation a new invite or join link is minted under: the
+/// latest join guard's, absent for 0.
+#[must_use]
+pub(crate) fn invite_generation(state: &GovernanceState) -> Option<u32> {
+    state
+        .moderation()
+        .join_guard()
+        .map(|guard| guard.invite_generation)
+        .filter(|generation| *generation > 0)
 }
 
 /// Whether the Space is in lockdown now, by the latest join guard.
@@ -212,16 +225,22 @@ impl ScopedRoomUseCases {
                 },
             ));
         }
+        let account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        // Turning the lockdown on raises the invite generation, so every
+        // invite and link out before it stays dead after it.
+        let current = state.moderation().join_guard().copied();
+        let generation = current.map_or(0, |current| current.invite_generation);
+        let raised = guard.lockdown && !current.is_some_and(|current| current.lockdown);
         let action = RoomSpaceJoinGuardSetAction {
             version: WireVersion::new(),
             lockdown: guard.lockdown,
             max_joins: guard.max_joins,
             per_minutes: guard.per_minutes,
+            invite_generation: generation.saturating_add(u32::from(raised)),
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_join_guard_set(&action)?;
-        let account_id = self.local_account_id()?;
-        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         if !state
             .permission_of(account_id)
