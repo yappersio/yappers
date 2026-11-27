@@ -58,7 +58,7 @@ export function deriveUnreadSpaces(
     const orderedChannels = list === undefined ? dashboard?.channels ?? [] :
       groupScopedChannels(list.channels, list.categories).flatMap((group) => group.channels);
     const channels = orderedChannels
-      .filter((channel) => channel.channelType === "text" && channel.unreadCount > 0)
+      .filter((channel) => (channel.channelType === "text" || channel.channelType === "forum") && channel.unreadCount > 0)
       .map((channel) => ({
         channelId: channel.channelId, name: channel.name, unread: channel.unreadCount, mentions: 0,
       }));

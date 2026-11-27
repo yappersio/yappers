@@ -275,11 +275,15 @@ export function presenceHandlers(context) {
     scoped_set_typing(args) {
       const space = context.memberSpace(args.spaceId);
       const channel = context.channel(space, args.channelId);
-      if (channel.channelType !== "text") refuse("scoped_rejected");
+      if (channel.channelType !== "text" && channel.channelType !== "forum") refuse("scoped_rejected");
       if (channelModeFor(space, channel, context.localAccountId()) !== "read_write") {
         refuse("scoped_rejected");
       }
       context.requirePermission(space, "send_message");
+      // Typing inside a thread names the thread, which must exist in the channel.
+      if (args.thread !== undefined && !(channel.threads ?? []).some((thread) => thread.anchor === args.thread)) {
+        refuse("scoped_not_found");
+      }
       if (typeof args.typing !== "boolean") refuse("scoped_invalid_input");
       // A real backend fans this out to the Space's other devices; this
       // device never echoes its own typing back to itself, and the preview
@@ -291,10 +295,12 @@ export function presenceHandlers(context) {
       const script = TYPING_SCRIPTS[context.world.scenario];
       const held =
         script?.held === true && script.spaceId === args.spaceId && script.channelId === args.channelId;
+      // A thread's typers are its own: the scripted typist writes in the channel.
       return {
         spaceId: args.spaceId,
         channelId: args.channelId,
-        accountIds: held ? [...script.typistAccountIds] : [],
+        ...(args.thread === undefined ? {} : { thread: args.thread }),
+        accountIds: held && args.thread === undefined ? [...script.typistAccountIds] : [],
       };
     },
   };

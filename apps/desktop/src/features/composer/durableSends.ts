@@ -70,6 +70,7 @@ async function reloadDurableSends(
     (intent) => ({
       spaceId: intent.spaceId,
       channelId: intent.channelId,
+      ...(intent.thread === undefined ? {} : { thread: intent.thread }),
       ...(intent.replyTo === undefined ? {} : { replyTo: intent.replyTo }),
       ...(intent.mentions === undefined ? {} : { mentions: intent.mentions }),
     }),

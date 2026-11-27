@@ -22,7 +22,7 @@ export function backfillChannels(
   for (const entry of entries) {
     if (entry.kind !== "channels" || !channelListKnown(entry)) continue;
     for (const channel of entry.channels) {
-      if (channel.channelType !== "text") continue;
+      if (channel.channelType !== "text" && channel.channelType !== "forum") continue;
       const key = `${entry.spaceId}/${channel.channelId}`;
       const activity = look(key);
       channels.push({

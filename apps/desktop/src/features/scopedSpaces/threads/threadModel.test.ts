@@ -192,20 +192,20 @@ describe("a thread's menu", () => {
   });
 
   it("gives the creator Rename and Archive, then Hide for me", () => {
-    expect(plan(thread("1"), true)).toEqual(["rename", "archive", "hideForMe"]);
-    expect(plan(thread("2", { archived: true }), true)).toEqual(["rename", "unarchive", "hideForMe"]);
+    expect(plan(thread("1"), true)).toEqual(["rename", "archive", "autoArchive", "hideForMe"]);
+    expect(plan(thread("2", { archived: true }), true)).toEqual(["rename", "unarchive", "autoArchive", "hideForMe"]);
   });
 
   it("gives a moderator every action, each in the direction the thread's state allows", () => {
-    expect(plan(thread("1", { canManage: true }))).toEqual(["rename", "archive", "lock", "hide", "hideForMe"]);
+    expect(plan(thread("1", { canManage: true }))).toEqual(["rename", "archive", "autoArchive", "lock", "hide", "hideForMe"]);
     expect(plan(thread("2", { canManage: true, archived: true, locked: true, hidden: true }))).toEqual([
-      "rename", "unarchive", "unlock", "unhide", "hideForMe",
+      "rename", "unarchive", "autoArchive", "unlock", "unhide", "hideForMe",
     ]);
   });
 
   it("asks before a moderator hides a thread from everyone, and only then", () => {
     expect(threadMenuAsksFirst("hide")).toBe(true);
-    for (const action of ["unhide", "hideForMe", "lock", "archive", "rename"] as const) {
+    for (const action of ["unhide", "hideForMe", "lock", "archive", "autoArchive", "rename"] as const) {
       expect(threadMenuAsksFirst(action)).toBe(false);
     }
   });

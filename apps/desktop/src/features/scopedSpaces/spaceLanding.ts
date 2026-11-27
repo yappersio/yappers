@@ -24,13 +24,13 @@ export function rememberedChannel(spaceId: string): string | null {
   return lastChannelOfSpace.get(spaceId) ?? null;
 }
 
-/** The channel a Space opens without one in its route: the last one shown this session, else its first text channel. */
+/** The channel a Space opens without one in its route: the last one shown this session, else its first text or forum channel. */
 export function landingChannel(spaceId: string, channels: readonly ScopedChannelSummary[]): string | null {
   const remembered = lastChannelOfSpace.get(spaceId);
   if (remembered !== undefined && channels.some((channel) => channel.channelId === remembered)) return remembered;
   const groups = groupScopedChannels(channels, []);
   const ordered = groups.flatMap((group) => group.channels);
-  return (ordered.find((channel) => channel.channelType === "text") ?? null)?.channelId ?? null;
+  return (ordered.find((channel) => channel.channelType === "text" || channel.channelType === "forum") ?? null)?.channelId ?? null;
 }
 
 /**

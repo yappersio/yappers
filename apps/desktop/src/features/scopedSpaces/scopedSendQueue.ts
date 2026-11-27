@@ -39,11 +39,14 @@ import type { ComposerReply } from "../composer/replyModel";
 import type { SpaceReference } from "../../state/sendIntents";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
+import { threadScopeId } from "./threads/threadModel";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 export interface ScopedSendTarget {
   spaceId: string;
   channelId: string;
+  /** The thread (its anchor) the message is written into: it has a queue and pending rows of its own. */
+  thread?: string;
   /** The message this one answers (test round 1, T20): its pending row quotes it until confirmed. */
   replyTo?: ComposerReply;
   /** The people the mention picker picked (P-PRESENCE-SCALE D4). */
@@ -58,6 +61,14 @@ export function scopedSendKey(spaceId: string, channelId: string): string {
   return `${spaceId}:${channelId}`;
 }
 
+/** The queue a target belongs to: its channel's, or its thread's own. */
+export function scopedTargetKey(target: ScopedSendTarget): string {
+  return scopedSendKey(
+    target.spaceId,
+    target.thread === undefined ? target.channelId : threadScopeId(target.channelId, target.thread),
+  );
+}
+
 /** FE-02: every channel message is kept natively until it commits. */
 export const scopedSendDurability: SendQueueDurability<ScopedSendTarget> = {
   keeps: () => true,
@@ -69,6 +80,7 @@ export const scopedSendDurability: SendQueueDurability<ScopedSendTarget> = {
         kind: "space",
         spaceId: target.spaceId,
         channelId: target.channelId,
+        ...(target.thread === undefined ? {} : { thread: target.thread }),
         text,
         ...(target.replyTo === undefined ? {} : { replyTo: target.replyTo }),
         ...(target.mentions === undefined || target.mentions.length === 0
@@ -90,7 +102,7 @@ export function scopedSendDependencies(
   durability?: SendQueueDurability<ScopedSendTarget>,
 ): SendQueueDependencies<ScopedSendTarget, ScopedMessageSentResponse> {
   return {
-    keyOf: (target) => scopedSendKey(target.spaceId, target.channelId),
+    keyOf: scopedTargetKey,
     send,
     confirmationIdOf: (result) => result.messageId,
     onSent: (target) => refresh(target),
@@ -113,7 +125,7 @@ export function sendScoped(
   text: string,
   requestId: string | null = null,
 ): Promise<ScopedMessageSentResponse> {
-  return scopedSendMessage(
+  const args = [
     target.spaceId,
     target.channelId,
     text,
@@ -121,14 +133,18 @@ export function sendScoped(
     target.mentions ?? [],
     target.references ?? [],
     requestId,
-  );
+  ] as const;
+  return target.thread === undefined ? scopedSendMessage(...args) : scopedSendMessage(...args, target.thread);
 }
 
 /** Held until the launch reload of the kept messages ends (`features/composer/durableSends.ts`). */
 export const scopedSendQueue: SendQueue<ScopedSendTarget> = createSendQueue({
   ...scopedSendDependencies(
     sendScoped,
-    (target) => void loadScopedChannelMessages(scopedSpaceQueryStore, target.spaceId, target.channelId),
+    // A thread's page is read again on the backend's change notice, as the thread panel does.
+    (target) => {
+      if (target.thread === undefined) void loadScopedChannelMessages(scopedSpaceQueryStore, target.spaceId, target.channelId);
+    },
     scopedSendDurability,
   ),
   heldAtStart: true,

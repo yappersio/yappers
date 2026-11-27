@@ -32,7 +32,7 @@ export const channelsProvider: CommandProvider = {
     return stableById(
       context.channels.flatMap((list) =>
         list.channels
-          .filter((channel) => channel.channelType === "text")
+          .filter((channel) => channel.channelType === "text" || channel.channelType === "forum")
           .map((channel) => ({
             id: `channel:${list.spaceId}:${channel.channelId}`,
             group: "channels" as const,

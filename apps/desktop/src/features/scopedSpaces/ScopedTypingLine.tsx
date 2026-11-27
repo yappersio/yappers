@@ -25,14 +25,17 @@ import { useScopedNaming } from "./useScopedNaming";
 export const ScopedTypingLine = memo(function ScopedTypingLine({
   spaceId,
   channelId,
+  thread,
 }: {
   spaceId: string;
   channelId: string;
+  /** The thread (its anchor) whose typers this line names; the channel's own without it. */
+  thread?: string;
 }) {
   const { messages } = useI18n();
   const words = messages.presence.typing;
   const naming = useScopedNaming(spaceId);
-  const accountIds = useScopedChannelTypers(spaceId, channelId);
+  const accountIds = useScopedChannelTypers(spaceId, channelId, thread);
   const remembered = useRef(new Map<string, string>());
   const segments = useMemo(() => {
     const typers = rememberTyperNames(shownTypers(accountIds, naming), remembered.current);

@@ -383,6 +383,28 @@
   gap: var(--hub-space-1);
 }
 
+/* The post's first image: nothing (no size) until one has loaded. */
+.hub-scope-space-forum.hub-part-post-thumb {
+  display: block;
+  inline-size: 0;
+  block-size: 0;
+}
+
+.hub-scope-space-forum.hub-part-post-thumb[data-loaded] {
+  inline-size: min(100%, 220px);
+  block-size: auto;
+  margin-block-start: var(--hub-space-1);
+  overflow: hidden;
+  border-radius: var(--hub-radius-control);
+}
+
+.hub-scope-space-forum.hub-part-post-thumb > img {
+  display: block;
+  inline-size: 100%;
+  max-block-size: 140px;
+  object-fit: cover;
+}
+
 .hub-scope-space-forum.hub-part-post-icon {
   display: inline;
   vertical-align: -1px;
@@ -486,6 +508,26 @@
 .hub-scope-space-forum-tags:is(.hub-part-actions, .hub-part-save) {
   display: flex;
   justify-content: flex-start;
+}
+
+/* ------------------------------------------------------------------ */
+/* The header's Threads button: a dot for unread messages in followed threads, drawn over the
+   button's corner so the fixed header geometry does not move. */
+
+.hub-scope-channel-header.hub-part-tool[data-tool="threads"] {
+  position: relative;
+}
+
+.hub-scope-channel-header.hub-part-tool[data-tool="threads"][data-unread]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: var(--hub-space-1-5);
+  inset-inline-end: var(--hub-space-1-5);
+  inline-size: var(--hub-space-2);
+  block-size: var(--hub-space-2);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-accent);
+  pointer-events: none;
 }
 
 /* ------------------------------------------------------------------ */

@@ -121,7 +121,7 @@ export function recentScopedDashboardChannels(
   channels: readonly ScopedDashboardChannel[] | null,
 ): ScopedDashboardChannel[] {
   return (channels ?? [])
-    .filter((channel) => channel.channelType === "text")
+    .filter((channel) => channel.channelType === "text" || channel.channelType === "forum")
     .sort((left, right) =>
       descendingKnown(left.lastActivityMs, right.lastActivityMs) || compareId(left.channelId, right.channelId),
     )

@@ -5,6 +5,7 @@ import type { InboxEvent } from "./inboxModel";
 
 import type { AppInvalidatedEvent, InvalidationScope } from "../../bridge/stateEvents";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import type { ScopedSidebarThreads, ScopedThreadSummary } from "../../bridge/scopedThreadDto";
 import type { ConversationStore } from "../../features/messages/conversationStore";
 import type { ScopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import type { ScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
@@ -50,6 +51,10 @@ export interface NotificationEngineDeps {
   listen(onInvalidated: (event: AppInvalidatedEvent) => void): Promise<() => void>;
   /** A channel's newest messages, newest first. */
   fetchChannelMessages(spaceId: string, channelId: string): Promise<ScopedMessage[]>;
+  /** A Space's sidebar thread rows: each active thread with its follow flag and unread count. */
+  fetchSidebarThreads(spaceId: string): Promise<ScopedSidebarThreads[]>;
+  /** A channel's threads, with each one's last message. */
+  fetchChannelThreads(spaceId: string, channelId: string): Promise<ScopedThreadSummary[]>;
   /** Refetches a Space's channel list into the query store. */
   refreshChannels(spaceId: string): Promise<void>;
   /** Refetches a direct conversation's newest page into the conversation store. */

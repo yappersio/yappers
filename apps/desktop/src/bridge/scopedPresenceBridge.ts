@@ -79,6 +79,8 @@ export interface PresenceSettings {
 export interface ScopedTypingChanged {
   spaceId: string;
   channelId: string;
+  /** The thread (its anchor) the typers write in; absent for the channel itself. */
+  thread?: string;
   accountIds: string[];
 }
 
@@ -143,9 +145,14 @@ export function parseScopedTypingChanged(value: unknown): ScopedTypingChanged {
 /** One channel's typers, as the typing event and `scoped_channel_typers` carry them. */
 function parseScopedChannelTypers(value: unknown, context: string): ScopedTypingChanged {
   const event = record(value, context);
-  exactKeys(event, ["spaceId", "channelId", "accountIds"], context);
+  exactKeys(
+    event,
+    ["spaceId", "channelId", ...(Object.hasOwn(event, "thread") ? ["thread"] : []), "accountIds"],
+    context,
+  );
   assertScopedId(event.spaceId, `${context} spaceId`);
   assertScopedId(event.channelId, `${context} channelId`);
+  if (event.thread !== undefined) assertScopedId(event.thread, `${context} thread`);
   const accountIds = array(event.accountIds, `${context} accountIds`).map((accountId) => {
     assertScopedId(accountId, `${context} accountId`);
     return accountId;
@@ -153,7 +160,12 @@ function parseScopedChannelTypers(value: unknown, context: string): ScopedTyping
   if (accountIds.length > MAX_SCOPED_CHANNEL_TYPERS) {
     throw new BridgeValidationError(`${context} accountIds are invalid`);
   }
-  return { spaceId: event.spaceId, channelId: event.channelId, accountIds };
+  return {
+    spaceId: event.spaceId,
+    channelId: event.channelId,
+    ...(event.thread === undefined ? {} : { thread: event.thread as string }),
+    accountIds,
+  };
 }
 
 /**
@@ -174,12 +186,18 @@ export async function scopedSpacePresence(
 export async function scopedChannelTypers(
   spaceId: string,
   channelId: string,
+  thread?: string,
 ): Promise<ScopedTypingChanged> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
-  const value = await invoke<unknown>("scoped_channel_typers", { spaceId, channelId });
+  if (thread !== undefined) assertScopedId(thread, "thread");
+  const value = await invoke<unknown>("scoped_channel_typers", {
+    spaceId,
+    channelId,
+    ...(thread === undefined ? {} : { thread }),
+  });
   const typers = parseScopedChannelTypers(value, "Scoped channel typers response");
-  if (typers.spaceId !== spaceId || typers.channelId !== channelId) {
+  if (typers.spaceId !== spaceId || typers.channelId !== channelId || typers.thread !== thread) {
     throw new BridgeValidationError("Scoped channel typers response names another channel");
   }
   return typers;
@@ -190,11 +208,18 @@ export async function scopedSetTyping(
   spaceId: string,
   channelId: string,
   typing: boolean,
+  thread?: string,
 ): Promise<void> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   assertBoolean(typing, "typing");
-  await invoke<unknown>("scoped_set_typing", { spaceId, channelId, typing });
+  if (thread !== undefined) assertScopedId(thread, "thread");
+  await invoke<unknown>("scoped_set_typing", {
+    spaceId,
+    channelId,
+    typing,
+    ...(thread === undefined ? {} : { thread }),
+  });
 }
 
 export async function getPresenceSettings(): Promise<PresenceSettings> {

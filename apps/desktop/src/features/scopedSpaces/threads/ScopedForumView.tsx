@@ -14,6 +14,7 @@ import { useDelayed } from "../ScopedChannelView";
 import { scopedAuthor, type ScopedAuthorNaming } from "../scopedTimelineAdapter";
 import { ScopedUnreadCount } from "../ScopedUnreadCount";
 
+import { ScopedForumThumb } from "./ScopedForumThumb";
 import { ScopedNewThreadDialog } from "./ScopedNewThreadDialog";
 import { agoLabel, useThreadActions, type ThreadsText } from "./ThreadActionsContext";
 import { forumListView, type ForumSort } from "./threadModel";
@@ -143,6 +144,7 @@ export function ScopedForumView({
             {posts.map((post) => (
               <PostRow
                 key={post.anchor}
+                spaceId={spaceId}
                 post={post}
                 text={text}
                 naming={naming}
@@ -197,6 +199,7 @@ function TagChip({
 }
 
 function PostRow({
+  spaceId,
   post,
   text,
   naming,
@@ -204,6 +207,7 @@ function PostRow({
   unreadLabel,
   onOpen,
 }: {
+  spaceId: string;
   post: ScopedThreadSummary;
   text: ThreadsText;
   naming: ScopedAuthorNaming;
@@ -250,6 +254,7 @@ function PostRow({
           <MessageSquareText aria-hidden="true" size={12} {...anatomyProps("svg", { "data-scope": "space-forum", "data-part": "post-icon" })} />
           {` ${text.threadReplies(post.replyCount)}${text.threadSeparator}${text.forumLastActivity(agoLabel(text, post.lastActivityMs))}`}
         </span>
+        <ScopedForumThumb spaceId={spaceId} channelId={post.channelId} anchor={post.anchor} />
       </button>
     </li>
   );

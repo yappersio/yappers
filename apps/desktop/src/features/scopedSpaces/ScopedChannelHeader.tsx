@@ -12,6 +12,8 @@ import { useDecor } from "../../shared/theme/decorSlots";
 import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
+import { useFollowedThreadUnread } from "./threads/ScopedSidebarThreads";
 
 import {
   ScopedChannelSearchField,
@@ -87,6 +89,7 @@ export function ScopedChannelHeader({
   const readOnly = channel.mode === "read_only";
   const app = channel.channelType === "app";
   const forum = channel.channelType === "forum";
+  const threadsUnread = useFollowedThreadUnread(channel.channelId);
   const Icon = app ? Blocks : forum ? MessagesSquare : channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
   // The channel's own icon (test round 1, T19), unless the library does not have it.
   const ownIcon = useGameIconStatus(channel.icon) === "unknown" ? null : channel.icon;
@@ -152,13 +155,14 @@ export function ScopedChannelHeader({
           <ChannelMuteToggle spaceId={spaceId} channelId={channel.channelId} />
         </span>
         {onToggleThreads !== undefined && (
-          <span data-scope="channel-header" data-part="tool" data-tool="threads" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
+          <span data-scope="channel-header" data-part="tool" data-tool="threads" data-unread={threadsUnread ? "" : undefined} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
             <MobileChannelTool
               label={messages.threads.threadsOpen}
               pressed={threadsOpen}
               icon={<MessagesSquare aria-hidden="true" />}
               onClick={onToggleThreads}
             />
+            {threadsUnread && <HubVisuallyHidden>{messages.threads.threadsHeaderUnread}</HubVisuallyHidden>}
           </span>
         )}
         {!forum && (channel.pinnedCount > 0 || pinsOpen) && (

@@ -4,7 +4,7 @@ import { useCallback, useState, type ReactNode, type RefObject } from "react";
 import type { ContactSnapshot } from "../../../bridge/backend";
 import type { ScopedRoleSummary } from "../../../bridge/scopedRolesBridge";
 import type { ScopedChannelSummary, ScopedSpaceMember } from "../../../bridge/scopedSpacesBridge";
-import type { ScopedThreadSummary } from "../../../bridge/scopedThreadDto";
+import { SCOPED_THREAD_AUTO_ARCHIVE_CHOICES, type ScopedThreadSummary } from "../../../bridge/scopedThreadDto";
 import {
   scopedSetThreadFollowing,
   scopedSetThreadHiddenForMe,
@@ -165,6 +165,30 @@ export function ScopedThreadPanel(props: ScopedThreadPanelProps) {
           id: action,
           label: action === "archive" ? text.threadArchive : text.threadUnarchive,
           onSelect: () => void update(thread, { archived: action === "archive" }),
+        });
+        break;
+      case "autoArchive":
+        entries.push({
+          kind: "submenu",
+          id: action,
+          label: text.threadAutoArchive,
+          items: [
+            {
+              kind: "radio-group",
+              id: "auto-archive-choices",
+              label: text.threadAutoArchive,
+              labelHidden: true,
+              value: thread.autoArchive,
+              items: SCOPED_THREAD_AUTO_ARCHIVE_CHOICES.map((value) => ({
+                value,
+                label: text.threadAutoArchiveOption(value),
+              })),
+              onValueChange: (value) => {
+                const choice = SCOPED_THREAD_AUTO_ARCHIVE_CHOICES.find((candidate) => candidate === value);
+                if (choice !== undefined) void update(thread, { autoArchive: choice });
+              },
+            },
+          ],
         });
         break;
       case "lock":

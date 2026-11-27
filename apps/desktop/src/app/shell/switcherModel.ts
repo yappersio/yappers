@@ -123,10 +123,10 @@ export interface SwitcherInput {
   codes: ReadonlyMap<string, string>;
 }
 
-/** Unread messages across a Space's text channels, or null while its list is not cached. */
+/** Unread messages across a Space's text and forum channels, or null while its list is not cached. */
 export function spaceUnread(channels: readonly ScopedChannelSummary[] | null): number | null {
   if (channels === null) return null;
-  return channels.reduce((total, channel) => (channel.channelType === "text" ? total + channel.unreadCount : total), 0);
+  return channels.reduce((total, channel) => (channel.channelType === "text" || channel.channelType === "forum" ? total + channel.unreadCount : total), 0);
 }
 
 function spaceItem(summary: ScopedSpaceSummary, placement: EntityPlacement, input: SwitcherInput): SwitcherSpaceItem {

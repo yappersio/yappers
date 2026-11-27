@@ -43,7 +43,7 @@ import {
 } from "./ScopedChannelMoveControls";
 import { SKELETON_DELAY_MS, useDelayed } from "./ScopedChannelView";
 import { ScopedUnreadCount } from "./ScopedUnreadCount";
-import { SidebarThreadRows, SidebarThreadsProvider } from "./threads/ScopedSidebarThreads";
+import { SidebarThreadRows } from "./threads/ScopedSidebarThreads";
 import { ScopedVoiceChannelItem } from "./ScopedVoiceChannelItem";
 import { channelRowSign } from "./channelGlyphModel";
 import {
@@ -352,7 +352,6 @@ export function ScopedChannelSidebar({
   }, [actions]);
 
   return (
-    <SidebarThreadsProvider spaceId={spaceId}>
     <div
       ref={rootRef}
       data-scope="channel-list"
@@ -446,7 +445,6 @@ export function ScopedChannelSidebar({
       {management.dialog}
       {categoryManagement.dialog}
     </div>
-    </SidebarThreadsProvider>
   );
 }
 

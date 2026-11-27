@@ -62,6 +62,20 @@ export const threadsMessages = {
   threadHide: "Hide thread",
   threadUnhide: "Unhide thread",
   threadHideForMe: "Hide for me",
+  threadAutoArchive: "Auto-archive",
+  threadAutoArchiveOption: (value: "1h" | "24h" | "3d" | "1w"): string => {
+    switch (value) {
+      case "1h":
+        return "After 1 hour";
+      case "24h":
+        return "After 24 hours";
+      case "3d":
+        return "After 3 days";
+      case "1w":
+        return "After 1 week";
+    }
+  },
+  threadsHeaderUnread: "Unread messages in threads you follow",
   threadStartedFrom: "Started from this message",
   threadEmpty: "No replies yet. Say something.",
   threadLoading: "Loading thread…",

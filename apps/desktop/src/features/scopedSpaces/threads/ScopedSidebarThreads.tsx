@@ -13,8 +13,8 @@ import { useSidebarThreads } from "./useScopedThreadData";
 export const SidebarThreadsContext = createContext<ReadonlyMap<string, ScopedSidebarThreads> | null>(null);
 
 /**
- * Reads the Space's sidebar thread rows once for the whole channel list and hands them to the
- * channel rows below (`SidebarThreadRows`). Where the scene offers no threads it reads nothing.
+ * Reads the Space's sidebar thread rows once for the whole scene and hands them to the channel
+ * rows (`SidebarThreadRows`) and the channel header's unread dot below. Where the scene offers no threads it reads nothing.
  */
 export function SidebarThreadsProvider({ spaceId, children }: { spaceId: string; children: ReactNode }) {
   const actions = useThreadActions();
@@ -22,6 +22,12 @@ export function SidebarThreadsProvider({ spaceId, children }: { spaceId: string;
   const data = state.status === "ready" ? state.data : state.status === "error" ? state.data : null;
   const byChannel = useMemo(() => (data === null ? null : sidebarThreadsByChannel(data)), [data]);
   return <SidebarThreadsContext.Provider value={byChannel}>{children}</SidebarThreadsContext.Provider>;
+}
+
+/** Whether a thread the reader follows in `channelId` has unread messages (the header's dot). */
+export function useFollowedThreadUnread(channelId: string): boolean {
+  const row = useContext(SidebarThreadsContext)?.get(channelId);
+  return row?.threads.some((thread) => thread.following && thread.unread > 0) ?? false;
 }
 
 /**

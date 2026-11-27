@@ -1,4 +1,5 @@
 import { groupInfo } from "../../bridge/groupsBridge";
+import { requestThreadOpen } from "../../features/scopedSpaces/threads/threadOpenRequest";
 import { openChatLock } from "../../bridge/chatLockBridge";
 import { chatLockIsLocked, chatLockStore } from "../../features/chatLock/chatLockStore";
 import { groupDataSnapshot } from "../../features/groups/groupData";
@@ -78,7 +79,11 @@ export function useNoticeTargetOpener(
         return "opened";
       }
       return openNoticeTarget(target, facts, {
-        openChannel: (spaceId, channelId) => { if (isMobileRuntime()) setChatMode(accountId, "spaces"); latest.current.travelToSpace({ spaceId, channelId }); },
+        openChannel: (spaceId, channelId, thread) => {
+          if (isMobileRuntime()) setChatMode(accountId, "spaces");
+          if (thread !== undefined) requestThreadOpen({ spaceId, channelId, anchor: thread });
+          latest.current.travelToSpace({ spaceId, channelId });
+        },
         openDirect: (peerAccountId) => { latest.current.travelToPeer({ peerAccountId }); },
         openFriend: (peerAccountId) => {
           openPeople();

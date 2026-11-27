@@ -37,6 +37,8 @@ export interface SpaceSendIntent {
   kind: "space";
   spaceId: string;
   channelId: string;
+  /** The thread (its anchor) this message is written into; absent for a channel message. */
+  thread?: string;
   text: string;
   replyTo?: ComposerReply;
   mentions?: readonly string[];
@@ -123,6 +125,7 @@ export function decodeSendIntent(raw: string): SendIntent | null {
   }
   if (intent.kind === "space") {
     if (!isId(intent.spaceId) || !isId(intent.channelId)) return null;
+    if (intent.thread !== undefined && !isId(intent.thread)) return null;
     const mentions = intent.mentions;
     if (
       mentions !== undefined &&
@@ -146,6 +149,7 @@ export function decodeSendIntent(raw: string): SendIntent | null {
       kind: "space",
       spaceId: intent.spaceId,
       channelId: intent.channelId,
+      ...(intent.thread === undefined ? {} : { thread: intent.thread as string }),
       text,
       ...reply,
       ...(mentions === undefined || mentions.length === 0 ? {} : { mentions: [...(mentions as string[])] }),

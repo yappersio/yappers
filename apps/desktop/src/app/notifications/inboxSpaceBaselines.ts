@@ -48,7 +48,7 @@ export function readableInboxSpaceSources(
     if (entry.kind === "messages") channels.add(`${entry.spaceId}/${entry.channelId}`);
     if (entry.kind === "channels") {
       for (const channel of entry.channels) {
-        if (channel.channelType === "text") channels.add(`${entry.spaceId}/${channel.channelId}`);
+        if (channel.channelType === "text" || channel.channelType === "forum") channels.add(`${entry.spaceId}/${channel.channelId}`);
       }
     }
   }

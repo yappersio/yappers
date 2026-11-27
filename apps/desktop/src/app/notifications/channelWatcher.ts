@@ -132,7 +132,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       logSuppressed("channelMessage", "group_silent");
       return;
     }
-    if (channel === null || channel.channelType !== "text") return;
+    // A forum's main timeline holds only its posts' first messages: a new post is news.
+    if (channel === null || (channel.channelType !== "text" && channel.channelType !== "forum")) return;
     if (space !== null && (!space.isMember || space.archived)) return;
 
     const page = await deps.fetchChannelMessages(spaceId, channelId);

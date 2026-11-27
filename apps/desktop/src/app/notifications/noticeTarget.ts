@@ -7,7 +7,7 @@
 
 /** The conversation a notification tells of. */
 export type NoticeTarget =
-  | { kind: "channel"; spaceId: string; channelId: string }
+  | { kind: "channel"; spaceId: string; channelId: string; thread?: string }
   | { kind: "direct"; peerAccountId: string }
   /** A person who asked to be a friend, or who accepted: the People page shows them. */
   | { kind: "person"; accountId: string };
@@ -48,8 +48,14 @@ export function parseNoticeTarget(text: unknown): NoticeTarget | null {
   const fields = value as Record<string, unknown>;
   switch (fields.kind) {
     case "channel":
+      if (fields.thread !== undefined && !isId(fields.thread)) return null;
       return isId(fields.spaceId) && isId(fields.channelId)
-        ? { kind: "channel", spaceId: fields.spaceId, channelId: fields.channelId }
+        ? {
+            kind: "channel",
+            spaceId: fields.spaceId,
+            channelId: fields.channelId,
+            ...(fields.thread === undefined ? {} : { thread: fields.thread }),
+          }
         : null;
     case "direct":
       return isId(fields.peerAccountId)

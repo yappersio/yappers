@@ -14,6 +14,7 @@
 import { coalesceLoad } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { createBadgeWatcher } from "./badgeWatcher";
 import { createChannelWatcher } from "./channelWatcher";
+import { createThreadWatcher } from "./threadWatcher";
 import { createDirectWatcher } from "./directWatcher";
 import { createFriendWatcher } from "./friendWatcher";
 import { shownNotice, type Attention, type Delivery } from "./notificationDecision";
@@ -100,6 +101,7 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
 
     const watchers: Watcher[] = [
       createChannelWatcher(context),
+      createThreadWatcher(context),
       createDirectWatcher(context),
       createFriendWatcher(context),
       createVoiceWatcher(context),

@@ -55,6 +55,20 @@ export const threadsMessages = {
   threadHide: "Masquer le fil",
   threadUnhide: "Afficher le fil",
   threadHideForMe: "Masquer pour moi",
+  threadAutoArchive: "Archivage automatique",
+  threadAutoArchiveOption: (value: "1h" | "24h" | "3d" | "1w"): string => {
+    switch (value) {
+      case "1h":
+        return "Après 1 heure";
+      case "24h":
+        return "Après 24 heures";
+      case "3d":
+        return "Après 3 jours";
+      case "1w":
+        return "Après 1 semaine";
+    }
+  },
+  threadsHeaderUnread: "Messages non lus dans les fils suivis",
   threadStartedFrom: "Lancé depuis ce message",
   threadEmpty: "Aucune réponse pour l'instant. Dis quelque chose.",
   threadLoading: "Chargement du fil…",

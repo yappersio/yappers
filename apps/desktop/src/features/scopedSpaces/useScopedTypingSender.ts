@@ -11,6 +11,7 @@ import { scopedSetTyping } from "../../bridge/scopedPresenceBridge";
 import type { SendQueueState } from "../../state/sendQueue";
 
 import { scopedSendKey, scopedSendQueue, type ScopedSendTarget } from "./scopedSendQueue";
+import { threadScopeId } from "./threads/threadModel";
 import { createTypingSender, type TypingSender } from "./scopedTyping";
 
 /**
@@ -40,14 +41,15 @@ export function useScopedTypingSender(
   spaceId: string,
   channelId: string,
   enabled: boolean,
+  thread?: string,
 ): TypingSender {
   const sender = useMemo(
     () =>
       createTypingSender({
-        send: (typing) => scopedSetTyping(spaceId, channelId, typing),
+        send: (typing) => scopedSetTyping(spaceId, channelId, typing, thread),
         now: () => performance.now(),
       }),
-    [channelId, spaceId],
+    [channelId, spaceId, thread],
   );
 
   // Leaving the channel, or the composer, ends the signal.
@@ -58,8 +60,12 @@ export function useScopedTypingSender(
   // message signals again on the next input once that send has settled.
   useEffect(
     () =>
-      subscribeSendSettled(scopedSendQueue.store, scopedSendKey(spaceId, channelId), sender.rearm),
-    [channelId, sender, spaceId],
+      subscribeSendSettled(
+        scopedSendQueue.store,
+        scopedSendKey(spaceId, thread === undefined ? channelId : threadScopeId(channelId, thread)),
+        sender.rearm,
+      ),
+    [channelId, sender, spaceId, thread],
   );
 
   return sender;

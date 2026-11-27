@@ -29,7 +29,8 @@ export interface NoticeTargetFacts {
 }
 
 export interface NoticeTargetActions {
-  openChannel(spaceId: string, channelId: string): void;
+  /** `thread`, a thread's anchor, opens that thread beside the channel. */
+  openChannel(spaceId: string, channelId: string, thread?: string): void;
   openDirect(peerAccountId: string): void;
   /** The People page with this friend's profile beside it. */
   openFriend(accountId: string): void;
@@ -77,7 +78,8 @@ export function openNoticeTarget(
   }
   switch (target.kind) {
     case "channel":
-      actions.openChannel(target.spaceId, target.channelId);
+      if (target.thread === undefined) actions.openChannel(target.spaceId, target.channelId);
+      else actions.openChannel(target.spaceId, target.channelId, target.thread);
       break;
     case "direct":
       actions.openDirect(target.peerAccountId);

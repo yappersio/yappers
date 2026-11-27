@@ -23,6 +23,8 @@ import {
 interface Watch {
   spaceId: string;
   channelId: string;
+  /** The thread's anchor; absent for the channel itself, which ignores a thread's events. */
+  thread: string | undefined;
   views: number;
   /** The typers as the last event or read gave them; `null` before either. */
   accountIds: readonly string[] | null;
@@ -36,8 +38,8 @@ const watches = new Map<string, Watch>();
 const subscribers = new Set<() => void>();
 let listening: Promise<UnlistenFn> | null = null;
 
-function watchKey(spaceId: string, channelId: string): string {
-  return `${spaceId}\n${channelId}`;
+function watchKey(spaceId: string, channelId: string, thread?: string): string {
+  return thread === undefined ? `${spaceId}\n${channelId}` : `${spaceId}\n${channelId}\n${thread}`;
 }
 
 function notify(): void {
@@ -45,13 +47,16 @@ function notify(): void {
 }
 
 function isWatched(watch: Watch): boolean {
-  return watches.get(watchKey(watch.spaceId, watch.channelId)) === watch;
+  return watches.get(watchKey(watch.spaceId, watch.channelId, watch.thread)) === watch;
 }
 
 function read(watch: Watch): void {
   if (!isWatched(watch)) return;
   const generation = ++watch.generation;
-  void scopedChannelTypers(watch.spaceId, watch.channelId).then(
+  void (watch.thread === undefined
+    ? scopedChannelTypers(watch.spaceId, watch.channelId)
+    : scopedChannelTypers(watch.spaceId, watch.channelId, watch.thread)
+  ).then(
     (typers) => {
       if (!isWatched(watch) || watch.generation !== generation) return;
       watch.accountIds = typers.accountIds;
@@ -62,7 +67,7 @@ function read(watch: Watch): void {
 }
 
 function onChanged(event: ScopedTypingChanged): void {
-  const watch = watches.get(watchKey(event.spaceId, event.channelId));
+  const watch = watches.get(watchKey(event.spaceId, event.channelId, event.thread));
   if (watch === undefined) return;
   watch.generation += 1;
   watch.accountIds = event.accountIds;
@@ -84,11 +89,11 @@ function listen(): Promise<UnlistenFn> {
 }
 
 /** Starts watching one channel's typers; the returned function stops it. */
-export function watchScopedTyping(spaceId: string, channelId: string): () => void {
-  const key = watchKey(spaceId, channelId);
+export function watchScopedTyping(spaceId: string, channelId: string, thread?: string): () => void {
+  const key = watchKey(spaceId, channelId, thread);
   let watch = watches.get(key);
   if (watch === undefined) {
-    const fresh: Watch = { spaceId, channelId, views: 0, accountIds: null, generation: 0 };
+    const fresh: Watch = { spaceId, channelId, thread, views: 0, accountIds: null, generation: 0 };
     watches.set(key, fresh);
     watch = fresh;
     const ask = () => read(fresh);
@@ -121,8 +126,12 @@ function subscribe(subscriber: () => void): () => void {
  * A watched channel's typers as the last event or read gave them, the most recent first; `null`
  * before either, and for a channel nobody watches.
  */
-export function currentScopedTypers(spaceId: string, channelId: string): readonly string[] | null {
-  return watches.get(watchKey(spaceId, channelId))?.accountIds ?? null;
+export function currentScopedTypers(
+  spaceId: string,
+  channelId: string,
+  thread?: string,
+): readonly string[] | null {
+  return watches.get(watchKey(spaceId, channelId, thread))?.accountIds ?? null;
 }
 
 /**
@@ -130,11 +139,15 @@ export function currentScopedTypers(spaceId: string, channelId: string): readonl
  * as the backend reports them (this account and the blocked ones are left out by `shownTypers`);
  * none until the first answer.
  */
-export function useScopedChannelTypers(spaceId: string, channelId: string): readonly string[] {
-  useEffect(() => watchScopedTyping(spaceId, channelId), [channelId, spaceId]);
+export function useScopedChannelTypers(
+  spaceId: string,
+  channelId: string,
+  thread?: string,
+): readonly string[] {
+  useEffect(() => watchScopedTyping(spaceId, channelId, thread), [channelId, spaceId, thread]);
   const accountIds = useSyncExternalStore(
     subscribe,
-    () => currentScopedTypers(spaceId, channelId),
+    () => currentScopedTypers(spaceId, channelId, thread),
     () => null,
   );
   return accountIds ?? NO_TYPERS;

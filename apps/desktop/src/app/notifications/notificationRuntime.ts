@@ -14,6 +14,7 @@ import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileR
 import { createAndroidOsNotifier } from "../../mobile/androidNotifications";
 
 import { listenForInvalidations } from "../../bridge/stateEvents";
+import { scopedChannelThreads, scopedSidebarThreads } from "../../bridge/scopedThreadsBridge";
 import { conversationQueryAdapter } from "../../features/messages/ConversationQueryAdapter";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { fetchScopedSpaceChannels } from "../../features/scopedSpaces/scopedSpaceQueries";
@@ -89,6 +90,8 @@ export function createDesktopNotificationEngine(
     listen: listenForInvalidations,
     fetchChannelMessages: (spaceId, channelId) =>
       readNewestScopedMessages(scopedSpaceQueryStore, spaceId, channelId, CHANNEL_PAGE_LIMIT),
+    fetchSidebarThreads: scopedSidebarThreads,
+    fetchChannelThreads: scopedChannelThreads,
     refreshChannels: (spaceId) => fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId),
     refreshConversation: (accountId, peerAccountId) =>
       conversationQueryAdapter.refreshForNotice(accountId, peerAccountId),

@@ -21,11 +21,19 @@ import { ScopedChannelTimeline } from "../ScopedChannelTimeline";
 import { ScopedComposer } from "../ScopedComposer";
 import { scopedAuthor, scopedExcerpt, scopedLastEditable, scopedMemberNames } from "../scopedTimelineAdapter";
 
-import { threadClosedReason, type ThreadAbilities } from "./threadModel";
+import { visiblePendingRows } from "../../../state/sendQueue";
+import {
+  pendingScopedMessage,
+  scopedSendKey,
+  scopedSendQueue,
+  useScopedPendingRows,
+  useScopedSendAliases,
+  useScopedSendStatus,
+} from "../scopedSendQueue";
+
+import { threadClosedReason, threadScopeId, type ThreadAbilities } from "./threadModel";
 import { useThreadMessages } from "./useScopedThreadData";
 
-const NO_ROWS: ReadonlyMap<string, string> = new Map();
-const NO_PENDING: readonly ScopedMessage[] = [];
 
 export interface ScopedThreadChatProps {
   accountId: string;
@@ -89,6 +97,24 @@ export function ScopedThreadChat({
   const anchor = thread.anchor;
   const view = useThreadMessages(spaceId, channelId, anchor);
   const readingObscured = useReadingObscured();
+
+  // The thread's own sends the backend has not confirmed yet, until its page holds them.
+  const scopeId = threadScopeId(channelId, anchor);
+  const pendingRows = useScopedPendingRows(spaceId, scopeId);
+  const sendStatus = useScopedSendStatus();
+  const sendAliases = useScopedSendAliases();
+  const pageIds = useMemo(() => new Set(view.messages.map((message) => message.messageId)), [view.messages]);
+  const shownRows = visiblePendingRows(pendingRows, sendStatus, pageIds);
+  const shownKey = shownRows.map((row) => row.localId).join(" ");
+  const pending = useMemo(
+    () => shownRows.map((row) => pendingScopedMessage(row, accountId)),
+    // `shownRows` follows `shownKey`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [accountId, shownKey],
+  );
+  useEffect(() => {
+    scopedSendQueue.settle(scopedSendKey(spaceId, scopeId), pageIds);
+  }, [pageIds, scopeId, spaceId]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const skeleton = useDelayed(view.status === "loading", 150);
 
@@ -181,8 +207,8 @@ export function ScopedThreadChat({
         canPin={false}
         canReact={canReact}
         messages={view.messages}
-        pending={NO_PENDING}
-        rowKeys={NO_ROWS}
+        pending={pending}
+        rowKeys={sendAliases}
         hasOlder={view.hasOlder}
         olderStatus={view.olderStatus}
         onLoadOlder={view.loadOlder}

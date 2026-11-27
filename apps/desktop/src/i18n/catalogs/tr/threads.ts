@@ -53,6 +53,20 @@ export const threadsMessages = {
   threadHide: "Konuyu gizle",
   threadUnhide: "Konuyu göster",
   threadHideForMe: "Benim için gizle",
+  threadAutoArchive: "Otomatik arşivle",
+  threadAutoArchiveOption: (value: "1h" | "24h" | "3d" | "1w"): string => {
+    switch (value) {
+      case "1h":
+        return "1 saat sonra";
+      case "24h":
+        return "24 saat sonra";
+      case "3d":
+        return "3 gün sonra";
+      case "1w":
+        return "1 hafta sonra";
+    }
+  },
+  threadsHeaderUnread: "Takip ettiğin konularda okunmamış mesaj var",
   threadStartedFrom: "Bu mesajdan başladı",
   threadEmpty: "Henüz yanıt yok. İlk sözü sen söyle.",
   threadLoading: "Konu yükleniyor…",

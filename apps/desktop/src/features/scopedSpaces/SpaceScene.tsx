@@ -95,7 +95,9 @@ import { ScopedNewThreadDialog } from "./threads/ScopedNewThreadDialog";
 import { ScopedThreadNameDialog } from "./threads/ScopedThreadNameDialog";
 import { ScopedThreadPanel } from "./threads/ScopedThreadPanel";
 import { ScopedThreadsList } from "./threads/ScopedThreadsList";
+import { SidebarThreadsProvider } from "./threads/ScopedSidebarThreads";
 import { ThreadActionsProvider, type ThreadActions } from "./threads/ThreadActionsContext";
+import { clearThreadOpenRequest, setShownThread, useThreadOpenRequest } from "./threads/threadOpenRequest";
 import { defaultThreadTitle } from "./threads/threadModel";
 import { scopedCreateThread } from "../../bridge/scopedThreadsBridge";
 import type { ScopedThreadSummary } from "../../bridge/scopedThreadDto";
@@ -1053,6 +1055,21 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     );
   const fullThread = threadIsFull ? threadElement(true) : null;
 
+  // A notification's click asks for a thread: open it once this scene is on screen.
+  const openRequest = useThreadOpenRequest(spaceId);
+  useEffect(() => {
+    if (!active || openRequest === null) return;
+    clearThreadOpenRequest(openRequest);
+    requestThread({ kind: "thread", channelId: openRequest.channelId, anchor: openRequest.anchor });
+  }, [active, openRequest, requestThread]);
+  // The thread on screen, so a notification for it stays quiet while the window is focused.
+  const shownAnchor = threadPanel !== null && (threadIsFull || contextColumn.shown) ? threadPanel.anchor : null;
+  useEffect(() => {
+    if (!active || shownAnchor === null || shownId === null) return undefined;
+    setShownThread({ spaceId, channelId: shownId, anchor: shownAnchor });
+    return () => setShownThread(null);
+  }, [active, shownAnchor, shownId, spaceId]);
+
   let stage: ReactNode = null;
   if (unsynced) {
     // The shared status layout (#184) takes the stage: the name is in the header above, the
@@ -1468,6 +1485,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     if (!active) return null;
     return (
       <ThreadActionsProvider value={threadActions}>
+      <SidebarThreadsProvider spaceId={spaceId}>
       <div {...anatomyProps("div", {
         "data-scope": "space-scene",
         "data-part": "root",
@@ -1482,6 +1500,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         {voiceSession}
         {dialogs}
       </div>
+      </SidebarThreadsProvider>
       </ThreadActionsProvider>
     );
   }
@@ -1490,6 +1509,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // content's layout effects run (a revealed timeline restores its offset).
   return (
     <ThreadActionsProvider value={threadActions}>
+    <SidebarThreadsProvider spaceId={spaceId}>
       <ScenePresentation>
       {active && (
         <>
@@ -1517,6 +1537,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       </ScenePresentation>
       {active && voiceSession}
       {active && dialogs}
+    </SidebarThreadsProvider>
     </ThreadActionsProvider>
   );
 

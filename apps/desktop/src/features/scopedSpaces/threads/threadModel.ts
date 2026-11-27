@@ -136,6 +136,7 @@ export type ThreadMenuAction =
   | "rename"
   | "archive"
   | "unarchive"
+  | "autoArchive"
   | "lock"
   | "unlock"
   | "hide"
@@ -143,13 +144,13 @@ export type ThreadMenuAction =
   | "hideForMe";
 
 /**
- * The entries of a thread's menu, in order: Rename and Archive or Unarchive for the creator and
- * managers, Lock or Unlock and Hide or Unhide for managers, then Hide for me for everyone.
+ * The entries of a thread's menu, in order: Rename, Archive or Unarchive and the Auto-archive
+ * choice for the creator and managers, Lock or Unlock and Hide or Unhide for managers, then Hide for me for everyone.
  */
 export function threadMenuPlan(thread: ScopedThreadSummary, abilities: ThreadAbilities): ThreadMenuAction[] {
   const plan: ThreadMenuAction[] = [];
   if (abilities.rename) plan.push("rename");
-  if (abilities.archive) plan.push(thread.archived ? "unarchive" : "archive");
+  if (abilities.archive) plan.push(thread.archived ? "unarchive" : "archive", "autoArchive");
   if (abilities.lock) plan.push(thread.locked ? "unlock" : "lock");
   if (abilities.hide) plan.push(thread.hidden ? "unhide" : "hide");
   plan.push("hideForMe");

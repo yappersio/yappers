@@ -11,14 +11,16 @@ import type { ScopedChannelSummary } from "../../../bridge/scopedSpacesBridge";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { byRole, hasPart, parseMarkup, textContent } from "../../../test/markup";
 import { MentionEnvironmentProvider } from "../../messageBody/mentionEnvironment";
-import { ScopedComposer, sendScopedComposerText } from "../ScopedComposer";
+import { ScopedComposer } from "../ScopedComposer";
 import { TimelineRow } from "../ScopedChannelTimeline";
 import { ScopedMessageRow } from "../ScopedMessageRow";
-import { scopedSendQueue } from "../scopedSendQueue";
+import { scopedSendKey, scopedTargetKey, sendScoped } from "../scopedSendQueue";
+import { encodeSendIntent, planHydration } from "../../../state/sendIntents";
 import { scopedTimeFormat } from "../scopedTimelineAdapter";
 
 import { ScopedForumView } from "./ScopedForumView";
 import { ScopedThreadPanel } from "./ScopedThreadPanel";
+import { threadScopeId } from "./threadModel";
 import { ScopedThreadsList } from "./ScopedThreadsList";
 import { SidebarThreadRows, SidebarThreadsContext } from "./ScopedSidebarThreads";
 import { ThreadActionsProvider, type ThreadActions } from "./ThreadActionsContext";
@@ -518,30 +520,32 @@ describe("the composer in thread mode", () => {
     );
   const parts = (html: string) => [...html.matchAll(/data-scope="([^"]+)" data-part="([^"]+)"/gu)].map((match) => `${match[1]}/${match[2]}`);
 
-  it("keeps the channel composer's structure -- the same parts in the same order, the typing line's room included -- but for the typing line itself", () => {
-    expect(parts(composer(ANCHOR))).toEqual(parts(composer()).filter((part) => part !== "typing-line/root"));
-    expect(parts(composer(ANCHOR))).toContain("space-composer/typing");
+  it("keeps the channel composer's structure: the same parts in the same order, its own typing line included", () => {
+    expect(parts(composer(ANCHOR))).toEqual(parts(composer()));
+    expect(parts(composer(ANCHOR))).toContain("typing-line/root");
   });
 
-  it("sends a thread's text straight to the backend naming the thread, never through the channel's queue", async () => {
-    const submit = vi.spyOn(scopedSendQueue, "submit").mockResolvedValue(undefined as never);
+  it("queues a thread's message under the thread, apart from the channel's rows", async () => {
     vi.mocked(scopedSendMessage).mockResolvedValue({ messageId: "a".repeat(64), operationId: "b".repeat(64) });
-    const reply = { targetId: "7".repeat(64) } as never;
-    await sendScopedComposerText({
-      spaceId: SPACE, channelId: CHANNEL, thread: ANCHOR, text: "hi", reply, mentions: [AUTHOR], references: [],
-    });
-    expect(scopedSendMessage).toHaveBeenCalledWith(SPACE, CHANNEL, "hi", "7".repeat(64), [AUTHOR], [], null, ANCHOR);
-    expect(submit).not.toHaveBeenCalled();
-    submit.mockRestore();
+    const target = { spaceId: SPACE, channelId: CHANNEL, thread: ANCHOR, mentions: [AUTHOR] };
+    expect(scopedTargetKey(target)).toBe(scopedSendKey(SPACE, threadScopeId(CHANNEL, ANCHOR)));
+    expect(scopedTargetKey(target)).not.toBe(scopedSendKey(SPACE, CHANNEL));
+    await sendScoped(target, "hi", "r".repeat(32));
+    expect(scopedSendMessage).toHaveBeenCalledWith(SPACE, CHANNEL, "hi", null, [AUTHOR], [], "r".repeat(32), ANCHOR);
   });
 
-  it("sends a channel's text through its queue, with no thread", async () => {
-    const submit = vi.spyOn(scopedSendQueue, "submit").mockResolvedValue(undefined as never);
-    await sendScopedComposerText({
-      spaceId: SPACE, channelId: CHANNEL, thread: undefined, text: "hi", reply: null, mentions: [], references: [],
-    });
-    expect(submit).toHaveBeenCalledWith({ spaceId: SPACE, channelId: CHANNEL }, "hi");
-    expect(scopedSendMessage).not.toHaveBeenCalled();
-    submit.mockRestore();
+  it("sends a channel's message without a thread, under the channel's own key", async () => {
+    vi.mocked(scopedSendMessage).mockResolvedValue({ messageId: "a".repeat(64), operationId: "b".repeat(64) });
+    const target = { spaceId: SPACE, channelId: CHANNEL };
+    expect(scopedTargetKey(target)).toBe(scopedSendKey(SPACE, CHANNEL));
+    await sendScoped(target, "hi");
+    expect(scopedSendMessage).toHaveBeenCalledWith(SPACE, CHANNEL, "hi", null, [], [], null);
+  });
+
+  it("keeps the thread through a restart: the kept intent names it", () => {
+    const encoded = encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, thread: ANCHOR, text: "hi" });
+    expect(JSON.parse(encoded)).toMatchObject({ thread: ANCHOR });
+    const plan = planHydration([{ requestId: "r".repeat(32), intent: encoded, state: "queued", errorCode: null, createdAtMs: 1 }], () => ({}), (intent) => intent);
+    expect(plan.space[0]?.target).toMatchObject({ thread: ANCHOR, spaceId: SPACE });
   });
 });
