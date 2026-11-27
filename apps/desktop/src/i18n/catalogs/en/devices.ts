@@ -302,5 +302,11 @@ export const deviceMessages = {
       },
     },
   },
+  orbitLabel: "Connection orbit: this device in the centre, each connection on its own orbit",
+  orbitRelayVia: (host: string) => `Relay · ${host}`,
+  orbitDirect: "Direct",
+  orbitOffline: "Offline",
+  orbitRtt: (ms: number) => `${ms < 1 ? "<1" : ms} ms`,
+  orbitGate: (host: string) => `Relay server · ${host}`,
   error: (code: string): string => commandErrorMessage("en", code, "devices.error"),
 } as const;

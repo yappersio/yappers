@@ -225,7 +225,8 @@ export function DevicesRoute({
         )}
 
         {!revoked && local !== undefined && <ConnectedPeers binding={{ accountId: projection.accountId,
-          localDeviceId: projection.localDeviceId, localDeviceGeneration: projection.localDeviceGeneration }} />}
+          localDeviceId: projection.localDeviceId, localDeviceGeneration: projection.localDeviceGeneration }}
+          devices={projection.devices} />}
 
         <HubDisclosure
           open={detailsOpen}

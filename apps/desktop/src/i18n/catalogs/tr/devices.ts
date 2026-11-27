@@ -294,5 +294,11 @@ export const deviceMessages: MessageCatalog["devices"] = {
       },
     },
   },
+  orbitLabel: "Bağlantı yörüngesi: ortada bu cihaz, her bağlantı kendi yörüngesinde",
+  orbitRelayVia: (host: string) => `Relay · ${host}`,
+  orbitDirect: "Doğrudan",
+  orbitOffline: "Çevrimdışı",
+  orbitRtt: (ms: number) => `${ms < 1 ? "<1" : ms} ms`,
+  orbitGate: (host: string) => `Relay sunucusu · ${host}`,
   error: (code: string): string => commandErrorMessage("tr", code, "devices.error"),
 };

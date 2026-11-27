@@ -461,3 +461,40 @@
   margin: 0;
   color: var(--hub-text-secondary);
 }
+
+/* The live connection orbit (features/devices/globe). The canvas fills the panel; labels and the
+ * hover tip are DOM on top, in the look's own type. */
+.network-orbit {
+  position: relative;
+  block-size: clamp(340px, 52vh, 560px);
+  overflow: hidden;
+  border-radius: var(--hub-radius-panel, 0);
+  background: var(--hub-bg-window);
+  touch-action: none;
+}
+.network-orbit-canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; display: block; }
+.network-orbit .orbit-labels { position: absolute; inset: 0; pointer-events: none; }
+.network-orbit .orbit-label {
+  position: absolute; left: 0; top: 0;
+  display: grid; justify-items: center; gap: 1px;
+  font-family: var(--hub-font-mono, ui-monospace, monospace);
+  font-size: 11px; line-height: 1.25; letter-spacing: 0.04em; white-space: nowrap;
+  color: var(--hub-text-primary);
+  text-shadow: 0 0 6px var(--hub-bg-window), 0 0 2px var(--hub-bg-window);
+}
+.network-orbit .orbit-label small { font-size: 10px; color: var(--hub-text-tertiary); }
+.network-orbit .orbit-label-dim { opacity: 0.5; }
+.network-orbit .orbit-label-gate { color: var(--hub-warning); }
+.network-orbit .orbit-label-you { opacity: 0; transition: opacity var(--hub-motion-micro, 120ms) ease; color: var(--hub-accent); font-weight: 600; }
+.network-orbit .orbit-label-you.orbit-label-shown { opacity: 1; }
+.network-orbit .orbit-tip {
+  position: absolute; z-index: 1; pointer-events: none; white-space: pre-line;
+  padding: var(--hub-space-2, 8px) var(--hub-space-3, 12px);
+  background: var(--hub-surface-overlay-solid, var(--hub-bg-window));
+  border: 1px solid var(--hub-accent);
+  font-family: var(--hub-font-mono, ui-monospace, monospace); font-size: 11px; line-height: 1.5;
+  color: var(--hub-text-primary);
+}
+.network-orbit[data-orbit-style="soft"] .orbit-label { font-family: inherit; letter-spacing: 0; }
+.network-orbit[data-orbit-style="soft"] .orbit-tip { border-radius: 12px; border-color: transparent; font-family: inherit; }
+.network-orbit[data-orbit-style="neon"] .orbit-label span { text-shadow: 0 0 8px var(--hub-accent), 0 0 2px var(--hub-bg-window); }

@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { Network, RefreshCw } from "lucide-react";
 import { getConnectedPeers, type ConnectedPeerBinding } from "../../bridge/connectedPeersBridge";
+import type { DeviceSnapshot } from "../../bridge/backend";
+import { deviceDisplayName } from "./deviceModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatDateTime } from "../../i18n/format";
-import { useDecor } from "../../shared/theme/decorSlots";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HomePanel } from "../home/HomePanel";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
-import { connectedBindingKey, connectedPeerNames, connectedPeerPath, connectedPeersMap } from "./connectedPeersModel";
+import { connectedBindingKey, connectedPeerNames, connectedPeerPath } from "./connectedPeersModel";
 import { createConnectedPeersQuery, type ConnectedPeersQueryState } from "./connectedPeersQuery";
+import { NetworkOrbit } from "./globe/NetworkOrbit";
 
 function currentIdentity(): string | null {
   const load = canonicalStore.getState().loadState;
@@ -26,7 +28,8 @@ function subscribeIdentity(listener: () => void) {
   return () => { canonical(); lock(); };
 }
 
-export function ConnectedPeers({ binding }: { binding: ConnectedPeerBinding }) {
+export function ConnectedPeers({ binding, devices }: { binding: ConnectedPeerBinding; devices: readonly DeviceSnapshot[] }) {
+  const { messages } = useI18n();
   const key = connectedBindingKey(binding);
   const query = useMemo(() => createConnectedPeersQuery(binding, { read: getConnectedPeers,
     identity: currentIdentity, subscribeIdentity, visible: () => document.visibilityState !== "hidden" }), [key]);
@@ -49,20 +52,29 @@ export function ConnectedPeers({ binding }: { binding: ConnectedPeerBinding }) {
     ? canonical.loadState.snapshot.account.contacts : null);
   const contactName = (accountId: string) =>
     contacts?.find((contact) => contact.accountId === accountId)?.profile?.displayName ?? null;
-  return <ConnectedPeersView state={state} contactName={contactName}
+  const local = devices.find((device) => device.isLocal);
+  const youLabel = local?.name ?? messages.devices.localDevice;
+  const offlineDevices = useMemo(() => {
+    const online = new Set((state.snapshot?.peers ?? []).filter((peer) => peer.isSibling).map((peer) => peer.deviceId));
+    return devices.filter((device) => !device.isLocal && device.status === "active" && !online.has(device.deviceId))
+      .map((device) => ({ id: device.deviceId, label: deviceDisplayName(device, devices, messages.devices) }));
+  }, [devices, state.snapshot, messages.devices]);
+  return <ConnectedPeersView state={state} contactName={contactName} youLabel={youLabel} offlineDevices={offlineDevices}
     onRefresh={() => void query.refresh(true)} />;
 }
 
-export function ConnectedPeersView({ state, contactName = () => null, onRefresh }: {
+const NO_OFFLINE: readonly { id: string; label: string }[] = [];
+
+export function ConnectedPeersView({ state, contactName = () => null, onRefresh, youLabel = "", offlineDevices = NO_OFFLINE }: {
   state: ConnectedPeersQueryState; contactName?: (accountId: string) => string | null;
   onRefresh(): void;
+  youLabel?: string;
+  offlineDevices?: readonly { id: string; label: string }[];
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.devices;
-  const LinkMap = useDecor("LinkMap");
   const snapshot = state.snapshot;
   const names = snapshot === null ? null : connectedPeerNames(snapshot, text, contactName);
-  const map = snapshot === null || names === null ? null : connectedPeersMap(snapshot, text, names);
   return <HomePanel id="connected-peers-heading" panel="connections" icon={<Network size={16} />}
     title={text.connectedTitle}
     // Never disabled: a poll or a press in flight must not drop the keyboard focus on it.
@@ -83,8 +95,8 @@ export function ConnectedPeersView({ state, contactName = () => null, onRefresh 
       <HubSkeleton shape="rect" className="connected-peers-placeholder" />
     </HubSkeletonGroup>}
     {snapshot?.available === false && <p>{text.connectedUnavailableHint}</p>}
-    {snapshot?.available === true && map !== null && <>
-      <div className="device-map-canvas connected-peers-map"><LinkMap nodes={map.nodes} edges={map.edges} layout="centre" /></div>
+    {snapshot?.available === true && names !== null && <>
+      <NetworkOrbit snapshot={snapshot} names={names} youLabel={youLabel} offlineDevices={offlineDevices} />
       {snapshot.partial && <p data-type="caption">{text.connectedPartial}</p>}
       {snapshot.peers.length === 0 ? !snapshot.partial && <p>{text.connectedEmpty}</p> :
         <ul className="connected-peers-list">{snapshot.peers.map((peer) => <li key={peer.endpointId}>

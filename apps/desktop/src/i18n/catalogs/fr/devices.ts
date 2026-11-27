@@ -359,5 +359,11 @@ export const deviceMessages = {
       },
     },
   },
+  orbitLabel: "Orbite des connexions : cet appareil au centre, chaque connexion sur sa propre orbite",
+  orbitRelayVia: (host: string) => `Relais · ${host}`,
+  orbitDirect: "Directe",
+  orbitOffline: "Hors ligne",
+  orbitRtt: (ms: number) => `${ms < 1 ? "<1" : ms} ms`,
+  orbitGate: (host: string) => `Serveur relais · ${host}`,
   error: (code: string): string => commandErrorMessage("fr", code, "devices.error"),
 } as const;
