@@ -38,7 +38,7 @@ pub const DEFAULT_RELEASES_URL: &str =
 
 /// Base64 of the raw 32-byte Ed25519 verifying key that signs releases.
 /// The placeholder default makes every verification fail loudly.
-pub const UPDATE_PUBLIC_KEY: &str = "{{YAPPERS_SERVER_UPDATE_PUBKEY}}";
+pub const UPDATE_PUBLIC_KEY: &str = "aQLkivKnkSRMANMAr2MIk+dQ8rTZwwOAdRgn1vw+DNI=";
 
 /// The largest binary this crate will download, before or during the transfer.
 pub const MAX_BINARY_BYTES: u64 = 200 * 1024 * 1024;

@@ -6,7 +6,7 @@
 set -eu
 
 RELEASES_BASE='{{RELEASES_BASE}}'
-UPDATE_PUBLIC_KEY='{{YAPPERS_SERVER_UPDATE_PUBKEY}}'
+UPDATE_PUBLIC_KEY='aQLkivKnkSRMANMAr2MIk+dQ8rTZwwOAdRgn1vw+DNI='
 
 BINARY='yappers-server'
 SERVICE='yappers-server.service'

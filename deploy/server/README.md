@@ -11,7 +11,6 @@ backup, and removal.
 | `{{RELEASES_BASE}}` | Base URL for release assets, for example `https://github.com/OWNER/REPO/releases/latest/download`. `install.sh` and the systemd files must be published there too. |
 | `{{OWNER}}` | GitHub organization or user that owns the release repository. |
 | `{{REPO}}` | GitHub repository name. |
-| `{{YAPPERS_SERVER_UPDATE_PUBKEY}}` | Base64 of the raw 32-byte Ed25519 public key that signs release binaries. Also compiled into `crates/hub-self-update` as `UPDATE_PUBLIC_KEY`. |
 
 The crate's default release API is
 `https://api.github.com/repos/{{OWNER}}/{{REPO}}/releases/latest`.
@@ -205,3 +204,13 @@ A bot can read every channel it is in. Members see a BOT badge next to its
 messages. Mirroring copies the space's content to the server you run, so the
 server operator can read it. Only mirror spaces whose members should trust that
 operator.
+
+## Signing a release
+
+The update public key (`aQLkivKnkSRMANMAr2MIk+dQ8rTZwwOAdRgn1vw+DNI=`) is compiled into `crates/hub-self-update` and set in `install.sh`. The release owner keeps the private key offline. Sign each binary with:
+
+```sh
+python deploy/server/sign-release.py --key /path/to/update-signing.key \n  --version 0.0.2 --target x86_64-unknown-linux-gnu yappers-server
+```
+
+Publish the binary and its `.sig` together.
