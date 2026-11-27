@@ -20,12 +20,19 @@
 //! `DRAW_BATCH_MAX_POINTS` points, coordinates relative to the shared frame.
 //! The sharer takes a batch only from a link whose verified peer holds a live
 //! grant, and only within the bounds of [`StrokeLimiter`]; the excess is
-//! dropped. It then relays the batch, naming the drawer as its own link to
-//! it said and the colour it gave the drawer, to every viewer of the
-//! publication it holds a link to, and hands it to its own application for
-//! the overlay on its real screen. A viewer shows only relayed strokes that
-//! come from the publisher's own link: no viewer can draw in another's name.
+//! dropped. It then signs the batch with its device key, naming the drawer
+//! as its own link to it said and the colour it gave the drawer, sends it to
+//! its own children in the publication's tree, and hands it to its own
+//! application for the overlay on its real screen. Each relaying viewer
+//! forwards it verbatim to its children, as it does frames. A viewer takes a
+//! relay only from the link that feeds its watch and shows it only when the
+//! publisher device's signature holds: no relay can change, forge or replay
+//! a stroke into another share, and no viewer can draw in another's name.
 //! The drawer draws its own strokes locally, at once.
+//!
+//! A permission goes straight from the publisher to the viewer it answers:
+//! a viewer that asks or draws keeps a link to the publisher for its request
+//! and strokes, so it never comes through a relay that could forge one.
 //!
 //! The sharer's overlay is kept out of the captured picture where the
 //! platform allows it, so viewers never see a stroke twice; every viewer
@@ -37,9 +44,11 @@ use hub_core::{
     bounded::BoundedVec,
     limits::{DRAW_BATCH_MAX_POINTS, DRAW_MAX_WIDTH, DRAW_PALETTE_COLORS},
     video_media::{
-        DrawPermission, DrawPoint, DrawRelay, DrawStroke, StreamControl, StreamPeer, TrackKind,
+        DrawPermission, DrawPoint, DrawRelay, DrawRelayOrigin, DrawStroke, StreamControl,
+        StreamPeer, TrackKind,
     },
 };
+use hub_crypto::verify_draw_relay_signature;
 use tokio::time::Instant;
 
 use super::{ScreenShareError, SharerEvent, ViewerEvent, hub::ShareHub};
@@ -543,8 +552,9 @@ impl ShareHub {
     }
 
     /// A stroke batch from `from`'s link: taken only from a live grant and
-    /// within its bounds, then relayed to every other viewer this device
-    /// holds a link to and shown on this device's overlay.
+    /// within its bounds, then signed and relayed down the publication's
+    /// tree, from this device's own children on, and shown on this device's
+    /// overlay.
     pub(super) fn sharer_draw_stroke(
         &mut self,
         from: StreamPeer,
@@ -552,11 +562,30 @@ impl ShareHub {
         stroke: DrawStroke,
     ) {
         let generation = stroke.generation;
-        let Some(Some((color, viewers))) = self.with_draw_board(track, generation, |_, sharer| {
+        let Some(Some((color, children))) = self.with_draw_board(track, generation, |_, sharer| {
             let color = sharer.draw.stroke(from, &stroke, Instant::now())?;
             sharer.emit(SharerEvent::Stroke(DrawnStroke::of(from, color, &stroke)));
-            Some((color, sharer.tree.viewers()))
+            let children: Vec<StreamPeer> = sharer
+                .tree
+                .placed()
+                .into_iter()
+                .filter(|(_, placement)| placement.parent.is_none())
+                .map(|(viewer, _)| viewer)
+                .collect();
+            Some((color, children))
         }) else {
+            return;
+        };
+        let origin = DrawRelayOrigin::new(
+            self.scope.room_id,
+            self.scope.channel_id,
+            self.scope.local.device_id,
+            track,
+            from,
+            color,
+            stroke,
+        );
+        let Ok(signature) = self.scope.device.sign_draw_relay(&origin) else {
             return;
         };
         let relay = StreamControl::DrawRelay {
@@ -564,11 +593,13 @@ impl ShareHub {
             relay: DrawRelay {
                 drawer: from,
                 color,
-                stroke,
+                stroke: origin.stroke,
+                signature,
             },
         };
-        for viewer in viewers.into_iter().filter(|viewer| *viewer != from) {
-            self.send_to(viewer, relay.clone());
+        // The drawer gets its own strokes back too: it may feed children.
+        for child in children {
+            self.send_to(child, relay.clone());
         }
     }
 
@@ -685,14 +716,45 @@ impl ShareHub {
         self.metadata_dirty = true;
     }
 
-    /// A stroke batch the publisher relayed: shown when it comes from the
-    /// publisher's own link (the caller routes by it) and names this share.
+    /// A relayed stroke batch from the link that feeds the focused watch
+    /// (the caller routes by it): checked against the publisher device's
+    /// signature, forwarded verbatim to this device's children, and shown
+    /// unless this device drew it.
     pub(super) fn viewer_draw_relay(&mut self, relay: DrawRelay) {
         let local = self.scope.local;
         let Some(viewer) = self.focus.as_ref() else {
             return;
         };
-        if viewer.generation() != Some(relay.stroke.generation) || relay.drawer == local {
+        if viewer.generation() != Some(relay.stroke.generation) {
+            return;
+        }
+        let Some(sharer_key) = self
+            .link_of(viewer.sharer)
+            .map(|link| link.peer.signing_public_key)
+        else {
+            return;
+        };
+        let origin = relay.origin(
+            self.scope.room_id,
+            self.scope.channel_id,
+            viewer.sharer.device_id,
+            viewer.track,
+        );
+        if verify_draw_relay_signature(sharer_key, &origin, relay.signature).is_err() {
+            super::log::media_error(&super::log::short_peer(viewer.sharer), "draw-signature");
+            return;
+        }
+        let track = viewer.track;
+        for child in &viewer.children {
+            self.send_to(
+                *child,
+                StreamControl::DrawRelay {
+                    track,
+                    relay: relay.clone(),
+                },
+            );
+        }
+        if relay.drawer == local {
             return;
         }
         viewer.emit(ViewerEvent::Stroke(DrawnStroke::of(

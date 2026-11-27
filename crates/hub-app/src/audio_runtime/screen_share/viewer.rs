@@ -213,6 +213,12 @@ impl Viewer {
         self.track.is_camera()
     }
 
+    /// The device whose link feeds this watch now: its relay parent, or its
+    /// publisher; `None` until it is placed.
+    pub(super) fn fed_by(&self) -> Option<StreamPeer> {
+        self.parent.map(|parent| parent.unwrap_or(self.sharer))
+    }
+
     pub(super) fn generation(&self) -> Option<u64> {
         self.info.as_ref().map(|info| info.generation)
     }

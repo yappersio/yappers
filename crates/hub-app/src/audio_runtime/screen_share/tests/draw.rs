@@ -223,3 +223,178 @@ async fn strokes_from_a_peer_without_a_grant_are_dropped_and_never_relayed() {
         other => panic!("a relayed stroke, not {other:?}"),
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_relayed_viewer_sees_the_drawers_strokes_through_its_parent() {
+    let sharer = Node::new(0, relay(NARROW_UPLOAD));
+    let drawer = Node::new(1, relay(WIDE_UPLOAD));
+    let relayed = Node::new(2, relay(WIDE_UPLOAD));
+    mesh(&[&sharer, &drawer, &relayed]);
+    let (_generation, encoder) = go_live(&sharer, 1_000).await;
+    let mut drawer_watch = keeping_up(drawer.watch(&sharer).await);
+    next_frame(&mut drawer_watch).await;
+    sleep(Duration::from_secs(3)).await;
+    let mut relayed_watch = keeping_up(relayed.watch(&sharer).await);
+    next_frame(&mut relayed_watch).await;
+    until_state(&sharer, |state| {
+        placed_in(state, &relayed, Some(&drawer), 2)
+    })
+    .await;
+
+    drawer.runtime.request_draw(drawer_watch.id).await.unwrap();
+    until_encoder(&encoder, |encoder| requests(encoder) == [drawer.peer]).await;
+    sharer
+        .runtime
+        .answer_draw(TRACK, drawer.peer, true)
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_draw(&mut drawer_watch).await,
+        ViewerEvent::Draw(DrawStatus::Granted { .. })
+    ));
+    drawer.runtime.send_stroke(drawer_watch.id, line(1, true));
+    // The sharer relays to its own child, the drawer, which forwards it down
+    // the tree verbatim and does not show its own stroke again.
+    match next_draw(&mut relayed_watch).await {
+        ViewerEvent::Stroke(stroke) => {
+            assert_eq!(
+                (stroke.drawer, stroke.stroke, stroke.end),
+                (drawer.peer, 1, true)
+            );
+        }
+        other => panic!("a relayed stroke, not {other:?}"),
+    }
+    sleep(Duration::from_secs(1)).await;
+    while let Ok(event) = drawer_watch.events.try_recv() {
+        assert!(!matches!(event, ViewerEvent::Stroke(_)), "{event:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forged_or_altered_relay_is_dropped_and_never_forwarded() {
+    use hub_core::{
+        bounded::BoundedVec,
+        video_media::{ChildAction, DrawRelay, DrawRelayOrigin},
+    };
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    let sharer = RawPeer::new(0);
+    let parent = RawPeer::new(2);
+    let child = RawPeer::new(3);
+    let stranger = RawPeer::new(4);
+    let mut to_sharer = connect_raw(&viewer, &sharer);
+    let to_parent = connect_raw(&viewer, &parent);
+    let mut to_child = connect_raw(&viewer, &child);
+    let to_stranger = connect_raw(&viewer, &stranger);
+    let mut watch = keeping_up(
+        viewer
+            .runtime
+            .watch(sharer.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
+            .await
+            .unwrap(),
+    );
+    assert!(matches!(
+        to_sharer.next_control().await,
+        StreamControl::Subscribe { .. }
+    ));
+    let generation = 79;
+    to_sharer
+        .inbox
+        .deliver(info_control(TRACK, stream_info(generation, false)));
+    to_sharer.inbox.deliver(parent_control(
+        TRACK,
+        StreamParent {
+            generation,
+            parent: Some(parent.peer),
+            depth: 2,
+        },
+    ));
+    to_sharer.inbox.deliver(child_control(
+        TRACK,
+        StreamChild {
+            generation,
+            child: child.peer,
+            action: ChildAction::ADD,
+        },
+    ));
+    sleep(Duration::from_secs(1)).await;
+    while to_child.controls.try_recv().is_ok() {}
+
+    let drawer = RawPeer::new(5).peer;
+    let stroke = DrawStroke {
+        generation,
+        stroke: 1,
+        width: 4,
+        end: true,
+        points: BoundedVec::new(vec![DrawPoint { x: 7, y: 8 }]).unwrap(),
+    };
+    let origin = DrawRelayOrigin::new(
+        ROOM,
+        CHANNEL,
+        sharer.peer.device_id,
+        TRACK,
+        drawer,
+        2,
+        stroke.clone(),
+    );
+    let signed = DrawRelay {
+        drawer,
+        color: 2,
+        stroke,
+        signature: sharer.device.sign_draw_relay(&origin).unwrap(),
+    };
+    let relay = |relay: DrawRelay| StreamControl::DrawRelay {
+        track: TRACK,
+        relay,
+    };
+    // Altered by the parent: another colour, other points, another drawer.
+    let mut other_points = signed.clone();
+    other_points.stroke.points = BoundedVec::new(vec![DrawPoint { x: 1, y: 1 }]).unwrap();
+    for altered in [
+        DrawRelay {
+            color: 3,
+            ..signed.clone()
+        },
+        DrawRelay {
+            drawer: parent.peer,
+            ..signed.clone()
+        },
+        other_points,
+    ] {
+        to_parent.inbox.deliver(relay(altered));
+    }
+    // Forged: the parent signs with its own key.
+    let forged = DrawRelay {
+        signature: parent
+            .device
+            .sign_draw_relay(&DrawRelayOrigin {
+                sharer_device_id: parent.peer.device_id,
+                ..origin.clone()
+            })
+            .unwrap(),
+        ..signed.clone()
+    };
+    to_parent.inbox.deliver(relay(forged));
+    // A genuine relay from a link that does not feed this watch.
+    to_stranger.inbox.deliver(relay(signed.clone()));
+    sleep(Duration::from_secs(1)).await;
+    while let Ok(event) = watch.events.try_recv() {
+        assert!(!matches!(event, ViewerEvent::Stroke(_)), "{event:?}");
+    }
+    assert!(
+        to_child.controls.try_recv().is_err(),
+        "nothing was forwarded"
+    );
+
+    // The genuine relay from the parent is shown and forwarded verbatim.
+    to_parent.inbox.deliver(relay(signed.clone()));
+    match next_draw(&mut watch).await {
+        ViewerEvent::Stroke(shown) => assert_eq!((shown.drawer, shown.color), (drawer, 2)),
+        other => panic!("a relayed stroke, not {other:?}"),
+    }
+    loop {
+        if let StreamControl::DrawRelay { relay, .. } = to_child.next_control().await {
+            assert_eq!(relay, signed);
+            break;
+        }
+    }
+}

@@ -1135,10 +1135,21 @@ impl ShareHub {
                     hub.viewer_draw_permission(permission);
                 });
             }
+            // From the link that feeds the watch: its publisher, or its
+            // relay parent.
             StreamControl::DrawRelay { track, relay } => {
-                let _ = self.with_subscription((from, track), |hub| {
-                    hub.viewer_draw_relay(relay);
-                });
+                let fed = self
+                    .subscriptions
+                    .iter()
+                    .find(|((_, watched), viewer)| {
+                        *watched == track && viewer.fed_by() == Some(from)
+                    })
+                    .map(|(key, _)| *key);
+                if let Some(key) = fed {
+                    let _ = self.with_subscription(key, |hub| {
+                        hub.viewer_draw_relay(relay);
+                    });
+                }
             }
             // The link reader never decodes one; nothing to do.
             StreamControl::Unknown { .. } => {}
