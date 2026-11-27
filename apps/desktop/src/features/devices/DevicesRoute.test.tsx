@@ -68,13 +68,12 @@ describe("DevicesRoute", () => {
     expect(hasPart(html, "devices-header", "title")).toBe(true);
   });
 
-  it("renders the ledger and the device map once the projection is ready", () => {
+  it("renders the ledger and the network view once the projection is ready", () => {
     const html = render(<DevicesRoute projection={projection()} />);
     expect(html).toContain("Your devices");
     expect(html).toContain("This device");
     expect(byRole(html, "button", "Pair device")).not.toBeNull();
-    // Devices with a real backend state never fabricate a spatial position beyond this static box.
-    expect(html).toContain("device-map-canvas");
+    expect(html).toContain('data-scope="devices-network"');
   });
 
   it("lists a device by its name and state, with no generation or endpoint words", () => {

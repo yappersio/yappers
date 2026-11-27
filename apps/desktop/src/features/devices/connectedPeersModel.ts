@@ -1,31 +1,35 @@
 import type { ConnectedPeer, ConnectedPeerBinding, ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
-import type { LinkEdge, LinkNode } from "../../shared/theme/decorSlots";
 import type { MessageCatalog } from "../../i18n/types";
+import { relayLabelForHost } from "./globe/globeModel";
 
 export function connectedBindingKey(binding: ConnectedPeerBinding): string {
   return JSON.stringify([binding.accountId, binding.localDeviceId, binding.localDeviceGeneration]);
 }
 
 /**
- * People and servers, from the snapshot's own kinds: a server never counts as a connected person
- * and never shares the people list, whatever its route happens to be.
+ * People, our servers, and everything else. A server never counts as a connected person; an
+ * unknown or request-only endpoint is listed apart from both and is never numbered as a person.
  */
 export function connectedPeerGroups(snapshot: ConnectedPeersSnapshot): {
-  people: ConnectedPeer[]; servers: ConnectedPeer[];
+  people: ConnectedPeer[];
+  servers: ConnectedPeer[];
+  other: ConnectedPeer[];
 } {
   const people: ConnectedPeer[] = [];
   const servers: ConnectedPeer[] = [];
+  const other: ConnectedPeer[] = [];
   for (const peer of snapshot.peers) {
-    (peer.kind === "person" || peer.kind === "own_device" ? people : servers).push(peer);
+    if (peer.kind === "person" || peer.kind === "own_device") people.push(peer);
+    else if (peer.kind === "mailbox" || peer.kind === "push_gateway" || peer.kind === "mirror") servers.push(peer);
+    else other.push(peer);
   }
-  return { people, servers };
+  return { people, servers, other };
 }
 
 /**
- * Every connected peer's name, by endpoint: the name it gave, else the friend's name this account
- * knows it by, else "Another device" for one of this account's devices (numbered when there are
- * several), else a known server's role ("Mailbox", "Space mirror: Book club"), else a short
- * numbered label ("Other 1"). An id is never shown.
+ * Every connected peer's name, by endpoint. The purpose tag the authenticating protocol attached
+ * is the first source; a known server role or the Space/member name follows it. "Unknown
+ * connection" is reserved for an endpoint no protocol has authenticated, never numbered.
  */
 export function connectedPeerNames(
   snapshot: ConnectedPeersSnapshot,
@@ -34,44 +38,54 @@ export function connectedPeerNames(
 ): Map<string, string> {
   const known = (peer: ConnectedPeer) =>
     peer.displayName !== null && peer.displayName.trim() !== "" ? peer.displayName
-      : peer.accountId !== null ? contactName(peer.accountId) : null;
-  const serverName = (peer: ConnectedPeer): string | null => {
-    switch (peer.kind) {
+      : peer.purposeAccountId !== null ? contactName(peer.purposeAccountId) : null;
+  const name = (peer: ConnectedPeer): string => {
+    switch (peer.purpose) {
+      case "space_member":
+        return peer.purposeDisplayName ?? known(peer) ?? text.connectedMember;
+      case "friend":
+        return known(peer) ?? text.connectedFriend;
+      case "bot":
+        return peer.purposeDisplayName ?? known(peer) ?? text.connectedBot;
       case "mailbox": return text.connectedServerMailbox;
       case "push_gateway": return text.connectedServerPush;
-      case "mirror": return text.connectedServerMirror(peer.mirrorSpaceName ?? "");
-      default: return null;
+      case "mirror": {
+        const space = peer.purposeSpaceName ?? peer.mirrorSpaceName;
+        return space === null ? text.connectedServerMirrorGeneric : text.connectedServerMirror(space);
+      }
+      case "pairing": return text.connectedPairing;
+      case "friend_request": return text.connectedFriendRequest;
+      case "join_request": return text.connectedJoinRequest;
+      case "unknown": return text.connectedUnknown;
     }
   };
   const siblings = snapshot.peers.filter((peer) => peer.kind === "own_device" && known(peer) === null);
   const names = new Map<string, string>();
-  let others = 0;
   for (const peer of snapshot.peers) {
-    const sibling = siblings.indexOf(peer);
-    names.set(peer.endpointId, serverName(peer) ?? known(peer)
-      ?? (sibling >= 0 ? text.otherDevice(siblings.length > 1 ? sibling + 1 : null)
-        : text.connectedOtherPeer(++others)));
+    if (peer.kind === "own_device") {
+      const sibling = siblings.indexOf(peer);
+      names.set(peer.endpointId, known(peer)
+        ?? text.otherDevice(siblings.length > 1 ? sibling + 1 : null));
+    } else {
+      names.set(peer.endpointId, name(peer));
+    }
   }
   return names;
 }
 
+/** The route in words, with only a relay host or a direct-path class -- never an address. */
 export function connectedPeerPath(peer: ConnectedPeer, text: MessageCatalog["devices"]): string {
-  return peer.paths.map((path) => text.connectedPath(path)).join(" · ");
+  if (peer.directPaths.includes("direct_internet")) return text.connectedDirectInternet;
+  if (peer.directPaths.includes("direct_lan")) return text.connectedDirectLan;
+  if (peer.relayHosts.length > 0) return text.connectedRelayHost(relayLabelForHost(peer.relayHosts[0]!));
+  if (peer.paths.includes("direct")) return text.connectedPath("direct");
+  if (peer.paths.includes("relayed")) return text.connectedPath("relayed");
+  return text.connectedPath("unknown");
 }
 
-export function connectedPeersMap(snapshot: ConnectedPeersSnapshot, text: MessageCatalog["devices"],
-  names: ReadonlyMap<string, string>): {
-  nodes: LinkNode[]; edges: LinkEdge[];
-} {
-  const nodes: LinkNode[] = [{ id: "self", kind: "self", label: text.localDevice }];
-  const edges: LinkEdge[] = [];
-  for (const peer of snapshot.peers) {
-    const path = peer.paths.length === 1 && peer.paths[0] !== "unknown" ? peer.paths[0] : null;
-    const kind = peer.kind === "own_device" ? "device" : peer.kind === "person" ? "peer" : "server";
-    nodes.push({ id: peer.endpointId, kind,
-      label: names.get(peer.endpointId) ?? "", ...(path === null ? {} : { path }),
-      ...(path === null ? { detail: text.connectedHeldPath(connectedPeerPath(peer, text)) } : {}) });
-    edges.push({ from: "self", to: peer.endpointId, path, live: false, connected: true });
-  }
-  return { nodes, edges };
+/** A Space member's row says which Space, after their name. */
+export function connectedPeerContext(peer: ConnectedPeer): string | null {
+  if (peer.purpose === "space_member" || peer.purpose === "mirror" || peer.purpose === "join_request" ||
+    peer.purpose === "bot") return peer.purposeSpaceName;
+  return null;
 }
