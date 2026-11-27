@@ -466,7 +466,7 @@ struct Outcome {
 }
 
 /// The coverage probes that also answer to a name; every probe stays reachable by number.
-const NAMED_COVERAGE_RANKS: [(&str, u8); 26] = [
+const NAMED_COVERAGE_RANKS: [(&str, u8); 27] = [
     ("join-usable", 39),
     ("polls", 40),
     ("seeder", 41),
@@ -493,6 +493,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 26] = [
     ("sticker-packs", 62),
     ("moderation-pack", 63),
     ("space-flood", 65),
+    ("dm-poke", 67),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
