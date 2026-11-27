@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "name": "echo",
+  "description": "Repeats the text you give /echo back to the channel.",
+  "author": "Yappers",
+  "license": "AGPL-3.0-only",
+  "runtime": "node",
+  "entry": "echo.mjs",
+  "commands": [
+    {
+      "name": "echo",
+      "description": "Repeat the text you give it"
+    }
+  ],
+  "permissions": [
+    "view_channel",
+    "send_message"
+  ],
+  "homepage": "https://yappers.io"
+}

@@ -64,7 +64,14 @@ impl Paths {
         self.config.join("control.json")
     }
 
-    pub fn bots_dir(&self) -> PathBuf {
+    /// The installed bot packages, `bots/packages/<name>`: beside `bots/sdk-js` and
+    /// `bots/sdk-py`, the same layout as the repository's `bots/examples/<name>`, so a package
+    /// that imports `../../sdk-js/yappers-bot.mjs` finds the SDK the server ships.
+    pub fn packages_dir(&self) -> PathBuf {
+        self.data.join("bots").join("packages")
+    }
+
+    pub fn sdk_root(&self) -> PathBuf {
         self.data.join("bots")
     }
 

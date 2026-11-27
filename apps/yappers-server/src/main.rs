@@ -370,6 +370,8 @@ async fn daemon(paths: &Paths) -> Result<String, String> {
     }
     let account = Arc::new(open(paths, false).await?);
     let config = Config::load(paths)?;
+    // Packages find the SDKs of this server's own release.
+    bots::write_sdks(&paths.sdk_root())?;
     account.set_mirror_file_modes(&config.file_modes());
     account.start().await;
     let runtime =
@@ -442,7 +444,7 @@ async fn bot(paths: &Paths, command: BotCommand) -> Result<String, String> {
                 return Err(format!("no bot {name}"));
             }
             config.save(paths)?;
-            let _ = std::fs::remove_dir_all(paths.bots_dir().join(&name));
+            let _ = std::fs::remove_dir_all(paths.packages_dir().join(&name));
             format!("Removed {name}.")
         }
         BotCommand::Add {
@@ -496,7 +498,7 @@ async fn bot(paths: &Paths, command: BotCommand) -> Result<String, String> {
                     "{name} runs a script you manage; there is nothing to fetch"
                 ));
             };
-            let old = bots::package::read_manifest(&paths.bots_dir().join(&name)).ok();
+            let old = bots::package::read_manifest(&paths.packages_dir().join(&name)).ok();
             let Some(updated) = add_package(
                 paths,
                 &name,
@@ -529,8 +531,9 @@ async fn add_package(
 ) -> Result<Option<config::Bot>, String> {
     use bots::package;
     let source = package::Source::parse(from)?;
-    let bots_dir = paths.bots_dir();
+    let bots_dir = paths.packages_dir();
     paths::private_directory(&bots_dir)?;
+    bots::write_sdks(&paths.sdk_root())?;
     let staging = bots_dir.join(format!(".staging-{name}"));
     let _ = std::fs::remove_dir_all(&staging);
     let fetched = match package::fetch(&source, &staging).await {
@@ -693,7 +696,8 @@ mod tests {
         assert_eq!(pin.len(), 64);
         assert_eq!(added.program, "node");
         assert!(PathBuf::from(&added.args[0]).ends_with("bot.mjs"));
-        assert!(paths.bots_dir().join("echo/bot.mjs").is_file());
-        assert!(!paths.bots_dir().join(".staging-echo").exists());
+        assert!(paths.packages_dir().join("echo/bot.mjs").is_file());
+        assert!(paths.sdk_root().join("sdk-js/yappers-bot.mjs").is_file());
+        assert!(!paths.packages_dir().join(".staging-echo").exists());
     }
 }
