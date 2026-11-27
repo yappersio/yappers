@@ -62,6 +62,20 @@ pub struct ScopedThreadSummaryDto {
     can_manage: bool,
 }
 
+impl ScopedThreadSummaryDto {
+    /// What a background notice tells of the thread: its last message's
+    /// author, preview and signed time; `None` without a last message.
+    #[cfg(target_os = "android")]
+    pub(crate) fn notice_parts(&self) -> Option<(&str, Option<&str>, u64)> {
+        let last = self.last_message.as_ref()?;
+        Some((
+            last.author_account_id.as_str(),
+            last.preview.as_deref(),
+            last.created_at_ms,
+        ))
+    }
+}
+
 fn auto_archive_name(value: ThreadAutoArchive) -> &'static str {
     match value {
         ThreadAutoArchive::HOUR => "1h",

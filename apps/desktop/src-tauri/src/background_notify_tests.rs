@@ -507,3 +507,25 @@ fn a_chat_locked_notice_is_content_free_and_keeps_only_a_visible_target() {
     assert_eq!(hidden.body, "3 new messages");
     assert_eq!(hidden.target, None);
 }
+
+/// docs/design/threads.md: a thread activity notifies under "all" for every
+/// followed-thread message and under "mentions" only for a mention; its notice
+/// opens the thread.
+#[test]
+fn a_thread_notice_follows_the_level_and_opens_its_thread() {
+    assert!(thread_level_admits(Level::All, false));
+    assert!(thread_level_admits(Level::Mentions, true));
+    assert!(!thread_level_admits(Level::Mentions, false));
+    assert!(!thread_level_admits(Level::Nothing, true));
+    let rules = policy();
+    let message = ChannelMessage {
+        sender: Some("Ada"),
+        text: "see thread",
+        mention: true,
+    };
+    let notice = thread_notice(&rules, "s1", "c1", "t1", &message, false);
+    let target: serde_json::Value =
+        serde_json::from_str(notice.target.as_deref().unwrap()).unwrap();
+    assert_eq!(target["thread"], "t1");
+    assert_eq!(target["channelId"], "c1");
+}

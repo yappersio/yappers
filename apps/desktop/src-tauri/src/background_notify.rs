@@ -683,6 +683,37 @@ pub(crate) fn channel_notice(
     }
 }
 
+/// docs/design/threads.md: a new message of a thread the reader follows, or
+/// one mentioning it, as the channel's notice says it, opening that thread.
+pub(crate) fn thread_notice(
+    policy: &Policy,
+    space_id: &str,
+    channel_id: &str,
+    thread: &str,
+    message: &ChannelMessage<'_>,
+    locked: bool,
+) -> Notice {
+    let mut notice = channel_notice(policy, space_id, channel_id, message, locked);
+    if notice.target.is_some() {
+        notice.target = Some(
+            serde_json::json!({
+                "kind": "channel",
+                "spaceId": space_id,
+                "channelId": channel_id,
+                "thread": thread,
+            })
+            .to_string(),
+        );
+    }
+    notice
+}
+
+/// Whether a thread activity at `level` notifies: every followed thread's
+/// message under "all", only a mention under "mentions".
+pub(crate) fn thread_level_admits(level: Level, mention: bool) -> bool {
+    level_admits(level, mention)
+}
+
 pub(crate) fn call_notice(policy: &Policy, peer: &str, locked: bool, video: bool) -> Notice {
     let copy = &policy.copy;
     let name = shown_caller(Some(policy), peer, locked);
@@ -783,6 +814,7 @@ mod watcher {
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
         chat_locked_notice, count_told, direct_message_open, direct_notice, direct_open,
         direct_target, first_tell, level_admits, news_from, policy, shown_caller, summarized,
+        thread_level_admits, thread_notice,
     };
     use crate::{
         android_background,
@@ -815,6 +847,17 @@ mod watcher {
                                         let space = encode_id(room_id.as_bytes());
                                         let channel = encode_id(channel_id.as_bytes());
                                         channel_message(&state, &account, &space, &channel, since).await;
+                                    }
+                                    StateInvalidationScope::SpaceThreadActivity {
+                                        room_id,
+                                        channel_id,
+                                        thread,
+                                        mention,
+                                    } => {
+                                        let space = encode_id(room_id.as_bytes());
+                                        let channel = encode_id(channel_id.as_bytes());
+                                        let thread = encode_id(thread.as_bytes());
+                                        thread_message(&state, &account, &space, &channel, &thread, *mention, since).await;
                                     }
                                     _ => {}
                                 }
@@ -982,6 +1025,68 @@ mod watcher {
             channel_notice(&policy, space, channel, &message, app_locked)
         };
         tracing::info!(mention, count, "background notice: channel message posted");
+        android_background::notify(account, &summarized(&policy, notice, count));
+    }
+
+    /// docs/design/threads.md: a new message of a followed thread, or one
+    /// mentioning the reader, while in the background: the channel's level,
+    /// mutes and locks decide, its text is the thread's last message, told
+    /// once.
+    async fn thread_message(
+        state: &DesktopState,
+        account: &str,
+        space: &str,
+        channel: &str,
+        thread: &str,
+        mention: bool,
+        since: u64,
+    ) {
+        let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
+            return;
+        };
+        let Some(level) = channel_level(&policy, space, channel) else {
+            return;
+        };
+        if !thread_level_admits(level, mention) {
+            return;
+        }
+        let chat_locked = crate::state::parse_chat_key(&format!("group:{space}"))
+            .is_some_and(|target| state.chat_lock_is_locked(target));
+        let Ok(Some(summary)) = state
+            .scoped_thread_summary(space.to_owned(), channel.to_owned(), thread.to_owned())
+            .await
+        else {
+            return;
+        };
+        let Some((author, preview, created_at_ms)) = summary.notice_parts() else {
+            return;
+        };
+        let key = format!("{space}/{thread}");
+        if author == account || !first_tell(&key, created_at_ms, since) {
+            return;
+        }
+        let count = count_told(&key, 1);
+        let app_locked = locked(state);
+        let notice = if chat_locked {
+            let target = (!app_locked && !state.chat_lock_entry_hidden()).then(|| {
+                serde_json::json!({
+                    "kind": "channel",
+                    "spaceId": space,
+                    "channelId": channel,
+                    "thread": thread,
+                })
+                .to_string()
+            });
+            chat_locked_notice(&policy, target, count)
+        } else {
+            let message = ChannelMessage {
+                sender: policy.contacts.get(author).map(String::as_str),
+                text: preview.unwrap_or_default(),
+                mention,
+            };
+            thread_notice(&policy, space, channel, thread, &message, app_locked)
+        };
+        tracing::info!(mention, count, "background notice: thread message posted");
         android_background::notify(account, &summarized(&policy, notice, count));
     }
 
