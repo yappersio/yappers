@@ -68,13 +68,22 @@ enum Command {
     Run,
     /// Show the account, Spaces, mirrors, bots and network.
     Status,
-    /// Install the newest release (verified), or only report it with --check.
+    /// Install the newest signed release, report it with --check, or `update rollback`.
+    #[command(args_conflicts_with_subcommands = true)]
     Update {
         #[arg(long)]
         check: bool,
+        #[command(subcommand)]
+        action: Option<UpdateAction>,
     },
     /// Print the version.
     Version,
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum UpdateAction {
+    /// Put the binary the last update replaced back.
+    Rollback,
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -155,7 +164,13 @@ async fn run(cli: Cli) -> Result<String, String> {
     let command = cli.command;
     match command {
         Command::Version => return Ok(format!("yappers-server {}", update::VERSION)),
-        Command::Update { check } => return update::run(check),
+        Command::Update { check, action } => {
+            let config = update::config();
+            return match action {
+                Some(UpdateAction::Rollback) => update::rollback(&config),
+                None => update::run(check, &config).await,
+            };
+        }
         _ => {}
     }
     let paths = Paths::resolve(cli.config_dir, cli.data_dir)?;
@@ -662,8 +677,19 @@ mod tests {
         assert_eq!(parse(&["status"]).unwrap().command, Command::Status);
         assert_eq!(
             parse(&["update", "--check"]).unwrap().command,
-            Command::Update { check: true }
+            Command::Update {
+                check: true,
+                action: None
+            }
         );
+        assert_eq!(
+            parse(&["update", "rollback"]).unwrap().command,
+            Command::Update {
+                check: false,
+                action: Some(UpdateAction::Rollback)
+            }
+        );
+        assert!(parse(&["update", "--check", "rollback"]).is_err());
         assert_eq!(parse(&["version"]).unwrap().command, Command::Version);
         let dirs = parse(&["--config-dir", "/c", "status", "--data-dir", "/d"]).unwrap();
         assert_eq!(dirs.config_dir, Some("/c".into()));

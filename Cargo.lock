@@ -9865,6 +9865,7 @@ dependencies = [
  "hub-crypto",
  "hub-desktop",
  "hub-net",
+ "hub-self-update",
  "libc",
  "reqwest",
  "serde",

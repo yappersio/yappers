@@ -17,6 +17,8 @@ data-encoding.workspace = true
 hub-app.workspace = true
 hub-crypto.workspace = true
 # The desktop runtime without a webview (`hub_desktop_lib::server`); no swarm hook.
+# Signed self-update from the GitHub releases (`update`).
+hub-self-update = { path = "../../crates/hub-self-update" }
 hub-desktop = { path = "../desktop/src-tauri", default-features = false, features = ["server"] }
 # The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
 hub-net.workspace = true
