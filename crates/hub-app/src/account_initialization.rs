@@ -152,6 +152,28 @@ impl HubApp {
             .await
     }
 
+    /// A headless server's account (`yappers-server init`): both vaults sealed under the
+    /// operator's server password, no recovery words shown and no backup reminder, since the
+    /// server is rebuilt by a fresh `init` and re-invited rather than restored.
+    pub fn create_server_account(
+        &self,
+        password: &VaultPassword,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        let _backup_operation = self
+            .account_backup_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entropy = OsEntropy;
+        let mnemonic = AccountMnemonic::generate(&mut entropy)?;
+        self.initialize_account(
+            mnemonic,
+            InitialVaultProtector::Password(password),
+            false,
+            false,
+            &mut entropy,
+        )
+    }
+
     pub fn create_account(
         &self,
         protector: InitialVaultProtector<'_>,

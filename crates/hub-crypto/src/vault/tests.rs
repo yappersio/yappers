@@ -1408,3 +1408,31 @@ fn a_device_vault_opens_with_its_data_key_and_never_with_another() {
         VaultError::InvalidPayload
     );
 }
+
+#[test]
+fn a_password_sealed_data_key_opens_only_with_its_password() {
+    let key = crate::DataAtRestKey::generate(&mut PatternEntropy(31)).unwrap();
+    let password = VaultPassword::new("server key file");
+    let record =
+        VaultRecord::seal_data_key_password(&key, &password, &mut PatternEntropy(32)).unwrap();
+    assert_eq!(
+        record.protector_kind(),
+        VaultProtectorKind::PasswordArgon2id
+    );
+    let encoded = record.encode().unwrap();
+    let record = VaultRecord::decode(&encoded).unwrap();
+
+    let mut throttle = UnlockThrottle::default();
+    assert!(
+        record
+            .unlock_data_key_password(&VaultPassword::new("wrong"), &mut throttle, 1_000)
+            .is_err()
+    );
+    assert!(throttle.retry_not_before_ms(1_000) > 0);
+
+    let mut throttle = UnlockThrottle::default();
+    let opened = record
+        .unlock_data_key_password(&password, &mut throttle, 2_000)
+        .unwrap();
+    assert_eq!(opened.expose(), key.expose());
+}

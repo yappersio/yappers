@@ -1811,6 +1811,40 @@ impl VaultRecord {
         }
     }
 
+    /// Seals `key` under `password` (Argon2id at the current parameters): what a headless
+    /// server uses, where no OS keystore runs. The password comes from the operator's key file
+    /// or passphrase, never from the data folder.
+    pub fn seal_data_key_password(
+        key: &DataAtRestKey,
+        password: &VaultPassword,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        let plaintext = encode_data_key(key)?;
+        Self::seal_password_raw(
+            VaultRecordKind::DataKey,
+            DATA_KEY_ACCOUNT,
+            plaintext.as_ref(),
+            password,
+            PasswordKdfParams::CURRENT,
+            entropy,
+        )
+    }
+
+    /// Opens the data-at-rest key [`Self::seal_data_key_password`] sealed. A wrong password
+    /// backs the next attempt off through `throttle`.
+    pub fn unlock_data_key_password(
+        &self,
+        password: &VaultPassword,
+        throttle: &mut UnlockThrottle,
+        now_ms: u64,
+    ) -> Result<DataAtRestKey, VaultError> {
+        self.require_kind(VaultRecordKind::DataKey)?;
+        let plaintext = self.unlock_password_raw(password, throttle, now_ms)?;
+        let key = decode_data_key(self.account_id, &plaintext)?;
+        throttle.reset();
+        Ok(key)
+    }
+
     /// Opens the data-at-rest key this record seals with this platform's keystore.
     pub async fn unlock_data_key_platform_user(&self) -> Result<DataAtRestKey, VaultError> {
         self.require_kind(VaultRecordKind::DataKey)?;
