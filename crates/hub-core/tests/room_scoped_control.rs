@@ -4131,3 +4131,71 @@ fn device_past_fixed_matches_its_golden_bytes() {
         DecodedRoomScopedControlAction::DevicePastFixed(action)
     );
 }
+
+/// Moderation pack (2026-11-27): a timeout of `[0x14; 32]` until 600000.
+fn member_timed_out() -> RoomMemberTimedOutAction {
+    RoomMemberTimedOutAction {
+        version: WireVersion::new(),
+        subject_account_id: AccountId::from_bytes([0x14; 32]),
+        until_ms: 600_000,
+        ext: Default::default(),
+    }
+}
+
+/// Moderation pack (2026-11-27): lockdown on, 10 link joins per 5 minutes.
+fn space_join_guard_set() -> RoomSpaceJoinGuardSetAction {
+    RoomSpaceJoinGuardSetAction {
+        version: WireVersion::new(),
+        lockdown: true,
+        max_joins: 10,
+        per_minutes: 5,
+        ext: Default::default(),
+    }
+}
+
+/// The timeout and the join guard match their golden vectors -- V1 byte and
+/// each field; the wrapper is V1 byte, kind 69 or 71, the body's length
+/// prefix and the body -- and decode as their own actions.
+#[test]
+fn the_moderation_pack_records_match_their_golden_vectors() {
+    let mut payload = vec![0x01];
+    payload.extend([0x14; 32]);
+    payload.extend([0xc0, 0xcf, 0x24]);
+    assert_eq!(payload, vector("member_timed_out.payload"));
+    assert_eq!(encode_canonical_body(&member_timed_out()).unwrap(), payload);
+    assert_eq!(
+        decode_canonical_body::<RoomMemberTimedOutAction>(&payload).unwrap(),
+        member_timed_out()
+    );
+    let action = RoomScopedControlAction::member_timed_out(&member_timed_out()).unwrap();
+    assert_eq!(action.kind, RoomScopedControlKind::MEMBER_TIMED_OUT);
+    let mut wrapper = vec![0x01, 69];
+    wrapper.extend(prefixed(&payload));
+    assert_eq!(wrapper, vector("member_timed_out.wrapper"));
+    assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
+    assert_eq!(
+        action.decode().unwrap(),
+        DecodedRoomScopedControlAction::MemberTimedOut(member_timed_out())
+    );
+
+    let payload = vec![0x01, 0x01, 10, 5];
+    assert_eq!(payload, vector("space_join_guard_set.payload"));
+    assert_eq!(
+        encode_canonical_body(&space_join_guard_set()).unwrap(),
+        payload
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomSpaceJoinGuardSetAction>(&payload).unwrap(),
+        space_join_guard_set()
+    );
+    let action = RoomScopedControlAction::space_join_guard_set(&space_join_guard_set()).unwrap();
+    assert_eq!(action.kind, RoomScopedControlKind::SPACE_JOIN_GUARD_SET);
+    let mut wrapper = vec![0x01, 71];
+    wrapper.extend(prefixed(&payload));
+    assert_eq!(wrapper, vector("space_join_guard_set.wrapper"));
+    assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
+    assert_eq!(
+        action.decode().unwrap(),
+        DecodedRoomScopedControlAction::SpaceJoinGuardSet(space_join_guard_set())
+    );
+}

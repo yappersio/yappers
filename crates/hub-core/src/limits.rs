@@ -1841,6 +1841,15 @@ pub const CHANNEL_SLOW_MODE_MAX_SECONDS: u32 = 21_600;
 /// the client offers 5, 10 and 30 minutes.
 /// A product limit, checked where the setting is written; readers accept any value.
 pub const NEW_MEMBER_WAIT_MAX_MINUTES: u32 = 1_440;
+/// Moderation pack (2026-11-27): the longest member timeout, a week, as in
+/// comparable apps. Every member refuses a `MEMBER_TIMED_OUT` that ends
+/// later than this after its own signed time plus the allowed clock skew.
+pub const MEMBER_TIMEOUT_MAX_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+/// Moderation pack: the longest join-rate window, a day.
+/// A product limit, checked where the setting is written; readers accept any value.
+pub const JOIN_RATE_MAX_MINUTES: u32 = 1_440;
+/// Moderation pack: the most members one mass kick or ban names.
+pub const MASS_MODERATION_MAX_MEMBERS: usize = 500;
 /// P-MODERATION-SCALE section 3: the most pinned messages one prune keeps.
 pub const ROOM_CONTENT_PRUNE_KEPT: usize = 64;
 /// 6e E1: the most uses a join link may allow; a link without a limit names none.

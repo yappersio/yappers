@@ -1,7 +1,10 @@
 //! Moderation controls of P-MODERATION-SCALE: a member's purge, a channel's
 //! prune, a channel's slow mode and the Space's new-member posting wait.
 //!
-//! Each is one governance record, never one per message. All four kinds are
+//! Since the moderation pack (2026-11-27) also a member's timeout and the
+//! Space's join guard (lockdown and join rate).
+//!
+//! Each is one governance record, never one per message. All six kinds are
 //! critical (odd codes): they change what content counts, so a build that
 //! does not know one stores it without effect and stops managing the Space,
 //! while it keeps reading and posting.
@@ -19,6 +22,8 @@ pub const MEMBER_PURGED_KIND_CODE: u16 = 45;
 pub const CONTENT_PRUNED_KIND_CODE: u16 = 47;
 pub const CHANNEL_SLOW_MODE_SET_KIND_CODE: u16 = 49;
 pub const NEW_MEMBER_WAIT_SET_KIND_CODE: u16 = 51;
+pub const MEMBER_TIMED_OUT_KIND_CODE: u16 = 69;
+pub const SPACE_JOIN_GUARD_SET_KIND_CODE: u16 = 71;
 
 /// Version byte, subject account, a `u64` varint and the extension region.
 pub const MEMBER_PURGED_ACTION_BYTES: usize = 1 + 32 + 10 + SMALL_EXTENSION_BYTES;
@@ -30,6 +35,11 @@ pub const CONTENT_PRUNED_ACTION_BYTES: usize =
 pub const CHANNEL_SLOW_MODE_SET_ACTION_BYTES: usize = 1 + 5 + SMALL_EXTENSION_BYTES;
 /// Version byte, a `u32` varint and the extension region.
 pub const NEW_MEMBER_WAIT_SET_ACTION_BYTES: usize = 1 + 5 + SMALL_EXTENSION_BYTES;
+/// Version byte, subject account, a `u64` varint and the extension region.
+pub const MEMBER_TIMED_OUT_ACTION_BYTES: usize = 1 + 32 + 10 + SMALL_EXTENSION_BYTES;
+/// Version byte, the lockdown flag, two `u32` varints and the extension
+/// region.
+pub const SPACE_JOIN_GUARD_SET_ACTION_BYTES: usize = 1 + 1 + 5 + 5 + SMALL_EXTENSION_BYTES;
 const _: () = assert!(ROOM_CONTENT_PRUNE_KEPT < 128);
 
 /// `MEMBER_PURGED`, in the Space scope: every message of `subject_account_id`,
@@ -72,6 +82,53 @@ pub struct RoomNewMemberWaitSetAction {
     pub version: WireVersion,
     pub minutes: u32,
     pub ext: OpaqueExtensions,
+}
+
+/// `MEMBER_TIMED_OUT` (moderation pack, 2026-11-27), in the Space scope:
+/// `subject_account_id` may not post, react, speak or write to apps until
+/// `until_ms`; it keeps its membership, roles and reading. One record per
+/// change, the latest signed in force (`hub_room::content_moderation`); 0
+/// lifts the timeout early. It names no channel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMemberTimedOutAction {
+    pub version: WireVersion,
+    pub subject_account_id: AccountId,
+    pub until_ms: u64,
+    pub ext: OpaqueExtensions,
+}
+
+/// `SPACE_JOIN_GUARD_SET` (moderation pack, 2026-11-27), in the Space scope:
+/// the Space's raid protection. While `lockdown` is on no invite takes
+/// effect, so nobody new joins. `max_joins` joins through join links per
+/// `per_minutes` minutes enter at once and the rest wait for approval; 0
+/// for both turns the rate off.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSpaceJoinGuardSetAction {
+    pub version: WireVersion,
+    pub lockdown: bool,
+    pub max_joins: u32,
+    pub per_minutes: u32,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomMemberTimedOutAction {
+    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.subject_account_id.as_bytes() == &[0; 32] {
+            return Err(CanonicalShapeError::new("timeout subject is zero"));
+        }
+        Ok(())
+    }
+}
+
+impl RoomSpaceJoinGuardSetAction {
+    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if (self.max_joins == 0) != (self.per_minutes == 0) {
+            return Err(CanonicalShapeError::new(
+                "join rate names a count without a window or a window without a count",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl RoomMemberPurgedAction {
@@ -123,5 +180,19 @@ canonical_body!(
     RoomNewMemberWaitSetAction,
     "room-new-member-wait-set-action-v1",
     NEW_MEMBER_WAIT_SET_ACTION_BYTES;
+    ext = SMALL_EXTENSION_BYTES
+);
+canonical_body!(
+    RoomMemberTimedOutAction,
+    "room-member-timed-out-action-v1",
+    MEMBER_TIMED_OUT_ACTION_BYTES,
+    RoomMemberTimedOutAction::validate_shape => std::convert::identity;
+    ext = SMALL_EXTENSION_BYTES
+);
+canonical_body!(
+    RoomSpaceJoinGuardSetAction,
+    "room-space-join-guard-set-action-v1",
+    SPACE_JOIN_GUARD_SET_ACTION_BYTES,
+    RoomSpaceJoinGuardSetAction::validate_shape => std::convert::identity;
     ext = SMALL_EXTENSION_BYTES
 );

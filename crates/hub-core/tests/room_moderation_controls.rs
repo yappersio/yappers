@@ -48,6 +48,66 @@ fn wait(minutes: u32) -> RoomNewMemberWaitSetAction {
     }
 }
 
+fn timeout(subject: [u8; 32], until_ms: u64) -> RoomMemberTimedOutAction {
+    RoomMemberTimedOutAction {
+        version: WireVersion::new(),
+        subject_account_id: AccountId::from_bytes(subject),
+        until_ms,
+        ext: Default::default(),
+    }
+}
+
+fn guard(lockdown: bool, max_joins: u32, per_minutes: u32) -> RoomSpaceJoinGuardSetAction {
+    RoomSpaceJoinGuardSetAction {
+        version: WireVersion::new(),
+        lockdown,
+        max_joins,
+        per_minutes,
+        ext: Default::default(),
+    }
+}
+
+/// Moderation pack (2026-11-27): the timeout and the join guard are
+/// critical codes, round-trip, and refuse their malformed shapes.
+#[test]
+fn moderation_pack_kinds_round_trip_and_refuse_malformed_shapes() {
+    for (code, kind) in [
+        (
+            MEMBER_TIMED_OUT_KIND_CODE,
+            RoomScopedControlKind::MEMBER_TIMED_OUT,
+        ),
+        (
+            SPACE_JOIN_GUARD_SET_KIND_CODE,
+            RoomScopedControlKind::SPACE_JOIN_GUARD_SET,
+        ),
+    ] {
+        assert_eq!(code % 2, 1, "a moderation kind changes what counts");
+        assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
+    }
+    for action in [timeout([5; 32], 0), timeout([5; 32], u64::MAX)] {
+        let encoded = encode_canonical_body(&action).unwrap();
+        assert!(encoded.len() <= RoomMemberTimedOutAction::MAX_BODY_BYTES);
+        assert_eq!(
+            decode_canonical_body::<RoomMemberTimedOutAction>(&encoded).unwrap(),
+            action
+        );
+    }
+    assert!(encode_canonical_body(&timeout([0; 32], 9)).is_err());
+    for action in [guard(false, 0, 0), guard(true, u32::MAX, u32::MAX)] {
+        let encoded = encode_canonical_body(&action).unwrap();
+        assert!(encoded.len() <= RoomSpaceJoinGuardSetAction::MAX_BODY_BYTES);
+        assert_eq!(
+            decode_canonical_body::<RoomSpaceJoinGuardSetAction>(&encoded).unwrap(),
+            action
+        );
+    }
+    assert!(encode_canonical_body(&guard(false, 3, 0)).is_err());
+    assert!(encode_canonical_body(&guard(false, 0, 3)).is_err());
+    let field = SubjectKey::SpaceField(SpaceField::JoinGuard);
+    assert_eq!(encode_canonical_body(&field).unwrap(), [0x01, 0x0d]);
+    assert!(UnknownGovernancePart::Subject(SpaceField::JoinGuard.code()).is_critical());
+}
+
 #[test]
 fn moderation_kinds_are_critical_known_codes() {
     let kinds = [

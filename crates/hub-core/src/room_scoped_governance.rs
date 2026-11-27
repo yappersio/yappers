@@ -128,6 +128,9 @@ pub enum SpaceField {
     Infrastructure,
     /// The Space-wide GIPHY content rating (test round 1, GIFs, D2).
     GiphyRating,
+    /// The join guard, lockdown and join rate (moderation pack,
+    /// 2026-11-27): an odd code, as it changes who joins.
+    JoinGuard,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -145,6 +148,7 @@ open_field!(
     Description = 8,
     Infrastructure = 10,
     GiphyRating = 11,
+    JoinGuard = 13,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR

@@ -8,7 +8,7 @@ pub use crate::room_app_controls::{AppMode, RoomChannelAppSetAction};
 pub use crate::room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction};
 pub use crate::room_moderation_controls::{
     RoomChannelSlowModeSetAction, RoomContentPrunedAction, RoomMemberPurgedAction,
-    RoomNewMemberWaitSetAction,
+    RoomMemberTimedOutAction, RoomNewMemberWaitSetAction, RoomSpaceJoinGuardSetAction,
 };
 pub use crate::room_permission_controls::{
     RoomCategoryPermissionOverrideSetAction, RoomChannelPermissionOverrideSetAction,
@@ -276,7 +276,12 @@ open_kind!(
     SPACE_SOUND_REMOVED = 65,
     // ADR 0066 section 7 (review G2): the owner voids one loss, which then
     // takes nothing. In SPACE_GOVERNANCE; odd: it changes what counts.
-    LOSS_VOIDED = 67
+    LOSS_VOIDED = 67,
+    // Moderation pack (2026-11-27): a member's timeout and the Space's join
+    // guard (lockdown and join rate), in SPACE_GOVERNANCE. Odd: they change
+    // what content counts and who joins.
+    MEMBER_TIMED_OUT = 69,
+    SPACE_JOIN_GUARD_SET = 71
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
