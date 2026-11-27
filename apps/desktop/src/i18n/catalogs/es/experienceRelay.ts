@@ -8,7 +8,7 @@ export const experienceRelayMessages = {
     /** The door column's head: "SPACES 04". */
     head: "Spaces",
     /** The vertical tag along the column's foot; the word in brackets is lime. */
-    tag: "La gente se conecta [directamente]",
+    tag: "[Yappers]",
     /** The visible words of the two buttons under the doors (their full labels come from the host). */
     create: "Nuevo",
     join: "Unirse",
@@ -61,21 +61,13 @@ export const experienceRelayMessages = {
     yourDevice: "tu dispositivo",
   },
   portal: {
-    /** "RELAY JUMP // HOP 01 // PEER TO PEER". */
-    kicker: ["Salto de retransmisión", "Salto 01", "Entre pares"],
-    from: "De",
-    to: "A",
-    node: (index: string) => `Nodo ${index}`,
-    members: (count: number) => {
-      const rules = new Intl.PluralRules("es-ES");
-      return rules.select(count) === "one" ? `${count} miembro` : `${count} miembros`;
+    /** "RELAY JUMP // HOP 01". */
+    kicker: ["Salto de retransmisión", "Salto 01"],
+    /** The caption under the route line; the local variant for a route on this device. */
+    caption: {
+      peerToPeer: "Entre pares · cifrado",
+      local: "Local · cifrado",
     },
-    log: "Registro",
-    route: "Ruta",
-    local: "Local",
-    open: "Abierto",
-    peerToPeer: "Entre pares",
-    ok: "OK",
     /** "RESOLVING ISTANBUL" (the name keeps its own language). */
     resolving: "Resolviendo {name}",
     /** One segment of the tape: "RELAY JUMP > TKY -> IST > HOP 01 > ". */

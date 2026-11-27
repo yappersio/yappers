@@ -1040,6 +1040,28 @@ fn queue_states(account: &TestAccount, room_id: RoomId) -> Vec<u8> {
         .collect()
 }
 
+/// Runs `account`'s decrypt worker until its queue of `room_id` is empty.
+/// Since threads, the local account's own sends are queued too -- a thread
+/// id is only in the plaintext -- so a test that sends to open the channel's
+/// key drains them first, and the queue then shows only what a later
+/// admission leaves to the worker.
+fn drain_queue(account: &TestAccount, room_id: RoomId) {
+    for _ in 0..16 {
+        if queue_states(account, room_id).is_empty() {
+            return;
+        }
+        account
+            .app
+            .scoped_rooms()
+            .run_decrypt_chunk(account.device(), room_id)
+            .expect("run the decrypt worker");
+    }
+    assert!(
+        queue_states(account, room_id).is_empty(),
+        "the queue drains"
+    );
+}
+
 /// The operations `account`'s decrypt queue of `room_id` names.
 fn queued_operations(account: &TestAccount, room_id: RoomId) -> Vec<RoomOperationId> {
     derived::queue_rows(account.app.store(), room_id)
@@ -1855,6 +1877,7 @@ async fn a_folded_create_files_what_the_worker_files() {
     catch_up(&owner, &member, room_id, channel_id);
     // Sending its question opens the channel's key on the member's device.
     let question = send(&member, room_id, channel_id, "a question", 1_100);
+    drain_queue(&member, room_id);
     import_scope(
         &member,
         &owner,
@@ -2003,6 +2026,7 @@ fn an_edit_and_the_create_it_revises_stay_queued_with_the_key_held() {
     catch_up(&owner, &member, room_id, channel_id);
     // Sending opens the channel's key on the member's device.
     send(&member, room_id, channel_id, "hello", 1_100);
+    drain_queue(&member, room_id);
     let message = send(&owner, room_id, channel_id, LONG_TEXT, 1_200);
     let edit = owner
         .app
@@ -2096,6 +2120,7 @@ fn a_fold_matches_the_local_accounts_current_name() {
     catch_up(&owner, &member, room_id, channel_id);
     // Sending opens the channel's key on the member's device.
     send(&member, room_id, channel_id, "hello", 1_100);
+    drain_queue(&member, room_id);
     member
         .app
         .profile_authoring()
@@ -2321,6 +2346,7 @@ fn a_folded_role_mention_raises_the_channels_mention_flag_without_a_mention_row(
     // Sending opens the channel's key on the member's device, so the
     // admission below can fold the owner's create instead of queueing it.
     send(&member, room_id, channel_id, "hello", 1_100);
+    drain_queue(&member, room_id);
     let moderators = owner
         .app
         .scoped_rooms()

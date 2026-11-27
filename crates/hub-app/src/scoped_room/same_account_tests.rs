@@ -4702,7 +4702,17 @@ async fn a_revoked_only_reader_bundle_recipient_rotates_without_a_space_device_l
     assert_eq!(proof.account, a.account_id());
     assert_eq!(proof.device, b.device_id());
     assert_eq!(proof.generation, b.device.generation());
-    assert_eq!(proof.epoch, old_epoch);
+    // A public channel's rotation rotates the Space's audience root: the
+    // bundle the revoked device held is the root carrier's, the epoch the
+    // channel's keys are sealed under (`key_bundle::current_sealing_epoch`).
+    assert_eq!(
+        Some(proof.epoch),
+        super::key_bundle::current_sealing_epoch(&state, channel).map(|epoch| epoch.epoch_id)
+    );
+    assert_eq!(
+        state.channel_key_epoch(channel).map(|epoch| epoch.epoch_id),
+        Some(old_epoch)
+    );
     assert_eq!(
         proof.original.unsigned.governance_op_id,
         proof.freeze.governance_op_id

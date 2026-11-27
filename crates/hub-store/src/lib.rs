@@ -331,6 +331,8 @@ pub use identity_init::{
     InitialIdentity, LocalIdentity, LocalIdentityKind, PairedIdentity,
     PairingAttemptRecoverySnapshot, PairingAttemptSnapshot, PairingPublicationPermit,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use identity_init::{read_identity_file_for_test, write_identity_file_for_test};
 pub use inbox::{
     InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome, InboxRepository, InboxStoreError,
     ReplaySnapshot,
@@ -445,15 +447,15 @@ pub use relationship::{
     MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT, MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT,
     MAX_RELATIONSHIP_PEERS_PER_ACCOUNT, MAX_RELATIONSHIP_PEERS_PER_DIRECTORY,
     MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS, MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT,
-    MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY, PreparedRelationshipCatalogGrowthAdmission,
-    PreparedRelationshipGrowthAdmission, PreparedRelationshipRetirement,
-    PublishedRelationshipPublication, PublishedRelationshipRecovery, RelationshipAppendOutcome,
-    RelationshipHubCardReceiveError, RelationshipHubCardReceiveOutcome,
-    RelationshipInboundOrderEntry, RelationshipInboundOrderPage, RelationshipLaneSnapshot,
-    RelationshipPublicationPage, RelationshipPublicationPageRecord, RelationshipRepository,
-    RelationshipRetirementOutcome, RelationshipStagingDisposition, RelationshipStoreError,
-    RelationshipSyncedInboundOrderPage, RelationshipUsageSnapshot, StagedRelationshipPublication,
-    SyncedRelationshipCommit,
+    MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY, MIN_RENEWAL_INTERVAL_MS,
+    PreparedRelationshipCatalogGrowthAdmission, PreparedRelationshipGrowthAdmission,
+    PreparedRelationshipRetirement, PublishedRelationshipPublication,
+    PublishedRelationshipRecovery, RelationshipAppendOutcome, RelationshipHubCardReceiveError,
+    RelationshipHubCardReceiveOutcome, RelationshipInboundOrderEntry, RelationshipInboundOrderPage,
+    RelationshipLaneSnapshot, RelationshipPublicationPage, RelationshipPublicationPageRecord,
+    RelationshipRepository, RelationshipRetirementOutcome, RelationshipStagingDisposition,
+    RelationshipStoreError, RelationshipSyncedInboundOrderPage, RelationshipUsageSnapshot,
+    StagedRelationshipPublication, SyncedRelationshipCommit,
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;

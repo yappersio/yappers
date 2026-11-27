@@ -350,9 +350,11 @@ export function ChatList({ accountId, contacts, active = null }: {
       {mute && <BellOff size={12} aria-label={copy.muted} />}
     </>;
     const hasFlags = pinned || mute || lockedView || lockedKeys.has(row.key), hasMeta = hasFlags || row.updatedAt !== null;
+    // A count marks what is unread; a lone dot for "maybe more, not yet counted" read as a second
+    // presence light beside the avatar's, so a row with nothing counted shows nothing.
     const badge = unread > 0 ? <HubBadge kind="count" tone={mute ? "neutral" : "accent"} emphasis="solid"
       value={unread > 99 ? "99+" : `${count.format(unread)}${row.partial ? "+" : ""}`} />
-      : row.partial ? <HubBadge kind="dot" tone="neutral" /> : null;
+      : null;
     const stamp = row.updatedAt !== null && <time dateTime={new Date(row.updatedAt).toISOString()}>{time.format(row.updatedAt)}</time>;
     if (mobile) return <HubContextMenu label={row.name} items={entries} renderTarget={(target: HubContextMenuTargetProps) =>
       <Link {...target} to={chatRoute(row.key)} state={productLocationState(accountId)} className="group-chat-link mobile-list-row">

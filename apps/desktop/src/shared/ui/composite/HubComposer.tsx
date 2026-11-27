@@ -628,7 +628,9 @@ export function HubComposer({
         <span data-scope="composer" data-part="send-slot" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-slot">
           <button
             type="submit"
-            onPointerDown={(event) => { if (isMobileRuntime()) event.preventDefault(); }}
+            // Pressing Send keeps the field focused, so the next message can be typed at once (and a
+            // phone keeps its keyboard up); Tab-then-Enter still reaches the button by keyboard.
+            onPointerDown={(event) => event.preventDefault()}
             data-scope="composer"
             data-part="send"
             // A draft that may not go (#56) looks like an empty one: Send is off, the hint says why.

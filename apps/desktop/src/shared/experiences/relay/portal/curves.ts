@@ -22,7 +22,7 @@ export const EASE = {
   bandOut: "cubic-bezier(.55, 0, .85, .35)",
   /** The arriving place settling. */
   settle: "cubic-bezier(.2, .8, .4, 1)",
-  /** The progress fill and the route packet. */
+  /** The progress fill and the route dot. */
   fill: "cubic-bezier(.3, .62, .5, 1)",
   /** The lime slashes. */
   slash: "cubic-bezier(.3, 0, .7, 1)",
@@ -90,8 +90,8 @@ export const JUMP_TIMELINE: readonly TimelineRow[] = [
   { phase: "A", layer: "destination lime window", start: 150, end: 830 },
   { phase: "A", layer: "destination colour window", start: 150, end: 830 },
   { phase: "A", layer: "hud in", start: 92, end: 121 },
-  { phase: "A", layer: "log lines", start: 150, end: 520 },
-  { phase: "A", layer: "route packet and fill", start: 150, end: 830 },
+  { phase: "A", layer: "route dot", start: 150, end: 830 },
+  { phase: "A", layer: "progress fill", start: 150, end: 830 },
   { phase: "A", layer: "blocks", start: 20, end: 764 },
   { phase: "A", layer: "slashes", start: 150, end: 780 },
   { phase: "A", layer: "scanlines and grain", start: 0, end: 830 },
@@ -109,11 +109,6 @@ export function phaseEnds(rows: readonly TimelineRow[]): { a: number; b: number 
     { a: 0, b: 0 },
   );
 }
-
-/** The HUD log lines' reveal: 14 steps of 130 ms from these starts (the mockup's `--d`). */
-export const LOG_STARTS = [150, 230, 310, 390] as const;
-export const LOG_MS = 130;
-export const LOG_STEPS = 14;
 
 /** The four flicker blocks (the mockup's `pt-blk`): box at the reference, colour role, delay. */
 export const BLOCKS: ReadonlyArray<{ x: number; y: number; w: number; h: number; tone: "lime" | "orange" | "paper"; delay: number }> = [

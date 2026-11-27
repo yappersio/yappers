@@ -19,7 +19,12 @@ export function HeaderContent({ brand, switcher, sysnav, status, search, windowC
     </div>
     <div data-scope="shell" data-part="header-right" data-header-cluster="right"
       className="hub-has-scope hub-scope-shell hub-has-part hub-part-header-right">
-      {search}
+      {/* The header tools (search, details). No box of their own unless a look gives them one,
+          as Sky does: its own glass pill beside the destinations and the window controls. */}
+      <div data-scope="shell" data-part="header-tools"
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-header-tools">
+        {search}
+      </div>
       {windowControls}
     </div>
   </>;

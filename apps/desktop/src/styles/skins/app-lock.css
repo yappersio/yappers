@@ -6,6 +6,17 @@
  * Imported into hub.skins by styles/imports/app-lock.css, after the onboarding skins.
  */
 
+/* The backdrop choice (#155) beats every look's own stage art: it lives here in hub.skins, after
+ * the onboarding and shell skins, so black or the flat colour shows in every look. The stage's own
+ * opaque canvas steps aside too, or it would cover the fill. */
+main[data-lock-background]:not([data-lock-background="art"]) .hub-scope-onboarding-stage.hub-part-backdrop {
+  display: none;
+}
+
+main[data-lock-background]:not([data-lock-background="art"]) .hub-scope-onboarding-stage.hub-part-root {
+  background: transparent;
+}
+
 .hub-exp-sky .hub-scope-lock.hub-part-time {
   font-size: clamp(54px, 5.2vw, 76px);
   letter-spacing: -0.02em;

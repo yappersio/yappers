@@ -1,0 +1,154 @@
+//! A stranger's renewals restart its pending pair at the latest request: the recipient's rows,
+//! events and saved bytes stay flat however often it renews, and the pace drops the excess.
+use super::*;
+use crate::relationship::request_nodes::{MIN_RENEWAL_INTERVAL_MS, descriptor, rows};
+use hub_core::mailbox::request::RequestPlain;
+use hub_viewbase::RelationshipDocument;
+
+/// A signed creation time whose canonical encoding keeps one length across every renewal here.
+const START: u64 = 1_900_000_000_000;
+
+fn renewal(f: &Fixture, index: u16, created_at: u64) -> RequestPlain {
+    let mut request = current_node::request(f, 1);
+    request.request_id = [0; 16];
+    request.request_id[..2].copy_from_slice(&index.to_be_bytes());
+    request.request_id[15] = 1;
+    request.created_at = created_at;
+    f.device.sign_mailbox_request(request).unwrap()
+}
+
+fn open(f: &Fixture) -> (tempfile::TempDir, Store) {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    f.persist_account_view_evidence(&store, true);
+    store
+        .peer_governance()
+        .merge_verified_closure(f.peer, f.account(), f.sender_governance.as_slice())
+        .unwrap();
+    (temp, store)
+}
+
+/// The stored document and its records, and the pair's request rows.
+fn stored(
+    store: &Store,
+    f: &Fixture,
+) -> (
+    crate::RelationshipDocumentSnapshot,
+    Vec<RelationshipDocumentRecord>,
+    usize,
+) {
+    let descriptor = descriptor(f.peer, f.account()).unwrap();
+    let snapshot = store
+        .documents()
+        .get_relationship(&descriptor)
+        .unwrap()
+        .unwrap();
+    let records = RelationshipDocument::load(descriptor.id_body, &snapshot.bytes)
+        .unwrap()
+        .records()
+        .unwrap();
+    let read = store.database().begin_read().unwrap();
+    let rows = rows::records(
+        f.peer,
+        f.account(),
+        &read
+            .open_table(crate::schema::RELATIONSHIP_REQUEST_NODES)
+            .unwrap(),
+    )
+    .unwrap()
+    .len();
+    (snapshot, records, rows)
+}
+
+fn record(request: &RequestPlain) -> RelationshipDocumentRecord {
+    RelationshipDocumentRecord::mailbox_request(request).unwrap()
+}
+
+#[test]
+fn a_thousand_renewals_leave_the_recipients_storage_flat() {
+    let f = Fixture::new();
+    let (_temp, store) = open(&f);
+    let first = renewal(&f, 0, START);
+    current_node::publish(&store, &f, &first, false);
+    let usage = store.relationships().usage(f.peer).unwrap();
+    let (snapshot, _, _) = stored(&store, &f);
+    let mut latest = first.clone();
+    for index in 1..=1_000_u16 {
+        latest = renewal(
+            &f,
+            index,
+            START + u64::from(index) * MIN_RENEWAL_INTERVAL_MS,
+        );
+        current_node::publish(&store, &f, &latest, false);
+    }
+    assert_eq!(
+        store.relationships().usage(f.peer).unwrap(),
+        usage,
+        "events, bytes, records, saved bytes and reservations stay exactly flat"
+    );
+    let (after, records, rows) = stored(&store, &f);
+    assert_eq!(
+        records,
+        vec![record(&latest)],
+        "only the latest request is held"
+    );
+    assert_eq!(rows, 1);
+    assert_eq!(after.heads.len(), 1);
+    assert_eq!(after.bytes.len(), snapshot.bytes.len());
+    let first_node =
+        hub_core::relationship_publication::derive_relationship_mailbox_request_id(&first).unwrap();
+    assert!(
+        store
+            .relationships()
+            .requested_node(f.peer, f.account(), first_node)
+            .unwrap()
+            .is_none(),
+        "the replaced request's row is gone"
+    );
+}
+
+#[test]
+fn the_pace_holds_early_renewals_and_the_restart_drops_stale_ones() {
+    let f = Fixture::new();
+    let (_temp, store) = open(&f);
+    let first = renewal(&f, 0, START);
+    current_node::publish(&store, &f, &first, false);
+    let usage = store.relationships().usage(f.peer).unwrap();
+    let (snapshot, _, _) = stored(&store, &f);
+    let waits = |request: &RequestPlain, now: u64| {
+        store
+            .relationships()
+            .renewal_waits(f.peer, request, now)
+            .unwrap()
+    };
+    // A newer renewal waits until the interval since the pending request has passed.
+    let early = renewal(&f, 1, START + 60_000);
+    assert!(waits(&early, START + 60_000));
+    assert!(waits(&early, START + MIN_RENEWAL_INTERVAL_MS - 1));
+    assert!(!waits(&early, START + MIN_RENEWAL_INTERVAL_MS));
+    // An older one never waits: the restart keeps the pending request and adds no row.
+    for (index, created_at) in [(2, START - 60 * 60 * 1000), (3, START - 1)] {
+        let stale = renewal(&f, index, created_at);
+        assert!(!waits(&stale, START + 1));
+        let write = crate::durable_write(&store.database()).unwrap();
+        crate::relationship::request_nodes::publish_in_write(&write, f.peer, &stale).unwrap();
+        write.commit().unwrap();
+        let (now, records, rows) = stored(&store, &f);
+        assert_eq!(now, snapshot, "stale request {index} is dropped");
+        assert_eq!(records, vec![record(&first)]);
+        assert_eq!(rows, 1);
+        assert_eq!(store.relationships().usage(f.peer).unwrap(), usage);
+    }
+    // Once it may, the waiting renewal replaces the pending request at flat storage.
+    current_node::publish(&store, &f, &early, false);
+    let (_, records, rows) = stored(&store, &f);
+    assert_eq!(records, vec![record(&early)]);
+    assert_eq!(rows, 1);
+    assert_eq!(store.relationships().usage(f.peer).unwrap(), usage);
+    // The replaced request arriving again is stale: it never comes back.
+    assert!(!waits(&first, START + 1));
+    let write = crate::durable_write(&store.database()).unwrap();
+    crate::relationship::request_nodes::publish_in_write(&write, f.peer, &first).unwrap();
+    write.commit().unwrap();
+    assert_eq!(stored(&store, &f).1, vec![record(&early)]);
+}

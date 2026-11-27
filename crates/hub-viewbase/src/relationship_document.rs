@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use automerge::{
     ActorId, AutoCommit, Change, ROOT, ReadDoc, ScalarValue,
-    sync::{Message, State, SyncDoc},
+    sync::{Have, Message, State, SyncDoc},
     transaction::Transactable,
 };
 use data_encoding::HEXLOWER;
@@ -18,6 +18,7 @@ const FREEZE_KEY_PREFIX: &str = "v1/freeze/";
 const RECORD_ID_HEX_LEN: usize = 64;
 const RECORD_ACTOR_CONTEXT: &str = "hub.relationship-record-actor.v1";
 mod request;
+pub use request::latest_pending_inbound;
 #[cfg(test)]
 mod request_tests;
 
@@ -247,9 +248,16 @@ impl RelationshipDocument {
         state: &mut State,
         message: Message,
     ) -> Result<RelationshipSyncReceive, RelationshipSyncReceiveError> {
+        // A peer that restarted a stranger's pending pair no longer holds the point both last
+        // shared and answers with an empty sync point. Start that point over: both sides then
+        // offer everything by bloom, instead of resetting each other forever.
+        let restarted_peer = message.have.first() == Some(&Have::default());
         let mut candidate = self.document.fork();
         let before = candidate.get_changes_meta(&[]).len();
         let received = candidate.sync().receive_sync_message(state, message);
+        if restarted_peer {
+            state.shared_heads.clear();
+        }
         let after = candidate.get_changes_meta(&[]).len();
         let processed_changes = after.saturating_sub(before);
         if let Err(error) = received {
@@ -285,6 +293,25 @@ impl RelationshipDocument {
             document: self.document.fork(),
             metrics: self.metrics,
         }
+    }
+
+    /// Restarts a pair that is only a stranger's pending inbound request at its latest request:
+    /// a renewal replaces the request it supersedes, so the document holds one record however
+    /// often the stranger renews. Record changes are standalone, so every device that restarts
+    /// the same records holds byte-identical history, and an older request merged in later is
+    /// dropped again. Any lane event, freeze or own request ends restarts: ordinary history.
+    pub fn restart_pending_inbound(&mut self) -> Result<bool, RelationshipDocumentError> {
+        let records = self.records()?;
+        let Some(latest) = request::latest_pending_inbound(&records, &self.descriptor) else {
+            return Ok(false);
+        };
+        let mut restarted = Self::new_with_limits(self.descriptor.clone(), self.limits)?;
+        restarted.apply_record(&latest)?;
+        if restarted.save()?.heads == self.save()?.heads {
+            return Ok(false);
+        }
+        *self = restarted;
+        Ok(true)
     }
 }
 
@@ -404,6 +431,7 @@ pub fn prepare_relationship_document_publication(
             )
         };
     document.apply_records(records)?;
+    document.restart_pending_inbound()?;
     let next_metrics = document.metrics();
     let records = document.records()?;
     let snapshot = document.save()?;

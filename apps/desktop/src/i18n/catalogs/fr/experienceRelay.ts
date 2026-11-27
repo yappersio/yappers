@@ -8,7 +8,7 @@ export const experienceRelayMessages = {
     /** The door column's head: "SPACES 04". */
     head: "Spaces",
     /** The vertical tag along the column's foot; the word in brackets is lime. */
-    tag: "Les gens se connectent [directement]",
+    tag: "[Yappers]",
     /** The visible words of the two buttons under the doors (their full labels come from the host). */
     create: "Nouveau",
     join: "Rejoindre",
@@ -64,21 +64,13 @@ export const experienceRelayMessages = {
     yourDevice: "ton appareil",
   },
   portal: {
-    /** "RELAY JUMP // HOP 01 // PEER TO PEER". */
-    kicker: ["Saut relais", "Saut 01", "Pair à pair"],
-    from: "De",
-    to: "À",
-    node: (index: string) => `Nœud ${index}`,
-    members: (count: number) => {
-      const plural = new Intl.PluralRules("fr-FR").select(count);
-      return plural === "one" ? `${count} membre` : `${count} membres`;
+    /** "RELAY JUMP // HOP 01". */
+    kicker: ["Saut relais", "Saut 01"],
+    /** The caption under the route line; the local variant for a route on this device. */
+    caption: {
+      peerToPeer: "Pair à pair · chiffré",
+      local: "Local · chiffré",
     },
-    log: "Journal",
-    route: "Route",
-    local: "Local",
-    open: "Ouvrir",
-    peerToPeer: "Pair à pair",
-    ok: "OK",
     /** "RESOLVING ISTANBUL" (the name keeps its own language). */
     resolving: "Résolution de {name}",
     /** One segment of the tape: "RELAY JUMP > TKY -> IST > HOP 01 > ". */
