@@ -985,6 +985,10 @@ export const CONTROL_END_REASONS = [
 ] as const;
 export type ControlEndReason = (typeof CONTROL_END_REASONS)[number];
 
+/** Why a remote event was refused locally. */
+export const CONTROL_BLOCKED_REASONS = ["elevated"] as const;
+export type ControlBlockedReason = (typeof CONTROL_BLOCKED_REASONS)[number];
+
 /** What became of this device's control, or who controls a screen now. */
 export const CONTROL_STATUSES = [
   "available",
@@ -1103,6 +1107,7 @@ export type SharerEvent =
   | { type: "stroke"; stroke: DrawnStroke }
   | ({ type: "controls" } & ControlState)
   | { type: "control_ended"; reason: ControlEndReason }
+  | { type: "control_blocked"; reason: ControlBlockedReason }
   | { type: "ended"; reason: ShareEndReason };
 
 /** The event a share's channel carried, or `null` when it is malformed. */
@@ -1183,6 +1188,10 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
         exactKeys(event, ["type", "reason"], "Sharer event");
         assertClosedValue(event.reason, CONTROL_END_REASONS, "Sharer event reason");
         return { type: "control_ended", reason: event.reason };
+      case "control_blocked":
+        exactKeys(event, ["type", "reason"], "Sharer event");
+        assertClosedValue(event.reason, CONTROL_BLOCKED_REASONS, "Sharer event reason");
+        return { type: "control_blocked", reason: event.reason };
       case "native_stats": {
         exactKeys(
           event,
@@ -1514,6 +1523,8 @@ export interface SharerHandlers {
   onControls?(controls: ControlState): void;
   /** Remote control ended, for the notice after it. */
   onControlEnded?(reason: ControlEndReason): void;
+  /** A remote event was refused locally, for the sharer's notice. */
+  onControlBlocked?(reason: ControlBlockedReason): void;
   /** The share is over, whichever way; no other handler is called after it. */
   onEnded(reason: ShareEndReason): void;
 }
@@ -1581,6 +1592,9 @@ function dispatchSharerEvent(event: SharerEvent, handlers: SharerHandlers): void
       return;
     case "control_ended":
       handlers.onControlEnded?.(event.reason);
+      return;
+    case "control_blocked":
+      handlers.onControlBlocked?.(event.reason);
       return;
     case "ended":
       handlers.onEnded(event.reason);

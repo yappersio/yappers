@@ -263,6 +263,7 @@ export const screenShareMessages = {
   controlWayland: "Control isn't supported on Wayland yet.",
   controlUnavailable: "This share can't be controlled.",
   controlFailed: "That control request couldn't be answered.",
+  controlBlocked: (reason: "elevated"): string => reason === "elevated" ? "An administrator window can't be controlled" : "That surface can't be controlled",
   controlEnded: (reason:
     | "released"
     | "revoked"

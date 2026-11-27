@@ -1123,6 +1123,8 @@ pub enum SharerEventDto {
     },
     /// Remote control ended, for the notice after it.
     ControlEnded { reason: ControlEndDto },
+    /// A remote event was refused by a local defence.
+    ControlBlocked { reason: ControlBlockedDto },
     /// Everyone who watches now, relayed viewers included.
     Viewers { viewers: Vec<StreamPeerDto> },
     /// The native capture stopped on its own; the share stops next (SS8).
@@ -1229,6 +1231,22 @@ pub enum ControlEndDto {
     Hotkey,
 }
 
+/// Why remote input was refused locally.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlBlockedDto {
+    /// The target runs elevated.
+    Elevated,
+}
+
+impl ControlBlockedDto {
+    pub(super) const fn of(reason: hub_app::ControlBlocked) -> Self {
+        match reason {
+            hub_app::ControlBlocked::Elevated => Self::Elevated,
+        }
+    }
+}
+
 impl ControlEndDto {
     pub(super) const fn of(end: ControlEnd) -> Self {
         match end {
@@ -1309,6 +1327,9 @@ impl SharerEventDto {
             },
             SharerEvent::ControlEnded(reason) => Self::ControlEnded {
                 reason: ControlEndDto::of(reason),
+            },
+            SharerEvent::ControlBlocked(reason) => Self::ControlBlocked {
+                reason: ControlBlockedDto::of(reason),
             },
             SharerEvent::Ended(end) => Self::Ended {
                 reason: match end {

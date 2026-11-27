@@ -373,7 +373,8 @@ impl Feed<'_> {
                         SharerEvent::Drawers(_)
                         | SharerEvent::Stroke(_)
                         | SharerEvent::Controls { .. }
-                        | SharerEvent::ControlEnded(_),
+                        | SharerEvent::ControlEnded(_)
+                        | SharerEvent::ControlBlocked(_),
                     ) => {}
                     Some(SharerEvent::Ended(end)) => {
                         println!("g4: the share ended: {}", share_end_name(end));

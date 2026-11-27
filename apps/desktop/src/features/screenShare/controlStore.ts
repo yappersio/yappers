@@ -26,6 +26,7 @@ interface ControlStoreState {
   sharer: ControlState;
   availability: ControlAvailability;
   ended: { reason: ControlEndReason; seq: number } | null;
+  blocked: { reason: "elevated"; seq: number } | null;
 }
 
 const NOBODY: readonly StreamPeer[] = [];
@@ -41,6 +42,7 @@ export const controlStore = createStore<ControlStoreState>()(() => ({
   sharer: NO_SHARER,
   availability: "unsupported",
   ended: null,
+  blocked: null,
 }));
 
 function setViewer(key: string, next: ViewerControl | null): void {
@@ -88,6 +90,10 @@ export const controls = {
   ended(reason: ControlEndReason, seq: number): void {
     controlStore.setState({ ended: { reason, seq } });
   },
+  /** A remote event was refused locally, for the sharer's notice. */
+  blocked(reason: "elevated", seq: number): void {
+    controlStore.setState({ blocked: { reason, seq } });
+  },
 };
 
 /** This device's control of the screen of `key`. */
@@ -103,6 +109,11 @@ export function useSharerControls(): ControlState {
 /** The last control ending of this device's share, for the toast. */
 export function useControlEnded(): { reason: ControlEndReason; seq: number } | null {
   return useStore(controlStore, (state) => state.ended);
+}
+
+/** The last locally refused remote event, for the sharer's notice. */
+export function useControlBlocked(): { reason: "elevated"; seq: number } | null {
+  return useStore(controlStore, (state) => state.blocked);
 }
 
 // -- The glow setting --

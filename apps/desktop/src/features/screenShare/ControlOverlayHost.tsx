@@ -12,7 +12,13 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { knownContactProfile } from "../people/knownContactProfiles";
 import { useKnownMemberNames } from "../people/personName";
 
-import { glowColorOf, useControlEnded, useControlGlow, useSharerControls } from "./controlStore";
+import {
+  glowColorOf,
+  useControlBlocked,
+  useControlEnded,
+  useControlGlow,
+  useSharerControls,
+} from "./controlStore";
 import { currentShareControlTarget } from "./shareControl";
 
 export function ControlOverlayHost(): null {
@@ -21,9 +27,11 @@ export function ControlOverlayHost(): null {
   const controls = useSharerControls();
   const glow = useControlGlow();
   const ended = useControlEnded();
+  const blocked = useControlBlocked();
   const names = useKnownMemberNames();
   const shown = useRef(false);
   const seenEnd = useRef(0);
+  const seenBlocked = useRef(0);
 
   useEffect(() => {
     if (isMobileRuntime()) return;
@@ -57,6 +65,17 @@ export function ControlOverlayHost(): null {
       dedupeKey: `control-ended-${ended.seq}`,
     });
   }, [ended, text]);
+
+  useEffect(() => {
+    if (blocked === null || blocked.seq <= seenBlocked.current) return;
+    seenBlocked.current = blocked.seq;
+    toast.show({
+      tone: "warning",
+      title: text.controlBlocked(blocked.reason),
+      owner: "screen-share",
+      dedupeKey: `control-blocked-${blocked.seq}`,
+    });
+  }, [blocked, text]);
 
   return null;
 }

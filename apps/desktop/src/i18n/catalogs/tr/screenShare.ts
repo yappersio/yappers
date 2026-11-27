@@ -266,6 +266,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   controlWayland: "Wayland'de kontrol henüz desteklenmiyor.",
   controlUnavailable: "Bu yayın kontrol edilemez.",
   controlFailed: "Bu kontrol isteği yanıtlanamadı.",
+  controlBlocked: (reason: "elevated"): string => reason === "elevated" ? "Yönetici penceresi kontrol edilemez" : "Kontrol edilemez",
   controlEnded: (reason:
     | "released"
     | "revoked"

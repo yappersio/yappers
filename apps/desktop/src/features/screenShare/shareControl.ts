@@ -14,7 +14,9 @@ import { controls } from "./controlStore";
 
 export interface ShareControl {
   /** The handlers a screen share's channel adds; `target` says what the capture shares. */
-  handlers(target: () => OverlayTarget): Pick<SharerHandlers, "onControls" | "onControlEnded">;
+  handlers(
+    target: () => OverlayTarget,
+  ): Pick<SharerHandlers, "onControls" | "onControlEnded" | "onControlBlocked">;
   /** The capture changed source or size: the host remaps control, or ends it. */
   retarget(): void;
   /** The share ended, whichever way: requests, the controller and the overlay go. */
@@ -56,6 +58,10 @@ export function createShareControl(): ShareControl {
         onControlEnded: (reason) => {
           if (mine !== epoch) return;
           controls.ended(reason, Date.now());
+        },
+        onControlBlocked: (reason) => {
+          if (mine !== epoch) return;
+          controls.blocked(reason, Date.now());
         },
       };
     },
