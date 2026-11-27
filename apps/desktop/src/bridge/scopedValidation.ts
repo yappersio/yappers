@@ -54,6 +54,8 @@ export type ScopedErrorCode =
   | "scoped_newcomer_probation"
   | "scoped_attachment_newcomer_held"
   | "scoped_mirror_not_permitted"
+  | "scoped_space_locked_down"
+  | "scoped_timed_out"
   | "scoped_report_target_staff"
   | "scoped_busy"
   | "scoped_internal";
@@ -233,6 +235,7 @@ export const SCOPED_PERMISSIONS = [
   "manage_sounds",
   "manage_space",
   "mirror_space",
+  "moderate_members",
   "moderate_messages",
   "pin_messages",
   "send_message",

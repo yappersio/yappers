@@ -128,6 +128,8 @@ export function ScopedModerationLogView({ state, onRefresh, onNext, onVoid, name
             className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-arrived-after-removal"
           >{messages.scopedSpaces.arrivedAfterRemoval}</p>}
           {row.reason !== null && <p data-type="caption">{text.reasons[row.reason]}</p>}
+          {row.untilMs !== null && <p data-type="caption">{text.timedOutUntil(formatDateTime(row.untilMs, localeTag))}</p>}
+          {row.joinMax !== null && row.joinPerMinutes !== null && <p data-type="caption">{text.joinGuardLine(row.joinMax, row.joinPerMinutes)}</p>}
           <dl data-scope="moderation-log" data-part="targets" data-type="caption"
             className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-targets"
           >

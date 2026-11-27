@@ -283,6 +283,71 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   composerNewcomerMentions: (left: string) => `${left} boyunca en fazla 3 bahsetme. Göndermek için bazılarını kaldır.`,
   attachNewcomer: (left: string) => `Dosyalar ${left} sonra açılır`,
 
+  // The moderation pack: a member's timeout, removing several members at once, the raid shortcut and the join guard.
+  timeoutMember: "Zaman aşımı",
+  timeoutMemberTitle: (name: string) => `${name} için zaman aşımı uygulansın mı?`,
+  timeoutMemberDetail: "Bitene kadar bu Space'te mesaj gönderemez. İstersen erken bitirebilirsin.",
+  timeoutDurationLabel: "Süre",
+  timeoutDuration: (durationMs: number): string => {
+    switch (durationMs) {
+      case 60_000:
+        return "60 saniye";
+      case 300_000:
+        return "5 dakika";
+      case 600_000:
+        return "10 dakika";
+      case 3_600_000:
+        return "1 saat";
+      case 86_400_000:
+        return "1 gün";
+      case 604_800_000:
+        return "1 hafta";
+      default:
+        return `${Math.round(durationMs / 60_000)} dakika`;
+    }
+  },
+  timeoutRemove: "Zaman aşımını kaldır",
+  timeoutRemoved: (name: string) => `${name} yine mesaj gönderebilir.`,
+  timeoutFailed: (name: string) => `${name} için zaman aşımı değiştirilemedi`,
+  memberTimedOut: (name: string) => `${name} zaman aşımında.`,
+  timedOutBadge: (left: string) => `Zaman aşımı · ${left}`,
+  timeoutLeft: (left: { unit: "day" | "hour" | "minute" | "second"; value: number }) =>
+    `${left.value} ${{ day: "gün", hour: "sa", minute: "dk", second: "sn" }[left.unit]}`,
+  composerTimedOut: (until: string) => `Zaman aşımındasın. Bitiş: ${until}`,
+  selectMembers: "Üyeleri seç",
+  selectMembersDone: "Seçimi bitir",
+  selectionCount: (count: number) => `${count} seçili`,
+  selectMemberLabel: (name: string) => `${name} seç`,
+  massRemove: "Çıkar",
+  massRemoveTitle: (count: number) => `${count} üye bu Space'ten çıkarılsın mı?`,
+  massBanTitle: (count: number) => `${count} üye yasaklansın mı?`,
+  massRemoveConfirm: (count: number) => `${count} üyeyi çıkar`,
+  massBanConfirm: (count: number) => `${count} üyeyi yasakla`,
+  massRemoved: (count: number) => `${count} üye çıkarıldı.`,
+  massBanned: (count: number) => `${count} üye yasaklandı.`,
+  massSkippedLine: (total: number, details: string) => `${total} atlandı. ${details}`,
+  massSkipReasons: {
+    notAllowed: "İzin yok",
+    privileged: "Yöneticiler ve moderatörler",
+    notMember: "Artık üye değil",
+    alreadyBanned: "Zaten yasaklı",
+  },
+  raidLabel: "Yeni katılanları yasakla",
+  raidHint: "Bu süre içinde katılan herkesi yasakla. Baskın sırasında işe yarar.",
+  raidWindow: (minutes: number) =>
+    minutes < 60 ? `Son ${minutes} dakika` : minutes === 60 ? "Son 1 saat" : `Son ${minutes / 60} saat`,
+  raidAction: "Yasakla…",
+  raidNone: "O sürede kimse katılmadı.",
+  raidBanTitle: (count: number) => `Yakın zamanda katılan ${count} kişi yasaklansın mı?`,
+  lockdownLabel: "Kilit modu",
+  lockdownHint: "Açıkken yeni katılımların hepsi reddedilir.",
+  joinRateLabel: "Katılım sınırı",
+  joinRateHint: "Sınırı aşan katılımlar onay bekler.",
+  joinRateChoice: (joins: number) => (joins === 0 ? "Kapalı" : `${joins} katılım`),
+  joinRateWindowLabel: "Sınır süresi",
+  joinRateWindowChoice: (minutes: number) =>
+    minutes === 60 ? "1 saat" : minutes === 1 ? "1 dakika" : `${minutes} dakika`,
+
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Yönetici",
   memberRolesLabel: (name: string) => `${name} için roller`,
@@ -426,6 +491,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Bu Space'i aynala";
       case "edit_info":
         return "Space bilgilerini düzenle";
+      case "moderate_members":
+        return "Üyelere zaman aşımı uygula";
       case "moderate_messages":
         return "Mesajları denetle";
       case "pin_messages":

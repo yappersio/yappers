@@ -5,6 +5,7 @@ import { openPersonProfile } from "../profile/PersonProfileModal";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import {
   ChevronDown,
+  ListChecks,
   RefreshCw,
   Search,
   TriangleAlert,
@@ -48,6 +49,14 @@ import { useScopedOwnershipOffer } from "./ScopedOwnershipOffer";
 import { ScopedRoleBadge } from "./ScopedRoleName";
 import { useRoleColor } from "./useRoleColor";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
+import {
+  EMPTY_MEMBER_SELECTION,
+  canSelectMember,
+  pruneMemberSelection,
+  timeoutsByAccount,
+  toggleMemberSelection,
+} from "./scopedModerationPackModel";
+import { useScopedMassDeny } from "./useScopedMassDeny";
 import {
   createMemberViewCache,
   mergeMemberSearch,
@@ -167,6 +176,7 @@ export function ScopedMemberPanel({
   const spaces = list?.kind === "spaceList" ? list.spaces : null;
   const spaceName = spaces?.find((space) => space.spaceId === spaceId)?.name ?? "";
   const moderate = useScopedModeration(spaceId);
+  const massDeny = useScopedMassDeny(spaceId);
   const transfer = useScopedOwnershipOffer(spaceId, spaceName);
   // P-PRESENCE-SCALE section 3: the rows on screen ask for their members' newer cards, once each
   // while the panel shows this Space, and the list's end loads the next page of members.
@@ -179,6 +189,8 @@ export function ScopedMemberPanel({
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
   const [mobileInviteOpen, setMobileInviteOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selection, setSelection] = useState(EMPTY_MEMBER_SELECTION);
   const trailing = useContextTrailingHost();
 
   const data = entry?.kind === "members" ? entry : null;
@@ -220,9 +232,14 @@ export function ScopedMemberPanel({
             canBan: reported.canBan && permissions.includes("ban"),
             canUnban: reported.canUnban && permissions.includes("unban"),
             canPurge: reported.canPurge && permissions.includes("delete_others_messages"),
+            canTimeOut: reported.canTimeOut && permissions.includes("moderate_members"),
+            canSetJoinGuard: reported.canSetJoinGuard && permissions.includes("manage_space"),
           },
     [permissions, reported],
   );
+  const timeouts = useMemo(() => timeoutsByAccount(reported?.timedOut ?? []), [reported]);
+  const canSelect = moderation !== null && (moderation.canKick || moderation.canBan);
+  const selecting = selectMode && canSelect;
   const roles = useMemo(() => (rolesEntry?.kind === "roles" ? rolesEntry.roles : []), [rolesEntry]);
   const friends = contacts.length > 0 ? contacts : NO_CONTACTS;
   const memberNames = useMemo(() => scopedMemberNames(members), [members]);
@@ -277,6 +294,38 @@ export function ScopedMemberPanel({
     return memberListItems(here, here.some((section) => section.id === "role"));
   }, [collapsed, dialect.grouping, localeTag, roles, views]);
 
+  // The multi-select: the rows it can tick in the order the list shows them, and the ticks the
+  // list still holds (a member who leaves meanwhile drops out of it).
+  const selectableIds = useMemo(
+    () => items.flatMap((item) => (item.kind === "row" && canSelectMember(item.view.member) ? [item.view.accountId] : [])),
+    [items],
+  );
+  const onToggle = useCallback(
+    (id: string, range: boolean) => setSelection((current) => toggleMemberSelection(current, selectableIds, id, range)),
+    [selectableIds],
+  );
+  useEffect(() => {
+    setSelection((current) => pruneMemberSelection(current, new Set(allViews.map((view) => view.accountId))));
+  }, [allViews]);
+  useEffect(() => {
+    if (!selecting) setSelection(EMPTY_MEMBER_SELECTION);
+  }, [selecting]);
+  useEffect(() => {
+    setSelectMode(false);
+  }, [spaceId]);
+  const rowSelection = useMemo(
+    () => (selecting ? { selected: selection.selected, onToggle } : undefined),
+    [onToggle, selecting, selection.selected],
+  );
+  const massAct = (action: "kick" | "ban") => {
+    const accountIds = [...selection.selected];
+    if (accountIds.length === 0) return;
+    massDeny(
+      { action, accountIds, title: action === "ban" ? text.massBanTitle(accountIds.length) : text.massRemoveTitle(accountIds.length) },
+      () => setSelectMode(false),
+    );
+  };
+
   // Presence changes re-render with a fresh clock for "last seen".
   const nowMs = useMinuteNow();
   const standing = useMemo<ScopedLocalStanding>(
@@ -295,6 +344,8 @@ export function ScopedMemberPanel({
       moderation,
       rolesEntry,
       held: permissions,
+      timeouts,
+      selection: rowSelection,
       hidingSelf: presence !== null && !presence.sharing,
       onModerate: moderate,
       onTransfer: transfer.start,
@@ -312,8 +363,10 @@ export function ScopedMemberPanel({
       relation.sending,
       relationOf,
       rolesEntry,
+      rowSelection,
       spaceId,
       standing,
+      timeouts,
       transfer.start,
     ],
   );
@@ -372,6 +425,17 @@ export function ScopedMemberPanel({
         onClick={onClose}
       />
     ) : null;
+  // The multi-select's toggle sits beside it, for a reader who may remove or ban.
+  const selectControl = canSelect ? (
+    <HubIconButton
+      label={selecting ? text.selectMembersDone : text.selectMembers}
+      size="sm"
+      pressed={selecting}
+      data-member-part="select"
+      icon={<ListChecks aria-hidden="true" size={16} />}
+      onClick={() => setSelectMode((on) => !on)}
+    />
+  ) : null;
 
   return (
     <section
@@ -389,10 +453,34 @@ export function ScopedMemberPanel({
           </h2>
           {normalPhase === "ready" && <MembersCount panel={dialect} tally={tally} />}
         </div>
-        {trailing === null && actionControl}
+        {trailing === null && <>{selectControl}{actionControl}</>}
       </header>
-      {trailing !== null && action !== "close" && createPortal(actionControl, trailing)}
+      {trailing !== null && (action !== "close" || selectControl !== null) && createPortal(<>{selectControl}{action !== "close" && actionControl}</>, trailing)}
       <ScopedJoinRequestsNotice spaceId={spaceId} />
+
+      {selecting && (
+        <div data-scope="space-members" data-part="select-bar"
+          className="hub-has-scope hub-scope-space-members hub-has-part hub-part-select-bar"
+        >
+          <span data-scope="space-members" data-part="select-count" role="status"
+            className="hub-has-scope hub-scope-space-members hub-has-part hub-part-select-count"
+          >
+            {text.selectionCount(selection.selected.size)}
+          </span>
+          {moderation?.canKick === true && (
+            <HubButton type="button" size="sm" variant="secondary" disabled={selection.selected.size === 0}
+              onClick={() => massAct("kick")}>
+              {text.massRemove}
+            </HubButton>
+          )}
+          {moderation?.canBan === true && (
+            <HubButton type="button" size="sm" variant="danger" disabled={selection.selected.size === 0}
+              onClick={() => massAct("ban")}>
+              {text.banMember}
+            </HubButton>
+          )}
+        </div>
+      )}
 
       {finding && (
         <div data-scope="space-members" data-part="find" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-find">

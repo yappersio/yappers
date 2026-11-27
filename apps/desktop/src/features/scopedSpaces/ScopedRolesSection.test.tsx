@@ -90,6 +90,7 @@ describe("spaceSettingsSections", () => {
       "space",
       "categories",
       "joining",
+      "safety",
       "requests",
       "history",
       "expressions",
@@ -122,6 +123,7 @@ describe("spaceSettingsSections", () => {
     expect(spaceSettingsSections(false, ["manage_space", "send_message"])).toEqual([
       "space",
       "joining",
+      "safety",
       "history",
       "expressions",
       "members",
@@ -142,6 +144,7 @@ describe("spaceSettingsSections", () => {
     expect(spaceSettingsSections(false, ["invite", "manage_roles", "manage_space"])).toEqual([
       "space",
       "joining",
+      "safety",
       "requests",
       "history",
       "expressions",

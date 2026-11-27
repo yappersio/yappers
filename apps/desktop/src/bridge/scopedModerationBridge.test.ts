@@ -5,8 +5,12 @@ import {
   scopedBanMember,
   scopedKickMember,
   scopedLeaveSpace,
+  scopedMassDeny,
+  scopedRecentJoins,
+  scopedSetJoinGuard,
   scopedSpaceBans,
   scopedSpaceModeration,
+  scopedTimeOutMember,
   scopedUnbanMember,
   type ScopedOperationResponse,
 } from "./scopedModerationBridge";
@@ -37,6 +41,12 @@ const OWNER_MODERATION = {
   canPrune: true,
   canSetNewMemberWait: true,
   newMemberWaitMinutes: 10,
+  canTimeOut: false,
+  canSetJoinGuard: false,
+  lockdown: false,
+  joinMaxJoins: 0,
+  joinPerMinutes: 0,
+  timedOut: [],
 };
 
 beforeEach(() => {
@@ -82,6 +92,100 @@ describe("scopedKickMember/scopedBanMember/scopedUnbanMember", () => {
   });
 });
 
+describe("the moderation pack", () => {
+  it("reads who is timed out and the join guard from the standing", async () => {
+    const standing = {
+      ...OWNER_MODERATION,
+      canTimeOut: true,
+      canSetJoinGuard: true,
+      lockdown: true,
+      joinMaxJoins: 20,
+      joinPerMinutes: 10,
+      timedOut: [{ accountId: ACCOUNT_ID, untilMs: 9_000 }],
+    };
+    vi.mocked(invoke).mockResolvedValue(standing);
+    await expect(scopedSpaceModeration(SPACE_ID)).resolves.toEqual(standing);
+  });
+
+  it("times a member out for one of the six lengths, or lifts it with null", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    await scopedTimeOutMember(SPACE_ID, ACCOUNT_ID, 300_000);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_time_out_member", {
+      spaceId: SPACE_ID,
+      accountId: ACCOUNT_ID,
+      durationMs: 300_000,
+    });
+    await scopedTimeOutMember(SPACE_ID, ACCOUNT_ID, null);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_time_out_member", {
+      spaceId: SPACE_ID,
+      accountId: ACCOUNT_ID,
+      durationMs: null,
+    });
+    vi.mocked(invoke).mockClear();
+    await expect(scopedTimeOutMember(SPACE_ID, ACCOUNT_ID, 1_000)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("sets the join guard, a rate being both zero or both set", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    await scopedSetJoinGuard(SPACE_ID, true, 20, 10);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_set_join_guard", {
+      spaceId: SPACE_ID,
+      lockdown: true,
+      maxJoins: 20,
+      perMinutes: 10,
+    });
+    await scopedSetJoinGuard(SPACE_ID, false, 0, 0);
+    vi.mocked(invoke).mockClear();
+    await expect(scopedSetJoinGuard(SPACE_ID, false, 5, 0)).rejects.toThrow();
+    await expect(scopedSetJoinGuard(SPACE_ID, false, 0, 5)).rejects.toThrow();
+    await expect(scopedSetJoinGuard(SPACE_ID, false, 5, 1_441)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("mass-removes in one command and parses who was denied and who skipped", async () => {
+    const other = "5".repeat(64);
+    vi.mocked(invoke).mockResolvedValue({
+      denied: [ACCOUNT_ID],
+      skipped: [{ accountId: other, reason: "privileged" }],
+    });
+    await expect(scopedMassDeny(SPACE_ID, "ban", [ACCOUNT_ID, other])).resolves.toEqual({
+      denied: [ACCOUNT_ID],
+      skipped: [{ accountId: other, reason: "privileged" }],
+    });
+    expect(invoke).toHaveBeenLastCalledWith("scoped_mass_deny", {
+      spaceId: SPACE_ID,
+      action: "ban",
+      accountIds: [ACCOUNT_ID, other],
+    });
+  });
+
+  it.each([
+    ["an unknown skip reason", { denied: [], skipped: [{ accountId: ACCOUNT_ID, reason: "whatever" }] }],
+    ["an extra key", { denied: [], skipped: [], extra: 1 }],
+    ["a bad denied id", { denied: ["short"], skipped: [] }],
+  ])("rejects a mass removal answer with %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(scopedMassDeny(SPACE_ID, "kick", [ACCOUNT_ID])).rejects.toThrow();
+  });
+
+  it("takes between 1 and 500 accounts", async () => {
+    await expect(scopedMassDeny(SPACE_ID, "kick", [])).rejects.toThrow();
+    await expect(scopedMassDeny(SPACE_ID, "kick", Array.from({ length: 501 }, () => ACCOUNT_ID))).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("asks for the joins of the last minutes, 1 to 1440", async () => {
+    vi.mocked(invoke).mockResolvedValue({ accountIds: [ACCOUNT_ID] });
+    await expect(scopedRecentJoins(SPACE_ID, 30)).resolves.toEqual([ACCOUNT_ID]);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_recent_joins", { spaceId: SPACE_ID, minutes: 30 });
+    vi.mocked(invoke).mockClear();
+    await expect(scopedRecentJoins(SPACE_ID, 0)).rejects.toThrow();
+    await expect(scopedRecentJoins(SPACE_ID, 1_441)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
 describe("scopedLeaveSpace", () => {
   it("pre-validates spaceId before invoking", async () => {
     await expect(scopedLeaveSpace("not-a-space")).rejects.toThrow("spaceId is invalid");
@@ -119,6 +223,12 @@ describe("scopedSpaceModeration", () => {
       canPrune: false,
       canSetNewMemberWait: false,
       newMemberWaitMinutes: 0,
+      canTimeOut: false,
+      canSetJoinGuard: false,
+      lockdown: false,
+      joinMaxJoins: 0,
+      joinPerMinutes: 0,
+      timedOut: [],
     };
     vi.mocked(invoke).mockResolvedValue(standing);
     await expect(scopedSpaceModeration(SPACE_ID)).resolves.toEqual(standing);
@@ -130,6 +240,10 @@ describe("scopedSpaceModeration", () => {
     ["non-boolean flag", { ...OWNER_MODERATION, canLeave: "no" }],
     ["non-boolean purge flag", { ...OWNER_MODERATION, canPurge: 1 }],
     ["negative wait", { ...OWNER_MODERATION, newMemberWaitMinutes: -1 }],
+    ["non-boolean lockdown", { ...OWNER_MODERATION, lockdown: "on" }],
+    ["timed-out entry with an extra key", { ...OWNER_MODERATION, timedOut: [{ accountId: ACCOUNT_ID, untilMs: 5, by: 1 }] }],
+    ["timed-out entry with a bad id", { ...OWNER_MODERATION, timedOut: [{ accountId: "short", untilMs: 5 }] }],
+    ["timed-out list missing", { ...OWNER_MODERATION, timedOut: null }],
     ["the retired bans key", { ...OWNER_MODERATION, bans: [] }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);

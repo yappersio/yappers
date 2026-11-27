@@ -11,6 +11,9 @@ import {
   newcomerBlock,
   newcomerLeftMs,
   newcomerLeftParts,
+  composerPaceLine,
+  paceLocksComposer,
+  type ComposerPaceText,
 } from "./scopedPacingModel";
 
 const PACING = {
@@ -94,5 +97,35 @@ describe("the newcomer limits (#56)", () => {
     expect(newcomerLeftParts(59 * 60_000 + 1)).toEqual({ unit: "hour", value: 1 });
     expect(newcomerLeftParts(45 * 60_000)).toEqual({ unit: "minute", value: 45 });
     expect(newcomerLeftParts(10)).toEqual({ unit: "minute", value: 1 });
+  });
+});
+
+describe("the composer's wait line", () => {
+  const text: ComposerPaceText = {
+    waitTime: (minutes, seconds) => `${minutes}:${seconds}`,
+    composerTooFast: (wait) => `fast ${wait}`,
+    composerSlowModeWait: (wait) => `slow ${wait}`,
+    composerNewMemberWait: (wait) => `new ${wait}`,
+    composerTimedOut: (until) => `timeout until ${until}`,
+  };
+
+  it("counts down every wait but a timeout, which says when it ends", () => {
+    const now = Date.UTC(2026, 10, 27, 10, 0, 0);
+    const wait = (pace: "tooFast" | "slowMode" | "newMemberWait" | "timedOut", leftMs: number) => ({
+      pace, leftMs, untilMs: now + leftMs,
+    });
+    expect(composerPaceLine(wait("tooFast", 3_000), "en", text)).toBe("fast 0:3");
+    expect(composerPaceLine(wait("slowMode", 65_000), "en", text)).toBe("slow 1:5");
+    expect(composerPaceLine(wait("newMemberWait", 1_000), "en", text)).toBe("new 0:1");
+    const timedOut = composerPaceLine(wait("timedOut", 3_600_000), "en", text);
+    expect(timedOut.startsWith("timeout until ")).toBe(true);
+    expect(timedOut.length).toBeGreaterThan("timeout until ".length);
+  });
+
+  it("locks the text box for a new member's wait and a timeout only", () => {
+    expect(paceLocksComposer("timedOut")).toBe(true);
+    expect(paceLocksComposer("newMemberWait")).toBe(true);
+    expect(paceLocksComposer("slowMode")).toBe(false);
+    expect(paceLocksComposer("tooFast")).toBe(false);
   });
 });

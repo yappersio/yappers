@@ -135,10 +135,10 @@ describe("ScopedRoleFields", () => {
     );
   });
 
-  it("asks for a name and the twenty-three permissions grouped four ways, none checked for a new role", () => {
+  it("asks for a name and the twenty-four permissions grouped four ways, none checked for a new role", () => {
     const html = render(null);
     expect(html).toContain("Role name");
-    expect(count(html, 'data-permission="')).toBe(23);
+    expect(count(html, 'data-permission="')).toBe(24);
     for (const group of ["General", "Voice", "Moderation", "Management"]) {
       expect(html).toContain(`>${group}</legend>`);
     }
@@ -157,8 +157,8 @@ describe("ScopedRoleFields", () => {
     const ban = permissionRow(html, "Ban members");
     expect(ban).toContain('disabled=""');
     expect(ban).toContain("You don&#x27;t hold this permission, so you can&#x27;t grant it.");
-    // Twenty-three permissions, four of them held.
-    expect(count(html, "so you can&#x27;t grant it")).toBe(19);
+    // Twenty-four permissions, four of them held.
+    expect(count(html, "so you can&#x27;t grant it")).toBe(20);
   });
 
   it("disables nothing about permissions for an account holding every one", () => {

@@ -7,6 +7,8 @@
 
 import type { ScopedPurgeWindow, ScopedSendPace, ScopedSendPacing } from "../../bridge/scopedModerationBridge";
 
+import { timeoutUntilText } from "./scopedModerationPackModel";
+
 /** A ban's purge choice: none, or a window. */
 export type ScopedBanPurgeChoice = ScopedPurgeWindow | "none";
 
@@ -89,6 +91,35 @@ export function composerWait(
 export function waitParts(leftMs: number): { minutes: number; seconds: number } {
   const total = Math.max(0, Math.ceil(leftMs / 1_000));
   return { minutes: Math.floor(total / 60), seconds: total % 60 };
+}
+
+/** Whether a wait leaves the composer no text to type: a new member's wait, and a timeout. */
+export function paceLocksComposer(pace: ScopedSendPace): boolean {
+  return pace === "newMemberWait" || pace === "timedOut";
+}
+
+/** The words a wait is told in (`scopedSpaces`): a count-down for the first three, the end time for a timeout. */
+export interface ComposerPaceText {
+  waitTime(minutes: number, seconds: number): string;
+  composerTooFast(wait: string): string;
+  composerSlowModeWait(wait: string): string;
+  composerNewMemberWait(wait: string): string;
+  composerTimedOut(until: string): string;
+}
+
+/** The line the composer shows for a wait: a timeout says when it ends, the others how long is left. */
+export function composerPaceLine(
+  wait: { pace: ScopedSendPace; leftMs: number; untilMs: number },
+  localeTag: string,
+  text: ComposerPaceText,
+): string {
+  if (wait.pace === "timedOut") {
+    return text.composerTimedOut(timeoutUntilText(wait.untilMs, wait.untilMs - wait.leftMs, localeTag));
+  }
+  const left = waitParts(wait.leftMs);
+  const time = text.waitTime(left.minutes, left.seconds);
+  if (wait.pace === "tooFast") return text.composerTooFast(time);
+  return wait.pace === "slowMode" ? text.composerSlowModeWait(time) : text.composerNewMemberWait(time);
 }
 
 // -- #56: the newcomer limits, told before a send, not after --------------------------------------

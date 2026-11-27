@@ -4,11 +4,14 @@ import type { ScopedPurgeWindow } from "../../bridge/scopedModerationBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { heldSpaceCall, spaceCallLine, withCallLines } from "../calls/callImpact";
 import { accountIdentityDetails } from "../../shared/ui/identity/AccountIdentity";
 
 import { ScopedPurgeChoice } from "./ScopedPurgeChoice";
+import { ScopedTimeoutChoice } from "./ScopedTimeoutChoice";
+import { SCOPED_TIMEOUT_DEFAULT_MS } from "./scopedModerationPackModel";
 import {
   moderationTargetListed,
   runScopedModerationAction,
@@ -48,10 +51,11 @@ export interface ScopedModerationExtras {
  * the action while the dialog stays open and busy, and a typed refusal shows
  * in the dialog's feedback line. A member who leaves meanwhile, or a Space the
  * reader already left, closes the question (`extras.isCurrent`); a ban does not
- * wait on it, since a ban needs no member.
+ * wait on it, since a ban needs no member. A timeout is neutral and asks how long; ending one
+ * early asks nothing (`useScopedModeration` runs it at once), so it has no request.
  */
 export function scopedModerationRequest(
-  target: ScopedModerationTarget,
+  target: Exclude<ScopedModerationTarget, { kind: "removeTimeout" }>,
   name: string,
   text: MessageCatalog["scopedSpaces"],
   admin: MessageCatalog["spaceAdmin"],
@@ -87,6 +91,16 @@ export function scopedModerationRequest(
         confirmLabel: text.banMember,
         tone: "danger",
         typeToConfirm: { expected: name, prompt: admin.banTypePrompt(name) },
+        action,
+      };
+    case "timeout":
+      return {
+        title: text.timeoutMemberTitle(name),
+        description: text.timeoutMemberDetail,
+        ...details,
+        confirmLabel: text.timeoutMember,
+        tone: "neutral",
+        target: stale(text.memberGone(name)),
         action,
       };
     case "purge":
@@ -142,7 +156,11 @@ export function scopedModerationErrorMessage(
   text: MessageCatalog["scopedSpaces"],
 ): string {
   const aboutMember =
-    target.kind === "kick" || target.kind === "appointAdmin" || target.kind === "removeAdmin";
+    target.kind === "kick" ||
+    target.kind === "timeout" ||
+    target.kind === "removeTimeout" ||
+    target.kind === "appointAdmin" ||
+    target.kind === "removeAdmin";
   return aboutMember && code === "scoped_not_member" ? text.memberNoLongerMember(name) : text.errorMessage(code);
 }
 
@@ -152,7 +170,8 @@ export function scopedModerationErrorMessage(
  * Space whose voice channel the reader is in says the call ends with it (the
  * leave itself ends it first, `leaveScopedSpaceAction`). A ban by a reader who
  * may purge offers to delete the member's messages too, none by default; a
- * purge asks which (P-MODERATION-SCALE), each with how many this device holds.
+ * purge asks which (P-MODERATION-SCALE), each with how many this device holds. A timeout asks
+ * how long; its early end runs at once and says so in a toast.
  */
 export function useScopedModeration(spaceId: string): (
   target: ScopedModerationTarget, name: string, onSuccess?: () => void,
@@ -164,12 +183,30 @@ export function useScopedModeration(spaceId: string): (
   const calls = messages.calls;
   return useCallback(
     (target: ScopedModerationTarget, name: string, onSuccess?: () => void) => {
+      if (target.kind === "removeTimeout") {
+        void runScopedModerationAction(scopedSpaceQueryStore, spaceId, target).then((result) => {
+          if (result.ok) {
+            toast.show({ tone: "positive", title: text.timeoutRemoved(name), dedupeKey: `member-timeout:${target.accountId}` });
+            onSuccess?.();
+          } else {
+            toast.show({ tone: "danger", title: text.timeoutFailed(name), description: scopedModerationErrorMessage(target, result.errorCode, name, text),
+              dedupeKey: `member-timeout:${target.accountId}` });
+          }
+        });
+        return;
+      }
       const call = target.kind === "leave" ? heldSpaceCall(spaceId) : null;
       const chosen: { current: ScopedBanPurgeChoice } = {
         current: target.kind === "purge" ? "hour" : "none",
       };
-      const purge = purgeDetails(spaceId, target, text, chosen);
-      const details = "accountId" in target ? accountIdentityDetails(target.accountId, { spaceId }, purge) : purge;
+      const timeoutChosen = { current: SCOPED_TIMEOUT_DEFAULT_MS };
+      const choice =
+        target.kind === "timeout" ? (
+          <ScopedTimeoutChoice initial={timeoutChosen.current} onChange={(durationMs) => { timeoutChosen.current = durationMs; }} />
+        ) : (
+          purgeDetails(spaceId, target, text, chosen)
+        );
+      const details = "accountId" in target ? accountIdentityDetails(target.accountId, { spaceId }, choice) : choice;
       const purgeWindow = (): ScopedPurgeWindow | null => (chosen.current === "none" ? null : chosen.current);
       void confirm(
         scopedModerationRequest(
@@ -178,7 +215,8 @@ export function useScopedModeration(spaceId: string): (
           text,
           admin,
           async () => {
-            const result = await runScopedModerationAction(scopedSpaceQueryStore, spaceId, target, purgeWindow());
+            const result = await runScopedModerationAction(
+              scopedSpaceQueryStore, spaceId, target, purgeWindow(), timeoutChosen.current);
             if (result.ok) return { ok: true };
             return { ok: false, message: scopedModerationErrorMessage(target, result.errorCode, name, text) };
           },
@@ -189,7 +227,11 @@ export function useScopedModeration(spaceId: string): (
           },
         ),
       ).then((result) => {
-        if (result.status === "confirmed") onSuccess?.();
+        if (result.status !== "confirmed") return;
+        if (target.kind === "timeout") {
+          toast.show({ tone: "positive", title: text.memberTimedOut(name), dedupeKey: `member-timeout:${target.accountId}` });
+        }
+        onSuccess?.();
       });
     },
     [admin, calls, confirm, spaceId, text],

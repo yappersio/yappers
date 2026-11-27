@@ -2,8 +2,8 @@ import { holdsReportModeration } from "../reporting/reportPermissions";
 import { canReportSpace, openReport, personReport } from "../reporting/reportStore";
 import { createElement } from "react";
 import {
-  Ban, Crown, Eraser, Flag, LogOut, MessageCircle, ShieldMinus, ShieldPlus, Tags, Undo2,
-  UserMinus, UserPlus,
+  Ban, Crown, Eraser, Flag, LogOut, MessageCircle, ShieldMinus, ShieldPlus, Tags, Timer, TimerOff,
+  Undo2, UserMinus, UserPlus,
 } from "lucide-react";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
@@ -35,6 +35,14 @@ export interface MemberRowContext {
   moderation: ScopedSpaceModeration | null;
   rolesEntry: ScopedQueryEntry | null;
   held: readonly ScopedPermission[];
+  /** When each member in timeout is let back in, by account (`ScopedSpaceModeration.timedOut`); absent where no row shows them. */
+  timeouts?: ReadonlyMap<string, number>;
+  /** The panel's multi-select while it is on: a click on a row ticks it instead of opening the profile. */
+  selection?: {
+    selected: ReadonlySet<string>;
+    /** Ticks or unticks `accountId`; `range` ticks everything since the last click too. */
+    onToggle(accountId: string, range: boolean): void;
+  };
   /** Whether the reader hides its own status from others (the presence opt-out). */
   hidingSelf: boolean;
   /** A row's element for the list's FLIP moves, by item key (`null` when it unmounts). */
@@ -171,8 +179,26 @@ export function memberMenuItems(
       onSelect: () => onModerate({ kind: "leave" }, view.name),
     });
   }
-  for (const action of scopedMemberMenuActions(standing, moderation, member)) {
+  const timedOutUntil = context.timeouts?.get(accountId);
+  const timedOut = timedOutUntil !== undefined && timedOutUntil > Date.now();
+  for (const action of scopedMemberMenuActions(standing, moderation, member, timedOut)) {
     switch (action) {
+      case "timeout":
+        items.push({
+          id: action,
+          label: text.timeoutMember,
+          icon: createElement(Timer, { "aria-hidden": true, size: 15 }),
+          onSelect: () => onModerate({ kind: "timeout", accountId }, view.name),
+        });
+        break;
+      case "removeTimeout":
+        items.push({
+          id: action,
+          label: text.timeoutRemove,
+          icon: createElement(TimerOff, { "aria-hidden": true, size: 15 }),
+          onSelect: () => onModerate({ kind: "removeTimeout", accountId }, view.name),
+        });
+        break;
       case "kick":
         items.push({
           id: action,

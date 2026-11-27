@@ -22,6 +22,11 @@ import { BridgeValidationError } from "./commandErrors";
 // composer's pacing: `scoped_purge_member`, `scoped_purge_preview`,
 // `scoped_prune_content`, `scoped_prune_preview`, `scoped_set_slow_mode`,
 // `scoped_set_new_member_wait` and `scoped_send_pacing`.
+//
+// The moderation pack adds a member's timeout, the join guard (lockdown and a
+// join rate), and the mass removal with the raid shortcut that feeds it:
+// `scoped_time_out_member`, `scoped_set_join_guard`, `scoped_mass_deny` and
+// `scoped_recent_joins`.
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -50,7 +55,13 @@ export interface ScopedSpaceBan {
   bannedByAccountId: string | null;
 }
 
-/** What the local account may do about one Space's membership: `canKick`, `canBan` and `canUnban` are its own permission bits (the owner holds every one), and every member but the owner may leave. `canPurge` is its `delete_others_messages` bit, `canPrune` that and `manage_channels`, `canSetNewMemberWait` its `manage_space` bit; `newMemberWaitMinutes` is the Space's new-member wait, 0 for off. */
+/** One member's running timeout: it ends at `untilMs`. */
+export interface ScopedMemberTimeout {
+  accountId: string;
+  untilMs: number;
+}
+
+/** What the local account may do about one Space's membership: `canKick`, `canBan` and `canUnban` are its own permission bits (the owner holds every one), and every member but the owner may leave. `canPurge` is its `delete_others_messages` bit, `canPrune` that and `manage_channels`, `canSetNewMemberWait` its `manage_space` bit; `newMemberWaitMinutes` is the Space's new-member wait, 0 for off. `canTimeOut` is its `moderate_members` bit, `canSetJoinGuard` its `manage_space` bit; `lockdown` is whether the Space refuses new joins, `joinMaxJoins` and `joinPerMinutes` its join rate (both 0 for none), `timedOut` the members now in timeout. */
 export interface ScopedSpaceModeration {
   canKick: boolean;
   canBan: boolean;
@@ -60,7 +71,32 @@ export interface ScopedSpaceModeration {
   canPrune: boolean;
   canSetNewMemberWait: boolean;
   newMemberWaitMinutes: number;
+  canTimeOut: boolean;
+  canSetJoinGuard: boolean;
+  lockdown: boolean;
+  joinMaxJoins: number;
+  joinPerMinutes: number;
+  timedOut: ScopedMemberTimeout[];
 }
+
+/** Why a mass removal left an account alone. */
+export const SCOPED_MASS_DENY_SKIP_REASONS = ["notAllowed", "privileged", "notMember", "alreadyBanned"] as const;
+export type ScopedMassDenySkipReason = (typeof SCOPED_MASS_DENY_SKIP_REASONS)[number];
+
+/** What one mass removal did: the accounts removed or banned, and the ones it skipped with why. */
+export interface ScopedMassDenyResult {
+  denied: string[];
+  skipped: { accountId: string; reason: ScopedMassDenySkipReason }[];
+}
+
+/** The longest window of a join rate and of the raid shortcut: a day, in minutes. */
+export const SCOPED_JOIN_GUARD_MAX_MINUTES = 1_440;
+
+/** The most accounts one mass removal takes. */
+export const SCOPED_MASS_DENY_MAX = 500;
+
+/** The timeouts a member may be given, in milliseconds. */
+export const SCOPED_TIMEOUT_DURATIONS_MS = [60_000, 300_000, 600_000, 3_600_000, 86_400_000, 604_800_000] as const;
 
 /** How far back a purge reaches: the last hour, day or week, or every message. */
 export const SCOPED_PURGE_WINDOWS = ["hour", "day", "week", "all"] as const;
@@ -80,7 +116,7 @@ export interface ScopedPrunePreview {
   capped: boolean;
 }
 
-export const SCOPED_SEND_PACES = ["tooFast", "slowMode", "newMemberWait"] as const;
+export const SCOPED_SEND_PACES = ["tooFast", "slowMode", "newMemberWait", "timedOut"] as const;
 export type ScopedSendPace = (typeof SCOPED_SEND_PACES)[number];
 
 /** A composer's pacing in one channel: its slow mode in seconds, the Space's new-member wait in minutes, whether the reader is exempt, how long its next message waits, and when the reader's newcomer limits end while it is on them. */
@@ -130,6 +166,12 @@ function parseScopedSpaceModeration(value: unknown): ScopedSpaceModeration {
       "canPrune",
       "canSetNewMemberWait",
       "newMemberWaitMinutes",
+      "canTimeOut",
+      "canSetJoinGuard",
+      "lockdown",
+      "joinMaxJoins",
+      "joinPerMinutes",
+      "timedOut",
     ],
     "Scoped space moderation response",
   );
@@ -145,6 +187,12 @@ function parseScopedSpaceModeration(value: unknown): ScopedSpaceModeration {
     "Scoped space moderation newMemberWaitMinutes",
     U16_MAX,
   );
+  assertBoolean(response.canTimeOut, "Scoped space moderation canTimeOut");
+  assertBoolean(response.canSetJoinGuard, "Scoped space moderation canSetJoinGuard");
+  assertBoolean(response.lockdown, "Scoped space moderation lockdown");
+  assertSafeCount(response.joinMaxJoins, "Scoped space moderation joinMaxJoins", U16_MAX);
+  assertSafeCount(response.joinPerMinutes, "Scoped space moderation joinPerMinutes", U16_MAX);
+  const timedOut = array(response.timedOut, "Scoped space moderation timedOut").map(parseScopedMemberTimeout);
   return {
     canKick: response.canKick,
     canBan: response.canBan,
@@ -154,7 +202,38 @@ function parseScopedSpaceModeration(value: unknown): ScopedSpaceModeration {
     canPrune: response.canPrune,
     canSetNewMemberWait: response.canSetNewMemberWait,
     newMemberWaitMinutes: response.newMemberWaitMinutes,
+    canTimeOut: response.canTimeOut,
+    canSetJoinGuard: response.canSetJoinGuard,
+    lockdown: response.lockdown,
+    joinMaxJoins: response.joinMaxJoins,
+    joinPerMinutes: response.joinPerMinutes,
+    timedOut,
   };
+}
+
+function parseScopedMemberTimeout(value: unknown): ScopedMemberTimeout {
+  const timeout = record(value, "Scoped member timeout");
+  exactKeys(timeout, ["accountId", "untilMs"], "Scoped member timeout");
+  assertScopedId(timeout.accountId, "accountId");
+  assertSafeCount(timeout.untilMs, "Scoped member timeout untilMs");
+  return { accountId: timeout.accountId, untilMs: timeout.untilMs };
+}
+
+function parseScopedMassDenyResult(value: unknown): ScopedMassDenyResult {
+  const response = record(value, "Scoped mass deny response");
+  exactKeys(response, ["denied", "skipped"], "Scoped mass deny response");
+  const denied = array(response.denied, "Scoped mass deny denied").map((accountId) => {
+    assertScopedId(accountId, "accountId");
+    return accountId;
+  });
+  const skipped = array(response.skipped, "Scoped mass deny skipped").map((item) => {
+    const entry = record(item, "Scoped mass deny skipped entry");
+    exactKeys(entry, ["accountId", "reason"], "Scoped mass deny skipped entry");
+    assertScopedId(entry.accountId, "accountId");
+    assertClosedValue(entry.reason, SCOPED_MASS_DENY_SKIP_REASONS, "Scoped mass deny reason");
+    return { accountId: entry.accountId, reason: entry.reason };
+  });
+  return { denied, skipped };
 }
 
 function parseScopedPurgePreview(value: unknown): ScopedPurgePreview {
@@ -342,6 +421,73 @@ export async function scopedSendPacing(
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   return invoke<unknown>("scoped_send_pacing", { spaceId, channelId }).then(parseScopedSendPacing);
+}
+
+/** Times the member out for `durationMs` (one of `SCOPED_TIMEOUT_DURATIONS_MS`), or lifts its timeout early for `null`. */
+export async function scopedTimeOutMember(
+  spaceId: string,
+  accountId: string,
+  durationMs: number | null,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(accountId, "accountId");
+  if (durationMs !== null && !SCOPED_TIMEOUT_DURATIONS_MS.some((allowed) => allowed === durationMs)) {
+    throw new BridgeValidationError("Timeout durationMs is invalid");
+  }
+  return invoke<unknown>("scoped_time_out_member", { spaceId, accountId, durationMs }).then(
+    parseScopedOperationResponse,
+  );
+}
+
+/** Sets the Space's join guard: `lockdown` refuses every join; `maxJoins` per `perMinutes` (both 0 for no rate) holds the rest for approval. */
+export async function scopedSetJoinGuard(
+  spaceId: string,
+  lockdown: boolean,
+  maxJoins: number,
+  perMinutes: number,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertSafeCount(maxJoins, "maxJoins", U16_MAX);
+  assertSafeCount(perMinutes, "perMinutes", SCOPED_JOIN_GUARD_MAX_MINUTES);
+  if ((maxJoins === 0) !== (perMinutes === 0)) {
+    throw new BridgeValidationError("Join guard rate is invalid");
+  }
+  return invoke<unknown>("scoped_set_join_guard", { spaceId, lockdown, maxJoins, perMinutes }).then(
+    parseScopedOperationResponse,
+  );
+}
+
+/** Removes (`kick`) or bans every account of `accountIds` in one batch; the ones it cannot act on come back skipped with why. */
+export async function scopedMassDeny(
+  spaceId: string,
+  action: "kick" | "ban",
+  accountIds: readonly string[],
+): Promise<ScopedMassDenyResult> {
+  assertScopedId(spaceId, "spaceId");
+  assertClosedValue(action, ["kick", "ban"] as const, "action");
+  if (accountIds.length === 0 || accountIds.length > SCOPED_MASS_DENY_MAX) {
+    throw new BridgeValidationError("Mass deny accountIds is invalid");
+  }
+  for (const accountId of accountIds) assertScopedId(accountId, "accountId");
+  return invoke<unknown>("scoped_mass_deny", { spaceId, action, accountIds }).then(
+    parseScopedMassDenyResult,
+  );
+}
+
+/** The accounts that joined within the last `minutes` (1 to a day), for the raid shortcut. */
+export async function scopedRecentJoins(spaceId: string, minutes: number): Promise<string[]> {
+  assertScopedId(spaceId, "spaceId");
+  if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > SCOPED_JOIN_GUARD_MAX_MINUTES) {
+    throw new BridgeValidationError("Recent joins minutes is invalid");
+  }
+  return invoke<unknown>("scoped_recent_joins", { spaceId, minutes }).then((value) => {
+    const response = record(value, "Scoped recent joins response");
+    exactKeys(response, ["accountIds"], "Scoped recent joins response");
+    return array(response.accountIds, "Scoped recent joins accountIds").map((accountId) => {
+      assertScopedId(accountId, "accountId");
+      return accountId;
+    });
+  });
 }
 
 export async function scopedUnbanMember(

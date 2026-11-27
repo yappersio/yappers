@@ -1,7 +1,7 @@
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import { array, assertBoolean, assertClosedValue, assertOptionalScopedId, assertOptionalString,
-  assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
+  assertSafeCount, assertScopedId, exactKeys, record, U16_MAX, U32_MAX } from "./scopedValidation";
 
 export const MODERATION_LOG_ACTIONS = ["message_deleted", "member_kicked", "member_banned", "member_unbanned",
   "space_updated", "space_archived", "channel_created", "channel_updated", "channel_archived",
@@ -9,7 +9,7 @@ export const MODERATION_LOG_ACTIONS = ["message_deleted", "member_kicked", "memb
   "role_updated", "role_deleted", "role_assigned", "role_unassigned", "admin_appointed", "admin_removed",
   "ownership_transferred", "word_filter_changed", "member_purged", "content_pruned", "slow_mode_set",
   "new_member_wait_set", "sound_added", "sound_updated", "sound_removed", "permissions_changed",
-  "loss_voided"] as const;
+  "loss_voided", "member_timed_out", "member_timeout_lifted", "space_locked_down", "join_guard_set"] as const;
 export const MODERATION_LOG_STATUSES = ["effective", "without_effect", "held"] as const;
 export const MODERATION_LOG_REASONS = ["rules_without_effect", "awaiting_evidence", "invalid_target"] as const;
 export type ModerationLogAction = (typeof MODERATION_LOG_ACTIONS)[number];
@@ -34,6 +34,11 @@ export interface ModerationLogRow {
   channelId: string | null;
   targetOperationId: string | null;
   roleId: string | null;
+  /** When a timeout ends (`member_timed_out`); `null` for every other action. */
+  untilMs: number | null;
+  /** The join rate a `join_guard_set` set: joins per `joinPerMinutes` minutes; `null` for every other action, and 0 when it set none. */
+  joinMax: number | null;
+  joinPerMinutes: number | null;
   /** The local account, the Space's owner, may void this loss (ADR 0066). */
   voidable: boolean;
   /** This device first received the record after it already held a later
@@ -63,7 +68,8 @@ function binding(value: ModerationLogBinding) {
 function row(value: unknown): ModerationLogRow {
   const item = record(value, "Moderation row");
   exactKeys(item, ["operationId", "createdAtMs", "actorAccountId", "actorDisplayName", "action", "status",
-    "reason", "targetAccountId", "channelId", "targetOperationId", "roleId", "voidable", "arrivedAfterRemoval"], "Moderation row");
+    "reason", "targetAccountId", "channelId", "targetOperationId", "roleId", "untilMs", "joinMax", "joinPerMinutes",
+    "voidable", "arrivedAfterRemoval"], "Moderation row");
   assertScopedId(item.operationId, "Moderation operation");
   assertScopedId(item.actorAccountId, "Moderation actor");
   assertOptionalString(item.actorDisplayName, "Moderation actor name");
@@ -76,12 +82,16 @@ function row(value: unknown): ModerationLogRow {
   assertOptionalScopedId(item.channelId, "Moderation channel");
   assertOptionalScopedId(item.targetOperationId, "Moderation target operation");
   assertOptionalScopedId(item.roleId, "Moderation role");
+  if (item.untilMs !== null) assertSafeCount(item.untilMs, "Moderation timeout end");
+  if (item.joinMax !== null) assertSafeCount(item.joinMax, "Moderation join max", U16_MAX);
+  if (item.joinPerMinutes !== null) assertSafeCount(item.joinPerMinutes, "Moderation join minutes", U16_MAX);
   assertBoolean(item.voidable, "Moderation voidable");
   assertBoolean(item.arrivedAfterRemoval, "Moderation arrived after removal");
   return { operationId: item.operationId, createdAtMs: item.createdAtMs, actorAccountId: item.actorAccountId,
     actorDisplayName: item.actorDisplayName, action: item.action, status: item.status, reason: item.reason,
     targetAccountId: item.targetAccountId, channelId: item.channelId, targetOperationId: item.targetOperationId,
-    roleId: item.roleId, voidable: item.voidable, arrivedAfterRemoval: item.arrivedAfterRemoval };
+    roleId: item.roleId, untilMs: item.untilMs, joinMax: item.joinMax, joinPerMinutes: item.joinPerMinutes,
+    voidable: item.voidable, arrivedAfterRemoval: item.arrivedAfterRemoval };
 }
 export function parseModerationLogPage(value: unknown, expected: ModerationLogBinding): ModerationLogPage {
   binding(expected);

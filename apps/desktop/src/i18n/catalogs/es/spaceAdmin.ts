@@ -69,8 +69,15 @@ export const spaceAdminMessages = {
       sound_updated: "Cambio de sonido",
       sound_removed: "Sonido quitado",
       permissions_changed: "Cambio de permisos",
-      loss_voided: "Cambio deshecho por el propietario"
+      loss_voided: "Cambio deshecho por el propietario",
+      member_timed_out: "Aislamiento de miembro",
+      member_timeout_lifted: "Aislamiento levantado",
+      space_locked_down: "Cambio de bloqueo",
+      join_guard_set: "Cambio del límite de entradas"
     },
+    timedOutUntil: (until: string) => `Aislamiento hasta ${until}`,
+    joinGuardLine: (joins: number, minutes: number) =>
+      joins === 0 ? "Límite de entradas desactivado" : `Máximo ${joins} entradas cada ${minutes} minutos`,
     count: (count: number) => {
       const rules = new Intl.PluralRules("es-ES");
       return rules.select(count) === "one" ? `${count} registro en esta página` : `${count} registros en esta página`;
@@ -160,6 +167,7 @@ export const spaceAdminMessages = {
     expressions: "Expresiones",
     roles: "Roles",
     moderation: "Moderación",
+    safety: "Seguridad",
     members: "Miembros",
     sounds: "Sonidos",
   },

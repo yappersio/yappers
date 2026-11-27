@@ -330,6 +330,74 @@ export const scopedSpacesMessages = {
   composerNewcomerMentions: (left: string) => `Hasta 3 menciones hasta que pasen ${left}. Quita algunas para enviar.`,
   attachNewcomer: (left: string) => `Los archivos se desbloquean en ${left}`,
 
+  // The moderation pack: a member's timeout, removing several members at once, the raid shortcut and the join guard.
+  timeoutMember: "Aislar temporalmente",
+  timeoutMemberTitle: (name: string) => `¿Aislar temporalmente a ${name}?`,
+  timeoutMemberDetail: "No podrá enviar mensajes en este Space hasta que termine. Puedes acabarlo antes.",
+  timeoutDurationLabel: "Duración",
+  timeoutDuration: (durationMs: number): string => {
+    switch (durationMs) {
+      case 60_000:
+        return "60 segundos";
+      case 300_000:
+        return "5 minutos";
+      case 600_000:
+        return "10 minutos";
+      case 3_600_000:
+        return "1 hora";
+      case 86_400_000:
+        return "1 día";
+      case 604_800_000:
+        return "1 semana";
+      default:
+        return `${Math.round(durationMs / 60_000)} minutos`;
+    }
+  },
+  timeoutRemove: "Quitar aislamiento",
+  timeoutRemoved: (name: string) => `${name} ya puede enviar mensajes.`,
+  timeoutFailed: (name: string) => `No se pudo cambiar el aislamiento de ${name}`,
+  memberTimedOut: (name: string) => `${name} está en aislamiento temporal.`,
+  timedOutBadge: (left: string) => `Aislamiento · ${left}`,
+  timeoutLeft: (left: { unit: "day" | "hour" | "minute" | "second"; value: number }) =>
+    `${left.value} ${{ day: "d", hour: "h", minute: "min", second: "s" }[left.unit]}`,
+  composerTimedOut: (until: string) => `Estás en aislamiento temporal hasta ${until}.`,
+  selectMembers: "Seleccionar miembros",
+  selectMembersDone: "Terminar selección",
+  selectionCount: (count: number) => (count === 1 ? "1 seleccionado" : `${count} seleccionados`),
+  selectMemberLabel: (name: string) => `Seleccionar a ${name}`,
+  massRemove: "Quitar",
+  massRemoveTitle: (count: number) =>
+    count === 1 ? "¿Quitar a 1 miembro de este Space?" : `¿Quitar a ${count} miembros de este Space?`,
+  massBanTitle: (count: number) => (count === 1 ? "¿Banear a 1 miembro?" : `¿Banear a ${count} miembros?`),
+  massRemoveConfirm: (count: number) => (count === 1 ? "Quitar a 1 miembro" : `Quitar a ${count} miembros`),
+  massBanConfirm: (count: number) => (count === 1 ? "Banear a 1 miembro" : `Banear a ${count} miembros`),
+  massRemoved: (count: number) => (count === 1 ? "1 miembro quitado." : `${count} miembros quitados.`),
+  massBanned: (count: number) => (count === 1 ? "1 miembro baneado." : `${count} miembros baneados.`),
+  massSkippedLine: (total: number, details: string) =>
+    `${total} ${total === 1 ? "omitido" : "omitidos"}. ${details}`,
+  massSkipReasons: {
+    notAllowed: "No permitido",
+    privileged: "Admins y moderadores",
+    notMember: "Ya no son miembros",
+    alreadyBanned: "Ya baneados",
+  },
+  raidLabel: "Banear entradas recientes",
+  raidHint: "Banea a todos los que entraron en este tiempo. Útil durante un ataque.",
+  raidWindow: (minutes: number) =>
+    minutes < 60 ? `Últimos ${minutes} minutos` : minutes === 60 ? "Última hora" : `Últimas ${minutes / 60} horas`,
+  raidAction: "Banear…",
+  raidNone: "Nadie entró en ese tiempo.",
+  raidBanTitle: (count: number) =>
+    `¿Banear a ${count} ${count === 1 ? "persona que entró" : "personas que entraron"} hace poco?`,
+  lockdownLabel: "Bloqueo",
+  lockdownHint: "Mientras esté activado, se rechaza toda entrada nueva.",
+  joinRateLabel: "Límite de entradas",
+  joinRateHint: "Las entradas por encima del límite esperan aprobación.",
+  joinRateChoice: (joins: number) => (joins === 0 ? "Desactivado" : `${joins} entradas`),
+  joinRateWindowLabel: "Periodo del límite",
+  joinRateWindowChoice: (minutes: number) =>
+    minutes === 60 ? "1 hora" : minutes === 1 ? "1 minuto" : `${minutes} minutos`,
+
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Administrador",
   memberRolesLabel: (name: string) => `Roles de ${name}`,
@@ -480,6 +548,8 @@ export const scopedSpacesMessages = {
         return "Hacer espejo de este Space";
       case "edit_info":
         return "Editar los detalles del Space";
+      case "moderate_members":
+        return "Aislar temporalmente a miembros";
       case "moderate_messages":
         return "Moderar mensajes";
       case "pin_messages":

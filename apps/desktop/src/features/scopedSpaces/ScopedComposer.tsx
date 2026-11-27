@@ -81,7 +81,7 @@ import { ScopedTypingLine } from "./ScopedTypingLine";
 import { useScopedSendPacing } from "./useScopedSendPacing";
 import { useScopedTypingSender } from "./useScopedTypingSender";
 import { useWordFilterGate } from "./useWordFilterGate";
-import { newcomerBlock, newcomerLeftParts, waitParts } from "./scopedPacingModel";
+import { composerPaceLine, newcomerBlock, newcomerLeftParts, paceLocksComposer } from "./scopedPacingModel";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
 export const SCOPED_MESSAGE_MAX_LENGTH = MESSAGE_TEXT_MAX_CHARACTERS;
@@ -814,18 +814,8 @@ export function ScopedComposer({
   // An edit has the strip; the reply waits behind it and comes back when the edit ends.
   const context = editContext ?? strip.context;
   // The wait a new message has, counting down where the composer gives feedback.
-  const pacedFeedback: ComposerFeedback | null = (() => {
-    if (paced === null) return null;
-    const left = waitParts(paced.leftMs);
-    const time = text.waitTime(left.minutes, left.seconds);
-    const line =
-      paced.pace === "tooFast"
-        ? text.composerTooFast(time)
-        : paced.pace === "slowMode"
-          ? text.composerSlowModeWait(time)
-          : text.composerNewMemberWait(time);
-    return { tone: "neutral", text: line };
-  })();
+  const pacedFeedback: ComposerFeedback | null =
+    paced === null ? null : { tone: "neutral", text: composerPaceLine(paced, localeTag, text) };
   // Over the byte bound within 4,000 characters, the counter does not say why Send is off: this does.
   const tooLarge: ComposerFeedback | null = utf8ByteLength(value) > SCOPED_MESSAGE_MAX_BYTES
     ? { tone: "danger", text: messages.messages.draftTooLarge }
@@ -868,7 +858,7 @@ export function ScopedComposer({
         }}
         onSubmit={() => void submit()}
         sendState={sendState}
-        readOnly={paced?.pace === "newMemberWait"}
+        readOnly={paced !== null && paceLocksComposer(paced.pace)}
         feedback={feedback ?? tooLarge ?? pacedFeedback}
         context={context}
         attachments={

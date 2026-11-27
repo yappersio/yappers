@@ -8,6 +8,7 @@ import {
   Inbox,
   LogIn,
   Music2,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Sticker,
@@ -44,6 +45,7 @@ import { ScopedModerationSection } from "./ScopedModerationSection";
 import { ScopedSpaceMembersSection } from "./ScopedSpaceMembersSettings";
 import { ScopedNewMemberWaitSetting } from "./ScopedPacingSettings";
 import { ScopedRolesSection } from "./ScopedRolesSection";
+import { ScopedSafetySettings } from "./ScopedSafetySettings";
 import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
 import { ScopedSpaceDeleteZone } from "./ScopedSpaceDeleteZone";
 import { ScopedSpaceNameField } from "./ScopedSpaceNameField";
@@ -59,6 +61,7 @@ export type SpaceSettingsSectionId =
   | "space"
   | "categories"
   | "joining"
+  | "safety"
   | "requests"
   | "history"
   | "expressions"
@@ -71,7 +74,8 @@ export type SpaceSettingsSectionId =
  * The Space settings sections an account may open, in order (pure,
  * design-system 10.5; the gating of ADR 0055 plan slices S7b2c, S35d and
  * S36b, by permission since test round 1, T29c): Categories for a
- * `manage_channels` holder, Joining and History for a `manage_space` holder;
+ * `manage_channels` holder, Joining, Safety (lockdown and the join rate) and History for a
+ * `manage_space` holder;
  * Join requests for an `invite` holder (the backend asks for `invite` to list,
  * approve or deny them); Roles for a `manage_roles` holder; Moderation (the
  * local log) for any moderation bit; its word filter and review queue remain
@@ -87,6 +91,7 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
   const sections: SpaceSettingsSectionId[] = ["space"];
   if (can.manageChannels) sections.push("categories");
   if (can.manageSpace) sections.push("joining");
+  if (can.manageSpace) sections.push("safety");
   if (can.invite) sections.push("requests");
   if (can.manageSpace) sections.push("history");
   if (can.manageSpace) sections.push("expressions");
@@ -116,6 +121,7 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
   space: <ImageIcon aria-hidden="true" size={16} />,
   categories: <FolderTree aria-hidden="true" size={16} />,
   joining: <LogIn aria-hidden="true" size={16} />,
+  safety: <Shield aria-hidden="true" size={16} />,
   requests: <Inbox aria-hidden="true" size={16} />,
   history: <History aria-hidden="true" size={16} />,
   expressions: <Sticker aria-hidden="true" size={16} />,
@@ -229,6 +235,7 @@ export function ScopedSpaceSettingsSections({
         <ScopedNewMemberWaitSetting spaceId={spaceId} />
       </>
     ),
+    safety: <ScopedSafetySettings spaceId={spaceId} />,
     requests: <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />,
     history: <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />,
     expressions: <ScopedExpressionsSettings spaceId={spaceId} />,

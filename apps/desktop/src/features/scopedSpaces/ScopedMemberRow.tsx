@@ -6,12 +6,14 @@ import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceSt
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { useNotFriendMark } from "../../shared/ui/identity/AccountIdentity";
 import { MoreHorizontal } from "lucide-react";
-import { memo, useCallback, useEffect, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import {
   HubContextMenuLayer,
   HubMenu,
@@ -21,6 +23,8 @@ import {
 
 import { ScopedMemberHeldRoles, ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
 import { ScopedRoleBadge, roleNameStyle } from "./ScopedRoleName";
+import { ScopedTimeoutBadge } from "./ScopedTimeoutBadge";
+import { canSelectMember } from "./scopedModerationPackModel";
 import { useRoleColor } from "./useRoleColor";
 import type { MemberView } from "./memberSections";
 import { memberRolePills, RolePills } from "./RolePills";
@@ -88,6 +92,11 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
     anchor: HTMLElement | null;
   } | null>(null);
   const [rolesShown, setRolesShown] = useState(false);
+  const selection = context.selection;
+  const selectable = selection !== undefined && canSelectMember(view.member);
+  // The checkbox's label hands its click to the box, which loses the key held; the press keeps it.
+  const shiftHeld = useRef(false);
+  const timedOutUntil = context.timeouts?.get(view.accountId);
   const items = memberMenuItems(view, context, messages, () => setRolesShown(true));
   // An offline member's name is dimmed like the rest of the row, so it wears no role colour.
   const nameColor = useRoleColor(view.presence === "offline" ? null : view.look.color);
@@ -112,7 +121,12 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   }
 
   function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
-    if (event.target !== event.currentTarget) return;
+    if (event.target !== event.currentTarget || event.nativeEvent.isComposing) return;
+    if (selection !== undefined && (event.key === " " || event.key === "Enter")) {
+      event.preventDefault();
+      if (selectable) selection.onToggle(view.accountId, event.shiftKey);
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       openPersonProfile(view.accountId, context.spaceId);
@@ -140,12 +154,21 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
         data-self={view.isLocal ? "" : undefined}
         onContextMenu={openMenuFromPointer}
         onKeyDown={openMenuFromKeyboard}
+        onPointerDownCapture={selection === undefined ? undefined : (event) => { shiftHeld.current = event.shiftKey; }}
         onClick={(event) => {
           // Portalled role controls bubble through the React row, but do not
           // belong to its DOM. They must not open a profile behind the popover.
           if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
           // The row's own buttons (More, the extra roles) act on their own.
           if (event.target instanceof Element && event.target.closest("button") !== null) return;
+          if (selection !== undefined) {
+            // The checkbox's label passes its click on to the box: only the box's own counts.
+            const label = event.target instanceof Element ? event.target.closest("label") : null;
+            if (label !== null && !(event.target instanceof HTMLInputElement)) return;
+            if (selectable) selection.onToggle(view.accountId, event.shiftKey || shiftHeld.current);
+            shiftHeld.current = false;
+            return;
+          }
           openPersonProfile(view.accountId, context.spaceId);
         }}
         data-focus-origin="person-profile-trigger"
@@ -156,6 +179,15 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
             : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` }),
         }} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-row"
       >
+        {selection !== undefined && (
+          <HubCheckbox
+            checked={selection.selected.has(view.accountId)}
+            disabled={!selectable}
+            onCheckedChange={() => undefined}
+            tabIndex={-1}
+            label={<HubVisuallyHidden>{text.selectMemberLabel(view.name)}</HubVisuallyHidden>}
+          />
+        )}
         <HubTooltip kind="description" content={statusLine}>
           <span data-scope="space-members" data-part="avatar" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-avatar">
             <HubAvatar seed={view.accountId} name={view.name} size="lg" standalone={false} />
@@ -176,6 +208,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
               {view.name}
             </span>
             {notFriend}
+            {timedOutUntil !== undefined && <ScopedTimeoutBadge untilMs={timedOutUntil} />}
             {view.look.badge !== null && view.look.badgeRoleName !== null && (
               <ScopedRoleBadge
                 badge={view.look.badge}

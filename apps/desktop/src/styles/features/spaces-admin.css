@@ -113,6 +113,22 @@
   padding: 0 12px 8px;
 }
 
+/* The multi-select's bar: how many are ticked, then what may be done with them. */
+.hub-scope-space-members.hub-part-select-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 8px;
+}
+
+.hub-scope-space-members.hub-part-select-count {
+  flex: 1;
+  min-width: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
 .hub-scope-space-members.hub-part-map {
   display: grid;
   place-items: center;

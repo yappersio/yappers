@@ -326,6 +326,74 @@ export const scopedSpacesMessages = {
   composerNewcomerMentions: (left: string) => `Für die nächsten ${left} sind bis zu 3 Erwähnungen möglich. Entferne einige, um zu senden.`,
   attachNewcomer: (left: string) => `Dateien werden in ${left} freigeschaltet`,
 
+  // The moderation pack: a member's timeout, removing several members at once, the raid shortcut and the join guard.
+  timeoutMember: "Timeout",
+  timeoutMemberTitle: (name: string) => `${name} ein Timeout geben?`,
+  timeoutMemberDetail:
+    "Die Person kann in diesem Space keine Nachrichten senden, bis es endet. Du kannst es vorzeitig beenden.",
+  timeoutDurationLabel: "Dauer",
+  timeoutDuration: (durationMs: number): string => {
+    switch (durationMs) {
+      case 60_000:
+        return "60 Sekunden";
+      case 300_000:
+        return "5 Minuten";
+      case 600_000:
+        return "10 Minuten";
+      case 3_600_000:
+        return "1 Stunde";
+      case 86_400_000:
+        return "1 Tag";
+      case 604_800_000:
+        return "1 Woche";
+      default:
+        return `${Math.round(durationMs / 60_000)} Minuten`;
+    }
+  },
+  timeoutRemove: "Timeout aufheben",
+  timeoutRemoved: (name: string) => `${name} kann wieder Nachrichten senden.`,
+  timeoutFailed: (name: string) => `Timeout von ${name} konnte nicht geändert werden`,
+  memberTimedOut: (name: string) => `${name} hat ein Timeout.`,
+  timedOutBadge: (left: string) => `Timeout · ${left}`,
+  timeoutLeft: (left: { unit: "day" | "hour" | "minute" | "second"; value: number }) =>
+    `${left.value} ${{ day: "Tg.", hour: "Std.", minute: "Min.", second: "Sek." }[left.unit]}`,
+  composerTimedOut: (until: string) => `Du hast ein Timeout bis ${until}.`,
+  selectMembers: "Mitglieder auswählen",
+  selectMembersDone: "Auswahl beenden",
+  selectionCount: (count: number) => `${count} ausgewählt`,
+  selectMemberLabel: (name: string) => `${name} auswählen`,
+  massRemove: "Entfernen",
+  massRemoveTitle: (count: number) =>
+    count === 1 ? "1 Mitglied aus diesem Space entfernen?" : `${count} Mitglieder aus diesem Space entfernen?`,
+  massBanTitle: (count: number) => (count === 1 ? "1 Mitglied sperren?" : `${count} Mitglieder sperren?`),
+  massRemoveConfirm: (count: number) => (count === 1 ? "1 Mitglied entfernen" : `${count} Mitglieder entfernen`),
+  massBanConfirm: (count: number) => (count === 1 ? "1 Mitglied sperren" : `${count} Mitglieder sperren`),
+  massRemoved: (count: number) => (count === 1 ? "1 Mitglied entfernt." : `${count} Mitglieder entfernt.`),
+  massBanned: (count: number) => (count === 1 ? "1 Mitglied gesperrt." : `${count} Mitglieder gesperrt.`),
+  massSkippedLine: (total: number, details: string) => `${total} übersprungen. ${details}`,
+  massSkipReasons: {
+    notAllowed: "Nicht erlaubt",
+    privileged: "Admins und Moderatoren",
+    notMember: "Nicht mehr Mitglied",
+    alreadyBanned: "Bereits gesperrt",
+  },
+  raidLabel: "Neue Beitritte sperren",
+  raidHint: "Sperre alle, die in diesem Zeitraum beigetreten sind. Praktisch bei einem Raid.",
+  raidWindow: (minutes: number) =>
+    minutes < 60 ? `Letzte ${minutes} Minuten` : minutes === 60 ? "Letzte Stunde" : `Letzte ${minutes / 60} Stunden`,
+  raidAction: "Sperren…",
+  raidNone: "In diesem Zeitraum ist niemand beigetreten.",
+  raidBanTitle: (count: number) =>
+    count === 1 ? "1 Person sperren, die kürzlich beigetreten ist?" : `${count} Personen sperren, die kürzlich beigetreten sind?`,
+  lockdownLabel: "Lockdown",
+  lockdownHint: "Solange er an ist, wird jeder neue Beitritt abgelehnt.",
+  joinRateLabel: "Beitrittslimit",
+  joinRateHint: "Beitritte über dem Limit warten auf Genehmigung.",
+  joinRateChoice: (joins: number) => (joins === 0 ? "Aus" : `${joins} Beitritte`),
+  joinRateWindowLabel: "Zeitraum des Limits",
+  joinRateWindowChoice: (minutes: number) =>
+    minutes === 60 ? "1 Stunde" : minutes === 1 ? "1 Minute" : `${minutes} Minuten`,
+
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Admin",
   memberRolesLabel: (name: string) => `Rollen von ${name}`,
@@ -476,6 +544,8 @@ export const scopedSpacesMessages = {
         return "Diesen Space spiegeln";
       case "edit_info":
         return "Space-Details bearbeiten";
+      case "moderate_members":
+        return "Mitglieder mit Timeout belegen";
       case "moderate_messages":
         return "Nachrichten moderieren";
       case "pin_messages":

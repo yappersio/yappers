@@ -10,7 +10,7 @@ import type { ScopedModerationTarget } from "./scopedModerationActions";
 const MEMBER_ACCOUNT_ID = "b".repeat(64);
 const NAME = "Aiko Tanaka";
 
-function request(target: ScopedModerationTarget) {
+function request(target: Exclude<ScopedModerationTarget, { kind: "removeTimeout" }>) {
   return scopedModerationRequest(target, NAME, enCatalog.scopedSpaces, enCatalog.spaceAdmin, async () => ({
     ok: true,
   }));
@@ -24,6 +24,14 @@ describe("scopedModerationRequest", () => {
     expect(kick.tone).toBe("danger");
     expect(kick.typeToConfirm).toBeUndefined();
     await expect(kick.action?.(new AbortController().signal)).resolves.toEqual({ ok: true });
+  });
+
+  it("asks how long for a timeout, as a neutral confirmation, and says why a gone member closes it", () => {
+    const timeout = request({ kind: "timeout", accountId: MEMBER_ACCOUNT_ID });
+    expect(timeout.title).toBe(`Time out ${NAME}?`);
+    expect(timeout.confirmLabel).toBe("Timeout");
+    expect(timeout.tone).toBe("neutral");
+    expect(timeout.typeToConfirm).toBeUndefined();
   });
 
   it("makes a ban wait for the member's name typed exactly", () => {
@@ -94,7 +102,7 @@ describe("scopedModerationRequest", () => {
 
   it("closes a question about a member who left meanwhile, with a word for why", () => {
     let listed = true;
-    const ask = (target: ScopedModerationTarget) =>
+    const ask = (target: Exclude<ScopedModerationTarget, { kind: "removeTimeout" }>) =>
       scopedModerationRequest(
         target,
         NAME,

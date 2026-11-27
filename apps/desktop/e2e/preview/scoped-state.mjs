@@ -35,6 +35,7 @@ export const ALL_PERMISSIONS = [
   "manage_sounds",
   "manage_space",
   "mirror_space",
+  "moderate_members",
   "moderate_messages",
   "pin_messages",
   "send_message",
