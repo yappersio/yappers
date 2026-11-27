@@ -1,0 +1,24 @@
+[package]
+name = "hub-self-update"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+data-encoding.workspace = true
+ed25519-dalek.workspace = true
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
+semver = "=1.0.28"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = "=3.20.0"
+thiserror.workspace = true
+webpki-roots = "=1.0.12"
+
+[dev-dependencies]
+getrandom.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }
