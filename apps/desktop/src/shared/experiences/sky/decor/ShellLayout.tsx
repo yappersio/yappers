@@ -37,7 +37,7 @@ export function ShellLayout({
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
         <HeaderContent brand={home} switcher={switcher} sysnav={sysnav} status={status}
-          search={search} windowControls={windowControls}
+          search={search} windowControls={windowControls} toolsInDock
           divider={<span data-scope="sky-bar" data-part="rule" aria-hidden="true"
             className="hub-has-scope hub-scope-sky-bar hub-has-part hub-part-rule" />} />
       </header>
