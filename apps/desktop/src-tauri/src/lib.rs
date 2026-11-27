@@ -43,7 +43,7 @@ mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
 pub mod audio;
 mod background_notify;
-#[cfg(all(desktop, feature = "gui"))]
+#[cfg(feature = "gui")]
 mod bot_commands;
 #[cfg(test)]
 mod build_guard;
@@ -111,6 +111,8 @@ mod link_metadata;
 mod link_preview_commands;
 #[cfg(feature = "gui")]
 mod link_video_window;
+#[cfg(all(desktop, feature = "gui"))]
+mod local_bot_commands;
 #[cfg(feature = "gui")]
 mod lock_settings_commands;
 mod log_archive;
@@ -529,7 +531,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(update_commands::DesktopUpdateState::default());
     #[cfg(desktop)]
-    let builder = builder.manage(bot_commands::LocalBots::default());
+    let builder = builder.manage(local_bot_commands::LocalBots::default());
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(
         tauri::plugin::Builder::<tauri::Wry>::new("ios-runtime")
@@ -1203,28 +1205,23 @@ pub fn run() {
             screen_share_commands::screen_share_revoke_draw,
             screen_share_commands::screen_share_request_draw,
             screen_share_commands::screen_share_send_stroke,
-            #[cfg(desktop)]
             bot_commands::bot_owner_issue_code,
-            #[cfg(desktop)]
             bot_commands::bot_owner_enter_code,
-            #[cfg(desktop)]
             bot_commands::bot_owner_bots,
-            #[cfg(desktop)]
             bot_commands::bot_owner_control,
-            #[cfg(desktop)]
             bot_commands::bot_owner_unpair,
             #[cfg(desktop)]
-            bot_commands::local_bot_create,
+            local_bot_commands::local_bot_create,
             #[cfg(desktop)]
-            bot_commands::local_bot_list,
+            local_bot_commands::local_bot_list,
             #[cfg(desktop)]
-            bot_commands::local_bot_control,
+            local_bot_commands::local_bot_control,
             #[cfg(desktop)]
-            bot_commands::local_bot_script_file,
+            local_bot_commands::local_bot_script_file,
             #[cfg(desktop)]
-            bot_commands::local_bot_pair_code,
+            local_bot_commands::local_bot_pair_code,
             #[cfg(desktop)]
-            bot_commands::local_bot_delete,
+            local_bot_commands::local_bot_delete,
             #[cfg(desktop)]
             screen_share_overlay::screen_share_overlay_show,
             #[cfg(desktop)]

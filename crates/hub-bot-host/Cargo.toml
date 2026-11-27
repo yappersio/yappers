@@ -5,24 +5,43 @@ publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "The bot host shared by yappers-server and the desktop app's local bots"
+description = "The bot host shared by yappers-server and the desktop app's local bots, and the owner's side of bot control"
+
+[features]
+default = ["host"]
+# The host itself: scripts as child processes, packages, the kv store and the log ring. Without
+# it only the owner's side builds (the control commands and `RemoteController`), which the phone
+# app uses to manage server bots.
+host = [
+    "dep:data-encoding",
+    "dep:hub-store",
+    "dep:hub-net",
+    "dep:reqwest",
+    "dep:sha2",
+    "dep:url",
+    "dep:zip",
+    "tokio/io-util",
+    "tokio/process",
+    "tokio/fs",
+    "tokio/time",
+]
 
 [dependencies]
-data-encoding.workspace = true
+data-encoding = { workspace = true, optional = true }
 hub-app.workspace = true
 hub-core.workspace = true
-hub-store.workspace = true
+hub-store = { workspace = true, optional = true }
 # The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
-hub-net.workspace = true
-reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
+hub-net = { workspace = true, optional = true }
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"], optional = true }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json.workspace = true
-sha2.workspace = true
-tokio = { workspace = true, features = ["io-util", "process", "fs", "time"] }
+sha2 = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
-url.workspace = true
+url = { workspace = true, optional = true }
 # Bot packages: the workspace's zip, already locked, with deflate only.
-zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"], optional = true }
 
 [dev-dependencies]
 # Test folders keep their data-at-rest key in memory.

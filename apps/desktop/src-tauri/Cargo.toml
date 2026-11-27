@@ -66,6 +66,9 @@ hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
 hub-store.workspace = true
+# The owner's side of bot control (`bot_commands.rs`), on every platform; the host itself is
+# desktop only (below).
+hub-bot-host.workspace = true
 # The catalog's one pinned Ed25519 key: the workspace's existing version, no
 # new package and no feature change.
 ed25519-dalek.workspace = true
@@ -114,8 +117,10 @@ tauri-plugin-single-instance = { version = "=2.4.3", features = ["deep-link"], o
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies.hub-bot-host]
 # The bot host shared with yappers-server: a bot account's script, events, kv store and log
-# (`headless_account.rs`, the app's local bots). Desktop only.
+# (`headless_account.rs`, the app's local bots). Desktop only; every platform has the owner's
+# side (the `hub-bot-host` entry above, without `host`).
 workspace = true
+features = ["host"]
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tauri-plugin-deep-link = { version = "=2.4.9", optional = true }

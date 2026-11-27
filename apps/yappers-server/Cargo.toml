@@ -20,7 +20,7 @@ hub-crypto.workspace = true
 # Signed self-update from the GitHub releases (`update`).
 hub-self-update = { path = "../../crates/hub-self-update" }
 hub-desktop = { path = "../desktop/src-tauri", default-features = false }
-hub-bot-host.workspace = true
+hub-bot-host = { workspace = true, features = ["host"] }
 # The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
 hub-net.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }

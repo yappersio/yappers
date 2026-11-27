@@ -2,17 +2,32 @@
 //! the script supervisor, events, packages, the key-value store, the log ring, and the control
 //! commands an owner runs. It reaches a bot's account only through [`account::BotAccount`], so it
 //! has no GUI dependency and no dependency on the app's state layer.
+//!
+//! Without the `host` feature only [`account`] and [`control`] build: the control commands and
+//! [`control::RemoteController`], the owner's side, which the phone app uses.
 pub mod account;
+#[cfg(feature = "host")]
 pub mod bot;
 pub mod control;
+#[cfg(feature = "host")]
 pub mod events;
+#[cfg(feature = "host")]
 pub mod files;
+#[cfg(feature = "host")]
 pub mod host;
+#[cfg(feature = "host")]
 pub mod kv;
+#[cfg(feature = "host")]
 pub mod logs;
+#[cfg(feature = "host")]
 pub mod owner;
+#[cfg(feature = "host")]
 pub mod package;
+#[cfg(feature = "host")]
 pub mod protocol;
+#[cfg(feature = "host")]
 pub mod rate;
+#[cfg(feature = "host")]
 pub mod script;
+#[cfg(feature = "host")]
 pub mod supervisor;
