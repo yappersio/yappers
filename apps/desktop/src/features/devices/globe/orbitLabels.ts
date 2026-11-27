@@ -14,7 +14,8 @@ interface Size {
   height: number;
 }
 
-const sizes = new WeakMap<HTMLElement, Size>();
+let sizes = new WeakMap<HTMLElement, Size>();
+let measuredWidth = 0;
 
 /** Measuring every frame would force a layout after every transform write; text changes rarely. */
 function measure(element: HTMLElement): Size {
@@ -31,6 +32,11 @@ function measure(element: HTMLElement): Size {
  * when two nodes crowd together. Bounded work: a handful of labels and ten candidate offsets.
  */
 export function placeOrbitLabels(labels: readonly OrbitLabelPlacement[], width: number, height: number): void {
+  // A width change can reveal or hide labels through CSS; their measured boxes must follow.
+  if (width !== measuredWidth) {
+    measuredWidth = width;
+    sizes = new WeakMap();
+  }
   const placed: { left: number; right: number; top: number; bottom: number }[] = [];
   const edge = 8;
   for (const label of labels) {
